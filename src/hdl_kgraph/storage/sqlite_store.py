@@ -60,7 +60,12 @@ from hdl_kgraph.graph.builder import RefRecord
 from hdl_kgraph.schema import Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.ir_codec import IR_CODEC_VERSION
 
-SCHEMA_VERSION = "9"  # v9: clock summary carries cdc_analysis/alias_collapses (#176)
+# v9: clock summary carries cdc_analysis/alias_collapses (#176).
+# v10: pass-1 IR gains MODPORT nodes and PROTOCOL nodes/SPEAKS_PROTOCOL edges
+# (#170). Deliberately *no* 9 -> 10 ladder step: stored per-file IR blobs from
+# an older build lack those nodes, and a reused unit would re-link without them,
+# so the only correct upgrade is a re-parse (``update`` falls back to ``build``).
+SCHEMA_VERSION = "10"
 
 # How long a reader waits on a residual write lock before giving up.
 _BUSY_TIMEOUT_MS = 5_000
@@ -194,6 +199,8 @@ def _migrate_8_to_9(conn: sqlite3.Connection) -> None:
 _MIGRATIONS: dict[str, tuple[str, MigrationFn]] = {
     "7": ("8", _migrate_7_to_8),
     "8": ("9", _migrate_8_to_9),
+    # "9" -> "10" intentionally unregistered: v10 changed pass-1 IR content
+    # (MODPORT + PROTOCOL nodes, #170), which no DDL can back-fill.
 }
 
 

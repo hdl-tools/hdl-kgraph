@@ -731,6 +731,7 @@ def _refresh_summaries_and_counts_from_db(store: SqliteStore, report: BuildRepor
     from hdl_kgraph.storage.summaries import (
         clock_summary_sql,
         power_summary_sql,
+        protocol_summary_sql,
         uvm_summary_sql,
     )
 
@@ -739,6 +740,7 @@ def _refresh_summaries_and_counts_from_db(store: SqliteStore, report: BuildRepor
         summaries = {
             "clock_domains": json.dumps(clock_summary_sql(conn)),
             "power_domains": json.dumps(power_summary_sql(conn)),
+            "protocols": json.dumps(protocol_summary_sql(conn)),
             "uvm_topology": json.dumps(uvm_summary_sql(conn)),
         }
     store.save_summaries(summaries)

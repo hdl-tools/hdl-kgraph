@@ -9,6 +9,37 @@ the major version, and schema changes ship with a migration.
 
 ## [Unreleased]
 
+### Added
+
+- **Protocol recognition — `PROTOCOL` nodes, `SPEAKS_PROTOCOL` edges and a
+  `protocols` report (#170).** Deterministic, name-family recognition of the
+  bus or handshake a port group speaks: `axi`/`axi-lite`, `apb`, `ahb` and
+  `valid-ready` (AXI-Stream included), grouped by prefix and role so a module
+  with two AXI ports yields two groups. Role (`master`/`slave`/`source`/`sink`)
+  comes from port directions; confidence is 0.4 for a partial match, 0.6 for
+  the complete required-signal set and 0.8 when a declared SV `modport`
+  confirms the grouping. SV `modport`s are now extracted as `MODPORT` nodes
+  (`attrs["ports"]` with directions). Served by the new `protocols` MCP tool,
+  `hdl-kgraph tools protocols`, `hdl-kgraph query protocols`, and a condensed
+  `protocols` section in `mental_model`; persisted as a whole-design summary
+  with a bounded SQL fallback. **Schema v10**: the new nodes live in the
+  pass-1 IR, so an older database is rebuilt on the next `update` (no in-place
+  migration step).
+- **`mental_model` — a one-call, agent-sized overview of the design (#168,
+  #169).** New MCP tool, `hdl-kgraph tools mental-model` mirror (byte-identical
+  JSON) and `hdl-kgraph mental-model` command (text summary, `--json`, or
+  `-o FILE`). It returns a `trust` header first — edge counts per confidence
+  tier, unresolved stubs, and plain-language warnings (degraded CDC analysis,
+  collapsed reset groups, parse errors, syntactic-only build) — then file and
+  graph shape, top-level units ranked by direct instances, a compact hierarchy
+  under the main top, condensed clock/reset/UVM/power summaries, and suggested
+  next calls. Built only from bounded reads and streaming `GROUP BY`s, never
+  `SqliteStore.load()`; every list is capped. On a 28k-node / 47 MB generated
+  design it returns ~11.5 KB in ~0.5 s at 94 MiB peak RSS. `hdl-kgraph setup`
+  now points assistants at it first, and `docs/usage/mcp.md` frames the graph
+  as the design's mental model. `power_domains` is now listed in the MCP docs
+  and the instruction block.
+
 ### Fixed
 
 - **Incremental `update` left an orphaned stub port behind.** When a stub

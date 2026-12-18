@@ -52,10 +52,30 @@ MAX_PARSE_ERRORS = 20
 #: `rst_count`, `reset_value`, and `clear_count` out: those are data signals
 #: named after a reset, not resets. `restart`, `wrist_data`, `crystal_en`, and
 #: `color_reg` are excluded by the leading `(?:^|_)` token boundary.
+#: Port-direction suffix words (`data_i`, `valid_o`, `rd_in`, `wr_out`). One
+#: list, shared by :data:`RESET_NAME_RE` and :func:`strip_direction_suffix`, so
+#: the reset classifier and the protocol recogniser cannot disagree on what a
+#: suffix is (#175 was a missing suffix in one of them).
+DIRECTION_SUFFIX_WORDS = ("i", "o", "in", "out")
+_DIRECTION_SUFFIX_ALT = "|".join(DIRECTION_SUFFIX_WORDS)
+
 RESET_NAME_RE = re.compile(
-    r"(?:^|_)(?:a?rst|a?reset|clr|clear)(?:_?[nb]i?)?(?:_(?:sync|async|n|b|i|o|in|out))*$",
+    r"(?:^|_)(?:a?rst|a?reset|clr|clear)(?:_?[nb]i?)?"
+    rf"(?:_(?:sync|async|n|b|{_DIRECTION_SUFFIX_ALT}))*$",
     re.IGNORECASE,
 )
+
+#: One or more trailing direction suffixes (`valid_o`, `wdata_i`, `x_in_o`).
+DIRECTION_SUFFIX_RE = re.compile(rf"(?:_(?:{_DIRECTION_SUFFIX_ALT}))+$", re.IGNORECASE)
+
+
+def strip_direction_suffix(name: str) -> str:
+    """*name* without its trailing port-direction suffixes (``valid_o`` -> ``valid``).
+
+    A name that is *only* a suffix-shaped word is returned unchanged, so this
+    never produces an empty string.
+    """
+    return DIRECTION_SUFFIX_RE.sub("", name) or name
 
 
 class GrammarMismatchError(RuntimeError):

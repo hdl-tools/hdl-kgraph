@@ -452,6 +452,38 @@ class GraphQuery:
             self._store._check_version(conn)
             return summaries.power_summary_sql(conn)
 
+    def protocols(self) -> dict[str, Any]:
+        """The ``protocols`` payload (#170): the persisted summary when present,
+        else a bounded scan of only the PROTOCOL nodes, their SPEAKS_PROTOCOL
+        edges and the speaking units
+        (:func:`hdl_kgraph.storage.summaries.protocol_summary_sql`)."""
+        import json
+
+        from hdl_kgraph.storage import summaries
+
+        payload = self._store.load_summary("protocols")
+        if payload is not None:
+            return dict(json.loads(payload))
+        with self._store._connect() as conn:
+            self._store._check_version(conn)
+            return summaries.protocol_summary_sql(conn)
+
+    def mental_model(
+        self,
+        top: str | None = None,
+        depth: int = 2,
+        max_nodes: int = 100,
+        max_items: int = 25,
+    ) -> dict[str, Any]:
+        """The ``mental-model`` bundle (#168): a capped, whole-design overview
+        assembled from the bounded readers above — never a full graph load. See
+        :mod:`hdl_kgraph.storage.mental_model` for the shape."""
+        from hdl_kgraph.storage.mental_model import build_mental_model
+
+        return build_mental_model(
+            self, top=top, depth=depth, max_nodes=max_nodes, max_items=max_items
+        )
+
     def qualified_names(self, ids: list[str]) -> dict[str, str]:
         """``node id -> qualified_name`` for *ids*, bounded (indexed PK lookup).
 

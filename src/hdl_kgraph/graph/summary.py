@@ -17,7 +17,7 @@ from typing import Any
 
 import networkx as nx
 
-from hdl_kgraph.graph import clocks, power, uvm
+from hdl_kgraph.graph import clocks, power, protocols, uvm
 
 
 def jsonable(value: Any) -> Any:
@@ -152,6 +152,34 @@ def power_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
     }
 
 
+#: Cap on the listed protocol groups (counts stay exact); bounded so a design
+#: with thousands of valid/ready ports cannot bloat the stored summary.
+MAX_PROTOCOLS = 100
+
+
+def protocol_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
+    """The ``protocols`` tool payload: recognised port-group protocols (#170).
+
+    Counts are exact; the ``protocols`` list is capped at :data:`MAX_PROTOCOLS`
+    (``truncated`` says so). Confidence tiers are documented in
+    :mod:`hdl_kgraph.graph.protocols`.
+    """
+    groups = protocols.protocols(graph)
+    by_family: dict[str, int] = {}
+    by_confidence: dict[str, int] = {}
+    for p in groups:
+        by_family[p.family] = by_family.get(p.family, 0) + 1
+        key = f"{p.confidence:.1f}"
+        by_confidence[key] = by_confidence.get(key, 0) + 1
+    return {
+        "protocol_count": len(groups),
+        "by_family": dict(sorted(by_family.items())),
+        "by_confidence": dict(sorted(by_confidence.items())),
+        "truncated": len(groups) > MAX_PROTOCOLS,
+        "protocols": jsonable(groups[:MAX_PROTOCOLS]),
+    }
+
+
 def uvm_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
     """The ``uvm_topology`` tool payload: components and TEST_COVERS links."""
     return {
@@ -164,6 +192,7 @@ def uvm_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
 BUILDERS = {
     "clock_domains": clock_summary,
     "power_domains": power_summary,
+    "protocols": protocol_summary,
     "uvm_topology": uvm_summary,
 }
 

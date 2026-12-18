@@ -65,6 +65,8 @@ EXPECTED_NODE_KINDS = {
     "POWER_DOMAIN",
     "SCENARIO",
     "ACTION",
+    # Enrich: interfaces / protocols
+    "PROTOCOL",
 }
 
 EXPECTED_EDGE_KINDS = {
@@ -92,6 +94,7 @@ EXPECTED_EDGE_KINDS = {
     "CONSTRAINS",
     "REFERENCES_FILE",
     "INVOKES",
+    "SPEAKS_PROTOCOL",
 }
 
 EXPECTED_LANGUAGES = {
