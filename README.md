@@ -103,8 +103,9 @@ can plug in as an [enrichment backend](docs/internals/enrichment.md).
   drivers/readers, UVM topology, lint checks, metrics, and a self-contained
   interactive HTML visualization. → [analyses](docs/usage/analyses.md)
 - **AI assistants over MCP** — `hdl-kgraph setup` configures installed
-  assistants and seeds their instruction files; `serve` exposes nine read-only,
-  paginated tools. No MCP? The same tools are JSON-printing commands under
+  assistants and seeds their instruction files; `serve` exposes eleven read-only,
+  paginated tools, starting with `mental_model`: a one-call design overview with
+  a trust header, sized for an agent's context. No MCP? The same tools are JSON-printing commands under
   `hdl-kgraph tools …`. → [mcp](docs/usage/mcp.md)
 - **Review digest** — `review` emits counts only, never identifiers, so it is
   safe to export from an air-gapped tree and diffs cleanly across builds.

@@ -97,10 +97,12 @@ cross-file match, 0.6 ambiguous, 0.4 naming heuristic). VHDL names match
 case-insensitively. The graph is read-only; rebuild it with `hdl-kgraph build`
 or `hdl-kgraph update`.
 
-**Via MCP** (configured for this assistant) — use the tools `find_module`,
-`get_hierarchy`, `who_instantiates`, `port_map`, `impact_of_change`,
-`find_signal_drivers`, `clock_domains`, `uvm_topology`, `search_nodes`. Start
-with `get_hierarchy` or `find_module` to orient. In `clock_domains`, check
+**Via MCP** (configured for this assistant) — use the tools `mental_model`,
+`find_module`, `get_hierarchy`, `who_instantiates`, `port_map`,
+`impact_of_change`, `find_signal_drivers`, `clock_domains`, `uvm_topology`,
+`power_domains`, `search_nodes`. Start with `mental_model`: one capped call that
+returns the tops, the main hierarchy, clock/reset/UVM/power summaries and a
+`trust` header — read `trust.warnings` before relying on the rest. In `clock_domains`, check
 `cdc_analysis` first: `"degraded"` means multi-instance clock aliasing merged
 distinct nets, so `cdc_suspect_count` is a lower bound and not a clean bill of
 health.
@@ -109,6 +111,7 @@ health.
 CLI commands that print the same JSON, for example:
 
 ```sh
+hdl-kgraph tools mental-model             # one-call overview; start here
 hdl-kgraph tools find-module fifo
 hdl-kgraph tools hierarchy                # tops; add a name for its tree
 hdl-kgraph tools impact adder

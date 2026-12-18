@@ -365,6 +365,105 @@ def status(db_path: Path | None, as_json: bool, show_errors: bool) -> None:
         click.echo(f"unresolved: {len(stubs)}")
 
 
+@click.command("mental-model")
+@_db_option
+@_json_option
+@click.option("--top", default=None, help="Hierarchy root [default: the top with most instances].")
+@click.option(
+    "--depth", type=int, default=2, show_default=True, help="Hierarchy levels below the top."
+)
+@click.option("--max-nodes", type=int, default=100, show_default=True, help="Node cap on the tree.")
+@click.option("--max-items", type=int, default=25, show_default=True, help="Cap on every list.")
+@click.option(
+    "-o",
+    "--output",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Write the JSON bundle to this file instead of printing.",
+)
+def mental_model_cmd(
+    db_path: Path | None,
+    as_json: bool,
+    top: str | None,
+    depth: int,
+    max_nodes: int,
+    max_items: int,
+    output: Path | None,
+) -> None:
+    """A capped, one-call overview of the whole design for AI agents.
+
+    Trust header (edge confidence, unresolved stubs, warnings), file and graph
+    shape, top-level units, the hierarchy under the main top, and condensed
+    clock/reset/UVM/power summaries. Built from bounded reads only, so it never
+    loads the whole graph. ``--json`` (or ``-o FILE``) emits the bundle the MCP
+    ``mental_model`` tool returns; otherwise a short text summary.
+    """
+    import json
+
+    from hdl_kgraph.cli.render import json_default
+    from hdl_kgraph.storage.query import GraphQuery
+
+    try:
+        bundle = GraphQuery(_resolve_db(db_path)).mental_model(top, depth, max_nodes, max_items)
+    except (SchemaVersionError, ValueError) as exc:
+        raise CliError(str(exc)) from exc
+    if output is not None:
+        output.write_text(json.dumps(bundle, indent=2, default=json_default) + "\n", "utf-8")
+        click.echo(f"wrote {output}")
+        return
+    if as_json:
+        _emit_json(bundle)
+        return
+    _echo_mental_model(bundle)
+
+
+def _echo_mental_model(b: dict[str, Any]) -> None:
+    trust, files, graph = b["trust"], b["files"], b["graph"]
+    conf = trust["edge_confidence"]
+    click.echo(
+        f"design:   {files['parsed']} files, {graph['nodes']} nodes, {graph['edges']} edges "
+        f"(hdl-kgraph {b['design']['tool_version']})"
+    )
+    tiers = ", ".join(f"{t['confidence']}: {t['edges']}" for t in conf["tiers"])
+    click.echo(f"trust:    edges by confidence {tiers}; {trust['unresolved_stubs']} unresolved")
+    for warning in trust["warnings"]:
+        click.echo(f"  ! {warning}")
+    tops = b["tops"]
+    names = ", ".join(t["name"] for t in tops["items"][:10])
+    more = f" (+{tops['total'] - 10} more)" if tops["total"] > 10 else ""
+    click.echo(f"tops:     {tops['total']}: {names}{more}")
+    if b["hierarchy"] is not None:
+        h = b["hierarchy"]
+        click.echo(f"hierarchy under {h['top']} (depth {h['depth']}):")
+        _echo_tree(h["root"], "  ")
+        if h.get("nodes_omitted"):
+            click.echo(f"  ... {h['nodes_omitted']} node(s) omitted")
+    c = b["clocks"]
+    click.echo(
+        f"clocks:   {c['domain_count']} domain(s), cdc {c['cdc_analysis']}, "
+        f"{c['cdc_suspect_count']} suspect(s)"
+    )
+    click.echo(f"resets:   {b['resets']['reset_count']}")
+    u = b["uvm"]
+    click.echo(
+        f"uvm:      {u['component_count']} component(s), {u['test_covers_count']} test link(s)"
+    )
+    click.echo(f"power:    {b['power']['domain_count']} domain(s)")
+
+
+def _echo_tree(node: dict[str, Any], indent: str) -> None:
+    module = node.get("module")
+    instance = node.get("instance")
+    label = f"{instance} : {module}" if instance else str(module)
+    if node.get("unresolved"):
+        label += " [?]"
+    elif "confidence" in node:
+        label += f" [~{node['confidence']}]"
+    click.echo(f"{indent}{label}")
+    for child in node.get("children", []):
+        _echo_tree(child, indent + "  ")
+
+
 @click.command()
 @_db_option
 @_json_option

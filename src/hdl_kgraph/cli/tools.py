@@ -1,6 +1,6 @@
 """hdl-kgraph CLI: the ``tools`` subcommand group (MCP tools without MCP).
 
-This group exposes the same nine read-only queries as the MCP server, but as
+This group exposes the MCP server's read-only queries, but as
 plain subprocess-friendly CLI commands that print JSON to stdout. It exists for
 environments where the MCP server cannot be configured: an agent can shell out
 to ``hdl-kgraph tools <name> ...`` and get the **identical** response envelope
@@ -54,12 +54,26 @@ def _run(action: Callable[[], Any]) -> None:
 def tools() -> None:
     """Run the MCP query tools as plain commands (JSON to stdout).
 
-    Same nine read-only tools the MCP server exposes — for environments where
+    The read-only tools the MCP server exposes — for environments where
     MCP cannot be configured. Every command uses the bounded, index-backed
     reader (not a full-graph load), so it stays fast on large designs. Output is
     the same envelope MCP returns; list tools wrap items in
     ``{total, offset, count, truncated, items}``.
     """
+
+
+@tools.command("mental-model")
+@_db_option
+@click.option("--top", default=None, help="Hierarchy root [default: the top with most instances].")
+@click.option("--depth", type=int, default=2, help="Hierarchy levels below the top [default: 2].")
+@click.option("--max-nodes", type=int, default=100, help="Node cap on the tree [default: 100].")
+@click.option("--max-items", type=int, default=25, help="Cap on every list [default: 25].")
+def mental_model_cmd(
+    db_path: Path | None, top: str | None, depth: int, max_nodes: int, max_items: int
+) -> None:
+    """One-call, capped overview of the whole design (the MCP `mental_model` tool)."""
+    q = _query(db_path)
+    _run(lambda: q.mental_model(top, depth, max_nodes, max_items))
 
 
 @tools.command("find-module")
