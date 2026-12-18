@@ -168,6 +168,16 @@ def test_incremental_matches_full_across_edit_shapes(
     _assert_incremental_matches_full(project, edit.__name__)
 
 
+def test_orphaned_stub_port_is_collected(project: Path) -> None:
+    """A stub module's stub *port* whose last binding goes away is dropped even
+    though the stub module itself is still instantiated (stub-GC keeps a stub's
+    DECLARES parent, never its children). Found by the flow-script fuzz (#90)."""
+    _replace(project, "leaf.sv", "module leaf(", "module leafx(")
+    _assert_incremental_matches_full(project, "rename leaf (instances -> stub)")
+    _replace(project, "mid.sv", ".a(a)", ".b(a)")
+    _assert_incremental_matches_full(project, "drop the stub port's last binding")
+
+
 # -- UVM / TEST_COVERS edit shapes (#119 bounded derive_test_covers) ----------
 # The bounded re-link produces only a partial graph, so TEST_COVERS is re-derived
 # whole-design out-of-core after the scoped write. These edits change the derived
@@ -326,3 +336,299 @@ def test_incremental_equals_full_fuzz(tmp_path: Path, seed: int) -> None:
 
         assert inc_sig[0] == ref_sig[0], f"seed={seed} step={step}: node mismatch"
         assert inc_sig[1] == ref_sig[1], f"seed={seed} step={step}: edge mismatch"
+
+
+# -- flow-script / cocotb edit shapes (#90, re-scoped) -------------------------
+# A design that merely *contains* SDC/XDC/UPF/Tcl flow scripts, Perl generators,
+# SLN scenarios or cocotb tests used to force a full re-link on every update.
+# Their refs are now re-resolved on every incremental update (they are few), the
+# Perl GENERATED_FROM edges are re-emitted from the generated file's side, and
+# the SDC ``create_clock`` CLOCKED_BY upgrade is recomputed design-wide. Every
+# edit below must take the incremental path *and* stay byte-identical to a full
+# build, under both link paths.
+
+_FLOW_FILES: dict[str, str] = {
+    "top.sv": (
+        "module top(input logic gclk, input logic aclk, input logic d,\n"
+        "           output logic q, output logic [7:0] value);\n"
+        "  gated u_g(.clk(gclk), .alt(aclk), .d(d), .q(q));\n"
+        "  counter u_counter(.clk(gclk), .count(value));\n"
+        "endmodule\n"
+    ),
+    # Two edge candidates -> the 0.4 ambiguous-sensitivity CLOCKED_BY heuristic,
+    # which an SDC create_clock on the aliased top port upgrades to 1.0.
+    "gated.sv": (
+        "module gated(input logic clk, input logic alt, input logic d, output logic q);\n"
+        "  always @(posedge clk or posedge alt) q <= d;\n"
+        "endmodule\n"
+    ),
+    "counter.sv": (
+        "module counter(input logic clk, output logic [7:0] count);\n"
+        "  always_ff @(posedge clk) count <= count + 1;\n"
+        "endmodule\n"
+    ),
+    "gen_mod.sv": "module gen_mod;\nendmodule\n",
+    "constraints.sdc": (
+        "create_clock -name sys_clk -period 10 [get_ports gclk]\n"
+        "set_false_path -from [get_ports d]\n"
+        "set_output_delay 1.5 -clock sys_clk [get_ports value*]\n"
+        "set_multicycle_path 2 -to [get_pins u_counter/count[0]]\n"
+    ),
+    "power.upf": "create_power_domain PD_C -elements {u_counter}\n",
+    "flow.tcl": (
+        "read_verilog top.sv\n"
+        "read_verilog counter.sv\n"
+        "read_sdc constraints.sdc\n"
+        "source helper.tcl\n"
+    ),
+    "gen.pl": (
+        "use strict;\n"
+        "open(my $in, '<', 'counter.sv') or die;\n"
+        "open(my $fh, '>', 'gen_mod.sv') or die;\n"
+        'print $fh <<"EOV";\n'
+        "module gen_mod;\n"
+        "endmodule\n"
+        "EOV\n"
+        "close($fh);\n"
+    ),
+    "scenario.sln": (
+        "<'\nextend DVE {\n"
+        "    action cnt_scen {\n"
+        "        compound {\n"
+        "            >prep;\n"
+        "            >counter { .mode == FAST; };\n"
+        "        };\n"
+        "    };\n"
+        "    action prep {\n"
+        "        >tb_reset_seq { .tag == 0; };\n"
+        "    };\n"
+        "};\n'>\n"
+    ),
+    "test_counter.py": (
+        "import cocotb\n"
+        "from cocotb.triggers import RisingEdge\n\n\n"
+        "@cocotb.test()\n"
+        "async def test_count(dut):\n"
+        "    await RisingEdge(dut.clk)\n"
+        "    got = dut.count.value\n"
+        "    assert got == 0\n"
+    ),
+}
+
+
+@pytest.fixture
+def flow_project(tmp_path: Path) -> Path:
+    """An SV design plus every flow-script/test language that used to force a
+    full re-link: SDC (with create_clock), UPF, a Tcl flow script, a Perl
+    generator, an SLN scenario and a cocotb test."""
+    for name, text in _FLOW_FILES.items():
+        (tmp_path / name).write_text(text)
+    run_build(tmp_path)
+    return tmp_path
+
+
+def _replace(p: Path, name: str, old: str, new: str) -> None:
+    f = p / name
+    text = f.read_text()
+    assert old in text, f"{old!r} not in {name}"
+    f.write_text(text.replace(old, new))
+
+
+def _flow_touch_counter(p: Path) -> None:
+    (p / "counter.sv").write_text((p / "counter.sv").read_text() + "// touched\n")
+
+
+def _flow_rename_port(p: Path) -> None:
+    # CONSTRAINS (get_pins .../count, glob value*) and cocotb dut.count retarget.
+    _replace(p, "counter.sv", "[7:0] count);", "[7:0] cnt);")
+    _replace(p, "counter.sv", "count <= count + 1", "cnt <= cnt + 1")
+    _replace(p, "top.sv", ".count(value)", ".cnt(value)")
+
+
+def _flow_add_gated_process(p: Path) -> None:
+    # A fresh CLOCKED_BY in a dirty file must pick up the create_clock upgrade.
+    _replace(
+        p,
+        "gated.sv",
+        "endmodule",
+        "  logic r;\n  always @(posedge clk or posedge alt) r <= d;\nendmodule",
+    )
+
+
+def _flow_realias_clock(p: Path) -> None:
+    # A clean CLOCKED_BY (gated's) must lose its upgrade: top no longer ties it to gclk.
+    _replace(p, "top.sv", "u_g(.clk(gclk)", "u_g(.clk(aclk)")
+
+
+def _flow_remove_generated(p: Path) -> None:
+    (p / "gen_mod.sv").unlink()  # GENERATED_FROM now targets an unresolved stub
+
+
+def _flow_remove_counter(p: Path) -> None:
+    (p / "counter.sv").unlink()
+
+
+def _flow_rename_counter_module(p: Path) -> None:
+    # SLN TEST_COVERS and the cocotb DUT (by filename) lose their target.
+    _replace(p, "counter.sv", "module counter", "module counter2")
+
+
+def _flow_edit_sdc_drop_create_clock(p: Path) -> None:
+    _replace(p, "constraints.sdc", "create_clock -name sys_clk -period 10 [get_ports gclk]\n", "")
+
+
+def _flow_edit_sdc_retarget_clock(p: Path) -> None:
+    _replace(p, "constraints.sdc", "[get_ports gclk]", "[get_ports aclk]")
+
+
+def _flow_edit_perl_stop_generating(p: Path) -> None:
+    _replace(p, "gen.pl", "'gen_mod.sv'", "'gen_other.sv'")
+
+
+def _flow_regenerate_file(p: Path) -> None:
+    # The generated file is rewritten (as its generator would): its GENERATED_FROM
+    # edge is owned by the dirty generated file, the ref by the clean script.
+    (p / "gen_mod.sv").write_text("module gen_mod;\n  logic x;\nendmodule\n")
+
+
+def _flow_edit_tcl_add_read(p: Path) -> None:
+    _replace(p, "flow.tcl", "read_sdc", "read_verilog gated.sv\nread_sdc")
+
+
+def _flow_add_helper_script(p: Path) -> None:
+    (p / "helper.tcl").write_text("read_verilog gen_mod.sv\n")  # stub -> real FILE node
+
+
+def _flow_edit_upf(p: Path) -> None:
+    _replace(p, "power.upf", "{u_counter}", "{u_g}")
+
+
+def _flow_edit_sln(p: Path) -> None:
+    _replace(p, "scenario.sln", ">counter", ">top")
+
+
+def _flow_edit_cocotb(p: Path) -> None:
+    _replace(p, "test_counter.py", "dut.count.value", "dut.clk.value")
+
+
+def _flow_add_sdc(p: Path) -> None:
+    (p / "extra.xdc").write_text("create_clock -name a_clk -period 4 [get_ports aclk]\n")
+
+
+_FLOW_EDITS: list[tuple[str, Callable[[Path], None]]] = [
+    ("touch_hdl_comment", _flow_touch_counter),
+    ("rename_constrained_port", _flow_rename_port),
+    ("add_clocked_process_in_dirty_file", _flow_add_gated_process),
+    ("realias_clock_clean_downgrade", _flow_realias_clock),
+    ("remove_generated_file_to_stub", _flow_remove_generated),
+    ("remove_referenced_file", _flow_remove_counter),
+    ("rename_covered_module", _flow_rename_counter_module),
+    ("sdc_drop_create_clock", _flow_edit_sdc_drop_create_clock),
+    ("sdc_retarget_create_clock", _flow_edit_sdc_retarget_clock),
+    ("perl_stop_generating", _flow_edit_perl_stop_generating),
+    ("regenerate_generated_file", _flow_regenerate_file),
+    ("tcl_add_read", _flow_edit_tcl_add_read),
+    ("add_sourced_script", _flow_add_helper_script),
+    ("upf_retarget_domain", _flow_edit_upf),
+    ("sln_retarget_invocation", _flow_edit_sln),
+    ("cocotb_retarget_signal", _flow_edit_cocotb),
+    ("add_xdc_clock", _flow_add_sdc),
+]
+
+
+def _update_report(root: Path):
+    return run_update(root, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+
+
+def _assert_took_incremental_link(report) -> None:
+    assert report.full_rebuild_reason is None
+    assert report.build is not None
+    assert report.build.incremental_link_skipped is None
+    assert report.build.incremental_link is True
+    assert report.build.bounded_link is _BOUNDED_LINK
+
+
+def test_flow_fixture_exercises_every_script_edge(flow_project: Path) -> None:
+    """Guard the fixture: each cross-file script edge kind (and the SDC upgrade)
+    is actually present, so the matrix below cannot pass vacuously."""
+    graph = _graph(flow_project)
+    kinds = {d["kind"].value for _, _, d in graph.edges(data=True)}
+    assert {"constrains", "references_file", "generated_from", "invokes", "test_covers"} <= kinds
+    assert any(
+        d["attrs"].get("evidence") == "sdc_create_clock" for _, _, d in graph.edges(data=True)
+    )
+    assert any(d["attrs"].get("cocotb") for _, _, d in graph.edges(data=True))
+
+
+@pytest.mark.parametrize("edit", [e for _, e in _FLOW_EDITS], ids=[i for i, _ in _FLOW_EDITS])
+def test_flow_scripts_take_incremental_link(
+    flow_project: Path, edit: Callable[[Path], None]
+) -> None:
+    edit(flow_project)
+    report = _update_report(flow_project)
+    _assert_took_incremental_link(report)
+    inc_nodes, inc_edges = _signature(_graph(flow_project))
+    run_build(flow_project)
+    full_nodes, full_edges = _signature(_graph(flow_project))
+    assert inc_nodes == full_nodes, f"node mismatch after {edit.__name__}"
+    assert inc_edges == full_edges, f"edge mismatch after {edit.__name__}"
+
+
+def _flow_restore(name: str) -> Callable[[Path], None]:
+    def restore(p: Path) -> None:
+        (p / name).write_text(_FLOW_FILES[name])
+
+    restore.__name__ = f"restore_{name}"
+    return restore
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+def test_flow_scripts_incremental_fuzz(tmp_path: Path, seed: int) -> None:
+    """Random sequences of flow-script/HDL edits (and restores): every step takes
+    the incremental link and stays identical to a fresh full build."""
+    import shutil
+
+    rng = random.Random(seed)
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    for name, text in _FLOW_FILES.items():
+        (inc / name).write_text(text)
+    run_build(inc)
+    pool = [e for _, e in _FLOW_EDITS] + [_flow_restore(n) for n in _FLOW_FILES]
+    for step in range(8):
+        edit = rng.choice(pool)
+        try:
+            edit(inc)
+        except (AssertionError, FileNotFoundError):
+            continue  # the edit's anchor text/file is gone after an earlier edit
+        report = _update_report(inc)
+        if report.up_to_date:
+            continue
+        _assert_took_incremental_link(report)
+        inc_sig = _signature(_graph(inc))
+
+        ref = tmp_path / f"ref_{step}"
+        shutil.copytree(inc, ref, ignore=shutil.ignore_patterns(".hdl-kgraph*", "*.db*"))
+        run_build(ref)
+        ref_sig = _signature(_graph(ref))
+        label = f"seed={seed} step={step} edit={edit.__name__}"
+        assert inc_sig[0] == ref_sig[0], f"{label}: node mismatch"
+        assert inc_sig[1] == ref_sig[1], f"{label}: edge mismatch"
+
+
+# -- fallbacks that remain (#90): each still records why, and stays identical --
+
+
+def test_flow_design_with_vhdl_still_falls_back(flow_project: Path) -> None:
+    (flow_project / "ent.vhd").write_text(
+        "entity ent is end entity;\narchitecture rtl of ent is begin end architecture;\n"
+    )
+    run_build(flow_project)
+    _flow_touch_counter(flow_project)
+    report = _update_report(flow_project)
+    assert report.build is not None
+    assert report.build.incremental_link is False
+    assert "VHDL" in (report.build.incremental_link_skipped or "")
+    inc = _signature(_graph(flow_project))
+    run_build(flow_project)
+    assert inc == _signature(_graph(flow_project))

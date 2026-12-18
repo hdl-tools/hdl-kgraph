@@ -9,9 +9,14 @@ Generates a synthetic corpus (scripts/gen_corpus.py), times a full
 ``build``, touches one leaf module, then times the ``update``. See
 docs/scale/benchmarks.md for the procedure and recorded results.
 
+``--flow-scripts`` adds the non-HDL inputs a real tree carries (an SDC with
+``create_clock``/glob ``get_ports``/``get_pins``, a UPF, a Tcl flow script that
+``read_verilog``s every source, and a Perl generator of one leaf) — designs that
+used to force a full re-link on every ``update`` (#90).
+
 Usage::
 
-    python scripts/bench_incremental.py [--files 2000] [--target-s 1.8]
+    python scripts/bench_incremental.py [--files 2000] [--target-s 1.8] [--flow-scripts]
 """
 
 from __future__ import annotations
@@ -26,6 +31,36 @@ sys.path.insert(0, str(Path(__file__).parent))
 from gen_corpus import generate  # noqa: E402
 
 from hdl_kgraph.pipeline import run_build, run_update  # noqa: E402
+
+_LEAF_GENERATOR = """use strict;
+open(my $fh, '>', 'leaf_00000.sv') or die;
+print $fh <<"EOV";
+// generated
+module leaf_00000;
+endmodule
+EOV
+close($fh);
+"""
+
+
+def add_flow_scripts(root: Path) -> int:
+    """Write the SDC/UPF/Tcl/Perl companions of a generated corpus; return the count."""
+    (root / "constraints.sdc").write_text(
+        "create_clock -name sys_clk -period 10 [get_ports a]\n"
+        "set_input_delay 2.0 -clock sys_clk [get_ports b]\n"
+        "set_output_delay 1.5 -clock sys_clk [get_ports y*]\n"
+        "set_false_path -to [get_pins u_mid_0000/y]\n"
+        "set_multicycle_path 2 -through [get_cells u_leaf_*]\n"
+    )
+    (root / "power.upf").write_text("create_power_domain PD_TOP -elements {u_mid_0000}\n")
+    sources = sorted(p.name for p in root.glob("*.sv"))
+    (root / "flow.tcl").write_text(
+        "".join(f"read_verilog {name}\n" for name in sources) + "read_sdc constraints.sdc\n"
+    )
+    (root / "gen_leaf.pl").write_text(_LEAF_GENERATOR)
+    return 4
+
+
 from hdl_kgraph.storage.sqlite_store import SqliteStore  # noqa: E402
 
 
@@ -40,11 +75,18 @@ def main() -> int:
     parser.add_argument(
         "--keep", type=Path, default=None, help="generate into this directory and keep it"
     )
+    parser.add_argument(
+        "--flow-scripts",
+        action="store_true",
+        help="also write SDC/UPF/Tcl/Perl companions (the #90 full-re-link trigger)",
+    )
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="hdl-kgraph-bench-") as tmp:
         root = args.keep if args.keep is not None else Path(tmp)
         count = generate(root, args.files)
+        if args.flow_scripts:
+            count += add_flow_scripts(root)
         print(f"corpus:        {count} files under {root}")
 
         started = time.perf_counter()

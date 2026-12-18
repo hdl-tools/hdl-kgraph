@@ -30,8 +30,9 @@ import networkx as nx
 
 from hdl_kgraph.config import CONFIG_FILENAME
 from hdl_kgraph.graph.builder import DEFINITION_KINDS, RefRecord, ref_target_kinds
+from hdl_kgraph.ids import file_node_id
 from hdl_kgraph.parser.base import FileIR
-from hdl_kgraph.schema import EdgeKind, NodeKind
+from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 
 _FILE_ID_PREFIX = "file:"
 
@@ -97,23 +98,18 @@ def changed_target_names(
     return changed
 
 
-def incremental_link_safe(
-    enrich: bool,
-    has_vhdl: bool,
-    has_binds: bool,
-    has_cocotb: bool = False,
-    has_sdc: bool = False,
-) -> str | None:
+def incremental_link_safe(enrich: bool, has_vhdl: bool, has_binds: bool) -> str | None:
     """Reason the incremental linker must defer to a full re-link, or None.
 
     The SV MVP (#64-B) does not yet model VHDL library/architecture/config
     scoping, SV bind / VHDL configuration binding state, or enrichment, so
-    those fall back to a full (still parse-incremental) re-link. cocotb
-    ``dut.<signal>`` resolution is cross-file (the ref lives in the .py, the
-    signal in the DUT module), which the dirty-closure ref index does not model,
-    so it falls back too — correctness over a marginal incremental win. SDC
-    (M10) is the same shape: CONSTRAINS refs are cross-file and the
-    ``create_clock`` evidence upgrade rewrites CLOCKED_BY edges design-wide.
+    those fall back to a full (still parse-incremental) re-link.
+
+    Flow scripts (SDC/XDC/UPF/Tcl, Perl, SLN) and cocotb tests no longer force a
+    fallback (#90): their refs are cross-file by construction, so the incremental
+    linker re-resolves *all* of them on every update (see
+    :data:`SCRIPT_LANGUAGES`), and the SDC ``create_clock`` CLOCKED_BY upgrade is
+    recomputed design-wide after the link.
     """
     if enrich:
         return "enrichment is not incremental"
@@ -121,11 +117,43 @@ def incremental_link_safe(
         return "VHDL incremental link not supported yet"
     if has_binds:
         return "bind/configuration directives not supported yet"
-    if has_cocotb:
-        return "cocotb cross-file DUT resolution not incremental"
-    if has_sdc:
-        return "SDC constraint resolution not incremental"
     return None
+
+
+#: Languages whose units' pass-2 refs are re-resolved on *every* incremental
+#: update (#90). Their refs (SDC/UPF CONSTRAINS, Tcl/Perl REFERENCES_FILE /
+#: GENERATED_FROM, SLN INVOKES/TEST_COVERS, cocotb ``dut.<signal>``) target
+#: ports/signals/instances/files by name across files — kinds the
+#: :func:`affected_clean_refs` definition index does not track — so rather than
+#: model each dependency they are treated as always live. They are few relative
+#: to the HDL refs, so this costs little next to a full re-link.
+SCRIPT_LANGUAGES = frozenset({Language.TCL, Language.PERL, Language.SLN, Language.PYTHON})
+
+
+def always_live_srcs(
+    ref_records: Iterable[RefRecord],
+    script_files: set[str],
+    generated_targets: Iterable[str],
+    stored_srcs: Iterable[tuple[str, str]],
+    dirty_files: set[str],
+) -> tuple[set[str], set[str]]:
+    """Clean srcs the incremental linker must re-resolve regardless of ΔNames (#90).
+
+    Returns ``(srcs, files)``: every ref src in a clean *script_files* unit; the
+    FILE node of each clean generated file a Perl ``GENERATED_FROM`` ref targets
+    (that edge is emitted reversed, generated file → script, so the generated
+    file owns it); every clean ``(src, owning file)`` in *stored_srcs* (stored
+    GENERATED_FROM / SDC-upgraded CLOCKED_BY srcs); and the clean units whose
+    refs carry those srcs (their IRs must be decoded on the selective path).
+    Srcs owned by a dirty file are excluded — that file is re-spliced and
+    re-resolved whole. Including a src that no longer exists is harmless.
+    """
+    records = list(ref_records)
+    srcs = {r.src_id for r in records if r.file in script_files and r.file not in dirty_files}
+    srcs |= {file_node_id(t) for t in generated_targets if t not in dirty_files}
+    srcs |= {src for src, file in stored_srcs if file not in dirty_files}
+    files = {r.file for r in records if r.src_id in srcs and r.file not in dirty_files}
+    return srcs, files
 
 
 def affected_clean_refs(

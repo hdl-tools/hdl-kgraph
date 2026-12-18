@@ -66,12 +66,20 @@ from hdl_kgraph.graph.bounded_link import (
     changed_target_names_bounded,
     link_incremental_bounded,
 )
-from hdl_kgraph.graph.builder import RefRecord, link_graph, link_incremental
+from hdl_kgraph.graph.builder import (
+    RefRecord,
+    canonical_file_target,
+    link_graph,
+    link_incremental,
+)
+from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE, apply_sdc_clock_evidence
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.ids import file_node_id, library_node_id
 from hdl_kgraph.incremental import (
+    SCRIPT_LANGUAGES,
     ChangeSet,
     affected_clean_refs,
+    always_live_srcs,
     changed_target_names,
     diff_hashes,
     dirty_closure,
@@ -501,19 +509,7 @@ def _link_pass2(
         return link_graph(irs, warnings=report.warnings, root=root)
     has_vhdl = any(f.language is Language.VHDL for f in (discovered or []))
     has_binds = any(ref.edge_kind is EdgeKind.BINDS for ir in irs for ref in ir.unresolved_refs)
-    # Only *parsed* cocotb units force a full re-link — a non-cocotb `.py` is
-    # skipped (``not_cocotb``) and contributes no refs, so it must not count.
-    has_cocotb = any(
-        f.language is Language.PYTHON and f.skipped_reason is None for f in (discovered or [])
-    )
-    # SDC/UPF/Tcl-flow (TCL) and Perl scripts emit cross-file REFERENCES_FILE/
-    # GENERATED_FROM refs (and SDC upgrades CLOCKED_BY design-wide), so any of
-    # them forces a full re-link — like cocotb/VHDL.
-    has_sdc = any(
-        f.language in (Language.TCL, Language.PERL, Language.SLN) and f.skipped_reason is None
-        for f in (discovered or [])
-    )
-    reason = incremental_link_safe(options.enrich, has_vhdl, has_binds, has_cocotb, has_sdc)
+    reason = incremental_link_safe(options.enrich, has_vhdl, has_binds)
     if reason is None:
         store = SqliteStore(db_path)
         prior_ref_index = store.load_ref_index()
@@ -525,6 +521,7 @@ def _link_pass2(
             # from the DB (not a materialised graph) to keep the path bounded.
             changed = changed_target_names_bounded(db_path, irs, dirty_files)
             affected = {src for _, src, _ in affected_clean_refs(prior_ref_index, changed)}
+            affected |= _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)[0]
             report.incremental_link = True
             report.bounded_link = True
             report.affected_srcs = affected
@@ -540,11 +537,18 @@ def _link_pass2(
             prior_graph, _, _ = store.load()
             changed = changed_target_names(prior_graph, irs, dirty_files)
             affected = {src for _, src, _ in affected_clean_refs(prior_ref_index, changed)}
+            affected |= _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)[0]
             report.incremental_link = True
             report.affected_srcs = affected
             graph, ref_records = link_incremental(
                 irs, prior_graph, dirty_files, affected, warnings=report.warnings, root=root
             )
+            # Re-apply the design-wide SDC create_clock upgrade (#90). Every
+            # previously upgraded src was re-resolved above, so this both upgrades
+            # newly backed edges and leaves no-longer-backed ones un-upgraded; the
+            # srcs it touches join the scoped write (affected_srcs is a superset
+            # of the srcs whose edges may differ from the stored build).
+            report.affected_srcs = affected | apply_sdc_clock_evidence(graph)
             # Telemetry: refs re-resolved this run vs total (the #64 scoping
             # invariant). Mirrors link_incremental's own live-ref condition.
             report.refs_total = len(ref_records)
@@ -554,6 +558,56 @@ def _link_pass2(
             return graph, ref_records
     report.incremental_link_skipped = reason
     return link_graph(irs, warnings=report.warnings, root=root)
+
+
+def _script_live(
+    store: SqliteStore,
+    prior_ref_index: list[RefRecord],
+    irs: list[FileIR],
+    dirty_files: set[str],
+    discovered: list[DiscoveredFile] | None,
+    root: Path | None,
+) -> tuple[set[str], set[str]]:
+    """``(srcs, clean files)`` the incremental link re-resolves on every update
+    because flow scripts / cocotb tests depend on them across files (#90).
+
+    See :func:`hdl_kgraph.incremental.always_live_srcs`: every ref src in a
+    script unit, the generated FILE nodes a Perl ``GENERATED_FROM`` ref targets
+    (stored and fresh), and every CLOCKED_BY src an SDC ``create_clock``
+    upgraded (only a re-resolve recovers its un-upgraded confidence).
+    """
+    script_files = {
+        f.relpath
+        for f in (discovered or [])
+        if f.language in SCRIPT_LANGUAGES and f.skipped_reason is None
+    }
+    generated = [r.target_name for r in prior_ref_index if r.edge_kind is EdgeKind.GENERATED_FROM]
+    generated += [
+        ref.target_name
+        for ir in irs
+        if ir.path in dirty_files
+        for ref in ir.unresolved_refs
+        if ref.edge_kind is EdgeKind.GENERATED_FROM
+    ]
+    return always_live_srcs(
+        prior_ref_index,
+        script_files,
+        (canonical_file_target(t, root) for t in generated),
+        store.load_script_dependent_srcs(SDC_CLOCK_EVIDENCE),
+        dirty_files,
+    )
+
+
+def _refresh_sdc_clock_evidence_from_db(store: SqliteStore) -> None:
+    """After a bounded-link scoped write, re-apply the SDC ``create_clock``
+    CLOCKED_BY upgrade design-wide out-of-core (#90) — the partial graph cannot
+    run the whole-design alias analysis :func:`apply_sdc_clock_evidence` needs."""
+    from hdl_kgraph.storage.summaries import sdc_clock_evidence_sql
+
+    with store._connect() as conn:
+        store._check_version(conn)
+        updates = sdc_clock_evidence_sql(conn)
+    store.apply_edge_updates(updates)
 
 
 class _SelectiveLinkUnavailable(Exception):
@@ -610,8 +664,9 @@ def _selective_link(
 
     changed = changed_target_names_bounded(db_path, irs, dirty_files)
     affected_keys = affected_clean_refs(prior_ref_index, changed)
-    affected = {src for _, src, _ in affected_keys}
-    affected_files = {file for file, _, _ in affected_keys} & clean_set
+    live_srcs, live_files = _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)
+    affected = {src for _, src, _ in affected_keys} | live_srcs
+    affected_files = ({file for file, _, _ in affected_keys} | live_files) & clean_set
 
     # Decode just the affected clean units (the rest stay undecoded), then merge
     # them back with the dirty IRs in *discovery order*. The bounded linker uses
@@ -1190,6 +1245,9 @@ def _execute(
             # summary/count refresh below so they read the corrected edges.
             _refresh_test_covers_from_db(store)
         if report.bounded_link:
+            # The partial graph never saw the whole-design SDC clock upgrade; apply
+            # it to the written DB before the summaries below read CLOCKED_BY.
+            _refresh_sdc_clock_evidence_from_db(store)
             # Now the DB reflects the delta: recompute the whole-design summaries
             # out-of-core (M12.5 SQL scans) and read the graph counts back.
             _refresh_summaries_and_counts_from_db(store, report)
@@ -1400,24 +1458,7 @@ def run_update(
     # entire IR set never needs to be resident. Bind/config directives still need a
     # full re-link, so the path raises and we retry with the legacy full decode.
     has_vhdl = any(f.language is Language.VHDL for f in discovered)
-    # cocotb forces a full re-link (cross-file DUT resolution; see
-    # incremental_link_safe), so it must not take the selective-decode path that
-    # leaves clean units' IRs undecoded. Only *parsed* cocotb units count — a
-    # non-cocotb `.py` is skipped (``not_cocotb``).
-    has_cocotb = any(f.language is Language.PYTHON and f.skipped_reason is None for f in discovered)
-    # SDC (M10) forces a full re-link for the same reason as cocotb (cross-file
-    # CONSTRAINS resolution + design-wide CLOCKED_BY upgrade).
-    has_sdc = any(
-        f.language in (Language.TCL, Language.PERL, Language.SLN) and f.skipped_reason is None
-        for f in discovered
-    )
-    if (
-        options.bounded_link
-        and not options.enrich
-        and not has_vhdl
-        and not has_cocotb
-        and not has_sdc
-    ):
+    if options.bounded_link and not options.enrich and not has_vhdl:
         macro_all = store.load_macro_events()
         if not macro_all:
             return full_rebuild("no stored parse results")
