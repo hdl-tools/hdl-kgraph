@@ -61,6 +61,7 @@ from tree_sitter import Language as TSLanguage
 from tree_sitter import Node as TSNode
 from tree_sitter import Parser as TSParser
 
+from hdl_kgraph.graph import protocols
 from hdl_kgraph.ids import decl_node_id, file_node_id
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
@@ -783,6 +784,8 @@ class VhdlParser:
             walker = _Walker(ir, relpath, source, library)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
+            # #170: recognise protocol port groups from the unit's own ports.
+            protocols.annotate_ir(ir)
         except Exception as exc:  # defensive: a walker bug must not abort the build
             ir.record_parse_error(f"{relpath}: internal parser error ({exc})")
         return ir

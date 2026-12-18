@@ -65,6 +65,7 @@ from tree_sitter import Language as TSLanguage
 from tree_sitter import Node as TSNode
 from tree_sitter import Parser as TSParser
 
+from hdl_kgraph.graph import protocols
 from hdl_kgraph.ids import decl_node_id, file_node_id
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
@@ -1151,6 +1152,32 @@ class _Walker(_WalkerBase[_Scope]):
         if event is not None:
             self._clocking_event_refs(block, event)
 
+    def _on_modport(self, node: TSNode) -> None:
+        """``modport m(output a, b, input c)`` -> one MODPORT node per item.
+
+        ``attrs["ports"]`` lists ``{"name", "direction"}`` in declaration order
+        (a direction carries over to the following names, as in the LRM).
+        Clocking and task/function modport entries are not recorded. The
+        protocol recogniser (:mod:`hdl_kgraph.graph.protocols`) reads these
+        to confirm a port group and to assign per-modport roles.
+        """
+        for item in self._children(node, "modport_item"):
+            name = self._identifier(item)
+            if not name:
+                continue
+            ports: list[dict[str, str]] = []
+            for decl in self._children(item, "modport_ports_declaration"):
+                simple = self._child(decl, "modport_simple_ports_declaration")
+                if simple is None:
+                    continue
+                direction_node = self._child(simple, "port_direction")
+                direction = self._text(direction_node) if direction_node is not None else ""
+                for port in self._children(simple, "modport_simple_port"):
+                    port_name = self._identifier(port)
+                    if port_name:
+                        ports.append({"name": port_name, "direction": direction})
+            self._new_node(NodeKind.MODPORT, name, item, ports=ports)
+
     _DISPATCH = {
         "module_declaration": _on_design_unit,
         "interface_declaration": _on_design_unit,
@@ -1181,6 +1208,7 @@ class _Walker(_WalkerBase[_Scope]):
         "covergroup_declaration": _on_covergroup,
         "constraint_declaration": _on_constraint,
         "clocking_declaration": _on_clocking,
+        "modport_declaration": _on_modport,
     }
 
 
@@ -1240,6 +1268,8 @@ class SystemVerilogParser:
             walker = _Walker(ir, relpath, language, source, line_map)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
+            # #170: recognise protocol port groups from the unit's own ports.
+            protocols.annotate_ir(ir)
         except Exception as exc:  # defensive: a walker bug must not abort the build
             ir.record_parse_error(f"{relpath}: internal parser error ({exc})")
         return ir
