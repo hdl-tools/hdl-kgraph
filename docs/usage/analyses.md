@@ -12,6 +12,7 @@ hdl-kgraph query reset-tree        # async vs (heuristic) sync resets
 hdl-kgraph query drivers ready     # what drives signal 'ready' (--readers flips it)
 hdl-kgraph query uvm               # UVM components by role + TEST_COVERS links
 hdl-kgraph query power-domains     # UPF power domains, elements + strategies
+hdl-kgraph query protocols         # AXI/APB/AHB/valid-ready port groups + roles
 hdl-kgraph lint                    # unconnected ports, undriven/unread signals,
                                    #   dead modules, redundant parameter overrides
 hdl-kgraph metrics --communities   # fan-in/out, hubs/bridges, Louvain subsystems
@@ -47,6 +48,21 @@ graphml|gexf|json`).
   isolation/retention strategies — the power-intent analogue of the
   clock-domain report. A `.upf` element the design lacks (or the `.`
   design-root element) is reported unresolved rather than invented.
+- **Protocols** (`query protocols`, #170) are recognised from port-name
+  families, never from behaviour: `axi`/`axi-lite` (the `aw`/`w`/`b`/`ar`/`r`
+  channels sharing a prefix, `axi` when burst/ID signals are present), `apb`
+  (`psel`/`penable`/…), `ahb` (`htrans`/`haddr`/…) and `valid-ready` pairs
+  with opposite directions (AXI-Stream lands here). Each group becomes a
+  `PROTOCOL` node with a `SPEAKS_PROTOCOL` edge from its unit; the role comes
+  from directions (`awvalid`/`psel`/`htrans` out ⇒ master, `valid` out ⇒
+  source). Confidence: **0.4** partial (required signals missing, or handshake
+  directions unknown), **0.6** the complete required-signal set, **0.8**
+  complete *and* confirmed by a declared SV `modport` that lists every member
+  with consistent directions (an interface's per-modport roles are in
+  `modports`). `_i`/`_o`/`_in`/`_out` suffixes and `i_`/`o_` prefixes are
+  ignored. Not modelled: a module whose port is an interface *type*
+  (`axi_if.master m`) — follow the interface's own `PROTOCOL` node — and any
+  protocol whose signals do not follow these names.
 - **`lint` always exits 0**; it is a report, not a gate. Signal-level
   checks skip files with parse errors and implicit-net stubs so a finding
   is worth reading; confidences below 1.0 mark heuristics.

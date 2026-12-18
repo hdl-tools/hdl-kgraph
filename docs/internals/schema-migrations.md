@@ -48,6 +48,11 @@ already treats as optional:
   the incremental linker reads to find affected references) cannot be created
   empty — an empty index would silently produce a wrong graph. Such a transition
   is deliberately left unregistered, so it routes to a full rebuild.
+- ❌ `v9 → v10` (#170): SV `modport`s and the recognised `PROTOCOL` nodes /
+  `SPEAKS_PROTOCOL` edges are emitted in **pass 1**, so they live in the stored
+  per-file IR blobs. An older blob lacks them and a reused (clean) unit would
+  re-link without them, so only a re-parse is correct: the step is left
+  unregistered and every pre-v10 database routes to a full rebuild.
 
 ## IR-codec compatibility
 

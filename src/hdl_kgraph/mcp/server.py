@@ -165,6 +165,10 @@ def _power_domains_impl(g: nx.MultiDiGraph) -> dict[str, Any]:
     return summary.power_summary(g)
 
 
+def _protocols_impl(g: nx.MultiDiGraph) -> dict[str, Any]:
+    return summary.protocol_summary(g)
+
+
 def _validate_kinds(kinds: list[str] | None) -> list[NodeKind] | None:
     """Parse the ``search_nodes`` kind filter, with a helpful error on a typo."""
     if not kinds:
@@ -201,7 +205,7 @@ Start with mental_model() for a one-call overview of the design (read its
 
 
 def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
-    """Build the fastmcp server with all eleven tools over *db_path*.
+    """Build the fastmcp server with all twelve tools over *db_path*.
 
     When *token* is given, the HTTP transport requires it as a bearer token
     (clients send ``Authorization: Bearer <token>``); requests without it are
@@ -318,6 +322,14 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         """UPF power domains with their resolved element instances and
         isolation/retention/level-shifter strategies."""
         return ctx.run(lambda q: q.power_domains())
+
+    @mcp.tool
+    def protocols() -> dict[str, Any]:
+        """Bus/handshake protocols recognised from port-name families
+        (axi, axi-lite, apb, ahb, valid-ready) per module/entity/interface, with
+        role (master/slave/source/sink) and confidence: 0.4 partial, 0.6 complete
+        signal set, 0.8 confirmed by a declared SV modport. List capped at 100."""
+        return ctx.run(lambda q: q.protocols())
 
     @mcp.tool
     def search_nodes(

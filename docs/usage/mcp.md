@@ -141,7 +141,7 @@ case-insensitively everywhere.
 
 | Tool | Arguments | Answers |
 |---|---|---|
-| `mental_model` | `top`, `depth` (default 2), `max_nodes` (default 100), `max_items` (default 25) | **start here** — one call: `trust` (edge-confidence tiers, unresolved stubs, plain-language `warnings` such as a degraded CDC analysis or parse errors), file/graph shape, top-level units ranked by direct instances, a compact hierarchy under the main top (or `top`), condensed clock/reset/UVM/power summaries, and suggested `next` calls. Every list capped; never a full graph load (~3k tokens on a 28k-node design) |
+| `mental_model` | `top`, `depth` (default 2), `max_nodes` (default 100), `max_items` (default 25) | **start here** — one call: `trust` (edge-confidence tiers, unresolved stubs, plain-language `warnings` such as a degraded CDC analysis or parse errors), file/graph shape, top-level units ranked by direct instances, a compact hierarchy under the main top (or `top`), condensed clock/reset/UVM/power/protocol summaries, and suggested `next` calls. Every list capped; never a full graph load (~3k tokens on a 28k-node design) |
 | `find_module` | `name` (glob ok), `limit` | "is there a module called X?" — with port/parameter/instantiation counts |
 | `get_hierarchy` | `top`, `depth` (default 3), `max_nodes` (default 500) | top-level units, or the instance tree under `top` (depth- and node-capped, omissions reported) |
 | `who_instantiates` | `name`, `limit`, `offset` | every instantiation site of a unit |
@@ -151,6 +151,7 @@ case-insensitively everywhere.
 | `find_signal_drivers` | `signal`, `module`, `readers`, `limit`, `offset` | "what drives signal X in module Y?" (`readers=true` for the readers) |
 | `uvm_topology` | — | UVM components by role and testbench→DUT `TEST_COVERS` links |
 | `power_domains` | — | UPF power domains with their resolved element instances and isolation/retention/level-shifter strategies |
+| `protocols` | — | bus/handshake protocols recognised from port-name families per module/entity/interface — `axi`, `axi-lite`, `apb`, `ahb`, `valid-ready` — with role (`master`/`slave`/`source`/`sink`; per-modport roles on an SV interface), member ports, missing required signals and confidence (0.4 partial, 0.6 complete signal set, 0.8 confirmed by a declared modport). Counts exact, list capped at 100 |
 | `search_nodes` | `name` glob, `kinds` (e.g. `module`, `signal`, `class`), `file` glob, `limit`, `offset` | anything else — the general node search |
 
 ## Using the graph without MCP

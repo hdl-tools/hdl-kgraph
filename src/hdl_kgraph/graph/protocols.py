@@ -453,17 +453,29 @@ def _confirm_with_modports(
 # -- pass-1 IR annotation --------------------------------------------------------
 
 
-def _node_name(group: PortGroup, taken: set[str]) -> str:
-    stem = group.prefix.rstrip("_") or group.family
-    name = stem
-    if name in taken:
-        name = f"{stem}_{group.role}"
-    n = 2
-    while name in taken:
-        name = f"{stem}_{group.role}{n}"
-        n += 1
-    taken.add(name)
-    return name
+def _stem(group: PortGroup) -> str:
+    return group.prefix.rstrip("_") or group.family
+
+
+def _node_names(groups: list[PortGroup]) -> list[str]:
+    """Display names, unique within the unit: the prefix (or family when
+    unprefixed); every group sharing a stem gets its role appended, so a
+    pass-through stage reads ``valid-ready_sink``/``valid-ready_source``."""
+    counts: dict[str, int] = defaultdict(int)
+    for g in groups:
+        counts[_stem(g)] += 1
+    names: list[str] = []
+    taken: set[str] = set()
+    for g in groups:
+        stem = _stem(g)
+        name = stem if counts[stem] == 1 else f"{stem}_{g.role}"
+        candidate, n = name, 2
+        while candidate in taken:
+            candidate = f"{name}{n}"
+            n += 1
+        taken.add(candidate)
+        names.append(candidate)
+    return names
 
 
 def annotate_ir(ir: FileIR) -> None:
@@ -524,9 +536,7 @@ def annotate_ir(ir: FileIR) -> None:
             groups = [_confirm_with_modports(g, modports) for g in groups]
             for g in groups:
                 g.role = "interface"
-        taken: set[str] = set()
-        for g in groups:
-            name = _node_name(g, taken)
+        for g, name in zip(groups, _node_names(groups), strict=True):
             qualified = f"{unit.qualified_name or unit.name}.{name}"
             spans = [s.span for s in g.members.values()]
             evidence = "modport" if g.modports else "name"

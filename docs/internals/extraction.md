@@ -32,6 +32,14 @@
 - **Perl codegen scripts (M10):** `open()` of an HDL path → `REFERENCES_FILE`
   (read/write); a Verilog-emitting generator → `GENERATED_FROM` from the file it
   writes (see below)
+- **Interfaces / protocols (#170):** SV `modport`s → `MODPORT` nodes
+  (`attrs["ports"]`: name + direction); per-unit port groups matching the
+  `axi`/`axi-lite`/`apb`/`ahb`/`valid-ready` name families → `PROTOCOL` nodes
+  with a `SPEAKS_PROTOCOL` edge from the unit, recognised in pass 1 from the
+  unit's own ports (an interface's signals and modports). Confidence is a
+  classification tier: 0.4 partial, 0.6 complete required-signal set, 0.8
+  confirmed by a declared modport (see `graph/protocols.py` and
+  [analyses](../usage/analyses.md))
 - **SLN scenarios (M10):** Cadence Perspec `action`s and their `>`-invocations →
   `ACTION` nodes, `INVOKES` (same-file) and `TEST_COVERS` (design module/instance)
   edges (see below)

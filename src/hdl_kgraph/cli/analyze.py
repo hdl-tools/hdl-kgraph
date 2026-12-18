@@ -449,6 +449,9 @@ def _echo_mental_model(b: dict[str, Any]) -> None:
         f"uvm:      {u['component_count']} component(s), {u['test_covers_count']} test link(s)"
     )
     click.echo(f"power:    {b['power']['domain_count']} domain(s)")
+    pr = b["protocols"]
+    families = ", ".join(f"{f}: {n}" for f, n in pr["by_family"].items())
+    click.echo(f"protocols: {pr['protocol_count']}" + (f" ({families})" if families else ""))
 
 
 def _echo_tree(node: dict[str, Any], indent: str) -> None:
