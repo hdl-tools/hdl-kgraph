@@ -17,7 +17,7 @@ from typing import Any
 
 import networkx as nx
 
-from hdl_kgraph.graph import clocks, power, protocols, uvm
+from hdl_kgraph.graph import clocks, power, protocols, subsystems, uvm
 
 
 def jsonable(value: Any) -> Any:
@@ -193,6 +193,9 @@ BUILDERS = {
     "clock_domains": clock_summary,
     "power_domains": power_summary,
     "protocols": protocol_summary,
+    # #171: derived subsystems + their relations, persisted as a summary rather
+    # than SUBSYSTEM nodes / RELATES_TO edges (no schema bump; see the module).
+    "subsystems": subsystems.subsystem_summary,
     "uvm_topology": uvm_summary,
 }
 

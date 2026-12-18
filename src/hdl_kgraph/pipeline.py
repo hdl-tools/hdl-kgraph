@@ -673,6 +673,7 @@ def _refresh_summaries_and_counts_from_db(store: SqliteStore, report: BuildRepor
     """After a bounded-link scoped write, recompute the whole-design summaries
     out-of-core (M12.5 SQL scans) from the now-current DB and read back the graph
     counts — the bounded path never had the whole graph in memory to do either."""
+    from hdl_kgraph.storage.subsystems_sql import subsystem_summary_sql
     from hdl_kgraph.storage.summaries import (
         clock_summary_sql,
         power_summary_sql,
@@ -686,6 +687,7 @@ def _refresh_summaries_and_counts_from_db(store: SqliteStore, report: BuildRepor
             "clock_domains": json.dumps(clock_summary_sql(conn)),
             "power_domains": json.dumps(power_summary_sql(conn)),
             "protocols": json.dumps(protocol_summary_sql(conn)),
+            "subsystems": json.dumps(subsystem_summary_sql(conn)),
             "uvm_topology": json.dumps(uvm_summary_sql(conn)),
         }
     store.save_summaries(summaries)

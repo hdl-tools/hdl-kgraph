@@ -42,6 +42,12 @@ from hdl_kgraph.storage.sqlite_store import (
 #: historically 999). Chunk ``IN (...)`` id lists well under that.
 _IN_CHUNK = 800
 
+#: Page-size ceiling of the paged readers (mirrors ``mcp.server.MAX_LIMIT``).
+_MAX_PAGE_LIMIT = 500
+
+#: Relations returned alongside one page of ``subsystems_page``.
+MAX_PAGE_RELATIONS = 100
+
 #: Hierarchy roots and instantiable units, mirroring :mod:`analysis`.
 _HIERARCHY_ROOT_KINDS = (NodeKind.MODULE.value, NodeKind.ENTITY.value)
 _INSTANTIABLE_KINDS = tuple(k.value for k in analysis.INSTANTIABLE_KINDS)
@@ -467,6 +473,50 @@ class GraphQuery:
         with self._store._connect() as conn:
             self._store._check_version(conn)
             return summaries.protocol_summary_sql(conn)
+
+    def subsystems(self) -> dict[str, Any]:
+        """The ``subsystems`` payload (#171): the persisted summary when present,
+        else the bounded structural scan
+        (:func:`hdl_kgraph.storage.subsystems_sql.subsystem_summary_sql`,
+        byte-identical to the build-time NetworkX path)."""
+        import json
+
+        from hdl_kgraph.storage.subsystems_sql import subsystem_summary_sql
+
+        payload = self._store.load_summary("subsystems")
+        if payload is not None:
+            return dict(json.loads(payload))
+        with self._store._connect() as conn:
+            self._store._check_version(conn)
+            return subsystem_summary_sql(conn)
+
+    def subsystems_page(self, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        """The MCP/``tools`` ``subsystems`` response: the exact counts, one
+        ``{total, offset, count, truncated, items}`` page of subsystems, and the
+        relations touching that page (strongest first, capped at
+        :data:`MAX_PAGE_RELATIONS`)."""
+        from hdl_kgraph.cli.render import page
+
+        payload = self.subsystems()
+        envelope = page(payload["subsystems"], limit, offset, _MAX_PAGE_LIMIT)
+        ids = {item["id"] for item in envelope["items"]}
+        touching = [r for r in payload["relations"] if r["a"] in ids or r["b"] in ids]
+        shown = touching[:MAX_PAGE_RELATIONS]
+        return {
+            "method": payload["method"],
+            "subsystem_count": payload["subsystem_count"],
+            "top_count": payload["top_count"],
+            "relation_count": payload["relation_count"],
+            "by_kind": payload["by_kind"],
+            "high_fanout_skipped": payload["high_fanout_skipped"],
+            **envelope,
+            "relations": {
+                "total": len(touching),
+                "count": len(shown),
+                "truncated": len(touching) > len(shown),
+                "items": shown,
+            },
+        }
 
     def mental_model(
         self,

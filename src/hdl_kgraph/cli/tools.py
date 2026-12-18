@@ -179,6 +179,16 @@ def protocols_cmd(db_path: Path | None) -> None:
     _run(q.protocols)
 
 
+@tools.command("subsystems")
+@_db_option
+@click.option("--limit", type=int, default=50, help="Max subsystems to return [default: 50].")
+@click.option("--offset", type=int, default=0, help="Pagination offset [default: 0].")
+def subsystems_cmd(db_path: Path | None, limit: int, offset: int) -> None:
+    """Subsystems (direct children of the tops) and their relations (#171)."""
+    q = _query(db_path)
+    _run(lambda: q.subsystems_page(limit, offset))
+
+
 @tools.command("search-nodes")
 @click.argument("name", default="*")
 @_db_option

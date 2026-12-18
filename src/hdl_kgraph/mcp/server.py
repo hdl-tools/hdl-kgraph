@@ -205,7 +205,7 @@ Start with mental_model() for a one-call overview of the design (read its
 
 
 def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
-    """Build the fastmcp server with all twelve tools over *db_path*.
+    """Build the fastmcp server with all thirteen tools over *db_path*.
 
     When *token* is given, the HTTP transport requires it as a bearer token
     (clients send ``Authorization: Bearer <token>``); requests without it are
@@ -236,7 +236,8 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
     ) -> dict[str, Any]:
         """One-call overview of the whole design: trust header (edge confidence,
         unresolved stubs, warnings), file/graph shape, top-level units, the
-        hierarchy below the main top (or `top`), and condensed clock/reset/UVM/
+        hierarchy below the main top (or `top`), condensed subsystems with their
+        strongest relations, and condensed clock/reset/UVM/
         power summaries. Call this FIRST to orient yourself, read `trust.warnings`
         before relying on the rest, then drill down with the specific tools listed
         in `next`. Every list is capped at `max_items`; the tree at `max_nodes`."""
@@ -330,6 +331,22 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         role (master/slave/source/sink) and confidence: 0.4 partial, 0.6 complete
         signal set, 0.8 confirmed by a declared SV modport. List capped at 100."""
         return ctx.run(lambda q: q.protocols())
+
+    @mcp.tool
+    def subsystems(limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        """The design's subsystems — each direct child instance of a top-level
+        unit (`top/instance`), with the unit it instantiates and its sub-tree size
+        (`unit_count` distinct units, `instance_count` elaborated instances,
+        `depth`) — and the relations between sibling subsystems: `connected`
+        (share a data net in the parent), `shared_clock` / `shared_reset` (bound
+        to the same clock/reset net), `shared_protocol` (both speak the same
+        protocol family). Relation `confidence` is the strongest evidence, each
+        evidence the min of the edges it comes from (1.0 named binding, 0.8 `.*`
+        binding; protocols 0.4/0.6/0.8); `weight` counts shared nets/families.
+        Derived from the hierarchy (deterministic), not from clustering. Pages
+        subsystems with `limit`/`offset`; `relations` are those touching the
+        page, strongest first (capped at 100)."""
+        return ctx.run(lambda q: q.subsystems_page(limit, offset))
 
     @mcp.tool
     def search_nodes(

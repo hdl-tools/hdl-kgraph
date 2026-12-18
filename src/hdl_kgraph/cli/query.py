@@ -387,6 +387,55 @@ def protocols_cmd(db_path: Path | None, as_json: bool) -> None:
         click.echo(f"... {payload['protocol_count'] - shown} more (use --json for counts)")
 
 
+@query.command("subsystems")
+@_db_option
+@_json_option
+def subsystems_cmd(db_path: Path | None, as_json: bool) -> None:
+    """Report the design's subsystems and how they relate.
+
+    A subsystem is a direct child instance of a top-level unit, sized by its
+    sub-tree; relations between siblings are ``connected`` (shared data net),
+    ``shared_clock``/``shared_reset`` (bound to the same clock/reset net) and
+    ``shared_protocol`` (same protocol family), with confidence and weight.
+    Answered from the persisted summary or a bounded structural scan.
+    """
+    try:
+        payload = _query(db_path).subsystems()
+    except SchemaVersionError as exc:
+        raise CliError(str(exc)) from exc
+    if as_json:
+        _emit_json(payload)
+        return
+    subs = payload["subsystems"]
+    if not subs:
+        click.echo("no subsystems (no top-level unit instantiates a module or entity)")
+        return
+    for s in subs:
+        flag = " [?]" if s["unresolved"] else ""
+        click.echo(
+            f"{s['id']:32} {s['unit']}{flag}  units={s['unit_count']} "
+            f"instances={s['instance_count']} depth={s['depth']} "
+            f"relations={s['relation_count']}  {s['file']}:{s['line']}"
+        )
+    if payload["relations"]:
+        click.echo("relations:")
+    for r in payload["relations"]:
+        via = ", ".join(r["via"])
+        click.echo(
+            f"  {r['a']} -- {r['b']}  {r['kind']} x{r['weight']} [{r['confidence']}]  via {via}"
+        )
+    if payload["truncated"]:
+        click.echo(
+            f"... lists capped: {payload['subsystem_count']} subsystem(s), "
+            f"{payload['relation_count']} relation(s) in total"
+        )
+    if payload["high_fanout_skipped"]:
+        click.echo(
+            f"({payload['high_fanout_skipped']} net(s)/famil(ies) shared by too many "
+            "subsystems were not expanded into pairwise relations)"
+        )
+
+
 @query.command("unresolved")
 @_db_option
 @_json_option
