@@ -38,7 +38,7 @@ from typing import Any
 import networkx as nx
 
 from hdl_kgraph.graph import clocks, summary, uvm
-from hdl_kgraph.schema import Edge, EdgeKind, NodeKind
+from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
     EDGE_COLUMNS,
     NODE_COLUMNS,
@@ -199,6 +199,44 @@ def test_covers_sql(conn: sqlite3.Connection) -> list[Edge]:
         ):
             add_node_row(graph, row)
     return uvm.derive_test_covers(graph)
+
+
+def sdc_clock_evidence_sql(conn: sqlite3.Connection) -> list[tuple[int, float, str]]:
+    """``(edge rowid, confidence, attrs JSON)`` updates that apply the SDC
+    ``create_clock`` CLOCKED_BY upgrade out-of-core (#90).
+
+    The SQL twin of :func:`hdl_kgraph.graph.clocks.apply_sdc_clock_evidence`, for
+    the bounded incremental re-link, whose partial graph cannot run the
+    whole-design alias analysis. The incremental linker re-resolves every
+    previously upgraded CLOCKED_BY src, so after the scoped write each stored
+    CLOCKED_BY edge holds its un-upgraded confidence or is already at 1.0;
+    applying this to the DB therefore yields exactly what a full build stores.
+    Returns nothing (and runs no alias scan) when no ``create_clock`` constrains a
+    port/signal.
+    """
+    has_clock = conn.execute(
+        "SELECT 1 FROM edges e JOIN nodes n ON n.id = e.src "
+        "WHERE e.kind = ? AND n.kind = ? LIMIT 1",
+        (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
+    ).fetchone()
+    if has_clock is None:
+        return []
+    uf = _alias_uf(conn)
+    roots, _names = _sdc_clock_roots(conn, uf.find)
+    backed: set[str] = set().union(*roots.values()) if roots else set()
+    if not backed:
+        return []
+    updates: list[tuple[int, float, str]] = []
+    for rowid, dst, attrs in conn.execute(
+        "SELECT rowid, dst, attrs FROM edges WHERE kind = ? AND confidence < ?",
+        (EdgeKind.CLOCKED_BY.value, CONFIDENCE_RESOLVED),
+    ):
+        if uf.find(dst) in backed:
+            upgraded = {**json.loads(attrs), "evidence": clocks.SDC_CLOCK_EVIDENCE}
+            updates.append(
+                (rowid, CONFIDENCE_RESOLVED, json.dumps(upgraded, sort_keys=True, default=list))
+            )
+    return updates
 
 
 # --------------------------------------------------------------------------- #

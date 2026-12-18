@@ -75,7 +75,7 @@ import fnmatch
 import os
 import re
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -352,6 +352,40 @@ def add_or_upgrade_edge(g: nx.MultiDiGraph, edge: Edge, *, upgrade: bool = True)
                 return True
     _add_edge(g, edge)
     return False
+
+
+def canonical_file_target(target: str, root: Path | None) -> str:
+    """Map a file-ref target onto the build-root relpath keyspace (#164).
+
+    Relative targets are already normalized by the parser. An *absolute*
+    target inside the build root is relativized so it binds to the real
+    FILE node (whose id is ``file:{relpath}``); an out-of-tree absolute (or
+    when no root is known) is returned verbatim, so it still resolves to an
+    ``unresolved:file:`` stub — the prior behavior.
+
+    Absoluteness is judged with the platform-native ``os.path.isabs`` so a
+    Windows drive path (``D:/proj/top.v``) — which ``posixpath`` does not
+    treat as absolute — is canonicalized too, not just POSIX ``/...`` paths.
+    """
+    if root is None or not os.path.isabs(target):
+        return target
+    path = Path(target)
+    if within_root(path, root):
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    return target
+
+
+def _definition_items(
+    definitions: Any, kinds: set[NodeKind]
+) -> Iterable[tuple[tuple[NodeKind, str], list[str]]]:
+    """``((kind, name), ids)`` for every definition of *kinds* — the glob scan.
+
+    The memory-bounded linker (#119) backs ``definitions`` with a lazy SQL index
+    that cannot be iterated whole; it exposes ``items_for_kinds`` instead.
+    """
+    if isinstance(definitions, dict):
+        return [(key, ids) for key, ids in definitions.items() if key[0] in kinds]
+    return definitions.items_for_kinds(kinds)
 
 
 class _Linker:
@@ -869,10 +903,9 @@ class _Linker:
 
     def _glob_targets(self, kinds: tuple[NodeKind, ...], pattern: str) -> list[str]:
         """Definition ids of *kinds* whose name matches the SDC glob *pattern*."""
-        wanted = set(kinds)
         out: list[str] = []
-        for (kind, name), ids in self.definitions.items():
-            if kind in wanted and fnmatch.fnmatchcase(name, pattern):
+        for (_kind, name), ids in _definition_items(self.definitions, set(kinds)):
+            if fnmatch.fnmatchcase(name, pattern):
                 out.extend(ids)
         return out
 
@@ -905,24 +938,9 @@ class _Linker:
             self._emit(ref, target, confidence)
 
     def _canonical_file_target(self, target: str) -> str:
-        """Map a file-ref target onto the build-root relpath keyspace (#164).
-
-        Relative targets are already normalized by the parser. An *absolute*
-        target inside the build root is relativized so it binds to the real
-        FILE node (whose id is ``file:{relpath}``); an out-of-tree absolute (or
-        when no root is known) is returned verbatim, so it still resolves to an
-        ``unresolved:file:`` stub — the prior behavior.
-
-        Absoluteness is judged with the platform-native ``os.path.isabs`` so a
-        Windows drive path (``D:/proj/top.v``) — which ``posixpath`` does not
-        treat as absolute — is canonicalized too, not just POSIX ``/...`` paths.
-        """
-        if self.root is None or not os.path.isabs(target):
-            return target
-        path = Path(target)
-        if within_root(path, self.root):
-            return path.resolve().relative_to(self.root.resolve()).as_posix()
-        return target
+        """Map a file-ref target onto the build-root relpath keyspace (#164);
+        see :func:`canonical_file_target`."""
+        return canonical_file_target(target, self.root)
 
     def _resolve_file_ref(self, ref: UnresolvedRef) -> None:
         """Resolve a script file reference (M10) to a FILE node by relpath.
@@ -1219,6 +1237,10 @@ def link_incremental(
         for u, v, k, d in prior_graph.edges(keys=True, data=True)
         if d["kind"] is EdgeKind.TEST_COVERS
         or (d["kind"] in _PASS2_EDGE_KINDS and u in affected_srcs)
+        # GENERATED_FROM is emitted reversed (generated file -> script), so a
+        # re-resolved script's edge is keyed by its *dst*; a stub generated-file
+        # src is never in affected_srcs (#90).
+        or (d["kind"] is EdgeKind.GENERATED_FROM and v in affected_srcs)
     ]
     prior_graph.remove_edges_from(stale_edges)
 
@@ -1328,17 +1350,16 @@ def _gc_orphan_stubs(graph: nx.MultiDiGraph) -> None:
 
     keep: set[str] = set()
     pending = [n for n in stubs if _anchored(n)]
-    while pending:  # a kept stub keeps its DECLARES parent/children (hosting chain)
+    # A kept stub keeps its DECLARES *parent* (the hosting chain up to a stub
+    # module), never its children: a full build only materializes a stub child
+    # (``_stub_child``) for a ref that resolves to it, so a stub port whose last
+    # binding went away must go even while its stub module is still instantiated.
+    while pending:
         node_id = pending.pop()
         if node_id in keep:
             continue
         keep.add(node_id)
-        for u, v, d in (
-            *graph.in_edges(node_id, data=True),
-            *graph.out_edges(node_id, data=True),
-        ):
-            if d["kind"] is EdgeKind.DECLARES:
-                other = u if v == node_id else v
-                if other in stubs and other not in keep:
-                    pending.append(other)
+        for u, _v, d in graph.in_edges(node_id, data=True):
+            if d["kind"] is EdgeKind.DECLARES and u in stubs and u not in keep:
+                pending.append(u)
     graph.remove_nodes_from(stubs - keep)

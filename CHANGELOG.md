@@ -11,6 +11,12 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **Incremental `update` left an orphaned stub port behind.** When a stub
+  module's stub port lost its last binding while the stub module itself stayed
+  instantiated, stub GC kept the port alive through its stub parent, so the
+  incremental graph differed from a full build. GC now keeps a stub's DECLARES
+  parent, never its children. Found by the new flow-script fuzz (#90).
+
 - **Multi-instance clock aliasing reported zero CDC suspects instead of
   admitting it could not tell.** A module has one node per formal port, shared
   by every instance of it, so instantiating it twice with different actuals
@@ -82,6 +88,24 @@ the major version, and schema changes ship with a migration.
   elaboration.
 
 ### Changed
+
+- **`update` no longer falls back to a full re-link just because the design
+  contains flow scripts or cocotb tests** (part of #90). Any parsed SDC/XDC,
+  UPF, Tcl flow script, Perl generator, SLN scenario or cocotb test used to
+  force a full (still parse-incremental) re-link on every update — and since
+  almost every real tree carries at least one Tcl/SDC script, the incremental
+  link rarely ran. Those units' refs are now re-resolved on every incremental
+  update (they are few next to the HDL refs), a Perl generator's reversed
+  `GENERATED_FROM` edge is re-emitted from the generated file's side, cocotb/SLN
+  `TEST_COVERS` edges survive the out-of-core `TEST_COVERS` refresh, and the
+  SDC `create_clock` CLOCKED_BY upgrade is recomputed design-wide after the link
+  (previously upgraded srcs are re-resolved so a lost upgrade is dropped). On a
+  2000-file corpus with an SDC/UPF/Tcl/Perl set, a one-file `update` goes from
+  1.89 s to 1.00 s (8000 files: 9.5 s to 4.8 s, peak RSS 575 MB to 390 MB).
+  VHDL, VHDL configurations and `--enrich` still fall back, with
+  `incremental_link_skipped` naming the reason. The byte-identical gate now
+  covers a flow-script corpus (edit matrix + fuzz, both link paths) and asserts
+  the incremental path is taken.
 
 - `clock_domains` now reports **where each domain's clock net is declared**
   (`qualified_name`, `file`, `line`). Domains are keyed by alias-root but were
