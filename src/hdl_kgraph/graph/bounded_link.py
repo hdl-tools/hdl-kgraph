@@ -226,6 +226,8 @@ def _merge_stub_neighbourhood(
                 continue
             if ek in _PASS2_EDGE_KINDS and s in affected_srcs:
                 continue  # re-resolved into the graph already
+            if ek is EdgeKind.GENERATED_FROM and d in affected_srcs:
+                continue  # reversed script edge (stub -> script): re-resolved too (#90)
             _ensure_node(conn, graph, s)
             _ensure_node(conn, graph, d)
             if not _has_exact_edge(graph, s, d, ek, conf, json.loads(attrs)):
@@ -339,6 +341,9 @@ class _LazyDefs:
         self._conn, self._dirty, self._ci = conn, dirty, ci
         self._overlay: dict[tuple[NodeKind, str], list[str]] = defaultdict(list)
         self._cache: dict[tuple[NodeKind, str], list[str]] = {}
+        self._kind_cache: dict[
+            frozenset[NodeKind], defaultdict[tuple[NodeKind, str], list[str]]
+        ] = {}
 
     def _sql(self, key: tuple[NodeKind, str]) -> list[str]:
         if key in self._cache:
@@ -361,6 +366,31 @@ class _LazyDefs:
     def get(self, key: tuple[NodeKind, str], default: Any = ()) -> Any:
         merged = [*self._sql(key), *self._overlay.get(key, [])]
         return merged if merged else default
+
+    def items_for_kinds(self, kinds: set[NodeKind]) -> list[tuple[tuple[NodeKind, str], list[str]]]:
+        """Every ``((kind, name), ids)`` of *kinds* — the SDC glob scan (#90).
+
+        One ``idx_nodes_kind_name`` range scan per kind set (cached), merged with
+        the spliced dirty overlay, mirroring what :meth:`get` returns per key."""
+        cache_key = frozenset(kinds)
+        base = self._kind_cache.get(cache_key)
+        if base is None:
+            base = defaultdict(list)
+            placeholders = ", ".join("?" for _ in kinds)
+            col = "lower(name)" if self._ci else "name"
+            for nid, kind, name, file, attrs in self._conn.execute(
+                f"SELECT id, kind, {col}, file, attrs FROM nodes WHERE kind IN ({placeholders})",
+                tuple(k.value for k in kinds),
+            ):
+                if file in self._dirty or json.loads(attrs).get("unresolved"):
+                    continue
+                base[(NodeKind(kind), name)].append(nid)
+            self._kind_cache[cache_key] = base
+        merged: dict[tuple[NodeKind, str], list[str]] = {k: list(v) for k, v in base.items()}
+        for key, ids in self._overlay.items():
+            if key[0] in kinds and ids:
+                merged.setdefault(key, []).extend(ids)
+        return list(merged.items())
 
     def __getitem__(self, key: tuple[NodeKind, str]) -> list[str]:
         return self._overlay[key]  # append target for spliced dirty defs

@@ -837,10 +837,19 @@ class SqliteStore:
         (which is whole-graph), so the bounded ``update`` path re-derives the full
         set out-of-core (``summaries.test_covers_sql``) and reconciles it here.
         A full replace is byte-identical — the equivalence gate compares the
-        *set* of loaded edges — and bounded by the small TEST_COVERS count."""
+        *set* of loaded edges — and bounded by the small TEST_COVERS count.
+
+        Only the *derived* set is replaced: cocotb tests and SLN scenarios emit
+        TEST_COVERS through ordinary ref resolution (``attrs.cocotb`` /
+        ``attrs.sln``), which the incremental linker re-resolves itself (#90)."""
         conn = sqlite3.connect(self.db_path)
         try:
-            conn.execute("DELETE FROM edges WHERE kind = ?", (EdgeKind.TEST_COVERS.value,))
+            conn.execute(
+                "DELETE FROM edges WHERE kind = ? "
+                "AND json_extract(attrs, '$.cocotb') IS NULL "
+                "AND json_extract(attrs, '$.sln') IS NULL",
+                (EdgeKind.TEST_COVERS.value,),
+            )
             conn.executemany(
                 "INSERT INTO edges VALUES (?, ?, ?, ?, ?)",
                 [
@@ -853,6 +862,40 @@ class SqliteStore:
             conn.commit()
         finally:
             conn.close()
+
+    def apply_edge_updates(self, updates: list[tuple[int, float, str]]) -> None:
+        """Rewrite ``(rowid, confidence, attrs JSON)`` of existing edges in one
+        transaction — the bounded path's SDC clock-evidence upgrade (#90)."""
+        if not updates:
+            return
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.executemany(
+                "UPDATE edges SET confidence = ?, attrs = ? WHERE rowid = ?",
+                [(conf, attrs, rowid) for rowid, conf, attrs in updates],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def load_script_dependent_srcs(self, clock_evidence: str) -> set[tuple[str, str]]:
+        """Srcs of the stored edges a script-aware incremental link must re-resolve
+        (#90), in one scan: every ``GENERATED_FROM`` src (the generated file, the
+        edge being emitted reversed) and every CLOCKED_BY src an SDC
+        ``create_clock`` upgraded (``attrs.evidence == clock_evidence``), whose
+        un-upgraded confidence only a re-resolve can recover. Returns
+        ``(src, owning file)`` pairs (``''`` for a fileless stub)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return {
+                (src, file)
+                for src, file in conn.execute(
+                    "SELECT DISTINCT e.src, n.file FROM edges e JOIN nodes n ON n.id = e.src "
+                    "WHERE e.kind = ? "
+                    "OR (e.kind = ? AND json_extract(e.attrs, '$.evidence') = ?)",
+                    (EdgeKind.GENERATED_FROM.value, EdgeKind.CLOCKED_BY.value, clock_evidence),
+                )
+            }
 
     def graph_counts(self) -> tuple[int, int, int]:
         """``(nodes, edges, unresolved_nodes)`` from the live DB without loading

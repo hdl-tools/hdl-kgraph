@@ -57,6 +57,9 @@ import networkx as nx
 
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, NodeKind
 
+#: ``attrs["evidence"]`` stamped on a CLOCKED_BY edge an SDC ``create_clock`` upgraded.
+SDC_CLOCK_EVIDENCE = "sdc_create_clock"
+
 
 @dataclass(frozen=True)
 class AliasCollapse:
@@ -261,25 +264,29 @@ def _clock_net_roots(g: nx.MultiDiGraph, uf: _UnionFind) -> dict[str, set[str]]:
     return roots
 
 
-def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> None:
+def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
     """Upgrade CLOCKED_BY confidence to 1.0 for clocks an SDC ``create_clock`` names.
 
     SDC ``create_clock`` is authoritative clock evidence (ROADMAP M10): every
     CLOCKED_BY edge whose clock target shares an alias-root with a ``create_clock``
     net is promoted from the M5 name heuristic (0.4) to 1.0 and stamped
     ``attrs["evidence"] = "sdc_create_clock"``. Mutates *g* in place; a no-op when
-    no SDC clocks are present, so it is safe to call on every link.
+    no SDC clocks are present, so it is safe to call on every link. Returns the
+    srcs whose edges it upgraded (the incremental write must reconcile them, #90).
     """
     uf = net_aliases(g)
     backed: set[str] = set()
     for nets in _clock_net_roots(g, uf).values():
         backed |= nets
+    upgraded: set[str] = set()
     if not backed:
-        return
-    for _src, clock, data in _edges(g, EdgeKind.CLOCKED_BY):
+        return upgraded
+    for src, clock, data in _edges(g, EdgeKind.CLOCKED_BY):
         if uf.find(clock) in backed and data["confidence"] < CONFIDENCE_RESOLVED:
             data["confidence"] = CONFIDENCE_RESOLVED
-            data["attrs"] = {**data["attrs"], "evidence": "sdc_create_clock"}
+            data["attrs"] = {**data["attrs"], "evidence": SDC_CLOCK_EVIDENCE}
+            upgraded.add(src)
+    return upgraded
 
 
 def _declared_safe_crossings(

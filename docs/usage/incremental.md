@@ -21,6 +21,24 @@ memory-bounded by default: it re-resolves the dirty closure straight from SQLite
 graph, so neither the read nor the write scales with the design — see
 [scalability.md](../scale/scalability.md).
 
+### When the link is not incremental
+
+The parse is always incremental; the pass-2 *link* re-resolves only the dirty
+closure except in these cases, which still re-link the whole design (the
+reason is reported as `incremental_link_skipped` in the build report):
+
+- the design contains **VHDL** (library/architecture scoping is not modeled yet);
+- it contains VHDL **configuration** bindings;
+- the build is **enriched** (`--enrich`).
+
+Flow scripts and test benches do **not** force a full re-link (#90). SDC/XDC,
+UPF, Tcl flow scripts, Perl generators, SLN scenarios and cocotb tests resolve
+their references across files (to ports, instances, files, the DUT), so their
+refs are simply re-resolved on every incremental update — they are few next to
+the HDL references. The SDC `create_clock` upgrade of CLOCKED_BY confidence is
+re-applied design-wide after the link, so it stays exactly what a full build
+computes.
+
 A change to the effective build inputs (defines, incdirs, filelists,
 library map) falls back to a full rebuild automatically, as does a database
 written by an older schema version — there is no in-place migration,
