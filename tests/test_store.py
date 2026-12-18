@@ -13,11 +13,14 @@ from hdl_kgraph.graph.builder import build_graph
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
+    _MIGRATIONS,
     SCHEMA_VERSION,
     FileMeta,
     SchemaVersionError,
     SqliteStore,
     StoredUnit,
+    _migrate_7_to_8,
+    _migrate_8_to_9,
 )
 
 
@@ -164,7 +167,7 @@ def test_schema_version_mismatch_raises(store) -> None:
 def test_old_database_is_refused(store) -> None:
     """``load()`` never migrates: an older (v7) database is refused with the
     rebuild message, whatever ladder path ``migrate()`` might have taken."""
-    assert SCHEMA_VERSION == "9"
+    assert SCHEMA_VERSION == "10"
     sqlite_store, _, _ = store
     with sqlite3.connect(sqlite_store.db_path) as conn:
         conn.execute("UPDATE meta SET value = '7' WHERE key = 'schema_version'")
@@ -416,24 +419,23 @@ def _downgrade_to_v7(db_path: Path) -> None:
         conn.execute("DELETE FROM meta WHERE key = 'ir_codec_version'")
 
 
-def test_migrate_v7_to_v8_in_place(store) -> None:
-    """A registered, IR-compatible step upgrades in place — no full reparse."""
-    assert SCHEMA_VERSION == "9"
+def _set_version(db_path: Path, version: str) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (version,))
+
+
+def test_migrate_v7_to_v8_step_creates_the_summaries_table(store) -> None:
+    """The registered v7 -> v8 step is still sound on its own (additive DDL)."""
     sqlite_store, _, _ = store
     _downgrade_to_v7(sqlite_store.db_path)
-
-    assert sqlite_store.migrate() == "migrated"
-
-    # The database is current again, the summaries table is back (empty, so the
-    # reader falls back to on-the-fly computation), and load() no longer raises.
-    _, _, meta = sqlite_store.load()
-    assert meta["schema_version"] == SCHEMA_VERSION
-    assert meta["ir_codec_version"]  # stamped by the migration
-    assert sqlite_store.load_summary("clock_domains") is None
+    with sqlite3.connect(sqlite_store.db_path) as conn:
+        _migrate_7_to_8(conn)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+    assert "summaries" in tables
 
 
-def test_migrate_v8_to_v9_drops_the_stale_clock_summary(store) -> None:
-    """v8 payloads predate ``cdc_analysis``; the row must go, not be trusted.
+def test_migrate_v8_to_v9_step_drops_the_stale_clock_summary(store) -> None:
+    """v8 payloads predate ``cdc_analysis``; the step deletes the row, not trusts it.
 
     A retained v8 blob would report a collapsed design as ``complete`` once a
     reader defaults the missing status — the false clean bill #176 removes.
@@ -441,14 +443,25 @@ def test_migrate_v8_to_v9_drops_the_stale_clock_summary(store) -> None:
     sqlite_store, _, _ = store
     sqlite_store.save_summaries({"clock_domains": json.dumps({"domains": []})})
     with sqlite3.connect(sqlite_store.db_path) as conn:
-        conn.execute("UPDATE meta SET value = '8' WHERE key = 'schema_version'")
-
-    assert sqlite_store.migrate() == "migrated"
-
-    # Gone, so the reader recomputes it out-of-core with the new fields.
+        _migrate_8_to_9(conn)
     assert sqlite_store.load_summary("clock_domains") is None
-    _, _, meta = sqlite_store.load()
-    assert meta["schema_version"] == SCHEMA_VERSION
+
+
+@pytest.mark.parametrize("version", ["7", "8", "9"])
+def test_migrate_pre_v10_requests_rebuild(store, version: str) -> None:
+    """v10 (#170) added MODPORT/PROTOCOL nodes to the *pass-1 IR*. Stored IR
+    blobs from an older build lack them, so no DDL step can bring the database
+    forward: the ladder has a deliberate 9 -> 10 gap and every older database
+    routes to a full rebuild (left untouched until then)."""
+    assert "9" not in _MIGRATIONS
+    sqlite_store, _, _ = store
+    if version == "7":
+        _downgrade_to_v7(sqlite_store.db_path)
+    else:
+        _set_version(sqlite_store.db_path, version)
+    assert sqlite_store.migrate() == "rebuild"
+    with pytest.raises(SchemaVersionError):
+        sqlite_store.load()
 
 
 def test_migrate_current_database_is_a_noop(store) -> None:

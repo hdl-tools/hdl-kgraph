@@ -161,6 +161,32 @@ def power_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
     return summary.power_summary(graph)
 
 
+def protocol_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
+    """The ``protocols`` tool payload (#170) from SQLite.
+
+    Byte-identical to :func:`hdl_kgraph.graph.summary.protocol_summary`, but
+    bounded: it hydrates only PROTOCOL nodes, their SPEAKS_PROTOCOL edges and
+    the speaking units, then runs the same report function on that subgraph.
+    """
+    graph = nx.MultiDiGraph()
+    for row in conn.execute(
+        f"SELECT {NODE_COLUMNS} FROM nodes WHERE kind = ?", (NodeKind.PROTOCOL.value,)
+    ):
+        add_node_row(graph, row)
+    for row in conn.execute(
+        f"SELECT {EDGE_COLUMNS} FROM edges WHERE kind = ?", (EdgeKind.SPEAKS_PROTOCOL.value,)
+    ):
+        add_edge_row(graph, row)
+    missing = {n for n in graph.nodes if "kind" not in graph.nodes[n]}
+    for chunk in _chunks(missing):
+        placeholders = ", ".join("?" for _ in chunk)
+        for row in conn.execute(
+            f"SELECT {NODE_COLUMNS} FROM nodes WHERE id IN ({placeholders})", chunk
+        ):
+            add_node_row(graph, row)
+    return summary.protocol_summary(graph)
+
+
 def test_covers_sql(conn: sqlite3.Connection) -> list[Edge]:
     """Re-derive the whole TEST_COVERS edge set out-of-core, byte-identically.
 

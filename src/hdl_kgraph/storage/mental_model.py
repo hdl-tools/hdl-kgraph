@@ -118,6 +118,7 @@ def build_mental_model(
     resets = _reset_section(q.reset_tree(), max_items)
     uvm = _uvm_section(q.uvm_topology())
     power = _power_section(q.power_domains(), max_items)
+    protocols = _protocol_section(q.protocols(), max_items)
 
     trust = {
         "edge_confidence": confidence,
@@ -138,6 +139,7 @@ def build_mental_model(
         "resets": resets,
         "uvm": uvm,
         "power": power,
+        "protocols": protocols,
         "next": _next_steps(root_name, clocks),
     }
 
@@ -333,6 +335,36 @@ def _uvm_section(payload: dict[str, Any]) -> dict[str, Any]:
         "component_count": sum(roles.values()),
         "components_by_role": _sorted_counts(roles),
         "test_covers_count": len(payload.get("test_covers", [])),
+    }
+
+
+def _protocol_section(payload: dict[str, Any], max_items: int) -> dict[str, Any]:
+    """Counts by family plus a capped ``unit/name: family role (confidence)`` list.
+
+    The ``protocols`` payload's own list is already capped (100); the counts are
+    exact, so ``total`` comes from ``protocol_count``, not the list length.
+    """
+    items = [
+        {
+            "unit": p.get("unit"),
+            "name": p.get("name"),
+            "family": p.get("family"),
+            "role": p.get("role"),
+            "confidence": p.get("confidence"),
+        }
+        for p in payload.get("protocols", [])
+    ]
+    shown = items[:max_items]
+    total = int(payload.get("protocol_count", len(items)))
+    return {
+        "protocol_count": total,
+        "by_family": dict(payload.get("by_family", {})),
+        "protocols": {
+            "total": total,
+            "count": len(shown),
+            "truncated": total > len(shown),
+            "items": shown,
+        },
     }
 
 

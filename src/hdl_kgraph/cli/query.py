@@ -351,6 +351,42 @@ def power_domains_cmd(db_path: Path | None, as_json: bool) -> None:
             click.echo(f"    {strategy['kind']} {strategy.get('name', '')}".rstrip())
 
 
+@query.command("protocols")
+@_db_option
+@_json_option
+def protocols_cmd(db_path: Path | None, as_json: bool) -> None:
+    """Report bus/handshake protocols recognised from port-name families.
+
+    Each module/entity/interface port group that matches an ``axi``/``axi-lite``/
+    ``apb``/``ahb``/``valid-ready`` family, with its role and confidence (0.4
+    partial, 0.6 complete signal set, 0.8 confirmed by a declared SV modport).
+    Answered from the persisted summary or the bounded PROTOCOL subgraph.
+    """
+    try:
+        payload = _query(db_path).protocols()
+    except SchemaVersionError as exc:
+        raise CliError(str(exc)) from exc
+    if as_json:
+        _emit_json(payload)
+        return
+    groups = payload["protocols"]
+    if not groups:
+        click.echo("no protocols recognised")
+        return
+    for p in groups:
+        views = ", ".join(f"{m}={r}" for m, r in p["modports"].items())
+        role = f"{p['role']} [{views}]" if views else p["role"]
+        label = f"{p['unit']}.{p['name']}"
+        click.echo(
+            f"{label:32} {p['family']:12} {role:10} [{p['confidence']}]  {p['file']}:{p['line']}"
+        )
+        if p["missing"]:
+            click.echo(f"    missing: {', '.join(p['missing'])}")
+    if payload["truncated"]:
+        shown = len(groups)
+        click.echo(f"... {payload['protocol_count'] - shown} more (use --json for counts)")
+
+
 @query.command("unresolved")
 @_db_option
 @_json_option

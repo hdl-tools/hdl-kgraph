@@ -15,6 +15,11 @@ Every edge carries a ``confidence`` score describing how it was derived:
 * ``0.4`` — heuristic (e.g. ``CLOCKED_BY`` inferred from ``clk``/``clock``
   naming patterns).
 
+``SPEAKS_PROTOCOL`` (#170) reuses the same tiers as a *classification*
+certainty rather than a resolution one: ``0.4`` a partial name-family match,
+``0.6`` a complete required-signal set, ``0.8`` a grouping confirmed by a
+declared SV ``modport`` (see :mod:`hdl_kgraph.graph.protocols`).
+
 References that cannot be resolved at all become stub nodes with
 ``attrs["unresolved"] = True`` so the graph stays connected and queries never
 dead-end silently.
@@ -123,6 +128,9 @@ class NodeKind(enum.Enum):
     SCENARIO = "scenario"  # SLN/PSS scenario
     ACTION = "action"  # SLN/PSS action (resources in attrs)
 
+    # Enrich: interfaces / protocols (#170)
+    PROTOCOL = "protocol"  # recognised port-group protocol (attrs: family, role, prefix, ports)
+
 
 class EdgeKind(enum.Enum):
     """Kinds of relationships between nodes."""
@@ -151,6 +159,7 @@ class EdgeKind(enum.Enum):
     CONSTRAINS = "constrains"  # timing constraint/clock/power domain -> design object (M10)
     REFERENCES_FILE = "references_file"  # script -> design file (M10; attrs: read/write/compile)
     INVOKES = "invokes"  # SLN/PSS action -> sub-action it does (same-file, M10)
+    SPEAKS_PROTOCOL = "speaks_protocol"  # module/entity/interface -> PROTOCOL (#170)
 
 
 @dataclass

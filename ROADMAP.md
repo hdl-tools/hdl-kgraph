@@ -36,7 +36,7 @@ Every node carries: `id`, `kind`, `name`, `qualified_name`, `file`, `line_span`,
 | Group | Kinds | Notable attrs |
 |---|---|---|
 | Structure | `FILE`, `FILELIST`, `LIBRARY` | path, content hash, language, work library |
-| Verilog/SV design units | `MODULE`, `PROGRAM`, `INTERFACE`, `MODPORT`, `PACKAGE`, `CHECKER`, `PRIMITIVE` (UDP) | `is_macromodule`, `is_celldefine` |
+| Verilog/SV design units | `MODULE`, `PROGRAM`, `INTERFACE`, `MODPORT`, `PACKAGE`, `CHECKER`, `PRIMITIVE` (UDP) | `is_macromodule`, `is_celldefine`; `MODPORT` `ports` (name + direction) |
 | VHDL design units | `ENTITY`, `ARCHITECTURE`, `VHDL_PACKAGE`, `PACKAGE_BODY`, `CONFIGURATION`, `CONTEXT` | library, original casing (names normalized lowercase) |
 | Behavioral | `FUNCTION`, `TASK`, `PROCESS` (VHDL process / SV always block), `GENERATE_BLOCK` | `always_ff`/`always_comb`/`always_latch`, sensitivity list |
 | OOP / verification | `CLASS`, `CONSTRAINT`, `COVERGROUP`, `COVERPOINT`, `PROPERTY`, `SEQUENCE`, `ASSERTION`, `CLOCKING_BLOCK` | `is_virtual`, UVM base (via EXTENDS chain) |
@@ -44,6 +44,7 @@ Every node carries: `id`, `kind`, `name`, `qualified_name`, `file`, `line_span`,
 | Elaboration | `INSTANCE` | instance name, target name, parameter overrides |
 | Preprocessor | `MACRO` (`` `define ``), `INCLUDE_FILE` | body, arity, guard macro |
 | Constraints / scenarios | `CLOCK`, `TIMING_CONSTRAINT`, `POWER_DOMAIN`, `SCENARIO`, `ACTION` | period/waveform, virtual/generated clock master, constraint command, supply/isolation strategies, scenario resources |
+| Enrich: protocols | `PROTOCOL` (#170) | `family` (`axi`/`axi-lite`/`apb`/`ahb`/`valid-ready`), `role`, `prefix`, `ports`, `missing`, `confidence`, `evidence`, per-modport `modports` |
 
 ### Edge kinds
 
@@ -71,6 +72,7 @@ Every edge carries: `src`, `dst`, `kind`, `confidence`, and `attrs`.
 | `CONSTRAINS` | timing constraint/clock/power domain → port/signal/instance/clock (M10) |
 | `REFERENCES_FILE` | Perl/Tcl script → HDL file it reads/compiles/generates (M10) |
 | `INVOKES` | SLN/PSS action → sub-action it does, same-file (M10) |
+| `SPEAKS_PROTOCOL` | module/entity/interface → `PROTOCOL` port group it speaks (#170; confidence 0.4 partial / 0.6 complete / 0.8 modport-confirmed) |
 
 ### Confidence convention
 

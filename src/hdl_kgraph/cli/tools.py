@@ -171,6 +171,14 @@ def uvm_topology_cmd(db_path: Path | None) -> None:
     _run(q.uvm_topology)
 
 
+@tools.command("protocols")
+@_db_option
+def protocols_cmd(db_path: Path | None) -> None:
+    """Bus/handshake protocols recognised from port-name families (#170)."""
+    q = _query(db_path)
+    _run(q.protocols)
+
+
 @tools.command("search-nodes")
 @click.argument("name", default="*")
 @_db_option

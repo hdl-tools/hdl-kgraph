@@ -438,9 +438,11 @@ def test_schema_version_mismatch_falls_back_to_full_rebuild(project: Path) -> No
     assert SqliteStore(db).load()  # readable again
 
 
-def test_old_schema_migrates_in_place_instead_of_rebuilding(project: Path) -> None:
-    """A v7 database (registered, IR-compatible step) is upgraded in place, so
-    ``update`` re-parses only the edited file rather than full-rebuilding."""
+def test_pre_v10_schema_rebuilds_rather_than_migrating(project: Path) -> None:
+    """A v7 database used to migrate in place (registered DDL steps). v10
+    (#170) changed the pass-1 IR (MODPORT/PROTOCOL nodes), which a stored IR
+    blob cannot be ALTERed to carry, so the ladder has a 9 -> 10 gap and
+    ``update`` falls back to a full build — and ends on the current schema."""
     import sqlite3
 
     db = project / ".hdl-kgraph" / "graph.db"
@@ -455,10 +457,9 @@ def test_old_schema_migrates_in_place_instead_of_rebuilding(project: Path) -> No
     path.write_text(path.read_text() + "// touched\n")
     report = run_update(project)
 
-    assert report.full_rebuild_reason is None  # migrated, not rebuilt
-    assert report.reparsed == {"mid.sv": "changed"}
+    assert report.full_rebuild_reason is not None
+    assert "schema version" in report.full_rebuild_reason
     _, _, meta = SqliteStore(db).load()
-    # The whole contiguous ladder runs (v7 -> v8 -> v9), not just one step.
     assert meta["schema_version"] == SCHEMA_VERSION
 
 
