@@ -9,6 +9,23 @@ the major version, and schema changes ship with a migration.
 
 ## [Unreleased]
 
+### Added
+
+- **`mental_model` — a one-call, agent-sized overview of the design (#168,
+  #169).** New MCP tool, `hdl-kgraph tools mental-model` mirror (byte-identical
+  JSON) and `hdl-kgraph mental-model` command (text summary, `--json`, or
+  `-o FILE`). It returns a `trust` header first — edge counts per confidence
+  tier, unresolved stubs, and plain-language warnings (degraded CDC analysis,
+  collapsed reset groups, parse errors, syntactic-only build) — then file and
+  graph shape, top-level units ranked by direct instances, a compact hierarchy
+  under the main top, condensed clock/reset/UVM/power summaries, and suggested
+  next calls. Built only from bounded reads and streaming `GROUP BY`s, never
+  `SqliteStore.load()`; every list is capped. On a 28k-node / 47 MB generated
+  design it returns ~11.5 KB in ~0.5 s at 94 MiB peak RSS. `hdl-kgraph setup`
+  now points assistants at it first, and `docs/usage/mcp.md` frames the graph
+  as the design's mental model. `power_domains` is now listed in the MCP docs
+  and the instruction block.
+
 ### Fixed
 
 - **Multi-instance clock aliasing reported zero CDC suspects instead of

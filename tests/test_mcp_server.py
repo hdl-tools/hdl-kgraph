@@ -1,4 +1,4 @@
-"""MCP server tests (M6): the ten tools over an in-memory fastmcp client.
+"""MCP server tests (M6): the eleven tools over an in-memory fastmcp client.
 
 Skipped entirely when fastmcp (the ``[mcp]`` extra) is not installed; the
 underlying analysis functions have their own fastmcp-free tests.
@@ -21,6 +21,7 @@ from hdl_kgraph.pipeline import run_build  # noqa: E402
 from hdl_kgraph.storage import sqlite_store as sqlite_store_module  # noqa: E402
 
 EXPECTED_TOOLS = {
+    "mental_model",
     "find_module",
     "get_hierarchy",
     "who_instantiates",
@@ -66,7 +67,7 @@ def _list_tools(server: Any) -> set[str]:
     return asyncio.run(go())
 
 
-def test_all_ten_tools_listed(server: Any) -> None:
+def test_all_eleven_tools_listed(server: Any) -> None:
     assert _list_tools(server) == EXPECTED_TOOLS
 
 
@@ -148,6 +149,16 @@ def test_clock_domains_tool(server: Any) -> None:
     assert result["alias_collapses"]
     assert any(d["collapsed"] for d in result["domains"])
     assert any(not d["collapsed"] for d in result["domains"])  # per-domain, not global
+
+
+def test_mental_model_tool_matches_cli_mirror(server: Any, project: Path) -> None:
+    from hdl_kgraph.storage.query import GraphQuery
+
+    result = _call(server, "mental_model", {"max_items": 5})
+    direct = GraphQuery(project / ".hdl-kgraph" / "graph.db").mental_model(max_items=5)
+    assert result == direct
+    assert result["format"] == "hdl-kgraph/mental-model"
+    assert result["tops"]["count"] <= 5
 
 
 def test_uvm_topology_tool(server: Any) -> None:

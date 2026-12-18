@@ -195,12 +195,13 @@ hdl-kgraph. Edges carry a confidence score: 1.0 = syntactically resolved,
 heuristic. VHDL names are stored lowercase and match case-insensitively.
 Unresolved references appear as stub nodes flagged `unresolved`. The server
 is read-only; rebuild the database with `hdl-kgraph build`/`update`.
-Start with get_hierarchy() or find_module() to orient yourself.
+Start with mental_model() for a one-call overview of the design (read its
+`trust.warnings` first), then get_hierarchy() or find_module() to drill in.
 """
 
 
 def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
-    """Build the fastmcp server with all nine tools over *db_path*.
+    """Build the fastmcp server with all eleven tools over *db_path*.
 
     When *token* is given, the HTTP transport requires it as a bearer token
     (clients send ``Authorization: Bearer <token>``); requests without it are
@@ -224,6 +225,18 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
 
     ctx = GraphContext(db_path)
     mcp: FastMCP = FastMCP(name="hdl-kgraph", instructions=_INSTRUCTIONS, auth=auth)
+
+    @mcp.tool
+    def mental_model(
+        top: str | None = None, depth: int = 2, max_nodes: int = 100, max_items: int = 25
+    ) -> dict[str, Any]:
+        """One-call overview of the whole design: trust header (edge confidence,
+        unresolved stubs, warnings), file/graph shape, top-level units, the
+        hierarchy below the main top (or `top`), and condensed clock/reset/UVM/
+        power summaries. Call this FIRST to orient yourself, read `trust.warnings`
+        before relying on the rest, then drill down with the specific tools listed
+        in `next`. Every list is capped at `max_items`; the tree at `max_nodes`."""
+        return ctx.run(lambda q: q.mental_model(top, depth, max_nodes, max_items))
 
     @mcp.tool
     def find_module(name: str, limit: int = 20) -> dict[str, Any]:

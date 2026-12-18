@@ -11,6 +11,14 @@ staleness window. The whole-design reports (`clock_domains`, `uvm_topology`) are
 precomputed at build time and read as a small blob. See
 [docs/scale/scalability.md](../scale/scalability.md).
 
+**The graph is the design's mental model.** An agent working on the design needs
+one source of truth for its structure — hierarchy, connectivity, clock/reset/power
+structure — and needs to know which parts of it were proven versus inferred. The
+graph is that source of truth, built deterministically (no LLM in the build), with
+every inferred edge scored. `mental_model` is the entry point: one capped call
+that returns the overview plus a `trust` header, so an agent orients itself
+before it drills in with the specific tools below.
+
 Requires the `mcp` extra:
 
 ```sh
@@ -133,6 +141,7 @@ case-insensitively everywhere.
 
 | Tool | Arguments | Answers |
 |---|---|---|
+| `mental_model` | `top`, `depth` (default 2), `max_nodes` (default 100), `max_items` (default 25) | **start here** — one call: `trust` (edge-confidence tiers, unresolved stubs, plain-language `warnings` such as a degraded CDC analysis or parse errors), file/graph shape, top-level units ranked by direct instances, a compact hierarchy under the main top (or `top`), condensed clock/reset/UVM/power summaries, and suggested `next` calls. Every list capped; never a full graph load (~3k tokens on a 28k-node design) |
 | `find_module` | `name` (glob ok), `limit` | "is there a module called X?" — with port/parameter/instantiation counts |
 | `get_hierarchy` | `top`, `depth` (default 3), `max_nodes` (default 500) | top-level units, or the instance tree under `top` (depth- and node-capped, omissions reported) |
 | `who_instantiates` | `name`, `limit`, `offset` | every instantiation site of a unit |
@@ -141,18 +150,20 @@ case-insensitively everywhere.
 | `clock_domains` | — | clock domains with alias nets, the declaring scope (`qualified_name`/`file`/`line`, so identically-named domains stay distinguishable), process/signal counts, plus CDC suspects and `cdc_analysis` (`complete`/`degraded` — `degraded` means multi-instance clock aliasing merged distinct nets, so `cdc_suspect_count` is a lower bound and not a clean bill of health; `alias_collapses` names the ports and nets) |
 | `find_signal_drivers` | `signal`, `module`, `readers`, `limit`, `offset` | "what drives signal X in module Y?" (`readers=true` for the readers) |
 | `uvm_topology` | — | UVM components by role and testbench→DUT `TEST_COVERS` links |
+| `power_domains` | — | UPF power domains with their resolved element instances and isolation/retention/level-shifter strategies |
 | `search_nodes` | `name` glob, `kinds` (e.g. `module`, `signal`, `class`), `file` glob, `limit`, `offset` | anything else — the general node search |
 
 ## Using the graph without MCP
 
 If the MCP server cannot be configured in your environment (or you'd rather an
-agent shell out than speak MCP), the same nine tools are available as plain
+agent shell out than speak MCP), the same tools are available as plain
 commands under `hdl-kgraph tools`, printing the **identical** JSON envelope to
 stdout. These use the same bounded, index-backed reader the MCP server does —
 not a full-graph load — so they stay fast on large designs, and they need only
 the base install (no `[mcp]` extra):
 
 ```sh
+hdl-kgraph tools mental-model                    # one-call overview
 hdl-kgraph tools find-module 'fifo*' --limit 5
 hdl-kgraph tools hierarchy                       # top-level units
 hdl-kgraph tools hierarchy df_top --depth 2
