@@ -25,6 +25,30 @@ local-first database you can actually query. The architecture follows
 [code-review-graph](https://github.com/tirth8205/code-review-graph), adapted for
 hardware.
 
+```mermaid
+flowchart LR
+    subgraph IN["Sources"]
+        direction TB
+        hdl["SV / Verilog / VHDL"]
+        fl[".f filelists<br/>hdl-kgraph.toml"]
+        side["C/C++ DPI · cocotb<br/>SDC / Tcl / UPF"]
+    end
+    p1["<b>Pass 1 — parse</b><br/>tree-sitter, one FileIR<br/>per file, in parallel"]
+    p2["<b>Pass 2 — link</b><br/>cross-file resolution,<br/>confidence-scored edges"]
+    en["<b>--enrich</b> (opt-in)<br/>pyslang / GHDL overlay"]
+    db[("<b>graph.db</b> (SQLite)<br/>+ precomputed summaries")]
+    subgraph OUT["Consumers"]
+        direction TB
+        cli["CLI: query · tree · tools"]
+        mcp["MCP server (serve)"]
+        viz["visualize → HTML"]
+        exp["export → GraphML / GEXF / JSON"]
+    end
+    IN --> p1 --> p2 --> en --> db
+    p2 --> db
+    db --> OUT
+```
+
 ## Quickstart
 
 ```bash
@@ -63,6 +87,8 @@ measures that on *your* design rather than asking you to take it on faith. Run
 live through Claude Code over 32 runs, the graph was **51.6% faster** with 46.8%
 fewer tokens at the median — but **two of the four tasks lost**, and the docs say
 which and why. → [benchmarks](docs/scale/benchmarks.md)
+
+<img src="docs/img/bench-live-ab.svg" alt="Live A/B per task: who-instantiates +56.6% time / +60.1% tokens; impact +74.0% / +70.1%; clock-domains −45.3% / −34.1%; port-map −29.9% / −37.6%" width="720">
 
 ## How this differs
 
@@ -110,6 +136,10 @@ can plug in as an [enrichment backend](docs/internals/enrichment.md).
   safe to export from an air-gapped tree and diffs cleanly across builds.
   → [review](docs/usage/review.md)
 
+<img src="docs/img/viz-hierarchy.png" alt="hdl-kgraph visualize: hierarchy view of tests/fixtures, showing ambiguous [~0.6] and unresolved [?] instances" width="720">
+
+<sub>`hdl-kgraph visualize` on this repo's test fixtures — one self-contained HTML file, no network needed.</sub>
+
 ## What gets extracted
 
 - **Design units** — modules, interfaces, packages, programs; VHDL entities,
@@ -123,11 +153,43 @@ can plug in as an [enrichment backend](docs/internals/enrichment.md).
 
 Modports, checkers, UDPs, and generate blocks are *not* extracted yet.
 
+The core of the schema (a subset — the full list is in [ROADMAP.md](ROADMAP.md#edge-kinds)):
+
+```mermaid
+flowchart LR
+    FILE -- DECLARES --> MODULE
+    MODULE -- DECLARES --> INSTANCE
+    MODULE -- DECLARES --> PORT
+    MODULE -- DECLARES --> SIGNAL
+    MODULE -- DECLARES --> PROCESS
+    INSTANCE -- INSTANTIATES --> MODULE
+    INSTANCE -- CONNECTS --> PORT
+    MODULE -- IMPORTS --> PACKAGE
+    PROCESS -- "DRIVES / READS" --> SIGNAL
+    PROCESS -- "CLOCKED_BY / RESETS" --> SIGNAL
+    ARCHITECTURE -- IMPLEMENTS --> ENTITY
+    CLASS -- EXTENDS --> CLASS
+    TEST["test / UVM test / cocotb"] -- TEST_COVERS --> MODULE
+    SVF["SV FUNCTION (DPI-C import)"] -- FOREIGN_BINDS --> CFUNC["C FUNCTION"]
+```
+
+Every cross-file edge carries a confidence score:
+
+| Score | Meaning | Rendered |
+|---|---|---|
+| `1.0` | resolved (same-file definition, or unique match with imports honored) | — |
+| `0.8` | unique cross-file name match (or cross-language match) | — |
+| `0.6` | ambiguous — multiple candidates, one edge per candidate | `[~0.6]` |
+| `0.4` | heuristic (e.g. `CLOCKED_BY` inferred from `clk`/`clock` naming) | — |
+| unresolved | stub node (vendor IP, encrypted models, missing includes) | `[?]` |
+
+`--enrich` upgrades edges a native frontend confirms to `1.0`.
+
 Where an analysis is blind, it says so rather than staying silent: a design that
 instantiates a module on more than one clock is reported `degraded`, not as
 having no clock crossings
-([#176](https://github.com/hdl-tools/hdl-kgraph/issues/176)). Full list, schema,
-and the confidence convention: [extraction](docs/internals/extraction.md).
+([#176](https://github.com/hdl-tools/hdl-kgraph/issues/176)). Full list and
+details: [extraction](docs/internals/extraction.md).
 
 ## Roadmap
 
