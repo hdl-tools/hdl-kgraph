@@ -71,10 +71,18 @@ def _assert_incremental_matches_full(root: Path, label: str = "") -> None:
     """``update`` then a fresh ``build`` of the same tree must be identical."""
     _update(root)
     inc_nodes, inc_edges = _signature(_graph(root))
+    inc_subsystems = _subsystems(root)
     run_build(root)
     full_nodes, full_edges = _signature(_graph(root))
     assert inc_nodes == full_nodes, f"node mismatch after {label}"
     assert inc_edges == full_edges, f"edge mismatch after {label}"
+    # #171: the derived subsystem summary (refreshed out-of-core on the bounded
+    # path, from the in-memory graph otherwise) must match a full build too.
+    assert inc_subsystems == _subsystems(root), f"subsystems mismatch after {label}"
+
+
+def _subsystems(root: Path) -> str | None:
+    return SqliteStore(default_db_path(root)).load_summary("subsystems")
 
 
 # -- edit-shape matrix --------------------------------------------------------

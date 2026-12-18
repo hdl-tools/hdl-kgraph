@@ -13,6 +13,7 @@ hdl-kgraph query drivers ready     # what drives signal 'ready' (--readers flips
 hdl-kgraph query uvm               # UVM components by role + TEST_COVERS links
 hdl-kgraph query power-domains     # UPF power domains, elements + strategies
 hdl-kgraph query protocols         # AXI/APB/AHB/valid-ready port groups + roles
+hdl-kgraph query subsystems        # top-level subsystems + how they relate
 hdl-kgraph lint                    # unconnected ports, undriven/unread signals,
                                    #   dead modules, redundant parameter overrides
 hdl-kgraph metrics --communities   # fan-in/out, hubs/bridges, Louvain subsystems
@@ -63,6 +64,25 @@ graphml|gexf|json`).
   ignored. Not modelled: a module whose port is an interface *type*
   (`axi_if.master m`) — follow the interface's own `PROTOCOL` node — and any
   protocol whose signals do not follow these names.
+- **Subsystems** (`query subsystems`, #171) are the design's organizing layer,
+  derived from the **hierarchy**: every direct child instance of a top-level
+  module/entity (VHDL: of its architectures) is a subsystem `top/instance`,
+  sized by its sub-tree — `unit_count` distinct units, `instance_count`
+  elaborated instances, `depth`. Relations between siblings of one top:
+  `connected` (their port bindings reference the same parent data net),
+  `shared_clock` / `shared_reset` (the same parent net, classified as a clock
+  or reset by the clock report's net-alias root), and `shared_protocol` (both
+  units speak the same protocol family). `weight` is the number of shared nets
+  or families; each piece of evidence takes the **min** confidence of the edges
+  it comes from (a named binding 1.0, a `.*` binding capped at 0.8, protocols
+  0.4/0.6/0.8) and the relation reports the **strongest** evidence. A net
+  shared by more than 64 siblings is global plumbing and is counted in
+  `high_fanout_skipped` rather than expanded pairwise. Not Louvain: community
+  detection (`metrics --communities`) is order-sensitive across NetworkX
+  versions, while this report is persisted and byte-identical between `build`
+  and `update`. Relations stop at the top's direct children (a net shared deep
+  inside two subsystems is not seen), and a `collapsed` clock alias (see above)
+  can misclassify which bound nets are clocks.
 - **`lint` always exits 0**; it is a report, not a gate. Signal-level
   checks skip files with parse errors and implicit-net stubs so a finding
   is worth reading; confidences below 1.0 mark heuristics.

@@ -394,7 +394,7 @@ def mental_model_cmd(
 
     Trust header (edge confidence, unresolved stubs, warnings), file and graph
     shape, top-level units, the hierarchy under the main top, and condensed
-    clock/reset/UVM/power summaries. Built from bounded reads only, so it never
+    clock/reset/UVM/power/protocol/subsystem summaries. Built from bounded reads only, so it never
     loads the whole graph. ``--json`` (or ``-o FILE``) emits the bundle the MCP
     ``mental_model`` tool returns; otherwise a short text summary.
     """
@@ -452,6 +452,12 @@ def _echo_mental_model(b: dict[str, Any]) -> None:
     pr = b["protocols"]
     families = ", ".join(f"{f}: {n}" for f, n in pr["by_family"].items())
     click.echo(f"protocols: {pr['protocol_count']}" + (f" ({families})" if families else ""))
+    ss = b["subsystems"]
+    kinds = ", ".join(f"{k}: {n}" for k, n in ss["relations_by_kind"].items() if n)
+    click.echo(
+        f"subsystems: {ss['subsystem_count']}, {ss['relation_count']} relation(s)"
+        + (f" ({kinds})" if kinds else "")
+    )
 
 
 def _echo_tree(node: dict[str, Any], indent: str) -> None:

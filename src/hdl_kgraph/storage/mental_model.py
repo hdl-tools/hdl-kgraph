@@ -2,10 +2,10 @@
 
 An agent that treats the graph as its *single source of truth* first needs to
 orient itself: what the tops are, the shape of the hierarchy, the clock / reset /
-power / UVM structure, and — before trusting any of it — how much of the graph
-was *proven* versus *inferred*. Each of those lives behind a separate tool; this
-module assembles them into one small JSON document an agent can load in a single
-call.
+power / UVM structure, the subsystems and how they relate, and — before trusting
+any of it — how much of the graph was *proven* versus *inferred*. Each of those
+lives behind a separate tool; this module assembles them into one small JSON
+document an agent can load in a single call.
 
 Contract:
 
@@ -119,6 +119,7 @@ def build_mental_model(
     uvm = _uvm_section(q.uvm_topology())
     power = _power_section(q.power_domains(), max_items)
     protocols = _protocol_section(q.protocols(), max_items)
+    subsystems = _subsystem_section(q.subsystems(), max_items)
 
     trust = {
         "edge_confidence": confidence,
@@ -140,7 +141,8 @@ def build_mental_model(
         "uvm": uvm,
         "power": power,
         "protocols": protocols,
-        "next": _next_steps(root_name, clocks),
+        "subsystems": subsystems,
+        "next": _next_steps(root_name, clocks, subsystems),
     }
 
 
@@ -368,6 +370,59 @@ def _protocol_section(payload: dict[str, Any], max_items: int) -> dict[str, Any]
     }
 
 
+def _subsystem_section(payload: dict[str, Any], max_items: int) -> dict[str, Any]:
+    """The "Organize/Abstract" layer (#171): subsystem count, a capped list of
+    the largest subsystems, and the strongest relations between them.
+
+    Subsystems are ranked by sub-tree size (``unit_count``, then
+    ``instance_count``) so the blocks worth knowing come first; relations keep
+    the payload's strongest-first order. Counts are exact (``total`` comes from
+    the payload's counts, not the possibly capped list lengths).
+    """
+    subs = [
+        {
+            "id": s.get("id"),
+            "unit": s.get("unit"),
+            "unit_count": s.get("unit_count", 0),
+            "instance_count": s.get("instance_count", 0),
+            "relation_count": s.get("relation_count", 0),
+        }
+        for s in payload.get("subsystems", [])
+    ]
+    subs.sort(key=lambda s: (-s["unit_count"], -s["instance_count"], str(s["id"])))
+    rels = [
+        {
+            "a": r.get("a"),
+            "b": r.get("b"),
+            "kind": r.get("kind"),
+            "weight": r.get("weight"),
+            "confidence": r.get("confidence"),
+        }
+        for r in payload.get("relations", [])
+    ]
+    sub_total = int(payload.get("subsystem_count", len(subs)))
+    rel_total = int(payload.get("relation_count", len(rels)))
+    shown_subs = subs[:max_items]
+    shown_rels = rels[:max_items]
+    return {
+        "subsystem_count": sub_total,
+        "relation_count": rel_total,
+        "relations_by_kind": dict(payload.get("by_kind", {})),
+        "subsystems": {
+            "total": sub_total,
+            "count": len(shown_subs),
+            "truncated": sub_total > len(shown_subs),
+            "items": shown_subs,
+        },
+        "top_relations": {
+            "total": rel_total,
+            "count": len(shown_rels),
+            "truncated": rel_total > len(shown_rels),
+            "items": shown_rels,
+        },
+    }
+
+
 def _power_section(payload: dict[str, Any], max_items: int) -> dict[str, Any]:
     domains = sorted(
         (
@@ -428,7 +483,7 @@ def _warnings(
     return out
 
 
-def _next_steps(root: str | None, clocks: dict[str, Any]) -> list[str]:
+def _next_steps(root: str | None, clocks: dict[str, Any], subsystems: dict[str, Any]) -> list[str]:
     steps = []
     if root is not None:
         steps.append(f"get_hierarchy(top={root!r}, depth=...) for a deeper tree")
@@ -436,4 +491,6 @@ def _next_steps(root: str | None, clocks: dict[str, Any]) -> list[str]:
     steps.append("who_instantiates(name) / impact_of_change(target) for usage and blast radius")
     if clocks["domain_count"]:
         steps.append("clock_domains() for per-domain detail and CDC suspects")
+    if subsystems["subsystem_count"]:
+        steps.append("subsystems() for every subsystem and how they relate")
     return steps

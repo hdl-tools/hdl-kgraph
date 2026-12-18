@@ -100,15 +100,20 @@ or `hdl-kgraph update`.
 **Via MCP** (configured for this assistant) — use the tools `mental_model`,
 `find_module`, `get_hierarchy`, `who_instantiates`, `port_map`,
 `impact_of_change`, `find_signal_drivers`, `clock_domains`, `uvm_topology`,
-`power_domains`, `protocols`, `search_nodes`. Start with `mental_model`: one
-capped call that returns the tops, the main hierarchy, clock/reset/UVM/power/
-protocol summaries and a `trust` header — read `trust.warnings` before relying
-on the rest. In `clock_domains`, check `cdc_analysis` first: `"degraded"`
-means multi-instance clock aliasing merged distinct nets, so
+`power_domains`, `protocols`, `subsystems`, `search_nodes`. Start with
+`mental_model`: one capped call that returns the tops, the main hierarchy,
+clock/reset/UVM/power/protocol/subsystem summaries and a `trust` header — read
+`trust.warnings` before relying on the rest. In `clock_domains`, check
+`cdc_analysis` first: `"degraded"` means multi-instance clock aliasing merged
+distinct nets, so
 `cdc_suspect_count` is a lower bound and not a clean bill of health.
 `protocols` lists the bus/handshake protocol each port group speaks (axi,
 axi-lite, apb, ahb, valid-ready), recognised from port names: 0.4 is a partial
 match, 0.6 a complete signal set, 0.8 confirmed by a declared modport.
+`subsystems` lists each direct child instance of a top (`top/instance`) with
+its sub-tree size, and how siblings relate: `connected` (a shared data net),
+`shared_clock`/`shared_reset`, `shared_protocol` — derived from the hierarchy,
+with each relation's confidence the strongest evidence's.
 
 **Without MCP** (from a shell, or where MCP is not set up) — the same tools are
 CLI commands that print the same JSON, for example:
@@ -120,6 +125,7 @@ hdl-kgraph tools hierarchy                # tops; add a name for its tree
 hdl-kgraph tools impact adder
 hdl-kgraph tools find-signal-drivers stage --module df_top
 hdl-kgraph tools protocols                # AXI/APB/AHB/valid-ready port groups
+hdl-kgraph tools subsystems               # subsystems + how they relate
 ```
 """
 

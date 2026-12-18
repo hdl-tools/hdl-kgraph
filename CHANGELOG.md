@@ -11,6 +11,20 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Subsystems — the design's "organize" layer (#171).** A deterministic,
+  hierarchy-derived report of the design's subsystems: each direct child
+  instance of a top-level unit (`top/instance`), with the unit it instantiates
+  and its sub-tree size (`unit_count`, `instance_count`, `depth`), plus the
+  relations between sibling subsystems — `connected` (a shared data net in the
+  parent), `shared_clock` / `shared_reset` (bound to the same clock/reset net)
+  and `shared_protocol` (both speak the same #170 protocol family) — each with
+  a `weight` and a confidence (min over the edges an evidence comes from, max
+  over a relation's evidence; a `.*` binding is capped at 0.8). Served by the
+  new `subsystems` MCP tool (paged), `hdl-kgraph tools subsystems`,
+  `hdl-kgraph query subsystems` (text or `--json`), and a condensed
+  `subsystems` section in `mental_model` / `hdl-kgraph mental-model`.
+  Persisted as a whole-design summary (no new node/edge kinds, no schema bump)
+  with a bounded SQL fallback; byte-identical between `build` and `update`.
 - **Protocol recognition — `PROTOCOL` nodes, `SPEAKS_PROTOCOL` edges and a
   `protocols` report (#170).** Deterministic, name-family recognition of the
   bus or handshake a port group speaks: `axi`/`axi-lite`, `apb`, `ahb` and

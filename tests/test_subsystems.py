@@ -1,0 +1,325 @@
+"""Subsystems and their relations (#171): the "Organize/Abstract" layer.
+
+Pins the contract on ``tests/fixtures/subsystems.sv`` — a ``soc_top`` with five
+child subsystems: ``u_cpu``/``u_dma`` connected through the data net ``irq``
+(``u_mon`` reads it through an implicit ``.*``), ``u_cpu``/``u_dma``/``u_mem``
+on one clock and reset, ``u_dma``/``u_mem`` both speaking valid-ready, and an
+isolated ``u_dbg``. Also pins: determinism, NetworkX == SQL parity (persisted
+summary vs. out-of-core fallback, on many fixture sets), update == build on both
+link paths, every read surface, and that no read calls ``SqliteStore.load``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+from click.testing import CliRunner
+
+from hdl_kgraph.cli.main import main
+from hdl_kgraph.config import BuildOptions
+from hdl_kgraph.graph import subsystems
+from hdl_kgraph.pipeline import default_db_path, run_build, run_update
+from hdl_kgraph.storage import sqlite_store as sqlite_store_module
+from hdl_kgraph.storage.query import GraphQuery
+from hdl_kgraph.storage.sqlite_store import SqliteStore
+from hdl_kgraph.storage.subsystems_sql import subsystem_summary_sql
+
+
+@pytest.fixture(scope="module")
+def project(tmp_path_factory: pytest.TempPathFactory, fixtures_dir: Path) -> Path:
+    root = tmp_path_factory.mktemp("subsystems_project")
+    shutil.copy(fixtures_dir / "subsystems.sv", root / "subsystems.sv")
+    run_build(root)
+    return root
+
+
+@pytest.fixture(scope="module")
+def db(project: Path) -> Path:
+    return default_db_path(project)
+
+
+def _by_id(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {s["id"]: s for s in payload["subsystems"]}
+
+
+def _rel(payload: dict[str, Any], a: str, b: str, kind: str) -> dict[str, Any] | None:
+    for r in payload["relations"]:
+        if (r["a"], r["b"], r["kind"]) == (f"soc_top/{a}", f"soc_top/{b}", kind):
+            return r
+    return None
+
+
+# -- the derivation ------------------------------------------------------------------
+
+
+def test_subsystem_list_and_subtree_counts(db: Path) -> None:
+    payload = GraphQuery(db).subsystems()
+    assert payload["method"] == "hierarchy"
+    assert payload["top_count"] == 1
+    assert payload["subsystem_count"] == 5
+    assert payload["truncated"] is False
+    subs = _by_id(payload)
+    assert list(subs) == [
+        "soc_top/u_cpu",
+        "soc_top/u_dbg",
+        "soc_top/u_dma",
+        "soc_top/u_mem",
+        "soc_top/u_mon",
+    ]
+    cpu = subs["soc_top/u_cpu"]
+    assert (cpu["unit"], cpu["kind"], cpu["file"]) == ("cpu_sub", "module", "subsystems.sv")
+    # cpu_sub instantiates alu_core twice: two distinct units, two instances.
+    assert (cpu["unit_count"], cpu["instance_count"], cpu["depth"]) == (2, 2, 1)
+    leaf = subs["soc_top/u_dbg"]
+    assert (leaf["unit_count"], leaf["instance_count"], leaf["depth"]) == (1, 0, 0)
+    assert leaf["relation_count"] == 0  # isolated
+    assert all(s["confidence"] == 1.0 and not s["unresolved"] for s in subs.values())
+
+
+def test_relations_and_confidences(db: Path) -> None:
+    payload = GraphQuery(db).subsystems()
+    # A named binding on both sides: 1.0; the shared net is the evidence.
+    connected = _rel(payload, "u_cpu", "u_dma", "connected")
+    assert connected is not None
+    assert (connected["weight"], connected["confidence"], connected["via"]) == (1, 1.0, ["irq"])
+    # The implicit `.*` side caps the evidence at 0.8 (min over the two bindings).
+    wildcard = _rel(payload, "u_dma", "u_mon", "connected")
+    assert wildcard is not None and wildcard["confidence"] == 0.8
+    # Clock/reset nets are classified by alias root, not reported as `connected`.
+    for a, b in (("u_cpu", "u_dma"), ("u_cpu", "u_mem"), ("u_dma", "u_mem")):
+        clock = _rel(payload, a, b, "shared_clock")
+        reset = _rel(payload, a, b, "shared_reset")
+        assert clock is not None and clock["via"] == ["clk"]
+        assert reset is not None and reset["via"] == ["rst_n"]
+    assert not any(r["kind"] == "connected" and "clk" in r["via"] for r in payload["relations"])
+    # Both stream ports are complete valid-ready groups (0.6 each, min 0.6).
+    proto = _rel(payload, "u_dma", "u_mem", "shared_protocol")
+    assert proto is not None
+    assert (proto["confidence"], proto["via"]) == (0.6, ["valid-ready"])
+    assert payload["by_kind"] == {
+        "connected": 3,
+        "shared_clock": 3,
+        "shared_reset": 3,
+        "shared_protocol": 1,
+    }
+    assert payload["relation_count"] == 10
+    assert not any("u_dbg" in (r["a"] + r["b"]) for r in payload["relations"])
+    # Pairs are canonical (a < b) and the list is strongest-first.
+    assert all(r["a"] < r["b"] for r in payload["relations"])
+    keys = [(-r["weight"], -r["confidence"]) for r in payload["relations"]]
+    assert keys == sorted(keys)
+
+
+def test_deterministic_across_builds(tmp_path: Path, fixtures_dir: Path) -> None:
+    payloads = []
+    for name in ("a", "b"):
+        root = tmp_path / name
+        root.mkdir()
+        shutil.copy(fixtures_dir / "subsystems.sv", root / "subsystems.sv")
+        run_build(root)
+        payloads.append(SqliteStore(default_db_path(root)).load_summary("subsystems"))
+    assert payloads[0] is not None and payloads[0] == payloads[1]
+
+
+def test_vhdl_entity_architecture_children(tmp_path: Path, fixtures_dir: Path) -> None:
+    """A VHDL top's instances live in its architecture; they are still its children."""
+    shutil.copy(fixtures_dir / "vhdl_for_generate.vhd", tmp_path / "vhdl_for_generate.vhd")
+    run_build(tmp_path)
+    payload = GraphQuery(default_db_path(tmp_path)).subsystems()
+    assert [(s["id"], s["unit"], s["kind"]) for s in payload["subsystems"]] == [
+        ("gen_top/u_leaf", "leaf", "entity")
+    ]
+
+
+def test_unresolved_child_is_a_black_box(tmp_path: Path, fixtures_dir: Path) -> None:
+    shutil.copy(fixtures_dir / "missing_child.sv", tmp_path / "missing_child.sv")
+    run_build(tmp_path)
+    payload = GraphQuery(default_db_path(tmp_path)).subsystems()
+    stubs = [s for s in payload["subsystems"] if s["unresolved"]]
+    assert stubs and all(s["unit_count"] == 0 for s in stubs)
+
+
+def test_high_fanout_nets_are_not_expanded() -> None:
+    n = subsystems.MAX_FANOUT + 1
+    facts = subsystems.SubsystemFacts(
+        tops=[("t", "top", "f.sv")],
+        children=[("t", f"i{k}", f"u{k:03}", "leaf", 1.0) for k in range(n)],
+        units={"leaf": ("leaf", "module", "f.sv", 1, False)},
+        bindings=[(f"i{k}", "net", "bus", 1.0, False) for k in range(n)],
+    )
+    payload = subsystems.summarize(facts)
+    assert payload["subsystem_count"] == n
+    assert payload["relation_count"] == 0
+    assert payload["high_fanout_skipped"] == 1
+
+
+def test_instantiation_cycle_terminates() -> None:
+    facts = subsystems.SubsystemFacts(
+        tops=[("t", "top", "f.sv")],
+        children=[("t", "i", "u_a", "a", 1.0)],
+        units={"a": ("a", "module", "f.sv", 1, False)},
+        dag={"t": {"a": 1}, "a": {"b": 1}, "b": {"a": 1}},
+    )
+    sub = subsystems.summarize(facts)["subsystems"][0]
+    assert (sub["unit_count"], sub["instance_count"], sub["depth"]) == (2, 2, 2)
+
+
+# -- parity: NetworkX (build) == SQL (fallback / bounded update) ---------------------
+
+_FIXTURE_SETS = [
+    ["subsystems.sv"],
+    ["two_clock_cdc.sv", "dataflow.sv", "dataflow.vhd"],
+    ["multi_instance_clock.sv", "shared_leaf_clock.sv"],
+    ["uses_dup.sv", "dup_leaf_a.sv", "dup_leaf_b.sv"],
+    ["vhdl_top.vhd", "alu.vhd", "util_pkg.vhd", "cfg_override.vhd"],
+    ["wildcard_conn.sv", "param_generate.sv", "vhdl_for_generate.vhd", "missing_child.sv"],
+    ["protocols/apb_bridge.sv", "protocols/axil_master.sv", "protocols/axil_slave.sv"],
+]
+
+
+@pytest.mark.parametrize("names", _FIXTURE_SETS, ids=lambda n: "+".join(n))
+def test_sql_matches_networkx(tmp_path: Path, fixtures_dir: Path, names: list[str]) -> None:
+    for name in names:
+        shutil.copy(fixtures_dir / name, tmp_path / Path(name).name)
+    run_build(tmp_path)
+    db = default_db_path(tmp_path)
+    graph, _f, _m = SqliteStore(db).load()
+    oracle = subsystems.subsystem_summary(graph)
+    with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+        sql = subsystem_summary_sql(conn)
+    assert json.dumps(sql) == json.dumps(oracle)  # byte-identical, order included
+    assert json.loads(SqliteStore(db).load_summary("subsystems") or "null") == oracle
+
+
+def test_graphquery_falls_back_to_sql(tmp_path: Path, project: Path) -> None:
+    root = tmp_path / "copy"
+    shutil.copytree(project, root)
+    db = default_db_path(root)
+    persisted = GraphQuery(db).subsystems()
+    conn = sqlite3.connect(db)
+    with conn:
+        conn.execute("DELETE FROM summaries WHERE name = 'subsystems'")
+    conn.close()
+    assert SqliteStore(db).load_summary("subsystems") is None
+    assert GraphQuery(db).subsystems() == persisted
+
+
+@pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
+def test_update_matches_full_build(tmp_path: Path, fixtures_dir: Path, bounded: bool) -> None:
+    shutil.copy(fixtures_dir / "subsystems.sv", tmp_path / "subsystems.sv")
+    (tmp_path / "extra.sv").write_text("module extra(input logic clk);\nendmodule\n")
+    run_build(tmp_path)
+    # Hang a new subsystem off the top's clock, and give the debug unit a child.
+    top = tmp_path / "subsystems.sv"
+    top.write_text(
+        top.read_text()
+        .replace("  irq_mon u_mon (.*);", "  irq_mon u_mon (.*);\n  extra u_extra (.clk(clk));")
+        .replace(
+            "  always_ff @(posedge dbg_clk) dbg_o <= ~dbg_o;",
+            "  always_ff @(posedge dbg_clk) dbg_o <= ~dbg_o;\n  extra u_x (.clk(dbg_clk));",
+        )
+    )
+    run_update(tmp_path, options=BuildOptions(bounded_link=bounded))
+    db = default_db_path(tmp_path)
+    incremental = SqliteStore(db).load_summary("subsystems")
+    run_build(tmp_path)
+    full = SqliteStore(db).load_summary("subsystems")
+    assert incremental is not None and incremental == full
+    payload = json.loads(full)
+    subs = _by_id(payload)
+    assert "soc_top/u_extra" in subs
+    assert subs["soc_top/u_dbg"]["instance_count"] == 1
+    assert _rel(payload, "u_cpu", "u_extra", "shared_clock") is not None
+
+
+# -- read surfaces -------------------------------------------------------------------
+
+
+def test_reads_never_load_the_whole_graph(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(self: Any) -> Any:
+        raise AssertionError("subsystem reads must not call SqliteStore.load()")
+
+    root = tmp_path / "copy"
+    shutil.copytree(project, root)
+    db = default_db_path(root)
+    monkeypatch.setattr(sqlite_store_module.SqliteStore, "load", boom)
+    q = GraphQuery(db)
+    q.subsystems()
+    q.subsystems_page()
+    q.mental_model()
+    conn = sqlite3.connect(db)
+    with conn:
+        conn.execute("DELETE FROM summaries WHERE name = 'subsystems'")
+    conn.close()
+    assert q.subsystems()["subsystem_count"] == 5  # the SQL fallback, still no load
+
+
+def test_page_envelope(db: Path) -> None:
+    page = GraphQuery(db).subsystems_page(limit=2, offset=0)
+    assert (page["total"], page["offset"], page["count"], page["truncated"]) == (5, 0, 2, True)
+    assert [s["id"] for s in page["items"]] == ["soc_top/u_cpu", "soc_top/u_dbg"]
+    assert page["subsystem_count"] == 5 and page["relation_count"] == 10
+    ids = {"soc_top/u_cpu", "soc_top/u_dbg"}
+    assert page["relations"]["items"]
+    assert all(r["a"] in ids or r["b"] in ids for r in page["relations"]["items"])
+    last = GraphQuery(db).subsystems_page(limit=2, offset=4)
+    assert [s["id"] for s in last["items"]] == ["soc_top/u_mon"]
+    assert last["truncated"] is False
+
+
+def test_mcp_tool(db: Path) -> None:
+    from fastmcp import Client
+
+    from hdl_kgraph.mcp.server import create_server
+
+    async def go() -> Any:
+        async with Client(create_server(db)) as client:
+            return (await client.call_tool("subsystems", {"limit": 3, "offset": 1})).data
+
+    assert asyncio.run(go()) == GraphQuery(db).subsystems_page(3, 1)
+
+
+def test_tools_cli_mirrors_query(db: Path) -> None:
+    result = CliRunner().invoke(
+        main, ["tools", "subsystems", "--db", str(db), "--limit", "3", "--offset", "1"]
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == GraphQuery(db).subsystems_page(3, 1)
+
+
+def test_query_cli_text_and_json(db: Path) -> None:
+    text = CliRunner().invoke(main, ["query", "subsystems", "--db", str(db)])
+    assert text.exit_code == 0, text.output
+    assert "soc_top/u_cpu" in text.output
+    assert "units=2 instances=2 depth=1" in text.output
+    assert "soc_top/u_cpu -- soc_top/u_dma  connected x1 [1.0]  via irq" in text.output
+    as_json = CliRunner().invoke(main, ["query", "subsystems", "--db", str(db), "--json"])
+    assert as_json.exit_code == 0, as_json.output
+    assert json.loads(as_json.output) == GraphQuery(db).subsystems()
+
+
+def test_mental_model_section(db: Path) -> None:
+    bundle = GraphQuery(db).mental_model(max_items=2)
+    section = bundle["subsystems"]
+    assert section["subsystem_count"] == 5
+    assert section["relation_count"] == 10
+    assert section["relations_by_kind"]["shared_protocol"] == 1
+    items = section["subsystems"]["items"]
+    assert section["subsystems"]["truncated"] is True and len(items) == 2
+    assert items[0]["id"] == "soc_top/u_cpu"  # the largest sub-tree first
+    assert section["top_relations"]["count"] == 2
+    assert any("subsystems()" in step for step in bundle["next"])
+
+
+def test_mental_model_text_line(db: Path) -> None:
+    result = CliRunner().invoke(main, ["mental-model", "--db", str(db)])
+    assert result.exit_code == 0, result.output
+    assert "subsystems: 5, 10 relation(s)" in result.output
