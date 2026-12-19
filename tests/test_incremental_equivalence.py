@@ -1535,3 +1535,57 @@ def test_incremental_matches_full_gate_and_call_drivers(
     assert incremental == _clock_summary(tmp_path)
     entries = json.loads(incremental or "{}")["cdc_suspects"]
     assert {e["signal_id"].rsplit(":", 1)[-1].split(".")[0] for e in entries} == modules
+
+
+# -- #237: the `[cdc] static` config list -------------------------------------
+
+
+def _edit_case_scan_reader(p: Path) -> None:
+    _replace(p, "case.sv", "seen_q <= scan_mode_i;", "seen_q <= ~scan_mode_i;")
+
+
+def _edit_rdc_scan_mux(p: Path) -> None:
+    _replace(
+        p,
+        "rdc_scan.sv",
+        "scan_mode ? scan_rst_n : rst_sync_n",
+        "scan_mode ? rst_sync_n : scan_rst_n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "edit"),
+    [
+        # Only the list changes: nothing is re-parsed, the summaries follow.
+        ([], ["u_dft/scan_mode_o", "u_tap/scan_mode_o"], None),
+        (["u_dft/scan_mode_o", "u_tap/scan_mode_o"], [], None),
+        (["u_dft/scan_mode_o"], ["u_dft/tap_scan", "d"], None),
+        # The list and a source change together, and a source change alone.
+        (["u_dft/scan_mode_o"], ["u_dft/tap_scan"], _edit_case_scan_reader),
+        (["u_tap/scan_mode_o"], ["u_tap/scan_mode_o"], _edit_rdc_scan_mux),
+        (["u_tap/scan_mode_o"], [], _edit_rdc_scan_mux),
+    ],
+    ids=["add", "remove", "change", "change+edit", "edit", "remove+rdc-edit"],
+)
+def test_incremental_matches_full_cdc_static(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    before: list[str],
+    after: list[str],
+    edit: Callable[[Path], None] | None,
+) -> None:
+    shutil.copy(fixtures_dir / "case_analysis" / "case_scan.sv", tmp_path / "case.sv")
+    shutil.copy(fixtures_dir / "rdc" / "rdc_scan.sv", tmp_path / "rdc_scan.sv")
+    run_build(tmp_path, options=BuildOptions(static=before))
+    if edit is not None:
+        edit(tmp_path)
+    report = run_update(tmp_path, options=BuildOptions(static=after, bounded_link=_BOUNDED_LINK))
+    assert not report.up_to_date
+    assert report.full_rebuild_reason is None
+    incremental = _clock_summary(tmp_path)
+    incremental_graph = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=BuildOptions(static=after))
+    assert incremental == _clock_summary(tmp_path)
+    assert incremental_graph == _signature(_graph(tmp_path))
+    payload = json.loads(incremental or "{}")
+    assert ("static_nets" in payload) == bool(after)

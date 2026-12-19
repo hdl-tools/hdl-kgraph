@@ -721,6 +721,12 @@ class SqliteStore:
                 for path, ir, events, included in conn.execute("SELECT * FROM file_irs")
             }
 
+    def unit_count(self) -> int:
+        """How many compilation units have a stored pass-1 IR."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return int(conn.execute("SELECT COUNT(*) FROM file_irs").fetchone()[0])
+
     def load_macro_events(self) -> dict[str, tuple[str, str]]:
         """``path -> (macro_events, included)`` for every stored unit, **without**
         the large ``ir`` blob (#119 selective decode).
