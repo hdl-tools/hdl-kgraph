@@ -58,3 +58,19 @@ module cd_rdc (input logic clk_a, input logic clk_b, input logic d, output logic
   always_ff @(posedge clk_a) soft_rst_q <= d;
   always_ff @(posedge clk_b or negedge soft_rst_q) if (!soft_rst_q) q <= 1'b0; else q <= d;
 endmodule
+
+// A clock mux two processes from a clk_a register, read as data by a clk_b
+// flop (a PLL model reading its own output clock): the clock network takes a
+// domain through one process at most, so `mclk` is no crossing. The select
+// itself, one process deep and read as data, still is.
+module cd_clkmux (input logic clk_a, input logic clk_b, input logic d, input logic en,
+                  output logic q, output logic m, output logic s);
+  logic sel_q, sel_n, mclk, gclk;
+  always_ff @(posedge clk_a) sel_q <= d;
+  assign sel_n = ~sel_q;
+  assign mclk = sel_n ? clk_a : clk_b;
+  assign gclk = mclk & en;
+  always_ff @(posedge gclk) q <= d;
+  always_ff @(posedge clk_b) m <= mclk;
+  always_ff @(posedge clk_b) s <= sel_n;
+endmodule

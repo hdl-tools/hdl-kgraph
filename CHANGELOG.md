@@ -259,17 +259,19 @@ the major version, and schema changes ship with a migration.
   by several domains included, which used to pass its inputs' domains on as
   if it were logic — and a reset net pass no domain on; a reset net still
   takes one through at most one combinational process, as before, so the
-  reset tree does not spread its synchronizers' domains.
+  reset tree does not spread its synchronizers' domains. So does a net of the
+  clock network (reaching a clock pin through gates, muxes or a PLL
+  pass-through), so a clock is not reported as data.
 - On the validation SoC (`claude_verilog_test@4f243795`), `soc_top.ext_irq`
   (three processes deep) is now reported `core_clk -> cpu_core_clk`,
   `logic_before_sync` via `interrupt_controller.assign@158`, like `timer_irq`.
-  Suspects rise 585 → 1 521 with no defines (245 → 1 017 with `-D
-  SYNTHESIS`), and none is lost; about 80% of the new ones are between a
-  gated clock and its source, which the analysis treats as separate domains
-  (as it did before, one process deep), and the 50-entry list, sorted by
-  name, no longer reaches `ext_irq` / `timer_irq`. The `bench context`
-  clock-domains row is 16 758 / 16 116 graph tokens (no defines / `-D
-  SYNTHESIS`; was 19 282 / 13 584) against 22 160 for grep. See `docs/scale/benchmarks.md`. No schema bump:
+  With #216 (gated clocks), #217 (listing by clock pair and reason) and #218
+  (async FIFO read data) in, suspects rise 489 → 720 with no defines (245 →
+  378 with `-D SYNTHESIS`) and none is lost; 112 / 64 of the new ones are
+  `async_fifo` read data, and `ext_irq`, `timer_irq`, `soft_rst_q`,
+  `sw_rst_n` and `dft_scan_mode` are all listed. The `bench context`
+  clock-domains row is 17 197 / 16 084 graph tokens (no defines / `-D
+  SYNTHESIS`; was 17 315 / 13 374) against 22 160 for grep. See `docs/scale/benchmarks.md`. No schema bump:
   the payload's shape is unchanged; rebuild for the new crossings.
 
 - **Resets named like `rst_tck_n` are no longer clocks, and skipped

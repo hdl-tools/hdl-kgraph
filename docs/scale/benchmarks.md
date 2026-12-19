@@ -895,55 +895,60 @@ Per task, median of 4 repetitions:
 
   **Crossings behind any depth of combinational logic (#213).** Same build
   and benchmark (offline `bench context`, grep baseline capped at 10 of 85
-  files); "before" is `main` at a6f7b36 (#214 merged). Launch domains now
-  cross any number of combinational processes, to a fixpoint; clocked
-  processes and reset nets pass none on, and a reset net takes one through
-  one process at most, as before (see [analyses](../usage/analyses.md)).
+  files); "before" is `main` at aa2f3b2 (#216 gated clocks, #217 listing by
+  clock pair and reason and #218 async FIFO read data merged). Launch domains
+  now cross any number of combinational processes, to a fixpoint. Clocked
+  processes and reset nets pass none on; a reset net, and a net of the clock
+  network, takes one through one process at most, as before (see
+  [analyses](../usage/analyses.md)).
 
   | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
   |---|---|---|---|---|
-  | `cdc_suspect_count` / `unsynchronized_count` | 585 / 149 | 1 521 / 1 081 | 245 / 41 | 1 017 / 813 |
-  | `cdc_group_count` / `unsynchronized_group_count` | 54 / 29 | 323 / 297 | 29 / 15 | 245 / 231 |
-  | `cdc_site_count` / `conditional_excluded_count` | 53 / 232 | 264 / 236 | 29 / 0 | 198 / 0 |
-  | suspects with a gated clock (`*gated*` / `*gclk*`) on either side | 264 | 1 033 | 72 | 735 |
-  | `cdc_suspects` tokens (listed entries) | 9 136 (50) | 7 099 (50) | 5 043 (29) | 7 135 (50) |
-  | clock-domains row, graph vs grep tokens | 19 282 vs 22 160 (+13.0%) | **16 758** vs 22 160 (**+24.4%**) | 13 584 vs 22 160 (+38.7%) | **16 116** vs 22 160 (**+27.3%**) |
+  | `cdc_suspect_count` / `unsynchronized_count` | 489 / 39 | 720 / 154 | 245 / 27 | 378 / 96 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 42 / 16 | 117 / 62 | 29 / 14 | 78 / 47 |
+  | `cdc_site_count` / `conditional_excluded_count` | 42 / 232 | 102 / 236 | 29 / 0 | 68 / 0 |
+  | listed entries (tokens) / omitted (clock pair, reason) keys | 42 (7 817) / 0 | 50 (7 751) / 4 (12 occurrences) | 29 (5 053) / 0 | 50 (7 360) / 0 |
+  | `ext_irq` · `timer_irq` · `soft_rst_q` · `sw_rst_n` · `dft_scan_mode` listed | – · ✓ · ✓ · ✓ · ✓ | ✓ · ✓ · ✓ · ✓ · ✓ | – · ✓ · ✓ · ✓ · ✓ | ✓ · ✓ · ✓ · ✓ · ✓ |
+  | clock-domains row, graph vs grep tokens | 17 315 vs 22 160 (+21.9%) | **17 197** vs 22 160 (**+22.4%**) | 13 374 vs 22 160 (+39.6%) | **16 084** vs 22 160 (**+27.4%**) |
 
-  No crossing reported before is lost; 12 (no defines) keep their net and
-  reader but name another launching register, a higher-confidence path
-  through the testbenches' AXI models into the cache tag SRAM. `soc_top.ext_irq`,
+  No crossing reported before is lost or re-attributed. `soc_top.ext_irq`,
   three processes deep, is now `core_clk -> cpu_core_clk`,
-  `logic_before_sync` via `interrupt_controller.assign@158`, like `timer_irq`.
-  Of the 948 / 772 new suspects, 781 / 663 are between a gated clock and
-  another domain — mostly its own source (`gpu_gated_clk` / `core_clk` bus
-  traffic through `memory_coalescer`, `axi4_crossbar` and `soc_bus`;
-  `cpu_core_clk` / `cpu_gated_clk`; the cache `tag_gclk`s). The analysis
-  has always made each clock net a domain, so a clock gate's output is one;
-  before, only logic one process deep between the two was seen. Of the rest
-  (167 / 109), a sample traced back is real structure: `ext_irq` and the
-  other `cdc_sync` inputs; `jtag_tap` (now a `tck_i` register after #212)
-  driving `dft_ctrl`'s scan/test controls into functional logic (quasi-static
-  in mission mode); `mbist_ctrl` into the memory collars; and `pll_clk_w`,
-  a clock-mux path in the PLL model. Followed further, the reset trees would
-  have added about 1 800 more (no defines), every one on a reset network
-  (`core_rst_n` through the PLL lock and the scan-reset mux, the AND of the
-  CPU domain's synchronized resets), so they are excluded. Multi-clock
-  processes no longer pass domains on either; since #212 no process on this
-  design is one, so that changes nothing here (before #212 it removed about
-  400 suspects that went through `jtag_tap` and `mbist_ctrl`).
+  `logic_before_sync` via `interrupt_controller.assign@158`, like
+  `timer_irq`. Of the 231 / 133 new suspects, 112 / 64 are async FIFO read
+  data (`async_fifo`, synchronized) reaching the readers behind the FIFO's
+  output logic; of the 119 / 69 new unsynchronized ones, 76 / 44 are
+  launched by one `jtag_tap` register (`tck_i`) through `dft_ctrl`'s scan
+  mode (`dft_ctrl.assign@141`) into functional logic: the AES key path, the
+  register banks' write ports, the DFT reset muxes and the reset
+  synchronizers' scan mux in front of `cdc_sync` inputs. That is real
+  structure but quasi-static in mission mode; `dft_scan_mode` itself was
+  already reported. The rest, checked by tracing each path: `ext_irq` (and
+  the other `cdc_sync` inputs behind logic, from `apb4_register_bank`,
+  `timer` and `pmu`); the MBIST testbenches' `mbist_ctrl` driving the SRAM
+  collars on the other clock; the APB CDC bridge's state machines
+  (`s_state_d`, `state_d`); `pwm_o` into the board top; and the clock
+  switch's own enable latch `en_a_q`, which feeds its designed synchronizer.
 
-  The rows are cheaper with no defines because the 50 listed groups now are
-  mostly single-site bus crossings with short `instances`, and dearer with
-  `-D SYNTHESIS` because the list fills to its cap. Either way the list is
-  sorted by name and capped, so it no longer reaches `ext_irq`, `timer_irq`
-  or `bad_cdc`'s `soft_rst_q`: what a reader sees first is gated-clock bus
-  traffic. Treating a clock gated from one source as that source's domain
-  would remove most of the 1 033 / 735 suspects that have a gated clock on
-  one side (an upper bound: some pair a gated clock with an unrelated one);
-  it is a domain-model change left for a follow-up. CDC
-  analysis time (NetworkX, no defines) is 1.3 → 1.8 s; a full build is
-  unchanged within noise (about 6 s). The live A/B is not re-run (API
-  budget).
+  Two propagations are cut, both measured. Followed to a fixpoint, the reset
+  trees (`core_rst_n` through the PLL lock and the scan-reset mux, the AND
+  of the CPU domain's synchronized resets) would have added about 1 800
+  suspects with no defines (before #216), all on reset networks. Through
+  the clock network, a synchronized clock-switch enable rode
+  `dft_clk_switch` → `dft_clk_mux` → `pll_clkgen_stub`'s pass-through to
+  `pll_clk_w`, which the RNM PLL model (the other generate branch) reads as
+  its own output clock: 32 data "crossings" in both modes, plus 88 / 80 more
+  from the scan mode riding the reset synchronizers' scan mux into clock-gate
+  enables and FIFO pointer logic. Capping the clock network loses nothing
+  `main` reports; sealing it as well (as reset nets are) would also drop
+  `dft_scan_mode` and `sw_rst_n`, which are selects and resets read as data,
+  so it only caps. Multi-clock processes no longer pass domains on either
+  (no process on this design is one since #212).
+
+  The no-defines row is 118 tokens cheaper (more, shorter single-site
+  entries) and the `-D SYNTHESIS` row 2 710 dearer, because its list now
+  fills its 50-entry cap; both still beat grep. CDC analysis (NetworkX, no
+  defines) takes 1.2 → 1.4 s; a full build is unchanged within noise (about
+  6 s). The live A/B is not re-run (API budget).
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%

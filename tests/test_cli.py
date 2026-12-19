@@ -161,7 +161,11 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
     payload = json_mod.loads(result.output)
     # The CLI now emits the bounded summary payload (counts, not O(design) id-lists),
     # byte-identical to the GraphQuery path the MCP server uses.
-    assert set(payload) == {
+    # The corpus has more CDC entries than the list's cap since #213 (crossings
+    # behind deep logic), so the list is truncated (#207); the omitted map
+    # (#217) appears only when a whole (clock pair, reason) is left out.
+    assert payload["cdc_suspects_truncated"] is True
+    assert set(payload) - {"cdc_suspects_truncated", "cdc_suspects_omitted"} == {
         "domains",
         "cdc_suspect_count",
         "cdc_suspects",

@@ -84,6 +84,15 @@ def test_three_deep_and_a_loop_are_reported(fixtures_dir: Path) -> None:
         # cd_reset: nothing — `rst_n` is two processes from its register, and
         # hands no domain to `valid`/`v1`. cd_rdc: a register reset is reported.
         "soft_rst_q": ("clk_a", "clk_b", Unsynchronized("no_synchronizer")),
+        # cd_clkmux: the clock mux `mclk` is two processes deep in the clock
+        # network, so no crossing; its select `sel_n`, one deep, still is one.
+        "sel_n": (
+            "clk_a",
+            "clk_b",
+            Unsynchronized(
+                "logic_before_sync", f"cd_clkmux.assign@{_line_of(text, '  assign sel_n =')}"
+            ),
+        ),
     }
 
 
@@ -194,3 +203,21 @@ def test_a_reset_net_keeps_the_domain_of_a_register_driving_it() -> None:
     assert _analyse(clocked, reads, drives, [("rd", "rst", 1.0)]) == [
         ("rst", "r_a", "ca", "rd", "cb", 1.0)
     ]
+
+
+def test_the_clock_network_takes_a_domain_through_one_process_at_most() -> None:
+    """A net reaching a clock pin through logic (a clock mux, a PLL
+    pass-through) is not a data launch path beyond one process, but what it
+    takes it passes on: a select read as data keeps its one-step crossing."""
+    clocked = [("r_a", "ca", 1.0), ("ff", "gclk", 1.0), ("rd", "cb", 1.0), ("rs", "cb", 1.0)]
+    reads = [("inv", "sel_q", 1.0), ("mux", "sel_n", 1.0), ("gate", "mclk", 1.0)]
+    reads += [("rd", "mclk", 1.0), ("rs", "sel_n", 1.0), ("use", "sel_n", 1.0), ("rs", "x", 1.0)]
+    drives = [("r_a", "sel_q", 1.0), ("inv", "sel_n", 1.0), ("mux", "mclk", 1.0)]
+    drives += [("gate", "gclk", 1.0), ("use", "x", 1.0)]
+    assert _analyse(clocked, reads, drives) == [
+        ("sel_n", "r_a", "ca", "rs", "cb", 1.0),
+        ("x", "r_a", "ca", "rs", "cb", 1.0),
+    ]
+    # Without the clock pin, `mclk` is ordinary logic two processes deep.
+    no_pin = [c for c in clocked if c[0] != "ff"]
+    assert ("mclk", "r_a", "ca", "rd", "cb", 1.0) in _analyse(no_pin, reads, drives)

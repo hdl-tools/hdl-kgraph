@@ -98,10 +98,13 @@ graphml|gexf|json`).
   launchers' domains (a PLL lock, a JTAG-driven scan mux) to every flop it
   resets and every datapath it gates — about 1 800 more suspects on the
   validation SoC, all on reset networks; reset-domain crossings are not
-  analysed as such.
-  Every net is still one domain per clock net: a gated clock (`gclk = clk &
-  en_q`) is a domain of its own, so logic between a block on the gated clock
-  and one on its source is reported, now at any depth.
+  analysed as such. The clock network — every net reaching a clock pin
+  through logic: clock gates, clock muxes, a PLL model's pass-through output,
+  and their enables and selects — takes a domain through one process at most
+  too, so a synchronized clock-switch enable does not ride the clock path to
+  a PLL model that reads its own output clock; unlike a reset, such a net
+  passes on what it took, so a select read as data (`dft_scan_mode`) keeps
+  its crossings.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
   defines, both branches of every `` `ifdef `` on an undefined name are kept,
   and the declarations of the non-selected branch carry `conditional` (their

@@ -35,8 +35,10 @@ Everything here is name-level and evidence-scored — no elaboration:
   to a fixpoint (#213): a signal driven by one inherits the domains of the
   signals it reads, however many such processes are chained, so the depth of
   the logic never decides whether a crossing is seen. Clocked processes
-  (ambiguous ones included) and reset nets pass no domain on, and a reset
-  net takes one through one combinational process at most, as before; per (signal,
+  (ambiguous ones included) and reset nets pass no domain on; a reset net,
+  and a net of the clock network (one reaching a clock pin through logic:
+  gates, muxes, PLL pass-throughs, :func:`clock_network`), takes one
+  through one combinational process at most, as before; per (signal,
   domain) the strongest path is kept, then the shallowest, then the smaller
   launching-register id (:func:`_bridge_combinational`).
 * **CDC suspects.** A READS edge from a process in domain B of a signal
@@ -1960,9 +1962,10 @@ def cdc_analysis(
 ) -> tuple[list[Crossing], CdcIndex]:
     """:func:`cdc_crossings` plus the :class:`CdcIndex` it was computed from.
 
-    *resets* are the RESETS edges whose src is a process (#213): a reset net
-    takes a domain through one combinational process at most, as before, and
-    hands none on (:func:`_bridge_combinational`).
+    *resets* are the RESETS edges whose src is a process (#213): a reset net,
+    like a net of the clock network (:func:`clock_network`), takes a domain
+    through one combinational process at most, as before, and hands none on
+    (:func:`_bridge_combinational`).
     """
     find = view.find
     # Process -> its unique domain (root, confidence); ambiguous ones skipped.
@@ -2004,14 +2007,16 @@ def cdc_analysis(
             root, dconf = domain
             launched.append((find(sig), root, min(dconf, conf), proc))
 
+    clocked_procs = proc_domain.keys() | ambiguous
     # Canonical signal -> {domain root: (confidence, launching register id)}.
     sig_domain = _bridge_combinational(
         launched,
-        proc_domain.keys() | ambiguous,
+        clocked_procs,
         reads_of_proc,
         drives_of_proc,
         readers,
         reset_nets,
+        clock_network(clock_nets, clocked_procs, drivers, reads_of_proc),
     )
 
     crossings: list[Crossing] = []
@@ -2043,6 +2048,31 @@ def cdc_analysis(
     return crossings, index
 
 
+def clock_network(
+    clock_nets: Iterable[str],
+    clocked: Container[str],
+    drivers: Mapping[str, Iterable[str]],
+    reads_of_proc: Mapping[str, list[tuple[str, float]]],
+) -> set[str]:
+    """The clock nets and every net that reaches one through combinational
+    processes: clock gates, clock muxes, PLL pass-throughs and their enables
+    and selects (#213). Walks back from each clock net through the
+    combinational processes driving it; a clocked process ends the walk.
+    """
+    network = set(clock_nets)
+    stack = sorted(network)
+    while stack:
+        net = stack.pop()
+        for proc in drivers.get(net, ()):
+            if proc in clocked:
+                continue
+            for read, _conf in reads_of_proc.get(proc, ()):
+                if read not in network:
+                    network.add(read)
+                    stack.append(read)
+    return network
+
+
 def _bridge_combinational(
     launched: Iterable[tuple[str, str, float, str]],
     clocked: Container[str],
@@ -2050,6 +2080,7 @@ def _bridge_combinational(
     drives_of_proc: Mapping[str, list[tuple[str, float]]],
     readers: Mapping[str, set[str]],
     reset_nets: Container[str] = (),
+    clock_nets: Container[str] = (),
 ) -> dict[str, dict[str, tuple[float, str]]]:
     """Carry register-launch domains through combinational logic, to a fixpoint (#213).
 
@@ -2063,11 +2094,20 @@ def _bridge_combinational(
     * a process with a clock — one clocked by several domains (ambiguous,
       skipped by the crossing check) included: a register's output is launched
       by its own clock, not combinationally from its inputs;
-    * a reset net (a RESETS target). Nor does the fixpoint carry a domain
-      *into* one beyond what the pre-#213 one-step bridge did: a register
-      driving it directly, or through a single combinational process (a
-      reset synchronizer's DFT output mux), so a reset deasserting in another
-      domain is reported exactly as before. Through deeper logic, a reset
+    * a reset net (*reset_nets*, the RESETS targets). Nor does the fixpoint
+      carry a domain *into* one beyond what the pre-#213 one-step bridge
+      did: a register driving it directly, or through a single
+      combinational process (a reset synchronizer's DFT output mux), so a
+      reset deasserting in another domain is reported exactly as before.
+
+    The same depth cap applies to the clock network (*clock_nets*,
+    :func:`clock_network`): a net reaching a clock pin through
+    combinational logic takes a domain through one process at most, so a
+    synchronized clock-switch enable does not ride the gated clock, the
+    clock mux and a PLL's pass-through output to a PLL model that reads its
+    own output clock. Unlike a reset, such a net passes on what it took —
+    the network holds enables and selects (``dft_scan_mode``) that are read
+    as data too, and their one-step crossings are kept. Through deeper logic, a reset
       tree (a PLL lock ANDed in, a JTAG-driven scan mux, synchronized resets
       ANDed together) would carry its launchers' domains to every flop it
       resets and every datapath it gates: on the validation SoC some 1 800
@@ -2118,9 +2158,9 @@ def _bridge_combinational(
                 for conf, (depth, driver) in by_conf.items():
                     _keep_nearest(into, min(conf, rconf), depth + 1, driver)
         for sig, dconf in drives_of_proc[proc]:
-            # A reset net takes a domain through one process at most, as before
-            # #213; it never hands one on, so readers of it are never queued.
-            cap = 1 if sig in reset_nets else None
+            # A reset or clock-network net takes a domain through one process
+            # at most, as before #213.
+            cap = 1 if sig in reset_nets or sig in clock_nets else None
             changed = False
             sig_levels = levels.setdefault(sig, {})
             for root, by_conf in inherited.items():

@@ -1025,7 +1025,7 @@ def test_incremental_matches_full_comb_depth(
     got = {
         e["signal_name"]: e.get("why")
         for e in entries
-        if e["signal_name"] not in ("irq_o", "raw_q", "soft_rst_q")
+        if e["signal_name"] not in ("irq_o", "raw_q", "soft_rst_q", "sel_n")
     }
     assert got == why
 
