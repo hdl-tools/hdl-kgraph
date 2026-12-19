@@ -93,6 +93,10 @@ Everything here is name-level and evidence-scored — no elaboration:
   (:func:`reset_view`): collapses, the per-top check, the per-instance
   expansion and the whole-net copies on *reset* paths. The two views are
   separate, so a reset copy never merges clocks and vice versa.
+* **SDC clock evidence.** A ``create_clock`` upgrades the CLOCKED_BY edges
+  whose clock it backs, judged in the same resolved aliasing, per instance
+  path (#223, :func:`sdc_backed_clocks`), so a shared formal never carries
+  a constraint from one instance's net to another's.
 """
 
 from __future__ import annotations
@@ -464,21 +468,6 @@ def alias_uf(pairs: Iterable[tuple[str, str]]) -> _UnionFind:
 def net_aliases(g: nx.MultiDiGraph) -> _UnionFind:
     """Union-find merging formal ports with single-identifier actuals."""
     return alias_uf(alias_pairs(g))
-
-
-def clock_aliases(g: nx.MultiDiGraph) -> _UnionFind:
-    """:func:`net_aliases` plus the whole-net assigns on clock paths (#198).
-
-    The non-expanded aliasing the SDC clock upgrade reads, so a ``create_clock``
-    on a port reaches the flops clocked through ``assign clk_buf = clk;``.
-    SQL twin: ``storage.summaries._clock_alias_uf``.
-    """
-    pairs = alias_pairs(g)
-    dsts = [v for _u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)]
-    copies = followed_copies(pairs, assign_copies(g), dsts, lambda: GraphHierarchy(g))
-    uf = alias_uf(pairs)
-    clock_copies(uf, [(lhs, rhs) for _p, lhs, rhs, _c in copies], dsts)
-    return uf
 
 
 def alias_collapses(
@@ -1654,25 +1643,125 @@ def _clock_net_roots(
     return roots
 
 
+def _clock_targets(g: nx.MultiDiGraph) -> list[str]:
+    """The PORT/SIGNAL nets a non-virtual SDC clock is defined on (M10)."""
+    return sorted(
+        {
+            target
+            for clock_id, target, _d in _edges(g, EdgeKind.CONSTRAINS)
+            if g.nodes[clock_id]["kind"] is NodeKind.CLOCK
+            and g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL)
+        }
+    )
+
+
+def sdc_backed_clocks(
+    bindings: list[Binding],
+    clocked: Iterable[tuple[str, str]],
+    hierarchy: Callable[[], Hierarchy],
+    copies: Iterable[Copy],
+    targets: Iterable[str],
+) -> set[tuple[str, str]]:
+    """The CLOCKED_BY ``(src, clock)`` pairs an SDC clock on *targets* backs (#223).
+
+    *targets* are resolved in the same aliasing as the clock domains
+    (:func:`alias_view`, before the #216 gated-clock join: a gated clock is not
+    the clock a ``create_clock`` names): port bindings, the whole-net assigns
+    on clock paths (#198), and the per-instance expansion of every module
+    behind a collapse (#180). A formal shared by several instances therefore
+    no longer carries a constraint from one instance's net to another's: a pad
+    buffer stub (``assign O = I``) on both the constrained clock pin and a data
+    pin, or a synchronizer whose ``d_i`` carries data in one instance and a
+    clock-like strobe in another, joins those nets only at module level.
+
+    A CLOCKED_BY edge is module-level, but its clock can be a different net in
+    each instance path. The edge is backed when its clock is a constrained net
+    in at least one path, and in *every* path that lies under a top-level unit
+    the constraint's net lives in. A path under another top (a block
+    testbench driving the module from its own clock) is not counter-evidence:
+    no SDC there says anything. An alias-root whose collapse the expansion
+    could not resolve (``cdc_analysis: "degraded"``) backs nothing, since its
+    nets are only known to share a name-level formal. Shared by the NetworkX
+    and SQL paths.
+    """
+    targets = sorted(set(targets))
+    if not targets:
+        return set()
+    clocked = sorted(set(clocked))
+    cached: list[Hierarchy] = []
+
+    def hierarchy_once() -> Hierarchy:
+        if not cached:
+            cached.append(hierarchy())
+        return cached[0]
+
+    view = _resolve_aliases(bindings, clocked, hierarchy_once, copies)
+    backed: set[str] = set().union(*(view.roots_of(t) for t in targets))
+    backed -= set(view.collapses)
+    out: set[tuple[str, str]] = set()
+    if not backed:
+        return out
+    ctx = view.contexts
+    constrained: frozenset[str] = frozenset()
+    tops: _Tops | None = None
+    for src, clock in clocked:
+        if ctx is None:
+            if view.find(clock) in backed:
+                out.add((src, clock))
+            continue
+        hits = 0
+        misses: list[InstancePath | None] = []
+        for _s, copy, path in ctx.expand(src, clock):
+            if view.find(copy) in backed:
+                hits += 1
+            else:
+                misses.append(path)
+        if not hits:
+            continue
+        if misses:
+            if tops is None:
+                tops = _Tops(hierarchy_once())
+                constrained = frozenset().union(
+                    *(tops.of_unit(tops.unit_of_instance(t)) for t in targets)
+                )
+            if any(tops.of_instance(src if p is None else p[0]) & constrained for p in misses):
+                continue
+        out.add((src, clock))
+    return out
+
+
+def graph_sdc_backed_clocks(
+    g: nx.MultiDiGraph, clocked: list[tuple[str, str]] | None = None
+) -> set[tuple[str, str]]:
+    """:func:`sdc_backed_clocks` over a materialised graph; *clocked* defaults
+    to every CLOCKED_BY pair."""
+    targets = _clock_targets(g)
+    if not targets:
+        return set()
+    if clocked is None:
+        clocked = [(src, clock) for src, clock, _d in _edges(g, EdgeKind.CLOCKED_BY)]
+    return sdc_backed_clocks(
+        alias_bindings(g), clocked, lambda: GraphHierarchy(g), assign_copies(g), targets
+    )
+
+
 def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
     """Upgrade CLOCKED_BY confidence to 1.0 for clocks an SDC ``create_clock`` names.
 
     SDC ``create_clock`` is authoritative clock evidence (ROADMAP M10): every
-    CLOCKED_BY edge whose clock target shares an alias-root with a ``create_clock``
-    net is promoted from the M5 name heuristic (0.4) to 1.0 and stamped
-    ``attrs["evidence"] = "sdc_create_clock"``. Mutates *g* in place; a no-op when
-    no SDC clocks are present, so it is safe to call on every link. Returns the
-    srcs whose edges it upgraded (the incremental write must reconcile them, #90).
+    CLOCKED_BY edge whose clock an SDC clock backs (:func:`sdc_backed_clocks`:
+    the same net, per instance path) is promoted from the M5 name heuristic
+    (0.4) to 1.0 and stamped ``attrs["evidence"] = "sdc_create_clock"``.
+    Mutates *g* in place; a no-op when no SDC clocks are present, so it is safe
+    to call on every link. Returns the srcs whose edges it upgraded (the
+    incremental write must reconcile them, #90). SQL twin:
+    ``storage.summaries.sdc_clock_evidence_sql``.
     """
-    uf = clock_aliases(g)
-    backed: set[str] = set()
-    for nets in _clock_net_roots(g, lambda n: {uf.find(n)}).values():
-        backed |= nets
     upgraded: set[str] = set()
-    if not backed:
-        return upgraded
-    for src, clock, data in _edges(g, EdgeKind.CLOCKED_BY):
-        if uf.find(clock) in backed and data["confidence"] < CONFIDENCE_RESOLVED:
+    edges = _edges(g, EdgeKind.CLOCKED_BY)
+    backed = graph_sdc_backed_clocks(g, [(src, clock) for src, clock, _d in edges])
+    for src, clock, data in edges:
+        if (src, clock) in backed and data["confidence"] < CONFIDENCE_RESOLVED:
             data["confidence"] = CONFIDENCE_RESOLVED
             data["attrs"] = {**data["attrs"], "evidence": SDC_CLOCK_EVIDENCE}
             upgraded.add(src)

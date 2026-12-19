@@ -124,6 +124,16 @@ _FIXTURE_SETS = [
         "async_fifo/sync_async_fifo_sync.sv",
         "sync_gray_fifo.sv",
     ],
+    # #223: SDC create_clock evidence resolved per instance path (a pad buffer
+    # stub and a synchronizer shared by a clock and data; a block testbench
+    # path), next to the recursive collapse it must not back.
+    ["sdc_instances/sdc_shared_formal.sv", "sdc_instances/sdc_shared_formal.sdc"],
+    [
+        "sdc_instances/sdc_block_tb.sv",
+        "sdc_instances/sdc_block_tb.sdc",
+        "sdc_instances/sdc_shared_formal.sv",
+        "multi_instance_recursive.sv",
+    ],
 ]
 
 

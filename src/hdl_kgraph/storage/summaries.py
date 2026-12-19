@@ -272,32 +272,60 @@ def sdc_clock_evidence_sql(conn: sqlite3.Connection) -> list[tuple[int, float, s
     previously upgraded CLOCKED_BY src, so after the scoped write each stored
     CLOCKED_BY edge holds its un-upgraded confidence or is already at 1.0;
     applying this to the DB therefore yields exactly what a full build stores.
-    Returns nothing (and runs no alias scan) when no ``create_clock`` constrains a
-    port/signal.
+    Resolved per instance path like the full build (:func:`clocks.sdc_backed_clocks`,
+    #223). Returns nothing (and runs no alias scan) when no ``create_clock``
+    constrains a port/signal.
     """
-    has_clock = conn.execute(
-        "SELECT 1 FROM edges e JOIN nodes n ON n.id = e.src "
-        "WHERE e.kind = ? AND n.kind = ? LIMIT 1",
-        (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
-    ).fetchone()
-    if has_clock is None:
-        return []
-    uf = _clock_alias_uf(conn)
-    roots, _names = _sdc_clock_roots(conn, lambda n: {uf.find(n)})
-    backed: set[str] = set().union(*roots.values()) if roots else set()
+    clocked = conn.execute(
+        "SELECT rowid, src, dst, confidence, attrs FROM edges WHERE kind = ?",
+        (EdgeKind.CLOCKED_BY.value,),
+    ).fetchall()
+    backed = sdc_backed_clocks_sql(conn, [(src, dst) for _r, src, dst, _c, _a in clocked])
     if not backed:
         return []
     updates: list[tuple[int, float, str]] = []
-    for rowid, dst, attrs in conn.execute(
-        "SELECT rowid, dst, attrs FROM edges WHERE kind = ? AND confidence < ?",
-        (EdgeKind.CLOCKED_BY.value, CONFIDENCE_RESOLVED),
-    ):
-        if uf.find(dst) in backed:
+    for rowid, src, dst, conf, attrs in clocked:
+        if (src, dst) in backed and conf < CONFIDENCE_RESOLVED:
             upgraded = {**json.loads(attrs), "evidence": clocks.SDC_CLOCK_EVIDENCE}
             updates.append(
                 (rowid, CONFIDENCE_RESOLVED, json.dumps(upgraded, sort_keys=True, default=list))
             )
     return updates
+
+
+def sdc_backed_clocks_sql(
+    conn: sqlite3.Connection, clocked: list[tuple[str, str]] | None = None
+) -> set[tuple[str, str]]:
+    """SQL twin of :func:`hdl_kgraph.graph.clocks.sdc_backed_clocks` over the
+    stored design: the CLOCKED_BY ``(src, clock)`` pairs an SDC clock backs.
+    *clocked* defaults to every stored CLOCKED_BY pair."""
+    targets = [
+        dst
+        for (dst,) in conn.execute(
+            "SELECT DISTINCT e.dst FROM edges e "
+            "JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
+            "WHERE e.kind = ? AND sn.kind = ? AND dn.kind IN (?, ?)",
+            (
+                EdgeKind.CONSTRAINS.value,
+                NodeKind.CLOCK.value,
+                NodeKind.PORT.value,
+                NodeKind.SIGNAL.value,
+            ),
+        )
+    ]
+    if not targets:
+        return set()
+    if clocked is None:
+        clocked = conn.execute(
+            "SELECT src, dst FROM edges WHERE kind = ?", (EdgeKind.CLOCKED_BY.value,)
+        ).fetchall()
+    return clocks.sdc_backed_clocks(
+        _alias_bindings(conn),
+        clocked,
+        lambda: _SqlHierarchy(conn),
+        _assign_copies(conn),
+        targets,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -352,21 +380,6 @@ def _alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
     uf = clocks._UnionFind()
     for formal, actual in _alias_pairs(conn):
         uf.union(formal, actual)
-    return uf
-
-
-def _clock_alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
-    """SQL twin of ``clocks.clock_aliases``: port aliases + clock-path assigns (#198)."""
-    pairs = _alias_pairs(conn)
-    dsts = [
-        dst
-        for (dst,) in conn.execute(
-            "SELECT dst FROM edges WHERE kind = ?", (EdgeKind.CLOCKED_BY.value,)
-        )
-    ]
-    copies = clocks.followed_copies(pairs, _assign_copies(conn), dsts, lambda: _SqlHierarchy(conn))
-    uf = clocks.alias_uf(pairs)
-    clocks.clock_copies(uf, [(lhs, rhs) for _p, lhs, rhs, _c in copies], dsts)
     return uf
 
 
