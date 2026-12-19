@@ -134,6 +134,10 @@ class ClockDomain:
     #: inside a module expanded per instance (#180), else equal to
     #: :attr:`clock_id`. Lets the payload qualify such a domain by its path.
     root_id: str = ""
+    #: Clocks gated from this one, directly or through other gated clocks
+    #: (#216): their processes are members of this domain, their names are not
+    #: aliases. Sorted by id; see :class:`GatedClock`.
+    gated: list[GatedClock] = field(default_factory=list)
 
 
 @dataclass
@@ -217,6 +221,11 @@ class _UnionFind:
             if rb < ra:
                 ra, rb = rb, ra
             self._parent[rb] = ra
+
+    def attach(self, child: str, parent: str) -> None:
+        """Hang root *child* under root *parent*, whatever their order (#216):
+        a gated clock's component joins its source's, which keeps its root."""
+        self._parent[child] = parent
 
 
 def _edges(g: nx.MultiDiGraph, *kinds: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
@@ -315,6 +324,70 @@ def assign_copies(g: nx.MultiDiGraph) -> list[Copy]:
             if d["kind"] in (EdgeKind.DRIVES, EdgeKind.READS)
         ]
         out.extend(copies_of(proc, data["attrs"], refs))
+    return sorted(out)
+
+
+#: ``(process_id, lhs_id, term_ids, confidence)`` — one AND/OR/NOT gate of
+#: bare identifiers (``assign gclk = clk & en;``, #216), resolved to its nets.
+Gate = tuple[str, str, tuple[str, ...], float]
+
+
+def gates_of(
+    proc_id: str,
+    attrs: Mapping[str, Any],
+    refs: Iterable[tuple[EdgeKind, str, str, float]],
+) -> list[Gate]:
+    """The gates one PROCESS records (``attrs["gate_terms"]``, #216), resolved
+    through its DRIVES / READS edges like :func:`copies_of`: the LHS and every
+    term must each resolve to exactly one net, else the gate names no nets.
+
+    Unlike a whole-net copy, a gate inside an ``if``/``case`` generate or an
+    `` `ifdef `` alternative is kept: every alternative that drives the gated
+    net must agree on its one source clock (:func:`gate_sources`), so a branch
+    that clocks it from elsewhere cancels the gate instead of merging clocks.
+    Shared by the NetworkX and SQL paths.
+    """
+    raw = attrs.get("gate_terms")
+    if not raw:
+        return []
+    drives: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    reads: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    for kind, dst, name, conf in refs:
+        if kind is EdgeKind.DRIVES:
+            drives[name].append((dst, conf))
+        elif kind is EdgeKind.READS:
+            reads[name].append((dst, conf))
+    out: list[Gate] = []
+    for lhs, terms in raw:
+        lhs_nets = drives.get(str(lhs), [])
+        if len(lhs_nets) != 1:
+            continue
+        lhs_id, conf = lhs_nets[0]
+        ids: set[str] = set()
+        for term in terms:
+            nets = reads.get(str(term), [])
+            if len(nets) != 1:
+                break
+            ids.add(nets[0][0])
+            conf = min(conf, nets[0][1])
+        else:
+            if ids and lhs_id not in ids:
+                out.append((proc_id, lhs_id, tuple(sorted(ids)), conf))
+    return out
+
+
+def assign_gates(g: nx.MultiDiGraph) -> list[Gate]:
+    """Every gate in *g* (#216); SQL twin ``storage.summaries._assign_gates``."""
+    out: list[Gate] = []
+    for proc, data in g.nodes(data=True):
+        if data["kind"] is not NodeKind.PROCESS or not data["attrs"].get("gate_terms"):
+            continue
+        refs = [
+            (d["kind"], v, g.nodes[v]["name"], d["confidence"])
+            for _, v, d in g.out_edges(proc, data=True)
+            if d["kind"] in (EdgeKind.DRIVES, EdgeKind.READS)
+        ]
+        out.extend(gates_of(proc, data["attrs"], refs))
     return sorted(out)
 
 
@@ -685,6 +758,26 @@ class InstanceContexts:
                 )
         return out
 
+    def gate_instances(self, gates: Iterable[Gate]) -> list[Gate]:
+        """Gates (#216) localised per instance path, like :meth:`copy_pairs`:
+        each context of the gate's module gets its own copy of the gate."""
+        out: list[Gate] = []
+        for proc, lhs, terms, conf in gates:
+            module = self.owner.get(proc)
+            if module is None or module in self.real:
+                out.append((proc, lhs, terms, conf))
+            if module is not None:
+                out.extend(
+                    (
+                        ctx_id(proc, p),
+                        self._local(lhs, module, p),
+                        tuple(self._local(t, module, p) for t in terms),
+                        conf,
+                    )
+                    for p in self.paths.get(module, ())
+                )
+        return out
+
     def instance_ids(self) -> set[str]:
         return {inst for paths in self.paths.values() for p in paths for inst in p}
 
@@ -800,6 +893,20 @@ def _expand_roots(
     )
 
 
+@dataclass(frozen=True)
+class GatedClock:
+    """A clock net gated from exactly one source clock (#216).
+
+    Ids are alias-roots as analysed *before* the gated net joined its source's
+    domain (per-instance copies included, #180); ``via_id`` is the real id of
+    the gating process (``assign gclk = clk & en_latch;``).
+    """
+
+    clock_id: str
+    source_id: str
+    via_id: str
+
+
 @dataclass
 class AliasView:
     """The net aliasing every clock analysis reads: union-find, the collapses
@@ -816,9 +923,19 @@ class AliasView:
     #: for resets), every per-instance copy included: "is this net a clock /
     #: reset net" in the resolved view (``subsystems``, #201).
     target_roots: set[str] = field(default_factory=set)
+    #: Gated clocks joined to their source's domain (#216), keyed by their own
+    #: alias-root before the join (:func:`gate_sources`). Clock view only.
+    gated: dict[str, GatedClock] = field(default_factory=dict)
+    #: node -> the key of :attr:`gated` its net belonged to before the join.
+    gated_members: dict[str, str] = field(default_factory=dict)
 
     def find(self, node_id: str) -> str:
         return self.uf.find(node_id)
+
+    def gated_of(self, node_id: str) -> GatedClock | None:
+        """The gated clock *node_id* is a net of (#216), or ``None``."""
+        key = self.gated_members.get(node_id, node_id)
+        return self.gated.get(key)
 
     def expand_edges(
         self, edges: Iterable[tuple[str, str, float]], *, cap: bool = False
@@ -851,6 +968,8 @@ def alias_view(
     clocked: Iterable[tuple[str, str]],
     hierarchy: Callable[[], Hierarchy],
     copies: Iterable[Copy] = (),
+    gates: Iterable[Gate] = (),
+    drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
 ) -> AliasView:
     """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
 
@@ -861,9 +980,24 @@ def alias_view(
     *copies* are the whole-net continuous assigns (#198); those on a clock path
     alias their two nets (:func:`clock_copies`), corroborate a collapse
     (:func:`alias_collapses`), and are re-keyed per instance path with the rest
-    of the expansion. Shared by the NetworkX and SQL paths, which differ only
-    in how they read *bindings*, *clocked*, *copies* and the hierarchy.
+    of the expansion. *gates* (#216, the clock view only) then join each
+    gated clock to its source's domain (:func:`gate_sources`); *drives* (the
+    PROCESS DRIVES edges, ``(proc, net, conf)``) is only called when there are
+    gates, to tell an enable from an undriven input. Shared by the
+    NetworkX and SQL paths, which differ only in how they read *bindings*,
+    *clocked*, *copies*, *gates* and the hierarchy.
     """
+    view = _resolve_aliases(bindings, clocked, hierarchy, copies)
+    gate_sources(view, gates, drives)
+    return view
+
+
+def _resolve_aliases(
+    bindings: list[Binding],
+    clocked: Iterable[tuple[str, str]],
+    hierarchy: Callable[[], Hierarchy],
+    copies: Iterable[Copy],
+) -> AliasView:
     clocked = list(clocked)
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
     cached: list[Hierarchy] = []
@@ -907,6 +1041,111 @@ def alias_view(
     return AliasView(uf, remaining, ctx, _copy_conf(uf, local, taken), roots)
 
 
+def gate_sources(
+    view: AliasView,
+    gates: Iterable[Gate],
+    drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
+) -> None:
+    """Join every gated clock to its source clock's domain, in *view* (#216).
+
+    Structure only, never a name. A **gated clock** is a net driven by gates
+    (:data:`Gate`: ``clk & en``, ``clk | ~en``, ``~(~clk | en)``, ``~clk``;
+    an ICG module's ``assign gclk = clk & en_latch;``, reached through its
+    port bindings) each of which has **exactly one clock term**, all naming
+    the **same** source, and every other term (the enables) **driven** by a
+    process of the design; and it is itself a clock (a CLOCKED_BY target) or
+    the source of one (gated from gated, transitively). A clock term is a
+    term on a clock net: a CLOCKED_BY target, or a net some gate derives from
+    one (the closure, so ``a & b`` of two derived clocks is two terms). The
+    enables must be driven because a clock that clocks nothing is not a
+    CLOCKED_BY target: an undriven input (a top-level ``scan_clk`` entering
+    only an AND-OR mux) may be a second clock, so its gate stays separate —
+    the conservative side, a crossing reported rather than hidden.
+
+    Not gated, so their own domains: a gate of two clocks (an AND-OR clock
+    mux), a ``?:`` mux (not a gate), a register (a divider), a module output
+    with no gate behind it (a PLL), and a net any of whose driving gates
+    disagrees (an alternative that clocks it from elsewhere). A gate whose
+    module is analysed per instance (#180) is judged per instance path.
+
+    The gated net's component is hung under its source's root
+    (:meth:`_UnionFind.attach`), so every analysis reading the view sees one
+    domain and no crossing between them; :attr:`AliasView.gated` keeps what
+    was joined, and how, for the payload. The gate's resolution confidence
+    caps the domain like a whole-net copy (:attr:`AliasView.copy_conf`).
+    """
+    gates = sorted(gates)
+    if not gates:
+        return
+    if view.contexts is not None:
+        gates = sorted(view.contexts.gate_instances(gates))
+    find = view.find
+    resolved = [
+        (find(lhs), {find(t) for t in terms}, proc, conf) for proc, lhs, terms, conf in gates
+    ]
+    targets = set(view.target_roots)
+    derived = set(targets)
+    grew = True
+    while grew:
+        grew = False
+        for lhs, terms, _p, _c in resolved:
+            if lhs not in derived and terms & derived:
+                derived.add(lhs)
+                grew = True
+    driven = {find(net) for _p, net, _c in view.expand_edges(drives())}
+    sources: dict[str, set[str]] = defaultdict(set)
+    rejected: set[str] = set()
+    # The gate reported as ``via``: the one nearest the gated net (the
+    # shortest instance path: an ICG module's own gate before the cell model
+    # inside one of its `ifdef arms), then the smallest id.
+    via: dict[str, tuple[tuple[int, str], float]] = {}
+    for lhs, terms, proc, conf in resolved:
+        clock_terms = terms & derived
+        if lhs in terms or len(clock_terms) != 1 or not (terms - clock_terms) <= driven:
+            rejected.add(lhs)
+            continue
+        sources[lhs].update(clock_terms)
+        rank = (len(ctx_path(proc) or ()), base_id(proc))
+        held = via.get(lhs)
+        via[lhs] = (min(held[0], rank), min(held[1], conf)) if held else (rank, conf)
+    candidates = {
+        lhs: next(iter(srcs))
+        for lhs, srcs in sources.items()
+        if lhs not in rejected and len(srcs) == 1
+    }
+    # Only what clocks something, and the gated clocks it is gated from.
+    accepted: dict[str, str] = {}
+    frontier = sorted((lhs for lhs in candidates if lhs in targets), reverse=True)
+    while frontier:
+        lhs = frontier.pop()
+        if lhs in accepted:
+            continue
+        accepted[lhs] = candidates[lhs]
+        if candidates[lhs] in candidates and candidates[lhs] not in accepted:
+            frontier.append(candidates[lhs])
+    if not accepted:
+        return
+    members = {node: find(node) for node in list(view.uf._parent)}
+    for lhs in sorted(accepted):
+        source = find(accepted[lhs])
+        if source == lhs:  # a loop of gates: no source outside it
+            continue
+        view.uf.attach(lhs, source)
+        view.gated[lhs] = GatedClock(lhs, accepted[lhs], via[lhs][0][1])
+    view.gated_members = {n: r for n, r in members.items() if r in view.gated}
+    capped: dict[str, float] = {}
+    for root, c in view.copy_conf.items():
+        capped[find(root)] = min(capped.get(find(root), 1.0), c)
+    for lhs in view.gated:
+        capped[find(lhs)] = min(capped.get(find(lhs), 1.0), via[lhs][1])
+    view.copy_conf = capped
+    collapses: dict[str, list[AliasCollapse]] = defaultdict(list)
+    for root, sites in sorted(view.collapses.items()):
+        collapses[find(root)].extend(sites)
+    view.collapses = dict(collapses)
+    view.target_roots = {find(r) for r in view.target_roots}
+
+
 def _copy_conf(
     uf: _UnionFind,
     copies: list[tuple[tuple[str, str], float]],
@@ -934,6 +1173,12 @@ def clock_view(g: nx.MultiDiGraph) -> AliasView:
         [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
         lambda: GraphHierarchy(g),
         assign_copies(g),
+        assign_gates(g),
+        lambda: [
+            (u, v, d["confidence"])
+            for u, v, d in _edges(g, EdgeKind.DRIVES)
+            if g.nodes[u]["kind"] is NodeKind.PROCESS
+        ],
     )
 
 
@@ -1501,13 +1746,21 @@ def build_domains(
     min_conf: dict[str, float] = {}
     for src, clock, conf in view.expand_edges(clocked, cap=True):
         root = view.find(clock)
-        names.setdefault(root, set()).add(name_of(base_id(clock)))
-        if ctx_path(clock) is not None or ctx_path(root) is not None:
+        # A gated clock (#216) is listed as such, not as an alias of its source.
+        nameset = names.setdefault(root, set())
+        if view.gated_of(clock) is None:
+            nameset.add(name_of(base_id(clock)))
+            if ctx_path(clock) is not None:
+                contextual.add(root)
+        if ctx_path(root) is not None:
             contextual.add(root)
         members = procs.setdefault(root, [])
         if src not in members:
             members.append(src)
         min_conf[root] = min(min_conf.get(root, 1.0), conf, view.copy_conf.get(root, 1.0))
+    gated: dict[str, list[GatedClock]] = defaultdict(list)
+    for key, gate in sorted(view.gated.items()):
+        gated[view.find(key)].append(gate)
     domains: list[ClockDomain] = []
     # Root order, not insertion order, so equal headers sort identically on
     # both paths (the sort below is stable).
@@ -1521,10 +1774,11 @@ def build_domains(
                 driven.add(view.find(view.localize(proc, sig)))
         sites = view.collapses.get(root, [])
         aliases = sorted(nameset)
-        if root in contextual:
+        if root in contextual or not aliases:
             # Per-instance copies contribute their formal names (``wr_clk_i``),
             # which are aliases only in one instance; lead with the name of the
-            # net they resolved to, so the header names the clock (#180).
+            # net they resolved to, so the header names the clock (#180). So
+            # does a source that clocks nothing but its gated clocks (#216).
             head = name_of(base_id(root))
             aliases = [head, *(n for n in aliases if n != head)]
         domains.append(
@@ -1537,6 +1791,7 @@ def build_domains(
                 collapsed=bool(sites),
                 collapse_sites=sites,
                 root_id=root,
+                gated=gated.get(root, []),
             )
         )
     return sorted(domains, key=lambda d: d.clock_names[0])

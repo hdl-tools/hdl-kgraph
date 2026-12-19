@@ -79,6 +79,8 @@ def clock_summary_sql(
         [(src, dst) for src, dst, _c, _n in clocked],
         lambda: _SqlHierarchy(conn),
         _assign_copies(conn),
+        _assign_gates(conn),
+        lambda: _process_edges(conn, EdgeKind.DRIVES),
     )
     names = _Names(conn)
     names.seed({dst: name for _s, dst, _c, name in clocked})
@@ -374,11 +376,32 @@ def _assign_copies(conn: sqlite3.Connection) -> list[clocks.Copy]:
     Bounded: only PROCESS rows carrying ``net_aliases`` and their own
     DRIVES / READS edges are read.
     """
+    procs, refs = _fact_processes(conn, "net_aliases")
+    out: list[clocks.Copy] = []
+    for pid, attrs in procs.items():
+        out.extend(clocks.copies_of(pid, attrs, refs.get(pid, [])))
+    return sorted(out)
+
+
+def _assign_gates(conn: sqlite3.Connection) -> list[clocks.Gate]:
+    """SQL twin of ``clocks.assign_gates``: AND/OR/NOT gates (#216). Bounded
+    like :func:`_assign_copies`: only PROCESS rows carrying ``gate_terms``."""
+    procs, refs = _fact_processes(conn, "gate_terms")
+    out: list[clocks.Gate] = []
+    for pid, attrs in procs.items():
+        out.extend(clocks.gates_of(pid, attrs, refs.get(pid, [])))
+    return sorted(out)
+
+
+def _fact_processes(
+    conn: sqlite3.Connection, key: str
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[tuple[EdgeKind, str, str, float]]]]:
+    """The PROCESS rows whose attrs carry *key*, and their DRIVES / READS refs."""
     procs = {
         pid: json.loads(attrs)
         for pid, attrs in conn.execute(
             "SELECT id, attrs FROM nodes WHERE kind = ? "
-            "AND json_extract(attrs, '$.net_aliases') IS NOT NULL",
+            f"AND json_extract(attrs, '$.{key}') IS NOT NULL",
             (NodeKind.PROCESS.value,),
         )
     }
@@ -391,10 +414,7 @@ def _assign_copies(conn: sqlite3.Connection) -> list[clocks.Copy]:
             (*chunk, EdgeKind.DRIVES.value, EdgeKind.READS.value),
         ):
             refs[src].append((EdgeKind(kind), dst, name, conf))
-    out: list[clocks.Copy] = []
-    for pid, attrs in procs.items():
-        out.extend(clocks.copies_of(pid, attrs, refs.get(pid, [])))
-    return sorted(out)
+    return procs, refs
 
 
 class _SqlHierarchy:
@@ -606,6 +626,7 @@ def _clock_domains(
                     "signal_count": len(d.signal_ids),
                     "min_confidence": d.min_confidence,
                     "collapsed": d.collapsed,
+                    "gated": summary.shape_gated(d, names.name, names.qual),
                 },
                 instance(d),
                 summary.domain_evidence(d, copies),
@@ -668,6 +689,8 @@ def clock_view_sql(conn: sqlite3.Connection) -> clocks.AliasView:
         ).fetchall(),
         lambda: _SqlHierarchy(conn),
         _assign_copies(conn),
+        _assign_gates(conn),
+        lambda: _process_edges(conn, EdgeKind.DRIVES),
     )
 
 
