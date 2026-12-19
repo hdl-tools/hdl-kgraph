@@ -325,8 +325,15 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             )
         )
     if payload.get("cdc_suspects_truncated"):
-        # The list is capped (#207); unsynchronized crossings are listed first.
-        click.echo(f"listing the first {len(suspects)} crossing(s)")
+        # The list is capped (#207); unsynchronized crossings are listed
+        # first, chosen across (clock pair, reason) groups (#217).
+        omitted = payload.get("cdc_suspects_omitted", {})
+        click.echo(
+            f"listing {len(suspects)} crossing(s), spread over clock pairs"
+            + ("; not listed:" if omitted else "")
+        )
+        for group, n in omitted.items():
+            click.echo(f"    {n:4} x {group}")
     readers = query.qualified_names([s["reader_id"] for s in suspects])
     for s in suspects:
         location = f"{s['file']}:{s['line']}" if s["file"] else "?"

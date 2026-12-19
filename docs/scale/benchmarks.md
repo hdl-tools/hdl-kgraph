@@ -807,6 +807,39 @@ Per task, median of 4 repetitions:
   `create_clock` on `nexys_video_top.clk` through the module-level port
   aliasing (see the #212 PR). The live A/B is not re-run (API budget).
 
+  **A cut CDC list keeps every kind of crossing (#217).** Same build and
+  benchmark; "main" is a6f7b36, "#215" is PR #215 at 2fdfde6 (CDC through
+  any depth of logic, #213), each without and with this change. Groups are
+  the (clock pair, `why`) groups of the unsynchronized entries.
+
+  | | main | main + #217 | #215 | #215 + #217 |
+  |---|---|---|---|---|
+  | no defines: unsynchronized entries / groups | 29 / 17 | 29 / 17 | 297 / 43 | 297 / 43 |
+  | no defines: groups with a listed entry | 17 | 17 | 14 | **43** |
+  | no defines: listed of `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n`, `dft_scan_mode` | 4 (not `ext_irq`) | 4 (not `ext_irq`) | 0 | **3** (not `timer_irq`, `sw_rst_n`) |
+  | no defines: clock-domains row, graph vs grep tokens | 19 282 vs 22 160 (+13.0%) | 19 310 vs 22 160 (+12.9%) | 16 758 vs 22 160 (+24.4%) | 18 108 vs 22 160 (+18.3%) |
+  | `-D SYNTHESIS`: unsynchronized entries / groups | 15 / 10 | 15 / 10 | 231 / 29 | 231 / 29 |
+  | `-D SYNTHESIS`: groups with a listed entry | 10 | 10 | 10 | **29** |
+  | `-D SYNTHESIS`: listed of the five | 4 (not `ext_irq`) | 4 (not `ext_irq`) | 0 | **4** (not `sw_rst_n`) |
+  | `-D SYNTHESIS`: clock-domains row, graph vs grep tokens | 13 584 vs 22 160 (+38.7%) | 13 584 vs 22 160 (+38.7%) | 16 116 vs 22 160 (+27.3%) | 17 353 vs 22 160 (+21.7%) |
+
+  On `main` with `-D SYNTHESIS` the list is not cut and the payload is
+  byte-identical. With no defines `main` lists 50 of 54 entries; the cut
+  falls among the not-counted `` `ifdef `` alternatives, where one entry is
+  swapped for another of a different group (+28 tokens) and nothing is added
+  (`cdc_suspects_omitted` breaks down unsynchronized entries only). With #215
+  the list is cut inside the unsynchronized tier: every one of its 43 / 29
+  groups now has an entry listed, `ext_irq` appears, and
+  `cdc_suspects_omitted` (30 / 21 groups) says what is left. That costs
+  1 350 / 1 237 tokens over #215 alone: the omitted map, and the entries of
+  many small groups carry more `clock_pairs` and `instances` than the 50
+  same-pair entries they replace. `sw_rst_n` is the second entry of its
+  group (`soc_top.tck_i -> soc_top.scan_clk_i: logic_before_sync`), and
+  `timer_irq` with no defines the fourth of its, so with 43 groups for 50
+  slots they stay out. The issue's simulation of #216 (gated clock = its
+  source's domain) leaves 23 groups, which leaves more room; #216 is not
+  merged, so that combination is not measured here.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

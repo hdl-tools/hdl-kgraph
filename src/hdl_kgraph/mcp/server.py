@@ -398,9 +398,12 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         the same crossing and it is NOT counted (`conditional_excluded_count`).
         At most 50 entries are listed: unsynchronized, then synchronized, then
         those not-counted alternatives; `cdc_suspects_truncated: true` marks a
-        cut list. Keys holding their default are left out: absent `scope` /
-        `conditional` mean `null`, `declared_safe` / `collapsed` `false`,
-        `instance_count` / `instances` `0` / `[]`, `aliases` `[clock]`.
+        cut list, whose entries are spread over (clock pair, `why`) groups,
+        and `cdc_suspects_omitted` counts the unsynchronized entries left out
+        per group (`"a -> b: logic_in_chain": 12`). Keys holding their
+        default are left out: absent `scope` / `conditional` mean `null`,
+        `declared_safe` / `collapsed` `false`, `instance_count` / `instances`
+        `0` / `[]`, `aliases` `[clock]`.
         A summary from an older build has no `synchronizer` keys: treat every
         suspect as unsynchronized until `hdl-kgraph update` refreshes it."""
         return ctx.run(lambda q: q.clock_domains())
