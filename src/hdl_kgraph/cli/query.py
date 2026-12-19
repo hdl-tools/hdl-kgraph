@@ -508,7 +508,8 @@ def _sync_label(suspect: dict[str, Any]) -> str:
         return f"UNSYNCHRONIZED ({sync['kind']})"
     stages = "" if sync["stages"] is None else f"/{sync['stages']}"
     hint = "" if sync["evidence"] == "structure" else f" [{sync['evidence']}]"
-    return f"sync={sync['kind']}{stages}@{sync['confidence']:.1f}{hint}"
+    via = f" (via {sync['via']})" if sync.get("via") else ""  # a handshake's request (#235)
+    return f"sync={sync['kind']}{stages}@{sync['confidence']:.1f}{hint}{via}"
 
 
 @query.command("drivers")

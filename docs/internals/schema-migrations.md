@@ -285,3 +285,12 @@ hide what #224 adds, never change what was reported before, so
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; run one full `build` to
 pick up the genvar selects in files `update` does not re-parse.
 
+### A handshake's `via` needs no bump (#235)
+
+#235 adds `via` to the stored `synchronizer` of a `handshake` CDC entry (the
+request's synchronizer process, by declaration), appended last and present
+only on that kind, and lets a registered edge detect of the request qualify
+a capture. Both are derived from the pass-1 transfer facts #190 already
+records; no table, column or IR encoding changed. A summary from an older
+build only lacks the key: `query cdc` prints the verdict without `(via ...)`.
+`SCHEMA_VERSION` stays put; rebuild once for the key.

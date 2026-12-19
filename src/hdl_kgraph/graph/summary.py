@@ -420,7 +420,9 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
                 s["reader_id"],
                 where,
                 s["declared_safe"],
-                None if sync is None else [sync["kind"], sync["stages"], sync["evidence"]],
+                None
+                if sync is None
+                else [sync["kind"], sync["stages"], sync["evidence"], sync.get("via")],
                 s.get("unsynchronized"),
                 s.get("conditional"),
             ]
@@ -433,6 +435,9 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
         sync = first.get("synchronizer")
         if sync is not None:
             sync = {**sync, "confidence": min(m["synchronizer"]["confidence"] for m in members)}
+            # A handshake's request synchronizer (#235): present only when set.
+            if sync.get("via") is None:
+                sync.pop("via", None)
         instances, truncated = _listed_uses(members)
         pairs = _clock_pairs(members) if site is not None else None
         entry: dict[str, Any] = {

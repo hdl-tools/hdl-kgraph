@@ -2998,7 +2998,7 @@ def cdc_report(
                 ),
                 driver_instance=instance(driver),
                 reader_instance=instance(proc),
-                synchronizer=sync,
+                synchronizer=None if sync is None else sync.labelled(qual_of),
                 unsynchronized=None if unsync is None else unsync.labelled(qual_of),
                 conditional=branch,
                 site=sites.site(driver, proc, root, reader_root),

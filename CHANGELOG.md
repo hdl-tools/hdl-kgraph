@@ -131,6 +131,23 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A handshake names its request's synchronizer, and a registered edge
+  detect qualifies (#235).** A `handshake` verdict's `synchronizer` gains
+  `via`, appended last and present only on that kind: the first-stage
+  process of the synchronizer of the request that qualifies the capture,
+  by declaration (`cdc_sync.always@114`); `query cdc` prints it as
+  `sync=handshake@0.8 (via cdc_sync.always@114)`. The capture enable may
+  now also be a register of the capture domain loaded straight from a
+  single-bit synchronized request (`start_q <= req_m & ~req_d`, or a
+  register loading constants under it), with one combinational net after
+  it; a register loaded from logic of the request (a decode) or from a gray
+  pointer (a registered FIFO `empty`) does not count. On the
+  validation SoC nothing changes reason: the `apb_cdc_bridge` command and
+  response were `handshake` already (#190), and the harness's APB inputs
+  into the bridge's source face are captured under the raw, unsynchronized
+  select, so they stay `no_synchronizer`. See `docs/scale/benchmarks.md`.
+  No schema bump.
+
 - **Bit-select port actuals reach their net (#224).** A port bound to one
   identifier with only constant or genvar selects (`.q_o(x[s])` in a generate
   loop, `x[3]`, `x[3:0]`, `x[i*W +: W]`) is now a directed link in the CDC
