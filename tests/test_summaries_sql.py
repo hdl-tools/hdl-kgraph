@@ -134,6 +134,11 @@ _FIXTURE_SETS = [
         "sdc_instances/sdc_shared_formal.sv",
         "multi_instance_recursive.sv",
     ],
+    # #226: synchronous bus-protocol resets (`presetn`, `hresetn`,
+    # `s_axi_aresetn`) read by name, a reset net two processes from its
+    # register, next to the #212 name/structure resets and the #213 depths.
+    ["resets/apb_sync_reset.sv"],
+    ["resets/apb_sync_reset.sv", "reset_domain_word.sv", "cdc_comb_depth.sv"],
 ]
 
 

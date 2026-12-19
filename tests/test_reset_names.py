@@ -49,6 +49,21 @@ RESET_NAMES = [
     "rst_a_n",
     "rst_core_n",
     "rst_sys_n_i",
+    # #226: bus-protocol resets — the bus's letter in front of the token.
+    "presetn",
+    "PRESETn",
+    "preset_n",
+    "presetn_i",
+    "prst_n",
+    "s_apb_presetn",
+    "hresetn",
+    "HRESETn",
+    "hrst_n",
+    "aresetn",
+    "aresetn_i",
+    "areset",
+    "s_axi_aresetn",
+    "m_axi_aresetn",
 ]
 
 #: Names that must NOT be read as resets — clocks, and words that merely
@@ -74,6 +89,18 @@ NON_RESET_NAMES = [
     # Data named after a reset: no polarity suffix, so still not a reset.
     "rst_count",
     "reset_value",
+    "rst_count_o",
+    "clear_count",
+    "rst_tck",
+    # #226: `p`/`h` in front need the polarity suffix — `preset` is a word.
+    "preset",
+    "preset_i",
+    "preset_val",
+    "preset_cnt",
+    "hreset",
+    "prst",
+    "hresp",
+    "pready",
 ]
 
 
@@ -153,3 +180,95 @@ def test_both_clock_domains_are_reported(suffixed_graph) -> None:
     names = {n for d in domains for n in d.clock_names}
     assert {"wr_clk_i", "rd_clk_i"} <= names
     assert not any("rst" in n for n in names), "a reset must never head a domain"
+
+
+# -- #226: a synchronous bus-protocol reset ------------------------------------
+
+
+@pytest.fixture(scope="module")
+def apb_graph(tmp_path_factory: pytest.TempPathFactory, fixtures_dir: Path):
+    root = tmp_path_factory.mktemp("apb_sync_reset")
+    shutil.copy(fixtures_dir / "resets" / "apb_sync_reset.sv", root / "apb_sync_reset.sv")
+    result = CliRunner().invoke(main, ["build", str(root)])
+    assert result.exit_code == 0, result.output
+    graph, _files, _meta = SqliteStore(root / ".hdl-kgraph" / "graph.db").load()
+    return graph
+
+
+def _process_edges(graph, kind: EdgeKind) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for src, dst, data in graph.edges(data=True):
+        if data["kind"] is kind:
+            key = graph.nodes[src]["qualified_name"]
+            out.setdefault(key, set()).add(graph.nodes[dst]["name"])
+    return out
+
+
+def test_a_sync_protocol_reset_gets_a_reset_edge(apb_graph) -> None:
+    """`if (!presetn)` in `always_ff @(posedge pclk)`: one edge term, so the
+    if-template cannot apply and the name is the only evidence."""
+    resets = _process_edges(apb_graph, EdgeKind.RESETS)
+    clocks = _process_edges(apb_graph, EdgeKind.CLOCKED_BY)
+    slave = {p for p in clocks if p.startswith("apb_sync_slave.")}
+    assert len(slave) == 2
+    for proc in slave:
+        assert resets[proc] == {"presetn"}
+        assert clocks[proc] == {"pclk"}
+    for proc, net in (("always@71", "hresetn"), ("always@72", "s_axi_aresetn")):
+        assert resets[f"ahb_axi_sync_resets.{proc}"] == {net}
+    for _src, dst, data in apb_graph.edges(data=True):
+        if data["kind"] is EdgeKind.RESETS and apb_graph.nodes[dst]["name"] == "presetn":
+            assert data["attrs"]["evidence"] == "name"
+            assert data["attrs"]["is_async"] is False
+
+
+def test_a_sync_protocol_reset_is_not_a_data_condition(apb_graph) -> None:
+    """A reset test is not data the block depends on (the synchronizer facts)."""
+    for _node, data in apb_graph.nodes(data=True):
+        if data["kind"].name == "PROCESS":
+            cond = set((data.get("attrs") or {}).get("cond_reads") or ())
+            assert not cond & {"presetn", "hresetn", "s_axi_aresetn"}, data["qualified_name"]
+
+
+def test_a_sync_protocol_reset_is_not_a_cdc_crossing(apb_graph) -> None:
+    """`presetn` is two processes from a sys_clk register: as a reset net it
+    takes no domain that far (#213). Read as data, it was a sys_clk -> pclk
+    crossing; the genuine `status_q` crossing stays."""
+    from hdl_kgraph.graph import summary
+
+    payload = summary.clock_summary(apb_graph)
+    crossings = {
+        (s["signal_name"], s["driver_domain"], s["reader_domain"]) for s in payload["cdc_suspects"]
+    }
+    assert crossings == {("status_i", "sys_clk", "pclk")}
+
+
+def test_vhdl_shares_the_rule(tmp_path: Path) -> None:
+    """The VHDL backend reads the same pattern: a process reading `presetn`
+    gets the name-evidence RESETS edge."""
+    (tmp_path / "apb.vhd").write_text(
+        """library ieee;
+use ieee.std_logic_1164.all;
+entity apb_vhd is
+  port (pclk, presetn, d : in std_logic; q : out std_logic);
+end entity;
+architecture rtl of apb_vhd is
+begin
+  process (pclk)
+  begin
+    if rising_edge(pclk) then
+      if presetn = '0' then
+        q <= '0';
+      else
+        q <= d;
+      end if;
+    end if;
+  end process;
+end architecture;
+"""
+    )
+    result = CliRunner().invoke(main, ["build", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    graph, _files, _meta = SqliteStore(tmp_path / ".hdl-kgraph" / "graph.db").load()
+    assert "presetn" in _targets(graph, EdgeKind.RESETS)
+    assert "presetn" not in _targets(graph, EdgeKind.CLOCKED_BY)
