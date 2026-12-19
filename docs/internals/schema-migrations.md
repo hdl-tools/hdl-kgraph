@@ -80,6 +80,17 @@ counts), so a summary from an older build is only less compact and counts the
 `` `ifdef `` alternatives as unsynchronized — conservative. `SCHEMA_VERSION`
 stays put; rebuild once for the grouped report.
 
+### Whole-net copy facts that need no bump (#198)
+
+#198 added `net_aliases` (and `cond_generate`) to SV continuous-assign
+`PROCESS` attrs in pass 1, read only by the clock aliasing. An older IR blob
+lacks them, and the aliasing then simply does not follow that assign — which
+is the pre-#198 behaviour: a clock copied through it stays split into two
+domains and the crossing stays reported. A stale blob can only over-report,
+never hide a crossing, so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+`update` re-parses what changed; run one full `build` to pick up the copies in
+the files it does not touch.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their

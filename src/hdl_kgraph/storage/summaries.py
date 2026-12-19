@@ -71,6 +71,7 @@ def clock_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
         _alias_bindings(conn),
         [(src, dst) for src, dst, _c, _n in clocked],
         lambda: _SqlHierarchy(conn),
+        _assign_copies(conn),
     )
     names = _Names(conn)
     names.seed({dst: name for _s, dst, _c, name in clocked})
@@ -252,7 +253,7 @@ def sdc_clock_evidence_sql(conn: sqlite3.Connection) -> list[tuple[int, float, s
     ).fetchone()
     if has_clock is None:
         return []
-    uf = _alias_uf(conn)
+    uf = _clock_alias_uf(conn)
     roots, _names = _sdc_clock_roots(conn, lambda n: {uf.find(n)})
     backed: set[str] = set().union(*roots.values()) if roots else set()
     if not backed:
@@ -323,6 +324,51 @@ def _alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
     for formal, actual in _alias_pairs(conn):
         uf.union(formal, actual)
     return uf
+
+
+def _clock_alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
+    """SQL twin of ``clocks.clock_aliases``: port aliases + clock-path assigns (#198)."""
+    uf = _alias_uf(conn)
+    clocks.clock_copies(
+        uf,
+        [(lhs, rhs) for _p, lhs, rhs, _c in _assign_copies(conn)],
+        [
+            dst
+            for (dst,) in conn.execute(
+                "SELECT dst FROM edges WHERE kind = ?", (EdgeKind.CLOCKED_BY.value,)
+            )
+        ],
+    )
+    return uf
+
+
+def _assign_copies(conn: sqlite3.Connection) -> list[clocks.Copy]:
+    """SQL twin of ``clocks.assign_copies``: whole-net continuous assigns (#198).
+
+    Bounded: only PROCESS rows carrying ``net_aliases`` and their own
+    DRIVES / READS edges are read.
+    """
+    procs = {
+        pid: json.loads(attrs)
+        for pid, attrs in conn.execute(
+            "SELECT id, attrs FROM nodes WHERE kind = ? "
+            "AND json_extract(attrs, '$.net_aliases') IS NOT NULL",
+            (NodeKind.PROCESS.value,),
+        )
+    }
+    refs: dict[str, list[tuple[EdgeKind, str, str, float]]] = defaultdict(list)
+    for chunk in _chunks(set(procs)):
+        marks = ",".join("?" * len(chunk))
+        for src, kind, dst, name, conf in conn.execute(
+            "SELECT e.src, e.kind, e.dst, n.name, e.confidence FROM edges e "
+            f"JOIN nodes n ON n.id = e.dst WHERE e.src IN ({marks}) AND e.kind IN (?, ?)",
+            (*chunk, EdgeKind.DRIVES.value, EdgeKind.READS.value),
+        ):
+            refs[src].append((EdgeKind(kind), dst, name, conf))
+    out: list[clocks.Copy] = []
+    for pid, attrs in procs.items():
+        out.extend(clocks.copies_of(pid, attrs, refs.get(pid, [])))
+    return sorted(out)
 
 
 class _SqlHierarchy:
