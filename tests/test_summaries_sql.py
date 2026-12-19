@@ -92,6 +92,13 @@ _FIXTURE_SETS = [
     # a single flop), next to the other reason codes.
     ["cdc_unsync_reason.sv"],
     ["cdc_unsync_reason.sv", "sync_negative.sv", "cdc_branch_sync.sv", "cdc_reuse.sv"],
+    # #210: per-top copies of one clock folded (one a per-instance copy of the
+    # SoC's own port), next to same-named clocks that must not fold, and the
+    # #196/#197 testbenches whose clocks fold too.
+    ["clock_fold_tops.sv"],
+    ["clock_fold_tops.sv", "clock_fold_tops_tb.sv"],
+    ["clock_fold_tops.sv", "clock_fold_tops_tb.sv", "cdc_reuse.sv", "cdc_reuse_tb.sv"],
+    ["cdc_reuse.sv", "cdc_reuse_tb.sv", "cdc_reuse_tb_fifo.sv", "cdc_multi_top.sv"],
 ]
 
 

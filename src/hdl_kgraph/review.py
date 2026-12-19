@@ -49,8 +49,11 @@ def _corpus(files: list[FileMeta]) -> dict[str, Any]:
 
 
 def _clock_counts(payload: dict[str, Any]) -> dict[str, Any]:
-    """Strip the clock-domain summary to counts (drop clock/signal *names*)."""
-    domains = payload.get("domains", [])
+    """Strip the clock-domain summary to counts (drop clock/signal *names*).
+
+    One row per clock net declaration: a folded entry (#210) is read unfolded,
+    so the digest is the same whichever shape the summary was stored in."""
+    domains = summary.unfold_domains(payload.get("domains", []))
     return {
         "clock_domains": {
             "count": len(domains),

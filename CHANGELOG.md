@@ -35,6 +35,27 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **Per-top copies of one clock are one `clock_domains` entry (#210).** A
+  clock declared once per top (each testbench's own `tck_i` driving the SoC's
+  `tck_i`) is now one `domains` entry whose `declarations` list keeps every
+  copy's `qualified_name` / `file` / `line` (and a per-instance copy's
+  `instance_count` / `instances`). Copies fold only on structural evidence:
+  they clock exactly the same processes, reach exactly the same ports and
+  nets of the expanded design through alias tracing, never coexist in one
+  elaboration, and report the same name, aliases and counts. Same-named nets
+  of unrelated testbenches, two coexisting gated clocks on one shared SRAM
+  model, and a testbench wired to the SoC's other port stay separate. Every
+  count is unchanged (`domain_instance_count` sums the declarations). On the
+  validation SoC 21 entries fold into 7 in both modes (94 → 80 entries
+  with no defines, 91 → 77 with `-D SYNTHESIS`); the clock-domains bench row goes from 20 779 to 20 328
+  tokens with no defines (+6.2% → +8.3% vs grep) and from 13 995 to 13 545
+  with `-D SYNTHESIS` (+36.8% → +38.9%), less than the ~1 160 / 1 230 a
+  name-based fold was estimated to save, because most of that came from
+  merging copies that are not the same clock. `query clock-domains` lists a
+  folded entry's declarations; `review` and `mental_model` read it unfolded,
+  so their output is unchanged. No schema change: readers accept both
+  shapes; rebuild once for the folded payload.
+
 - **Smaller `clock_domains` payload; the cap cuts the least useful entries
   first (#207).** Entries no longer spell out keys that hold their default:
   in `cdc_suspects` / `cdc_suppressed`, absent `scope` and `conditional`

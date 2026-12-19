@@ -145,6 +145,36 @@ graphml|gexf|json`).
     `domains` entry is one clock-net **declaration** (`qualified_name`
     `soc_top.core_clk`), with the per-instance copies merged into it
     (`instance_count`, `instances`; 0 and `[]` for an ordinary net).
+  - **Per-top copies of one clock fold (#210).** A design instantiated by
+    several tops has its clock declared once per top — each testbench's own
+    `tck_i` drives the SoC's `tck_i` port — and since #180 each copy is a
+    domain of its own. Copies that are *the same clock* are one entry, with
+    `declarations` in place of `qualified_name` / `file` / `line`: one
+    `{qualified_name, file, line}` per copy, sorted, every one kept, with
+    `instance_count` / `instances` for a per-instance copy (the SoC's own
+    port under a top that ties it off, `soc_top.tck_i` in
+    `nexys_video_top.u_soc`) and `min_confidence` where it differs from the
+    entry's (the lowest). Same clock means, structurally, all of: the copies
+    clock exactly the same processes (by declaration); they reach exactly the
+    same declarations of the expanded design through alias tracing (the
+    ports and nets of the per-instance copies, their own top-level nets
+    aside); no elaboration contains two of them (the coexistence test above,
+    applied to the copies' roots); and they report the same name, aliases,
+    counts and no collapse. The name is never evidence: two testbenches'
+    unrelated `clk` nets clock different registers and stay apart; two gated
+    clocks of one design that clock one shared SRAM model
+    (`rv32i_icache.data_gclk`, `rv32i_dcache.data_gclk`) coexist and stay
+    apart; and a testbench that wires its `sys_clk` to the SoC's *io* port
+    reaches a different port and stays apart, even when a module used in
+    both clock orders makes the two clocks clock the same process
+    declarations. Block-level testbenches that drive the same logic through
+    a sub-block's port (`tb_mbist_tap.tck_i` into `dft_ctrl`) fold among
+    themselves, not with the SoC-level copies. A folded entry counts once in
+    the list; `domain_instance_count` sums its declarations' copies and
+    every other count is unchanged. `query clock-domains` lists the
+    declarations under the entry; `review` and `mental_model` read a folded
+    entry as the entries it stands for, so their output does not depend on
+    the shape.
   - **A scoped entry lists the real clocks it connects (#196).** The relative
     names say nothing about which clocks drive the module, so a scoped entry
     also has `clock_pairs`: each distinct pair the occurrences resolve to,
@@ -196,8 +226,8 @@ graphml|gexf|json`).
     `conditional` mean `null` and absent `declared_safe` means `false` (every
     `cdc_suppressed` entry has `declared_safe: true`); in `domains`, absent
     `collapsed` means `false`, absent `instance_count` / `instances` mean `0`
-    / `[]` (an ordinary net), and absent `aliases` means `[clock]` (the net
-    goes by no other name). `synchronizer: null` is a verdict and is always
+    / `[]` (an ordinary net; also inside a folded entry's `declarations`),
+    and absent `aliases` means `[clock]` (the net goes by no other name). `synchronizer: null` is a verdict and is always
     present. Read these with a default (`entry.get("scope")`).
   - A formal that binds different nets only in **different top-level units**
     (one DUT under several testbenches, each on its own clock) is *not* a

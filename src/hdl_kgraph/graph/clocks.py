@@ -1241,6 +1241,46 @@ class _Tops:
         return self.of_unit(self.unit_of_instance(inst))
 
 
+def copy_members(view: AliasView) -> dict[str, frozenset[str]]:
+    """alias-root -> the real ids of its members that are per-instance copies
+    (#180), the root included: the formal ports and nets of the expanded
+    design a clock reaches through alias tracing (#210).
+
+    Two per-top copies of one clock reach the same declarations
+    (``soc_top.tck_i``, ``jtag_tap.tck_i``, ...); their top-level nets
+    (``tb_a.tck_i``) are real nodes and do not count. Two different clocks of
+    the design enter it through different ports, so their sets differ even
+    when, by a symmetric instantiation, they clock the same process
+    declarations. Empty without a per-instance expansion.
+    """
+    out: dict[str, set[str]] = defaultdict(set)
+    for node in list(view.uf._parent):
+        root = view.find(node)
+        for member in (node, root):
+            if ctx_path(member) is not None:
+                out[root].add(base_id(member))
+    return {root: frozenset(ids) for root, ids in out.items()}
+
+
+def elaboration_tops(hierarchy: Hierarchy) -> Callable[[str], frozenset[str]]:
+    """The top-level units whose elaboration holds a domain root (#210).
+
+    *root_id* is a :attr:`ClockDomain.root_id`: a per-instance copy is held by
+    the tops above the first instance of its path, a real net by the tops above
+    the unit that declares it (:class:`_Tops`, memoised). Two roots whose sets
+    are disjoint never exist in one elaboration — the test
+    :func:`coexisting_collapses` applies to collapse sites, used here to fold
+    the per-top copies of one clock (``summary.fold_domains``).
+    """
+    tops = _Tops(hierarchy)
+
+    def of_root(root_id: str) -> frozenset[str]:
+        path = ctx_path(root_id)
+        return tops.of_instance(path[0] if path is not None else root_id)
+
+    return of_root
+
+
 class _ConditionalUnits:
     """Which design units exist only in some elaborations (#198, memoised, upward only).
 

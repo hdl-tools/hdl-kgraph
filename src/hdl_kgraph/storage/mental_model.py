@@ -32,6 +32,7 @@ import json
 from collections import Counter
 from typing import TYPE_CHECKING, Any
 
+from hdl_kgraph.graph import summary
 from hdl_kgraph.schema import EdgeKind, NodeKind
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -303,7 +304,8 @@ def _clock_section(payload: dict[str, Any], max_items: int) -> dict[str, Any]:
             # ordinary net.
             "instance_count": d.get("instance_count", 0),
         }
-        for d in payload.get("domains", [])
+        # One row per declaration: a folded entry (#210) is read unfolded.
+        for d in summary.unfold_domains(payload.get("domains", []))
     ]
     domains.sort(key=lambda d: (-d["process_count"], str(d["clock"]), str(d["qualified_name"])))
     return {

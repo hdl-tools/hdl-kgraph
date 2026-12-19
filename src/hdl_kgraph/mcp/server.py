@@ -348,7 +348,14 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
 
         Entries are grouped. A `domains` entry is one clock net
         declaration; the copies of it inside a per-instance module are counted
-        in `instance_count` and the first few listed in `instances`. A
+        in `instance_count` and the first few listed in `instances`. One
+        clock declared under several tops (each testbench's own `tck_i`
+        driving the DUT's) is one entry with `declarations` in place of
+        `qualified_name` / `file` / `line`: every `{qualified_name, file,
+        line}`, with `instance_count` / `instances` for a per-instance copy and
+        `min_confidence` where it differs. Only copies that clock exactly the
+        same processes and never coexist in one elaboration are folded;
+        same-named nets of unrelated testbenches stay separate. A
         `cdc_suspects` entry is one distinct crossing found at
         `occurrence_count` instance paths. When `scope` is set, the domains
         are named by that module's own clock nets (e.g. a FIFO's `wr_clk_i ->

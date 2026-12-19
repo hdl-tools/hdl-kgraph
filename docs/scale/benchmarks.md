@@ -733,6 +733,44 @@ Per task, median of 4 repetitions:
   no-defines list has exactly 50 entries, so the cap does not bind. The live
   A/B is not re-run (API budget).
 
+  **Per-top copies of one clock folded (#210).** Same build and benchmark
+  (offline `bench context`, grep baseline capped at 10 of 85 files); "before"
+  is `main` at 9049684 (#209 merged). A clock declared once per top is one
+  `domains` entry with a `declarations` list, folded only when the copies
+  clock the same processes, reach the same ports of the expanded design and
+  never coexist in one elaboration (see
+  [analyses](../usage/analyses.md)).
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `domains` entries | 94 | 80 | 91 | 77 |
+  | `domains` tokens | 7 022 | 6 617 | 6 449 | 6 044 |
+  | `cdc_suspects` / `instance_contexts` tokens | 10 927 / 1 348 | 10 927 / 1 348 | 5 169 / 1 278 | 5 169 / 1 278 |
+  | clock-domains row, graph vs grep tokens | 20 779 vs 22 160 (+6.2%) | **20 328** vs 22 160 (**+8.3%**) | 13 995 vs 22 160 (+36.8%) | **13 545** vs 22 160 (**+38.9%**) |
+
+  In both modes 21 entries fold into 7: `tck_i` and `scan_clk_i` of
+  `ecp5_timing_harness`, `tb_soc_pll`, `tb_soc_top` and the SoC's own port
+  under `nexys_video_top` (which ties it to `1'b0`); the same two clocks of the
+  three block-level MBIST testbenches, which drive `dft_ctrl` directly and
+  so reach other ports (a separate entry each); those testbenches'
+  `mbist_rst_tck_n`; and `m_clk` / `s_clk` of the two APB CDC bridge
+  testbenches. Every count is unchanged (no defines 564 / 129 / 50 (26) / 49
+  / 232 / 96 domain copies; `-D SYNTHESIS` 231 / 28 / 25 (12) / 25 / 0 /
+  56), and unfolded, the entries are exactly the #207 ones. The ~1 160 /
+  1 230 tokens estimated in #207 assumed every same-count copy folds; the
+  structural test saves 451 / 450. Left apart, correctly: the testbenches'
+  `clk` nets (different registers), `rv32i_icache.data_gclk` and
+  `rv32i_dcache.data_gclk` (and `tag_gclk`), which clock one shared SRAM
+  model but coexist in every top, `tb_asap7_cpu_check.clk_i` /
+  `tb_sky130_cpu_check.clk_i` (different netlists), the four ASAP7 cell
+  `CLK`s, and `soc_top.mbist_rst_tck_n` (a net inside the SoC, not the
+  testbenches' port). Keying on processes alone would also have folded the
+  MBIST testbenches' `tck_i` / `scan_clk_i` into the SoC-level entry (599 /
+  599 tokens), but processes alone cannot tell a clock from its sibling when
+  a module is instantiated on both clocks in mirrored order (pinned by
+  `tests/fixtures/clock_fold_tops.sv`), so the ports are part of the key.
+  The live A/B is not re-run (API budget).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

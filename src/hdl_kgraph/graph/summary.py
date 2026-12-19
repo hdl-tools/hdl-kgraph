@@ -68,6 +68,38 @@ def _domain_scope(graph: nx.MultiDiGraph, clock_id: str) -> dict[str, Any]:
 MAX_GROUP_INSTANCES = 4
 
 
+def _merge_groups(
+    rows: Iterable[tuple[dict[str, Any], str | None]],
+) -> dict[str, tuple[dict[str, Any], list[str]]]:
+    """:func:`merge_instances` before shaping: merge key -> (entry, paths)."""
+    groups: dict[str, tuple[dict[str, Any], list[str]]] = {}
+    for n, (entry, instance) in enumerate(rows):
+        key = _merge_key(n, entry, instance)
+        held = groups.get(key)
+        if held is None:
+            groups[key] = (dict(entry), [] if instance is None else [instance])
+            continue
+        held[0]["min_confidence"] = min(held[0]["min_confidence"], entry["min_confidence"])
+        if instance is not None:  # always: an ordinary row's key is its own
+            held[1].append(instance)
+    return groups
+
+
+def _merge_key(n: int, entry: dict[str, Any], instance: str | None) -> str:
+    """The :func:`merge_instances` key of row *n*: unique for an ordinary entry."""
+    if instance is None:
+        return f"real:{n}"
+    return json.dumps({**entry, "min_confidence": None})
+
+
+def _shape_merged(entry: dict[str, Any], paths: list[str]) -> dict[str, Any]:
+    return {
+        **entry,
+        "instance_count": len(paths),
+        "instances": clocks.diverse_paths(dict.fromkeys(paths, 0), MAX_GROUP_INSTANCES),
+    }
+
+
 def merge_instances(rows: Iterable[tuple[dict[str, Any], str | None]]) -> list[dict[str, Any]]:
     """Merge per-instance copies that report identically (#193, #201).
 
@@ -77,26 +109,7 @@ def merge_instances(rows: Iterable[tuple[dict[str, Any], str | None]]) -> list[d
     :data:`MAX_GROUP_INSTANCES` ``instances`` (:func:`clocks.diverse_paths`).
     Unsorted; callers sort with their own total key.
     """
-    groups: dict[str, tuple[dict[str, Any], list[str]]] = {}
-    for n, (entry, instance) in enumerate(rows):
-        if instance is None:
-            groups[f"real:{n}"] = (entry, [])
-            continue
-        key = json.dumps({**entry, "min_confidence": None})
-        held = groups.get(key)
-        if held is None:
-            groups[key] = (dict(entry), [instance])
-            continue
-        held[0]["min_confidence"] = min(held[0]["min_confidence"], entry["min_confidence"])
-        held[1].append(instance)
-    return [
-        {
-            **entry,
-            "instance_count": len(paths),
-            "instances": clocks.diverse_paths(dict.fromkeys(paths, 0), MAX_GROUP_INSTANCES),
-        }
-        for entry, paths in groups.values()
-    ]
+    return [_shape_merged(entry, paths) for entry, paths in _merge_groups(rows).values()]
 
 
 def shape_reset_groups(
@@ -145,35 +158,199 @@ def reset_summary(graph: nx.MultiDiGraph) -> list[dict[str, Any]]:
     )
 
 
-def group_domains(rows: Iterable[tuple[dict[str, Any], str | None]]) -> list[dict[str, Any]]:
-    """The ``domains`` payload: one entry per clock net *declaration* (#193).
+@dataclasses.dataclass(frozen=True)
+class DomainEvidence:
+    """What a ``domains`` row is, structurally, for folding (#210): the
+    analysed alias-root (:attr:`~hdl_kgraph.graph.clocks.ClockDomain.root_id`),
+    the real ids of the processes it clocks, and the real ids of its
+    per-instance-copy members (:func:`hdl_kgraph.graph.clocks.copy_members`).
+    Never part of the payload."""
 
-    *rows* is one ``(entry, instance)`` per analysed domain, where *instance*
-    is the instance path of a per-instance copy (#180) or ``None``. Copies of
-    one net that report identically (same declaration, aliases, counts,
-    collapse flag) are merged; ``instance_count`` says how many, ``instances``
-    lists up to :data:`MAX_GROUP_INSTANCES` paths spread across distinct
-    parents (:func:`hdl_kgraph.graph.clocks.diverse_paths`, #197; the list is
-    cut exactly when ``instance_count`` is larger), and ``min_confidence``
-    is the lowest among them (a copy's confidence is capped by the bindings of
-    its path, so a top in another file would otherwise split the entry). An
-    ordinary net has ``instance_count`` 0 and is never merged. Copies whose
-    counts differ stay separate entries, so no count is averaged away.
+    root_id: str
+    process_ids: tuple[str, ...]
+    copy_ids: tuple[str, ...]
+
+
+#: The keys of a ``domains`` entry that say where its clock net is declared.
+#: A folded entry (#210) carries them per declaration, in ``declarations``.
+DECLARATION_KEYS = ("qualified_name", "file", "line", "instance_count", "instances")
+
+
+def group_domains(
+    rows: Iterable[tuple[dict[str, Any], str | None, DomainEvidence]],
+    tops_of: Callable[[str], frozenset[str]] | None = None,
+) -> list[dict[str, Any]]:
+    """The ``domains`` payload: one entry per clock net *declaration* (#193),
+    the per-top declarations of one clock folded together (#210).
+
+    *rows* is one ``(entry, instance, evidence)`` per analysed domain, where
+    *instance* is the instance path of a per-instance copy (#180) or ``None``.
+    Copies of one net that report identically (same declaration, aliases,
+    counts, collapse flag) are merged; ``instance_count`` says how many,
+    ``instances`` lists up to :data:`MAX_GROUP_INSTANCES` paths spread across
+    distinct parents (:func:`hdl_kgraph.graph.clocks.diverse_paths`, #197; the
+    list is cut exactly when ``instance_count`` is larger), and
+    ``min_confidence`` is the lowest among them (a copy's confidence is capped
+    by the bindings of its path, so a top in another file would otherwise
+    split the entry). An ordinary net has ``instance_count`` 0 and is never
+    merged. Copies whose counts differ stay separate entries, so no count is
+    averaged away. The merged entries are then folded across tops
+    (:func:`fold_domains`) when *tops_of* (``clocks.elaboration_tops``) is
+    given.
 
     Shared by both payload builders, so the NetworkX and SQL paths cannot
     drift; the sort is total (every field is a key).
     """
-    return sorted(
-        merge_instances(rows),
-        key=lambda d: (
-            str(d["clock"]),
-            d["qualified_name"] or "",
-            d["file"] or "",
-            -1 if d["line"] is None else d["line"],
-            d["instances"],
-            json.dumps(d),
-        ),
+    rows = list(rows)
+    groups = _merge_groups((entry, instance) for entry, instance, _ev in rows)
+    evidence: dict[str, tuple[set[str], set[str], set[str]]] = {}
+    for n, (entry, instance, ev) in enumerate(rows):
+        roots, procs, copies = evidence.setdefault(
+            _merge_key(n, entry, instance), (set(), set(), set())
+        )
+        roots.add(ev.root_id)
+        procs.update(ev.process_ids)
+        copies.update(ev.copy_ids)
+    merged = [
+        (_shape_merged(entry, paths), evidence[key]) for key, (entry, paths) in groups.items()
+    ]
+    domains = [entry for entry, _ev in merged] if tops_of is None else fold_domains(merged, tops_of)
+    return sorted(domains, key=_domain_sort_key)
+
+
+def _domain_sort_key(d: dict[str, Any]) -> tuple[Any, ...]:
+    first = d["declarations"][0] if "declarations" in d else d
+    return (
+        str(d["clock"]),
+        first["qualified_name"] or "",
+        first["file"] or "",
+        -1 if first["line"] is None else first["line"],
+        first.get("instances", []),
+        json.dumps(d),
     )
+
+
+def fold_domains(
+    merged: list[tuple[dict[str, Any], tuple[set[str], set[str], set[str]]]],
+    tops_of: Callable[[str], frozenset[str]],
+) -> list[dict[str, Any]]:
+    """Fold the per-top declarations of one clock into one entry (#210).
+
+    A design instantiated by several tops (the design top, an FPGA wrapper,
+    testbenches) has its clock declared once per top: each testbench's own
+    ``tck_i`` drives the DUT's ``tck_i`` port. Those copies are the **same
+    clock** — and are folded — when all of these hold:
+
+    * they clock exactly the same processes, by declaration (the real ids
+      behind every per-instance copy): the same logic of the design, so a
+      testbench with an always block of its own on its clock, or one driving
+      another DUT, never folds. The signals those processes drive follow from
+      them (DRIVES edges of the declarations); only the alias-root naming a
+      driven output differs per top (``tb_a.tdo_o`` vs ``tb_b.tdo_o``), so the
+      signal *sets* are not compared, ``signal_count`` is;
+    * they reach exactly the same declarations of the expanded design through
+      alias tracing (:func:`clocks.copy_members`: ``soc_top.tck_i``, the
+      formals below it), their own top-level nets aside. Without this, a
+      design that instantiates one module on both of its clocks in mirrored
+      order has two clocks clocking the same process declarations, and a
+      testbench naming its ``io`` clock ``sys_clk`` would fold into the real
+      ``sys_clk``. A domain with no per-instance member never folds (two
+      tops driving one unexpanded module are one domain already);
+    * no elaboration holds two of them (:func:`clocks.elaboration_tops`, the
+      coexistence test of #176): two clocks of one top that clock the same
+      module's processes through two instances are distinct clocks;
+    * they report identically but for where they are declared and
+      ``min_confidence`` (same name, aliases, counts), and none is collapsed.
+
+    The name is never evidence: two testbenches' unrelated ``clk`` nets clock
+    different processes and stay separate. A group whose members are not
+    pairwise elaboration-disjoint is left wholly unfolded.
+
+    A folded entry has ``declarations`` in place of the :data:`DECLARATION_KEYS`:
+    one ``{qualified_name, file, line}`` per member, sorted, with its own
+    ``instance_count`` / ``instances`` when it is a per-instance copy, and its
+    own ``min_confidence`` when it differs from the entry's (the lowest).
+    Every declaration is kept (no cap); each ``instances`` list keeps its
+    #193 cap, cut exactly when its ``instance_count`` is larger.
+    """
+    candidates: dict[str, list[int]] = {}
+    for n, (entry, (_roots, procs, copies)) in enumerate(merged):
+        if entry.get("collapsed") or not copies:
+            continue
+        shown = {k: v for k, v in entry.items() if k not in DECLARATION_KEYS}
+        key = json.dumps([{**shown, "min_confidence": None}, sorted(procs), sorted(copies)])
+        candidates.setdefault(key, []).append(n)
+    folded: dict[int, list[int]] = {}
+    for members in candidates.values():
+        if len(members) < 2:
+            continue
+        tops = [frozenset().union(*(tops_of(r) for r in merged[m][1][0])) for m in members]
+        if sum(map(len, tops)) != len(frozenset().union(*tops)):
+            continue  # two of them coexist in one elaboration: distinct clocks
+        folded[members[0]] = members
+    skip = {m for members in folded.values() for m in members[1:]}
+    out: list[dict[str, Any]] = []
+    for n, (entry, _ev) in enumerate(merged):
+        if n in skip:
+            continue
+        out.append(entry if n not in folded else _fold([merged[m][0] for m in folded[n]]))
+    return out
+
+
+def _fold(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    entries = sorted(entries, key=_domain_sort_key)
+    low = min(e["min_confidence"] for e in entries)
+    declarations = []
+    for e in entries:
+        decl: dict[str, Any] = {k: e[k] for k in ("qualified_name", "file", "line")}
+        if e["instance_count"]:
+            decl |= {"instance_count": e["instance_count"], "instances": e["instances"]}
+        if e["min_confidence"] != low:
+            decl["min_confidence"] = e["min_confidence"]
+        declarations.append(decl)
+    out: dict[str, Any] = {}
+    for k, v in entries[0].items():
+        if k == "qualified_name":
+            out["declarations"] = declarations
+        elif k not in DECLARATION_KEYS:
+            out[k] = v
+    out["min_confidence"] = low
+    return out
+
+
+def unfold_domain(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """A stored ``domains`` entry as the entries it stands for unfolded
+    (#210): itself when not folded, else one per declaration, each exactly the
+    entry :func:`group_domains` would have listed without folding (compacted,
+    #207, keys in their order). Readers that report per declaration (the
+    review digest, the mental model) read every entry through this, so their
+    output does not depend on the shape."""
+    if "declarations" not in entry:
+        return [entry]
+    out = []
+    for decl in entry["declarations"]:
+        row: dict[str, Any] = {}
+        for k, v in entry.items():
+            if k == "declarations":
+                row |= {key: decl.get(key) for key in ("qualified_name", "file", "line")}
+            else:
+                row[k] = v
+        row["min_confidence"] = decl.get("min_confidence", entry["min_confidence"])
+        if decl.get("instance_count"):
+            row |= {"instance_count": decl["instance_count"], "instances": decl["instances"]}
+        out.append(row)
+    return out
+
+
+def unfold_domains(domains: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """:func:`unfold_domain` over a ``domains`` list, order kept."""
+    return [row for entry in domains for row in unfold_domain(entry)]
+
+
+def domain_instance_count(entry: dict[str, Any]) -> int:
+    """The per-instance copies a ``domains`` entry stands for (#193), summed
+    over its declarations when folded (#210)."""
+    return sum(row.get("instance_count", 0) for row in unfold_domain(entry))
 
 
 def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -531,7 +708,8 @@ def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str,
     def qual_of(node_id: str) -> str:
         return _node_label(graph, node_id)
 
-    domains = group_domains(
+    copies = clocks.copy_members(view)
+    rows = (
         (
             {
                 "clock": d.clock_names[0] if d.clock_names else d.clock_id,
@@ -543,9 +721,11 @@ def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str,
                 "collapsed": d.collapsed,
             },
             _instance_of(d.root_id or d.clock_id, qual_of, name_of),
+            domain_evidence(d, copies),
         )
         for d in domain_objs
     )
+    domains = group_domains(rows, clocks.elaboration_tops(clocks.GraphHierarchy(graph)))
     label = {
         node_id: _node_label(graph, node_id)
         for d in domain_objs
@@ -565,6 +745,13 @@ def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str,
         # more than one clock (#180).
         clocks.shape_instance_contexts(view, qual_of, name_of),
     )
+
+
+def domain_evidence(d: clocks.ClockDomain, copies: dict[str, frozenset[str]]) -> DomainEvidence:
+    """The :class:`DomainEvidence` of a domain record (#210), *copies* from
+    :func:`clocks.copy_members`; shared by both builders."""
+    root = d.root_id or d.clock_id
+    return DomainEvidence(root, tuple(d.process_ids), tuple(sorted(copies.get(root, ()))))
 
 
 def _instance_of(
@@ -608,7 +795,7 @@ def assemble_clock_payload(
         "unsynchronized_group_count": cdc["unsynchronized_group_count"],
         "conditional_excluded_count": cdc["conditional_excluded_count"],
         # Per-instance domain copies merged into `domains` entries (#193).
-        "domain_instance_count": sum(d["instance_count"] for d in domains),
+        "domain_instance_count": sum(domain_instance_count(d) for d in domains),
     }
     # Present only when a list was cut (#207), like `instances_truncated`:
     # then `cdc_group_count` / `cdc_suppressed_count` say how many there are.

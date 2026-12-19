@@ -12,6 +12,7 @@ from click.testing import CliRunner
 
 from hdl_kgraph import __version__
 from hdl_kgraph.cli.main import _ProgressRenderer, main
+from hdl_kgraph.graph import summary
 
 
 @pytest.fixture(scope="module")
@@ -192,7 +193,28 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
     assert any(c["nets"] for c in payload["alias_collapses"])
     assert any(c["module"] == "cdc_gray_fifo" for c in payload["instance_contexts"])
     assert payload["domains"]
-    for domain in payload["domains"]:
+    # The corpus has one clock declared under two testbenches (#210:
+    # cdc_reuse_tb*.sv each clock rp_fifo's processes on their own nets).
+    assert any("declarations" in d for d in payload["domains"])
+    for folded in payload["domains"]:
+        if "declarations" not in folded:
+            continue
+        assert len(folded["declarations"]) >= 2
+        assert not {"qualified_name", "file", "line", "instance_count", "instances"} & set(folded)
+        for decl in folded["declarations"]:
+            assert (
+                {"qualified_name", "file", "line"}
+                <= set(decl)
+                <= {
+                    "qualified_name",
+                    "file",
+                    "line",
+                    "instance_count",
+                    "instances",
+                    "min_confidence",
+                }
+            )
+    for domain in summary.unfold_domains(payload["domains"]):
         assert {
             "clock",
             # Declaring scope, so identically-named domains stay distinguishable.
