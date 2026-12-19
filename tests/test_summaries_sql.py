@@ -50,6 +50,9 @@ _FIXTURE_SETS = [
     ["multi_instance_recursive.sv", "multi_instance_clock.sv", "two_clock_cdc.sv"],
     ["multi_top_same_dut.sv"],
     ["multi_top_same_dut.sv", "multi_instance_nested.sv", "multi_instance_same_clock.sv"],
+    # #180: a testbench tying two clock formals chains the real top's clocks.
+    ["multi_top_tied_clocks.sv"],
+    ["multi_top_tied_clocks.sv", "multi_top_same_dut.sv"],
     # #190: synchronizer classification (also pinned per fixture in
     # test_cdc_synchronizers.py), next to a per-instance expansion.
     ["sync_gray_fifo.sv", "sync_negative.sv", "sync_handshake.sv", "multi_instance_clock.sv"],

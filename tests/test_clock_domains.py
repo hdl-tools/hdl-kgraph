@@ -238,6 +238,33 @@ def test_merge_across_testbench_tops_is_benign(fixtures_dir: Path) -> None:
     ]
 
 
+def test_testbench_tying_two_clock_formals_does_not_merge_the_top(fixtures_dir: Path) -> None:
+    """#180: a testbench ties a DUT's two clock formals to one clock while the
+    real top drives them from two. No single formal binds two nets of one
+    top, but the testbench net chains the top's clocks into one root through
+    the two formals. Judged per root, the site is harmful and resolved per
+    instance: the top keeps two domains and its crossing."""
+    from hdl_kgraph.graph.summary import clock_summary
+
+    g = _sv_graph(fixtures_dir, "multi_top_tied_clocks.sv")
+    payload = clock_summary(g)
+    assert payload["cdc_analysis"] == "complete"
+    assert payload["alias_collapses"] == []
+    assert [d["qualified_name"] for d in payload["domains"]] == [
+        "tb_tied_dut.clk_i",
+        "tied_soc_top.core_clk",
+        "tied_soc_top.cpu_core_clk",
+    ]
+    assert [(c["module"], c["instances"]) for c in payload["instance_contexts"]] == [
+        ("tied_dut", ["tb_tied_dut.u_dut", "tied_soc_top.u_dut"])
+    ]
+    got = [
+        (s["signal_name"], s["driver_domain"], s["reader_domain"], s["reader_instance"])
+        for s in payload["cdc_suspects"]
+    ]
+    assert got == [("a_q", "core_clk", "cpu_core_clk", "tied_soc_top.u_dut")]
+
+
 def test_over_budget_expansion_stays_degraded(
     fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

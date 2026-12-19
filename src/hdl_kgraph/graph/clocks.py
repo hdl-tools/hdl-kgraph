@@ -47,7 +47,10 @@ Everything here is name-level and evidence-scored — no elaboration:
   (one DUT under several testbenches, each on its own clock) is not a
   collapse (:func:`coexisting_collapses`): no elaboration contains two of
   those nets, so the merge hides nothing, and expanding it would only copy
-  the DUT once per testbench.
+  the DUT once per testbench. That is judged over the whole merged root, not
+  per formal: a testbench tying two clock formals together can chain two
+  nets of *another* top into one root even though no single formal binds
+  both.
 
   The detector is re-run over the expanded aliasing: whatever still collapses
   (the expansion hit :data:`MAX_CONTEXTS` / :data:`MAX_CONTEXT_DEPTH`, e.g. a
@@ -782,8 +785,15 @@ def coexisting_collapses(
 ) -> dict[str, list[AliasCollapse]]:
     """The collapse sites whose conflicting nets can coexist in one elaboration.
 
-    A site is kept when two of its bindings bind nets the corroborating
-    evidence keeps distinct *and* the two binding instances share a top unit.
+    Judged per collapsed alias-root, not per formal: a root is kept, with all
+    its sites, when two bindings at *any* of its sites bind nets the
+    corroborating evidence keeps distinct *and* the two binding instances
+    share a top unit.
+
+    Per formal is not enough (#180): a testbench tying a DUT's two clock
+    formals to one clock, while the real top drives them from two clocks,
+    gives each formal only cross-top conflicts — yet the shared testbench net
+    chains the top's two clocks into one root through the two formals.
     """
     flagged = {site.formal_id for sites in collapses.values() for site in sites}
     by_formal: dict[str, set[str]] = defaultdict(set)
@@ -795,21 +805,17 @@ def coexisting_collapses(
     corroborated = _corroborated(by_formal)
     tops = _Tops(hierarchy)
 
-    def coexists(formal: str) -> bool:
+    def coexists(sites: list[AliasCollapse]) -> bool:
+        bound = sorted({b for site in sites for b in sites_of[site.formal_id]})
         seen: list[tuple[str, frozenset[str]]] = []  # (net root, tops)
-        for inst, actual in sorted(set(sites_of[formal])):
+        for inst, actual in bound:
             net, where = corroborated.find(actual), tops.of_instance(inst)
             if any(other != net and where & other_tops for other, other_tops in seen):
                 return True
             seen.append((net, where))
         return False
 
-    out: dict[str, list[AliasCollapse]] = {}
-    for root, sites in collapses.items():
-        kept = [site for site in sites if coexists(site.formal_id)]
-        if kept:
-            out[root] = kept
-    return out
+    return {root: sites for root, sites in collapses.items() if coexists(sites)}
 
 
 def _formal_ports(g: nx.MultiDiGraph, inst_id: str, port_name: str) -> list[str]:
