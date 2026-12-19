@@ -1485,56 +1485,71 @@ def test_incremental_matches_full_reset_domain_crossings(
     assert {n.split(".")[0] for e in entries for n in e["launchers"]} == launchers
 
 
-# -- #239: gate primitives, task outputs and subroutine bodies, on update ------
+# -- #235: a req/ack bridge's handshake, on update -----------------------------
 
 
-def _split_gate_task(fixtures_dir: Path, root: Path) -> None:
-    """gate_task.sv with its gate modules and its call modules in two files."""
-    text = (fixtures_dir / "gate_task" / "gate_task.sv").read_text()
-    start = text.index("module gt_task(")
-    (root / "gates.sv").write_text(text[:start])
-    (root / "calls.sv").write_text(text[start:])
+def _split_hs_bridge(fixtures_dir: Path, root: Path) -> None:
+    """hs_bridge.sv with its synchronizer module in a file of its own."""
+    text = (fixtures_dir / "handshake_bridge" / "hs_bridge.sv").read_text()
+    start = text.index("module hs_sync ")
+    end = text.index("endmodule", start) + len("endmodule\n")
+    (root / "sync.sv").write_text(text[start:end])
+    (root / "top.sv").write_text(text[:start] + text[end:])
 
 
-def _edit_function_reads_m(p: Path) -> None:
-    _replace(p, "calls.sv", "return a ^ 8'h5a;", "return m ^ 8'h5a;")
+def _edit_hs_sync_one_stage(p: Path) -> None:
+    _replace(p, "sync.sv", "parameter int STAGES = 2", "parameter int STAGES = 1")
+    _replace(p, "sync.sv", "{sync_q[STAGES-2:0], d_i}", "d_i")
 
 
-def _edit_task_fed_from_m(p: Path) -> None:
-    _replace(p, "calls.sv", "tk(a, x);", "tk(m, x);")
+def _edit_hs_drop_enable(p: Path) -> None:
+    _replace(p, "top.sv", "if (pulse_q) cap_reg <= edge_reg_q;", "cap_reg <= edge_reg_q;")
 
 
-def _edit_gate_fed_from_m(p: Path) -> None:
-    _replace(p, "gates.sv", "and u1(x, a, m);", "and u1(x, m, m);")
-
-
-def _edit_gate_to_assign(p: Path) -> None:
-    _replace(p, "gates.sv", "and u1(x, a, m);", "assign x = a & m;")
+def _edit_hs_decode_pulse(p: Path) -> None:
+    _replace(p, "top.sv", "pulse_q <= tog_m2 ^ tog_m3;", "pulse_q <= tog_edge;")
 
 
 @pytest.mark.parametrize(
-    ("edit", "modules"),
+    ("edit", "handshakes"),
     [
-        (_edit_function_reads_m, {"gt_gen", "gt_bit", "gt_task"}),
-        (_edit_task_fed_from_m, {"gt_gen", "gt_bit", "gt_func"}),
-        (_edit_gate_fed_from_m, {"gt_gen", "gt_task", "gt_func"}),
-        (_edit_gate_to_assign, {"gt_gen", "gt_bit", "gt_task", "gt_func"}),
-        (_edit_unrelated, {"gt_gen", "gt_bit", "gt_task", "gt_func"}),
+        (_edit_hs_sync_one_stage, {"edge_comb_q", "edge_reg_q", "edge_gated_q"}),
+        (
+            _edit_hs_drop_enable,
+            {"cmd_addr_q", "cmd_wdata_q", "resp_rdata_q", "edge_comb_q", "edge_gated_q"},
+        ),
+        (_edit_hs_decode_pulse, {"cmd_addr_q", "cmd_wdata_q", "resp_rdata_q", "edge_comb_q"}),
+        (
+            _edit_unrelated,
+            {
+                "cmd_addr_q",
+                "cmd_wdata_q",
+                "resp_rdata_q",
+                "edge_comb_q",
+                "edge_reg_q",
+                "edge_gated_q",
+            },
+        ),
     ],
-    ids=["function-reads-m", "task-fed-from-m", "gate-fed-from-m", "gate-to-assign", "unrelated"],
+    ids=["sync-one-stage", "drop-enable", "decode-pulse", "unrelated"],
 )
-def test_incremental_matches_full_gate_and_call_drivers(
-    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], modules: set[str]
+def test_incremental_matches_full_handshake_bridge(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], handshakes: set[str]
 ) -> None:
-    _split_gate_task(fixtures_dir, tmp_path)
+    _split_hs_bridge(fixtures_dir, tmp_path)
     run_build(tmp_path)
     edit(tmp_path)
-    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    _update(tmp_path)
     incremental = _clock_summary(tmp_path)
     run_build(tmp_path)
     assert incremental == _clock_summary(tmp_path)
     entries = json.loads(incremental or "{}")["cdc_suspects"]
-    assert {e["signal_id"].rsplit(":", 1)[-1].split(".")[0] for e in entries} == modules
+    got = {
+        e["signal_name"]
+        for e in entries
+        if (e.get("synchronizer") or {}).get("kind") == "handshake"
+    }
+    assert got == handshakes
 
 
 # -- #237: the `[cdc] static` config list -------------------------------------
@@ -1589,3 +1604,55 @@ def test_incremental_matches_full_cdc_static(
     assert incremental_graph == _signature(_graph(tmp_path))
     payload = json.loads(incremental or "{}")
     assert ("static_nets" in payload) == bool(after)
+
+
+# -- #239: gate primitives, task outputs and subroutine bodies, on update ------
+
+
+def _split_gate_task(fixtures_dir: Path, root: Path) -> None:
+    """gate_task.sv with its gate modules and its call modules in two files."""
+    text = (fixtures_dir / "gate_task" / "gate_task.sv").read_text()
+    start = text.index("module gt_task(")
+    (root / "gates.sv").write_text(text[:start])
+    (root / "calls.sv").write_text(text[start:])
+
+
+def _edit_function_reads_m(p: Path) -> None:
+    _replace(p, "calls.sv", "return a ^ 8'h5a;", "return m ^ 8'h5a;")
+
+
+def _edit_task_fed_from_m(p: Path) -> None:
+    _replace(p, "calls.sv", "tk(a, x);", "tk(m, x);")
+
+
+def _edit_gate_fed_from_m(p: Path) -> None:
+    _replace(p, "gates.sv", "and u1(x, a, m);", "and u1(x, m, m);")
+
+
+def _edit_gate_to_assign(p: Path) -> None:
+    _replace(p, "gates.sv", "and u1(x, a, m);", "assign x = a & m;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "modules"),
+    [
+        (_edit_function_reads_m, {"gt_gen", "gt_bit", "gt_task"}),
+        (_edit_task_fed_from_m, {"gt_gen", "gt_bit", "gt_func"}),
+        (_edit_gate_fed_from_m, {"gt_gen", "gt_task", "gt_func"}),
+        (_edit_gate_to_assign, {"gt_gen", "gt_bit", "gt_task", "gt_func"}),
+        (_edit_unrelated, {"gt_gen", "gt_bit", "gt_task", "gt_func"}),
+    ],
+    ids=["function-reads-m", "task-fed-from-m", "gate-fed-from-m", "gate-to-assign", "unrelated"],
+)
+def test_incremental_matches_full_gate_and_call_drivers(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], modules: set[str]
+) -> None:
+    _split_gate_task(fixtures_dir, tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    entries = json.loads(incremental or "{}")["cdc_suspects"]
+    assert {e["signal_id"].rsplit(":", 1)[-1].split(".")[0] for e in entries} == modules

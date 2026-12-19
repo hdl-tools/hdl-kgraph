@@ -299,3 +299,13 @@ crossing that also went unreported before. `SCHEMA_VERSION` and
 one full `build` picks up the rest. Every new fact is computed from one
 file's parse (a subroutine is followed only when the calling unit, or a
 package in the same file, declares it), so `update` and `build` agree.
+
+### A handshake's `via` needs no bump (#235)
+
+#235 adds `via` to the stored `synchronizer` of a `handshake` CDC entry (the
+request's synchronizer process, by declaration), appended last and present
+only on that kind, and lets a registered edge detect of the request qualify
+a capture. Both are derived from the pass-1 transfer facts #190 already
+records; no table, column or IR encoding changed. A summary from an older
+build only lacks the key: `query cdc` prints the verdict without `(via ...)`.
+`SCHEMA_VERSION` stays put; rebuild once for the key.

@@ -1007,7 +1007,9 @@ def _cdc_suspects(
             ),
             "driver_instance": instance(driver),
             "reader_instance": instance(proc),
-            "synchronizer": None if sync is None else dataclasses.asdict(sync),
+            "synchronizer": (
+                None if sync is None else dataclasses.asdict(sync.labelled(names.qual))
+            ),
             "unsynchronized": (
                 None if unsync is None else dataclasses.asdict(unsync.labelled(names.qual))
             ),

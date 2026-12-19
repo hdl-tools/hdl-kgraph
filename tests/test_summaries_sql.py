@@ -116,6 +116,11 @@ _FIXTURE_SETS = [
     ["reset_domain_word.sv"],
     ["two_clock_process.sv"],
     ["reset_domain_word.sv", "two_clock_process.sv", "multi_instance_clock.sv"],
+    # #235: a req/ack bridge's payload captured under the synchronized
+    # request (a registered edge detect too), next to captures without it and
+    # the #190 handshake.
+    ["handshake_bridge/hs_bridge.sv", "handshake_bridge/hs_bridge_negative.sv"],
+    ["handshake_bridge/hs_bridge.sv", "sync_handshake.sv", "multi_instance_clock.sv"],
     # #218: async FIFO memories recognized from the pointers (the issue's
     # variants, the SoC shape per instance) next to unprotected memories.
     ["async_fifo/sync_async_fifo.sv", "async_fifo/sync_async_fifo_negative.sv"],
