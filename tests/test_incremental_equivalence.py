@@ -952,3 +952,59 @@ def test_incremental_matches_full_unsync_reason(
     assert incremental == _clock_summary(tmp_path)
     entries = json.loads(incremental or "{}")["cdc_suspects"]
     assert {e["signal_name"]: e.get("why") for e in entries}["irq_o"] == why
+
+
+# -- #210: per-top copies of one clock fold, on update as on build -------------
+
+
+def _edit_fold_add_tb(p: Path) -> None:
+    shutil.copy(p / "_tb.sv.txt", p / "tb.sv")
+
+
+def _edit_fold_drop_tb(p: Path) -> None:
+    (p / "tb.sv").unlink()
+
+
+def _edit_fold_tb_register(p: Path) -> None:
+    # The second testbench clocks a register of its own on sys_clk: its copy
+    # no longer clocks exactly the SoC's processes, so it unfolds.
+    _replace(
+        p,
+        "tb.sv",
+        "  cf_soc u_soc",
+        "  logic mon_q;\n  always_ff @(posedge sys_clk) mon_q <= d;\n  cf_soc u_soc",
+    )
+
+
+def _folded(payload: str | None) -> dict[str, int]:
+    domains = json.loads(payload or "{}")["domains"]
+    return {d["clock"]: len(d["declarations"]) for d in domains if "declarations" in d}
+
+
+@pytest.mark.parametrize(
+    ("edit", "start", "folded"),
+    [
+        (_edit_fold_add_tb, False, {"io_clk_i": 3, "sys_clk": 2}),
+        (_edit_fold_drop_tb, True, {"io_clk_i": 2}),
+        (_edit_fold_tb_register, True, {"io_clk_i": 3}),
+        (_edit_unrelated, True, {"io_clk_i": 3, "sys_clk": 2}),
+    ],
+    ids=["add-testbench", "drop-testbench", "testbench-register", "unrelated"],
+)
+def test_incremental_matches_full_folded_clocks(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    start: bool,
+    folded: dict[str, int],
+) -> None:
+    shutil.copy(fixtures_dir / "clock_fold_tops.sv", tmp_path / "tops.sv")
+    tb = fixtures_dir / "clock_fold_tops_tb.sv"
+    shutil.copy(tb, tmp_path / ("tb.sv" if start else "_tb.sv.txt"))
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert _folded(incremental) == folded

@@ -144,6 +144,18 @@ summary, with the keys spelled out, exactly as it reads a new one: only the
 listing order and the truncation mark differ. `SCHEMA_VERSION` stays put;
 rebuild once for the smaller payload.
 
+### Folded domain entries need no bump (#210)
+
+#210 folds the per-top copies of one clock into one `domains` entry, whose
+`declarations` list replaces its `qualified_name` / `file` / `line` (and the
+per-copy `instance_count` / `instances`). It is a shape of the stored JSON
+summary only: no table, column or IR encoding changed, and every count is the
+same (`domain_instance_count` sums the declarations). The readers accept both
+shapes — `query clock-domains` prints the declarations of a folded entry and
+an older entry as before; `review` and `mental_model` read a folded entry
+through `summary.unfold_domains`, so an older summary reads exactly as a new
+one. `SCHEMA_VERSION` stays put; rebuild once for the folded payload.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their

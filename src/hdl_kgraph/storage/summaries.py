@@ -98,7 +98,7 @@ def clock_summary_sql(
     )
     return summary.assemble_clock_payload(
         "degraded" if view.collapses else "complete",
-        _clock_domains(conn, domain_objs, names),
+        _clock_domains(conn, view, domain_objs, names),
         suspects,
         summary.shape_alias_collapses(domain_objs, label),
         clocks.shape_instance_contexts(view, names.qual, names.name),
@@ -571,14 +571,20 @@ def _clock_domain_objs(
 
 
 def _clock_domains(
-    conn: sqlite3.Connection, domain_objs: list[clocks.ClockDomain], names: _Names
+    conn: sqlite3.Connection,
+    view: clocks.AliasView,
+    domain_objs: list[clocks.ClockDomain],
+    names: _Names,
 ) -> list[dict[str, Any]]:
     """The ``domains`` payload entries, mirroring the ``summary.clock_summary``
     shaping (names stripped to counts upstream). A domain rooted at a
     per-instance copy (#180) is qualified by its declaration and grouped with
-    the other copies of that net (:func:`hdl_kgraph.graph.summary.group_domains`, #193)."""
+    the other copies of that net (:func:`hdl_kgraph.graph.summary.group_domains`, #193),
+    and the per-top declarations of one clock are folded (#210)."""
     scopes = _scopes_of(conn, {d.clock_id for d in domain_objs})
     missing = {"qualified_name": None, "file": None, "line": None}
+
+    copies = clocks.copy_members(view)
 
     def instance(d: clocks.ClockDomain) -> str | None:
         path = clocks.ctx_path(d.root_id)
@@ -586,18 +592,23 @@ def _clock_domains(
 
     return summary.group_domains(
         (
-            {
-                "clock": d.clock_names[0],
-                "aliases": d.clock_names,
-                **scopes.get(d.clock_id, missing),
-                "process_count": len(d.process_ids),
-                "signal_count": len(d.signal_ids),
-                "min_confidence": d.min_confidence,
-                "collapsed": d.collapsed,
-            },
-            instance(d),
-        )
-        for d in domain_objs
+            (
+                {
+                    "clock": d.clock_names[0],
+                    "aliases": d.clock_names,
+                    **scopes.get(d.clock_id, missing),
+                    "process_count": len(d.process_ids),
+                    "signal_count": len(d.signal_ids),
+                    "min_confidence": d.min_confidence,
+                    "collapsed": d.collapsed,
+                },
+                instance(d),
+                summary.domain_evidence(d, copies),
+            )
+            for d in domain_objs
+        ),
+        # Hierarchy lookups only for the roots of fold candidates (#210).
+        clocks.elaboration_tops(_SqlHierarchy(conn)),
     )
 
 

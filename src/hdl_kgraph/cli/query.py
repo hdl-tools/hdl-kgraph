@@ -156,7 +156,18 @@ def clock_domains_cmd(db_path: Path | None, as_json: bool) -> None:
         if domain.get("collapsed"):
             marker += "  [collapsed]"
         click.echo(f"{label}{marker}")
-        if domain.get("instances"):
+        if "declarations" in domain:
+            # One clock declared under several tops, folded (#210): every
+            # declaration, with the instance paths of a per-instance copy.
+            click.echo(f"    declared under several tops ({len(domain['declarations'])}):")
+            for decl in domain["declarations"]:
+                where = (
+                    f"  in: {_instance_list(decl['instances'], decl['instance_count'])}"
+                    if decl.get("instances")
+                    else ""
+                )
+                click.echo(f"      {decl['qualified_name']}{where}")
+        elif domain.get("instances"):
             # One entry per declaration (#193): the copies of a net inside a
             # module analysed per instance are listed by instance path.
             click.echo(f"    declared: {domain['qualified_name']}")
