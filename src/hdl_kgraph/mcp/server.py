@@ -60,8 +60,14 @@ class GraphContext:
     error contract (missing/busy/incompatible database).
     """
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, error: type[Exception] = RuntimeError) -> None:
         self.db_path = db_path
+        #: What a storage problem is raised as. :func:`create_server` passes
+        #: fastmcp's ``ToolError``: an *expected* error (database missing, busy,
+        #: incompatible) is then logged as one line instead of a multi-KB rich
+        #: traceback on stderr per call — on Windows' ~4 KB pipe buffer, a
+        #: client slow to drain stderr would otherwise stall the server (#181).
+        self.error = error
         self._query: GraphQuery | None = None
 
     @property
@@ -81,18 +87,18 @@ class GraphContext:
         try:
             self.db_path.stat()
         except FileNotFoundError:
-            raise RuntimeError(
+            raise self.error(
                 f"graph database not found: {self.db_path}; run `hdl-kgraph build` first"
             ) from None
         try:
             return fn(self.query)
         except SchemaVersionError as exc:
-            raise RuntimeError(str(exc)) from exc
+            raise self.error(str(exc)) from None
         except sqlite3.OperationalError as exc:
             # A concurrent `update`/`watch` may be rebuilding the database.
-            raise RuntimeError(
+            raise self.error(
                 f"graph database is busy ({exc}); a rebuild may be in progress — retry shortly"
-            ) from exc
+            ) from None
 
 
 def _jsonable(value: Any) -> Any:
@@ -264,7 +270,9 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         # the read-only HTTP surface without standing up an OAuth/JWT provider.
         auth = StaticTokenVerifier({token: {"client_id": "hdl-kgraph", "scopes": []}})
 
-    ctx = GraphContext(db_path)
+    from fastmcp.exceptions import ToolError
+
+    ctx = GraphContext(db_path, error=ToolError)
     mcp: FastMCP = FastMCP(name="hdl-kgraph", instructions=_INSTRUCTIONS, auth=auth)
 
     @mcp.tool

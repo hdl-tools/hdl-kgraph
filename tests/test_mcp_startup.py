@@ -69,7 +69,19 @@ class StdioServer:
         self._lines: queue.Queue[bytes | None] = queue.Queue()
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
+        # Drain stderr continuously, as a real MCP client does. Reading it only
+        # at close() deadlocked on Windows: its pipe buffer is ~4 KB, and once
+        # the server's log output filled it the server blocked mid-tool-call
+        # writing to stderr and never answered on stdout.
+        self._stderr_chunks: list[bytes] = []
+        self._stderr_reader = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._stderr_reader.start()
         self.stderr = b""
+
+    def _drain_stderr(self) -> None:
+        assert self.proc.stderr is not None
+        for chunk in iter(lambda: self.proc.stderr.read1(4096), b""):  # type: ignore[union-attr]
+            self._stderr_chunks.append(chunk)
 
     def _read(self) -> None:
         assert self.proc.stdout is not None
@@ -135,8 +147,9 @@ class StdioServer:
             self.proc.kill()
             self.proc.wait()
         self._reader.join(timeout=5)
+        self._stderr_reader.join(timeout=5)
+        self.stderr = b"".join(self._stderr_chunks)
         assert self.proc.stderr is not None
-        self.stderr = self.proc.stderr.read()
         self.proc.stderr.close()
         if self.proc.stdout is not None:
             self.proc.stdout.close()
@@ -247,6 +260,7 @@ def test_locked_database_starts_and_reports_a_retriable_error(
     assert not result.get("isError"), result
     server.close()
     server.assert_clean_stdout()
+    assert b"Traceback" not in server.stderr
 
 
 def test_incompatible_schema_starts_and_reports_on_the_first_call(
@@ -266,3 +280,6 @@ def test_incompatible_schema_starts_and_reports_on_the_first_call(
     assert "schema version" in _text(result)
     server.close()
     server.assert_clean_stdout()
+    # An expected storage error is a one-line log, not a multi-KB traceback
+    # (enough on its own to fill a Windows pipe buffer).
+    assert b"Traceback" not in server.stderr
