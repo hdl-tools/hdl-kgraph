@@ -30,7 +30,9 @@ graphml|gexf|json`).
 - **CDC findings are *suspects*, not violations** — an SDC `set_clock_groups
   -asynchronous` or `set_false_path` covering a crossing marks it
   `declared_safe`, and the report partitions it out of the active list (a
-  `cdc_suppressed_count` keeps it visible); everything else is worth reviewing.
+  `cdc_suppressed_count` keeps it visible); a net an SDC `set_case_analysis`
+  ties hands no domain on (#222, counted in `static_suppressed_count`, see
+  below); everything else is worth reviewing.
 - **Each suspect is classified by its synchronizer (#190), never dropped.**
   `synchronizer` is `null` or `{kind, stages, confidence, evidence}`, and
   `unsynchronized_count` (next to `cdc_suspect_count`) counts the `null` ones
@@ -122,6 +124,46 @@ graphml|gexf|json`).
   else is listed). On the validation SoC it is 32 in both modes, all
   `pll_clk_w` read by the RNM PLL model: the false crossings the cap exists
   for.
+- **Quasi-static controls tied by SDC case analysis hand no domain on
+  (#222).** A DFT scan-mode bit launched by a TCK register and fanned out
+  into functional logic makes every net that logic feeds a crossing, though
+  the control never toggles in mission mode. An SDC
+  `set_case_analysis 0|1 <objects>` (also `zero`/`one`; `rise`/`fall` only
+  restrict transitions and tie nothing) ties the nets it names: a tied net
+  hands no domain on through combinational logic, like a reset net, so the
+  logic it gates is not a crossing because of it. A flop that reads the tied
+  net itself is still a crossing and stays listed — the control is still
+  launched in one domain and sampled in another, and it changes when the
+  chip enters or leaves test mode; declare that one safe with
+  `set_false_path -from` on the net if it is reviewed. Ties apply per module
+  net, in every instance path. The objects are `get_ports`, `get_pins`,
+  `get_nets` or a bare name, resolved by name and then narrowed, so one
+  pattern does not tie same-named nets all over an index:
+  - a hierarchical path (`u_dft_ctrl/scan_mode_o`, globs allowed) keeps the
+    nets declared in a unit the path's instances reach, matched from the
+    leaf up (the first instance may be under any parent: SDC paths are
+    relative to the current design);
+  - a bare name matching one net ties it, wherever it is;
+  - a bare name matching several (`get_ports scan_mode_i` in an index of
+    testbenches) ties only those in a top-level unit: a configured
+    `[build].top` when there is one, else a unit nothing instantiates. A
+    testbench's top-level port reaches the DUT's through the port binding,
+    so the DUT net is tied too.
+
+  Nothing is dropped silently. `static_nets` names the tied nets
+  (`static_net_count` counts them) whenever a constraint ties any;
+  `static_suppressed_count` (present only when above 0) counts the
+  crossings the ties hide — those found with the tied nets handing their
+  domains on and not without, per instance path like `cdc_suspect_count`, so
+  `cdc_suspect_count + cdc_suppressed_count + static_suppressed_count` is the
+  count without the ties (hidden crossings go through the #224 assignment
+  refinement like listed ones) — and `static_suppressed` names the nets
+  they are on (most first, at most 5). `clock_capped_count` is measured
+  with the ties in place. `query cdc` prints a note with them. A design
+  without SDC can add a one-line `.sdc` file to the build. Not modelled:
+  evaluating the logic with the constant (a `?:` mux whose select is tied
+  still passes both inputs' domains on), so tie each control a flow ties (on
+  the validation SoC, the scan-side TAP outputs as well as `scan_mode_o`).
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
   defines, both branches of every `` `ifdef `` on an undefined name are kept,
   and the declarations of the non-selected branch carry `conditional` (their

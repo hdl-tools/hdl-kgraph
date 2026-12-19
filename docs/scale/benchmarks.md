@@ -1105,6 +1105,73 @@ Per task, median of 4 repetitions:
   `soc_out`, which merged all of them inside the SoC. The reset tree
   (365 / 306 groups) and `subsystems` are byte-identical.
 
+  **Quasi-static controls tied by SDC case analysis (#222).** Same build and
+  benchmark (`bench context --baseline-max-files 10`); "main" is e60bc2b
+  (#223, #227 and #224 merged). The constraints are added to a scratch copy
+  of the corpus as one `.sdc` file at its root (the corpus itself is
+  unchanged; its own SDC sits under the excluded `pnr/`). **scan mode**:
+  `set_case_analysis 0 [get_pins u_dft_ctrl/scan_mode_o]`, the
+  `dft_ctrl.assign@141` combiner output (`soc_top.dft_scan_mode`).
+  **functional view**: that, plus `set_case_analysis 0` on
+  `u_dft_ctrl/u_tap/{serial_o,parallel_o,rst_assert_o,scan_en_o}`, the other
+  scan-side outputs of the same `jtag_tap` register process (0 whenever the
+  TAP is not in its SCAN instruction; the design's own functional-view CDC
+  SDC ties `tap_serial`).
+
+  | no defines | main | branch, no constraint | scan mode | functional view |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 | 1 191 / 312 | 1 175 / 296 | 1 063 / 184 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 253 / 115 | 253 / 115 | 249 / 111 | 218 / 80 |
+  | `cdc_site_count` | 207 | 207 | 203 | 190 |
+  | `static_suppressed_count` (`static_net_count`) | – | – | 16 (1) | 128 (5) |
+  | `clock_capped_count` | 42 | 42 | 33 | 33 |
+  | `jtag_tap.always@380` occurrences | 157 | 157 | 141 | 5 |
+  | clock-domains row, graph vs grep tokens | 17 133 vs 22 160 (+22.7%) | 17 133 (+22.7%) | 17 213 (+22.3%) | 17 286 (+22.0%) |
+
+  | `-D SYNTHESIS` | main | branch, no constraint | scan mode | functional view |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 771 / 212 | 771 / 212 | 755 / 196 | 667 / 108 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 193 / 89 | 193 / 89 | 189 / 85 | 166 / 62 |
+  | `cdc_site_count` | 159 | 159 | 155 | 145 |
+  | `static_suppressed_count` (`static_net_count`) | – | – | 16 (1) | 104 (5) |
+  | `clock_capped_count` | 42 | 42 | 33 | 33 |
+  | `jtag_tap.always@380` occurrences | 117 | 117 | 101 | 5 |
+  | clock-domains row, graph vs grep tokens | 16 382 vs 22 160 (+26.1%) | 16 382 (+26.1%) | 16 360 (+26.2%) | 15 901 (+28.2%) |
+
+  Without a constraint the payload is byte-for-byte main's. In every
+  constrained run `cdc_suspect_count + static_suppressed_count` is main's
+  count, so nothing is lost unreported: the crossings the ties hide go
+  through #224's `refine_crossings` like the listed ones, so a crossing the
+  assignment facts refute is not counted as hidden either (without that, the
+  untied re-run's process-grained bridge would over-count). Tying the
+  scan-mode net alone hides the fan-out the issue lists
+  (`crypto_accel.key_eff_w`, `hw_wdata_i`, `aes128_core.rk_next_w`,
+  `s_adv_w`; `hw_wen_i` is already refuted on main), but most of the
+  `jtag_tap` share comes from the same register process's other outputs:
+  `rst_assert_o` through `dft_scan_rst_n` into the reset synchronizers' scan
+  mux (`cdc_reset_sync.assign@74`, then `m_alive_fast_s`, `cpu_iso_clamp`
+  and the CPU AXI FIFOs' pointer logic) and `serial_o` into the clock
+  switch. The analysis does not evaluate that mux with its select tied, so
+  those outputs need their own tie. With the functional view the `jtag_tap`
+  share drops to the direct `dft_scan_mode` crossing
+  (`tck_i -> soc_top.core_clk`, 4 occurrences, one entry), which stays
+  listed because a flop reads the tied net itself, plus the TAP's functional
+  `tdo_o` into the timing harness's `soc_out` register (`tck_i -> clk_i`,
+  a #224 bit-select link), which no scan-side tie covers. The clock switch's
+  handshake (`dft_clk_switch.en_a_q`, `stage0_d` into `cdc_sync`) stays
+  reported, launched by the switch's own TCK flops instead of the TAP (the
+  same crossings, so not counted as hidden). `clock_capped_count` is
+  measured with the ties in place: 9 distinct capped crossings (the
+  scan-mode fan-out into `aes128_core` / `apb4_register_bank`, and
+  `pll_clk_w` into the RNM PLL model) exist only through the tied net, so
+  they leave the capped count; they are not in main's listed count either.
+  `ext_irq`, `soft_rst_q` and `dft_scan_mode` are in the 50 listed entries
+  in every run; `timer_irq` and `sw_rst_n` too with `-D SYNTHESIS` and in
+  the functional view (with no defines on main and with the scan-mode tie
+  alone they are counted but not among the 50 listed entries). The SQL
+  fallback is byte-identical on the constrained
+  databases.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

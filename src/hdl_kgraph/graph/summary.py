@@ -847,6 +847,7 @@ def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str,
         clocks.shape_instance_contexts(view, qual_of, name_of),
         ambiguous,
         clocks.capped_count(index),
+        clocks.shape_static(index, qual_of),
     )
 
 
@@ -910,6 +911,7 @@ def assemble_clock_payload(
     instance_contexts: list[dict[str, Any]],
     ambiguous: tuple[int, list[dict[str, Any]]] = (0, []),
     clock_capped: int = 0,
+    static: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` payload, in its key order — shared by the NetworkX
     and SQL builders, which supply per-occurrence suspect dicts. Keys added
@@ -962,6 +964,11 @@ def assemble_clock_payload(
     # or behind it, deeper than that, are not listed. The count says how many.
     if clock_capped:
         payload["clock_capped_count"] = clock_capped
+    # Present only when an SDC `set_case_analysis` ties a net (#222):
+    # `static_nets` names the tied nets; `static_suppressed_count` counts the
+    # crossings they hide (a tied net hands no domain on through logic), and
+    # `static_suppressed` names the nets those crossings are on.
+    payload |= static or {}
     return payload
 
 

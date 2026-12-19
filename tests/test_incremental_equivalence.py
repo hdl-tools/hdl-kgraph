@@ -1364,3 +1364,53 @@ def test_incremental_matches_full_sdc_per_instance(
     incremental = _clock_summary(tmp_path)
     run_build(tmp_path)
     assert incremental == _clock_summary(tmp_path)
+
+
+# -- #222: nets tied by SDC set_case_analysis, on update as on build -----------
+
+
+def _edit_tie_register_net(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_pins u_dft/scan_mode_o]", "[get_nets u_dft/tap_scan]")
+
+
+def _edit_untie(p: Path) -> None:
+    _replace(p, "c.sdc", "set_case_analysis 0", "set_case_analysis rising")
+
+
+def _edit_drop_case_sdc(p: Path) -> None:
+    (p / "c.sdc").unlink()
+
+
+def _edit_unmask_key(p: Path) -> None:
+    # The key no longer goes through the scan-mode mask: nothing to hide.
+    _replace(p, "top.sv", "key_i & {8{~scan_mode_i}}", "key_i")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "hidden"),
+    [
+        (_edit_tie_register_net, {"dbg_eff"}, 2),
+        (_edit_untie, {"key_eff", "scan_mode_i", "dbg_eff"}, 0),
+        (_edit_drop_case_sdc, {"key_eff", "scan_mode_i", "dbg_eff"}, 0),
+        (_edit_unmask_key, {"scan_mode_i", "dbg_eff"}, 0),
+        (_edit_unrelated, {"scan_mode_i", "dbg_eff"}, 1),
+    ],
+    ids=["tie-register-net", "untie", "drop-sdc", "unmask-key", "unrelated"],
+)
+def test_incremental_matches_full_case_analysis(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], listed: set, hidden: int
+) -> None:
+    """#222: update == build while edits move what the case analysis hides."""
+    src = fixtures_dir / "case_analysis"
+    shutil.copy(src / "case_scan.sv", tmp_path / "top.sv")
+    shutil.copy(src / "case_scan.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert json.loads(_clock_summary(tmp_path) or "{}")["static_suppressed_count"] == 1
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {e["signal_name"] for e in payload["cdc_suspects"]} == listed
+    assert payload.get("static_suppressed_count", 0) == hidden
