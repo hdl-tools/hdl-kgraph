@@ -792,7 +792,9 @@ def test_incremental_matches_full_grouped_cdc(
 
 
 def _edit_break_copy(p: Path) -> None:
-    _replace(p, "alias.sv", "assign ref_o = w;", "assign ref_o = ~w;")
+    # Not ``~w``: an inverted clock is the same clock since #216 (a gate of one
+    # clock term). An XOR with data is neither a copy nor a gate.
+    _replace(p, "alias.sv", "assign ref_o = w;", "assign ref_o = w ^ d;")
 
 
 def _edit_copy_into_generate(p: Path) -> None:

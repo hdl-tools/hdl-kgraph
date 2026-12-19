@@ -188,7 +188,11 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
         # corpus has one, two_clock_process.sv.
         "ambiguous_process_count",
         "ambiguous_processes",
+        # Present only when the list is cut at 50 entries (#207): the corpus
+        # passed 50 with the #216 fixture (clock_gated.sv).
+        "cdc_suspects_truncated",
     }
+    assert payload["cdc_group_count"] > len(payload["cdc_suspects"]) == 50
     assert payload["ambiguous_process_count"] == 1
     # The project fixture copies the whole corpus. Its #176 repro
     # (multi_instance_clock.sv) is resolved per instance since #180, but the
@@ -245,9 +249,12 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
             "collapsed",
             "instance_count",
             "instances",
+            # Clocks gated from this one (#216); absent when none.
+            "gated",
         }
         assert domain.get("aliases") != [domain["clock"]]
         assert domain.get("collapsed", True) is True
+        assert domain.get("gated", [None]) != []
         assert ("instance_count" in domain) == ("instances" in domain)
     assert payload == GraphQuery(default_db_path(project)).clock_domains()
 

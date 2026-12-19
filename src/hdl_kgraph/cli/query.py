@@ -187,6 +187,10 @@ def clock_domains_cmd(db_path: Path | None, as_json: bool) -> None:
             )
         click.echo(f"    processes: {domain['process_count']}")
         click.echo(f"    signals driven: {domain['signal_count']}")
+        # Clocks gated from this one (#216): members of this domain, not aliases.
+        for gate in domain.get("gated", ()):
+            times = f" x{gate['count']}" if gate.get("count", 1) > 1 else ""
+            click.echo(f"    gated: {gate['clock']} from {gate['from']} via {gate['via']}{times}")
     # The evidence goes in one trailing block, not under each domain: several
     # unrelated domains routinely share a representative name (`clk`), so a
     # per-domain lookup keyed on that name would attach the same ports to all

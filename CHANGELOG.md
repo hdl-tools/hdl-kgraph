@@ -35,6 +35,25 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A clock gated from one source clock shares that source's domain
+  (#216).** An ICG output (the module's `assign gclk = clk & en_latch;`,
+  through its ports, per instance), `assign gclk = clk & en;`, `clk | ~en`,
+  `~(~clk | en)` or `~clk`, transitively, is no longer a domain of its own:
+  its processes join the source's domain and the entry's new `gated` list
+  names it as `{clock, from, via}` (absent when empty). Structure only: every
+  gate driving the net has exactly one clock term, all name the same source,
+  the other terms are driven, and the net clocks something; a mux of two
+  clocks, a divider, a PLL output, a body-less ICG cell and disagreeing
+  generate arms stay separate. Crossings between a gated clock and its source
+  are not reported or counted. On the validation SoC with no defines,
+  `cdc_suspect_count` / `unsynchronized_count` go from 585 / 149 to 489 / 53
+  and `domains` from 73 to 65 entries (the clock-domains bench row from 19 282
+  to 17 293 tokens); with `-D SYNTHESIS` the counts are unchanged (245 / 41:
+  no gated pair crossed there) and `domains` go from 70 to 67 (13 584 → 13 352
+  tokens). Pass 1 records `gate_terms` on SV continuous assigns; no schema
+  change: rebuild once for the facts. `query clock-domains` prints a `gated:`
+  line per member.
+
 - **Per-top copies of one clock are one `clock_domains` entry (#210).** A
   clock declared once per top (each testbench's own `tck_i` driving the SoC's
   `tck_i`) is now one `domains` entry whose `declarations` list keeps every

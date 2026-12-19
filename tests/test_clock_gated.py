@@ -136,7 +136,10 @@ def test_view_records_how_each_clock_was_gated(tmp_path: Path, fixtures_dir: Pat
 # --------------------------------------------------------------------------- #
 # small shapes
 # --------------------------------------------------------------------------- #
-_REGS = "module r(input logic c, input logic d, output logic q);\n  always_ff @(posedge c) q <= d;\nendmodule\n"
+_REGS = (
+    "module r(input logic c, input logic d, output logic q);\n"
+    "  always_ff @(posedge c) q <= d;\nendmodule\n"
+)
 
 
 def _top(body: str) -> str:
@@ -226,3 +229,15 @@ def test_payload_omits_an_empty_gated_list(tmp_path: Path, fixtures_dir: Path) -
     _db, g = _build(tmp_path, fixtures_dir, "clock_gated.sv")
     text = json.dumps(summary.clock_summary(g))
     assert '"gated": []' not in text
+
+
+def test_query_clock_domains_prints_the_gated_members(tmp_path: Path, fixtures_dir: Path) -> None:
+    from click.testing import CliRunner
+
+    from hdl_kgraph.cli.main import main
+
+    db, _g = _build(tmp_path, fixtures_dir, "clock_gated.sv")
+    result = CliRunner().invoke(main, ["query", "clock-domains", "--db", str(db)])
+    assert result.exit_code == 0, result.output
+    assert "    gated: g2 from g_and via gt_top.assign@45\n" in result.output
+    assert "    gated: gclk_b from clk_b via gt_icg.assign@12\n" in result.output
