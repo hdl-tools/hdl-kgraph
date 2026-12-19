@@ -1086,8 +1086,8 @@ def _edit_fifo_reader_logic(p: Path) -> None:
 def test_incremental_matches_full_async_fifo(
     tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], kinds: set[str]
 ) -> None:
-    shutil.copy(fixtures_dir / "sync_async_fifo_soc.sv", tmp_path / "fifo.sv")
-    shutil.copy(fixtures_dir / "sync_async_fifo_sync.sv", tmp_path / "sync.sv")
+    shutil.copy(fixtures_dir / "async_fifo" / "sync_async_fifo_soc.sv", tmp_path / "fifo.sv")
+    shutil.copy(fixtures_dir / "async_fifo" / "sync_async_fifo_sync.sv", tmp_path / "sync.sv")
     run_build(tmp_path)
     edit(tmp_path)
     _update(tmp_path)

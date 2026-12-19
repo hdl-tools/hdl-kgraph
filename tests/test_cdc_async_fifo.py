@@ -5,7 +5,8 @@ an index from the write domain, read at an index from the read domain, the
 write pointer gray-synchronized into the read domain and the read pointer
 back. The verdict (``async_fifo``) must not depend on a registered ``empty``
 flag or on logic after the read, and the pointers keep their ``gray`` verdict.
-Memories not protected that way stay unsynchronized.
+Memories not protected that way stay unsynchronized. The fixtures live in
+``fixtures/async_fifo/`` so the shared fixture corpus keeps its CDC list.
 """
 
 from __future__ import annotations
@@ -28,7 +29,8 @@ GRAY = Synchronizer("gray", 2, 1.0, "structure")
 
 def _suspects(fixtures_dir: Path, *names: str) -> list[clocks.CdcSuspect]:
     irs = [
-        SystemVerilogParser().parse(Path(name), (fixtures_dir / name).read_text()) for name in names
+        SystemVerilogParser().parse(Path(name), (fixtures_dir / "async_fifo" / name).read_text())
+        for name in names
     ]
     return clocks.cdc_suspects(build_graph(irs))
 
@@ -109,14 +111,14 @@ def test_broken_pointer_synchronizer_unprotects_the_memory(
 ) -> None:
     """One stage left in the synchronizer module: the pointers lose ``gray``
     and the memory read is unsynchronized again."""
-    text = (fixtures_dir / "sync_async_fifo_sync.sv").read_text()
+    text = (fixtures_dir / "async_fifo" / "sync_async_fifo_sync.sv").read_text()
     broken = text.replace("parameter int STAGES = 2", "parameter int STAGES = 1").replace(
         "for (int i = 1; i < STAGES; i++) sync_q[i] <= sync_q[i-1];", ""
     )
     (tmp_path / "sync.sv").write_text(broken)
     irs = [
         SystemVerilogParser().parse(
-            Path("soc.sv"), (fixtures_dir / "sync_async_fifo_soc.sv").read_text()
+            Path("soc.sv"), (fixtures_dir / "async_fifo" / "sync_async_fifo_soc.sv").read_text()
         ),
         SystemVerilogParser().parse(Path("sync.sv"), broken),
     ]
@@ -139,7 +141,7 @@ def test_broken_pointer_synchronizer_unprotects_the_memory(
 )
 def test_sql_parity(tmp_path: Path, fixtures_dir: Path, names: list[str]) -> None:
     for name in names:
-        (tmp_path / name).write_text((fixtures_dir / name).read_text())
+        (tmp_path / name).write_text((fixtures_dir / "async_fifo" / name).read_text())
     run_build(tmp_path)
     db = default_db_path(tmp_path)
     graph, _f, _m = SqliteStore(db).load()
