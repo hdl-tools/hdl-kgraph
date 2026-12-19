@@ -35,6 +35,22 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **Smaller `clock_domains` payload; the cap cuts the least useful entries
+  first (#207).** Entries no longer spell out keys that hold their default:
+  in `cdc_suspects` / `cdc_suppressed`, absent `scope` and `conditional`
+  mean `null` and absent `declared_safe` means `false`; in `domains`, absent
+  `collapsed` means `false`, absent `instance_count` / `instances` mean `0`
+  / `[]`, and absent `aliases` means `[clock]`. The capped CDC list now
+  orders the entries that count as unsynchronized first, then synchronized
+  ones, then the `` `ifdef `` alternatives not counted because the selected
+  branch synchronizes them, so the cap cuts those first; a cut list adds
+  `cdc_suspects_truncated: true` (`cdc_suppressed_truncated` for the
+  suppressed list), and `query cdc` says how many it lists. Every count is
+  unchanged. On the validation SoC the clock-domains bench row goes from
+  23 337 to 20 779 tokens with no defines (−5.3% → +6.2% vs grep) and from
+  16 312 to 13 995 with `-D SYNTHESIS` (+26.4% → +36.8%). No schema change:
+  readers accept both shapes; rebuild once for the smaller payload.
+
 - **`clock_pairs` lists the configured design's pairs first (#204).** Pairs
   that occur under a configured `[build].top` now rank ahead of the rest, as
   `instances` already does, then by count. A testbench-only pair can no

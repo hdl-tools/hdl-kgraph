@@ -47,7 +47,7 @@ def _entries(payload: dict[str, Any]) -> list[tuple[Any, ...]]:
     return [
         (
             s["signal_name"],
-            s["scope"],
+            s.get("scope"),
             s["driver_domain"],
             s["reader_domain"],
             s["occurrence_count"],
@@ -137,7 +137,7 @@ def test_instance_lists_are_capped_counts_are_exact(monkeypatch: pytest.MonkeyPa
 
 
 def _fifo_entry(payload: dict[str, Any]) -> dict[str, Any]:
-    (entry,) = [s for s in payload["cdc_suspects"] if s["scope"] == "rp_fifo"]
+    (entry,) = [s for s in payload["cdc_suspects"] if s.get("scope") == "rp_fifo"]
     return entry
 
 

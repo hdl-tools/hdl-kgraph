@@ -129,6 +129,21 @@ or IR encoding changed. A summary from an older build only lacks the keys:
 without transfer facts yields the `unknown` reason, never a synchronizer.
 `SCHEMA_VERSION` stays put; rebuild once for the reasons.
 
+### Omitted default keys and the listing order need no bump (#207)
+
+#207 stores the `clock_domains` entries without the keys that hold their
+default (`scope`, `conditional`, `declared_safe` on CDC entries; `collapsed`,
+`instance_count`, `instances` and an `aliases` equal to `[clock]` on domains),
+reorders the capped CDC list (counted unsynchronized entries, then
+synchronized, then the not-counted `` `ifdef `` alternatives), and adds
+`cdc_suspects_truncated` / `cdc_suppressed_truncated`, present only when a
+list is cut. No table, column or IR encoding changed and every count is the
+same. Every reader reads the keys with their default (`query cdc`,
+`query clock-domains`, `mental_model`, `review`), so it reads an older
+summary, with the keys spelled out, exactly as it reads a new one: only the
+listing order and the truncation mark differ. `SCHEMA_VERSION` stays put;
+rebuild once for the smaller payload.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their

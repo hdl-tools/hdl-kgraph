@@ -695,6 +695,44 @@ Per task, median of 4 repetitions:
   The no-defines row was already behind grep after #200 and is not addressed
   here. The live A/B is not re-run (API budget).
 
+  **Default-valued keys left out; the cap cuts not-counted alternatives
+  first (#207).** Same build and benchmark; "before" is `main` at 0136700
+  (#206 and #208 merged). Tokens are the bench's `chars/4` over the
+  pretty-printed payload.
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `domains` (94 / 91 entries) | 8 737 | 7 022 | 8 188 | 6 449 |
+  | `cdc_suspects` (50 / 25 entries) | 11 556 | 10 927 | 5 548 | 5 169 |
+  | `instance_contexts` (20) | 1 348 | 1 348 | 1 278 | 1 278 |
+  | other keys | 90 | 90 | 89 | 89 |
+  | clock-domains row, graph vs grep tokens | 23 337 vs 22 160 (−5.3%) | **20 779** vs 22 160 (**+6.2%**) | 16 312 vs 22 160 (+26.4%) | **13 995** vs 22 160 (**+36.8%**) |
+
+  Every count is unchanged: no defines 564 suspects, 129 unsynchronized,
+  50 entries (26 unsynchronized), 49 sites, 232 `` `ifdef `` occurrences
+  not counted, 96 domain copies; `-D SYNTHESIS` 231 / 28 / 25 (12) / 25 / 0
+  / 56. With the defaults filled back in, the listed entries are the same
+  ones; only the no-defines order moves (the 11 not-counted alternatives
+  now follow the synchronized entries). Per key, the domains' `collapsed`
+  (always `false` on a complete result), `instance_count: 0` with
+  `instances: []` and single-name `aliases` were about 1 900 tokens with
+  no defines; the CDC entries' `declared_safe: false` (implied by the list),
+  `conditional: null` and `scope: null` about 680.
+
+  Measured and not applied: summarising the 11 not-counted alternatives as
+  a count and a list of names would save another 2 966 tokens with no
+  defines (nothing with `-D SYNTHESIS`), but drops their per-entry detail
+  and changes what `query cdc` prints, so they stay listed and are cut
+  first instead. Folding the per-top copies of one clock (the testbenches'
+  `tck_i` / `scan_clk_i` / `mbist_rst_tck_n`, and same-count `clk` nets)
+  into one entry with a list of declarations would save about 1 160 / 1 230
+  tokens (no defines / `-D SYNTHESIS`), but those are distinct declarations
+  with their own file and line, and telling them apart is what #180 added;
+  it is left for a follow-up. Dropping `occurrence_count: 1` saves only 87.
+  A token budget instead of the 50-entry cap would change nothing here: the
+  no-defines list has exactly 50 entries, so the cap does not bind. The live
+  A/B is not re-run (API budget).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

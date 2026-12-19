@@ -160,7 +160,9 @@ def clock_domains_cmd(db_path: Path | None, as_json: bool) -> None:
             # One entry per declaration (#193): the copies of a net inside a
             # module analysed per instance are listed by instance path.
             click.echo(f"    declared: {domain['qualified_name']}")
-            click.echo(f"    in: {_instance_list(domain['instances'], domain.get('instance_count', 0))}")
+            click.echo(
+                f"    in: {_instance_list(domain['instances'], domain.get('instance_count', 0))}"
+            )
         click.echo(f"    processes: {domain['process_count']}")
         click.echo(f"    signals driven: {domain['signal_count']}")
     # The evidence goes in one trailing block, not under each domain: several

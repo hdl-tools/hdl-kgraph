@@ -178,10 +178,27 @@ graphml|gexf|json`).
     read whole into an assistant's context.
   - **Counts** — `cdc_suspect_count` and `unsynchronized_count` count
     *occurrences* (one per instance path, as before); `cdc_group_count` and
-    `unsynchronized_group_count` count the listed entries; `cdc_site_count`
+    `unsynchronized_group_count` count the entries before the cap; `cdc_site_count`
     counts distinct (signal, driver, reader); `domain_instance_count` counts
     the per-instance domain copies merged into `domains`. Lists (suspects,
     instance paths, `instance_contexts` paths) are capped; counts are exact.
+  - **Listing order and the cap (#207).** `cdc_suspects` (and
+    `cdc_suppressed`) list at most 50 entries: first the entries that count as
+    unsynchronized, then the synchronized ones, then the `` `ifdef ``
+    alternatives not counted because the selected branch synchronizes them;
+    within each, by signal name and then ids, so the order is total. A cut
+    list adds `cdc_suspects_truncated: true` (`cdc_suppressed_truncated`), and
+    `query cdc` then says how many it lists; `unsynchronized_group_count`
+    larger than the list means unsynchronized entries were cut.
+  - **Default-valued keys are left out (#207).** The payload is read whole
+    into an assistant's context, so an entry omits a key that holds its
+    default: in `cdc_suspects` / `cdc_suppressed`, absent `scope` and
+    `conditional` mean `null` and absent `declared_safe` means `false` (every
+    `cdc_suppressed` entry has `declared_safe: true`); in `domains`, absent
+    `collapsed` means `false`, absent `instance_count` / `instances` mean `0`
+    / `[]` (an ordinary net), and absent `aliases` means `[clock]` (the net
+    goes by no other name). `synchronizer: null` is a verdict and is always
+    present. Read these with a default (`entry.get("scope")`).
   - A formal that binds different nets only in **different top-level units**
     (one DUT under several testbenches, each on its own clock) is *not* a
     collapse: no single elaboration contains two of those nets, so the merge
