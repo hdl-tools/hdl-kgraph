@@ -58,7 +58,8 @@ An ``ASYNC_REG``-style attribute (``(* ASYNC_REG = "TRUE" *)``, any
   checked.
 
 Disqualifying also: logic or a mux between the launching register and the
-crossing net (it can glitch); see :meth:`_Classifier.source`.
+crossing net (it can glitch); see :meth:`_Classifier.source`. Every ``None``
+verdict says why (:class:`Unsynchronized`, #203).
 
 Not recognized: pulse/toggle synchronizers as such (their single-bit leg is an
 ordinary ``n_flop``), data read out of an async FIFO's memory (protected by the
@@ -130,6 +131,45 @@ class Synchronizer:
     stages: int | None
     confidence: float
     evidence: str
+
+
+#: Why a crossing has no synchronizer (#203); see :class:`Unsynchronized`.
+UNSYNC_REASONS = ("logic_before_sync", "logic_in_chain", "no_synchronizer", "unknown")
+
+
+@dataclass(frozen=True)
+class Unsynchronized:
+    """Why a crossing's ``synchronizer`` is ``None`` (#203).
+
+    ``reason`` is one of :data:`UNSYNC_REASONS`; the first check that fails
+    decides, in the order the classifier makes them:
+
+    * ``logic_in_chain`` — the reader uses the crossing net in logic, a mux
+      select or a condition; or a register before the second stage does, feeds
+      logic, or fans out to several processes (the first stage must feed only
+      the next one).
+    * ``logic_before_sync`` — the capture side is fine or inconclusive, but the
+      crossing net is not a plain copy of the launching register: logic, a mux
+      or a second register drives it, and that can glitch. ``via`` is the
+      process that does, e.g. the ``assign`` computing the net: its node id
+      from the classifier, its qualified name (``timer.assign@230``) once
+      :meth:`labelled` for the payload.
+    * ``unknown`` — the walk reached a process without register-transfer
+      facts (an IR built before #190, or VHDL, which records none), so no
+      verdict can be given.
+    * ``no_synchronizer`` — none of the above: no second register stage
+      follows the capture (a single flop, or the net is not registered at all).
+
+    A ``multi_bit_n_flop`` verdict has a kind and no reason: its kind says why
+    it still counts as unsynchronized.
+    """
+
+    reason: str
+    via: str | None = None
+
+    def labelled(self, label: Callable[[str], str]) -> Unsynchronized:
+        """This reason with ``via`` mapped through *label* (an id -> qualified name)."""
+        return self if self.via is None else Unsynchronized(self.reason, label(self.via))
 
 
 def is_unsynchronized(sync: Synchronizer | Mapping[str, Any] | None) -> bool:
@@ -348,6 +388,12 @@ class _Classifier:
         self._finals: set[str] = set()
         #: The walk reached an SV process with no transfer facts (a stale IR).
         self._stale = False
+        #: The walk reached any process without transfer facts (stale or VHDL).
+        self._no_facts = False
+        #: A register before the second stage fed several processes.
+        self._fanout = False
+        #: Why the last classified crossing has no synchronizer (#203).
+        self.unsync: Unsynchronized | None = None
         #: (launch root, capture root) -> synchronized nets in the capture domain,
         #: with that synchronizer's confidence; the handshake qualifiers.
         self.sync_out: dict[tuple[str, str], dict[str, float]] = {}
@@ -425,6 +471,7 @@ class _Classifier:
         if shape is None:
             facts = self._facts.proc(self._base(proc))
             self._stale = self._stale or facts is None or facts.language in _HDL_WITH_FACTS
+            self._no_facts = True
             return acc, "unknown", 1.0
         if src in shape.logic:
             return acc, "logic", 1.0
@@ -513,6 +560,8 @@ class _Classifier:
                     for t in targets
                 ]
             )
+        if k < 2 and len(readers) > 1:
+            self._fanout = True  # the first stage feeds several processes
         if k >= 2:
             # Already synchronized; a further clean stage only adds to the count.
             if nxt is not None and nxt[1] == "ok" and nxt[0] > k:
@@ -615,7 +664,7 @@ class _Classifier:
             return "name"
         return None
 
-    def source(self, sig: str, driver: str) -> str | None:
+    def source(self, sig: str, driver: str) -> tuple[str | None, Unsynchronized | None]:
         """The net *driver* registers that *sig* is a plain buffered copy of.
 
         A crossing reported on a combinational buffer of the launching
@@ -623,10 +672,11 @@ class _Classifier:
         and gray encoding; follow plain copies back, a few levels, to it.
         ``None`` when *sig* is not such a copy: combinational logic (an
         operator, a mux, a condition) sits between the launching register and
-        the crossing, and that can glitch.
+        the crossing, and that can glitch; the second item then says why
+        (``logic_before_sync`` naming the offending process, or ``unknown``).
         """
         if driver in self._ix.drivers.get(sig, []):
-            return sig
+            return sig, None
         found: set[str] = set()
         frontier, seen = {sig}, {sig}
         for _ in range(4):
@@ -637,19 +687,26 @@ class _Classifier:
                         found.add(net)
                         continue
                     if proc in self._ix.proc_domain or proc in self._ix.ambiguous:
-                        return None  # another register drives it too
+                        # another register drives it too
+                        return None, Unsynchronized("logic_before_sync", self._base(proc))
                     shape = self.shape(proc)
-                    if shape is None or net in shape.logic_lhs or shape.cond:
-                        return None
+                    if shape is None:
+                        return None, Unsynchronized("unknown")
+                    if net in shape.logic_lhs or shape.cond:
+                        return None, Unsynchronized("logic_before_sync", self._base(proc))
                     nxt |= shape.copy_srcs.get(net, set()) - seen
             seen |= nxt
             frontier = nxt
-        return next(iter(found)) if len(found) == 1 else None
+        if len(found) == 1:
+            return next(iter(found)), None
+        # Several launching nets reach it, or none within the bound.
+        return None, Unsynchronized("logic_before_sync" if found else "unknown")
 
     def classify(self, crossing: tuple[str, str, str, str, str, float]) -> Synchronizer | None:
         sig, driver, launch, proc, capture, cconf = crossing
         self._finals = set()
-        self._stale = False
+        self._stale = self._no_facts = self._fanout = False
+        self.unsync = None
         stages, status, conf = self.stage(sig, proc, capture, 0, 0)
         sync = self._classify(sig, driver, proc, stages, status, conf, cconf)
         if sync is not None and not is_unsynchronized(sync) and sync.kind != "handshake":
@@ -669,11 +726,13 @@ class _Classifier:
         cconf: float,
     ) -> Synchronizer | None:
         if status == "logic":
+            self.unsync = Unsynchronized("logic_in_chain")
             return None
-        src = self.source(sig, driver)
+        src, why = self.source(sig, driver)
         if src is None:
             # Combinational logic between the launching register and the
             # synchronizer can glitch: not a clean synchronizer.
+            self.unsync = why
             return None
         sig = src
         net = self._facts.net(self._base(sig))
@@ -690,6 +749,14 @@ class _Classifier:
         # old IR never reads as more synchronized than a fresh build would.
         hint = None if self._stale else self.hint(sig, proc)
         if hint is None:
+            reason = (
+                "unknown"
+                if self._no_facts
+                else "logic_in_chain"
+                if self._fanout
+                else "no_synchronizer"
+            )
+            self.unsync = Unsynchronized(reason)
             return None
         kind = "n_flop"
         if wide:
@@ -720,13 +787,35 @@ def classify_crossings(
     base_id: Callable[[str], str],
 ) -> list[Synchronizer | None]:
     """One :class:`Synchronizer` (or ``None``) per crossing, in order."""
+    return classify_with_reasons(index, crossings, facts, base_id)[0]
+
+
+def classify_with_reasons(
+    index: Any,
+    crossings: Iterable[tuple[str, str, str, str, str, float]],
+    facts: Facts,
+    base_id: Callable[[str], str],
+) -> tuple[list[Synchronizer | None], list[Unsynchronized | None]]:
+    """:func:`classify_crossings` plus, for each ``None``, why (#203): an
+    :class:`Unsynchronized` exactly where the synchronizer is ``None``."""
     crossings = list(crossings)
     classifier = _Classifier(index, facts, base_id)
-    syncs = [classifier.classify(c) for c in crossings]
+    syncs: list[Synchronizer | None] = []
+    reasons: list[Unsynchronized | None] = []
+    for c in crossings:
+        syncs.append(classifier.classify(c))
+        reasons.append(classifier.unsync)
     # Second pass: data qualified by a control the first pass synchronized.
-    return [
+    final = [
         sync
         if sync is not None and not is_unsynchronized(sync)
         else classifier.handshake(c[0], c[3], c[2], c[4]) or sync
         for c, sync in zip(crossings, syncs, strict=True)
     ]
+    # Every ``None`` verdict records a reason above; ``unknown`` is only a
+    # defensive fallback.
+    out = [
+        None if sync is not None else why or Unsynchronized("unknown")
+        for sync, why in zip(final, reasons, strict=True)
+    ]
+    return final, out

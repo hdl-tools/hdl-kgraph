@@ -669,6 +669,30 @@ Per task, median of 4 repetitions:
   margin over grep is now small (+2.1%, with the grep baseline capped at 10
   of 85 files). The live A/B is not re-run (API budget).
 
+  **Unsynchronized entries say why (#203).** Same build and benchmark;
+  "before" is `main` at bc67187 (#202 merged). Each `synchronizer: null` entry
+  gains `"why": <reason>`, and `"via": <process>` for `logic_before_sync`.
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | clock-domains row, graph vs grep tokens | 21 705 vs 22 160 (+2.1%) | **22 116** vs 22 160 (**+0.2%**) | 17 117 vs 22 160 (+22.8%) | **17 349** vs 22 160 (**+21.7%**) |
+  | `unsynchronized_count` / `unsynchronized_group_count` / `cdc_group_count` | 175 / 34 / 58 | 175 / 34 / 58 | 67 / 20 / 33 | 67 / 20 / 33 |
+
+  Reasons over the unsynchronized (counted) occurrences, entries in
+  parentheses: no defines `logic_in_chain` 126 (22), `logic_before_sync` 47
+  (10), `no_synchronizer` 2 (2); `-D SYNTHESIS` `logic_in_chain` 42 (11),
+  `logic_before_sync` 23 (7), `no_synchronizer` 2 (2); no `unknown`. The
+  `timer_irq` entry into `cdc_sync` now reads `"why": "logic_before_sync",
+  "via": "timer.assign@230"` (`assign irq_o = irq_en & irq_pending_q;`)
+  next to `pmu_cpu_iso_en`'s `n_flop` on the same module; the other
+  `logic_before_sync` drivers are the `always_comb` APB read mux and output
+  logic, `spi_sclk_o`'s idle mux and `cdc_reset_sync`'s scan-mode mux. The
+  first form tried, `unsync_reason` / `unsync_via` with the process id, cost
+  about 600 tokens and put the no-defines row 160 tokens behind grep; the
+  one-word keys and the qualified name (`timer.assign@230`, not
+  `rtl/periph/timer.sv::process:timer.assign@230`) bring it back ahead, by
+  44 tokens. That margin is thin; the live A/B is not re-run (API budget).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

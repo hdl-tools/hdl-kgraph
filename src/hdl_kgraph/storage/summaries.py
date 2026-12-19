@@ -669,7 +669,7 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.DRIVES)),
     )
     facts = _SqlSyncFacts(conn, index, raw)
-    syncs = synchronizers.classify_crossings(index, raw, facts, clocks.base_id)
+    syncs, unsyncs = synchronizers.classify_with_reasons(index, raw, facts, clocks.base_id)
     branches = synchronizers.branch_alternatives(raw, syncs, facts, clocks.base_id)
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
@@ -701,12 +701,15 @@ def _cdc_suspects(
             "driver_instance": instance(driver),
             "reader_instance": instance(proc),
             "synchronizer": None if sync is None else dataclasses.asdict(sync),
+            "unsynchronized": (
+                None if unsync is None else dataclasses.asdict(unsync.labelled(names.qual))
+            ),
             "conditional": branch,
             "site": sites.site(driver, proc, root, reader_root),
             "placement": sites.placement(driver, proc, root, reader_root),
         }
-        for (sig, driver, root, proc, reader_root, conf), sync, branch in zip(
-            raw, syncs, branches, strict=True
+        for (sig, driver, root, proc, reader_root, conf), sync, unsync, branch in zip(
+            raw, syncs, unsyncs, branches, strict=True
         )
     ]
     suspects.sort(

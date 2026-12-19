@@ -370,7 +370,14 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         pointers), `handshake` (data captured under a synchronized req/ack) or
         `multi_bit_n_flop` (a bus synchronized bit by bit: UNSAFE).
         `unsynchronized_count` counts `null` plus `multi_bit_n_flop`; those are
-        listed first and are the ones to review. Evidence `attribute`/`name`
+        listed first and are the ones to review. A `null` entry gives the
+        reason in `why`: `logic_before_sync` (logic, a mux or a second
+        register drives the crossing net, so it can glitch; `via` names that
+        process, e.g. `timer.assign@230`), `logic_in_chain` (the reader uses
+        the net in logic, or a first-stage flop feeds logic or fans out),
+        `no_synchronizer` (a single flop, no second stage) or `unknown` (no
+        register-transfer facts: an older IR, or VHDL). These are findings
+        about the RTL, not tool gaps. Evidence `attribute`/`name`
         (ASYNC_REG, `*_sync`/`*_meta`) is capped at 0.6. `conditional` is
         `null`, or `{alternative}` for a crossing that exists only in an
         `` `ifdef `` branch kept because no defines were given: when
