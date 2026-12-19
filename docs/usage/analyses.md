@@ -80,6 +80,31 @@ graphml|gexf|json`).
 
   The reason is part of the grouping key, so the occurrences merged into one
   entry share it.
+- **A crossing is found whatever the depth of the logic in front of it
+  (#213).** A net driven by combinational processes (no clock) takes the
+  domains of every register reaching it through them, to a fixpoint: `assign
+  masked = src_q & mask; assign irq = |masked;` is reported exactly like
+  `assign irq = |(src_q & mask);` (`logic_before_sync`, `via` the `assign`
+  driving `irq`), and a combinational loop terminates. `driver_id` is the
+  launching register: the strongest path's (confidence is the minimum along
+  it), then the shallowest, then the smaller id, so the result never depends
+  on edge order. Two things pass no domain on. A clocked process: a register
+  launches on its own clock, and one clocked by several domains is skipped,
+  not treated as logic. A reset net (a RESETS target): it hands no domain to
+  the logic it gates, and it takes one as it did before #213 — from a register
+  driving it directly or through one combinational process (a reset
+  synchronizer's DFT output mux), so a reset deasserting in another domain is
+  reported exactly as before. Followed deeper, a reset tree would carry its
+  launchers' domains (a PLL lock, a JTAG-driven scan mux) to every flop it
+  resets and every datapath it gates — about 1 800 more suspects on the
+  validation SoC, all on reset networks; reset-domain crossings are not
+  analysed as such. The clock network — every net reaching a clock pin
+  through logic: clock gates, clock muxes, a PLL model's pass-through output,
+  and their enables and selects — takes a domain through one process at most
+  too, so a synchronized clock-switch enable does not ride the clock path to
+  a PLL model that reads its own output clock; unlike a reset, such a net
+  passes on what it took, so a select read as data (`dft_scan_mode`) keeps
+  its crossings.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
   defines, both branches of every `` `ifdef `` on an undefined name are kept,
   and the declarations of the non-selected branch carry `conditional` (their

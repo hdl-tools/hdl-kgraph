@@ -893,6 +893,63 @@ Per task, median of 4 repetitions:
   earlier `main` a6f7b36 (before #216), whose no-defines list was cut among
   the not-counted alternatives, the change cost 28 tokens there.
 
+  **Crossings behind any depth of combinational logic (#213).** Same build
+  and benchmark (offline `bench context`, grep baseline capped at 10 of 85
+  files); "before" is `main` at aa2f3b2 (#216 gated clocks, #217 listing by
+  clock pair and reason and #218 async FIFO read data merged). Launch domains
+  now cross any number of combinational processes, to a fixpoint. Clocked
+  processes and reset nets pass none on; a reset net, and a net of the clock
+  network, takes one through one process at most, as before (see
+  [analyses](../usage/analyses.md)).
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 489 / 39 | 720 / 154 | 245 / 27 | 378 / 96 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 42 / 16 | 117 / 62 | 29 / 14 | 78 / 47 |
+  | `cdc_site_count` / `conditional_excluded_count` | 42 / 232 | 102 / 236 | 29 / 0 | 68 / 0 |
+  | listed entries (tokens) / omitted (clock pair, reason) keys | 42 (7 817) / 0 | 50 (7 751) / 4 (12 occurrences) | 29 (5 053) / 0 | 50 (7 360) / 0 |
+  | `ext_irq` · `timer_irq` · `soft_rst_q` · `sw_rst_n` · `dft_scan_mode` listed | – · ✓ · ✓ · ✓ · ✓ | ✓ · ✓ · ✓ · ✓ · ✓ | – · ✓ · ✓ · ✓ · ✓ | ✓ · ✓ · ✓ · ✓ · ✓ |
+  | clock-domains row, graph vs grep tokens | 17 315 vs 22 160 (+21.9%) | **17 197** vs 22 160 (**+22.4%**) | 13 374 vs 22 160 (+39.6%) | **16 084** vs 22 160 (**+27.4%**) |
+
+  No crossing reported before is lost or re-attributed. `soc_top.ext_irq`,
+  three processes deep, is now `core_clk -> cpu_core_clk`,
+  `logic_before_sync` via `interrupt_controller.assign@158`, like
+  `timer_irq`. Of the 231 / 133 new suspects, 112 / 64 are async FIFO read
+  data (`async_fifo`, synchronized) reaching the readers behind the FIFO's
+  output logic; of the 119 / 69 new unsynchronized ones, 76 / 44 are
+  launched by one `jtag_tap` register (`tck_i`) through `dft_ctrl`'s scan
+  mode (`dft_ctrl.assign@141`) into functional logic: the AES key path, the
+  register banks' write ports, the DFT reset muxes and the reset
+  synchronizers' scan mux in front of `cdc_sync` inputs. That is real
+  structure but quasi-static in mission mode; `dft_scan_mode` itself was
+  already reported. The rest, checked by tracing each path: `ext_irq` (and
+  the other `cdc_sync` inputs behind logic, from `apb4_register_bank`,
+  `timer` and `pmu`); the MBIST testbenches' `mbist_ctrl` driving the SRAM
+  collars on the other clock; the APB CDC bridge's state machines
+  (`s_state_d`, `state_d`); `pwm_o` into the board top; and the clock
+  switch's own enable latch `en_a_q`, which feeds its designed synchronizer.
+
+  Two propagations are cut, both measured. Followed to a fixpoint, the reset
+  trees (`core_rst_n` through the PLL lock and the scan-reset mux, the AND
+  of the CPU domain's synchronized resets) would have added about 1 800
+  suspects with no defines (before #216), all on reset networks. Through
+  the clock network, a synchronized clock-switch enable rode
+  `dft_clk_switch` → `dft_clk_mux` → `pll_clkgen_stub`'s pass-through to
+  `pll_clk_w`, which the RNM PLL model (the other generate branch) reads as
+  its own output clock: 32 data "crossings" in both modes, plus 88 / 80 more
+  from the scan mode riding the reset synchronizers' scan mux into clock-gate
+  enables and FIFO pointer logic. Capping the clock network loses nothing
+  `main` reports; sealing it as well (as reset nets are) would also drop
+  `dft_scan_mode` and `sw_rst_n`, which are selects and resets read as data,
+  so it only caps. Multi-clock processes no longer pass domains on either
+  (no process on this design is one since #212).
+
+  The no-defines row is 118 tokens cheaper (more, shorter single-site
+  entries) and the `-D SYNTHESIS` row 2 710 dearer, because its list now
+  fills its 50-entry cap; both still beat grep. CDC analysis (NetworkX, no
+  defines) takes 1.2 → 1.4 s; a full build is unchanged within noise (about
+  6 s). The live A/B is not re-run (API budget).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

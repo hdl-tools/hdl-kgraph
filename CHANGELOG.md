@@ -247,6 +247,33 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **CDC crossings behind two or more combinational processes are reported
+  (#213).** Launch domains used to cross one combinational process only, so
+  `assign masked = src_q & mask; assign irq = |masked;` hid a crossing that
+  `assign irq = |(src_q & mask);` reported. They now propagate through any
+  number of combinational processes to a fixpoint (loops terminate; the
+  result does not depend on edge order, and NetworkX and SQL agree): both
+  forms report `irq` with `why: logic_before_sync`, `via` the `assign`
+  driving it. The launching register (`driver_id`) is the strongest path's,
+  then the shallowest, then the smaller id. A clocked process — one clocked
+  by several domains included, which used to pass its inputs' domains on as
+  if it were logic — and a reset net pass no domain on; a reset net still
+  takes one through at most one combinational process, as before, so the
+  reset tree does not spread its synchronizers' domains. So does a net of the
+  clock network (reaching a clock pin through gates, muxes or a PLL
+  pass-through), so a clock is not reported as data.
+- On the validation SoC (`claude_verilog_test@4f243795`), `soc_top.ext_irq`
+  (three processes deep) is now reported `core_clk -> cpu_core_clk`,
+  `logic_before_sync` via `interrupt_controller.assign@158`, like `timer_irq`.
+  With #216 (gated clocks), #217 (listing by clock pair and reason) and #218
+  (async FIFO read data) in, suspects rise 489 → 720 with no defines (245 →
+  378 with `-D SYNTHESIS`) and none is lost; 112 / 64 of the new ones are
+  `async_fifo` read data, and `ext_irq`, `timer_irq`, `soft_rst_q`,
+  `sw_rst_n` and `dft_scan_mode` are all listed. The `bench context`
+  clock-domains row is 17 197 / 16 084 graph tokens (no defines / `-D
+  SYNTHESIS`; was 17 315 / 13 374) against 22 160 for grep. See `docs/scale/benchmarks.md`. No schema bump:
+  the payload's shape is unchanged; rebuild for the new crossings.
+
 - **Resets named like `rst_tck_n` are no longer clocks, and skipped
   processes are reported (#212).** In a multi-edge `always`, the terms the
   outermost `if` / `else if` chain tests (`if (!x)`, `if (~x)`, `if (x)`,

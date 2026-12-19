@@ -31,10 +31,16 @@ Everything here is name-level and evidence-scored — no elaboration:
 * **Domains.** A domain is the alias-root of a CLOCKED_BY target. A process
   belongs to the unique domain its CLOCKED_BY edges name (multi-domain
   processes are skipped as ambiguous); a signal belongs to the domains of
-  the processes driving it. Combinational sites (no CLOCKED_BY) bridge one
-  step: a signal driven by a combinational process inherits the domains of
-  the signals that process reads — a single sweep, no fixpoint (documented
-  limitation: a two-deep combinational path hides the origin domain).
+  the processes driving it. Combinational processes (no CLOCKED_BY) bridge
+  to a fixpoint (#213): a signal driven by one inherits the domains of the
+  signals it reads, however many such processes are chained, so the depth of
+  the logic never decides whether a crossing is seen. Clocked processes
+  (ambiguous ones included) and reset nets pass no domain on; a reset net,
+  and a net of the clock network (one reaching a clock pin through logic:
+  gates, muxes, PLL pass-throughs, :func:`clock_network`), takes one
+  through one combinational process at most, as before; per (signal,
+  domain) the strongest path is kept, then the shallowest, then the smaller
+  launching-register id (:func:`_bridge_combinational`).
 * **CDC suspects.** A READS edge from a process in domain B of a signal
   whose (bridged) domain is A ≠ B. Clock nets themselves are exempt.
   Confidence is the minimum along the evidence path. Every suspect is kept
@@ -1936,6 +1942,7 @@ def cdc_crossings(
     clocked: Iterable[tuple[str, str, float]],
     reads: Iterable[tuple[str, str, float]],
     drives: Iterable[tuple[str, str, float]],
+    resets: Iterable[tuple[str, str, float]] = (),
 ) -> list[Crossing]:
     """The crossing core shared by :func:`cdc_suspects` and its SQL twin.
 
@@ -1943,7 +1950,7 @@ def cdc_crossings(
     in real ids; the per-instance copies (#180) are introduced here. Output
     ids may be copies — callers map them back with :func:`base_id`.
     """
-    return cdc_analysis(view, clocked, reads, drives)[0]
+    return cdc_analysis(view, clocked, reads, drives, resets)[0]
 
 
 def cdc_analysis(
@@ -1951,8 +1958,15 @@ def cdc_analysis(
     clocked: Iterable[tuple[str, str, float]],
     reads: Iterable[tuple[str, str, float]],
     drives: Iterable[tuple[str, str, float]],
+    resets: Iterable[tuple[str, str, float]] = (),
 ) -> tuple[list[Crossing], CdcIndex]:
-    """:func:`cdc_crossings` plus the :class:`CdcIndex` it was computed from."""
+    """:func:`cdc_crossings` plus the :class:`CdcIndex` it was computed from.
+
+    *resets* are the RESETS edges whose src is a process (#213): a reset net,
+    like a net of the clock network (:func:`clock_network`), takes a domain
+    through one combinational process at most, as before, and hands none on
+    (:func:`_bridge_combinational`).
+    """
     find = view.find
     # Process -> its unique domain (root, confidence); ambiguous ones skipped.
     proc_domain: dict[str, tuple[str, float]] = {}
@@ -1967,11 +1981,13 @@ def cdc_analysis(
             proc_domain[proc] = (root, conf)
         elif held[0] != root:
             proc_domain[proc] = ("", 0.0)  # multi-clock process: ambiguous
+    # Reset nets: the alias roots of RESETS targets (#213).
+    reset_nets = {find(net) for _proc, net, _conf in view.expand_edges(resets)}
     ambiguous = {p for p, d in proc_domain.items() if not d[0]}
     proc_domain = {p: d for p, d in proc_domain.items() if d[0]}
 
-    # Canonical signal -> {domain root: (confidence, driver id)}.
-    sig_domain: dict[str, dict[str, tuple[float, str]]] = {}
+    # (canonical signal, domain root, confidence, launching register) per register drive.
+    launched: list[tuple[str, str, float, str]] = []
     reads_of_proc: dict[str, list[tuple[str, float]]] = {}
     drives_of_proc: dict[str, list[tuple[str, float]]] = {}
     read_facts: dict[str, list[tuple[str, float, str]]] = {}
@@ -1989,27 +2005,19 @@ def cdc_analysis(
         domain = proc_domain.get(proc)
         if domain is not None:
             root, dconf = domain
-            _keep_best(sig_domain.setdefault(find(sig), {}), root, min(dconf, conf), proc)
+            launched.append((find(sig), root, min(dconf, conf), proc))
 
-    # One-step combinational bridge: an undomained process hands the domains
-    # of what it reads to what it drives (a single sweep, no fixpoint). It
-    # reads the *registered* domains only — a snapshot — so the result does not
-    # depend on edge order: iterating over a map it was also writing let a
-    # two-deep combinational path through or not depending on which process
-    # came first, which made the NetworkX and SQL paths disagree once #180
-    # stopped collapsing every clock into one domain.
-    registered = {sig: dict(domains) for sig, domains in sig_domain.items()}
-    for proc, driven in drives_of_proc.items():
-        if proc in proc_domain:
-            continue
-        inherited: dict[str, tuple[float, str]] = {}
-        for read_sig, rconf in reads_of_proc.get(proc, []):
-            for root, (conf, driver) in registered.get(read_sig, {}).items():
-                _keep_best(inherited, root, min(conf, rconf), driver)
-        for sig, dconf in driven:
-            sig_domains = sig_domain.setdefault(sig, {})
-            for root, (conf, driver) in inherited.items():
-                _keep_best(sig_domains, root, min(conf, dconf), driver)
+    clocked_procs = proc_domain.keys() | ambiguous
+    # Canonical signal -> {domain root: (confidence, launching register id)}.
+    sig_domain = _bridge_combinational(
+        launched,
+        clocked_procs,
+        reads_of_proc,
+        drives_of_proc,
+        readers,
+        reset_nets,
+        clock_network(clock_nets, clocked_procs, drivers, reads_of_proc),
+    )
 
     crossings: list[Crossing] = []
     for proc, (reader_root, reader_conf) in sorted(proc_domain.items()):
@@ -2040,6 +2048,152 @@ def cdc_analysis(
     return crossings, index
 
 
+def clock_network(
+    clock_nets: Iterable[str],
+    clocked: Container[str],
+    drivers: Mapping[str, Iterable[str]],
+    reads_of_proc: Mapping[str, list[tuple[str, float]]],
+) -> set[str]:
+    """The clock nets and every net that reaches one through combinational
+    processes: clock gates, clock muxes, PLL pass-throughs and their enables
+    and selects (#213). Walks back from each clock net through the
+    combinational processes driving it; a clocked process ends the walk.
+    """
+    network = set(clock_nets)
+    stack = sorted(network)
+    while stack:
+        net = stack.pop()
+        for proc in drivers.get(net, ()):
+            if proc in clocked:
+                continue
+            for read, _conf in reads_of_proc.get(proc, ()):
+                if read not in network:
+                    network.add(read)
+                    stack.append(read)
+    return network
+
+
+def _bridge_combinational(
+    launched: Iterable[tuple[str, str, float, str]],
+    clocked: Container[str],
+    reads_of_proc: Mapping[str, list[tuple[str, float]]],
+    drives_of_proc: Mapping[str, list[tuple[str, float]]],
+    readers: Mapping[str, set[str]],
+    reset_nets: Container[str] = (),
+    clock_nets: Container[str] = (),
+) -> dict[str, dict[str, tuple[float, str]]]:
+    """Carry register-launch domains through combinational logic, to a fixpoint (#213).
+
+    A process with no clock hands the domains of every net it reads to every
+    net it drives, however many such processes are chained: ``assign masked =
+    src_q & mask; assign irq = |masked;`` launches ``irq`` from ``src_q``'s
+    domain exactly as ``assign irq = |(src_q & mask);`` does. A worklist
+    revisits a process only when a net it reads gained evidence. Two kinds of
+    net do not pass a domain on:
+
+    * a process with a clock — one clocked by several domains (ambiguous,
+      skipped by the crossing check) included: a register's output is launched
+      by its own clock, not combinationally from its inputs;
+    * a reset net (*reset_nets*, the RESETS targets). Nor does the fixpoint
+      carry a domain *into* one beyond what the pre-#213 one-step bridge
+      did: a register driving it directly, or through a single
+      combinational process (a reset synchronizer's DFT output mux), so a
+      reset deasserting in another domain is reported exactly as before.
+
+    The same depth cap applies to the clock network (*clock_nets*,
+    :func:`clock_network`): a net reaching a clock pin through
+    combinational logic takes a domain through one process at most, so a
+    synchronized clock-switch enable does not ride the gated clock, the
+    clock mux and a PLL's pass-through output to a PLL model that reads its
+    own output clock. Unlike a reset, such a net passes on what it took —
+    the network holds enables and selects (``dft_scan_mode``) that are read
+    as data too, and their one-step crossings are kept. Through deeper logic, a reset
+      tree (a PLL lock ANDed in, a JTAG-driven scan mux, synchronized resets
+      ANDed together) would carry its launchers' domains to every flop it
+      resets and every datapath it gates: on the validation SoC some 1 800
+      extra suspects, all on reset networks. Reset-domain crossings deserve
+      their own analysis; this one leaves them where they were.
+
+    The result must not depend on edge order (the NetworkX and SQL paths feed
+    edges in different orders). Per (net, domain) the reported evidence is the
+    best path: the highest bottleneck confidence (the minimum along the path),
+    then the fewest combinational processes, then the smallest launching
+    register id — so a crossing one assign deep keeps the launcher it had
+    before #213. Keeping only that best triple while propagating would *not*
+    be order-independent: a cap ``min(conf, edge)`` can turn two different
+    confidences into a tie that depth or id then breaks. So each (net, domain)
+    keeps the best (depth, launcher) per bottleneck level instead. Capping maps
+    levels onto levels and adds one to every depth alike, so that table is
+    exactly the reduction of the set of all paths whatever order it is filled
+    in; an entry only ever decreases, so loops terminate, and there are only a
+    handful of distinct confidence values, so it stays small. It is seeded
+    with every register drive (*launched*: net, domain, confidence, register),
+    not just the strongest per net, since a cap can make a weaker launcher the
+    best path. Returns net -> domain -> (confidence, launcher) for each table's
+    best entry; on a net only registers drive, that is the strongest drive,
+    ties to the smaller id.
+    """
+    # net root -> domain root -> bottleneck confidence -> (depth, launching driver)
+    levels: dict[str, dict[str, dict[float, tuple[int, str]]]] = {}
+    for sig, root, conf, driver in launched:
+        _keep_nearest(levels.setdefault(sig, {}).setdefault(root, {}), conf, 0, driver)
+    comb = sorted(p for p in drives_of_proc if p not in clocked)
+    is_comb = set(comb)
+    pending = [
+        p
+        for p in comb
+        if any(s in levels and s not in reset_nets for s, _c in reads_of_proc.get(p, []))
+    ]
+    queued = set(pending)
+    pending.reverse()  # pop() takes the smallest id first; order only affects cost
+    while pending:
+        proc = pending.pop()
+        queued.discard(proc)
+        inherited: dict[str, dict[float, tuple[int, str]]] = {}
+        for read_sig, rconf in reads_of_proc.get(proc, []):
+            if read_sig in reset_nets:
+                continue  # a reset gating logic does not launch data
+            for root, by_conf in levels.get(read_sig, {}).items():
+                into = inherited.setdefault(root, {})
+                for conf, (depth, driver) in by_conf.items():
+                    _keep_nearest(into, min(conf, rconf), depth + 1, driver)
+        for sig, dconf in drives_of_proc[proc]:
+            # A reset or clock-network net takes a domain through one process
+            # at most, as before #213.
+            cap = 1 if sig in reset_nets or sig in clock_nets else None
+            changed = False
+            sig_levels = levels.setdefault(sig, {})
+            for root, by_conf in inherited.items():
+                into = sig_levels.setdefault(root, {})
+                for conf, (depth, driver) in by_conf.items():
+                    if cap is None or depth <= cap:
+                        changed |= _keep_nearest(into, min(conf, dconf), depth, driver)
+            if changed:
+                for reader in readers.get(sig, ()):
+                    if reader in is_comb and reader not in queued:
+                        queued.add(reader)
+                        pending.append(reader)
+    sig_domain: dict[str, dict[str, tuple[float, str]]] = {}
+    for sig, by_root in levels.items():
+        domains = sig_domain.setdefault(sig, {})
+        for root, by_conf in by_root.items():
+            if by_conf:  # empty when a capped reset net took nothing
+                best = max(by_conf)
+                domains[root] = (best, by_conf[best][1])
+    return sig_domain
+
+
+def _keep_nearest(
+    levels: dict[float, tuple[int, str]], conf: float, depth: int, driver: str
+) -> bool:
+    """Keep, at bottleneck *conf*, the shallowest path, then the smallest launcher id."""
+    held = levels.get(conf)
+    if held is None or (depth, driver) < held:
+        levels[conf] = (depth, driver)
+        return True
+    return False
+
+
 #: Cap on the skipped multi-clock processes the clock payload names (#212);
 #: ``ambiguous_process_count`` stays exact.
 MAX_AMBIGUOUS_PROCESSES = 5
@@ -2064,14 +2218,6 @@ def shape_ambiguous(
         key=lambda row: (row["process"], row["clocks"]),
     )
     return len(rows), rows[:MAX_AMBIGUOUS_PROCESSES]
-
-
-def _keep_best(domains: dict[str, tuple[float, str]], root: str, conf: float, driver: str) -> None:
-    """Keep the strongest evidence per domain; ties go to the smaller driver id,
-    so the choice never depends on edge iteration order."""
-    held = domains.get(root)
-    if held is None or held[0] < conf or (held[0] == conf and driver < held[1]):
-        domains[root] = (conf, driver)
 
 
 def suspect_sort_key(
@@ -2150,6 +2296,7 @@ def cdc_report(
         process_edges(EdgeKind.CLOCKED_BY),
         process_edges(EdgeKind.READS),
         process_edges(EdgeKind.DRIVES),
+        process_edges(EdgeKind.RESETS),
     )
 
     def node_facts(node_id: str, key: str) -> tuple[str, dict[str, Any]] | None:

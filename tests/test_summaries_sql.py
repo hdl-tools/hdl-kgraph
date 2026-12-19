@@ -105,6 +105,12 @@ _FIXTURE_SETS = [
     ["clock_fold_tops.sv", "clock_fold_tops_tb.sv"],
     ["clock_fold_tops.sv", "clock_fold_tops_tb.sv", "cdc_reuse.sv", "cdc_reuse_tb.sv"],
     ["cdc_reuse.sv", "cdc_reuse_tb.sv", "cdc_reuse_tb_fifo.sv", "cdc_multi_top.sv"],
+    # #213: crossings behind several combinational processes (two, three, a
+    # loop) and a reset gating data, next to synchronizers, a per-instance
+    # expansion and the #203 reasons.
+    ["cdc_comb_depth.sv"],
+    ["cdc_comb_depth.sv", "cdc_unsync_reason.sv", "sync_gray_fifo.sv", "multi_instance_clock.sv"],
+    ["cdc_comb_depth.sv", "multi_instance_reset_sync.sv", "reset_assign_buffer.sv"],
     # #212: resets recognised by the if-template and the widened name rule,
     # and a process with two real clocks reported as skipped ("partial").
     ["reset_domain_word.sv"],
