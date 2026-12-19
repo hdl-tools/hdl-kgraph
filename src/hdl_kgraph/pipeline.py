@@ -39,7 +39,7 @@ import json
 import os
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -724,7 +724,9 @@ def _refresh_test_covers_from_db(store: SqliteStore) -> None:
     store.replace_test_covers(edges)
 
 
-def _refresh_summaries_and_counts_from_db(store: SqliteStore, report: BuildReport) -> None:
+def _refresh_summaries_and_counts_from_db(
+    store: SqliteStore, report: BuildReport, tops: Iterable[str] = ()
+) -> None:
     """After a bounded-link scoped write, recompute the whole-design summaries
     out-of-core (M12.5 SQL scans) from the now-current DB and read back the graph
     counts — the bounded path never had the whole graph in memory to do either."""
@@ -739,7 +741,7 @@ def _refresh_summaries_and_counts_from_db(store: SqliteStore, report: BuildRepor
     with store._connect() as conn:
         store._check_version(conn)
         summaries = {
-            "clock_domains": json.dumps(clock_summary_sql(conn)),
+            "clock_domains": json.dumps(clock_summary_sql(conn, list(tops))),
             "power_domains": json.dumps(power_summary_sql(conn)),
             "protocols": json.dumps(protocol_summary_sql(conn)),
             "subsystems": json.dumps(subsystem_summary_sql(conn)),
@@ -1218,7 +1220,7 @@ def _execute(
     if report.bounded_link:
         summaries = None
     else:
-        summaries = {name: json.dumps(p) for name, p in build_summaries(graph).items()}
+        summaries = {name: json.dumps(p) for name, p in build_summaries(graph, options.top).items()}
     opts_hash = options_hash(base, options, inputs)
     if incremental:
         # Scope the delta write to the dirty closure only when the link was
@@ -1252,7 +1254,7 @@ def _execute(
             _refresh_sdc_clock_evidence_from_db(store)
             # Now the DB reflects the delta: recompute the whole-design summaries
             # out-of-core (M12.5 SQL scans) and read the graph counts back.
-            _refresh_summaries_and_counts_from_db(store, report)
+            _refresh_summaries_and_counts_from_db(store, report, options.top)
     else:
         store.save(
             graph,
@@ -1264,6 +1266,10 @@ def _execute(
             ref_records=ref_records,
             summaries=summaries,
         )
+    # The configured tops, so a clock summary recomputed from this database
+    # alone (a reader whose stored summary is missing) prefers them as the
+    # build did (#197).
+    store.set_meta("top", json.dumps(sorted(options.top)))
     report.persist_s = time.perf_counter() - _t_persist
     # Persist content-free build telemetry so `hdl-kgraph review` can report it
     # from a static DB (timings live only in the report otherwise). Best-effort:

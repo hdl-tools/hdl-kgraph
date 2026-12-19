@@ -95,8 +95,8 @@ graphml|gexf|json`).
   `instance_contexts`.
   - **The report is grouped by site (#193).** A crossing inside a module used N
     times is found N times; it is reported **once**, with `occurrence_count: N`
-    and the first few instance paths in `instances` (e.g.
-    `async_axi_fifo.u_fwd`). Its domains are named relative to its `scope`, the
+    and a few of its instance paths in `instances` (e.g.
+    `async_axi_fifo.u_fwd`; which ones, below). Its domains are named relative to its `scope`, the
     module it occurs in: by that module's own net in each domain (its clock
     port, or the net it generates the clock on), e.g. `cdc_gray_fifo`
     `wr_clk_i -> rd_clk_i` — whichever top-level clocks drive those ports. So
@@ -110,6 +110,36 @@ graphml|gexf|json`).
     `domains` entry is one clock-net **declaration** (`qualified_name`
     `soc_top.core_clk`), with the per-instance copies merged into it
     (`instance_count`, `instances`; 0 and `[]` for an ordinary net).
+  - **A scoped entry lists the real clocks it connects (#196).** The relative
+    names say nothing about which clocks drive the module, so a scoped entry
+    also has `clock_pairs`: each distinct pair the occurrences resolve to,
+    named by declaration, with its occurrence count, most frequent first —
+    e.g. `{"soc_top.cpu_gated_clk -> soc_top.core_clk": 12,
+    "soc_top.core_clk -> soc_top.cpu_gated_clk": 8, ...}` for `cdc_gray_fifo`'s
+    `wr_gray_q`. A clock is named relative to the top: by the net it is in the
+    module the top instantiates (`soc_top.tck_i`, a port, rather than each
+    harness's own `tck_i`), so one design under several tops adds
+    occurrences, not pairs. Only when that module has no net in the domain,
+    or the crossing's scope *is* that module, is it the domain's root
+    declaration, which can be a top's own net (`tb_apb_cdc_bridge.s_clk`). At
+    most 4 pairs; `clock_pairs_truncated: true` when more. Unscoped entries
+    have no `clock_pairs` (their domain names are absolute already).
+  - **Listed paths cover distinct uses (#197).** `instances` holds at most 4
+    paths, chosen, not the first 4 alphabetically. Occurrences that differ
+    only by the top above them are one use, listed relative to the design —
+    `soc_top.u_cpu_axi_cdc.u_w_fifo.u_wr_ptr_to_rd`, the instance's qualified
+    name in the graph — while a use under one top keeps its full path
+    (`tb_cdc_gray_fifo.u_d2.u_wr_ptr_to_rd`). A path through a configured top
+    (`[build].top`) is always listed relative to it, and those uses come
+    first, then uses shared by several tops, then the rest (testbenches,
+    harnesses). Within that order each pick shares the shortest leading path
+    with those already listed, so the list spreads across parents before it
+    lists siblings. `instances_truncated: true` is added when a use was left
+    out; `occurrence_count` stays exact. `domains` and `instance_contexts`
+    pick their (full) paths the same way; their `instance_count` is the
+    number of paths, so a list there is cut exactly when it is larger. The
+    optional keys are present only when they say something: the payload is
+    read whole into an assistant's context.
   - **Counts** — `cdc_suspect_count` and `unsynchronized_count` count
     *occurrences* (one per instance path, as before); `cdc_group_count` and
     `unsynchronized_group_count` count the listed entries; `cdc_site_count`

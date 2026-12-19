@@ -159,6 +159,9 @@ class CdcSuspect:
     #: (#193), or ``None``; see :class:`CrossingSites`. Used to group the
     #: copies of one crossing under several tops into one reported entry.
     site: dict[str, Any] | None = None
+    #: Where a per-instance crossing occurs and which clocks it really
+    #: connects (#196/#197), or ``None``; see :meth:`CrossingSites.placement`.
+    placement: dict[str, Any] | None = None
 
 
 class _UnionFind:
@@ -686,8 +689,10 @@ def shape_instance_contexts(
 ) -> list[dict[str, Any]]:
     """The ``instance_contexts`` payload: which modules were analysed per instance.
 
-    ``instance_count`` is exact; ``instances`` lists the first
-    :data:`MAX_CONTEXT_INSTANCES` paths, and at most :data:`MAX_CONTEXT_REPORT`
+    ``instance_count`` is exact; ``instances`` lists up to
+    :data:`MAX_CONTEXT_INSTANCES` paths spread across distinct parents
+    (:func:`diverse_paths`, #197; cut exactly when ``instance_count`` is
+    larger), and at most :data:`MAX_CONTEXT_REPORT`
     modules are listed, so the stored summary stays bounded.
     """
     ctx = view.contexts
@@ -696,16 +701,49 @@ def shape_instance_contexts(
     rows: list[dict[str, Any]] = []
     for module in ctx.roots[:MAX_CONTEXT_REPORT]:
         paths = ctx.paths.get(module, [])
+        labels = dict.fromkeys((context_label(p, qual_of, name_of) for p in paths), 0)
         rows.append(
             {
                 "module": qual_of(module),
                 "instance_count": len(paths),
-                "instances": [
-                    context_label(p, qual_of, name_of) for p in paths[:MAX_CONTEXT_INSTANCES]
-                ],
+                "instances": diverse_paths(labels, MAX_CONTEXT_INSTANCES),
             }
         )
     return rows
+
+
+def diverse_paths(rank: dict[str, int], limit: int) -> list[str]:
+    """Up to *limit* of *rank*'s paths: lowest rank first, then the path with
+    the shortest common dotted prefix with every pick so far, then the one
+    with the most of its own path below that prefix (so ``u_xing_cpu.u_fifo``,
+    a new parent, beats ``u_aw_fifo`` beside a picked ``u_ar_fifo``), then by
+    name."""
+    parts = {label: label.split(".") for label in rank}
+
+    def shared(a: list[str], b: list[str]) -> int:
+        n = 0
+        while n < min(len(a), len(b)) and a[n] == b[n]:
+            n += 1
+        return n
+
+    left = sorted(rank)
+    picked: list[str] = []
+    closest = dict.fromkeys(left, 0)
+    while left and len(picked) < limit:
+        best = min(
+            left,
+            key=lambda label: (
+                rank[label],
+                closest[label],
+                closest[label] - len(parts[label]),
+                label,
+            ),
+        )
+        picked.append(best)
+        left.remove(best)
+        for label in left:
+            closest[label] = max(closest[label], shared(parts[label], parts[best]))
+    return sorted(picked)
 
 
 #: Caps on the ``instance_contexts`` payload (modules listed, paths per module).
@@ -735,11 +773,16 @@ class CrossingSites:
     """
 
     def __init__(
-        self, view: AliasView, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+        self,
+        view: AliasView,
+        qual_of: Callable[[str], str],
+        name_of: Callable[[str], str],
+        tops: Iterable[str] = (),
     ) -> None:
         self._view = view
         self._qual_of = qual_of
         self._name_of = name_of
+        self._tops = frozenset(tops)
         self._members: dict[str, dict[InstancePath, list[str]]] | None = None
         self._module_at: dict[InstancePath, str] = {}
         if view.contexts is not None:
@@ -763,6 +806,83 @@ class CrossingSites:
         if not found:
             return None
         return min(self._name_of(base_id(n)) for n in found)
+
+    def _members_at(self, root: str, path: InstancePath) -> list[str]:
+        self._local(root, path)  # builds the member index
+        assert self._members is not None
+        found = list(self._members.get(root, {}).get(path, ()))
+        if ctx_path(root) == path:
+            found.append(root)
+        return found
+
+    def _design_depth(self, path: InstancePath) -> int:
+        """How many leading instances of *path* lie above "the design" (#197).
+
+        The design is the configured top (``[build].top``) when *path* passes
+        through an instance of it, else the module the path's first instance
+        elaborates — the unit a top-level module (often a testbench or a
+        harness) instantiates.
+        """
+        for depth in range(1, len(path) + 1):
+            module = self._module_at.get(path[:depth])
+            if module is not None and self._name_of(module) in self._tops:
+                return depth
+        return 1
+
+    def _clock(self, root: str, scope: InstancePath) -> str:
+        """A domain named by declaration, relative to the top (#196).
+
+        Among the nets of the domain declared in the copy of the module the
+        top instantiates (the first instance of the path), the smallest
+        qualified name (``soc_top.core_clk``), so the copies of one design
+        under several tops name the same clock. When that module has no net in
+        the domain, or *is* the crossing's scope (whose own ports are the
+        relative names already), the domain's root declaration
+        (``tb_fifo.wr_clk``).
+        """
+        if len(scope) > 1:
+            found = self._members_at(root, scope[:1])
+            if found:
+                return min(self._qual_of(base_id(n)) for n in found)
+        return self._qual_of(base_id(root))
+
+    def placement(
+        self, driver: str, proc: str, root: str, reader_root: str
+    ) -> dict[str, Any] | None:
+        """Where a per-instance crossing occurs, for listing (#197), and the
+        clocks it connects by declaration (#196); ``None`` off every copy.
+
+        ``use`` identifies the occurrence up to the top it is under: the
+        design module and the instance names of the path. Two paths with one
+        ``use`` but different ``site`` (the first instance, so in different
+        parents) differ only by the top above them. ``full`` is the path,
+        ``design`` it relative to the design (``soc_top.u_cpu_axi_cdc``,
+        the instance's qualified name in the graph), and ``configured`` whether
+        the design is a configured top.
+        """
+        dpath, rpath = ctx_path(driver), ctx_path(proc)
+        path = rpath if rpath is not None else dpath
+        if path is None:
+            return None
+        depth = self._design_depth(path)
+        scope = path
+        if dpath is not None and rpath is not None:
+            common = 0
+            while common < min(len(dpath), len(rpath)) and dpath[common] == rpath[common]:
+                common += 1
+            scope = dpath[:common]
+        design = self._module_at.get(path[:depth])
+        below = [self._name_of(i) for i in path[depth:]]
+        return {
+            "use": [design, [self._name_of(i) for i in path[:depth]], below],
+            "site": path[0],
+            "full": context_label(path, self._qual_of, self._name_of),
+            "design": ".".join(
+                [self._qual_of(design) if design is not None else self._name_of(path[0]), *below]
+            ),
+            "configured": design is not None and self._name_of(design) in self._tops,
+            "clocks": [self._clock(root, scope), self._clock(reader_root, scope)],
+        }
 
     def site(self, driver: str, proc: str, root: str, reader_root: str) -> dict[str, Any] | None:
         """The relative site of one crossing (copy ids, as :func:`cdc_analysis` emits)."""
@@ -1297,7 +1417,9 @@ def suspect_sort_key(
     )
 
 
-def cdc_suspects(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[CdcSuspect]:
+def cdc_suspects(
+    g: nx.MultiDiGraph, view: AliasView | None = None, tops: Iterable[str] = ()
+) -> list[CdcSuspect]:
     """Signals driven in one domain and read by a process in another.
 
     A crossing an SDC constraint declares safe (``set_clock_groups
@@ -1347,7 +1469,7 @@ def cdc_suspects(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[CdcS
     )
     syncs = synchronizers.classify_crossings(index, crossings, facts, base_id)
     branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
-    sites = CrossingSites(view, qual_of, name_of)
+    sites = CrossingSites(view, qual_of, name_of, tops)
     suspects: list[CdcSuspect] = []
     for (sig, driver, root, proc, reader_root, conf), sync, branch in zip(
         crossings, syncs, branches, strict=True
@@ -1377,6 +1499,7 @@ def cdc_suspects(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[CdcS
                 synchronizer=sync,
                 conditional=branch,
                 site=sites.site(driver, proc, root, reader_root),
+                placement=sites.placement(driver, proc, root, reader_root),
             )
         )
     return sorted(

@@ -643,6 +643,32 @@ Per task, median of 4 repetitions:
   distinct) and the 50 listed entries' ids. The live A/B is not re-run (API
   budget), so no cost or turn-count improvement is claimed.
 
+  **Grouped entries name their real clocks and list distinct uses (#196,
+  #197).** Same build and benchmark; "before" is `main` at 90f1135.
+
+  | | before | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `cdc_suspects` entries before the cap | 58 | 58 | 33 | 33 |
+  | clock-domains row, graph vs grep tokens | 21 123 vs 22 160 (+4.7%) | **21 705** vs 22 160 (**+2.1%**) | 16 781 vs 22 160 (+24.3%) | **17 117** vs 22 160 (**+22.8%**) |
+
+  With `[build].top = ["soc_top"]` the rows are 21 689 and 17 100. The other
+  ten rows are unchanged. `cdc_gray_fifo`'s `wr_gray_q` entry (41
+  occurrences) now reads `clock_pairs` `soc_top.cpu_gated_clk ->
+  soc_top.core_clk` 12, `soc_top.core_clk -> soc_top.cpu_gated_clk` 8,
+  `soc_mbist.tck_i -> soc_mbist.core_clk_i` 5, `soc_top.tck_i ->
+  soc_top.core_clk` 4 (more, marked), and lists
+  `soc_mbist.u_xing_core…`, `soc_mbist.u_xing_cpu…`,
+  `soc_top.u_cpu_axi_cdc.u_ar_fifo…` and `soc_top.u_mbist.u_xing_core…`
+  with `instances_truncated: true`; before, all four were siblings under
+  `ecp5_timing_harness.u_soc.u_cpu_axi_cdc`, which holds five FIFOs. With
+  `soc_top` configured the list is `u_cpu_axi_cdc.u_ar_fifo`, `u_aw_fifo` and
+  both MBIST crossings, all relative to `soc_top`. Each pair costs about 13
+  tokens of pretty-printed JSON, so the pairs are a compact
+  `"driver -> reader": count` map and the truncation marks appear only when
+  true; the shorter design-relative paths pay back part of it. The no-defines
+  margin over grep is now small (+2.1%, with the grep baseline capped at 10
+  of 85 files). The live A/B is not re-run (API budget).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
