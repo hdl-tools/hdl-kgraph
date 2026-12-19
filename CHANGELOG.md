@@ -64,6 +64,25 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **Bit-select port actuals reach their net (#224).** A port bound to one
+  identifier with only constant or genvar selects (`.q_o(x[s])` in a generate
+  loop, `x[3]`, `x[3:0]`, `x[i*W +: W]`) is now a directed link in the CDC
+  analysis: data flows from the formal into `x` (or back, for an input), as
+  through a plain assign. A generate loop of synchronizers writing `x[s]`
+  drives `x`, which is then in the destination domain; a bus is
+  synchronized only if all its bits' drivers are. A link is not an alias, so
+  two ports bound to bits of one bus are not merged. Dynamic selects
+  (`x[sel_q]`), VHDL `x(i)` and links onto clock or reset nets are not
+  followed; the reset tree and `subsystems` are unchanged. Through a link a
+  synchronizer's width is judged on the net it reads. Logic combining the
+  read data of several recognized async FIFOs is now `async_fifo` too. On
+  `claude_verilog_test`, `interrupt_controller.irq_src_sync_q` is driven and
+  in `core_clk`; `cdc_suspect_count` / `unsynchronized_count` go 720 / 154 →
+  1 202 / 327 (no defines) and 378 / 96 → 756 / 201 (`-D SYNTHESIS`), mostly
+  the CPU AXI bridge's FIFO data now reaching the crossbar (`async_fifo` for
+  296 / 268); see `docs/scale/benchmarks.md`. The parser records
+  `genvars` on CONNECTS refs; no schema change: rebuild once.
+
 - **A clock gated from one source clock shares that source's domain
   (#216).** An ICG output (the module's `assign gclk = clk & en_latch;`,
   through its ports, per instance), `assign gclk = clk & en;`, `clk | ~en`,

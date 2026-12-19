@@ -416,6 +416,8 @@ class _Classifier:
         self._fanout = False
         #: Why the last classified crossing has no synchronizer (#203).
         self.unsync: Unsynchronized | None = None
+        #: The last :meth:`source` walk followed a select link (#224).
+        self._linked = False
         #: (launch root, capture root) -> synchronized nets in the capture domain,
         #: with that synchronizer's confidence; the handshake qualifiers.
         self.sync_out: dict[tuple[str, str], dict[str, float]] = {}
@@ -435,6 +437,9 @@ class _Classifier:
         return self._shapes[proc]
 
     def _build_shape(self, proc: str) -> _Shape | None:
+        link = getattr(self._ix, "links", {}).get(proc)
+        if link is not None:
+            return self._link_shape(proc, *link)
         facts = self._facts.proc(self._base(proc))
         if facts is None or facts.assigns is None:
             return None
@@ -496,6 +501,27 @@ class _Classifier:
             drive_conf,
             drive_ids,
             tuple(transfers),
+        )
+
+    def _link_shape(self, proc: str, src: str, dst: str) -> _Shape:
+        """A select link (#224, ``.q_o(x[s])``): a plain copy of *src* into *dst*."""
+        read_conf = {root: conf for root, conf, _sig in self._ix.reads.get(proc, [])}
+        drive_conf: dict[str, float] = {}
+        drive_ids: dict[str, list[str]] = {}
+        for root, conf, sig in self._ix.drives.get(proc, []):
+            drive_conf[root] = conf
+            drive_ids.setdefault(root, []).append(sig)
+        return _Shape(
+            {src: {dst}},
+            set(),
+            set(),
+            set(),
+            set(),
+            {dst: {src}},
+            read_conf,
+            drive_conf,
+            drive_ids,
+            ((dst, "copy", frozenset({src}), frozenset()),),
         )
 
     # -- the stage walk ----------------------------------------------------- #
@@ -654,7 +680,14 @@ class _Classifier:
 
     # -- async FIFO memory (#218) ------------------------------------------- #
     def async_fifo(
-        self, sig: str, driver: str, launch: str, proc: str, capture: str, cconf: float
+        self,
+        sig: str,
+        driver: str,
+        launch: str,
+        proc: str,
+        capture: str,
+        cconf: float,
+        fifos: frozenset[str] = frozenset(),
     ) -> Synchronizer | None:
         """Data read out of a gray-pointer async FIFO's memory (#218).
 
@@ -673,6 +706,12 @@ class _Classifier:
           read-index register one carried back from *capture* into *launch*
           (:meth:`_pointer`).
 
+        *fifos* are the writers of memories already recognized this way (#224):
+        the cone may also hold another FIFO's read data (an AXI bridge's
+        address and data FIFOs feeding one crossbar), whose own crossings carry
+        their verdict; any other register of *launch* in the cone still
+        disqualifies.
+
         Logic after the memory read then belongs to the read domain. That the
         reader only takes data while the FIFO is not empty is a protocol
         property this does not check.
@@ -683,7 +722,7 @@ class _Classifier:
         wshape = self.shape(driver)
         if not fwd or not back or held is None or held[0] != launch or wshape is None:
             return None
-        cone = self._read_cone(sig, driver, launch)
+        cone = self._read_cone(sig, driver, launch, fifos)
         if cone is None:
             return None
         mems, reads = cone
@@ -735,7 +774,7 @@ class _Classifier:
         return Synchronizer("async_fifo", None, min(confs), "structure")
 
     def _read_cone(
-        self, sig: str, driver: str, launch: str
+        self, sig: str, driver: str, launch: str, fifos: frozenset[str] = frozenset()
     ) -> tuple[set[str], list[_Reads]] | None:
         """``(memory nets, reading transfers)`` of the combinational cone of *sig*.
 
@@ -759,7 +798,7 @@ class _Classifier:
                         continue
                     held = self._ix.proc_domain.get(p)
                     if held is not None:
-                        if held[0] == launch:
+                        if held[0] == launch and p not in fifos:
                             return None
                         continue
                     if p in self._ix.ambiguous:
@@ -925,6 +964,8 @@ class _Classifier:
         """
         if driver in self._ix.drivers.get(sig, []):
             return sig, None
+        links: dict[str, tuple[str, str]] = getattr(self._ix, "links", {})
+        self._linked = False
         found: set[str] = set()
         frontier, seen = {sig}, {sig}
         for _ in range(4):
@@ -933,6 +974,15 @@ class _Classifier:
                 for proc in self._ix.drivers.get(net, []):
                     if proc == driver:
                         found.add(net)
+                        continue
+                    link = links.get(proc)
+                    if link is not None:
+                        # A select link (#224) carries one bit or slice: the
+                        # links into a net are side by side, not a mux, so
+                        # only one that carries *driver*'s data is followed.
+                        if link[0] not in seen and self._carries(link[0], driver):
+                            nxt.add(link[0])
+                            self._linked = True
                         continue
                     if proc in self._ix.proc_domain or proc in self._ix.ambiguous:
                         # another register drives it too
@@ -949,6 +999,26 @@ class _Classifier:
             return next(iter(found)), None
         # Several launching nets reach it, or none within the bound.
         return None, Unsynchronized("logic_before_sync" if found else "unknown")
+
+    def _carries(self, net: str, driver: str) -> bool:
+        """Whether *driver* drives *net* through unclocked processes only, within
+        the bound :meth:`source` walks (#224): the select link into *net*'s
+        consumer carries that register's data."""
+        frontier, seen = {net}, {net}
+        for _ in range(4):
+            nxt: set[str] = set()
+            for n in sorted(frontier):
+                for proc in self._ix.drivers.get(n, []):
+                    if proc == driver:
+                        return True
+                    if proc in self._ix.proc_domain or proc in self._ix.ambiguous:
+                        continue
+                    for root, _conf, _sig in self._ix.reads.get(proc, []):
+                        if root not in seen:
+                            seen.add(root)
+                            nxt.add(root)
+            frontier = nxt
+        return False
 
     def classify(self, crossing: tuple[str, str, str, str, str, float]) -> Synchronizer | None:
         sig, driver, launch, proc, capture, cconf = crossing
@@ -987,8 +1057,10 @@ class _Classifier:
             # synchronizer can glitch: not a clean synchronizer.
             self.unsync = why
             return None
+        # Through a select link (#224) only a slice of the source crosses: judge
+        # the width on the net the synchronizer reads, not on the source bus.
+        net = self._facts.net(self._base(sig if self._linked else src))
         sig = src
-        net = self._facts.net(self._base(sig))
         wide = True if net is None else multi_bit(net.type_text)
         if status == "ok":
             if not wide:
@@ -1043,6 +1115,10 @@ def classify_crossings(
     return classify_with_reasons(index, crossings, facts, base_id)[0]
 
 
+def _is_fifo(sync: Synchronizer | None) -> bool:
+    return sync is not None and sync.kind == "async_fifo"
+
+
 def classify_with_reasons(
     index: Any,
     crossings: Iterable[tuple[str, str, str, str, str, float]],
@@ -1065,6 +1141,19 @@ def classify_with_reasons(
         else classifier.async_fifo(*c) or classifier.handshake(c[0], c[3], c[2], c[4]) or sync
         for c, sync in zip(crossings, syncs, strict=True)
     ]
+    # Logic combining the read data of several recognized FIFOs (#224): retry
+    # with the recognized writers allowed in the cone, until nothing changes.
+    while True:
+        fifos = frozenset(c[1] for c, sync in zip(crossings, final, strict=True) if _is_fifo(sync))
+        changed = False
+        for i, (c, sync) in enumerate(zip(crossings, final, strict=True)):
+            if fifos and (sync is None or is_unsynchronized(sync)):
+                again = classifier.async_fifo(*c, fifos=fifos)
+                if again is not None:
+                    final[i] = again
+                    changed = True
+        if not changed:
+            break
     # Every ``None`` verdict records a reason above; ``unknown`` is only a
     # defensive fallback.
     out = [

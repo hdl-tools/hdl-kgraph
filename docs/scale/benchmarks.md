@@ -950,6 +950,50 @@ Per task, median of 4 repetitions:
   defines) takes 1.2 → 1.4 s; a full build is unchanged within noise (about
   6 s). The live A/B is not re-run (API budget).
 
+  **Bit-select port actuals linked to their net (#224).** Same build and
+  benchmark; "before" is `main` at c88df37 (#213 merged). Constant and genvar
+  select actuals (`.q_o(irq_src_sync_q[s])`) are now directed links in the
+  CDC core; a crossing whose cone holds another recognized FIFO's read data
+  can be `async_fifo`.
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 720 / 154 | 1 202 / 327 | 378 / 96 | 756 / 201 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 117 / 62 | 257 / 120 | 78 / 47 | 189 / 86 |
+  | `cdc_site_count` / domains | 102 / 65 | 220 / 65 | 68 / 67 | 164 / 67 |
+  | clock-domains row, graph vs grep tokens | 17 197 vs 22 160 (+22.4%) | **17 084** vs 22 160 (**+22.9%**) | 16 084 vs 22 160 (+27.4%) | **16 282** vs 22 160 (**+26.5%**) |
+
+  `interrupt_controller.irq_src_sync_q` had no driver; it is now driven by
+  the `cdc_sync` outputs of its
+  generate loop and in `soc_top.core_clk` (the interrupt
+  controller's clock; launcher `cdc_sync.always@114`, confidence 0.6, the
+  genvar-select connection's). `ext_irq`'s entries are unchanged — still
+  `core_clk -> cpu_core_clk`, `logic_before_sync` via
+  `interrupt_controller.assign@158`, launched by `apb4_register_bank`: that
+  path is 0.8, so it stays the strongest of the two now known. No crossing
+  reported before is lost; two change reason only (`nexys_video_top`'s
+  `spi_cs_n_o` / `spi_mosi_o`, one pad register read by several `OBUF`
+  links: `no_synchronizer` → `logic_in_chain`). Of the 484 / 380 new
+  suspects, 412 / 344 are launched by the CPU AXI bridge's FIFO memories
+  (`cdc_gray_fifo.mem_q`), whose outputs reach the crossbar through
+  constant selects
+  (`.m_awaddr_o(xbar_m_awaddr[0])`): 296 / 268 are `async_fifo` (184 / 184 of
+  those only because the cone may hold the other FIFOs' read data; without
+  that the unsynchronized counts would be 511 / 385;
+  on `main` it changes nothing), and the other 116 / 76
+  reach the SRAM collars and controllers through logic the FIFO cone rules
+  do not follow (no assignment facts on the path, so they stay
+  `logic_in_chain`). The rest: 39 / 13 `mbist_status_sync` bits (each through
+  its own `cdc_sync`, after the status mux: `logic_before_sync`), 26 / 16 of
+  `ecp5_timing_harness` (its input register feeding the SoC through
+  `soc_in[...]`), and 7 single ones. `timer_irq` drops out of the no-defines
+  list (20 omitted groups now compete for the 50 entries); the other four of
+  the five are still listed. A union of the select actuals instead — the
+  first attempt — gave 1 565 / 888 with no defines: `ecp5_timing_harness`
+  binds every output of the SoC to one bus `soc_out`, which merged all of
+  them inside the SoC. The reset tree (355 / 296 groups) and `subsystems`
+  are byte-identical.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

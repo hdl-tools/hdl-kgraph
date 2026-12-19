@@ -81,6 +81,8 @@ def clock_summary_sql(
         _assign_copies(conn),
         _assign_gates(conn),
         lambda: _process_edges(conn, EdgeKind.DRIVES),
+        _select_bindings(conn),
+        _edge_pairs(conn, EdgeKind.RESETS),
     )
     names = _Names(conn)
     names.seed({dst: name for _s, dst, _c, name in clocked})
@@ -345,6 +347,40 @@ def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
             NodeKind.PORT.value,
         ),
     ).fetchall()
+
+
+def _select_bindings(conn: sqlite3.Connection) -> list[clocks.SelectBinding]:
+    """SQL twin of ``clocks.select_bindings``: derived connections the linker
+    stamped ``select: "static"`` (``.q_o(x[s])``, #224), joined to the formal
+    PORT exactly as :func:`_alias_bindings` does."""
+    rows = conn.execute(
+        """
+        SELECT e.src, p.id formal, e.dst, e.confidence, e.kind
+        FROM edges e
+        JOIN edges i ON i.src=e.src AND i.kind=?
+        JOIN edges d ON d.src=i.dst AND d.kind=?
+        JOIN nodes p ON p.id=d.dst AND p.kind=?
+                    AND p.name=json_extract(e.attrs,'$.via_port')
+        WHERE e.kind IN (?, ?) AND json_extract(e.attrs,'$.derived')='connects'
+          AND json_extract(e.attrs,'$.select')='static'
+        """,
+        (
+            EdgeKind.INSTANTIATES.value,
+            EdgeKind.DECLARES.value,
+            NodeKind.PORT.value,
+            EdgeKind.READS.value,
+            EdgeKind.DRIVES.value,
+        ),
+    ).fetchall()
+    return [
+        (inst, formal, actual, conf, kind == EdgeKind.DRIVES.value)
+        for inst, formal, actual, conf, kind in rows
+    ]
+
+
+def _edge_pairs(conn: sqlite3.Connection, kind: EdgeKind) -> list[tuple[str, str]]:
+    """Every ``(src, dst)`` of *kind*."""
+    return conn.execute("SELECT src, dst FROM edges WHERE kind = ?", (kind.value,)).fetchall()
 
 
 def _alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
@@ -691,6 +727,8 @@ def clock_view_sql(conn: sqlite3.Connection) -> clocks.AliasView:
         _assign_copies(conn),
         _assign_gates(conn),
         lambda: _process_edges(conn, EdgeKind.DRIVES),
+        _select_bindings(conn),
+        _edge_pairs(conn, EdgeKind.RESETS),
     )
 
 

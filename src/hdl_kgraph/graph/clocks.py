@@ -28,6 +28,26 @@ Everything here is name-level and evidence-scored — no elaboration:
   (:meth:`InstanceContexts.copy_pairs`). Its confidence is the lower of its
   DRIVES / READS resolutions, and caps the ``min_confidence`` of the domain it
   joins (1.0 for declared nets; an implicit net's stub is 0.6).
+
+  **Bit- and part-select actuals (#224).** ``.q_o(x[s])`` — one identifier
+  and only constant or genvar selects (``x[3]``, ``x[3:0]``, ``x[i*W +: W]``
+  with ``i`` a generate-loop variable; the linker stamps the derived edge
+  ``select: "static"``) — is a *directed link*, not an alias: the CDC core
+  (:func:`cdc_analysis`) runs it as a plain combinational copy from the
+  formal to ``x`` for an output (``x`` to the formal for an input; both for an
+  inout). So a generate loop of synchronizers writing ``x[s]`` drives ``x``,
+  which takes the domain of every bit's driver — synchronized only if every
+  driver is — and the synchronizer classifier sees a plain buffer
+  (:func:`select_links`). A union would be wrong here: binding
+  ``.a(bus[0])`` and ``.b(bus[1])`` would make ``a`` and ``b`` one net, so a
+  harness gathering every output of a SoC into one bus would merge all of
+  them inside the SoC. A link touching a clock or reset net (a CLOCKED_BY or
+  RESETS target's root) is not taken: ``.clk(clks[0])`` never carries a
+  domain, and a bit of a reset bus never joins a reset tree; nor is any taken
+  by the reset view, the collapse detection or the instance confidences. A
+  dynamic select (a run-time index, or a name the design does not declare)
+  is not followed: which bit it drives is not known statically. VHDL
+  ``x(i)`` actuals are not recognized.
 * **Domains.** A domain is the alias-root of a CLOCKED_BY target. A process
   belongs to the unique domain its CLOCKED_BY edges name (multi-domain
   processes are skipped as ambiguous); a signal belongs to the domains of
@@ -100,6 +120,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import TYPE_CHECKING, Any, Protocol
 
 import networkx as nx
@@ -273,6 +294,78 @@ def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
         for formal in _formal_ports(g, inst_id, str(attrs.get("via_port", ""))):
             bindings.append((inst_id, formal, actual, data["confidence"]))
     return bindings
+
+
+#: ``(instance_id, formal_port_id, actual_id, confidence, outward)`` — a port
+#: bound to a constant / genvar select of a net (#224); *outward* when the
+#: formal drives the net (an output, or the DRIVES half of an inout).
+SelectBinding = tuple[str, str, str, float, bool]
+
+#: ``(link_id, src_net, dst_net, confidence)`` — a select binding in the
+#: direction data flows, per instance context; run as a copy process.
+Link = tuple[str, str, str, float]
+
+#: Separates the two nets in a link's pseudo-process id (:func:`link_id`).
+LINK_SEP = "\x1d"
+
+
+def select_bindings(g: nx.MultiDiGraph) -> list[SelectBinding]:
+    """Port bindings whose actual is a constant / genvar select of a net (#224).
+
+    The derived READS / DRIVES edges the linker stamped ``select: "static"``
+    (``.q_o(x[s])`` → ``x``). Kept apart from :func:`alias_bindings`: they
+    are directed links, never aliases (:func:`select_links`). SQL twin:
+    ``storage.summaries._select_bindings``.
+    """
+    bindings: list[SelectBinding] = []
+    for inst_id, actual, data in _edges(g, EdgeKind.READS, EdgeKind.DRIVES):
+        attrs = data["attrs"]
+        if attrs.get("derived") != "connects" or attrs.get("select") != "static":
+            continue
+        outward = data["kind"] is EdgeKind.DRIVES
+        for formal in _formal_ports(g, inst_id, str(attrs.get("via_port", ""))):
+            bindings.append((inst_id, formal, actual, data["confidence"], outward))
+    return bindings
+
+
+def link_id(src: str, dst: str) -> str:
+    """The pseudo-process id of the link carrying *src* to *dst* (#224). Never
+    a graph node; :func:`base_id` of it names none either."""
+    return f"{dst}{LINK_SEP}{src}"
+
+
+def select_links(
+    view: AliasView,
+    selects: Iterable[SelectBinding],
+    guarded: Iterable[tuple[str, str]],
+) -> list[Link]:
+    """The select bindings as directed links, per instance context (#224).
+
+    Each binding is re-keyed per instance path like a whole-net one
+    (:meth:`InstanceContexts.pairs`) and oriented the way data flows: formal to
+    actual for an output, actual to formal for an input. *guarded* are the
+    ``(src, dst)`` edges whose targets must not take part (CLOCKED_BY and
+    RESETS): a link with either net in such a target's alias component is
+    dropped, as is one inside a single component. Sorted, deduplicated (a
+    binding through two candidate definitions, or both halves of an inout,
+    can repeat), keeping the highest confidence.
+    """
+    ctx = view.contexts
+    guarded = list(guarded)
+    if ctx is None:
+        hot = {view.find(dst) for _src, dst in guarded}
+    else:
+        hot = {view.find(d) for src, dst in guarded for _s, d, _p in ctx.expand(src, dst)}
+    best: dict[tuple[str, str], float] = {}
+    for inst, formal, actual, conf, outward in selects:
+        pairs = [(formal, actual)] if ctx is None else ctx.pairs([(inst, formal, actual, conf)])
+        for f, a in pairs:
+            src, dst = (f, a) if outward else (a, f)
+            rs, rd = view.find(src), view.find(dst)
+            if rs == rd or rs in hot or rd in hot:
+                continue
+            best[(src, dst)] = max(conf, best.get((src, dst), conf))
+    return [(link_id(src, dst), src, dst, conf) for (src, dst), conf in sorted(best.items())]
 
 
 #: ``(process_id, lhs_id, rhs_id, confidence)`` — one whole-net continuous
@@ -934,6 +1027,9 @@ class AliasView:
     gated: dict[str, GatedClock] = field(default_factory=dict)
     #: node -> the key of :attr:`gated` its net belonged to before the join.
     gated_members: dict[str, str] = field(default_factory=dict)
+    #: Constant / genvar select bindings as directed copies (#224), in the ids
+    #: the analysis uses (per-instance copies included); clock view only.
+    links: list[Link] = field(default_factory=list)
 
     def find(self, node_id: str) -> str:
         return self.uf.find(node_id)
@@ -976,6 +1072,8 @@ def alias_view(
     copies: Iterable[Copy] = (),
     gates: Iterable[Gate] = (),
     drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
+    selects: Iterable[SelectBinding] = (),
+    guarded: Iterable[tuple[str, str]] = (),
 ) -> AliasView:
     """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
 
@@ -989,12 +1087,21 @@ def alias_view(
     of the expansion. *gates* (#216, the clock view only) then join each
     gated clock to its source's domain (:func:`gate_sources`); *drives* (the
     PROCESS DRIVES edges, ``(proc, net, conf)``) is only called when there are
-    gates, to tell an enable from an undriven input. Shared by the
-    NetworkX and SQL paths, which differ only in how they read *bindings*,
-    *clocked*, *copies*, *gates* and the hierarchy.
+    gates, to tell an enable from an undriven input. *selects* (#224, the
+    clock view only) become :attr:`AliasView.links` once everything else is
+    resolved — after the gates, so #216 sees exactly what it saw before —
+    minus those touching a *clocked* target or one of *guarded* (``(src,
+    dst)``, the RESETS edges for the clock view; :func:`select_links`). They
+    never change the union-find. Shared by the NetworkX and SQL paths, which
+    differ only in how they read *bindings*, *clocked*, *copies*, *gates*,
+    *selects*, *guarded* and the hierarchy.
     """
+    clocked = list(clocked)
     view = _resolve_aliases(bindings, clocked, hierarchy, copies)
     gate_sources(view, gates, drives)
+    selects = list(selects)
+    if selects:
+        view.links = select_links(view, selects, [*clocked, *guarded])
     return view
 
 
@@ -1185,6 +1292,8 @@ def clock_view(g: nx.MultiDiGraph) -> AliasView:
             for u, v, d in _edges(g, EdgeKind.DRIVES)
             if g.nodes[u]["kind"] is NodeKind.PROCESS
         ],
+        select_bindings(g),
+        [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
     )
 
 
@@ -1935,6 +2044,8 @@ class CdcIndex:
     ambiguous: set[str] = field(default_factory=set)
     #: ambiguous process -> the domain roots it is clocked by, sorted (#212).
     ambiguous_roots: dict[str, list[str]] = field(default_factory=dict)
+    #: select-link pseudo-process -> (src root, dst root): a plain copy (#224).
+    links: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 def cdc_crossings(
@@ -1994,11 +2105,15 @@ def cdc_analysis(
     drive_facts: dict[str, list[tuple[str, float, str]]] = {}
     readers: dict[str, set[str]] = defaultdict(set)
     drivers: dict[str, set[str]] = defaultdict(set)
-    for proc, sig, conf in view.expand_edges(reads):
+    # Select links (#224) run as combinational copies, in already-expanded ids.
+    links = {lid: (find(src), find(dst)) for lid, src, dst, _c in view.links}
+    link_reads = [(lid, src, conf) for lid, src, _dst, conf in view.links]
+    link_drives = [(lid, dst, conf) for lid, _src, dst, conf in view.links]
+    for proc, sig, conf in chain(view.expand_edges(reads), link_reads):
         reads_of_proc.setdefault(proc, []).append((find(sig), conf))
         read_facts.setdefault(proc, []).append((find(sig), conf, sig))
         readers[find(sig)].add(proc)
-    for proc, sig, conf in view.expand_edges(drives):
+    for proc, sig, conf in chain(view.expand_edges(drives), link_drives):
         drives_of_proc.setdefault(proc, []).append((find(sig), conf))
         drive_facts.setdefault(proc, []).append((find(sig), conf, sig))
         drivers[find(sig)].add(proc)
@@ -2044,6 +2159,7 @@ def cdc_analysis(
         drivers={k: sorted(v) for k, v in drivers.items()},
         ambiguous=ambiguous,
         ambiguous_roots={p: sorted(proc_roots[p]) for p in sorted(ambiguous)},
+        links=links,
     )
     return crossings, index
 
