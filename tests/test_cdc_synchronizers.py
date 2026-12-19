@@ -75,7 +75,8 @@ def test_gray_pointer_fifo(fixtures_dir: Path) -> None:
     got = _by_signal(_graph(fixtures_dir, "sync_gray_fifo.sv"))
     # The pointer is reported on the synchronizer's formal (the lex-min alias).
     assert got["d"] == Synchronizer("gray", 2, 1.0, "structure")
-    # The FIFO memory read is protected by the pointers, not by a synchronizer.
+    # The memory is read at a port, with no read pointer crossing back: not an
+    # async FIFO (#218), so the read stays unsynchronized.
     assert got["mem_q"] is None
 
 

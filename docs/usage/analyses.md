@@ -44,6 +44,7 @@ graphml|gexf|json`).
   | `n_flop` | the reader copies the crossing net into a register (no operator, no non-constant select) that is copied into another register in the same domain, and so on; every register before the last feeds **only** the next stage. Stages chain within a process, across processes and through plain `assign` buffers (`stages` is the count, a lower bound for an array/vector that shifts into itself) | synchronized |
   | `gray` | a multi-bit crossing into an n-flop synchronizer whose launching register is loaded from `b ^ (b >> 1)` (directly or through its combinational next-state), e.g. async-FIFO pointers | synchronized |
   | `handshake` | a crossing the reader only *copies*, in a process whose condition reads (directly or through one combinational net) a control that another crossing from the same domain synchronized: the req/ack (mux-recirculation) scheme. That the data is held stable meanwhile is not checked | synchronized |
+  | `async_fifo` | data read out of a gray-pointer async FIFO's memory (#218), recognized from the memory, not from the reader: the launching process is the only writer of a net it writes only at an index computed from write-domain registers (`mem[wr_ptr] <= d`); the crossing is that net, or combinational logic of it at any depth with no other write-domain register in the cone, and every read of it is at an index computed from read-domain registers (`mem[rd_ptr]`); the write-index register is the pointer (binary, next to the gray one, or the gray one) that a `gray` crossing carries into the read domain, and the read-index register one carried back. Logic after the read belongs to the read domain, so a registered `empty` or a reader that uses the data in logic does not change it. That the reader only reads while the FIFO is not empty is **not** checked, as with `handshake`. `stages: null`; confidence is the weakest of the crossing and the two pointer synchronizers | synchronized |
   | `multi_bit_n_flop` | a multi-bit crossing (packed range, parametric width, non-scalar type) into an n-flop with no gray evidence: each bit resolves on its own cycle | **unsynchronized** |
 
   `null` when the crossing net, or a register before the second stage, feeds
@@ -57,10 +58,13 @@ graphml|gexf|json`).
   used only when the structure is *inconclusive* (a first stage fanning out
   to several flops; a VHDL process, for which no register-transfer facts are
   recorded), never against a disqualifying structure, and are capped at
-  **0.6** with `stages: null`. Not recognized: data read out of an async
-  FIFO's memory (protected by the pointers), pulse/toggle synchronizers as
-  such (their single-bit leg is an `n_flop`), and a negedge/posedge pair of
-  one clock is treated as one domain.
+  **0.6** with `stages: null`. Not recognized: a FIFO memory whose pointers
+  are not both `gray` (binary pointers synchronized bit by bit stay
+  `multi_bit_n_flop`, and their memory `null`; a memory read at a
+  write-domain index, or at a read-domain register that no synchronized
+  pointer belongs to, is `null` too), pulse/toggle synchronizers as such
+  (their single-bit leg is an `n_flop`), and a negedge/posedge pair of one
+  clock is treated as one domain.
 
   <a id="unsynchronized-reasons"></a>**Every `null` says why (#203).** A
   `null` entry carries `why`, the reason: the first check that failed, in the

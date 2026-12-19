@@ -104,6 +104,10 @@ _FIXTURE_SETS = [
     ["reset_domain_word.sv"],
     ["two_clock_process.sv"],
     ["reset_domain_word.sv", "two_clock_process.sv", "multi_instance_clock.sv"],
+    # #218: async FIFO memories recognized from the pointers (the issue's
+    # variants, the SoC shape per instance) next to unprotected memories.
+    ["sync_async_fifo.sv", "sync_async_fifo_negative.sv"],
+    ["sync_async_fifo_soc.sv", "sync_async_fifo_sync.sv", "sync_gray_fifo.sv"],
 ]
 
 

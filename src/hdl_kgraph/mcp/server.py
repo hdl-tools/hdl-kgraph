@@ -380,7 +380,9 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         Each entry carries `synchronizer`: `null`, or `{kind, stages,
         confidence, evidence}` with kind `n_flop` (2+ back-to-back flops in
         the reader's domain), `gray` (multi-bit gray-coded, e.g. async FIFO
-        pointers), `handshake` (data captured under a synchronized req/ack) or
+        pointers), `handshake` (data captured under a synchronized req/ack),
+        `async_fifo` (data read out of a FIFO memory whose pointers cross as
+        `gray` both ways; reading only while not empty is not checked) or
         `multi_bit_n_flop` (a bus synchronized bit by bit: UNSAFE).
         `unsynchronized_count` counts `null` plus `multi_bit_n_flop`; those are
         listed first and are the ones to review. A `null` entry gives the
