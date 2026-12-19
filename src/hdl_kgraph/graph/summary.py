@@ -846,6 +846,7 @@ def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str,
         # more than one clock (#180).
         clocks.shape_instance_contexts(view, qual_of, name_of),
         ambiguous,
+        clocks.capped_count(index),
     )
 
 
@@ -908,6 +909,7 @@ def assemble_clock_payload(
     alias_collapses: list[dict[str, Any]],
     instance_contexts: list[dict[str, Any]],
     ambiguous: tuple[int, list[dict[str, Any]]] = (0, []),
+    clock_capped: int = 0,
 ) -> dict[str, Any]:
     """The ``clock_domains`` payload, in its key order — shared by the NetworkX
     and SQL builders, which supply per-occurrence suspect dicts. Keys added
@@ -954,6 +956,12 @@ def assemble_clock_payload(
     if ambiguous[0]:
         payload["ambiguous_process_count"] = ambiguous[0]
         payload["ambiguous_processes"] = ambiguous[1]
+    # Present only when some crossing was cut (#227): a net carrying a clock
+    # to a clock pin (a gated clock, a clock mux, a PLL pass-through) takes a
+    # domain through one combinational process at most, so crossings on it
+    # or behind it, deeper than that, are not listed. The count says how many.
+    if clock_capped:
+        payload["clock_capped_count"] = clock_capped
     return payload
 
 

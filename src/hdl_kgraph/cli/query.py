@@ -127,6 +127,19 @@ def _cdc_degraded_warning(payload: dict) -> str:
     )
 
 
+def _cdc_capped_note(payload: dict) -> str:
+    """The note for crossings the clock-network cap cut, else ``""`` (#227)."""
+    capped = payload.get("clock_capped_count", 0)
+    if not capped:
+        return ""
+    return (
+        f"note: {capped} crossing(s) NOT listed: launched more than one combinational "
+        "process before a net that carries a clock to a clock pin (a gated clock, a clock "
+        "mux, a PLL pass-through), where a launch is not followed. Clock-gate enables and "
+        "AND-OR clock-mux selects are followed at any depth."
+    )
+
+
 @query.command("clock-domains")
 @_db_option
 @_json_option
@@ -303,13 +316,19 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
         _emit_json(suspects)
         return
     warning = _cdc_degraded_warning(payload)
+    capped = _cdc_capped_note(payload)
     if not suspects:
         # Never "no CDC suspects found" on a degraded result: that reads as a
-        # clean bill of health for a design the analysis could not see (#176).
-        click.echo(warning or "no CDC suspects found")
+        # clean bill of health for a design the analysis could not see (#176),
+        # nor when the clock-network cap cut a crossing (#227).
+        click.echo(warning or capped or "no CDC suspects found")
+        if warning and capped:
+            click.echo(capped)
         return
     if warning:
         click.echo(warning)
+    if capped:
+        click.echo(capped)
     if "unsynchronized_count" in payload:
         click.echo(
             f"{payload['unsynchronized_count']} of {payload['cdc_suspect_count']} "

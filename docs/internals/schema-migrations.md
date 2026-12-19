@@ -186,6 +186,19 @@ clock-domains` prints it only when present). `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put; `update` re-parses what changed, and one full
 `build` picks up the gates in the files it does not touch.
 
+### Clock-gate enables at depth need no bump (#227)
+
+#227 narrows the clock network the CDC bridge caps to the nets that carry a
+clock (a gate's enables and AND-OR selects no longer count) and adds one
+optional key to the stored `clock_domains` summary, `clock_capped_count`,
+present only when above 0. No table, column or IR encoding changed: the
+analysis reads the #216 `gate_terms` facts already stored. An older IR blob
+without them leaves every gate term on the clock network — the pre-#227
+behaviour, whose cut crossings the new count now reports. Readers default
+the key to absent (`query cdc` prints its note only when present).
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; rebuild for the new
+crossings.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their
