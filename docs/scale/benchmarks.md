@@ -807,6 +807,31 @@ Per task, median of 4 repetitions:
   `create_clock` on `nexys_video_top.clk` through the module-level port
   aliasing (see the #212 PR). The live A/B is not re-run (API budget).
 
+  **Gated clocks share their source's domain (#216).** Same build and
+  benchmark; "before" is `main` at a6f7b36 (#214 merged). The SoC gates its
+  clocks through `rv32i_clock_gate` (`u_cpu_cg`: `cpu_core_clk` →
+  `cpu_gated_clk`, `u_gpu_cg`: `core_clk` → `gpu_gated_clk`, the caches'
+  `u_tag_cg` / `u_data_cg`: `clk` → `tag_gclk` / `data_gclk`), whose arms
+  are a behavioural latch + AND, a `BUFGCE` model and ASAP7 / sky130 ICG cell
+  models — all gates of the one input clock, so they agree.
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `domains` entries | 73 | 65 | 70 | 67 |
+  | `domain_instance_count` | 66 | 18 | 26 | 18 |
+  | `cdc_suspect_count` / `unsynchronized_count` | 585 / 149 | 489 / 53 | 245 / 41 | 245 / 41 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 54 / 29 | 42 / 17 | 29 / 15 | 29 / 15 |
+  | clock-domains row, graph vs grep tokens | 19 282 vs 22 160 (+13.0%) | **17 293** vs 22 160 (**+22.0%**) | 13 584 vs 22 160 (+38.7%) | **13 352** vs 22 160 (**+39.7%**) |
+
+  With no defines the 96 removed occurrences are all between a gated clock
+  and its own source; the list is no longer cut (42 entries), so
+  `timer_irq` and `soft_rst_q` are listed. With `-D SYNTHESIS` no gated pair
+  crossed on `main` (the cache gates exist only in the `SRAM_ASAP7` arm), so
+  only the domains shrink. Measured together with the combinational fixpoint
+  of #213 (PR #215, not merged at the time): 1 521 / 1 081 → 840 / 400 with
+  no defines and 1 017 / 813 → 490 / 286 with `-D SYNTHESIS`. The live A/B is
+  not re-run (API budget).
+
   **A cut CDC list keeps every kind of crossing (#217).** Same build and
   benchmark; "main" is a6f7b36, "#215" is PR #215 at 2fdfde6 (CDC through
   any depth of logic, #213), each without and with this change. Groups are

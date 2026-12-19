@@ -372,7 +372,13 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         use, shown relative to the design (`soc_top.u_cpu_axi_cdc.u_w_fifo`),
         and a configured `[build].top` is preferred. `instances_truncated` /
         `clock_pairs_truncated` are present and `true` when a list is cut, so
-        do not count instances from a truncated list.
+        do not count instances from a truncated list. A clock gated from one
+        source clock (an ICG output, `assign gclk = clk & en;`, gated from
+        gated) is in its source's domain, not a domain of its own: the entry's
+        `gated` lists each as `{clock, from, via}` (via = the gating process,
+        `count` when one ICG module repeats), and no crossing between a gated
+        clock and its source is reported or counted. A mux of two clocks, a
+        divider or a PLL output stays its own domain.
         Counts: `cdc_suspect_count` / `unsynchronized_count` are per
         occurrence; `cdc_group_count` / `unsynchronized_group_count` count
         entries; `cdc_site_count` counts distinct (signal, driver, reader).

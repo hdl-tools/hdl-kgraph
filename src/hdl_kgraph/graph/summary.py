@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 import enum
 import json
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -704,7 +705,12 @@ def shape_cdc(active: list[dict[str, Any]], suppressed: list[dict[str, Any]]) ->
 #: hold their default (#207): the summary is read whole into an assistant's
 #: context, and these were most of the repeated text. Absent means the value
 #: here, so a reader uses ``entry.get(key, default)``.
-DOMAIN_DEFAULTS: dict[str, Any] = {"collapsed": False, "instance_count": 0, "instances": []}
+DOMAIN_DEFAULTS: dict[str, Any] = {
+    "collapsed": False,
+    "instance_count": 0,
+    "instances": [],
+    "gated": [],
+}
 CDC_DEFAULTS: dict[str, Any] = {"scope": None, "declared_safe": False, "conditional": None}
 
 
@@ -812,6 +818,7 @@ def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str,
                 "signal_count": len(d.signal_ids),
                 "min_confidence": d.min_confidence,
                 "collapsed": d.collapsed,
+                "gated": shape_gated(d, name_of, qual_of),
             },
             _instance_of(d.root_id or d.clock_id, qual_of, name_of),
             domain_evidence(d, copies),
@@ -840,6 +847,30 @@ def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str,
         clocks.shape_instance_contexts(view, qual_of, name_of),
         ambiguous,
     )
+
+
+def shape_gated(
+    d: clocks.ClockDomain, name_of: Callable[[str], str], qual_of: Callable[[str], str]
+) -> list[dict[str, Any]]:
+    """The ``gated`` list of a ``domains`` entry (#216): the clocks gated from
+    this one, each ``{clock, from, via}`` — the gated net, the net it is gated
+    from (this domain's clock, or another gated clock), and the qualified name
+    of the gating process. Rows that read the same (one ICG module instantiated
+    in several places of one domain) are listed once with their ``count``,
+    present only when above 1. Shared by both builders; every gated clock is
+    listed (each was a ``domains`` entry of its own before #216)."""
+    counts: dict[tuple[str, str, str], int] = defaultdict(int)
+    for gate in d.gated:
+        key = (
+            name_of(clocks.base_id(gate.clock_id)),
+            name_of(clocks.base_id(gate.source_id)),
+            qual_of(gate.via_id),
+        )
+        counts[key] += 1
+    return [
+        {"clock": clock, "from": src, "via": via, **({"count": n} if n > 1 else {})}
+        for (clock, src, via), n in sorted(counts.items())
+    ]
 
 
 def analysis_status(degraded: bool, ambiguous_count: int) -> str:

@@ -102,7 +102,8 @@ graphml|gexf|json`).
   a continuous assign copies one into the other (`assign clk_o = clk_i;`, bare
   identifiers on both sides) and either net is a clock. A gated or muxed clock
   (`clk & en`, `sel ? a : b`), a bit select (`clks[0]`) or a data copy is not
-  followed. A copy inside an `if`/`case` generate branch is not followed either
+  followed as an alias (a gated clock joins its source's *domain* instead, next
+  item). A copy inside an `if`/`case` generate branch is not followed either
   — generate conditions are not elaborated, and a stub PLL's passthrough branch
   (`assign core_clk = pll_clk;`) must not merge the PLL output with its
   reference — nor one in an `` `ifdef `` alternative kept with no defines. The
@@ -116,6 +117,47 @@ graphml|gexf|json`).
   connections inside generate branches are followed as always. So a clock
   that only conditional code connects stays a separate domain and its
   crossings are reported.
+- **A clock gated from one source clock is in that clock's domain (#216).**
+  Logic between a gated clock and its own source runs on the same clock edge,
+  so it is not a crossing. The evidence is structural, never a name: a clock
+  net driven by gates — continuous assigns (or `wire` initialisers) of bare
+  identifiers combined with `&`, `|`, `&&`, `||`, `~`, `!` only (`clk & en`,
+  `clk | ~en`, `~(~clk | en)`, `~clk`), including the `assign gclk = clk &
+  en_latch;` inside an ICG module, reached through its port bindings and
+  judged per instance path when the module is instantiated on several clocks
+  — where every gate driving it has **exactly one clock term**, all of them
+  name the **same** source, and every other term (the enables) is driven by
+  a process of the design. A clock term is a `CLOCKED_BY` target or a net a
+  gate derives from one. The gated net must itself clock something or feed
+  another gated clock (gated from gated is transitive); a gate of a clock read
+  only as data is not joined, so its reads stay data reads. Gates inside
+  `if`/`case` generate branches and `` `ifdef `` alternatives count, because
+  every alternative must agree on the source: an ICG module whose arms are a
+  behavioural latch + AND, a `BUFGCE` model and an ICG cell model is one
+  gated clock; arms that gate from different clocks cancel it.
+  - **Not gated, so their own domains:** a mux of two clocks (`sel ? a : b`
+    is not a gate; an AND-OR mux has two clock terms), a divider (a
+    register), a PLL/MMCM output, a gate with an undriven term (a top-level
+    `scan_clk` that clocks nothing is not known as a clock, so it is not
+    trusted as an enable either — the crossing stays reported), and a library
+    ICG cell **without a body** (a port-only stub or an unresolved cell: no
+    structure to read, and a cell name is not evidence; give the analysis a
+    behavioural model, as `tools/dft/*_cell_models.v` do on the validation
+    SoC). A procedural gate (`always_comb gclk = clk & en;`) and VHDL are not
+    recognised yet.
+  - **Reported in the domain, not as crossings.** The gated net is listed in
+    its source domain's `gated` as `{clock, from, via}` — `from` is the net it
+    is gated from (the domain's clock, or another gated clock), `via` the
+    qualified name of the gating process nearest the net (the ICG module's own
+    gate before a cell model inside one of its arms); rows that read the same
+    are listed once with `count`. Its processes count in the domain's
+    `process_count` / `signal_count`, and its name is not an alias. A
+    crossing between a gated clock and its source is not a suspect, so it is
+    neither listed nor in `cdc_suspect_count` / `unsynchronized_count`: those
+    counts stay exact counts of crossings between distinct domains, and every
+    gated clock is named in `domains`. `query clock-domains` prints a
+    `gated:` line per member. An IR built before #216 has no gate facts, so the
+    gated clock stays its own domain (crossings reported) until a rebuild.
 - **A module instantiated on more than one clock is analysed per instance.**
   Aliasing is name-level, so a module has one node per formal port shared by
   every instance of it; binding it to different actuals would merge those
