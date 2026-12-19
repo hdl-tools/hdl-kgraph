@@ -132,7 +132,8 @@ graphml|gexf|json`).
   - **A scoped entry lists the real clocks it connects (#196).** The relative
     names say nothing about which clocks drive the module, so a scoped entry
     also has `clock_pairs`: each distinct pair the occurrences resolve to,
-    named by declaration, with its occurrence count, most frequent first —
+    named by declaration, with its occurrence count — pairs that occur under a
+    configured `[build].top` first (as for `instances`), then most frequent first —
     e.g. `{"soc_top.cpu_gated_clk -> soc_top.core_clk": 12,
     "soc_top.core_clk -> soc_top.cpu_gated_clk": 8, ...}` for `cdc_gray_fifo`'s
     `wr_gray_q`. A clock is named relative to the top: by the net it is in the

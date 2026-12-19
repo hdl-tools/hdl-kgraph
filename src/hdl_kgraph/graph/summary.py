@@ -143,7 +143,8 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     uses (:func:`_listed_uses`, #197); ``instances_truncated: true`` is added
     when any use was left out. A scoped entry also has ``clock_pairs`` (#196):
     the distinct clocks its scope-relative domains resolve to, named by
-    declaration, each with its occurrence count, most frequent first —
+    declaration, each with its occurrence count, configured-top pairs first,
+    then most frequent —
     ``{"soc_top.cpu_gated_clk -> soc_top.core_clk": 12}`` — at most
     :data:`MAX_CLOCK_PAIRS` (``clock_pairs_truncated: true`` when more).
     ``confidence`` and the synchronizer's confidence are the lowest among the
@@ -234,18 +235,28 @@ MAX_CLOCK_PAIRS = 4
 
 
 def _clock_pairs(members: list[dict[str, Any]]) -> list[tuple[str, str, int]]:
-    """The distinct declared clock pairs of a scoped entry's occurrences (#196),
-    most frequent first. A clock is named by its net in the module the top
-    instantiates (:meth:`hdl_kgraph.graph.clocks.CrossingSites.placement`), so
-    one design under several tops adds occurrences, not pairs."""
+    """The distinct declared clock pairs of a scoped entry's occurrences (#196).
+
+    A clock is named by its net in the module the top instantiates
+    (:meth:`hdl_kgraph.graph.clocks.CrossingSites.placement`), so one design
+    under several tops adds occurrences, not pairs. Pairs that occur under a
+    configured top (``[build].top``) come first, as in :func:`_listed_uses`
+    (#204), so testbench-only pairs cannot push a pair of the configured
+    design out of the capped list; then most frequent first. With no
+    configured top the order is by count alone.
+    """
     counts: dict[tuple[str, str], int] = {}
+    configured: set[tuple[str, str]] = set()
     for m in members:
         place = m.get("placement")
         if place is None:
             continue
         pair = (place["clocks"][0], place["clocks"][1])
         counts[pair] = counts.get(pair, 0) + 1
-    return [(d, r, n) for (d, r), n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+        if place["configured"]:
+            configured.add(pair)
+    ranked = sorted(counts.items(), key=lambda kv: (kv[0] not in configured, -kv[1], kv[0]))
+    return [(d, r, n) for (d, r), n in ranked]
 
 
 def _listed_uses(members: list[dict[str, Any]]) -> tuple[list[str], bool]:
