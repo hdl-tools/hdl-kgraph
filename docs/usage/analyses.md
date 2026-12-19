@@ -81,6 +81,25 @@ graphml|gexf|json`).
   (edges carry no branch stamp), and alternative-branch logic that *disqualifies*
   the selected branch's synchronizer (e.g. a mux reading a plain first-stage
   register) — the selected crossing then reads as unsynchronized.
+- **Clocks follow ports and whole-net assigns, not logic (#198).** Two nets
+  are one clock when a port connection's actual is a bare identifier, or when
+  a continuous assign copies one into the other (`assign clk_o = clk_i;`, bare
+  identifiers on both sides) and either net is a clock. A gated or muxed clock
+  (`clk & en`, `sel ? a : b`), a bit select (`clks[0]`) or a data copy is not
+  followed. A copy inside an `if`/`case` generate branch is not followed either
+  — generate conditions are not elaborated, and a stub PLL's passthrough branch
+  (`assign core_clk = pll_clk;`) must not merge the PLL output with its
+  reference — nor one in an `` `ifdef `` alternative kept with no defines. The
+  same holds for the copies of a module that is **only instantiated** in such
+  code: every instance of it sits in an `if`/`case` generate branch or an
+  `` `ifdef `` alternative, or inside modules that are themselves only
+  instantiated that way (a stub PLL passthrough next to the real PLL model).
+  The check climbs at most 16 levels and stops at a recursive instantiation;
+  either answers "unconditional", so the copy is followed. A module also
+  instantiated anywhere unconditionally has its copies followed. Port
+  connections inside generate branches are followed as always. So a clock
+  that only conditional code connects stays a separate domain and its
+  crossings are reported.
 - **A module instantiated on more than one clock is analysed per instance.**
   Aliasing is name-level, so a module has one node per formal port shared by
   every instance of it; binding it to different actuals would merge those

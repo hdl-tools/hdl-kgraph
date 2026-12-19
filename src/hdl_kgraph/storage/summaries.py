@@ -78,6 +78,7 @@ def clock_summary_sql(
         _alias_bindings(conn),
         [(src, dst) for src, dst, _c, _n in clocked],
         lambda: _SqlHierarchy(conn),
+        _assign_copies(conn),
     )
     names = _Names(conn)
     names.seed({dst: name for _s, dst, _c, name in clocked})
@@ -274,7 +275,7 @@ def sdc_clock_evidence_sql(conn: sqlite3.Connection) -> list[tuple[int, float, s
     ).fetchone()
     if has_clock is None:
         return []
-    uf = _alias_uf(conn)
+    uf = _clock_alias_uf(conn)
     roots, _names = _sdc_clock_roots(conn, lambda n: {uf.find(n)})
     backed: set[str] = set().union(*roots.values()) if roots else set()
     if not backed:
@@ -347,11 +348,56 @@ def _alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
     return uf
 
 
+def _clock_alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
+    """SQL twin of ``clocks.clock_aliases``: port aliases + clock-path assigns (#198)."""
+    pairs = _alias_pairs(conn)
+    dsts = [
+        dst
+        for (dst,) in conn.execute(
+            "SELECT dst FROM edges WHERE kind = ?", (EdgeKind.CLOCKED_BY.value,)
+        )
+    ]
+    copies = clocks.followed_copies(pairs, _assign_copies(conn), dsts, lambda: _SqlHierarchy(conn))
+    uf = clocks.alias_uf(pairs)
+    clocks.clock_copies(uf, [(lhs, rhs) for _p, lhs, rhs, _c in copies], dsts)
+    return uf
+
+
+def _assign_copies(conn: sqlite3.Connection) -> list[clocks.Copy]:
+    """SQL twin of ``clocks.assign_copies``: whole-net continuous assigns (#198).
+
+    Bounded: only PROCESS rows carrying ``net_aliases`` and their own
+    DRIVES / READS edges are read.
+    """
+    procs = {
+        pid: json.loads(attrs)
+        for pid, attrs in conn.execute(
+            "SELECT id, attrs FROM nodes WHERE kind = ? "
+            "AND json_extract(attrs, '$.net_aliases') IS NOT NULL",
+            (NodeKind.PROCESS.value,),
+        )
+    }
+    refs: dict[str, list[tuple[EdgeKind, str, str, float]]] = defaultdict(list)
+    for chunk in _chunks(set(procs)):
+        marks = ",".join("?" * len(chunk))
+        for src, kind, dst, name, conf in conn.execute(
+            "SELECT e.src, e.kind, e.dst, n.name, e.confidence FROM edges e "
+            f"JOIN nodes n ON n.id = e.dst WHERE e.src IN ({marks}) AND e.kind IN (?, ?)",
+            (*chunk, EdgeKind.DRIVES.value, EdgeKind.READS.value),
+        ):
+            refs[src].append((EdgeKind(kind), dst, name, conf))
+    out: list[clocks.Copy] = []
+    for pid, attrs in procs.items():
+        out.extend(clocks.copies_of(pid, attrs, refs.get(pid, [])))
+    return sorted(out)
+
+
 class _SqlHierarchy:
     """:class:`hdl_kgraph.graph.clocks.Hierarchy` over SQLite, chunked lookups.
 
     Only constructed when a collapse exists (#180), and only asked about the
-    modules behind it and the nodes they declare.
+    modules behind it and the nodes they declare; or when a whole-net copy lies
+    on a clock path (#198), and then only about the modules above that copy.
     """
 
     def __init__(self, conn: sqlite3.Connection) -> None:
@@ -389,6 +435,21 @@ class _SqlHierarchy:
 
     def kinds(self, ids: Iterable[str]) -> dict[str, str]:
         return _kinds_of(self._conn, set(ids))
+
+    def conditional(self, ids: Iterable[str]) -> set[str]:
+        out: set[str] = set()
+        for chunk in _chunks(set(ids)):
+            placeholders = ", ".join("?" for _ in chunk)
+            out.update(
+                node
+                for (node,) in self._conn.execute(
+                    f"SELECT id FROM nodes WHERE id IN ({placeholders}) "
+                    "AND (json_extract(attrs, '$.cond_generate') "
+                    "OR json_extract(attrs, '$.conditional'))",
+                    chunk,
+                )
+            )
+        return out
 
 
 class _Names:

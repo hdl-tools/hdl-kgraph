@@ -123,7 +123,9 @@ def clock_domains_cmd(db_path: Path | None, as_json: bool) -> None:
 
     Domains come from CLOCKED_BY edges (sensitivity-list evidence = 1.0,
     name heuristics = 0.4) with clock nets alias-merged across the
-    hierarchy through single-identifier port connections.
+    hierarchy through single-identifier port connections and through
+    whole-net continuous assigns on clock paths (``assign clk_o = clk_i;``,
+    not inside an if/case generate branch).
 
     Answered from the bounded out-of-core summary (never a full graph load), so
     each domain reports its clock net name, aliases, and process/signal counts.

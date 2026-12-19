@@ -143,6 +143,22 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A clock copied by a plain `assign` is one clock domain (#198).**
+  `clock_domains` followed clocks through port connections but not through a
+  continuous assign, so `assign ref_clk_o = ref_clk_w;` split one clock into
+  two domains and reported every signal between them as an unsynchronized
+  crossing (8 false entries on the validation SoC). A whole-net copy — bare
+  identifiers on both sides, no operator, select, concatenation or condition —
+  now aliases its two nets when either is on a clock path. Data copies are not
+  followed. A copy inside an `if`/`case` generate branch, or in an `` `ifdef ``
+  alternative kept by both-branches mode, is not followed either, nor is one
+  in a module that is only ever instantiated in such code (instances there are
+  now stamped `cond_generate`): generate conditions are not elaborated, and a
+  stub PLL's passthrough must not merge a PLL output with its reference. A copy through an implicit net caps
+  its domain's `min_confidence` at 0.6. SDC `create_clock` now also reaches
+  flops clocked through such a copy. No schema bump; run one full `build` to
+  pick the copies up in files `update` does not re-parse.
+
 - **A testbench tying two clock ports together no longer merges the real
   top's clocks (#180).** When a testbench drives a DUT's two clock formals
   from its one clock while the real top drives them from two asynchronous
