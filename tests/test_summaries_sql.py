@@ -124,6 +124,16 @@ _FIXTURE_SETS = [
         "async_fifo/sync_async_fifo_sync.sv",
         "sync_gray_fifo.sv",
     ],
+    # #223: SDC create_clock evidence resolved per instance path (a pad buffer
+    # stub and a synchronizer shared by a clock and data; a block testbench
+    # path), next to the recursive collapse it must not back.
+    ["sdc_instances/sdc_shared_formal.sv", "sdc_instances/sdc_shared_formal.sdc"],
+    [
+        "sdc_instances/sdc_block_tb.sv",
+        "sdc_instances/sdc_block_tb.sdc",
+        "sdc_instances/sdc_shared_formal.sv",
+        "multi_instance_recursive.sv",
+    ],
     # #227: crossings into a gate enable and an AND-OR mux select at depth,
     # and a `?:` mux select the cap still cuts (`clock_capped_count`), next to
     # the #216 gated clocks and the #213 depth fixture.

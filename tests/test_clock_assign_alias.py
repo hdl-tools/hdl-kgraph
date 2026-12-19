@@ -24,8 +24,8 @@ from hdl_kgraph.schema import EdgeKind, NodeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 from hdl_kgraph.storage.summaries import (
     _assign_copies,
-    _clock_alias_uf,
     clock_summary_sql,
+    sdc_backed_clocks_sql,
 )
 
 
@@ -362,8 +362,9 @@ def test_sql_copies_and_aliases_match_the_graph(
     try:
         assert _assign_copies(conn) == clocks.assign_copies(g)
         assert clocks.assign_copies(g)
-        uf_sql, uf_graph = _clock_alias_uf(conn), clocks.clock_aliases(g)
-        assert all(uf_sql.find(n) == uf_graph.find(n) for n in g.nodes)
+        backed = clocks.graph_sdc_backed_clocks(g)
+        assert backed
+        assert sdc_backed_clocks_sql(conn) == backed
         assert clock_summary_sql(conn) == summary.clock_summary(g)
     finally:
         conn.close()

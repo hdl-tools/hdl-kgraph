@@ -950,6 +950,35 @@ Per task, median of 4 repetitions:
   defines) takes 1.2 → 1.4 s; a full build is unchanged within noise (about
   6 s). The live A/B is not re-run (API budget).
 
+  **SDC clock evidence per instance path (#223).** Same build and benchmark;
+  "before" is `main` at c88df37 (#213 merged). An SDC `create_clock` now
+  backs a CLOCKED_BY edge only through the per-instance aliasing the clock
+  domains use, and only when the clock is the constrained net in every
+  instance path under the constraint's top.
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `sdc_create_clock` promotions | 5 | 4 | 0 | 0 |
+  | domains whose `min_confidence` changed | – | 19 (0.8 → 0.6) | – | 0 |
+  | `cdc_suspect_count` / `unsynchronized_count` | 720 / 154 | 720 / 154 | 378 / 96 | 378 / 96 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 117 / 62 | 117 / 62 | 78 / 47 | 78 / 47 |
+  | clock-domains row, graph vs grep tokens | 17 197 vs 22 160 | 17 197 vs 22 160 | 16 084 vs 22 160 | 16 084 vs 22 160 |
+
+  The dropped promotion is `cdc_sync`'s `ifdef SIMULATION` delay flop
+  (`always_ff @(posedge clk_i ...)`, 0.6 as an alternative in both-branches
+  mode): `cdc_sync` is instantiated on many clocks. Under
+  `nexys_video_top` 3 of its 38 instance paths are clocked by
+  `soc_top.scan_clk_i`, `pll_ref_clk` and `cpu_pll_ref_clk`, which no
+  constrained net reaches (16 more such paths lie under testbench tops the
+  ambiguous `get_ports clk` below also matches). The edge goes back to 0.6, which is where the 19 domains'
+  `min_confidence` comes from. The 4 kept are the GLS testbenches'
+  `tb_asap7_cpu_check` / `tb_sky130_cpu_check` processes on `clk_i`, which
+  drives `rv32i_core.clk` through `rv32i_cpu_top.clk_i` (clock ports only).
+  The aliasing is right, but the constraint is not theirs: the XDC's
+  `get_ports clk` resolves (at 0.6, ambiguous) to every port named `clk` in
+  the corpus, `rv32i_core.clk` among them, not only the top's. With
+  `-D SYNTHESIS` there was nothing to drop. Building the per-instance view
+  once more costs about 0.4 s of a 7 s build.
   **Crossings into a clock-gate enable at any depth (#227).** Same build and
   benchmark; "before" is `main` at c88df37 (#213 merged). The clock network
   the bridge caps at one process now holds only the nets that carry a clock:

@@ -264,6 +264,22 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **SDC clock evidence no longer crosses a shared formal (#223).** An SDC
+  `create_clock` upgraded every CLOCKED_BY edge whose clock shared a
+  module-level alias-root with the constrained net, so a formal shared by
+  several instances carried the constraint to unrelated clocks: a pad buffer
+  stub (`assign O = I`) on both the clock pin and a data pin, or a
+  synchronizer whose `d_i` carries data in one instance and a clock-like net
+  in another. The constraint is now resolved per instance path, in the
+  aliasing the clock domains use (#180): an edge is upgraded when its clock
+  is the constrained net in every instance path under the constraint's top
+  (a block testbench driving the module on its own clock does not count
+  against it), and a collapse left unresolved backs nothing. On
+  `claude_verilog_test` this drops 1 of 5 promotions with no defines
+  (`cdc_sync`'s simulation-only delay flop, which also runs on clocks the
+  board clock does not reach), so 19 domains' `min_confidence` reads 0.6
+  instead of 0.8; CDC counts are unchanged (see `docs/scale/benchmarks.md`).
+  No schema change: rebuild to refresh stored edges.
 - **Crossings into a clock-gate enable are reported at any depth (#227).**
   The #213 clock network held every net reaching a clock pin through logic,
   a gate's enable and its fan-in included, and capped each at one

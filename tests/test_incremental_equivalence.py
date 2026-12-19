@@ -20,6 +20,7 @@ import pytest
 
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.pipeline import default_db_path, run_build, run_update
+from hdl_kgraph.schema import EdgeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 
 # Every equivalence/fuzz case runs under BOTH link paths — the default in-memory
@@ -1246,3 +1247,65 @@ def test_incremental_matches_full_async_fifo(
     data = [e for e in entries if e["signal_name"] in ("fwd_data", "rev_data")]
     assert data
     assert {(e.get("synchronizer") or {}).get("kind") for e in data} - {None} == kinds
+
+
+# -- #223: SDC create_clock evidence resolved per instance path -----------------
+
+
+def _edit_sdc_on_sck(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_ports clk_pin]", "[get_ports sck]")
+
+
+def _edit_drop_sck_stage(p: Path) -> None:
+    # stage is then clocked by clk in its only instance: promoted.
+    _replace(p, "top.sv", "  stage u_stage_sck (.c(sck), .pre(pre), .d(d), .q(q_sck));\n", "")
+
+
+def _edit_tick_not_shared(p: Path) -> None:
+    _replace(p, "top.sv", ".d_i(tick)", ".d_i(d)")
+
+
+def _edit_drop_sdc(p: Path) -> None:
+    (p / "c.sdc").unlink()
+
+
+def _sdc_evidence(root: Path) -> set[tuple[str, str]]:
+    """``(module of the process, clock name)`` of every SDC-promoted CLOCKED_BY edge."""
+    graph = _graph(root)
+    return {
+        (graph.nodes[u]["qualified_name"].split(".")[0], graph.nodes[v]["name"])
+        for u, v, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.CLOCKED_BY and d["attrs"].get("evidence") == "sdc_create_clock"
+    }
+
+
+_SDC_BASE = {("sync2", "clk"), ("sdc_shared_top", "clk")}
+
+
+@pytest.mark.parametrize(
+    ("edit", "promoted"),
+    [
+        # sck clocks only stage, whose other instance is on clk: nothing.
+        (_edit_sdc_on_sck, set()),
+        (_edit_drop_sck_stage, _SDC_BASE | {("stage", "c")}),
+        (_edit_tick_not_shared, _SDC_BASE),
+        (_edit_drop_sdc, set()),
+        (_edit_unrelated, _SDC_BASE),
+    ],
+    ids=["sdc-on-sck", "drop-sck-stage", "tick-not-shared", "drop-sdc", "unrelated"],
+)
+def test_incremental_matches_full_sdc_per_instance(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], promoted: set
+) -> None:
+    """#223: update == build while edits move the per-instance SDC verdicts."""
+    src = fixtures_dir / "sdc_instances"
+    shutil.copy(src / "sdc_shared_formal.sv", tmp_path / "top.sv")
+    shutil.copy(src / "sdc_shared_formal.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _sdc_evidence(tmp_path) == _SDC_BASE
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    assert _sdc_evidence(tmp_path) == promoted
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
