@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -17,6 +18,7 @@ from hdl_kgraph.cli._options import (
 )
 from hdl_kgraph.cli.render import emit_json as _emit_json
 from hdl_kgraph.graph import uvm
+from hdl_kgraph.graph.synchronizers import is_unsynchronized
 from hdl_kgraph.schema import NodeKind
 from hdl_kgraph.storage.query import GraphQuery
 from hdl_kgraph.storage.sqlite_store import SchemaVersionError
@@ -221,7 +223,10 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
     """Report clock-domain-crossing suspects.
 
     A suspect is a signal driven in one domain and read by a process in
-    another. Synchronizers are not recognized — review each finding (this
+    another. Each is classified (#190): ``sync=<kind>/<stages>@<confidence>``
+    names a recognized synchronizer (n_flop, gray, handshake), ``UNSYNCHRONIZED``
+    marks none or an unsafe one (multi_bit_n_flop: a bus synchronized bit by
+    bit); unsynchronized crossings are listed first. Review each finding (this
     is a report, not a gate; the exit code is always 0).
 
     Answered from the bounded out-of-core summary (the top 50 suspects), never a
@@ -246,6 +251,11 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
         return
     if warning:
         click.echo(warning)
+    if "unsynchronized_count" in payload:
+        click.echo(
+            f"{payload['unsynchronized_count']} of {payload['cdc_suspect_count']} "
+            "suspect(s) have no recognized synchronizer"
+        )
     readers = query.qualified_names([s["reader_id"] for s in suspects])
     for s in suspects:
         location = f"{s['file']}:{s['line']}" if s["file"] else "?"
@@ -255,8 +265,20 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
         click.echo(
             f"{s['signal_name']:24} {s['driver_domain']} -> {s['reader_domain']}"
             f"  read by {readers.get(s['reader_id'], s['reader_id'])}{where}"
-            f"  {location}  confidence={s['confidence']:.1f}"
+            f"  {location}  confidence={s['confidence']:.1f}  {_sync_label(s)}"
         )
+
+
+def _sync_label(suspect: dict[str, Any]) -> str:
+    """``sync=gray/2@0.8``, or ``UNSYNCHRONIZED`` (#190)."""
+    sync = suspect.get("synchronizer")
+    if sync is None and "synchronizer" not in suspect:
+        return ""  # a summary written before #190
+    if sync is None or is_unsynchronized(sync):
+        return "UNSYNCHRONIZED" + (f" ({sync['kind']})" if sync else "")
+    stages = "" if sync["stages"] is None else f"/{sync['stages']}"
+    hint = "" if sync["evidence"] == "structure" else f" [{sync['evidence']}]"
+    return f"sync={sync['kind']}{stages}@{sync['confidence']:.1f}{hint}"
 
 
 @query.command("drivers")

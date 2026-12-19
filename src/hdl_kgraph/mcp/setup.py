@@ -108,7 +108,10 @@ clock/reset/UVM/power/protocol/subsystem summaries and a `trust` header — read
 the per-instance analysis could not separate, so
 `cdc_suspect_count` is a lower bound and not a clean bill of health; a module
 instantiated on several clocks is analysed per instance, and its crossings
-name the instance (`reader_instance`).
+name the instance (`reader_instance`). Each suspect's `synchronizer` says how it
+is synchronized (`n_flop`, `gray`, `handshake`) or `null`; review the
+`unsynchronized_count` crossings (`null` or the unsafe `multi_bit_n_flop`),
+which are listed first.
 `protocols` lists the bus/handshake protocol each port group speaks (axi,
 axi-lite, apb, ahb, valid-ready), recognised from port names: 0.4 is a partial
 match, 0.6 a complete signal set, 0.8 confirmed by a declared modport.

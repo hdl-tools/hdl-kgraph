@@ -174,6 +174,8 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
         # behind the (per-instance) suspect list.
         "instance_contexts",
         "cdc_site_count",
+        # Suspects with no recognized synchronizer, listed first (#190).
+        "unsynchronized_count",
     }
     # The project fixture copies the whole corpus. Its #176 repro
     # (multi_instance_clock.sv) is resolved per instance since #180, but the

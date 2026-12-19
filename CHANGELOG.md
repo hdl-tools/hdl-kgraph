@@ -11,6 +11,29 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **CDC synchronizer recognition (#190).** Every CDC suspect is classified
+  instead of dropped: `synchronizer: {kind, stages, confidence, evidence}` or
+  `null`, with kinds `n_flop` (2+ back-to-back registers in the destination
+  domain, each feeding only the next), `gray` (a multi-bit crossing into an
+  n-flop whose source is loaded from `b ^ (b >> 1)`), `handshake` (data copied
+  under a control another crossing synchronized) and `multi_bit_n_flop` (a bus
+  synchronized bit by bit — counted as unsynchronized). The clock summary gains
+  `unsynchronized_count` next to `cdc_suspect_count`, and unsynchronized
+  crossings are listed first. Structural confidence is the minimum of the
+  edges it rests on; `ASYNC_REG`-style attributes and `*sync*`/`*meta*` names
+  are hints capped at 0.6, used only when the structure is inconclusive.
+  Shared by the NetworkX and SQL paths (byte-identical) and the incremental
+  update. `mental_model` reports `clocks.unsynchronized_count` and warns on it,
+  `query cdc` labels each crossing, `analyze` prints the count. The SV parser
+  now records per-process register-transfer facts (`attrs["assigns"]`,
+  `attrs["cond_reads"]`) and declaration attributes (`attrs["attributes"]`).
+  On the validation SoC 59 of the 155 suspects are recognized (11 `n_flop`,
+  18 `gray`, 30 `handshake`); see `docs/scale/benchmarks.md`. No schema bump:
+  a summary or IR from an older build only lacks the classification, which
+  reads as unsynchronized (conservative): the next `update` refreshes the
+  summary, and a file re-parsed by it gains the parser facts; run `build` once
+  to classify crossings in files an `update` does not touch.
+
 - **Subsystems — the design's "organize" layer (#171).** A deterministic,
   hierarchy-derived report of the design's subsystems: each direct child
   instance of a top-level unit (`top/instance`), with the unit it instantiates

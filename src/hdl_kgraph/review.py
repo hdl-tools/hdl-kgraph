@@ -66,6 +66,9 @@ def _clock_counts(payload: dict[str, Any]) -> dict[str, Any]:
         },
         "cdc": {
             "suspect_count": payload.get("cdc_suspect_count", 0),
+            "unsynchronized_count": payload.get(
+                "unsynchronized_count", payload.get("cdc_suspect_count", 0)
+            ),
             "suppressed_count": payload.get("cdc_suppressed_count", 0),
             # "degraded" means multi-instance clock aliasing collapsed domains,
             # so suspect_count is a lower bound (#176). Both values are counts /

@@ -29,6 +29,7 @@ cap — so RAM tracks the *answer*, not the design.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 from collections import defaultdict
@@ -37,7 +38,7 @@ from typing import Any
 
 import networkx as nx
 
-from hdl_kgraph.graph import clocks, summary, uvm
+from hdl_kgraph.graph import clocks, summary, synchronizers, uvm
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
     EDGE_COLUMNS,
@@ -93,6 +94,9 @@ def clock_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
         "cdc_analysis": "degraded" if view.collapses else "complete",
         "domains": _clock_domains(conn, domain_objs, names),
         "cdc_suspect_count": len(active),
+        "unsynchronized_count": sum(
+            1 for s in active if synchronizers.is_unsynchronized(s["synchronizer"])
+        ),
         "cdc_suspects": active[:50],
         "cdc_suppressed_count": len(suppressed),
         "cdc_suppressed": suppressed[:50],
@@ -648,11 +652,14 @@ def _cdc_suspects(
     shaped and sorted like ``clocks.cdc_suspects``. Each suspect carries
     ``declared_safe`` (SDC-suppressed crossing, M10)."""
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, view.roots_of)
-    raw = clocks.cdc_crossings(
+    raw, index = clocks.cdc_analysis(
         view,
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
         list(_process_edges(conn, EdgeKind.READS)),
         list(_process_edges(conn, EdgeKind.DRIVES)),
+    )
+    syncs = synchronizers.classify_crossings(
+        index, raw, _SqlSyncFacts(conn, index, raw), clocks.base_id
     )
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
@@ -682,11 +689,13 @@ def _cdc_suspects(
             ),
             "driver_instance": instance(driver),
             "reader_instance": instance(proc),
+            "synchronizer": None if sync is None else dataclasses.asdict(sync),
         }
-        for sig, driver, root, proc, reader_root, conf in raw
+        for (sig, driver, root, proc, reader_root, conf), sync in zip(raw, syncs, strict=True)
     ]
     suspects.sort(
         key=lambda s: clocks.suspect_sort_key(
+            s["synchronizer"],
             s["signal_name"],
             s["reader_id"],
             s["driver_domain"],
@@ -697,6 +706,50 @@ def _cdc_suspects(
         )
     )
     return suspects
+
+
+class _SqlSyncFacts(synchronizers.MappingFacts):
+    """Synchronizer facts (#190) from SQLite, bounded to what the classifier
+    touches: the crossing readers/drivers and their nets are fetched in one
+    batch up front, anything a chain reaches beyond them one id at a time."""
+
+    def __init__(
+        self, conn: sqlite3.Connection, index: clocks.CdcIndex, raw: list[clocks.Crossing]
+    ) -> None:
+        self._conn = conn
+        self._rows: dict[str, tuple[str, str, dict[str, Any]] | None] = {}
+        procs = {proc for _s, driver, _r, proc, _rr, _c in raw for proc in (driver, proc)}
+        nets = {sig for sig, *_ in raw}
+        for proc in procs:
+            nets.update(sig for _root, _c, sig in index.reads.get(proc, []))
+            nets.update(sig for _root, _c, sig in index.drives.get(proc, []))
+        self._fetch({clocks.base_id(n) for n in procs | nets})
+        super().__init__(self._proc_row, self._net_row)
+
+    def _fetch(self, ids: set[str]) -> None:
+        missing = {i for i in ids if i not in self._rows}
+        for chunk in _chunks(missing):
+            placeholders = ", ".join("?" for _ in chunk)
+            for nid, name, language, attrs in self._conn.execute(
+                f"SELECT id, name, language, attrs FROM nodes WHERE id IN ({placeholders})",
+                chunk,
+            ):
+                self._rows[nid] = (name, language, json.loads(attrs))
+        for i in missing:
+            self._rows.setdefault(i, None)
+
+    def _row(self, node_id: str) -> tuple[str, str, dict[str, Any]] | None:
+        if node_id not in self._rows:
+            self._fetch({node_id})
+        return self._rows[node_id]
+
+    def _proc_row(self, node_id: str) -> tuple[str, dict[str, Any]] | None:
+        row = self._row(node_id)
+        return None if row is None else (row[1], row[2])
+
+    def _net_row(self, node_id: str) -> tuple[str, dict[str, Any]] | None:
+        row = self._row(node_id)
+        return None if row is None else (row[0], row[2])
 
 
 # --------------------------------------------------------------------------- #

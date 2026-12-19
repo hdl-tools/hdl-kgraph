@@ -27,11 +27,39 @@ graphml|gexf|json`).
 
 ## Caveats — reports, not gates
 
-- **CDC findings are *suspects*, not violations** — synchronizers are not
-  recognized, so a proper 2-flop sync still shows up. An SDC `set_clock_groups
+- **CDC findings are *suspects*, not violations** — an SDC `set_clock_groups
   -asynchronous` or `set_false_path` covering a crossing marks it
   `declared_safe`, and the report partitions it out of the active list (a
   `cdc_suppressed_count` keeps it visible); everything else is worth reviewing.
+- **Each suspect is classified by its synchronizer (#190), never dropped.**
+  `synchronizer` is `null` or `{kind, stages, confidence, evidence}`, and
+  `unsynchronized_count` (next to `cdc_suspect_count`) counts the `null` ones
+  plus the unsafe kind; those are listed first, so the capped list leads with
+  what needs review. `query cdc` prints `sync=<kind>/<stages>@<confidence>` or
+  `UNSYNCHRONIZED` per crossing.
+
+  | kind | recognized when | counts as |
+  |---|---|---|
+  | `n_flop` | the reader copies the crossing net into a register (no operator, no non-constant select) that is copied into another register in the same domain, and so on; every register before the last feeds **only** the next stage. Stages chain within a process, across processes and through plain `assign` buffers (`stages` is the count, a lower bound for an array/vector that shifts into itself) | synchronized |
+  | `gray` | a multi-bit crossing into an n-flop synchronizer whose launching register is loaded from `b ^ (b >> 1)` (directly or through its combinational next-state), e.g. async-FIFO pointers | synchronized |
+  | `handshake` | a crossing the reader only *copies*, in a process whose condition reads (directly or through one combinational net) a control that another crossing from the same domain synchronized: the req/ack (mux-recirculation) scheme. That the data is held stable meanwhile is not checked | synchronized |
+  | `multi_bit_n_flop` | a multi-bit crossing (packed range, parametric width, non-scalar type) into an n-flop with no gray evidence: each bit resolves on its own cycle | **unsynchronized** |
+
+  `null` when the crossing net, or a register before the second stage, feeds
+  logic or a condition ("combinational logic between the flops", "first stage
+  read elsewhere"), or when logic or a mux sits between the launching
+  register and the crossing (it can glitch). **Confidence:** structural
+  evidence is the minimum of the CLOCKED_BY/READS/DRIVES edges it rests on
+  (a `` `ifdef `` both-branches read is 0.6). **Hints** — an `ASYNC_REG`-style
+  attribute (`(* ASYNC_REG = "TRUE" *)`, any `*sync*`/`*cdc*` attribute) on
+  a first-stage register, else a `*sync*` / `*meta*` / `*_ffN` name — are
+  used only when the structure is *inconclusive* (a first stage fanning out
+  to several flops; a VHDL process, for which no register-transfer facts are
+  recorded), never against a disqualifying structure, and are capped at
+  **0.6** with `stages: null`. Not recognized: data read out of an async
+  FIFO's memory (protected by the pointers), pulse/toggle synchronizers as
+  such (their single-bit leg is an `n_flop`), and a negedge/posedge pair of
+  one clock is treated as one domain.
 - **A module instantiated on more than one clock is analysed per instance.**
   Aliasing is name-level, so a module has one node per formal port shared by
   every instance of it; binding it to different actuals would merge those

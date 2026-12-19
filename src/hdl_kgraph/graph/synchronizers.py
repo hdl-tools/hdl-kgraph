@@ -1,0 +1,648 @@
+"""CDC synchronizer recognition (#190).
+
+:func:`hdl_kgraph.graph.clocks.cdc_crossings` reports every signal driven in
+one clock domain and read in another. Most of those, on a real design, already
+go through a proper synchronizer. This module **classifies** each crossing
+instead of dropping any, so a misclassified real bug stays visible: a suspect
+gains ``synchronizer: {kind, stages, confidence, evidence}`` or ``None``.
+
+It reads the same per-process edges as the crossing core (DRIVES / READS /
+CLOCKED_BY, per instance copy when #180 expanded a module) plus the
+register-transfer facts the SystemVerilog parser records on each PROCESS
+(``attrs["assigns"]``: ``[lhs, op, data roots, index roots]`` with ``op`` one
+of ``copy`` / ``gray`` / ``logic``, and ``attrs["cond_reads"]``: names read
+only in conditions, resets excluded). It is shared verbatim by the NetworkX and
+SQL paths, which differ only in how they look those facts up (:class:`Facts`).
+
+Recognized structure (evidence ``structure``; confidence = the minimum of the
+CLOCKED_BY / READS / DRIVES edges the chain rests on):
+
+* **N-flop** (``n_flop``): the reader process copies the crossing net into a
+  register (no operator, no non-constant select), that register is copied into
+  another register in the same domain, and so on. Each register before the last
+  must feed **only** the next stage: read by no other process and by no logic or
+  condition in its own process. A register that shifts into itself (an array or
+  vector shift register, ``sync_q[i] <= sync_q[i-1]``) counts as two stages; its
+  element-level fan-out cannot be seen at root granularity (documented limit).
+  Stages are chained through processes and through plain continuous-assign
+  buffers, up to :data:`MAX_SYNC_STAGES`.
+* **Gray** (``gray``): a multi-bit crossing into an n-flop synchronizer whose
+  source register is loaded from a binary-to-gray conversion (``b ^ (b >> 1)``,
+  in its own process or in the combinational next-state that feeds it). A
+  ``*gray*`` name alone is name evidence (capped).
+* **Multi-bit n-flop** (``multi_bit_n_flop``): a multi-bit crossing (a packed
+  range other than ``[k:k]``, a parametric width, a non-scalar type) into an
+  n-flop with no gray evidence. Each bit is synchronized, but the bits can
+  resolve in different cycles, so this counts as **unsynchronized**
+  (:func:`is_unsynchronized`).
+
+Disqualified (``None``, no hint can override): the crossing net, or a register
+before the second stage, is used in logic or in a condition — the
+"combinational logic between the flops" case.
+
+Hints (evidence ``attribute`` / ``name``, confidence capped at
+:data:`SYNC_HINT_CAP`, ``stages`` ``None``): only when the structure is
+*inconclusive*, not when it disqualifies — a first-stage register that fans out
+to several flops, or a process with no register-transfer facts (VHDL; the
+SystemVerilog facts are always recorded, so an SV process without them is a
+stale pre-#190 IR and gets no hint, which keeps a stale summary conservative).
+An ``ASYNC_REG``-style attribute (``(* ASYNC_REG = "TRUE" *)``, any
+``*sync*`` / ``*cdc*`` attribute) on a first-stage register, then a
+``*sync*`` / ``*meta*`` / ``*_ffN`` name.
+
+* **Handshake** (``handshake``, second pass): a crossing the reader only
+  *copies*, in a process whose condition reads — directly or through one
+  combinational net — a net another crossing from the same launch domain
+  synchronized into this one (req/ack, mux-recirculation). Stability of the
+  data while the control is in flight is a protocol property and is not
+  checked.
+
+Disqualifying also: logic or a mux between the launching register and the
+crossing net (it can glitch); see :meth:`_Classifier.source`.
+
+Not recognized: pulse/toggle synchronizers as such (their single-bit leg is an
+ordinary ``n_flop``), data read out of an async FIFO's memory (protected by the
+pointers), and the clock edge (a negedge/posedge pair of one clock is one
+domain here).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+#: Confidence cap for attribute- or name-only evidence.
+SYNC_HINT_CAP = 0.6
+#: Stages counted past this are not chased (the verdict is already ``n_flop``).
+MAX_SYNC_STAGES = 8
+#: Kinds that still count as unsynchronized (``unsynchronized_count``).
+UNSAFE_KINDS = frozenset({"multi_bit_n_flop"})
+
+_SYNC_NAME_RE = re.compile(r"sync|meta|_ff\d+(?:_|$)", re.IGNORECASE)
+_SYNC_ATTR_RE = re.compile(r"^async_reg$|sync|cdc", re.IGNORECASE)
+_GRAY_NAME_RE = re.compile(r"gr[ae]y|gry", re.IGNORECASE)
+_FALSE_VALUES = frozenset({"false", "0", "no", "off"})
+_HDL_WITH_FACTS = frozenset({"systemverilog", "verilog"})
+#: Type words that leave a net one bit wide (SV and VHDL).
+_SCALAR_WORDS = frozenset(
+    {
+        "input",
+        "output",
+        "inout",
+        "ref",
+        "var",
+        "logic",
+        "wire",
+        "reg",
+        "bit",
+        "signed",
+        "unsigned",
+        "tri",
+        "tri0",
+        "tri1",
+        "triand",
+        "trior",
+        "wand",
+        "wor",
+        "uwire",
+        "supply0",
+        "supply1",
+        "std_logic",
+        "std_ulogic",
+        "boolean",
+        "in",
+        "out",
+        "buffer",
+        "signal",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Synchronizer:
+    """A recognized synchronizer on a CDC suspect. ``stages`` is a lower bound
+    (``None`` for hint-only evidence)."""
+
+    kind: str
+    stages: int | None
+    confidence: float
+    evidence: str
+
+
+def is_unsynchronized(sync: Synchronizer | Mapping[str, Any] | None) -> bool:
+    """True for a suspect with no synchronizer, or an unsafe one."""
+    if sync is None:
+        return True
+    kind = sync["kind"] if isinstance(sync, Mapping) else sync.kind
+    return kind in UNSAFE_KINDS
+
+
+@dataclass(frozen=True)
+class ProcFacts:
+    """A PROCESS node's register-transfer facts (``assigns`` ``None`` = unknown)."""
+
+    language: str
+    assigns: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] | None
+    cond_reads: frozenset[str]
+
+
+@dataclass(frozen=True)
+class NetFacts:
+    name: str
+    type_text: str
+    attr_hints: tuple[str, ...]
+
+
+def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
+    raw = attrs.get("assigns")
+    assigns = (
+        None
+        if raw is None
+        else tuple((str(a[0]), str(a[1]), tuple(a[2]), tuple(a[3])) for a in raw)
+    )
+    return ProcFacts(
+        language=str(language or ""),
+        assigns=assigns,
+        cond_reads=frozenset(attrs.get("cond_reads") or ()),
+    )
+
+
+def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
+    attributes = attrs.get("attributes") or {}
+    hints = tuple(
+        sorted(
+            key
+            for key, value in attributes.items()
+            if _SYNC_ATTR_RE.search(key) and str(value).strip().lower() not in _FALSE_VALUES
+        )
+    )
+    return NetFacts(name=name, type_text=str(attrs.get("type_text") or ""), attr_hints=hints)
+
+
+def multi_bit(type_text: str) -> bool:
+    """Whether a declared type is wider than one bit (unknown counts as wide)."""
+    text = type_text.lower()
+    dims = re.findall(r"\[([^\]]*)\]", text)
+    if dims:
+        for dim in dims:
+            parts = dim.split(":")
+            if len(parts) != 2 or parts[0].strip() != parts[1].strip():
+                return True
+        return False
+    if "vector" in text or "(" in text:
+        return True
+    return not set(re.findall(r"[a-z_][a-z0-9_]*", text)) <= _SCALAR_WORDS
+
+
+class Facts(Protocol):
+    """Node lookups the classifier needs, by **real** node id."""
+
+    def proc(self, node_id: str) -> ProcFacts | None: ...
+    def net(self, node_id: str) -> NetFacts | None: ...
+
+
+class MappingFacts:
+    """:class:`Facts` over two lookups returning ``(language|name, attrs)``."""
+
+    def __init__(
+        self,
+        proc_of: Callable[[str], tuple[str, Mapping[str, Any]] | None],
+        net_of: Callable[[str], tuple[str, Mapping[str, Any]] | None],
+    ) -> None:
+        self._proc_of = proc_of
+        self._net_of = net_of
+        self._procs: dict[str, ProcFacts | None] = {}
+        self._nets: dict[str, NetFacts | None] = {}
+
+    def proc(self, node_id: str) -> ProcFacts | None:
+        if node_id not in self._procs:
+            row = self._proc_of(node_id)
+            self._procs[node_id] = None if row is None else proc_facts_from(*row)
+        return self._procs[node_id]
+
+    def net(self, node_id: str) -> NetFacts | None:
+        if node_id not in self._nets:
+            row = self._net_of(node_id)
+            self._nets[node_id] = None if row is None else net_facts_from(*row)
+        return self._nets[node_id]
+
+
+@dataclass
+class _Shape:
+    """One process's register-transfer graph, in alias-root space."""
+
+    edges: dict[str, set[str]]  # copy source root -> lhs roots
+    logic: set[str]  # roots used in logic, a non-constant select or a condition
+    cond: set[str]  # roots read in a condition (a subset of ``logic``)
+    gray_lhs: set[str]  # roots loaded from ``b ^ (b >> 1)``
+    logic_lhs: set[str]  # roots loaded from anything but a plain copy
+    copy_srcs: dict[str, set[str]]  # lhs root -> copy source roots
+    read_conf: dict[str, float]
+    drive_conf: dict[str, float]
+    drive_ids: dict[str, list[str]]  # lhs root -> driven net ids
+
+
+#: ``(stages, status, confidence)``; status ``ok`` (2+ stages), ``logic``
+#: (disqualified) or ``unknown`` (inconclusive).
+_Verdict = tuple[int, str, float]
+
+
+class _Classifier:
+    def __init__(
+        self,
+        index: Any,  # clocks.CdcIndex (kept untyped: clocks imports this module)
+        facts: Facts,
+        base_id: Callable[[str], str],
+    ) -> None:
+        self._ix = index
+        self._facts = facts
+        self._base = base_id
+        self._shapes: dict[str, _Shape | None] = {}
+        #: Final-stage nets (and their plain buffers) of the chain being walked.
+        self._finals: set[str] = set()
+        #: The walk reached an SV process with no transfer facts (a stale IR).
+        self._stale = False
+        #: (launch root, capture root) -> synchronized nets in the capture domain,
+        #: with that synchronizer's confidence; the handshake qualifiers.
+        self.sync_out: dict[tuple[str, str], dict[str, float]] = {}
+
+    # -- per-process shape -------------------------------------------------- #
+    def _name(self, node_id: str) -> str | None:
+        net = self._facts.net(self._base(node_id))
+        return None if net is None else net.name
+
+    def shape(self, proc: str) -> _Shape | None:
+        if proc not in self._shapes:
+            self._shapes[proc] = self._build_shape(proc)
+        return self._shapes[proc]
+
+    def _build_shape(self, proc: str) -> _Shape | None:
+        facts = self._facts.proc(self._base(proc))
+        if facts is None or facts.assigns is None:
+            return None
+        read_root: dict[str, str] = {}
+        drive_root: dict[str, str] = {}
+        read_conf: dict[str, float] = {}
+        drive_conf: dict[str, float] = {}
+        drive_ids: dict[str, list[str]] = {}
+        for root, conf, sig in self._ix.reads.get(proc, []):
+            name = self._name(sig)
+            if name is not None:
+                read_root.setdefault(name, root)
+            read_conf[root] = max(conf, read_conf.get(root, conf))
+        for root, conf, sig in self._ix.drives.get(proc, []):
+            name = self._name(sig)
+            if name is not None:
+                drive_root.setdefault(name, root)
+            drive_conf[root] = max(conf, drive_conf.get(root, conf))
+            ids = drive_ids.setdefault(root, [])
+            if sig not in ids:
+                ids.append(sig)
+
+        def root_of(name: str) -> str | None:
+            # Unresolved names (parameters, constants) are not nets.
+            return read_root.get(name) or drive_root.get(name)
+
+        edges: dict[str, set[str]] = {}
+        copy_srcs: dict[str, set[str]] = {}
+        logic: set[str] = set()
+        gray_lhs: set[str] = set()
+        logic_lhs: set[str] = set()
+        for lhs, op, data, index in facts.assigns:
+            lroot = drive_root.get(lhs)
+            if lroot is None:
+                continue
+            srcs = {r for r in map(root_of, data) if r is not None}
+            idx = {r for r in map(root_of, index) if r is not None}
+            if op == "copy" and not idx:
+                for src in srcs:
+                    edges.setdefault(src, set()).add(lroot)
+                copy_srcs.setdefault(lroot, set()).update(srcs)
+            else:
+                logic |= srcs | idx
+                logic_lhs.add(lroot)
+                if op == "gray" and not idx:
+                    gray_lhs.add(lroot)
+        cond = {r for r in map(root_of, facts.cond_reads) if r is not None}
+        logic |= cond
+        return _Shape(
+            edges, logic, cond, gray_lhs, logic_lhs, copy_srcs, read_conf, drive_conf, drive_ids
+        )
+
+    # -- the stage walk ----------------------------------------------------- #
+    def stage(self, src: str, proc: str, domain: str, acc: int, hops: int) -> _Verdict:
+        """Stages from *src* into *proc* (and onward), *acc* stages so far."""
+        held = self._ix.proc_domain.get(proc)
+        if held is None or held[0] != domain or hops > MAX_SYNC_STAGES:
+            return acc, "unknown", 1.0
+        shape = self.shape(proc)
+        if shape is None:
+            facts = self._facts.proc(self._base(proc))
+            self._stale = self._stale or facts is None or facts.language in _HDL_WITH_FACTS
+            return acc, "unknown", 1.0
+        if src in shape.logic:
+            return acc, "logic", 1.0
+        first = sorted(shape.edges.get(src, set()) - {src})
+        if not first:
+            return acc, "unknown", 1.0
+        conf = min(held[1], shape.read_conf.get(src, 1.0))
+        verdicts = [self._walk(x, proc, shape, domain, acc, frozenset(), hops) for x in first]
+        stages, status, vconf = _weakest(verdicts)
+        return stages, status, min(conf, vconf)
+
+    def _walk(
+        self,
+        reg: str,
+        proc: str,
+        shape: _Shape,
+        domain: str,
+        acc: int,
+        seen: frozenset[str],
+        hops: int,
+    ) -> _Verdict:
+        if reg in seen:
+            return acc, "unknown", 1.0
+        self_loop = reg in shape.edges.get(reg, ())
+        k = acc + (2 if self_loop else 1)
+        conf = shape.drive_conf.get(reg, 1.0)
+        succ = sorted(shape.edges.get(reg, set()) - {reg})
+        if not succ:
+            if self_loop:
+                # A shift register within one net: its elements are not
+                # distinguishable at root granularity, so stop here.
+                if k >= 2:
+                    self._add_final(reg, proc)
+                return k, ("ok" if k >= 2 else "unknown"), conf
+            stages, status, vconf = self._continue(reg, proc, reg in shape.logic, domain, k, hops)
+            return stages, status, min(conf, vconf)
+        # An intermediate stage must feed only the next one.
+        if reg in shape.logic:
+            return k, "logic", conf
+        if not self_loop and any(r != proc for r in self._ix.readers.get(reg, [])):
+            return k, "logic", conf
+        verdicts = [self._walk(y, proc, shape, domain, k, seen | {reg}, hops) for y in succ]
+        stages, status, vconf = _weakest(verdicts)
+        return stages, status, min(conf, vconf)
+
+    def _continue(
+        self, reg: str, owner: str, used_in_logic: bool, domain: str, k: int, hops: int
+    ) -> _Verdict:
+        """The last register of a process: does a further stage follow it?"""
+        if k >= 2:
+            self._add_final(reg, owner)
+        if k >= MAX_SYNC_STAGES or hops >= MAX_SYNC_STAGES:
+            return k, ("ok" if k >= 2 else "unknown"), 1.0
+        readers = [r for r in self._ix.readers.get(reg, []) if r != owner]
+        stages: list[str] = []
+        buffers: list[str] = []
+        logic = used_in_logic
+        for reader in readers:
+            held = self._ix.proc_domain.get(reader)
+            if held is not None:
+                if held[0] == domain:
+                    stages.append(reader)
+                continue  # another domain: a further crossing, reported on its own
+            if reader in self._ix.ambiguous:
+                continue
+            shape = self.shape(reader)
+            if shape is not None and reg not in shape.logic and shape.edges.get(reg):
+                buffers.append(reader)
+            else:
+                logic = True
+        sole = len(readers) == 1 and not used_in_logic
+        nxt: _Verdict | None = None
+        if sole and stages:
+            nxt = self.stage(reg, stages[0], domain, k, hops + 1)
+        elif sole and buffers:
+            buf = buffers[0]
+            shape = self.shape(buf)
+            assert shape is not None
+            targets = sorted(shape.edges.get(reg, set()) - {reg})
+            nxt = _weakest(
+                [
+                    _with_conf(
+                        self._continue(t, buf, t in shape.logic, domain, k, hops + 1),
+                        min(shape.read_conf.get(reg, 1.0), shape.drive_conf.get(t, 1.0)),
+                    )
+                    for t in targets
+                ]
+            )
+        if k >= 2:
+            # Already synchronized; a further clean stage only adds to the count.
+            if nxt is not None and nxt[1] == "ok" and nxt[0] > k:
+                return nxt
+            return k, "ok", 1.0
+        if logic:
+            return k, "logic", 1.0
+        if nxt is not None:
+            return nxt
+        return k, "unknown", 1.0
+
+    def _add_final(self, reg: str, owner: str) -> None:
+        """Record a synchronized net and the plain buffers it feeds directly."""
+        self._finals.add(reg)
+        for reader in self._ix.readers.get(reg, []):
+            if reader == owner or reader in self._ix.proc_domain or reader in self._ix.ambiguous:
+                continue
+            shape = self.shape(reader)
+            if shape is not None and reg not in shape.logic:
+                self._finals |= shape.edges.get(reg, set()) - {reg}
+
+    def handshake(self, sig: str, proc: str, launch: str, capture: str) -> Synchronizer | None:
+        """Data captured under a synchronized control from its own domain.
+
+        The reader copies *sig* (never uses it in logic) in a process whose
+        condition reads — directly, or through one combinational process — a
+        net another crossing from *launch* synchronized into *capture*: the
+        req/ack (mux-recirculation) scheme. That the data is held stable while
+        the control is in flight is a protocol property this does not check.
+        """
+        held = self._ix.proc_domain.get(proc)
+        shape = self.shape(proc)
+        qualifiers = self.sync_out.get((launch, capture))
+        if held is None or shape is None or not qualifiers:
+            return None
+        if sig in shape.logic or not shape.edges.get(sig):
+            return None
+        best: float | None = None
+        for cond in sorted(shape.cond):
+            if cond in qualifiers:
+                best = max(best or 0.0, qualifiers[cond])
+                continue
+            for comb in self._ix.drivers.get(cond, []):
+                if comb in self._ix.proc_domain or comb in self._ix.ambiguous:
+                    continue
+                for root, _conf, _sig in self._ix.reads.get(comb, []):
+                    if root in qualifiers:
+                        best = max(best or 0.0, qualifiers[root])
+        if best is None:
+            return None
+        conf = min(held[1], shape.read_conf.get(sig, 1.0), best)
+        return Synchronizer("handshake", None, conf, "structure")
+
+    # -- gray source and hints ---------------------------------------------- #
+    def gray(self, sig: str, driver: str) -> tuple[str, float] | None:
+        """Gray-code evidence for the crossing net *sig* launched by *driver*."""
+        held = self._ix.proc_domain.get(driver)
+        shape = self.shape(driver)
+        if held is not None and shape is not None:
+            dconf = min(held[1], shape.drive_conf.get(sig, 1.0))
+            if sig in shape.gray_lhs:
+                return "structure", dconf
+            for src in sorted(shape.copy_srcs.get(sig, set())):
+                for comb in self._ix.drivers.get(src, []):
+                    if comb in self._ix.proc_domain:
+                        continue  # the conversion must be the next-state logic
+                    cshape = self.shape(comb)
+                    if cshape is not None and src in cshape.gray_lhs:
+                        return "structure", min(
+                            dconf,
+                            shape.read_conf.get(src, 1.0),
+                            cshape.drive_conf.get(src, 1.0),
+                        )
+        names = [self._name(sig)]
+        if shape is not None:
+            names += [
+                self._name(i)
+                for src in sorted(shape.copy_srcs.get(sig, set()))
+                for i in shape.drive_ids.get(src, [])
+            ]
+        if any(n and _GRAY_NAME_RE.search(n) for n in names):
+            return "name", SYNC_HINT_CAP
+        return None
+
+    def hint(self, sig: str, proc: str) -> str | None:
+        """Attribute / name evidence on the first-stage registers (inconclusive only)."""
+        shape = self.shape(proc)
+        if shape is not None:
+            regs = sorted(shape.edges.get(sig, set()) - {sig})
+            ids = [i for r in regs for i in shape.drive_ids.get(r, [])]
+        else:
+            facts = self._facts.proc(self._base(proc))
+            if facts is None or facts.language in _HDL_WITH_FACTS:
+                return None  # a stale SV IR: no facts means no verdict
+            ids = [sig_id for _root, _c, sig_id in self._ix.drives.get(proc, [])]
+        nets = [n for n in (self._facts.net(self._base(i)) for i in ids) if n is not None]
+        if any(n.attr_hints for n in nets):
+            return "attribute"
+        if any(_SYNC_NAME_RE.search(n.name) for n in nets):
+            return "name"
+        return None
+
+    def source(self, sig: str, driver: str) -> str | None:
+        """The net *driver* registers that *sig* is a plain buffered copy of.
+
+        A crossing reported on a combinational buffer of the launching
+        register (``assign stage0_d = d_i``) carries that register's width
+        and gray encoding; follow plain copies back, a few levels, to it.
+        ``None`` when *sig* is not such a copy: combinational logic (an
+        operator, a mux, a condition) sits between the launching register and
+        the crossing, and that can glitch.
+        """
+        if driver in self._ix.drivers.get(sig, []):
+            return sig
+        found: set[str] = set()
+        frontier, seen = {sig}, {sig}
+        for _ in range(4):
+            nxt: set[str] = set()
+            for net in sorted(frontier):
+                for proc in self._ix.drivers.get(net, []):
+                    if proc == driver:
+                        found.add(net)
+                        continue
+                    if proc in self._ix.proc_domain or proc in self._ix.ambiguous:
+                        return None  # another register drives it too
+                    shape = self.shape(proc)
+                    if shape is None or net in shape.logic_lhs or shape.cond:
+                        return None
+                    nxt |= shape.copy_srcs.get(net, set()) - seen
+            seen |= nxt
+            frontier = nxt
+        return next(iter(found)) if len(found) == 1 else None
+
+    def classify(self, crossing: tuple[str, str, str, str, str, float]) -> Synchronizer | None:
+        sig, driver, launch, proc, capture, cconf = crossing
+        self._finals = set()
+        self._stale = False
+        stages, status, conf = self.stage(sig, proc, capture, 0, 0)
+        sync = self._classify(sig, driver, proc, stages, status, conf, cconf)
+        if sync is not None and not is_unsynchronized(sync) and sync.kind != "handshake":
+            out = self.sync_out.setdefault((launch, capture), {})
+            for net in self._finals:
+                out[net] = max(out.get(net, 0.0), sync.confidence)
+        return sync
+
+    def _classify(
+        self,
+        sig: str,
+        driver: str,
+        proc: str,
+        stages: int,
+        status: str,
+        conf: float,
+        cconf: float,
+    ) -> Synchronizer | None:
+        if status == "logic":
+            return None
+        src = self.source(sig, driver)
+        if src is None:
+            # Combinational logic between the launching register and the
+            # synchronizer can glitch: not a clean synchronizer.
+            return None
+        sig = src
+        net = self._facts.net(self._base(sig))
+        wide = True if net is None else multi_bit(net.type_text)
+        if status == "ok":
+            if not wide:
+                return Synchronizer("n_flop", stages, conf, "structure")
+            gray = self.gray(sig, driver)
+            if gray is None:
+                return Synchronizer("multi_bit_n_flop", stages, conf, "structure")
+            evidence, gconf = gray
+            return Synchronizer("gray", stages, min(conf, gconf), evidence)
+        # A stale (pre-#190) SV IR anywhere on the walk: no hint either, so an
+        # old IR never reads as more synchronized than a fresh build would.
+        hint = None if self._stale else self.hint(sig, proc)
+        if hint is None:
+            return None
+        kind = "n_flop"
+        if wide:
+            kind = "gray" if self.gray(sig, driver) is not None else "multi_bit_n_flop"
+        return Synchronizer(kind, None, min(cconf, SYNC_HINT_CAP), hint)
+
+
+def _with_conf(verdict: _Verdict, conf: float) -> _Verdict:
+    return verdict[0], verdict[1], min(verdict[2], conf)
+
+
+def _weakest(verdicts: Iterable[_Verdict]) -> _Verdict:
+    """Branches of one chain: the weakest decides (logic > unknown > ok)."""
+    items = list(verdicts)
+    if not items:
+        return 0, "unknown", 1.0
+    stages = min(v[0] for v in items)
+    conf = min(v[2] for v in items)
+    statuses = {v[1] for v in items}
+    status = "logic" if "logic" in statuses else "unknown" if "unknown" in statuses else "ok"
+    return stages, status, conf
+
+
+def classify_crossings(
+    index: Any,
+    crossings: Iterable[tuple[str, str, str, str, str, float]],
+    facts: Facts,
+    base_id: Callable[[str], str],
+) -> list[Synchronizer | None]:
+    """One :class:`Synchronizer` (or ``None``) per crossing, in order."""
+    crossings = list(crossings)
+    classifier = _Classifier(index, facts, base_id)
+    syncs = [classifier.classify(c) for c in crossings]
+    # Second pass: data qualified by a control the first pass synchronized.
+    return [
+        sync
+        if sync is not None and not is_unsynchronized(sync)
+        else classifier.handshake(c[0], c[3], c[2], c[4]) or sync
+        for c, sync in zip(crossings, syncs, strict=True)
+    ]
