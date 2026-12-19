@@ -356,17 +356,18 @@ def test_ordinary_hierarchy_is_not_flagged(graph) -> None:
     assert not any(d.collapsed for d in clocks.clock_domains(graph))
 
 
-def test_reset_groups_collapse_the_same_way(fixtures_dir: Path) -> None:
-    """Resets alias through the same shared formals, so they collapse too.
+def test_reset_groups_resolve_the_same_way(fixtures_dir: Path) -> None:
+    """Resets alias through the same shared formals, so they collapse too —
+    and are resolved per instance like clocks (#201, ``test_reset_tree.py``).
 
     The clock in this fixture is bound to the same actual by both instances,
     so it must stay unflagged — the marking is per net, not per module.
     """
     g = _sv_graph(fixtures_dir, "multi_instance_reset.sv")
 
-    (group,) = clocks.reset_tree(g)
-    assert group.reset_names == ["a_rst_n_i", "b_rst_n_i"]
-    assert group.collapsed is True
+    groups = clocks.reset_tree(g)
+    assert [r.reset_names[0] for r in groups] == ["por_rst_n", "soft_rst_n"]
+    assert [r.collapsed for r in groups] == [False, False]
     assert [d.collapsed for d in clocks.clock_domains(g)] == [False]
 
 

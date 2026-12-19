@@ -198,8 +198,22 @@ graphml|gexf|json`).
     4096 instance paths or 16 levels — in practice a recursive
     instantiation, whose generate condition the syntactic tier does not
     evaluate. `"complete"` means every collapse site was resolved.
-  - Reset groups (`query reset-tree`) are **not** expanded: a reset merged
-    the same way still carries the `collapsed` flag.
+  - **Reset groups** (`query reset-tree`, #201) go through the same
+    resolution, with the `RESETS` targets as the roots: a module instantiated
+    on two resets is analysed per instance, a testbench tying two reset ports
+    does not merge the real top's resets, and a whole-net `assign rst_o =
+    rst_i;` joins its two nets when one of them is on a reset path (not in an
+    `if`/`case` generate branch, an `` `ifdef `` alternative, or a module only
+    instantiated in one; a copy on a reset path never merges clocks, which
+    have their own view). Each group lists real `process_ids` (a per-instance
+    copy of a process is reported as the process); a group is headed by the
+    net it resolved to. A reset net *declared inside* a module analysed per
+    instance is one group per instance path; copies that report identically
+    are one entry with `instance_count` and up to 4 `instances`, as for clock
+    domains (0 and `[]` for an ordinary net). What the expansion cannot
+    separate keeps the `collapsed` flag. The text report adds a `declared:`
+    line when several groups share a name (`rst_n` under each testbench) or
+    the group lists instances.
 - **Power domains** (`query power-domains`, UPF M10) list each
   `create_power_domain` with its resolved element instances and its
   isolation/retention strategies — the power-intent analogue of the
@@ -227,7 +241,8 @@ graphml|gexf|json`).
   elaborated instances, `depth`. Relations between siblings of one top:
   `connected` (their port bindings reference the same parent data net),
   `shared_clock` / `shared_reset` (the same parent net, classified as a clock
-  or reset by the clock report's net-alias root), and `shared_protocol` (both
+  or reset by its alias root in the clock / reset report's resolved aliasing,
+  #201 — per instance, copies followed; a clock wins), and `shared_protocol` (both
   units speak the same protocol family). `weight` is the number of shared nets
   or families; each piece of evidence takes the **min** confidence of the edges
   it comes from (a named binding 1.0, a `.*` binding capped at 0.8, protocols

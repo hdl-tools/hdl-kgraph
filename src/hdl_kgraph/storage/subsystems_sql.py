@@ -21,9 +21,9 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from hdl_kgraph.graph import clocks, subsystems
+from hdl_kgraph.graph import subsystems
 from hdl_kgraph.schema import EdgeKind, NodeKind
-from hdl_kgraph.storage.summaries import _alias_pairs, _chunks
+from hdl_kgraph.storage.summaries import _chunks, clock_view_sql, reset_view_sql
 
 
 def subsystem_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -113,21 +113,8 @@ def subsystem_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
         for inst, net, name, conf, port in raw
     ]
 
-    uf = clocks.alias_uf(_alias_pairs(conn))
-    clock_roots = {
-        uf.find(dst)
-        for (dst,) in conn.execute(
-            "SELECT DISTINCT dst FROM edges WHERE kind = ?", (EdgeKind.CLOCKED_BY.value,)
-        )
-    }
-    reset_roots = {
-        uf.find(dst)
-        for (dst,) in conn.execute(
-            "SELECT DISTINCT dst FROM edges WHERE kind = ?", (EdgeKind.RESETS.value,)
-        )
-    }
     facts.net_class = subsystems.classify_nets(
-        {b[1] for b in facts.bindings}, uf, clock_roots, reset_roots
+        {b[1] for b in facts.bindings}, clock_view_sql(conn), reset_view_sql(conn)[0]
     )
 
     for chunk in _chunks({c[3] for c in facts.children}):

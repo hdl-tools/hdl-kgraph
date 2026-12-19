@@ -68,6 +68,83 @@ def _domain_scope(graph: nx.MultiDiGraph, clock_id: str) -> dict[str, Any]:
 MAX_GROUP_INSTANCES = 4
 
 
+def merge_instances(rows: Iterable[tuple[dict[str, Any], str | None]]) -> list[dict[str, Any]]:
+    """Merge per-instance copies that report identically (#193, #201).
+
+    *rows* is ``(entry, instance)``; *instance* is ``None`` for an ordinary
+    entry, which is never merged. Copies equal but for ``min_confidence``
+    become one entry with the lowest confidence, ``instance_count`` and up to
+    :data:`MAX_GROUP_INSTANCES` ``instances`` (:func:`clocks.diverse_paths`).
+    Unsorted; callers sort with their own total key.
+    """
+    groups: dict[str, tuple[dict[str, Any], list[str]]] = {}
+    for n, (entry, instance) in enumerate(rows):
+        if instance is None:
+            groups[f"real:{n}"] = (entry, [])
+            continue
+        key = json.dumps({**entry, "min_confidence": None})
+        held = groups.get(key)
+        if held is None:
+            groups[key] = (dict(entry), [instance])
+            continue
+        held[0]["min_confidence"] = min(held[0]["min_confidence"], entry["min_confidence"])
+        held[1].append(instance)
+    return [
+        {
+            **entry,
+            "instance_count": len(paths),
+            "instances": clocks.diverse_paths(dict.fromkeys(paths, 0), MAX_GROUP_INSTANCES),
+        }
+        for entry, paths in groups.values()
+    ]
+
+
+def shape_reset_groups(
+    groups: Iterable[clocks.ResetGroup],
+    qual_of: Callable[[str], str],
+    name_of: Callable[[str], str],
+) -> list[dict[str, Any]]:
+    """The ``reset-tree`` payload: one entry per reset net (#201).
+
+    Keys keep the :class:`~hdl_kgraph.graph.clocks.ResetGroup` field order,
+    then ``instance_count`` / ``instances`` (appended). A reset net declared
+    inside a module analysed per instance is one group per instance path in
+    the analysis; the copies that report identically (same names, processes,
+    flavour, collapse flag) are merged as for clock domains
+    (:func:`merge_instances`). ``process_ids`` are always real node ids. An
+    ordinary group has ``instance_count`` 0. Shared by the NetworkX and SQL
+    paths; the sort is total.
+    """
+    rows = (
+        (
+            {
+                "reset_id": g.reset_id,
+                "reset_names": g.reset_names,
+                "is_async": g.is_async,
+                "process_ids": g.process_ids,
+                "min_confidence": g.min_confidence,
+                "collapsed": g.collapsed,
+            },
+            _instance_of(g.root_id or g.reset_id, qual_of, name_of),
+        )
+        for g in groups
+    )
+    return sorted(
+        merge_instances(rows),
+        key=lambda r: (r["reset_names"][0], r["reset_id"], r["instances"], json.dumps(r)),
+    )
+
+
+def reset_summary(graph: nx.MultiDiGraph) -> list[dict[str, Any]]:
+    """The ``reset-tree`` payload from a materialised graph; SQL twin
+    ``storage.summaries.reset_summary_sql``."""
+    return shape_reset_groups(
+        clocks.reset_tree(graph),
+        lambda n: _node_label(graph, n),
+        lambda n: _node_name(graph, n),
+    )
+
+
 def group_domains(rows: Iterable[tuple[dict[str, Any], str | None]]) -> list[dict[str, Any]]:
     """The ``domains`` payload: one entry per clock net *declaration* (#193).
 
@@ -86,28 +163,8 @@ def group_domains(rows: Iterable[tuple[dict[str, Any], str | None]]) -> list[dic
     Shared by both payload builders, so the NetworkX and SQL paths cannot
     drift; the sort is total (every field is a key).
     """
-    groups: dict[str, tuple[dict[str, Any], list[str]]] = {}
-    for n, (entry, instance) in enumerate(rows):
-        if instance is None:
-            groups[f"real:{n}"] = (entry, [])
-            continue
-        key = json.dumps({**entry, "min_confidence": None})
-        held = groups.get(key)
-        if held is None:
-            groups[key] = (dict(entry), [instance])
-            continue
-        held[0]["min_confidence"] = min(held[0]["min_confidence"], entry["min_confidence"])
-        held[1].append(instance)
-    out = [
-        {
-            **entry,
-            "instance_count": len(paths),
-            "instances": clocks.diverse_paths(dict.fromkeys(paths, 0), MAX_GROUP_INSTANCES),
-        }
-        for entry, paths in groups.values()
-    ]
     return sorted(
-        out,
+        merge_instances(rows),
         key=lambda d: (
             str(d["clock"]),
             d["qualified_name"] or "",

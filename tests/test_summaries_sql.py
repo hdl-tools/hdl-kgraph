@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from hdl_kgraph.graph import clocks, summary
+from hdl_kgraph.graph import summary
 from hdl_kgraph.pipeline import BuildOptions, default_db_path, run_build
 from hdl_kgraph.storage.query import GraphQuery
 from hdl_kgraph.storage.sqlite_store import SqliteStore
@@ -81,6 +81,13 @@ _FIXTURE_SETS = [
     ["cdc_reuse.sv", "cdc_reuse_extra.sv", "cdc_reuse_tb.sv"],
     ["cdc_reuse.sv", "cdc_reuse_tb_fifo.sv"],
     ["cdc_reuse.sv", "cdc_multi_top.sv", "cdc_branch_sync.sv"],
+    # #201: resets resolved per instance (a reset local to an expanded module
+    # too), a reset buffer, conditional reset copies, a testbench tying two
+    # resets, and a pad buffer on both a clock and a reset.
+    ["multi_instance_reset_sync.sv", "multi_instance_reset.sv"],
+    ["reset_assign_buffer.sv", "reset_assign_cond.sv"],
+    ["multi_top_tied_resets.sv", "multi_top_tied_clocks.sv"],
+    ["subsystems_pad_buffers.sv", "cdc_multi_top.sv"],
     # #203: why a crossing is unsynchronized (logic before the synchronizer,
     # a single flop), next to the other reason codes.
     ["cdc_unsync_reason.sv"],
@@ -197,7 +204,7 @@ def test_sql_reset_summary_matches_oracle(
 ) -> None:
     db = _build(tmp_path, fixtures_dir, names)
     graph, _f, _m = SqliteStore(db).load()
-    oracle = summary.jsonable(clocks.reset_tree(graph))
+    oracle = summary.reset_summary(graph)
     with SqliteStore(db)._connect() as conn:
         sql = reset_summary_sql(conn)
     assert sql == oracle  # byte-identical reset groups (alias-merged), via SQL

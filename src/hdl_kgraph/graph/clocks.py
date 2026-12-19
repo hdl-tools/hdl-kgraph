@@ -82,6 +82,11 @@ Everything here is name-level and evidence-scored — no elaboration:
   the "ambiguous" multi-domain *process* skipped just below.
 * **Reset tree.** RESETS edges grouped by alias-root: which nets reset which
   processes, async (1.0, from edge sensitivity) vs name-heuristic (0.4).
+  Since #201 the reset aliasing is resolved exactly like the clock aliasing,
+  through :func:`alias_view` with the RESETS targets as roots
+  (:func:`reset_view`): collapses, the per-top check, the per-instance
+  expansion and the whole-net copies on *reset* paths. The two views are
+  separate, so a reset copy never merges clocks and vice versa.
 """
 
 from __future__ import annotations
@@ -142,8 +147,13 @@ class ResetGroup:
     min_confidence: float = 1.0
     #: Appended last so the field order the payload's key order mirrors stays
     #: stable. Same fault as :attr:`ClockDomain.collapsed` (#176): this group
-    #: merges reset nets only a shared formal port connects.
+    #: merges reset nets only a shared formal port connects, and the
+    #: per-instance expansion (#180, #201) could not separate them.
     collapsed: bool = False
+    #: The alias-root as analysed: a per-instance copy id when the reset net
+    #: lives inside a module expanded per instance (#201), else equal to
+    #: :attr:`reset_id`. Not part of the payload; it names the instance path.
+    root_id: str = ""
 
 
 @dataclass
@@ -314,7 +324,8 @@ def clock_copies(
     """Union into *uf* the copies that lie on a clock path; returns them (#198).
 
     A copy is followed only when one of its nets is (already, or through an
-    earlier copy) aliased with a CLOCKED_BY target in *clock_nets*: a chain
+    earlier copy) aliased with a target in *clock_nets* — the CLOCKED_BY
+    targets, or the RESETS targets for the reset view (#201): a chain
     ``assign a = b; assign clk = a;`` is followed to ``b``, but a data copy
     never merges two data nets, so the CDC report on data is unchanged. The
     result is the closure, independent of the order of *copies*.
@@ -801,6 +812,10 @@ class AliasView:
     #: alias-root -> min confidence of the whole-net assigns (#198) merged into
     #: it; caps that domain's ``min_confidence``. Absent = no assign followed.
     copy_conf: dict[str, float] = field(default_factory=dict)
+    #: The alias-roots of the analysed targets (CLOCKED_BY for clocks, RESETS
+    #: for resets), every per-instance copy included: "is this net a clock /
+    #: reset net" in the resolved view (``subsystems``, #201).
+    target_roots: set[str] = field(default_factory=set)
 
     def find(self, node_id: str) -> str:
         return self.uf.find(node_id)
@@ -839,7 +854,9 @@ def alias_view(
 ) -> AliasView:
     """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
 
-    *clocked* is every CLOCKED_BY ``(src, dst)``. *hierarchy* is only called
+    *clocked* is every CLOCKED_BY ``(src, dst)`` — or every RESETS edge for
+    :func:`reset_view` (#201): the dsts are the roots the collapses, the
+    expansion and the copy following are judged against. *hierarchy* is only called
     when something collapsed, so a design without the pattern pays nothing.
     *copies* are the whole-net continuous assigns (#198); those on a clock path
     alias their two nets (:func:`clock_copies`), corroborate a collapse
@@ -869,7 +886,12 @@ def alias_view(
         if collapses:
             ctx = instance_contexts(collapses, bindings, h)
     if ctx is None:
-        return AliasView(uf, collapses, copy_conf=_copy_conf(uf, local, taken))
+        return AliasView(
+            uf,
+            collapses,
+            copy_conf=_copy_conf(uf, local, taken),
+            target_roots={uf.find(dst) for _src, dst in clocked},
+        )
     harmful = {site.formal_id for sites in collapses.values() for site in sites}
     pairs = ctx.pairs(bindings)
     uf = alias_uf(pairs)
@@ -882,7 +904,7 @@ def alias_view(
         for root, sites in alias_collapses(pairs, uf, roots, taken).items()
         if (kept := [site for site in sites if site.formal_id in harmful])
     }
-    return AliasView(uf, remaining, ctx, _copy_conf(uf, local, taken))
+    return AliasView(uf, remaining, ctx, _copy_conf(uf, local, taken), roots)
 
 
 def _copy_conf(
@@ -1498,34 +1520,95 @@ def clock_domains(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[Clo
     )
 
 
-def reset_tree(g: nx.MultiDiGraph) -> list[ResetGroup]:
+def reset_view(g: nx.MultiDiGraph) -> AliasView:
+    """:func:`alias_view` with the RESETS targets as roots (#201).
+
+    The same machinery as :func:`clock_view`: collapse detection (#176), the
+    per-top coexistence check, the per-instance expansion (#180), and the
+    whole-net assigns that lie on a *reset* path (#198), with the same
+    ``if``/``case`` generate and `` `ifdef `` exclusions. Clock and reset
+    aliasing are separate views: a copy on a reset path never merges clocks.
+    """
+    return alias_view(
+        alias_bindings(g),
+        [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
+        lambda: GraphHierarchy(g),
+        assign_copies(g),
+    )
+
+
+#: ``(process, reset net, confidence, is_async)`` — one RESETS edge.
+ResetEdge = tuple[str, str, float, bool]
+
+
+def build_reset_groups(
+    view: AliasView, resets: Iterable[ResetEdge], name_of: Callable[[str], str]
+) -> list[ResetGroup]:
+    """The reset groups from every RESETS edge, through :func:`reset_view`.
+
+    Shared by :func:`reset_tree` and the SQL twin. Mirrors
+    :func:`build_domains`: an edge of a module analysed per instance is copied
+    per instance path, so a module instantiated on two resets puts each copy
+    of its processes in the group of the reset *that instance* binds. Ids are
+    reported as real nodes (:func:`base_id`); a copy's confidence is capped by
+    the CONNECTS bindings of its path and by the reset-path copies merged into
+    its group. A group still resting on a shared formal is ``collapsed``.
+    """
+    names: dict[str, set[str]] = {}
+    contextual: set[str] = set()
+    procs: dict[str, set[str]] = {}
+    is_async: dict[str, bool] = {}
+    min_conf: dict[str, float] = {}
+    for src, reset, conf, flag in resets:
+        for proc, net, c in view.expand_edges([(src, reset, conf)], cap=True):
+            root = view.find(net)
+            names.setdefault(root, set()).add(name_of(base_id(net)))
+            if ctx_path(net) is not None or ctx_path(root) is not None:
+                contextual.add(root)
+            procs.setdefault(root, set()).add(base_id(proc))
+            is_async[root] = is_async.get(root, False) or flag
+            min_conf[root] = min(min_conf.get(root, 1.0), c, view.copy_conf.get(root, 1.0))
+    groups: list[ResetGroup] = []
+    for root, nameset in sorted(names.items()):
+        aliases = sorted(nameset)
+        if root in contextual:
+            # As for clocks (#180): a copy contributes its formal name, an
+            # alias in one instance only; lead with the net it resolved to.
+            head = name_of(base_id(root))
+            aliases = [head, *(n for n in aliases if n != head)]
+        groups.append(
+            ResetGroup(
+                reset_id=base_id(root),
+                reset_names=aliases,
+                is_async=is_async[root],
+                process_ids=sorted(procs[root]),
+                min_confidence=min_conf[root],
+                collapsed=bool(view.collapses.get(root)),
+                root_id=root,
+            )
+        )
+    return sorted(groups, key=lambda r: (r.reset_names[0], r.root_id))
+
+
+def reset_tree(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[ResetGroup]:
     """RESETS edges grouped by canonical reset net.
 
     Reset nets alias through the same shared formal ports as clocks, so a
-    module instantiated on two different resets over-merges its groups exactly
-    as #176 describes; such a group is flagged ``collapsed``. The harm is
-    smaller than for CDC — an over-merged group is visibly wrong, whereas a
-    zero crossing count reads as a clean design — but the two reports should
-    not disagree about whether the aliasing can be trusted.
+    module instantiated on two different resets would over-merge its groups
+    exactly as #176 describes. Since #201 resets run through the clocks'
+    resolution (:func:`reset_view`): such a module is analysed per instance,
+    and a whole-net ``assign rst_o = rst_i;`` on a reset path joins the two
+    nets. A group the expansion could not separate stays ``collapsed``.
     """
-    pairs = alias_pairs(g)
-    uf = alias_uf(pairs)
-    groups: dict[str, ResetGroup] = {}
-    names: dict[str, set[str]] = {}
-    for src, reset, data in _edges(g, EdgeKind.RESETS):
-        root = uf.find(reset)
-        group = groups.setdefault(root, ResetGroup(reset_id=root, reset_names=[], is_async=False))
-        names.setdefault(root, set()).add(g.nodes[reset]["name"])
-        if src not in group.process_ids:
-            group.process_ids.append(src)
-        group.is_async = group.is_async or bool(data["attrs"].get("is_async"))
-        group.min_confidence = min(group.min_confidence, data["confidence"])
-    for root in alias_collapses(pairs, uf, set(groups)):
-        groups[root].collapsed = True
-    for group in groups.values():
-        group.reset_names = sorted(names[group.reset_id])
-        group.process_ids.sort()
-    return sorted(groups.values(), key=lambda r: r.reset_names[0])
+    view = view or reset_view(g)
+    return build_reset_groups(
+        view,
+        [
+            (u, v, d["confidence"], bool(d["attrs"].get("is_async")))
+            for u, v, d in _edges(g, EdgeKind.RESETS)
+        ],
+        lambda n: g.nodes[n]["name"],
+    )
 
 
 #: ``(signal, driver, driver_root, reader, reader_root, confidence)``.
