@@ -9,6 +9,44 @@ the major version, and schema changes ship with a migration.
 
 ## [Unreleased]
 
+### Changed
+
+- **Compact `clock_domains` output (#193).** A module analysed per instance
+  path (#180) listed every crossing and every internal clock once per path,
+  so one SoC under four tops was reported four times and the first 50 suspects
+  covered 13 signals. The report is now grouped by site: each `cdc_suspects`
+  entry is one distinct crossing with `occurrence_count` and the first few
+  `instances` it occurs at, its domains named by its `scope` module's own
+  clock nets (`cdc_gray_fifo` `wr_clk_i -> rd_clk_i`, whatever top-level clocks
+  drive them; absolute names and `scope: null` outside per-instance modules);
+  each `domains` entry is one clock-net declaration (`qualified_name`
+  `soc_top.core_clk`) with its copies in `instance_count` / `instances`.
+  Adding a top that instantiates the same design adds occurrences, not
+  entries. Counts stay per occurrence (`cdc_suspect_count`,
+  `unsynchronized_count`); `cdc_group_count`, `unsynchronized_group_count`
+  and `domain_instance_count` are new, `cdc_site_count` is unchanged.
+  `instance_contexts` now lists 4 paths per module (was 8; the count is
+  exact). The per-entry `driver_instance` / `reader_instance` fields are
+  replaced by `instances`.
+- **`` `ifdef `` alternatives of a synchronized crossing are not counted as
+  unsynchronized (#193).** With no defines both branches are kept; a crossing
+  whose signal, driver or reader comes from the non-selected branch now carries
+  `conditional: {"alternative": kind | null}`. When the selected branch
+  synchronizes the same crossing (same driver and domains, and the same signal
+  or the same reader), `alternative` names that synchronizer and the crossing
+  is left out of `unsynchronized_count` (`conditional_excluded_count`). The
+  evidence is the preprocessor's branch stamp, not a macro name; with explicit
+  defines nothing changes. `query cdc`, `mental_model`, `analyze` and the
+  `review` digest report the new counts.
+- On the validation SoC (`claude_verilog_test@4f243795`, regime A, no
+  defines): 182 → 88 domain entries, 610 suspects at 57 sites listed as 58
+  entries (was 610), `unsynchronized_count` 407 → 175 (232 `` `ifdef ``
+  alternatives left out), and the `bench context` clock-domains row
+  25 987 → **21 123** graph tokens against a 22 160-token grep baseline
+  (−17.3% → **+4.7%**). See `docs/scale/benchmarks.md`. No schema bump: the
+  summary is recomputed by `build`, and a summary from an older build is read
+  as before (see `docs/internals/schema-migrations.md`).
+
 ### Added
 
 - **CDC synchronizer recognition (#190).** Every CDC suspect is classified

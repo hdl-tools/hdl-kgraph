@@ -69,6 +69,7 @@ domain here).
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -139,6 +140,79 @@ def is_unsynchronized(sync: Synchronizer | Mapping[str, Any] | None) -> bool:
     return kind in UNSAFE_KINDS
 
 
+def counts_unsynchronized(
+    sync: Synchronizer | Mapping[str, Any] | None, conditional: Mapping[str, Any] | None
+) -> bool:
+    """Whether a suspect counts toward ``unsynchronized_count`` (#190, #193).
+
+    Unsynchronized (:func:`is_unsynchronized`), unless it is an `` `ifdef ``
+    alternative whose crossing is synchronized in the selected branch
+    (``conditional["alternative"]`` names that synchronizer's kind).
+    """
+    if not is_unsynchronized(sync):
+        return False
+    return conditional is None or conditional.get("alternative") is None
+
+
+def branch_alternatives(
+    crossings: Iterable[tuple[str, str, str, str, str, float]],
+    syncs: Iterable[Synchronizer | None],
+    facts: Facts,
+    base_id: Callable[[str], str],
+) -> list[dict[str, Any] | None]:
+    """The ``conditional`` mark of each crossing, in order (#193).
+
+    With no defines, both-branches mode keeps every `` `ifdef `` alternative
+    and stamps the declarations of the non-selected branches
+    ``attrs["conditional"]``. A crossing whose signal, driver or reader process
+    is such a declaration exists only in one configuration of the design; it
+    is marked ``{"alternative": <kind> | None}`` instead of ``None``.
+
+    ``alternative`` names a recognized (safe) synchronizer on the **same
+    crossing** in the selected branch: a non-conditional crossing with the same
+    driver, the same launch and capture domains, and either the same signal
+    (the alternative branch adds another reader of it) or the same reader
+    process (the alternative branch feeds that process through another net).
+    Such a suspect is not counted as unsynchronized
+    (:func:`counts_unsynchronized`): the real synchronizer is in the other
+    branch. ``None`` means no synchronizer was found for it on the selected
+    side, so it still counts. Evidence is the preprocessor's branch stamp, not
+    a macro name; with explicit defines nothing is stamped, so nothing changes.
+    """
+    crossings = list(crossings)
+    syncs = list(syncs)
+
+    def conditional(c: tuple[str, str, str, str, str, float]) -> bool:
+        sig, driver, _root, proc, _rroot, _conf = c
+        net = facts.net(base_id(sig))
+        return bool(net and net.conditional) or any(
+            bool((p := facts.proc(base_id(n))) and p.conditional) for n in (driver, proc)
+        )
+
+    marks = [conditional(c) for c in crossings]
+    if not any(marks):
+        return [None] * len(crossings)
+    # (driver, launch, capture, signal | reader) -> safe kinds on the selected side.
+    safe: dict[tuple[str, str, str, str, str], set[str]] = defaultdict(set)
+    for c, sync, cond in zip(crossings, syncs, marks, strict=True):
+        if cond or sync is None or is_unsynchronized(sync):
+            continue
+        sig, driver, root, proc, rroot, _conf = c
+        safe[(driver, root, rroot, "sig", sig)].add(sync.kind)
+        safe[(driver, root, rroot, "proc", proc)].add(sync.kind)
+    out: list[dict[str, Any] | None] = []
+    for c, cond in zip(crossings, marks, strict=True):
+        if not cond:
+            out.append(None)
+            continue
+        sig, driver, root, proc, rroot, _conf = c
+        kinds = safe.get((driver, root, rroot, "sig", sig), set()) | safe.get(
+            (driver, root, rroot, "proc", proc), set()
+        )
+        out.append({"alternative": min(kinds) if kinds else None})
+    return out
+
+
 @dataclass(frozen=True)
 class ProcFacts:
     """A PROCESS node's register-transfer facts (``assigns`` ``None`` = unknown)."""
@@ -146,6 +220,9 @@ class ProcFacts:
     language: str
     assigns: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] | None
     cond_reads: frozenset[str]
+    #: Declared in an `` `ifdef `` alternative that both-branches mode kept
+    #: (``attrs["conditional"]``, #193); see :func:`branch_alternatives`.
+    conditional: bool = False
 
 
 @dataclass(frozen=True)
@@ -153,6 +230,7 @@ class NetFacts:
     name: str
     type_text: str
     attr_hints: tuple[str, ...]
+    conditional: bool = False  # as :attr:`ProcFacts.conditional`
 
 
 def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
@@ -166,6 +244,7 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         language=str(language or ""),
         assigns=assigns,
         cond_reads=frozenset(attrs.get("cond_reads") or ()),
+        conditional=bool(attrs.get("conditional")),
     )
 
 
@@ -178,7 +257,12 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
             if _SYNC_ATTR_RE.search(key) and str(value).strip().lower() not in _FALSE_VALUES
         )
     )
-    return NetFacts(name=name, type_text=str(attrs.get("type_text") or ""), attr_hints=hints)
+    return NetFacts(
+        name=name,
+        type_text=str(attrs.get("type_text") or ""),
+        attr_hints=hints,
+        conditional=bool(attrs.get("conditional")),
+    )
 
 
 def multi_bit(type_text: str) -> bool:

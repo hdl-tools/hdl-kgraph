@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import json
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import networkx as nx
@@ -44,21 +46,214 @@ def _domain_scope(graph: nx.MultiDiGraph, clock_id: str) -> dict[str, Any]:
     payload then showed four entries all headed ``"clk"`` with nothing to tell
     them apart, which is unusable to a reader and to an assistant. Carry the
     declaring scope so identically-named domains stay distinguishable.
+
+    A net inside a module analysed per instance (#180) is qualified by its
+    *declaration* (``soc_top.core_clk``); the instance paths it occurs at are
+    listed by :func:`group_domains` (#193), so the copies of one net under
+    several tops are one entry, not one per top.
     """
     data = graph.nodes.get(clocks.base_id(clock_id))
     if not data:
         return {"qualified_name": None, "file": None, "line": None}
     span = data.get("line_span") or (None, None)
-    if clocks.ctx_path(clock_id) is not None:
-        # A net inside a module analysed per instance (#180): qualify it by
-        # its instance path, or every copy would read as the same declaration.
-        qualified: str | None = _node_label(graph, clock_id)
-    else:
-        qualified = data.get("qualified_name") or None
     return {
-        "qualified_name": qualified,
+        "qualified_name": data.get("qualified_name") or None,
         "file": data.get("file") or None,
         "line": span[0],
+    }
+
+
+#: Cap on the instance paths listed per grouped domain / CDC entry (#193);
+#: ``instance_count`` / ``occurrence_count`` stay exact.
+MAX_GROUP_INSTANCES = 4
+
+
+def group_domains(rows: Iterable[tuple[dict[str, Any], str | None]]) -> list[dict[str, Any]]:
+    """The ``domains`` payload: one entry per clock net *declaration* (#193).
+
+    *rows* is one ``(entry, instance)`` per analysed domain, where *instance*
+    is the instance path of a per-instance copy (#180) or ``None``. Copies of
+    one net that report identically (same declaration, aliases, counts,
+    collapse flag) are merged; ``instance_count`` says how many, ``instances``
+    lists the first :data:`MAX_GROUP_INSTANCES` paths, and ``min_confidence``
+    is the lowest among them (a copy's confidence is capped by the bindings of
+    its path, so a top in another file would otherwise split the entry). An
+    ordinary net has ``instance_count`` 0 and is never merged. Copies whose
+    counts differ stay separate entries, so no count is averaged away.
+
+    Shared by both payload builders, so the NetworkX and SQL paths cannot
+    drift; the sort is total (every field is a key).
+    """
+    groups: dict[str, tuple[dict[str, Any], list[str]]] = {}
+    for n, (entry, instance) in enumerate(rows):
+        if instance is None:
+            groups[f"real:{n}"] = (entry, [])
+            continue
+        key = json.dumps({**entry, "min_confidence": None})
+        held = groups.get(key)
+        if held is None:
+            groups[key] = (dict(entry), [instance])
+            continue
+        held[0]["min_confidence"] = min(held[0]["min_confidence"], entry["min_confidence"])
+        held[1].append(instance)
+    out = [
+        {
+            **entry,
+            "instance_count": len(paths),
+            "instances": sorted(paths)[:MAX_GROUP_INSTANCES],
+        }
+        for entry, paths in groups.values()
+    ]
+    return sorted(
+        out,
+        key=lambda d: (
+            str(d["clock"]),
+            d["qualified_name"] or "",
+            d["file"] or "",
+            -1 if d["line"] is None else d["line"],
+            d["instances"],
+            json.dumps(d),
+        ),
+    )
+
+
+def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """CDC suspects grouped by site (#193): one entry per distinct crossing.
+
+    A module analysed per instance path (#180) reports a crossing once per
+    path, so one SoC instantiated by four tops listed every crossing four
+    times, and a FIFO used by ten testbenches ten times under ten clock names.
+    Occurrences are merged when they are the same crossing of the design — the
+    same signal, driver and reader process, the same domain pair, the same
+    synchronizer verdict (kind / stages / evidence), the same ``conditional``
+    mark and the same SDC verdict — and differ only in *where* they occur.
+
+    The domain pair of a per-instance crossing is named relative to its
+    ``scope``, the module it occurs in (:class:`hdl_kgraph.graph.clocks.CrossingSites`):
+    ``cdc_gray_fifo`` ``rd_clk_i -> wr_clk_i``, whatever top-level clocks drive
+    those ports. Other crossings keep their absolute domain names and a ``null``
+    scope.
+
+    ``occurrence_count`` is the number of per-instance crossings merged (they
+    sum to ``cdc_suspect_count``); ``instances`` lists the first
+    :data:`MAX_GROUP_INSTANCES` distinct reader instance paths (the driver's
+    when the reader is outside every per-instance module). ``confidence`` and
+    the synchronizer's confidence are the lowest among the occurrences.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for s in suspects:
+        sync = s.get("synchronizer")
+        site = s.get("site")
+        where = (
+            ["abs", s["driver_domain"], s["reader_domain"]]
+            if site is None
+            else [
+                "rel",
+                site["scope_id"],
+                site["driver_domain"],
+                site["reader_domain"],
+                site["driver_path"],
+                site["reader_path"],
+            ]
+        )
+        key = json.dumps(
+            [
+                s["signal_id"],
+                s["driver_id"],
+                s["reader_id"],
+                where,
+                s["declared_safe"],
+                None if sync is None else [sync["kind"], sync["stages"], sync["evidence"]],
+                s.get("conditional"),
+            ]
+        )
+        groups.setdefault(key, []).append(s)
+    out: list[dict[str, Any]] = []
+    for members in groups.values():
+        first = members[0]
+        site = first.get("site")
+        sync = first.get("synchronizer")
+        if sync is not None:
+            sync = {**sync, "confidence": min(m["synchronizer"]["confidence"] for m in members)}
+        instances = {
+            label
+            for m in members
+            if (label := m.get("reader_instance") or m.get("driver_instance")) is not None
+        }
+        out.append(
+            {
+                "signal_id": first["signal_id"],
+                "signal_name": first["signal_name"],
+                "file": first["file"],
+                "line": first["line"],
+                "driver_id": first["driver_id"],
+                "driver_domain": first["driver_domain"] if site is None else site["driver_domain"],
+                "reader_id": first["reader_id"],
+                "reader_domain": first["reader_domain"] if site is None else site["reader_domain"],
+                "scope": None if site is None else site["scope"],
+                "confidence": min(m["confidence"] for m in members),
+                "declared_safe": first["declared_safe"],
+                "synchronizer": sync,
+                "conditional": first.get("conditional"),
+                "occurrence_count": len(members),
+                "instances": sorted(instances)[:MAX_GROUP_INSTANCES],
+            }
+        )
+    return sorted(
+        out,
+        key=lambda g: (
+            "0"
+            if synchronizers.counts_unsynchronized(g["synchronizer"], g["conditional"])
+            else "1",
+            g["signal_name"],
+            g["reader_id"],
+            g["driver_domain"],
+            g["reader_domain"],
+            g["signal_id"],
+            g["driver_id"],
+            json.dumps(g),
+        ),
+    )
+
+
+#: Cap on the listed CDC entries (groups, #193); every count stays exact.
+MAX_CDC_ENTRIES = 50
+
+
+def shape_cdc(active: list[dict[str, Any]], suppressed: list[dict[str, Any]]) -> dict[str, Any]:
+    """The CDC part of the ``clock_domains`` payload from per-occurrence suspect
+    dicts — shared by both builders so the counts cannot drift (#193)."""
+    groups = group_suspects(active)
+    return {
+        "cdc_suspect_count": len(active),
+        # Crossings with no recognized synchronizer, or an unsafe one (#190),
+        # minus `ifdef alternatives synchronized in the selected branch (#193).
+        "unsynchronized_count": sum(
+            1
+            for s in active
+            if synchronizers.counts_unsynchronized(s["synchronizer"], s.get("conditional"))
+        ),
+        "cdc_suspects": groups[:MAX_CDC_ENTRIES],
+        "cdc_suppressed_count": len(suppressed),
+        "cdc_suppressed": group_suspects(suppressed)[:MAX_CDC_ENTRIES],
+        # Distinct (signal, driver, reader) sites (#180).
+        "cdc_site_count": len({(s["signal_id"], s["driver_id"], s["reader_id"]) for s in active}),
+        # Entries of `cdc_suspects` before the cap, and how many of them count
+        # as unsynchronized (#193).
+        "cdc_group_count": len(groups),
+        "unsynchronized_group_count": sum(
+            1
+            for g in groups
+            if synchronizers.counts_unsynchronized(g["synchronizer"], g["conditional"])
+        ),
+        # Unsynchronized occurrences NOT counted because they are `ifdef
+        # alternatives of a crossing synchronized in the selected branch.
+        "conditional_excluded_count": sum(
+            1
+            for s in active
+            if synchronizers.is_unsynchronized(s["synchronizer"])
+            and not synchronizers.counts_unsynchronized(s["synchronizer"], s.get("conditional"))
+        ),
     }
 
 
@@ -128,54 +323,89 @@ def clock_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
     """
     view = clocks.clock_view(graph)
     domain_objs = clocks.clock_domains(graph, view)
-    domains = [
-        {
-            "clock": d.clock_names[0] if d.clock_names else d.clock_id,
-            "aliases": d.clock_names,
-            **_domain_scope(graph, d.root_id or d.clock_id),
-            "process_count": len(d.process_ids),
-            "signal_count": len(d.signal_ids),
-            "min_confidence": d.min_confidence,
-            "collapsed": d.collapsed,
-        }
+
+    def name_of(node_id: str) -> str:
+        return _node_name(graph, node_id)
+
+    def qual_of(node_id: str) -> str:
+        return _node_label(graph, node_id)
+
+    domains = group_domains(
+        (
+            {
+                "clock": d.clock_names[0] if d.clock_names else d.clock_id,
+                "aliases": d.clock_names,
+                **_domain_scope(graph, d.root_id or d.clock_id),
+                "process_count": len(d.process_ids),
+                "signal_count": len(d.signal_ids),
+                "min_confidence": d.min_confidence,
+                "collapsed": d.collapsed,
+            },
+            _instance_of(d.root_id or d.clock_id, qual_of, name_of),
+        )
         for d in domain_objs
-    ]
+    )
     label = {
         node_id: _node_label(graph, node_id)
         for d in domain_objs
         for site in d.collapse_sites
         for node_id in (site.formal_id, *site.net_ids)
     }
-    suspects = clocks.cdc_suspects(graph, view)
-    active = [s for s in suspects if not s.declared_safe]
-    suppressed = [s for s in suspects if s.declared_safe]
-    return {
+    suspects = jsonable(clocks.cdc_suspects(graph, view))
+    return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing
         # list is incomplete by construction, not empty because the design is
         # clean (#176). Collapses resolved per instance (#180) do not degrade.
-        "cdc_analysis": "degraded" if any(d.collapsed for d in domain_objs) else "complete",
+        "degraded" if any(d.collapsed for d in domain_objs) else "complete",
+        domains,
+        suspects,
+        shape_alias_collapses(domain_objs, label),
+        # Modules analysed per instance path because they are instantiated on
+        # more than one clock (#180).
+        clocks.shape_instance_contexts(view, qual_of, name_of),
+    )
+
+
+def _instance_of(
+    root_id: str, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+) -> str | None:
+    """The instance path of a per-instance domain root (#180), else ``None``."""
+    path = clocks.ctx_path(root_id)
+    return None if path is None else clocks.context_label(path, qual_of, name_of)
+
+
+def assemble_clock_payload(
+    analysis: str,
+    domains: list[dict[str, Any]],
+    suspects: list[dict[str, Any]],
+    alias_collapses: list[dict[str, Any]],
+    instance_contexts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """The ``clock_domains`` payload, in its key order — shared by the NetworkX
+    and SQL builders, which supply per-occurrence suspect dicts. Keys added
+    after #180 are appended, so the established order never moves."""
+    cdc = shape_cdc(
+        [s for s in suspects if not s["declared_safe"]],
+        [s for s in suspects if s["declared_safe"]],
+    )
+    return {
+        "cdc_analysis": analysis,
         "domains": domains,
-        "cdc_suspect_count": len(active),
-        # Of those, the crossings with no recognized synchronizer, or a unsafe
-        # one (a bus synchronized bit by bit); listed first (#190).
-        "unsynchronized_count": sum(
-            1 for s in active if synchronizers.is_unsynchronized(s.synchronizer)
-        ),
-        "cdc_suspects": jsonable(active[:50]),
+        "cdc_suspect_count": cdc["cdc_suspect_count"],
+        "unsynchronized_count": cdc["unsynchronized_count"],
+        "cdc_suspects": cdc["cdc_suspects"],
         # Crossings an SDC constraint declares safe — reported, not silently
         # dropped, so a suppressed crossing stays visible (M10).
-        "cdc_suppressed_count": len(suppressed),
-        "cdc_suppressed": jsonable(suppressed[:50]),
-        "alias_collapses": shape_alias_collapses(domain_objs, label),
-        # Modules analysed per instance path because they are instantiated on
-        # more than one clock (#180); appended last for key-order stability.
-        "instance_contexts": clocks.shape_instance_contexts(
-            view, lambda n: _node_label(graph, n), lambda n: _node_name(graph, n)
-        ),
-        # Distinct (signal, driver, reader) sites behind the active suspects:
-        # a crossing inside a module analysed per instance is listed once per
-        # instance path, so this is the number of places to review (#180).
-        "cdc_site_count": len({(s.signal_id, s.driver_id, s.reader_id) for s in active}),
+        "cdc_suppressed_count": cdc["cdc_suppressed_count"],
+        "cdc_suppressed": cdc["cdc_suppressed"],
+        "alias_collapses": alias_collapses,
+        "instance_contexts": instance_contexts,
+        "cdc_site_count": cdc["cdc_site_count"],
+        "cdc_group_count": cdc["cdc_group_count"],
+        "unsynchronized_group_count": cdc["unsynchronized_group_count"],
+        "conditional_excluded_count": cdc["conditional_excluded_count"],
+        # Per-instance domain copies merged into `domains` entries (#193).
+        "domain_instance_count": sum(d["instance_count"] for d in domains),
     }
 
 

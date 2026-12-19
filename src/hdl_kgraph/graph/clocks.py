@@ -151,6 +151,14 @@ class CdcSuspect:
     #: How the crossing is synchronized in the reader's domain (#190), or
     #: ``None`` when no synchronizer was recognized. See :mod:`hdl_kgraph.graph.synchronizers`.
     synchronizer: Synchronizer | None = None
+    #: ``None``, or ``{"alternative": kind | None}`` when the crossing rests on
+    #: an `` `ifdef `` alternative kept by both-branches mode (#193); see
+    #: :func:`hdl_kgraph.graph.synchronizers.branch_alternatives`.
+    conditional: dict[str, Any] | None = None
+    #: The crossing named relative to the per-instance module it occurs in
+    #: (#193), or ``None``; see :class:`CrossingSites`. Used to group the
+    #: copies of one crossing under several tops into one reported entry.
+    site: dict[str, Any] | None = None
 
 
 class _UnionFind:
@@ -701,8 +709,84 @@ def shape_instance_contexts(
 
 
 #: Caps on the ``instance_contexts`` payload (modules listed, paths per module).
+#: Every domain and CDC entry lists its own instance paths since #193, so the
+#: per-module list is a summary and shares their cap (``summary.MAX_GROUP_INSTANCES``).
 MAX_CONTEXT_REPORT = 20
-MAX_CONTEXT_INSTANCES = 8
+MAX_CONTEXT_INSTANCES = 4
+
+
+class CrossingSites:
+    """Names a per-instance crossing relative to the module it occurs in (#193).
+
+    A crossing found in a per-instance copy (#180) reports its domains by the
+    nets they resolve to *in that elaboration* (``u_soc.core_clk``), so the
+    same crossing inside one FIFO reads differently under every testbench that
+    clocks it differently, and one SoC under four tops is listed four times.
+
+    The **scope** of a crossing is the deepest instance path both its driver
+    and its reader copy lie under, and the module elaborated there. Each
+    domain is named by the scope module's own net in that domain (its clock
+    port, or the net it generates the clock on), e.g. ``cdc_gray_fifo``'s
+    ``rd_clk_i -> wr_clk_i``. Two crossings with the same signal, processes,
+    scope module, relative instance paths and relative domains are the same
+    site of the design, differing only in where the scope module is
+    instantiated. ``None`` when the crossing is not inside a per-instance copy,
+    or a domain has no net in the scope module (then the absolute names stand).
+    """
+
+    def __init__(
+        self, view: AliasView, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+    ) -> None:
+        self._view = view
+        self._qual_of = qual_of
+        self._name_of = name_of
+        self._members: dict[str, dict[InstancePath, list[str]]] | None = None
+        self._module_at: dict[InstancePath, str] = {}
+        if view.contexts is not None:
+            for module, paths in view.contexts.paths.items():
+                for path in paths:
+                    self._module_at[path] = module
+
+    def _local(self, root: str, scope: InstancePath) -> str | None:
+        if self._members is None:
+            members: dict[str, dict[InstancePath, list[str]]] = defaultdict(
+                lambda: defaultdict(list)
+            )
+            for node in list(self._view.uf._parent):
+                path = ctx_path(node)
+                if path is not None:
+                    members[self._view.find(node)][path].append(node)
+            self._members = members
+        found = list(self._members.get(root, {}).get(scope, ()))
+        if ctx_path(root) == scope:
+            found.append(root)
+        if not found:
+            return None
+        return min(self._name_of(base_id(n)) for n in found)
+
+    def site(self, driver: str, proc: str, root: str, reader_root: str) -> dict[str, Any] | None:
+        """The relative site of one crossing (copy ids, as :func:`cdc_analysis` emits)."""
+        dpath, rpath = ctx_path(driver), ctx_path(proc)
+        if dpath is None or rpath is None:
+            return None
+        depth = 0
+        while depth < min(len(dpath), len(rpath)) and dpath[depth] == rpath[depth]:
+            depth += 1
+        scope = dpath[:depth]
+        module = self._module_at.get(scope)
+        if module is None:
+            return None
+        launch, capture = self._local(root, scope), self._local(reader_root, scope)
+        if launch is None or capture is None:
+            return None
+        return {
+            "scope": self._qual_of(module),
+            "scope_id": module,
+            "driver_domain": launch,
+            "reader_domain": capture,
+            "driver_path": ".".join(self._name_of(i) for i in dpath[depth:]),
+            "reader_path": ".".join(self._name_of(i) for i in rpath[depth:]),
+        }
 
 
 def _corroborated(by_formal: dict[str, set[str]]) -> _UnionFind:
@@ -1193,15 +1277,16 @@ def suspect_sort_key(
     driver_inst: str | None,
     signal_id: str,
     driver_id: str,
+    conditional: Any = None,
 ) -> tuple[str, ...]:
-    """The CDC list order, shared by both paths: unsynchronized crossings
-    first (#190), then by name. The trailing keys only break ties — instance
-    paths (#180), then ids — so the order is total and never falls back on edge
-    iteration order, which the two paths do not share."""
-    from hdl_kgraph.graph.synchronizers import is_unsynchronized
+    """The CDC list order, shared by both paths: crossings counted as
+    unsynchronized first (#190, #193), then by name. The trailing keys only
+    break ties — instance paths (#180), then ids — so the order is total and
+    never falls back on edge iteration order, which the two paths do not share."""
+    from hdl_kgraph.graph.synchronizers import counts_unsynchronized
 
     return (
-        "0" if is_unsynchronized(synchronizer) else "1",
+        "0" if counts_unsynchronized(synchronizer, conditional) else "1",
         signal_name,
         reader_id,
         driver_domain,
@@ -1257,16 +1342,16 @@ def cdc_suspects(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[CdcS
         head = data["language"].value if key == "language" else str(data["name"])
         return head, data.get("attrs") or {}
 
-    syncs = synchronizers.classify_crossings(
-        index,
-        crossings,
-        synchronizers.MappingFacts(
-            lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
-        ),
-        base_id,
+    facts = synchronizers.MappingFacts(
+        lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
     )
+    syncs = synchronizers.classify_crossings(index, crossings, facts, base_id)
+    branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
+    sites = CrossingSites(view, qual_of, name_of)
     suspects: list[CdcSuspect] = []
-    for (sig, driver, root, proc, reader_root, conf), sync in zip(crossings, syncs, strict=True):
+    for (sig, driver, root, proc, reader_root, conf), sync, branch in zip(
+        crossings, syncs, branches, strict=True
+    ):
         node = g.nodes[base_id(sig)]
         # ``root`` is the driver (launch) domain, ``reader_root`` the reader
         # (capture) domain: a directional false path must match the (driver,
@@ -1290,6 +1375,8 @@ def cdc_suspects(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[CdcS
                 driver_instance=instance(driver),
                 reader_instance=instance(proc),
                 synchronizer=sync,
+                conditional=branch,
+                site=sites.site(driver, proc, root, reader_root),
             )
         )
     return sorted(
@@ -1303,5 +1390,6 @@ def cdc_suspects(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[CdcS
             s.driver_instance,
             s.signal_id,
             s.driver_id,
+            s.conditional,
         ),
     )

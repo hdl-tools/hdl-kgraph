@@ -56,6 +56,13 @@ _FIXTURE_SETS = [
     # #190: synchronizer classification (also pinned per fixture in
     # test_cdc_synchronizers.py), next to a per-instance expansion.
     ["sync_gray_fifo.sv", "sync_negative.sv", "sync_handshake.sv", "multi_instance_clock.sv"],
+    # #193: one SoC under several tops (grouped by site, one domain entry per
+    # declaration, a top in another file), and an `ifdef alternative next to a
+    # recognized synchronizer (both-branches mode: the build gives no defines).
+    ["cdc_multi_top.sv"],
+    ["cdc_multi_top.sv", "cdc_multi_top_extra.sv"],
+    ["cdc_branch_sync.sv"],
+    ["cdc_branch_sync.sv", "cdc_multi_top.sv", "multi_instance_clock.sv", "sync_gray_fifo.sv"],
 ]
 
 
@@ -122,9 +129,15 @@ def test_sql_recovers_the_multi_instance_crossings(tmp_path: Path, fixtures_dir:
         }
     ]
     assert payload["cdc_suspect_count"] == 2
-    assert {(s["reader_instance"], s["driver_domain"]) for s in payload["cdc_suspects"]} == {
-        ("async_axi_fifo.u_fwd", "s_clk_i"),
-        ("async_axi_fifo.u_rev", "m_clk_i"),
+    # Both crossings are named by the FIFO's own ports (#193). They stay two
+    # entries because their synchronizer verdicts differ, not because of the
+    # top-level clocks (s_clk_i -> m_clk_i in u_fwd, m_clk_i -> s_clk_i in u_rev).
+    assert {
+        (tuple(s["instances"]), s["scope"], s["driver_domain"], s["reader_domain"])
+        for s in payload["cdc_suspects"]
+    } == {
+        (("async_axi_fifo.u_fwd",), "cdc_gray_fifo", "wr_clk_i", "rd_clk_i"),
+        (("async_axi_fifo.u_rev",), "cdc_gray_fifo", "wr_clk_i", "rd_clk_i"),
     }
 
 

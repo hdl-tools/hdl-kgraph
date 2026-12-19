@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import random
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -732,3 +733,56 @@ def test_incremental_matches_full_when_a_testbench_ties_two_clocks(
     payload = json.loads(incremental or "{}")
     assert payload["cdc_analysis"] == "complete"
     assert payload["cdc_suspect_count"] == 1
+
+
+# -- #193: grouped CDC entries and `ifdef alternatives survive update ----------
+
+
+def _edit_add_top(p: Path) -> None:
+    (p / "extra.sv").write_text(
+        "module mt_top_d(input logic c1, input logic c2, input logic d, output logic q);\n"
+        "  mt_soc u_soc(.core_clk_i(c1), .cpu_clk_i(c2), .en_i(1'b1), .d_i(d), .q_o(q));\n"
+        "endmodule\n"
+    )
+
+
+def _edit_drop_alternative(p: Path) -> None:
+    # The `else branch goes: the synchronizer the alternatives leaned on is gone.
+    _replace(p, "branch.sv", "`else\n    sync_q[0] <= d_i;\n", "")
+
+
+def _edit_rename_macro(p: Path) -> None:
+    _replace(p, "branch.sv", "CDC_DELAY_MODEL", "OTHER_MODEL")
+
+
+@pytest.mark.parametrize(
+    ("edit", "excluded"),
+    [
+        (_edit_add_top, 2),
+        (_edit_drop_alternative, 0),
+        (_edit_rename_macro, 2),
+        (_edit_unrelated, 2),
+    ],
+    ids=["add-top", "drop-else-branch", "rename-macro", "unrelated"],
+)
+def test_incremental_matches_full_grouped_cdc(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], excluded: int
+) -> None:
+    shutil.copy(fixtures_dir / "cdc_multi_top.sv", tmp_path / "soc.sv")
+    shutil.copy(fixtures_dir / "cdc_branch_sync.sv", tmp_path / "branch.sv")
+    run_build(tmp_path)
+    before = json.loads(_clock_summary(tmp_path) or "{}")
+    assert before["conditional_excluded_count"] == 2
+
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    after = json.loads(incremental or "{}")
+    # With the `else branch gone nothing synchronizes the alternatives, so
+    # they count again; a new top adds occurrences, not entries.
+    assert after["conditional_excluded_count"] == excluded
+    if edit is _edit_add_top:
+        assert after["cdc_group_count"] == before["cdc_group_count"]
+        assert after["cdc_suspect_count"] == before["cdc_suspect_count"] + 2

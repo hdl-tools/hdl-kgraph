@@ -152,6 +152,11 @@ def clock_domains_cmd(db_path: Path | None, as_json: bool) -> None:
         if domain.get("collapsed"):
             marker += "  [collapsed]"
         click.echo(f"{label}{marker}")
+        if domain.get("instances"):
+            # One entry per declaration (#193): the copies of a net inside a
+            # module analysed per instance are listed by instance path.
+            click.echo(f"    declared: {domain['qualified_name']}")
+            click.echo(f"    in: {_instance_list(domain['instances'], domain['instance_count'])}")
         click.echo(f"    processes: {domain['process_count']}")
         click.echo(f"    signals driven: {domain['signal_count']}")
     # The evidence goes in one trailing block, not under each domain: several
@@ -229,7 +234,14 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
     bit); unsynchronized crossings are listed first. Review each finding (this
     is a report, not a gate; the exit code is always 0).
 
-    Answered from the bounded out-of-core summary (the top 50 suspects), never a
+    One line per distinct crossing (#193): a crossing inside a module analysed
+    per instance is listed once with the instance paths it occurs at, its
+    domains named by that module's own clock nets (shown in parentheses).
+    ``[ifdef alternative]`` marks a crossing that exists only in an `` `ifdef ``
+    branch kept by both-branches mode; when the selected branch synchronizes
+    the same crossing it is not counted as unsynchronized.
+
+    Answered from the bounded out-of-core summary (the top 50 entries), never a
     full graph load.
     """
     query = _query(db_path)
@@ -256,17 +268,54 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             f"{payload['unsynchronized_count']} of {payload['cdc_suspect_count']} "
             "suspect(s) have no recognized synchronizer"
         )
+    if "cdc_group_count" in payload:
+        # Counts above are per instance path; the list below is one entry per
+        # site (#193), with the paths it occurs at.
+        click.echo(
+            f"{payload['cdc_group_count']} distinct crossing(s), "
+            f"{payload['unsynchronized_group_count']} unsynchronized"
+            + (
+                f"; {payload['conditional_excluded_count']} `ifdef-alternative "
+                "occurrence(s) not counted (synchronized in the selected branch)"
+                if payload.get("conditional_excluded_count")
+                else ""
+            )
+        )
     readers = query.qualified_names([s["reader_id"] for s in suspects])
     for s in suspects:
         location = f"{s['file']}:{s['line']}" if s["file"] else "?"
-        # A crossing recovered per instance (#180) names the instance path it
-        # occurs in; the reader's qualified name alone is shared by every copy.
-        where = f"  in {s['reader_instance']}" if s.get("reader_instance") else ""
+        # A crossing recovered per instance (#180) names the instance paths it
+        # occurs at (#193); the reader's qualified name alone is shared by
+        # every copy. A summary written before #193 has one `reader_instance`.
+        if s.get("instances"):
+            where = "  in " + _instance_list(s["instances"], s.get("occurrence_count", 1))
+        elif s.get("reader_instance"):
+            where = f"  in {s['reader_instance']}"
+        else:
+            where = ""
+        scope = f" ({s['scope']})" if s.get("scope") else ""
         click.echo(
-            f"{s['signal_name']:24} {s['driver_domain']} -> {s['reader_domain']}"
+            f"{s['signal_name']:24} {s['driver_domain']} -> {s['reader_domain']}{scope}"
             f"  read by {readers.get(s['reader_id'], s['reader_id'])}{where}"
             f"  {location}  confidence={s['confidence']:.1f}  {_sync_label(s)}"
+            f"{_branch_label(s)}"
         )
+
+
+def _instance_list(instances: list[str], total: int) -> str:
+    """``a, b (+3 more)``: a capped instance-path list and its exact total (#193)."""
+    more = total - len(instances)
+    return ", ".join(instances) + (f" (+{more} more)" if more > 0 else "")
+
+
+def _branch_label(suspect: dict[str, Any]) -> str:
+    """The `` `ifdef``-alternative mark (#193), or nothing."""
+    branch = suspect.get("conditional")
+    if not branch:
+        return ""
+    if branch.get("alternative"):
+        return f"  [ifdef alternative; selected branch: {branch['alternative']}, not counted]"
+    return "  [ifdef alternative]"
 
 
 def _sync_label(suspect: dict[str, Any]) -> str:

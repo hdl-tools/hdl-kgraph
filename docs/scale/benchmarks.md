@@ -591,6 +591,56 @@ Per task, median of 4 repetitions:
   now leads with the 96 crossings worth reviewing and `unsynchronized_count`
   says how many there are. The live A/B is not re-run (API budget).
 
+  **The report is grouped by site, and `` `ifdef `` alternatives are marked
+  (#193)** (see [analyses](../usage/analyses.md#caveats--reports-not-gates)).
+  Re-measured on `claude_verilog_test@4f243795`, regime A build as above, no
+  defines (both-branches mode), offline `bench context --baseline-max-files
+  10`; the "before" column is `main` at the time (it reproduces #193's
+  figures exactly). The corpus grew since `756b694`: 171 indexed files.
+
+  | | before | after | after, `-D SYNTHESIS` |
+  |---|---|---|---|
+  | `domains` entries | 182 | **88** (111 per-instance copies merged) | 85 |
+  | CDC suspects (occurrences) / sites | 610 / 57 | 610 / 57 | 270 / 33 |
+  | `cdc_suspects` entries before the cap | 610 | **58** | 33 |
+  | `unsynchronized_count` (occurrences) | 407 | **175** | 67 |
+  | unsynchronized entries | — | 34 | 20 |
+  | `` `ifdef `` alternatives left out | — | 232 of 244 marked | 0 |
+  | clock-domains row, graph vs grep tokens | 25 987 vs 22 160 (−17.3%) | **21 123** vs 22 160 (**+4.7%**) | 16 781 vs 22 160 (+24.3%) |
+
+  The `SYNTHESIS` column's counts equal #193's workaround figures (270 / 33 /
+  67), i.e. with explicit defines nothing is marked; its token count drops
+  from 22 402 to 16 781 by the grouping alone. The other ten rows are
+  unchanged (median saving 94.0%; aggregate 83.9% → 85.2%).
+
+  *Grouping.* The 440 suspects four tops contributed under `soc_top` and the
+  copies of `cdc_gray_fifo`, `apb_cdc_bridge`, `cdc_sync`, the cache tag
+  collars and the MBIST crossing modules across the testbenches collapse to
+  one entry per crossing; e.g. `rd_gray_q` `rd_clk_i -> wr_clk_i`
+  (`cdc_gray_fifo`, gray) is one entry with 41 occurrences: it was 41
+  entries, and would still be 13 if grouped by the absolute clock names, which
+  differ per testbench. 57 sites become 58 entries: `mem_collar`'s `ev0_w`
+  crossing occurs both inside `rv32i_dcache` and inside `rv32i_icache`, and
+  the two scopes are kept apart.
+
+  *`` `ifdef ``.* All 244 crossings #193 attributes to `cdc_sync`'s
+  `` `ifdef SIMULATION `` delay model are marked `conditional`; 232 have a
+  recognized synchronizer on the same crossing in the `` `else `` branch and are
+  left out. The other 12 (`sw_rst_n` into `dft_ctrl`'s synchronizer,
+  `timer_irq` into `soc_top`'s) stay counted, because their selected-branch
+  crossing is itself unrecognized — the alternative duplicates a finding that
+  is already counted, and is labelled as such rather than dropped.
+
+  *Tokens.* The payload is pretty-printed JSON, so every listed instance path
+  costs tokens: with 8 paths per entry the row was 23 687 (−6.9%); entries and
+  `instance_contexts` list 4 (counts stay exact). The margin over grep on the
+  no-defines build is small (+4.7%), and the grep baseline is capped at 10 of
+  85 hit files, which flatters it. What remains in the payload is mostly the
+  88 domain entries (~8 k tokens, many of them reset nets the name-level
+  analysis treats as clocks, and per-testbench `clk` nets that are genuinely
+  distinct) and the 50 listed entries' ids. The live A/B is not re-run (API
+  budget), so no cost or turn-count improvement is claimed.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

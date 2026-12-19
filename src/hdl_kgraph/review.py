@@ -60,6 +60,7 @@ def _clock_counts(payload: dict[str, Any]) -> dict[str, Any]:
                     "process_count": d.get("process_count", 0),
                     "signal_count": d.get("signal_count", 0),
                     "min_confidence": d.get("min_confidence"),
+                    "instance_count": d.get("instance_count", 0),
                 }
                 for d in domains
             ],
@@ -70,6 +71,10 @@ def _clock_counts(payload: dict[str, Any]) -> dict[str, Any]:
                 "unsynchronized_count", payload.get("cdc_suspect_count", 0)
             ),
             "suppressed_count": payload.get("cdc_suppressed_count", 0),
+            # Distinct crossings (#193) and the `ifdef-alternative occurrences
+            # not counted as unsynchronized; counts only, like the rest.
+            "group_count": payload.get("cdc_group_count", payload.get("cdc_suspect_count", 0)),
+            "conditional_excluded_count": payload.get("conditional_excluded_count", 0),
             # "degraded" means multi-instance clock aliasing collapsed domains,
             # so suspect_count is a lower bound (#176). Both values are counts /
             # a fixed string, so the digest stays free of design identifiers.

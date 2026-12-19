@@ -337,28 +337,40 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
 
         Read `cdc_analysis` BEFORE `cdc_suspect_count`. `"complete"` means the
         crossing list is the full name-level result. A module instantiated on
-        more than one clock is analysed once per instance path: its crossings
-        name the instance (`driver_instance`/`reader_instance`, e.g.
-        `async_axi_fifo.u_fwd`), the modules are listed in `instance_contexts`,
-        and `cdc_site_count` counts distinct sites (a crossing inside a module
-        used N times is listed N times). `"degraded"` means some clock
-        aliasing could NOT be separated that way (e.g. a recursive
-        instantiation), so the affected domains are wrong and crossings through
-        them are invisible. `cdc_suspect_count` is then a LOWER BOUND: do not
-        report "no CDC issues" from it. The remaining ports and nets are listed
-        in `alias_collapses`, and each affected domain carries
-        `collapsed: true`; read the RTL for those clocks instead.
+        more than one clock is analysed once per instance path (listed in
+        `instance_contexts`). `"degraded"` means some clock aliasing could NOT
+        be separated that way (e.g. a recursive instantiation), so the
+        affected domains are wrong and crossings through them are invisible.
+        `cdc_suspect_count` is then a LOWER BOUND: do not report "no CDC
+        issues" from it. The remaining ports and nets are listed in
+        `alias_collapses`, and each affected domain carries `collapsed: true`;
+        read the RTL for those clocks instead.
 
-        Each suspect carries `synchronizer`: `null`, or `{kind, stages,
+        Entries are grouped. A `domains` entry is one clock net
+        declaration; the copies of it inside a per-instance module are counted
+        in `instance_count` and the first few listed in `instances`. A
+        `cdc_suspects` entry is one distinct crossing: `occurrence_count`
+        instance paths, the first few in `instances`. When `scope` is set, the
+        domains are named by that module's own clock nets (e.g. a FIFO's
+        `wr_clk_i -> rd_clk_i`), whichever top-level clocks drive them.
+        Counts: `cdc_suspect_count` / `unsynchronized_count` are per
+        occurrence; `cdc_group_count` / `unsynchronized_group_count` count
+        entries; `cdc_site_count` counts distinct (signal, driver, reader).
+
+        Each entry carries `synchronizer`: `null`, or `{kind, stages,
         confidence, evidence}` with kind `n_flop` (2+ back-to-back flops in
         the reader's domain), `gray` (multi-bit gray-coded, e.g. async FIFO
         pointers), `handshake` (data captured under a synchronized req/ack) or
         `multi_bit_n_flop` (a bus synchronized bit by bit: UNSAFE).
         `unsynchronized_count` counts `null` plus `multi_bit_n_flop`; those are
         listed first and are the ones to review. Evidence `attribute`/`name`
-        (ASYNC_REG, `*_sync`/`*_meta`) is capped at 0.6. A summary from an
-        older build has no `synchronizer` keys: treat every suspect as
-        unsynchronized until `hdl-kgraph update` refreshes it."""
+        (ASYNC_REG, `*_sync`/`*_meta`) is capped at 0.6. `conditional` is
+        `null`, or `{alternative}` for a crossing that exists only in an
+        `` `ifdef `` branch kept because no defines were given: when
+        `alternative` names a synchronizer, the selected branch synchronizes
+        the same crossing and it is NOT counted (`conditional_excluded_count`).
+        A summary from an older build has no `synchronizer` keys: treat every
+        suspect as unsynchronized until `hdl-kgraph update` refreshes it."""
         return ctx.run(lambda q: q.clock_domains())
 
     @mcp.tool

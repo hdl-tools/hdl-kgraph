@@ -299,6 +299,9 @@ def _clock_section(payload: dict[str, Any], max_items: int) -> dict[str, Any]:
             "process_count": d.get("process_count", 0),
             "signal_count": d.get("signal_count", 0),
             "collapsed": bool(d.get("collapsed", False)),
+            # Per-instance copies this declaration stands for (#193); 0 for an
+            # ordinary net.
+            "instance_count": d.get("instance_count", 0),
         }
         for d in payload.get("domains", [])
     ]
@@ -315,6 +318,15 @@ def _clock_section(payload: dict[str, Any], max_items: int) -> dict[str, Any]:
         "cdc_suppressed_count": payload.get("cdc_suppressed_count", 0),
         "alias_collapse_count": len(payload.get("alias_collapses", [])),
         "domains": _envelope(domains, max_items),
+        # Distinct crossings behind the per-occurrence counts above, and the
+        # `ifdef-alternative occurrences synchronized in the selected branch
+        # (#193). A summary written before #193 has one entry per occurrence.
+        "cdc_group_count": payload.get("cdc_group_count", payload.get("cdc_suspect_count", 0)),
+        "unsynchronized_group_count": payload.get(
+            "unsynchronized_group_count",
+            payload.get("unsynchronized_count", payload.get("cdc_suspect_count", 0)),
+        ),
+        "conditional_excluded_count": payload.get("conditional_excluded_count", 0),
     }
 
 
@@ -463,8 +475,9 @@ def _warnings(
     if clocks["unsynchronized_count"]:
         out.append(
             f"{clocks['unsynchronized_count']} of {clocks['cdc_suspect_count']} CDC "
-            "suspect(s) have no recognized synchronizer; call clock_domains (they are "
-            "listed first) and review them in the RTL"
+            "suspect(s) have no recognized synchronizer, at "
+            f"{clocks['unsynchronized_group_count']} distinct crossing(s); call "
+            "clock_domains (they are listed first) and review them in the RTL"
         )
     if resets["collapsed_count"]:
         out.append(

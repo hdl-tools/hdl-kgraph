@@ -153,7 +153,7 @@ def test_clock_domains_tool(server: Any) -> None:
     # ...while the swapped-clock repro is resolved per instance (#180), and its
     # crossings carry the instance path.
     assert any(c["module"] == "cdc_gray_fifo" for c in result["instance_contexts"])
-    assert any(s.get("reader_instance") == "async_axi_fifo.u_fwd" for s in result["cdc_suspects"])
+    assert any("async_axi_fifo.u_fwd" in s["instances"] for s in result["cdc_suspects"])
     assert any(d["collapsed"] for d in result["domains"])
     assert any(not d["collapsed"] for d in result["domains"])  # per-domain, not global
 
