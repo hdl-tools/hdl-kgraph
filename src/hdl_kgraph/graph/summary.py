@@ -75,7 +75,9 @@ def group_domains(rows: Iterable[tuple[dict[str, Any], str | None]]) -> list[dic
     is the instance path of a per-instance copy (#180) or ``None``. Copies of
     one net that report identically (same declaration, aliases, counts,
     collapse flag) are merged; ``instance_count`` says how many, ``instances``
-    lists the first :data:`MAX_GROUP_INSTANCES` paths, and ``min_confidence``
+    lists up to :data:`MAX_GROUP_INSTANCES` paths spread across distinct
+    parents (:func:`hdl_kgraph.graph.clocks.diverse_paths`, #197; the list is
+    cut exactly when ``instance_count`` is larger), and ``min_confidence``
     is the lowest among them (a copy's confidence is capped by the bindings of
     its path, so a top in another file would otherwise split the entry). An
     ordinary net has ``instance_count`` 0 and is never merged. Copies whose
@@ -100,7 +102,7 @@ def group_domains(rows: Iterable[tuple[dict[str, Any], str | None]]) -> list[dic
         {
             **entry,
             "instance_count": len(paths),
-            "instances": sorted(paths)[:MAX_GROUP_INSTANCES],
+            "instances": clocks.diverse_paths(dict.fromkeys(paths, 0), MAX_GROUP_INSTANCES),
         }
         for entry, paths in groups.values()
     ]
@@ -135,10 +137,17 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     scope.
 
     ``occurrence_count`` is the number of per-instance crossings merged (they
-    sum to ``cdc_suspect_count``); ``instances`` lists the first
-    :data:`MAX_GROUP_INSTANCES` distinct reader instance paths (the driver's
-    when the reader is outside every per-instance module). ``confidence`` and
-    the synchronizer's confidence are the lowest among the occurrences.
+    sum to ``cdc_suspect_count``); ``instances`` lists up to
+    :data:`MAX_GROUP_INSTANCES` of the reader instance paths (the driver's when
+    the reader is outside every per-instance module), chosen to cover distinct
+    uses (:func:`_listed_uses`, #197); ``instances_truncated: true`` is added
+    when any use was left out. A scoped entry also has ``clock_pairs`` (#196):
+    the distinct clocks its scope-relative domains resolve to, named by
+    declaration, each with its occurrence count, most frequent first —
+    ``{"soc_top.cpu_gated_clk -> soc_top.core_clk": 12}`` — at most
+    :data:`MAX_CLOCK_PAIRS` (``clock_pairs_truncated: true`` when more).
+    ``confidence`` and the synchronizer's confidence are the lowest among the
+    occurrences.
     """
     groups: dict[str, list[dict[str, Any]]] = {}
     for s in suspects:
@@ -175,30 +184,34 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
         sync = first.get("synchronizer")
         if sync is not None:
             sync = {**sync, "confidence": min(m["synchronizer"]["confidence"] for m in members)}
-        instances = {
-            label
-            for m in members
-            if (label := m.get("reader_instance") or m.get("driver_instance")) is not None
+        instances, truncated = _listed_uses(members)
+        pairs = _clock_pairs(members) if site is not None else None
+        entry: dict[str, Any] = {
+            "signal_id": first["signal_id"],
+            "signal_name": first["signal_name"],
+            "file": first["file"],
+            "line": first["line"],
+            "driver_id": first["driver_id"],
+            "driver_domain": first["driver_domain"] if site is None else site["driver_domain"],
+            "reader_id": first["reader_id"],
+            "reader_domain": first["reader_domain"] if site is None else site["reader_domain"],
+            "scope": None if site is None else site["scope"],
+            "confidence": min(m["confidence"] for m in members),
+            "declared_safe": first["declared_safe"],
+            "synchronizer": sync,
+            "conditional": first.get("conditional"),
+            "occurrence_count": len(members),
+            "instances": instances,
         }
-        out.append(
-            {
-                "signal_id": first["signal_id"],
-                "signal_name": first["signal_name"],
-                "file": first["file"],
-                "line": first["line"],
-                "driver_id": first["driver_id"],
-                "driver_domain": first["driver_domain"] if site is None else site["driver_domain"],
-                "reader_id": first["reader_id"],
-                "reader_domain": first["reader_domain"] if site is None else site["reader_domain"],
-                "scope": None if site is None else site["scope"],
-                "confidence": min(m["confidence"] for m in members),
-                "declared_safe": first["declared_safe"],
-                "synchronizer": sync,
-                "conditional": first.get("conditional"),
-                "occurrence_count": len(members),
-                "instances": sorted(instances)[:MAX_GROUP_INSTANCES],
-            }
-        )
+        # Optional keys, present only when they say something (#196/#197):
+        # the stored summary is read whole into an assistant's context.
+        if truncated:
+            entry["instances_truncated"] = True
+        if pairs is not None:
+            entry["clock_pairs"] = {f"{d} -> {r}": n for d, r, n in pairs[:MAX_CLOCK_PAIRS]}
+            if len(pairs) > MAX_CLOCK_PAIRS:
+                entry["clock_pairs_truncated"] = True
+        out.append(entry)
     return sorted(
         out,
         key=lambda g: (
@@ -214,6 +227,69 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
             json.dumps(g),
         ),
     )
+
+
+#: Cap on the resolved clock pairs listed per scoped CDC entry (#196).
+MAX_CLOCK_PAIRS = 4
+
+
+def _clock_pairs(members: list[dict[str, Any]]) -> list[tuple[str, str, int]]:
+    """The distinct declared clock pairs of a scoped entry's occurrences (#196),
+    most frequent first. A clock is named by its net in the module the top
+    instantiates (:meth:`hdl_kgraph.graph.clocks.CrossingSites.placement`), so
+    one design under several tops adds occurrences, not pairs."""
+    counts: dict[tuple[str, str], int] = {}
+    for m in members:
+        place = m.get("placement")
+        if place is None:
+            continue
+        pair = (place["clocks"][0], place["clocks"][1])
+        counts[pair] = counts.get(pair, 0) + 1
+    return [(d, r, n) for (d, r), n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def _listed_uses(members: list[dict[str, Any]]) -> tuple[list[str], bool]:
+    """The instance paths listed for one CDC entry, and whether any was left out (#197).
+
+    Every occurrence is first reduced to a *use*: occurrences that differ only
+    by the top they are under (the same instance names below the same design
+    module, but starting at a different instance, i.e. in another parent) are
+    one use, listed relative to the design
+    (``soc_top.u_cpu_axi_cdc.u_w_fifo``, the instance's qualified name). An
+    occurrence under a configured top (``[build].top``) is always listed that
+    way; one in a single top keeps its full path (``tb_fifo.u_dut``).
+
+    Up to :data:`MAX_GROUP_INSTANCES` uses are then chosen: configured-top
+    uses first, then uses shared by several tops, then the rest (testbenches,
+    harnesses); within that order each pick is the use sharing the shortest
+    leading path with those already picked, so the list spreads across
+    distinct parents before listing siblings. The result is sorted.
+    """
+    sites: dict[str, set[str]] = {}
+    labels: dict[str, tuple[str, str, bool]] = {}
+    plain: set[str] = set()
+    for m in members:
+        place = m.get("placement")
+        if place is None:
+            label = m.get("reader_instance") or m.get("driver_instance")
+            if label is not None:
+                plain.add(label)
+            continue
+        key = json.dumps(place["use"])
+        sites.setdefault(key, set()).add(place["site"])
+        held = labels.get(key)
+        full = place["full"] if held is None else min(held[0], place["full"])
+        labels[key] = (full, place["design"], place["configured"])
+    rank: dict[str, int] = dict.fromkeys(plain, 2)
+    for key, (full, design, configured) in labels.items():
+        if configured:
+            chosen, r = design, 0
+        elif len(sites[key]) > 1:
+            chosen, r = design, 1
+        else:
+            chosen, r = full, 2
+        rank[chosen] = min(rank.get(chosen, r), r)
+    return clocks.diverse_paths(rank, MAX_GROUP_INSTANCES), len(rank) > MAX_GROUP_INSTANCES
 
 
 #: Cap on the listed CDC entries (groups, #193); every count stays exact.
@@ -309,7 +385,7 @@ def _node_name(graph: nx.MultiDiGraph, node_id: str) -> str:
     return str(data.get("name") or node_id) if data else node_id
 
 
-def clock_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
+def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str, Any]:
     """The ``clock_domains`` tool payload: domains plus CDC suspects.
 
     A module instantiated on several clocks is analysed per instance path
@@ -351,7 +427,7 @@ def clock_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
         for site in d.collapse_sites
         for node_id in (site.formal_id, *site.net_ids)
     }
-    suspects = jsonable(clocks.cdc_suspects(graph, view))
+    suspects = jsonable(clocks.cdc_suspects(graph, view, tops))
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing
         # list is incomplete by construction, not empty because the design is
@@ -467,11 +543,18 @@ BUILDERS = {
 }
 
 
-def build_summaries(graph: nx.MultiDiGraph) -> dict[str, dict[str, Any]]:
+def build_summaries(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
     """Compute every persisted whole-design summary from *graph*.
+
+    *tops* are the configured top modules (``[build].top``), which the clock
+    summary prefers when listing instance paths (#197).
 
     The result is passed straight to ``json.dumps`` by the pipeline, so run it
     through :func:`jsonable` here — one place — rather than trusting every
     builder to return only JSON-native types.
     """
-    return {name: jsonable(builder(graph)) for name, builder in BUILDERS.items()}
+    tops = tuple(tops)
+    return {
+        name: jsonable(clock_summary(graph, tops) if name == "clock_domains" else builder(graph))
+        for name, builder in BUILDERS.items()
+    }

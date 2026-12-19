@@ -108,9 +108,11 @@ clock/reset/UVM/power/protocol/subsystem summaries and a `trust` header — read
 the per-instance analysis could not separate, so
 `cdc_suspect_count` is a lower bound and not a clean bill of health; a module
 instantiated on several clocks is analysed per instance. Each `cdc_suspects`
-entry is one distinct crossing: `occurrence_count` instance paths, the first
-few in `instances`, with domains named by the `scope` module's own clock nets
-(counts are per occurrence; `cdc_group_count` counts entries). Each entry's
+entry is one distinct crossing: `occurrence_count` instance paths, with
+domains named by the `scope` module's own clock nets and `clock_pairs` naming
+the real clocks they connect (counts are per occurrence; `cdc_group_count`
+counts entries). `instances` lists a few distinct uses; when
+`instances_truncated` is `true` there are more, so do not count from it. Each entry's
 `synchronizer` says how it is synchronized (`n_flop`, `gray`, `handshake`) or
 `null`; review the `unsynchronized_count` crossings (`null` or the unsafe
 `multi_bit_n_flop`), which are listed first. `conditional` non-null marks an

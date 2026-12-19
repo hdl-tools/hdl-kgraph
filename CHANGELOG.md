@@ -9,8 +9,34 @@ the major version, and schema changes ship with a migration.
 
 ## [Unreleased]
 
+### Added
+
+- **Grouped CDC entries name the real clocks they connect (#196).** A crossing
+  inside a shared module is reported with the module's own domain names
+  (`cdc_gray_fifo` `wr_clk_i -> rd_clk_i`); each such scoped entry now also
+  has `clock_pairs`, mapping each distinct clock pair its occurrences resolve
+  to, named by declaration, to its occurrence count:
+  `{"soc_top.cpu_gated_clk -> soc_top.core_clk": 12, ...}`, most frequent
+  first, at most 4 (`clock_pairs_truncated: true` when more). A clock is named
+  by its net in the module the top instantiates, so another top around the
+  same design adds occurrences, not pairs. `query cdc` prints them on a
+  `clocks:` line.
+
 ### Changed
 
+- **Listed CDC instance paths cover distinct uses (#197).** `instances` used
+  to be the first 4 paths alphabetically, which on a widely reused module
+  could all sit under one parent of one top. Paths that differ only by the
+  top above them are now one use, listed relative to the design
+  (`soc_top.u_cpu_axi_cdc.u_w_fifo.u_wr_ptr_to_rd`, the instance's qualified
+  name); the configured `[build].top` is preferred, then uses shared by
+  several tops, then testbenches and harnesses; and the picks spread across
+  distinct parents before listing siblings. A cut list is marked
+  `instances_truncated: true`. `domains` and `instance_contexts` pick their
+  paths the same way (their `instance_count` already says when the list is
+  cut). The configured tops are recorded in the database's `top` meta key so
+  a summary recomputed from the database matches the build's. The optional
+  keys are present only when they say something, to keep the payload small.
 - **Compact `clock_domains` output (#193).** A module analysed per instance
   path (#180) listed every crossing and every internal clock once per path,
   so one SoC under four tops was reported four times and the first 50 suspects

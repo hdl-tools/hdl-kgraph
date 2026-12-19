@@ -21,18 +21,22 @@ from typing import Any
 
 import pytest
 
-from hdl_kgraph.graph import summary, synchronizers
+from hdl_kgraph.graph import clocks, summary, synchronizers
 from hdl_kgraph.graph.synchronizers import Synchronizer
 from hdl_kgraph.pipeline import BuildOptions, default_db_path, run_build
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 
 
 def _payload(
-    tmp_path: Path, fixtures_dir: Path, names: list[str], defines: list[str] | None = None
+    tmp_path: Path,
+    fixtures_dir: Path,
+    names: list[str],
+    defines: list[str] | None = None,
+    tops: list[str] | None = None,
 ) -> dict[str, Any]:
     for name in names:
         shutil.copy(fixtures_dir / name, tmp_path / name)
-    options = BuildOptions(defines=dict.fromkeys(defines, None)) if defines else BuildOptions()
+    options = BuildOptions(defines=dict.fromkeys(defines or [], None), top=list(tops or []))
     run_build(tmp_path, options=options)
     stored = SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains")
     assert stored is not None
@@ -65,12 +69,24 @@ def test_a_crossing_under_several_tops_is_one_entry(tmp_path: Path, fixtures_dir
     # Named by the SoC's own ports, whichever top-level clocks drive them. The
     # testbench ties both ports to one clock, so its copy of the b_q crossing
     # launches from a domain the SoC sees as both core_clk_i and cpu_clk_i
-    # (named by the smaller) and stays its own entry.
+    # (named by the smaller) and stays its own entry. The SoC under two tops
+    # is one use, listed relative to the SoC (#197); under one top, its path.
     assert _entries(payload) == [
-        ("a_q", "mt_soc", "core_clk_i", "cpu_clk_i", 2, ["mt_top_a.u_soc", "mt_top_b.u_soc"]),
+        ("a_q", "mt_soc", "core_clk_i", "cpu_clk_i", 2, ["mt_soc"]),
         ("b_q", "mt_soc", "core_clk_i", "gclk", 1, ["mt_tb_tied.u_soc"]),
-        ("b_q", "mt_soc", "cpu_clk_i", "gclk", 2, ["mt_top_a.u_soc", "mt_top_b.u_soc"]),
+        ("b_q", "mt_soc", "cpu_clk_i", "gclk", 2, ["mt_soc"]),
     ]
+    # The crossing's scope is the module the tops instantiate, so the only
+    # resolution left is each top's own clocks (#196).
+    assert payload["cdc_suspects"][0]["clock_pairs"] == {
+        "mt_top_a.clk_x -> mt_top_a.clk_y": 1,
+        "mt_top_b.sys_clk -> mt_top_b.cpu_clk": 1,
+    }
+    # A clock the SoC derives itself is its own declaration under every top.
+    assert payload["cdc_suspects"][2]["clock_pairs"] == {
+        "mt_top_a.clk_y -> mt_soc.gclk": 1,
+        "mt_top_b.cpu_clk -> mt_soc.gclk": 1,
+    }
 
 
 def test_adding_a_top_adds_occurrences_not_entries(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -84,7 +100,7 @@ def test_adding_a_top_adds_occurrences_not_entries(tmp_path: Path, fixtures_dir:
     assert more["cdc_group_count"] == base["cdc_group_count"] == len(more["cdc_suspects"])
     assert more["unsynchronized_group_count"] == base["unsynchronized_group_count"]
     assert [s["occurrence_count"] for s in more["cdc_suspects"]] == [3, 1, 3]
-    assert "mt_top_c.u_soc" in more["cdc_suspects"][0]["instances"]
+    assert more["cdc_suspects"][0]["instances"] == base["cdc_suspects"][0]["instances"]
     # The occurrence counts add up to the per-instance count.
     assert sum(s["occurrence_count"] for s in more["cdc_suspects"]) == more["cdc_suspect_count"]
 
@@ -111,6 +127,135 @@ def test_instance_lists_are_capped_counts_are_exact(monkeypatch: pytest.MonkeyPa
     (group,) = summary.group_suspects(occurrences)
     assert group["occurrence_count"] == 5
     assert group["instances"] == ["top0.u_soc", "top1.u_soc"]
+    assert group["instances_truncated"] is True
+    # Not truncated: the flag is left out rather than spent on every entry.
+    (whole,) = summary.group_suspects(occurrences[:2])
+    assert "instances_truncated" not in whole
+
+
+# -- #196: the real clocks of a crossing in a shared module ---------------------
+
+
+def _fifo_entry(payload: dict[str, Any]) -> dict[str, Any]:
+    (entry,) = [s for s in payload["cdc_suspects"] if s["scope"] == "rp_fifo"]
+    return entry
+
+
+def test_a_shared_module_lists_the_clock_pairs_it_connects(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    payload = _payload(tmp_path, fixtures_dir, ["cdc_reuse.sv"])
+    assert payload["cdc_analysis"] == "complete"
+    assert payload["cdc_group_count"] == 1  # one crossing of the design
+    entry = _fifo_entry(payload)
+    assert (entry["driver_domain"], entry["reader_domain"]) == ("wr_clk_i", "rd_clk_i")
+    assert entry["occurrence_count"] == 14  # 7 uses x 2 tops (the tied one has none)
+    # The SoC's own clocks, by declaration: one pair per clock pair of the
+    # design, not one per top, most frequent first.
+    assert entry["clock_pairs"] == {
+        "rp_soc.x_clk -> rp_soc.y_clk": 6,
+        "rp_soc.y_clk -> rp_soc.z_clk": 6,
+        "rp_soc.z_clk -> rp_soc.x_clk": 2,
+    }
+    assert sum(entry["clock_pairs"].values()) == entry["occurrence_count"]
+    assert "clock_pairs_truncated" not in entry
+
+
+def test_another_top_adds_no_clock_pairs(tmp_path: Path, fixtures_dir: Path) -> None:
+    base_dir, more_dir = tmp_path / "base", tmp_path / "more"
+    base_dir.mkdir()
+    more_dir.mkdir()
+    base = _fifo_entry(_payload(base_dir, fixtures_dir, ["cdc_reuse.sv"]))
+    more = _fifo_entry(_payload(more_dir, fixtures_dir, ["cdc_reuse.sv", "cdc_reuse_extra.sv"]))
+    assert more["occurrence_count"] == base["occurrence_count"] + 7
+    assert list(more["clock_pairs"]) == list(base["clock_pairs"])
+    assert list(more["clock_pairs"].values()) == [9, 9, 3]
+    assert more["instances"] == base["instances"]
+
+
+def test_clock_pairs_are_capped_and_marked(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(summary, "MAX_CLOCK_PAIRS", 2)
+    entry = _fifo_entry(_payload(tmp_path, fixtures_dir, ["cdc_reuse.sv"]))
+    assert entry["clock_pairs"] == {
+        "rp_soc.x_clk -> rp_soc.y_clk": 6,
+        "rp_soc.y_clk -> rp_soc.z_clk": 6,
+    }
+    assert entry["clock_pairs_truncated"] is True
+
+
+def test_unscoped_entries_carry_no_clock_pairs() -> None:
+    (group,) = summary.group_suspects([_occurrence(reader_instance="t.u")])
+    assert "clock_pairs" not in group
+    assert "clock_pairs_truncated" not in group
+
+
+# -- #197: listed paths cover distinct uses -------------------------------------
+
+
+def test_listed_paths_cover_distinct_parents(tmp_path: Path, fixtures_dir: Path) -> None:
+    entry = _fifo_entry(_payload(tmp_path, fixtures_dir, ["cdc_reuse.sv"]))
+    # 7 uses (3 per bank, 1 directly in the SoC), each under 2 tops: the tops
+    # are collapsed, and the 4 listed cover all 3 parents, not one bank.
+    assert entry["instances"] == [
+        "rp_soc.u_bank0.u_f0",
+        "rp_soc.u_bank0.u_f1",
+        "rp_soc.u_bank1.u_f0",
+        "rp_soc.u_solo",
+    ]
+    assert {p.rsplit(".", 1)[0] for p in entry["instances"]} == {
+        "rp_soc",
+        "rp_soc.u_bank0",
+        "rp_soc.u_bank1",
+    }
+    assert entry["instances_truncated"] is True
+
+
+def test_a_shared_design_is_listed_before_a_testbench(tmp_path: Path, fixtures_dir: Path) -> None:
+    entry = _fifo_entry(_payload(tmp_path, fixtures_dir, ["cdc_reuse.sv", "cdc_reuse_tb.sv"]))
+    # The bank's own testbench is one more use, under one top: full path,
+    # listed after the uses shared by several tops.
+    assert entry["occurrence_count"] == 17
+    assert not any(p.startswith("rp_tb_bank.") for p in entry["instances"])
+    assert entry["instances_truncated"] is True
+    # Its clocks are named by the bank it instantiates.
+    assert entry["clock_pairs"]["rp_bank.a_clk -> rp_bank.b_clk"] == 3
+
+
+def test_the_configured_top_is_preferred(tmp_path: Path, fixtures_dir: Path) -> None:
+    payload = _payload(
+        tmp_path, fixtures_dir, ["cdc_reuse.sv", "cdc_reuse_tb.sv"], tops=["rp_bank"]
+    )
+    entry = _fifo_entry(payload)
+    # Every path through the configured top is listed relative to it: the
+    # testbench and both SoC banks are one use per FIFO, so all four uses fit.
+    assert entry["instances"] == ["rp_bank.u_f0", "rp_bank.u_f1", "rp_bank.u_f2", "rp_soc.u_solo"]
+    assert "instances_truncated" not in entry
+
+
+def test_diverse_paths_spread_before_siblings() -> None:
+    rank = dict.fromkeys(
+        [
+            "s.u_cdc.u_ar",
+            "s.u_cdc.u_aw",
+            "s.u_cdc.u_b",
+            "s.u_cdc.u_r",
+            "s.u_cdc.u_w",
+            "s.u_mbist.u_core.u_fifo",
+            "s.u_mbist.u_cpu.u_fifo",
+            "tb.u_dut",
+        ],
+        1,
+    )
+    rank["tb.u_dut"] = 2  # a testbench: only after the shared design
+    assert clocks.diverse_paths(rank, 3) == [
+        "s.u_cdc.u_ar",
+        "s.u_mbist.u_core.u_fifo",
+        "s.u_mbist.u_cpu.u_fifo",
+    ]
+    assert clocks.diverse_paths(rank, 8) == sorted(rank)
+    assert clocks.diverse_paths({}, 4) == []
 
 
 # -- cause 2: an `ifdef alternative next to a recognized synchronizer -----------
