@@ -306,7 +306,9 @@ def test_cli_query_cdc_labels_each_crossing(tmp_path: Path, fixtures_dir: Path) 
     lines = result.output.splitlines()
     # sync_negative's five crossings and the FIFO memory read; the pointer is gray.
     assert lines[0] == "6 of 7 suspect(s) have no recognized synchronizer"
-    body = lines[1:]
+    # Nothing here is per-instance, so every occurrence is its own entry (#193).
+    assert lines[1] == "7 distinct crossing(s), 6 unsynchronized"
+    body = lines[2:]
     assert all("UNSYNCHRONIZED" in line for line in body[:6])
     assert any("UNSYNCHRONIZED (multi_bit_n_flop)" in line for line in body)
     assert "sync=gray/2@1.0" in body[6]

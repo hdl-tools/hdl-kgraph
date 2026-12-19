@@ -60,6 +60,27 @@ graphml|gexf|json`).
   FIFO's memory (protected by the pointers), pulse/toggle synchronizers as
   such (their single-bit leg is an `n_flop`), and a negedge/posedge pair of
   one clock is treated as one domain.
+- **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
+  defines, both branches of every `` `ifdef `` on an undefined name are kept,
+  and the declarations of the non-selected branch carry `conditional` (their
+  edges are at 0.6). A crossing whose signal, driver or reader process is such
+  a declaration exists in one configuration only: it carries `conditional:
+  {"alternative": <kind> | null}` instead of `null`. `alternative` names a
+  recognized (safe) synchronizer on the **same crossing** in the selected
+  branch — the same driver and domain pair, and the same signal (the
+  alternative adds another reader of it) or the same reader process (the
+  alternative feeds it through another net). Such a crossing is **not
+  counted** in `unsynchronized_count` (`conditional_excluded_count` says how
+  many were left out) and is sorted after the counted ones. The typical case is
+  a synchronizer with a simulation-only delay model (an extra register and a
+  mux in front of the first stage). `alternative: null` — nothing synchronizes
+  it in the selected branch — still counts. The evidence is the
+  preprocessor's branch stamp, not a macro name; with explicit defines nothing
+  is stamped, so nothing is marked or left out. Not covered: an alternative
+  that only adds a read edge to an otherwise unconditional process and signal
+  (edges carry no branch stamp), and alternative-branch logic that *disqualifies*
+  the selected branch's synchronizer (e.g. a mux reading a plain first-stage
+  register) — the selected crossing then reads as unsynchronized.
 - **A module instantiated on more than one clock is analysed per instance.**
   Aliasing is name-level, so a module has one node per formal port shared by
   every instance of it; binding it to different actuals would merge those
@@ -69,12 +90,32 @@ graphml|gexf|json`).
   also connects) and then **expands just the modules that own one — plus the
   sub-hierarchy inside them — once per instance path** (#180): each instance's
   copy of the module aliases to *its* actuals, so the domains stay distinct and
-  the crossings inside each copy are reported. Such a crossing names the
-  instance it occurs in (`driver_instance` / `reader_instance`, e.g.
-  `async_axi_fifo.u_fwd`), its confidence is capped by that path's port
-  bindings, and the expanded modules are listed in `instance_contexts`. A
-  crossing inside a module used N times is listed once per instance;
-  `cdc_site_count` counts the distinct places.
+  the crossings inside each copy are reported. Its confidence is capped by
+  that path's port bindings, and the expanded modules are listed in
+  `instance_contexts`.
+  - **The report is grouped by site (#193).** A crossing inside a module used N
+    times is found N times; it is reported **once**, with `occurrence_count: N`
+    and the first few instance paths in `instances` (e.g.
+    `async_axi_fifo.u_fwd`). Its domains are named relative to its `scope`, the
+    module it occurs in: by that module's own net in each domain (its clock
+    port, or the net it generates the clock on), e.g. `cdc_gray_fifo`
+    `wr_clk_i -> rd_clk_i` — whichever top-level clocks drive those ports. So
+    one SoC instantiated by four tops, or one FIFO used by ten testbenches on
+    ten different clocks, is one entry per crossing, and adding a top adds
+    occurrences, not entries. Occurrences are merged only when they agree on
+    signal, driver and reader process, relative domains and instance paths
+    inside the scope, synchronizer verdict, `conditional` mark and SDC verdict;
+    `confidence` is the lowest of them. A crossing outside every per-instance
+    module keeps its absolute domain names and `scope: null`. Likewise each
+    `domains` entry is one clock-net **declaration** (`qualified_name`
+    `soc_top.core_clk`), with the per-instance copies merged into it
+    (`instance_count`, `instances`; 0 and `[]` for an ordinary net).
+  - **Counts** — `cdc_suspect_count` and `unsynchronized_count` count
+    *occurrences* (one per instance path, as before); `cdc_group_count` and
+    `unsynchronized_group_count` count the listed entries; `cdc_site_count`
+    counts distinct (signal, driver, reader); `domain_instance_count` counts
+    the per-instance domain copies merged into `domains`. Lists (suspects,
+    instance paths, `instance_contexts` paths) are capped; counts are exact.
   - A formal that binds different nets only in **different top-level units**
     (one DUT under several testbenches, each on its own clock) is *not* a
     collapse: no single elaboration contains two of those nets, so the merge

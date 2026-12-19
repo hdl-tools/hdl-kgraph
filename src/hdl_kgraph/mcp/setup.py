@@ -107,11 +107,15 @@ clock/reset/UVM/power/protocol/subsystem summaries and a `trust` header — read
 `cdc_analysis` first: `"degraded"` means clock aliasing merged distinct nets
 the per-instance analysis could not separate, so
 `cdc_suspect_count` is a lower bound and not a clean bill of health; a module
-instantiated on several clocks is analysed per instance, and its crossings
-name the instance (`reader_instance`). Each suspect's `synchronizer` says how it
-is synchronized (`n_flop`, `gray`, `handshake`) or `null`; review the
-`unsynchronized_count` crossings (`null` or the unsafe `multi_bit_n_flop`),
-which are listed first.
+instantiated on several clocks is analysed per instance. Each `cdc_suspects`
+entry is one distinct crossing: `occurrence_count` instance paths, the first
+few in `instances`, with domains named by the `scope` module's own clock nets
+(counts are per occurrence; `cdc_group_count` counts entries). Each entry's
+`synchronizer` says how it is synchronized (`n_flop`, `gray`, `handshake`) or
+`null`; review the `unsynchronized_count` crossings (`null` or the unsafe
+`multi_bit_n_flop`), which are listed first. `conditional` non-null marks an
+`` `ifdef `` alternative kept with no defines; with `alternative` set, the
+selected branch synchronizes it and it is not counted.
 `protocols` lists the bus/handshake protocol each port group speaks (axi,
 axi-lite, apb, ahb, valid-ready), recognised from port names: 0.4 is a partial
 match, 0.6 a complete signal set, 0.8 confirmed by a declared modport.

@@ -176,6 +176,13 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
         "cdc_site_count",
         # Suspects with no recognized synchronizer, listed first (#190).
         "unsynchronized_count",
+        # Suspects grouped by site (#193): entries, unsynchronized entries,
+        # `ifdef-alternative occurrences not counted, and the per-instance
+        # domain copies merged into `domains` entries.
+        "cdc_group_count",
+        "unsynchronized_group_count",
+        "conditional_excluded_count",
+        "domain_instance_count",
     }
     # The project fixture copies the whole corpus. Its #176 repro
     # (multi_instance_clock.sv) is resolved per instance since #180, but the
@@ -197,6 +204,9 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
             "signal_count",
             "min_confidence",
             "collapsed",
+            # Per-instance copies of this declaration merged into it (#193).
+            "instance_count",
+            "instances",
         }
     assert payload == GraphQuery(default_db_path(project)).clock_domains()
 
@@ -254,8 +264,10 @@ def test_query_cdc_names_the_instance_of_a_recovered_crossing(
     cdc = CliRunner().invoke(main, ["query", "cdc", *db_args(tmp_path)])
     assert cdc.exit_code == 0, cdc.output
     assert "COLLAPSED" not in cdc.output
-    assert "s_clk_i -> m_clk_i" in cdc.output and "in async_axi_fifo.u_fwd" in cdc.output
-    assert "m_clk_i -> s_clk_i" in cdc.output and "in async_axi_fifo.u_rev" in cdc.output
+    # Named by the FIFO's own ports, with the instance each occurs in (#193).
+    assert "wr_clk_i -> rd_clk_i (cdc_gray_fifo)" in cdc.output
+    assert "in async_axi_fifo.u_fwd" in cdc.output
+    assert "in async_axi_fifo.u_rev" in cdc.output
 
     domains = CliRunner().invoke(main, ["query", "clock-domains", *db_args(tmp_path)])
     assert "[collapsed]" not in domains.output

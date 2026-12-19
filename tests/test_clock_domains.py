@@ -233,9 +233,11 @@ def test_merge_across_testbench_tops_is_benign(fixtures_dir: Path) -> None:
     assert payload["cdc_analysis"] == "complete"
     assert payload["alias_collapses"] == []
     assert payload["instance_contexts"] == []
-    assert [(s["signal_name"], s["reader_instance"]) for s in payload["cdc_suspects"]] == [
-        ("wr_q", None)
-    ]
+    # Not per-instance, so the entry names no instance and no scope (#193).
+    assert [
+        (s["signal_name"], s["scope"], s["occurrence_count"], s["instances"])
+        for s in payload["cdc_suspects"]
+    ] == [("wr_q", None, 1, [])]
 
 
 def test_testbench_tying_two_clock_formals_does_not_merge_the_top(fixtures_dir: Path) -> None:
@@ -258,11 +260,13 @@ def test_testbench_tying_two_clock_formals_does_not_merge_the_top(fixtures_dir: 
     assert [(c["module"], c["instances"]) for c in payload["instance_contexts"]] == [
         ("tied_dut", ["tb_tied_dut.u_dut", "tied_soc_top.u_dut"])
     ]
+    # The crossing is named by the DUT's own clock ports (#193): it occurs in
+    # `tied_dut`, whichever top-level nets drive those ports.
     got = [
-        (s["signal_name"], s["driver_domain"], s["reader_domain"], s["reader_instance"])
+        (s["signal_name"], s["scope"], s["driver_domain"], s["reader_domain"], s["instances"])
         for s in payload["cdc_suspects"]
     ]
-    assert got == [("a_q", "core_clk", "cpu_core_clk", "tied_soc_top.u_dut")]
+    assert got == [("a_q", "tied_dut", "core_clk_i", "cpu_clk_i", ["tied_soc_top.u_dut"])]
 
 
 def test_over_budget_expansion_stays_degraded(

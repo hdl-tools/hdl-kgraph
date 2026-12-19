@@ -443,6 +443,7 @@ def _echo_mental_model(b: dict[str, Any]) -> None:
         f"clocks:   {c['domain_count']} domain(s), cdc {c['cdc_analysis']}, "
         f"{c['cdc_suspect_count']} suspect(s), "
         f"{c.get('unsynchronized_count', c['cdc_suspect_count'])} unsynchronized"
+        f" ({c.get('cdc_group_count', c['cdc_suspect_count'])} distinct crossing(s))"
     )
     click.echo(f"resets:   {b['resets']['reset_count']}")
     u = b["uvm"]

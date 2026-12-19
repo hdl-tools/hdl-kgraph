@@ -68,6 +68,18 @@ missing pass-1 fact made a reused unit silently wrong. So `SCHEMA_VERSION`
 and `IR_CODEC_VERSION` stay put and no full rebuild is forced: `update`
 re-parses what changed, and a one-off `build` refreshes the rest.
 
+### Summary payload shape changes that need no bump (#193)
+
+#193 regrouped the stored `clock_domains` summary (one entry per CDC site and
+per clock-net declaration, new counts, a `conditional` mark). No table, column
+or IR encoding changed, and the `conditional` stamp it reads was already
+recorded by pass 1. Summaries are recomputed by every `build` and by every
+`update` that finds a change, and every reader tolerates the older shape (`query cdc` falls back to
+`reader_instance`; `mental_model`, `review` and `analyze` default the new
+counts), so a summary from an older build is only less compact and counts the
+`` `ifdef `` alternatives as unsynchronized — conservative. `SCHEMA_VERSION`
+stays put; rebuild once for the grouped report.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their

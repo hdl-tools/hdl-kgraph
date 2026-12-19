@@ -77,8 +77,6 @@ def clock_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
     if view.contexts is not None:
         names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
     suspects = _cdc_suspects(conn, view, names)
-    active = [s for s in suspects if not s["declared_safe"]]
-    suppressed = [s for s in suspects if s["declared_safe"]]
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
     label = _labels_of(
         conn,
@@ -90,20 +88,13 @@ def clock_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
         },
         names,
     )
-    return {
-        "cdc_analysis": "degraded" if view.collapses else "complete",
-        "domains": _clock_domains(conn, domain_objs, names),
-        "cdc_suspect_count": len(active),
-        "unsynchronized_count": sum(
-            1 for s in active if synchronizers.is_unsynchronized(s["synchronizer"])
-        ),
-        "cdc_suspects": active[:50],
-        "cdc_suppressed_count": len(suppressed),
-        "cdc_suppressed": suppressed[:50],
-        "alias_collapses": summary.shape_alias_collapses(domain_objs, label),
-        "instance_contexts": clocks.shape_instance_contexts(view, names.qual, names.name),
-        "cdc_site_count": len({(s["signal_id"], s["driver_id"], s["reader_id"]) for s in active}),
-    }
+    return summary.assemble_clock_payload(
+        "degraded" if view.collapses else "complete",
+        _clock_domains(conn, domain_objs, names),
+        suspects,
+        summary.shape_alias_collapses(domain_objs, label),
+        clocks.shape_instance_contexts(view, names.qual, names.name),
+    )
 
 
 def uvm_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -501,33 +492,30 @@ def _clock_domains(
 ) -> list[dict[str, Any]]:
     """The ``domains`` payload entries, mirroring the ``summary.clock_summary``
     shaping (names stripped to counts upstream). A domain rooted at a
-    per-instance copy (#180) is qualified by its instance path."""
+    per-instance copy (#180) is qualified by its declaration and grouped with
+    the other copies of that net (:func:`hdl_kgraph.graph.summary.group_domains`, #193)."""
     scopes = _scopes_of(conn, {d.clock_id for d in domain_objs})
     missing = {"qualified_name": None, "file": None, "line": None}
 
-    def scope(d: clocks.ClockDomain) -> dict[str, Any]:
-        found = scopes.get(d.clock_id)
-        if found is None:
-            return missing
-        if clocks.ctx_path(d.root_id) is not None:
-            return {
-                **found,
-                "qualified_name": clocks.qualified_label(d.root_id, names.qual, names.name),
-            }
-        return found
+    def instance(d: clocks.ClockDomain) -> str | None:
+        path = clocks.ctx_path(d.root_id)
+        return None if path is None else clocks.context_label(path, names.qual, names.name)
 
-    return [
-        {
-            "clock": d.clock_names[0],
-            "aliases": d.clock_names,
-            **scope(d),
-            "process_count": len(d.process_ids),
-            "signal_count": len(d.signal_ids),
-            "min_confidence": d.min_confidence,
-            "collapsed": d.collapsed,
-        }
+    return summary.group_domains(
+        (
+            {
+                "clock": d.clock_names[0],
+                "aliases": d.clock_names,
+                **scopes.get(d.clock_id, missing),
+                "process_count": len(d.process_ids),
+                "signal_count": len(d.signal_ids),
+                "min_confidence": d.min_confidence,
+                "collapsed": d.collapsed,
+            },
+            instance(d),
+        )
         for d in domain_objs
-    ]
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -658,9 +646,9 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.READS)),
         list(_process_edges(conn, EdgeKind.DRIVES)),
     )
-    syncs = synchronizers.classify_crossings(
-        index, raw, _SqlSyncFacts(conn, index, raw), clocks.base_id
-    )
+    facts = _SqlSyncFacts(conn, index, raw)
+    syncs = synchronizers.classify_crossings(index, raw, facts, clocks.base_id)
+    branches = synchronizers.branch_alternatives(raw, syncs, facts, clocks.base_id)
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
     base = clocks.base_id
@@ -671,6 +659,7 @@ def _cdc_suspects(
         path = clocks.ctx_path(node_id)
         return None if path is None else clocks.context_label(path, names.qual, names.name)
 
+    sites = clocks.CrossingSites(view, names.qual, names.name)
     suspects: list[dict[str, Any]] = [
         {
             "signal_id": base(sig),
@@ -690,8 +679,12 @@ def _cdc_suspects(
             "driver_instance": instance(driver),
             "reader_instance": instance(proc),
             "synchronizer": None if sync is None else dataclasses.asdict(sync),
+            "conditional": branch,
+            "site": sites.site(driver, proc, root, reader_root),
         }
-        for (sig, driver, root, proc, reader_root, conf), sync in zip(raw, syncs, strict=True)
+        for (sig, driver, root, proc, reader_root, conf), sync, branch in zip(
+            raw, syncs, branches, strict=True
+        )
     ]
     suspects.sort(
         key=lambda s: clocks.suspect_sort_key(
@@ -703,6 +696,7 @@ def _cdc_suspects(
             s["driver_instance"],
             s["signal_id"],
             s["driver_id"],
+            s["conditional"],
         )
     )
     return suspects
