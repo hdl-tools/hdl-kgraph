@@ -670,28 +670,30 @@ Per task, median of 4 repetitions:
   of 85 files). The live A/B is not re-run (API budget).
 
   **Unsynchronized entries say why (#203).** Same build and benchmark;
-  "before" is `main` at bc67187 (#202 merged). Each `synchronizer: null` entry
+  "before" is `main` at 82b83a7 (#200 merged). Each `synchronizer: null` entry
   gains `"why": <reason>`, and `"via": <process>` for `logic_before_sync`.
 
   | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
   |---|---|---|---|---|
-  | clock-domains row, graph vs grep tokens | 21 705 vs 22 160 (+2.1%) | **22 116** vs 22 160 (**+0.2%**) | 17 117 vs 22 160 (+22.8%) | **17 349** vs 22 160 (**+21.7%**) |
-  | `unsynchronized_count` / `unsynchronized_group_count` / `cdc_group_count` | 175 / 34 / 58 | 175 / 34 / 58 | 67 / 20 / 33 | 67 / 20 / 33 |
+  | clock-domains row, graph vs grep tokens | 22 917 vs 22 160 (-3.4%) | 23 337 vs 22 160 (-5.3%) | 16 166 vs 22 160 (+27.0%) | **16 312** vs 22 160 (**+26.4%**) |
+  | `unsynchronized_count` / `unsynchronized_group_count` / `cdc_group_count` | 129 / 26 / 50 | 129 / 26 / 50 | 28 / 12 / 25 | 28 / 12 / 25 |
 
   Reasons over the unsynchronized (counted) occurrences, entries in
-  parentheses: no defines `logic_in_chain` 126 (22), `logic_before_sync` 47
-  (10), `no_synchronizer` 2 (2); `-D SYNTHESIS` `logic_in_chain` 42 (11),
-  `logic_before_sync` 23 (7), `no_synchronizer` 2 (2); no `unknown`. The
+  parentheses: no defines `logic_in_chain` 102 (16), `logic_before_sync` 25
+  (8), `no_synchronizer` 2 (2); `-D SYNTHESIS` `logic_in_chain` 18 (5),
+  `logic_before_sync` 8 (5), `no_synchronizer` 2 (2); no `unknown`. The
   `timer_irq` entry into `cdc_sync` now reads `"why": "logic_before_sync",
   "via": "timer.assign@230"` (`assign irq_o = irq_en & irq_pending_q;`)
   next to `pmu_cpu_iso_en`'s `n_flop` on the same module; the other
   `logic_before_sync` drivers are the `always_comb` APB read mux and output
   logic, `spi_sclk_o`'s idle mux and `cdc_reset_sync`'s scan-mode mux. The
-  first form tried, `unsync_reason` / `unsync_via` with the process id, cost
-  about 600 tokens and put the no-defines row 160 tokens behind grep; the
-  one-word keys and the qualified name (`timer.assign@230`, not
-  `rtl/periph/timer.sv::process:timer.assign@230`) bring it back ahead, by
-  44 tokens. That margin is thin; the live A/B is not re-run (API budget).
+  addition costs about 150 tokens with `-D SYNTHESIS` and 420 with no defines
+  (more null entries listed). A first form, `unsync_reason` / `unsync_via`
+  with the full process id, cost about 600 tokens on the no-defines row
+  before #200; the one-word keys and the qualified name (`timer.assign@230`,
+  not `rtl/periph/timer.sv::process:timer.assign@230`) are the terse form.
+  The no-defines row was already behind grep after #200 and is not addressed
+  here. The live A/B is not re-run (API budget).
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
