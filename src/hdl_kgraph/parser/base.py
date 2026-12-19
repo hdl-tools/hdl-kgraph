@@ -60,6 +60,18 @@ MAX_PARSE_ERRORS = 20
 #: clock. The polarity suffix is what makes it safe: `rst_count` and
 #: `reset_value` carry none and stay excluded. Names are only the fallback —
 #: :func:`reset_test_term` classifies a multi-edge process by its structure first.
+#:
+#: Bus-protocol resets (#226) carry the bus's letter in front of the token:
+#: AMBA APB `presetn`, AHB `hresetn`, AXI `aresetn` (and `s_axi_aresetn`,
+#: `m_axi_aresetn` through the `_` boundary). `a` was always allowed, with or
+#: without a polarity suffix (`areset`, `arst`). `p` and `h` require the
+#: polarity suffix — `presetn`, `preset_n`, `prst_n`, `hresetn` — because
+#: `preset` alone is an ordinary word (a preset value, `preset_cnt`), and
+#: the suffix is what makes the name a reset. Names are the only evidence
+#: for a *synchronous* reset (`if (!presetn)` in `always_ff @(posedge pclk)`):
+#: the if-template needs a second edge term. Unrecognised, such a reset got no
+#: RESETS edge, its tests counted as data reads, and a reset released by a
+#: register in another clock domain was listed as a CDC crossing.
 #: Port-direction suffix words (`data_i`, `valid_o`, `rd_in`, `wr_out`). One
 #: list, shared by :data:`RESET_NAME_RE` and :func:`strip_direction_suffix`, so
 #: the reset classifier and the protocol recogniser cannot disagree on what a
@@ -67,8 +79,13 @@ MAX_PARSE_ERRORS = 20
 DIRECTION_SUFFIX_WORDS = ("i", "o", "in", "out")
 _DIRECTION_SUFFIX_ALT = "|".join(DIRECTION_SUFFIX_WORDS)
 
+#: A polarity suffix, optionally after one domain word (#212): `n`, `_n`,
+#: `ni`, `b`, `_core_n`.
+_RESET_POLARITY = r"(?:_?[nb]i?|_[a-z0-9]+_[nb]i?)"
+
 RESET_NAME_RE = re.compile(
-    r"(?:^|_)(?:a?rst|a?reset|clr|clear)(?:_?[nb]i?|_[a-z0-9]+_[nb]i?)?"
+    r"(?:^|_)"
+    rf"(?:(?:a?rst|a?reset|clr|clear){_RESET_POLARITY}?|[ph](?:rst|reset){_RESET_POLARITY})"
     rf"(?:_(?:sync|async|n|b|{_DIRECTION_SUFFIX_ALT}))*$",
     re.IGNORECASE,
 )

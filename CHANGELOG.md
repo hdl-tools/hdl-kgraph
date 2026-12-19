@@ -77,8 +77,8 @@ the major version, and schema changes ship with a migration.
   synchronizer's width is judged on the net it reads. Logic combining the
   read data of several recognized async FIFOs is now `async_fifo` too. On
   `claude_verilog_test`, `interrupt_controller.irq_src_sync_q` is driven and
-  in `core_clk`; `cdc_suspect_count` / `unsynchronized_count` go 720 / 154 →
-  1 202 / 327 (no defines) and 378 / 96 → 756 / 201 (`-D SYNTHESIS`), mostly
+  in `core_clk`; `cdc_suspect_count` / `unsynchronized_count` go 799 / 233 →
+  1 307 / 432 (no defines) and 449 / 167 → 847 / 292 (`-D SYNTHESIS`), mostly
   the CPU AXI bridge's FIFO data now reaching the crossbar (`async_fifo` for
   296 / 268); see `docs/scale/benchmarks.md`. The parser records
   `genvars` on CONNECTS refs; no schema change: rebuild once.
@@ -196,6 +196,23 @@ the major version, and schema changes ship with a migration.
   summary is recomputed by `build`, and a summary from an older build is read
   as before (see `docs/internals/schema-migrations.md`).
 
+- **Bus-protocol resets are recognised by name (#226).** The reset name rule
+  now allows the bus's letter in front of the token: `presetn`, `preset_n`,
+  `prst_n` (APB), `hresetn`, `hrst_n` (AHB), next to the AXI `aresetn` /
+  `s_axi_aresetn` it already matched. `p` and `h` need a polarity suffix, so
+  `preset`, `preset_val` and `hreset` stay data, as do `rst_count`,
+  `reset_value` and `rst_tck`. Names are the only evidence for a synchronous
+  reset (`if (!presetn)` in `always_ff @(posedge pclk)`): such a process now
+  gets its `RESETS` edge (0.4, `evidence: "name"`), `presetn` is no longer
+  recorded as a data condition, and as a reset net it takes a clock domain
+  through one combinational process at most (#213). VHDL shares the rule
+  (name-evidence `RESETS` only). On `claude_verilog_test` only `presetn`
+  newly matches (`apb4_register_bank`, reached from `pll_subsystem`'s scan
+  reset mux `rst_n_regs`): 9 `rst_n_regs` `logic_in_chain` crossings go,
+  `cdc_suspect_count` 720 → 711 and `unsynchronized_count` 154 → 145 with no
+  defines, 378 → 369 and 96 → 87 with `-D SYNTHESIS`. No schema bump:
+  rebuild to reclassify.
+
 ### Added
 
 - **CDC synchronizer recognition (#190).** Every CDC suspect is classified
@@ -265,6 +282,31 @@ the major version, and schema changes ship with a migration.
   and the instruction block.
 
 ### Fixed
+
+- **Crossings into a clock-gate enable are reported at any depth (#227).**
+  The #213 clock network held every net reaching a clock pin through logic,
+  a gate's enable and its fan-in included, and capped each at one
+  combinational process: a net launched two or more processes before an ICG
+  enable was not reported even where an ordinary flop read it as data
+  (`query cdc`: `no CDC suspects found`). The network now holds only the
+  nets that carry the clock: the #216 `gate_terms` facts tell a gate's clock
+  term (a clock, a net gated from one, or else a net a clock reaches through
+  logic) from its other terms, and the enables (one clock term) and AND-OR
+  clock-mux selects (several) and their fan-in take domains at any depth.
+  Gated clocks, clock muxes' inputs, PLL pass-throughs and `?:` mux selects
+  (which no fact tells from the data inputs) keep the cap, so nothing rides a
+  clock: no `pll_clk_w` crossing returns, and a gated clock stays in its
+  source's domain. What the cap still cuts is counted in a new
+  `clock_capped_count` (present only when above 0), and `query cdc` prints a
+  note instead of `no CDC suspects found`. On the validation SoC
+  (`claude_verilog_test@4f243795`) suspects rise 720 → 808 with no defines
+  (378 → 458 with `-D SYNTHESIS`), all launched by the `jtag_tap` scan-mode
+  register (`tck_i -> cpu_core_clk`, `tck_i -> scan_clk_i`, e.g.
+  `soc_top.cpu_iso_clamp`); none is lost; `clock_capped_count` is 32 in both
+  modes, all `pll_clk_w` read by the RNM PLL model. The `bench context`
+  clock-domains row is 17 340 / 16 624 graph tokens (was 17 197 / 16 084)
+  against 22 160 for grep. See `docs/scale/benchmarks.md`. No schema bump
+  (see `docs/internals/schema-migrations.md`); rebuild for the new crossings.
 
 - **CDC crossings behind two or more combinational processes are reported
   (#213).** Launch domains used to cross one combinational process only, so

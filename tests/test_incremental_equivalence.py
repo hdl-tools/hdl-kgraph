@@ -1131,6 +1131,35 @@ def test_incremental_matches_full_reset_structure(
     assert payload.get("ambiguous_process_count", 0) == skipped
 
 
+# -- #226: a synchronous bus-protocol reset across update ----------------------
+
+
+def _edit_presetn_to_data_name(p: Path) -> None:
+    # The same net under a name the rule does not read as a reset: it becomes
+    # data again, takes sys_clk through both processes and crosses twice.
+    f = p / "apb.sv"
+    f.write_text(f.read_text().replace("presetn", "pgo"))
+
+
+@pytest.mark.parametrize(
+    ("edit", "suspects"),
+    [(_edit_presetn_to_data_name, 3), (_edit_unrelated, 1)],
+    ids=["rename-to-data", "unrelated"],
+)
+def test_incremental_matches_full_protocol_reset(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], suspects: int
+) -> None:
+    shutil.copy(fixtures_dir / "resets" / "apb_sync_reset.sv", tmp_path / "apb.sv")
+    run_build(tmp_path)
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspect_count"] == 1
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert json.loads(incremental or "{}")["cdc_suspect_count"] == suspects
+
+
 # -- #216: gated clocks join their source's domain across update ----------------
 
 
