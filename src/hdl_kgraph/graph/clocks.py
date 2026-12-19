@@ -21,27 +21,41 @@ Everything here is name-level and evidence-scored — no elaboration:
   recognized — a proper 2-flop sync still shows up, which is why these are
   *suspects* (M10's SDC ``set_clock_groups`` is the planned suppressor).
 
-  **Known false-negative: a module instantiated on two different clocks.**
-  Aliasing is name-level, so a module has *one* node per formal port, shared
-  by every instance of it. Instantiating that module twice with different
-  actuals unions the two actuals with each other through the shared formal.
-  A dual-clock FIFO instantiated once as ``.wr_clk_i(a), .rd_clk_i(b)`` and
-  again as ``.wr_clk_i(b), .rd_clk_i(a)`` therefore merges ``a`` and ``b``
-  into a single domain — and once two clocks are one domain, nothing
-  "crosses" between them and CDC reports **zero** suspects on exactly the
-  structure that motivated the analysis. Separating them needs per-instance
-  net identity, i.e. elaboration (``build --enrich``); it cannot be done from
-  names alone.
+  **A module instantiated on two different clocks (#176, #180).** Aliasing
+  is name-level, so a module has *one* node per formal port, shared by every
+  instance of it. Instantiating that module twice with different actuals
+  unions the two actuals with each other through the shared formal: a
+  dual-clock FIFO instantiated as ``.wr_clk_i(a), .rd_clk_i(b)`` and again as
+  ``.wr_clk_i(b), .rd_clk_i(a)`` merges ``a`` and ``b`` into one domain, and
+  nothing "crosses" between them any more.
 
-  What *can* be done from names alone is noticing it happened, so the gap is
-  visible rather than silent (#176). :func:`alias_collapses` flags a domain
-  whose component rests on a formal port binding nets that no *single-actual*
-  (unaggregated, therefore trustworthy) alias edge connects; the domain is
-  marked ``collapsed`` and the payload reports ``cdc_analysis: "degraded"``,
+  :func:`alias_collapses` detects that (#176): a formal port binding nets no
+  *single-actual* (unaggregated, therefore trustworthy) alias edge connects.
+  :func:`instance_contexts` then recovers the domains (#180) by expanding,
+  **per instance path**, exactly the modules that own such a port plus the
+  sub-hierarchy instantiated inside them — never the whole elaborated design.
+  Every node a context module declares is copied once per instance path
+  (:func:`ctx_id`); each instance's bindings alias *its* copy of the formal to
+  *its* actual, so ``u_fwd``'s ``wr_clk_i`` is ``a`` and ``u_rev``'s is ``b``,
+  and the copies of the module's processes land in the right domains. The
+  alias, domain and CDC analyses then run unchanged over the expanded edges.
+  A crossing found inside a copy carries the instance path it occurred in,
+  and its confidence is capped by the CONNECTS bindings of that path.
+
+  A formal that binds different nets only under *different* top-level units
+  (one DUT under several testbenches, each on its own clock) is not a
+  collapse (:func:`coexisting_collapses`): no elaboration contains two of
+  those nets, so the merge hides nothing, and expanding it would only copy
+  the DUT once per testbench.
+
+  The detector is re-run over the expanded aliasing: whatever still collapses
+  (the expansion hit :data:`MAX_CONTEXTS` / :data:`MAX_CONTEXT_DEPTH`, e.g. a
+  recursive instantiation; or a site the per-instance view cannot separate)
+  stays ``collapsed`` and the payload reports ``cdc_analysis: "degraded"``,
   which makes ``cdc_suspect_count`` a lower bound rather than a clean bill of
-  health. Detection is not recovery — the crossings stay invisible.
-  Note "collapsed"/"degraded" is a *net*-level fault, distinct from the
-  "ambiguous" multi-domain *process* skipped just below.
+  health. ``"complete"`` therefore means every collapse site was resolved per
+  instance. Note "collapsed"/"degraded" is a *net*-level fault, distinct from
+  the "ambiguous" multi-domain *process* skipped just below.
 * **Reset tree.** RESETS edges grouped by alias-root: which nets reset which
   processes, async (1.0, from edge sensitivity) vs name-heuristic (0.4).
 """
@@ -49,9 +63,9 @@ Everything here is name-level and evidence-scored — no elaboration:
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Container, Iterable
+from collections.abc import Callable, Container, Iterable, Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 import networkx as nx
 
@@ -84,6 +98,10 @@ class ClockDomain:
     #: counts and every CDC verdict touching this domain are then unreliable.
     collapsed: bool = False
     collapse_sites: list[AliasCollapse] = field(default_factory=list)
+    #: The alias-root as analysed — a per-instance copy id when the net lives
+    #: inside a module expanded per instance (#180), else equal to
+    #: :attr:`clock_id`. Lets the payload qualify such a domain by its path.
+    root_id: str = ""
 
 
 @dataclass
@@ -118,6 +136,11 @@ class CdcSuspect:
     #: ``set_false_path`` covering the crossing) declares this crossing safe;
     #: the report suppresses these from the active suspect list (M10).
     declared_safe: bool = False
+    #: Instance path (``async_axi_fifo.u_fwd``) of the copy the driver / reader
+    #: process belongs to, when the crossing was recovered from a per-instance
+    #: context (#180); ``None`` for an ordinary, instance-independent process.
+    driver_instance: str | None = None
+    reader_instance: str | None = None
 
 
 class _UnionFind:
@@ -146,6 +169,10 @@ def _edges(g: nx.MultiDiGraph, *kinds: EdgeKind) -> list[tuple[str, str, dict[st
     return [(u, v, d) for u, v, d in g.edges(data=True) if d["kind"] in wanted]
 
 
+#: ``(instance_id, formal_port_id, actual_id, confidence)`` — one port binding.
+Binding = tuple[str, str, str, float]
+
+
 def alias_pairs(g: nx.MultiDiGraph) -> list[tuple[str, str]]:
     """``(formal_port_id, actual_id)`` for every single-identifier port binding.
 
@@ -154,7 +181,17 @@ def alias_pairs(g: nx.MultiDiGraph) -> list[tuple[str, str]]:
     each formal was bound to — information the union-find has already lost.
     ``storage.summaries._alias_pairs`` is the SQL twin of this function.
     """
-    pairs: list[tuple[str, str]] = []
+    return [(formal, actual) for _inst, formal, actual, _conf in alias_bindings(g)]
+
+
+def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
+    """:func:`alias_pairs` with the binding instance and edge confidence kept.
+
+    The per-instance expansion (#180) needs to know *which* instance bound a
+    formal to an actual — the pair alone cannot say. SQL twin:
+    ``storage.summaries._alias_bindings``.
+    """
+    bindings: list[Binding] = []
     for inst_id, actual, data in _edges(g, EdgeKind.READS, EdgeKind.DRIVES):
         attrs = data["attrs"]
         if attrs.get("derived") != "connects":
@@ -164,8 +201,8 @@ def alias_pairs(g: nx.MultiDiGraph) -> list[tuple[str, str]]:
         if expr != actual_name and expr.lower() != actual_name:
             continue  # an expression actual is not a net alias
         for formal in _formal_ports(g, inst_id, str(attrs.get("via_port", ""))):
-            pairs.append((formal, actual))
-    return pairs
+            bindings.append((inst_id, formal, actual, data["confidence"]))
+    return bindings
 
 
 def alias_uf(pairs: Iterable[tuple[str, str]]) -> _UnionFind:
@@ -207,10 +244,7 @@ def alias_collapses(
     by_formal: dict[str, set[str]] = defaultdict(set)
     for formal, actual in pairs:
         by_formal[formal].add(actual)
-    # Corroborating evidence: only the formals that aggregated nothing.
-    corroborated = alias_uf(
-        (formal, next(iter(actuals))) for formal, actuals in by_formal.items() if len(actuals) == 1
-    )
+    corroborated = _corroborated(by_formal)
     out: dict[str, list[AliasCollapse]] = defaultdict(list)
     for formal, actuals in sorted(by_formal.items()):
         if len(actuals) < 2:
@@ -222,6 +256,553 @@ def alias_collapses(
             continue  # joined by unaggregated evidence too: a real net
         out[root].append(AliasCollapse(formal_id=formal, net_ids=tuple(sorted(actuals))))
     return dict(out)
+
+
+# --------------------------------------------------------------------------- #
+# Per-instance contexts (#180)
+# --------------------------------------------------------------------------- #
+#: A copied node's id is ``CTX_MARK + path + CTX_SEP + node``. The mark is the
+#: highest code point, so every copy sorts after every real id and an alias
+#: component holding a real net keeps that net as its (lex-min) root.
+CTX_MARK = "\U0010ffff"
+CTX_SEP = "\x1e"
+#: Separates the instance ids of a path inside a copied id. Greater than
+#: :data:`CTX_SEP`, so a shallower path sorts before a deeper one and a copied
+#: component is rooted at the copy nearest the top of its context.
+PATH_SEP = "\x1f"
+
+#: Bounds on the expansion, per root module. Past either, that root is not
+#: expanded and its collapse stays reported as ``degraded`` — an honest
+#: "unknown", never a guess.
+MAX_CONTEXTS = 4096
+MAX_CONTEXT_DEPTH = 16
+
+InstancePath = tuple[str, ...]
+
+
+def ctx_id(node_id: str, path: InstancePath) -> str:
+    """The id of *node_id*'s copy in the instance context *path*."""
+    return f"{CTX_MARK}{PATH_SEP.join(path)}{CTX_SEP}{node_id}"
+
+
+def base_id(node_id: str) -> str:
+    """The real node a (possibly copied) id stands for."""
+    if node_id.startswith(CTX_MARK):
+        return node_id.split(CTX_SEP, 1)[1]
+    return node_id
+
+
+def ctx_path(node_id: str) -> InstancePath | None:
+    """The instance path of a copied id, ``None`` for a real one."""
+    if not node_id.startswith(CTX_MARK):
+        return None
+    return tuple(node_id[1:].split(CTX_SEP, 1)[0].split(PATH_SEP))
+
+
+def context_label(
+    path: InstancePath, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+) -> str:
+    """``async_axi_fifo.u_fwd.u_sync``: the first instance qualified, the rest by name."""
+    return ".".join([qual_of(path[0]), *(name_of(inst) for inst in path[1:])])
+
+
+def display_name(node_id: str, name_of: Callable[[str], str]) -> str:
+    """A node's name, prefixed by its instance path for a copy (``u_fwd.wr_clk_i``)."""
+    path = ctx_path(node_id)
+    if path is None:
+        return name_of(node_id)
+    return ".".join([*(name_of(inst) for inst in path), name_of(base_id(node_id))])
+
+
+def qualified_label(
+    node_id: str, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+) -> str:
+    """A node's qualified name; a copy reads ``async_axi_fifo.u_fwd.wr_clk_i``."""
+    path = ctx_path(node_id)
+    if path is None:
+        return qual_of(node_id)
+    return f"{context_label(path, qual_of, name_of)}.{name_of(base_id(node_id))}"
+
+
+class Hierarchy(Protocol):
+    """The structural lookups :func:`instance_contexts` needs, batched.
+
+    Each maps a node id to a sorted, de-duplicated id list. Implemented over
+    NetworkX (:class:`GraphHierarchy`) and over SQLite
+    (``storage.summaries._SqlHierarchy``); only called when a collapse exists.
+    """
+
+    def declarers(self, ids: Iterable[str]) -> dict[str, list[str]]: ...  # DECLARES in
+    def children(self, ids: Iterable[str]) -> dict[str, list[str]]: ...  # DECLARES out
+    def implementers(self, ids: Iterable[str]) -> dict[str, list[str]]: ...  # IMPLEMENTS in
+    def instances_of(self, ids: Iterable[str]) -> dict[str, list[str]]: ...  # INSTANTIATES in
+    def targets(self, ids: Iterable[str]) -> dict[str, list[str]]: ...  # INSTANTIATES out
+    def implemented(self, ids: Iterable[str]) -> dict[str, list[str]]: ...  # IMPLEMENTS out
+    def kinds(self, ids: Iterable[str]) -> dict[str, str]: ...  # node kind value
+
+
+class GraphHierarchy:
+    """:class:`Hierarchy` over a materialised graph."""
+
+    def __init__(self, g: nx.MultiDiGraph) -> None:
+        self._g = g
+
+    def _collect(self, ids: Iterable[str], kind: EdgeKind, outgoing: bool) -> dict[str, list[str]]:
+        out: dict[str, set[str]] = defaultdict(set)
+        for node in ids:
+            if node not in self._g:
+                continue
+            if outgoing:
+                for _, other, d in self._g.out_edges(node, data=True):
+                    if d["kind"] is kind:
+                        out[node].add(other)
+            else:
+                for other, _, d in self._g.in_edges(node, data=True):
+                    if d["kind"] is kind:
+                        out[node].add(other)
+        return {k: sorted(v) for k, v in out.items()}
+
+    def declarers(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.DECLARES, outgoing=False)
+
+    def children(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.DECLARES, outgoing=True)
+
+    def implementers(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.IMPLEMENTS, outgoing=False)
+
+    def instances_of(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.INSTANTIATES, outgoing=False)
+
+    def targets(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.INSTANTIATES, outgoing=True)
+
+    def implemented(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.IMPLEMENTS, outgoing=True)
+
+    def kinds(self, ids: Iterable[str]) -> dict[str, str]:
+        return {n: self._g.nodes[n]["kind"].value for n in ids if n in self._g}
+
+
+@dataclass
+class InstanceContexts:
+    """The bounded per-instance expansion of the modules behind a collapse (#180).
+
+    ``roots`` are the modules owning a collapse-site formal; the expanded set is
+    them plus every module instantiated (transitively) inside them. Each
+    expanded module gets one context per instance path reaching it, and every
+    node it declares is copied per context (:func:`ctx_id`).
+    """
+
+    #: node id -> the expanded module that declares it (transitively).
+    owner: dict[str, str]
+    #: expanded module -> its sorted instance paths.
+    paths: dict[str, list[InstancePath]]
+    #: modules owning a collapse site, sorted.
+    roots: list[str]
+    #: expanded modules also instantiated *outside* every expanded module (and
+    #: not roots): their real nodes stay in use alongside the copies.
+    real: set[str]
+    #: min CONNECTS-binding confidence along each path.
+    path_conf: dict[InstancePath, float]
+
+    def _local(self, node_id: str, module: str, path: InstancePath) -> str:
+        return ctx_id(node_id, path) if self.owner.get(node_id) == module else node_id
+
+    def expand(self, src: str, dst: str) -> list[tuple[str, str, InstancePath | None]]:
+        """An edge of a declared-in-module *src*, once per context (+ the real one)."""
+        module = self.owner.get(src)
+        if module is None:
+            return [(src, dst, None)]
+        out: list[tuple[str, str, InstancePath | None]] = []
+        if module in self.real:
+            out.append((src, dst, None))
+        out.extend(
+            (ctx_id(src, p), self._local(dst, module, p), p) for p in self.paths.get(module, ())
+        )
+        return out
+
+    def localize(self, src_copy: str, dst: str) -> str:
+        """*dst* as seen from the context *src_copy* lives in."""
+        path = ctx_path(src_copy)
+        if path is None:
+            return dst
+        module = self.owner.get(base_id(src_copy))
+        return dst if module is None else self._local(dst, module, path)
+
+    def copies(self, node_id: str) -> list[str]:
+        """Every id standing for *node_id* in the expanded analysis."""
+        module = self.owner.get(node_id)
+        if module is None:
+            return [node_id]
+        real = [node_id] if module in self.real else []
+        return real + [ctx_id(node_id, p) for p in self.paths.get(module, ())]
+
+    def pairs(self, bindings: Iterable[Binding]) -> list[tuple[str, str]]:
+        """The alias pairs with every expanded binding re-keyed by instance path."""
+        out: list[tuple[str, str]] = []
+        for inst, formal, actual, _conf in bindings:
+            parent = self.owner.get(inst)
+            child = self.owner.get(formal)
+            parent_paths: list[InstancePath | None] = []
+            if parent is None or parent in self.real:
+                parent_paths.append(None)
+            if parent is not None:
+                parent_paths.extend(self.paths.get(parent, ()))
+            for pp in parent_paths:
+                a = actual if pp is None or parent is None else self._local(actual, parent, pp)
+                if child is None:
+                    f = formal
+                elif pp is not None:
+                    f = ctx_id(formal, (*pp, inst))
+                elif (inst,) in self.paths.get(child, ()):
+                    f = ctx_id(formal, (inst,))
+                else:
+                    f = formal  # an outside instance of a non-root: the real node
+                out.append((f, a))
+        return out
+
+    def instance_ids(self) -> set[str]:
+        return {inst for paths in self.paths.values() for p in paths for inst in p}
+
+
+def instance_contexts(
+    collapses: dict[str, list[AliasCollapse]],
+    bindings: list[Binding],
+    hierarchy: Hierarchy,
+) -> InstanceContexts | None:
+    """Expand the modules owning a collapse-site formal per instance path (#180).
+
+    Bounded to those modules and the sub-hierarchy inside them. A root whose
+    expansion exceeds :data:`MAX_CONTEXTS` contexts or
+    :data:`MAX_CONTEXT_DEPTH` levels (e.g. a recursive instantiation) is left
+    out and its collapse stays reported; the other roots are still resolved.
+    Returns ``None`` when no root can be expanded.
+    """
+    formals = sorted({site.formal_id for sites in collapses.values() for site in sites})
+    declarers = hierarchy.declarers(formals)
+    roots = sorted({m for f in formals for m in declarers.get(f, [])})
+    while roots:
+        result = _expand_roots(roots, bindings, hierarchy)
+        if not isinstance(result, str):
+            return result
+        roots = [r for r in roots if r != result]
+    return None
+
+
+def _expand_roots(
+    roots: list[str], bindings: list[Binding], hierarchy: Hierarchy
+) -> InstanceContexts | str | None:
+    """One expansion attempt: the contexts, or the root that blew the budget."""
+    # Downward closure: every module instantiated inside an expanded one, and
+    # the owner of every node those modules declare.
+    owner: dict[str, str] = {}
+    local_insts: dict[str, list[str]] = defaultdict(list)
+    targets: dict[str, list[str]] = {}
+    expanded: list[str] = []
+    seen: set[str] = set()
+    frontier = set(roots)
+    while frontier:
+        batch = sorted(frontier - seen)
+        frontier = set()
+        if not batch:
+            break
+        seen.update(batch)
+        expanded.extend(batch)
+        level: dict[str, str] = {m: m for m in batch}
+        for module, archs in hierarchy.implementers(batch).items():
+            for arch in archs:
+                level.setdefault(arch, module)
+        visited = set(level)
+        owned: list[str] = []
+        while level:
+            kids = hierarchy.children(sorted(level))
+            nxt: dict[str, str] = {}
+            for scope, module in sorted(level.items()):
+                for kid in kids.get(scope, []):
+                    if kid in visited:
+                        continue
+                    visited.add(kid)
+                    owner.setdefault(kid, module)
+                    owned.append(kid)
+                    nxt[kid] = module
+            level = nxt
+        for inst, tgts in hierarchy.targets(owned).items():
+            local_insts[owner[inst]].append(inst)
+            targets[inst] = tgts
+            frontier.update(tgts)
+
+    instances = hierarchy.instances_of(expanded)
+    root_set = set(roots)
+    real = {
+        m
+        for m in expanded
+        if m not in root_set and any(i not in owner for i in instances.get(m, []))
+    }
+
+    # Instance paths: roots start at their outside instances; each instance
+    # declared inside an expanded module extends every path of that module.
+    paths: dict[str, list[InstancePath]] = defaultdict(list)
+    # (module, path, the root the path starts at — blamed on overflow)
+    work: list[tuple[str, InstancePath, str]] = [
+        (m, (i,), m) for m in roots for i in instances.get(m, []) if i not in owner
+    ]
+    per_origin: dict[str, int] = defaultdict(int)
+    while work:
+        module, path, origin = work.pop()
+        per_origin[origin] += 1
+        if per_origin[origin] > MAX_CONTEXTS or len(path) > MAX_CONTEXT_DEPTH:
+            return origin
+        paths[module].append(path)
+        for inst in local_insts.get(module, []):
+            for tgt in targets.get(inst, []):
+                work.append((tgt, (*path, inst), origin))
+    if not paths:
+        return None
+
+    inst_conf: dict[str, float] = {}
+    for inst, _formal, _actual, conf in bindings:
+        inst_conf[inst] = min(inst_conf.get(inst, 1.0), conf)
+    path_conf = {
+        p: min(inst_conf.get(i, 1.0) for i in p)
+        for module_paths in paths.values()
+        for p in module_paths
+    }
+    return InstanceContexts(
+        owner=owner,
+        paths={m: sorted(p) for m, p in paths.items()},
+        roots=roots,
+        real=real,
+        path_conf=path_conf,
+    )
+
+
+@dataclass
+class AliasView:
+    """The net aliasing every clock analysis reads: union-find, the collapses
+    left after per-instance expansion, and the expansion itself (if any)."""
+
+    uf: _UnionFind
+    #: alias-root -> collapse sites still unresolved (#176); empty = complete.
+    collapses: dict[str, list[AliasCollapse]]
+    contexts: InstanceContexts | None = None
+
+    def find(self, node_id: str) -> str:
+        return self.uf.find(node_id)
+
+    def expand_edges(
+        self, edges: Iterable[tuple[str, str, float]], *, cap: bool = False
+    ) -> Iterator[tuple[str, str, float]]:
+        """*edges* (``src, dst, conf``) with each expanded src copied per context.
+
+        With *cap* (CLOCKED_BY), a copy's confidence is capped by its path's
+        bindings: the domain it lands in rests on those CONNECTS edges.
+        """
+        if self.contexts is None:
+            yield from edges
+            return
+        ctx = self.contexts
+        for src, dst, conf in edges:
+            for s, d, path in ctx.expand(src, dst):
+                yield s, d, (min(conf, ctx.path_conf[path]) if cap and path else conf)
+
+    def localize(self, src_copy: str, dst: str) -> str:
+        return dst if self.contexts is None else self.contexts.localize(src_copy, dst)
+
+    def roots_of(self, node_id: str) -> set[str]:
+        """Alias-roots of every copy of a real node (SDC targets, #180)."""
+        if self.contexts is None:
+            return {self.uf.find(node_id)}
+        return {self.uf.find(c) for c in self.contexts.copies(node_id)}
+
+
+def alias_view(
+    bindings: list[Binding],
+    clocked: Iterable[tuple[str, str]],
+    hierarchy: Callable[[], Hierarchy],
+) -> AliasView:
+    """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
+
+    *clocked* is every CLOCKED_BY ``(src, dst)``. *hierarchy* is only called
+    when something collapsed, so a design without the pattern pays nothing.
+    Shared by the NetworkX and SQL paths, which differ only in how they read
+    *bindings*, *clocked* and the hierarchy.
+    """
+    clocked = list(clocked)
+    pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
+    uf = alias_uf(pairs)
+    collapses = alias_collapses(pairs, uf, {uf.find(dst) for _src, dst in clocked})
+    if not collapses:
+        return AliasView(uf, collapses)
+    h = hierarchy()
+    # Only nets that can coexist in one elaboration are a harmful merge.
+    collapses = coexisting_collapses(collapses, bindings, h)
+    if not collapses:
+        return AliasView(uf, collapses)
+    ctx = instance_contexts(collapses, bindings, h)
+    if ctx is None:
+        return AliasView(uf, collapses)
+    harmful = {site.formal_id for sites in collapses.values() for site in sites}
+    pairs = ctx.pairs(bindings)
+    uf = alias_uf(pairs)
+    roots = {uf.find(d) for src, dst in clocked for _s, d, _p in ctx.expand(src, dst)}
+    remaining = {
+        root: kept
+        for root, sites in alias_collapses(pairs, uf, roots).items()
+        if (kept := [site for site in sites if site.formal_id in harmful])
+    }
+    return AliasView(uf, remaining, ctx)
+
+
+def clock_view(g: nx.MultiDiGraph) -> AliasView:
+    """:func:`alias_view` over a materialised graph."""
+    return alias_view(
+        alias_bindings(g),
+        [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
+        lambda: GraphHierarchy(g),
+    )
+
+
+def shape_instance_contexts(
+    view: AliasView, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+) -> list[dict[str, Any]]:
+    """The ``instance_contexts`` payload: which modules were analysed per instance.
+
+    ``instance_count`` is exact; ``instances`` lists the first
+    :data:`MAX_CONTEXT_INSTANCES` paths, and at most :data:`MAX_CONTEXT_REPORT`
+    modules are listed, so the stored summary stays bounded.
+    """
+    ctx = view.contexts
+    if ctx is None:
+        return []
+    rows: list[dict[str, Any]] = []
+    for module in ctx.roots[:MAX_CONTEXT_REPORT]:
+        paths = ctx.paths.get(module, [])
+        rows.append(
+            {
+                "module": qual_of(module),
+                "instance_count": len(paths),
+                "instances": [
+                    context_label(p, qual_of, name_of) for p in paths[:MAX_CONTEXT_INSTANCES]
+                ],
+            }
+        )
+    return rows
+
+
+#: Caps on the ``instance_contexts`` payload (modules listed, paths per module).
+MAX_CONTEXT_REPORT = 20
+MAX_CONTEXT_INSTANCES = 8
+
+
+def _corroborated(by_formal: dict[str, set[str]]) -> _UnionFind:
+    """Corroborating evidence: aliasing through only the formals that
+    aggregated nothing (bound to exactly one net)."""
+    return alias_uf(
+        (formal, next(iter(actuals))) for formal, actuals in by_formal.items() if len(actuals) == 1
+    )
+
+
+#: Node kinds an instance can elaborate; anything else declaring an instance
+#: (a generate block, an architecture) is climbed through to one of these.
+_UNIT_KINDS = frozenset(
+    k.value
+    for k in (
+        NodeKind.MODULE,
+        NodeKind.ENTITY,
+        NodeKind.INTERFACE,
+        NodeKind.PROGRAM,
+        NodeKind.CHECKER,
+        NodeKind.PRIMITIVE,
+    )
+)
+
+
+class _Tops:
+    """Which top-level units elaborate each design unit (memoised, upward only).
+
+    A collapse merges two nets only harmfully if both can exist in *one*
+    elaboration. An index of several testbenches routinely instantiates the
+    same DUT once per testbench on that testbench's own clock; the formal then
+    binds several distinct nets, but no top ever contains two of them, so the
+    merged domain hides no crossing and must neither degrade the report nor be
+    expanded — that would only copy the DUT once per testbench.
+    """
+
+    def __init__(self, hierarchy: Hierarchy) -> None:
+        self._h = hierarchy
+        self._unit: dict[str, str] = {}
+        self._tops: dict[str, frozenset[str]] = {}
+
+    def unit_of_instance(self, inst: str) -> str:
+        if inst not in self._unit:
+            node = inst
+            for _ in range(64):  # climb DECLARES to the elaborating unit
+                parents = self._h.declarers([node]).get(node, [])
+                if not parents:
+                    break
+                node = parents[0]
+                kind = self._h.kinds([node]).get(node)
+                if kind in _UNIT_KINDS:
+                    break
+                if kind == NodeKind.ARCHITECTURE.value:
+                    node = (self._h.implemented([node]).get(node) or [node])[0]
+                    break
+            self._unit[inst] = node
+        return self._unit[inst]
+
+    def of_unit(self, unit: str, stack: frozenset[str] = frozenset()) -> frozenset[str]:
+        if unit in self._tops:
+            return self._tops[unit]
+        if unit in stack:
+            return frozenset({unit})  # recursive instantiation: stop climbing
+        tops: set[str] = set()
+        for inst in self._h.instances_of([unit]).get(unit, []):
+            tops |= self.of_unit(self.unit_of_instance(inst), stack | {unit})
+        result = frozenset(tops or {unit})
+        if not stack:
+            self._tops[unit] = result
+        return result
+
+    def of_instance(self, inst: str) -> frozenset[str]:
+        return self.of_unit(self.unit_of_instance(inst))
+
+
+def coexisting_collapses(
+    collapses: dict[str, list[AliasCollapse]],
+    bindings: list[Binding],
+    hierarchy: Hierarchy,
+) -> dict[str, list[AliasCollapse]]:
+    """The collapse sites whose conflicting nets can coexist in one elaboration.
+
+    A site is kept when two of its bindings bind nets the corroborating
+    evidence keeps distinct *and* the two binding instances share a top unit.
+    """
+    flagged = {site.formal_id for sites in collapses.values() for site in sites}
+    by_formal: dict[str, set[str]] = defaultdict(set)
+    sites_of: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for inst, formal, actual, _conf in bindings:
+        by_formal[formal].add(actual)
+        if formal in flagged:
+            sites_of[formal].append((inst, actual))
+    corroborated = _corroborated(by_formal)
+    tops = _Tops(hierarchy)
+
+    def coexists(formal: str) -> bool:
+        seen: list[tuple[str, frozenset[str]]] = []  # (net root, tops)
+        for inst, actual in sorted(set(sites_of[formal])):
+            net, where = corroborated.find(actual), tops.of_instance(inst)
+            if any(other != net and where & other_tops for other, other_tops in seen):
+                return True
+            seen.append((net, where))
+        return False
+
+    out: dict[str, list[AliasCollapse]] = {}
+    for root, sites in collapses.items():
+        kept = [site for site in sites if coexists(site.formal_id)]
+        if kept:
+            out[root] = kept
+    return out
 
 
 def _formal_ports(g: nx.MultiDiGraph, inst_id: str, port_name: str) -> list[str]:
@@ -248,7 +829,9 @@ def _formal_ports(g: nx.MultiDiGraph, inst_id: str, port_name: str) -> list[str]
     return formals
 
 
-def _clock_net_roots(g: nx.MultiDiGraph, uf: _UnionFind) -> dict[str, set[str]]:
+def _clock_net_roots(
+    g: nx.MultiDiGraph, roots_of: Callable[[str], set[str]]
+) -> dict[str, set[str]]:
     """CLOCK node id → alias-roots of the PORT/SIGNAL nets it constrains (M10).
 
     A non-virtual ``create_clock``/``create_generated_clock`` carries a
@@ -260,7 +843,7 @@ def _clock_net_roots(g: nx.MultiDiGraph, uf: _UnionFind) -> dict[str, set[str]]:
         if g.nodes[clock_id]["kind"] is not NodeKind.CLOCK:
             continue
         if g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL):
-            roots[clock_id].add(uf.find(target))
+            roots[clock_id] |= roots_of(target)
     return roots
 
 
@@ -276,7 +859,7 @@ def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
     """
     uf = net_aliases(g)
     backed: set[str] = set()
-    for nets in _clock_net_roots(g, uf).values():
+    for nets in _clock_net_roots(g, lambda n: {uf.find(n)}).values():
         backed |= nets
     upgraded: set[str] = set()
     if not backed:
@@ -290,7 +873,7 @@ def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
 
 
 def _declared_safe_crossings(
-    g: nx.MultiDiGraph, uf: _UnionFind
+    g: nx.MultiDiGraph, roots_of: Callable[[str], set[str]]
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
     """SDC-declared safe crossings (M10): ``(async clock-root pairs, directional
     false-path clock pairs, false-path net roots)``.
@@ -301,9 +884,10 @@ def _declared_safe_crossings(
     *directional* — ``-from A -to B`` declares only the A→B crossing safe, not
     B→A — so its pairs are kept ordered and matched against the crossing's
     (driver, reader) direction at the call site. A port/signal ``set_false_path``
-    endpoint marks that net's root safe directly.
+    endpoint marks that net's root safe directly. *roots_of* maps a real net to
+    the alias-roots of all its per-instance copies (#180).
     """
-    clock_roots = _clock_net_roots(g, uf)
+    clock_roots = _clock_net_roots(g, roots_of)
     name_roots: dict[str, set[str]] = defaultdict(set)
     for clock_id, nets in clock_roots.items():
         name_roots[g.nodes[clock_id]["name"]] |= nets
@@ -337,45 +921,87 @@ def _declared_safe_crossings(
                 if g.nodes[tgt]["kind"] is NodeKind.CLOCK:
                     (from_roots if role == "from" else to_roots).update(clock_roots.get(tgt, set()))
                 elif g.nodes[tgt]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL):
-                    false_path_roots.add(uf.find(tgt))
+                    false_path_roots |= roots_of(tgt)
             false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
     return async_pairs, false_path_pairs, false_path_roots
 
 
-def clock_domains(g: nx.MultiDiGraph) -> list[ClockDomain]:
+def build_domains(
+    view: AliasView,
+    clocked: Iterable[tuple[str, str, float]],
+    name_of: Callable[[str], str],
+    is_process: Callable[[str], bool],
+    driven_of: Callable[[str], Iterable[str]],
+) -> list[ClockDomain]:
+    """The domain records from every CLOCKED_BY ``(src, clock, conf)``.
+
+    Shared by :func:`clock_domains` and the SQL twin, which supply the lookups.
+    Ids are reported as real nodes (:func:`base_id`): a per-instance copy of a
+    process counts once per domain it lands in, not once per copy.
+    """
+    names: dict[str, set[str]] = {}
+    contextual: set[str] = set()
+    procs: dict[str, list[str]] = {}
+    min_conf: dict[str, float] = {}
+    for src, clock, conf in view.expand_edges(clocked, cap=True):
+        root = view.find(clock)
+        names.setdefault(root, set()).add(name_of(base_id(clock)))
+        if ctx_path(clock) is not None or ctx_path(root) is not None:
+            contextual.add(root)
+        members = procs.setdefault(root, [])
+        if src not in members:
+            members.append(src)
+        min_conf[root] = min(min_conf.get(root, 1.0), conf)
+    domains: list[ClockDomain] = []
+    # Root order, not insertion order, so equal headers sort identically on
+    # both paths (the sort below is stable).
+    for root, nameset in sorted(names.items()):
+        driven: set[str] = set()
+        for proc in procs[root]:
+            real = base_id(proc)
+            if not is_process(real):
+                continue
+            for sig in driven_of(real):
+                driven.add(view.find(view.localize(proc, sig)))
+        sites = view.collapses.get(root, [])
+        aliases = sorted(nameset)
+        if root in contextual:
+            # Per-instance copies contribute their formal names (``wr_clk_i``),
+            # which are aliases only in one instance; lead with the name of the
+            # net they resolved to, so the header names the clock (#180).
+            head = name_of(base_id(root))
+            aliases = [head, *(n for n in aliases if n != head)]
+        domains.append(
+            ClockDomain(
+                clock_id=base_id(root),
+                clock_names=aliases,
+                process_ids=sorted({base_id(p) for p in procs[root]}),
+                signal_ids=sorted({base_id(sig) for sig in driven}),
+                min_confidence=min_conf[root],
+                collapsed=bool(sites),
+                collapse_sites=sites,
+                root_id=root,
+            )
+        )
+    return sorted(domains, key=lambda d: d.clock_names[0])
+
+
+def clock_domains(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[ClockDomain]:
     """Every clock domain: nets named by CLOCKED_BY edges, alias-merged.
 
-    A domain whose alias component rests on a shared formal port is flagged
-    ``collapsed`` (#176): it merges nets that are distinct in silicon, so its
-    counts are wrong and crossings through it are invisible.
+    A module instantiated on several clocks is analysed per instance (#180);
+    a domain whose alias component still rests on a shared formal port is
+    flagged ``collapsed`` (#176): it merges nets that are distinct in silicon,
+    so its counts are wrong and crossings through it are invisible.
     """
-    pairs = alias_pairs(g)
-    uf = alias_uf(pairs)
-    domains: dict[str, ClockDomain] = {}
-    names: dict[str, set[str]] = {}
-    for src, clock, data in _edges(g, EdgeKind.CLOCKED_BY):
-        root = uf.find(clock)
-        domain = domains.setdefault(root, ClockDomain(clock_id=root, clock_names=[]))
-        names.setdefault(root, set()).add(g.nodes[clock]["name"])
-        if src not in domain.process_ids:
-            domain.process_ids.append(src)
-        domain.min_confidence = min(domain.min_confidence, data["confidence"])
-    collapses = alias_collapses(pairs, uf, set(domains))
-    for root, sites in collapses.items():
-        domains[root].collapsed = True
-        domains[root].collapse_sites = sites
-    for domain in domains.values():
-        domain.clock_names = sorted(names[domain.clock_id])
-        driven: set[str] = set()
-        for proc in domain.process_ids:
-            if g.nodes[proc]["kind"] is not NodeKind.PROCESS:
-                continue
-            for _, sig, d in g.out_edges(proc, data=True):
-                if d["kind"] is EdgeKind.DRIVES:
-                    driven.add(uf.find(sig))
-        domain.signal_ids = sorted(driven)
-        domain.process_ids.sort()
-    return sorted(domains.values(), key=lambda d: d.clock_names[0])
+    view = view or clock_view(g)
+    return build_domains(
+        view,
+        [(u, v, d["confidence"]) for u, v, d in _edges(g, EdgeKind.CLOCKED_BY)],
+        lambda n: g.nodes[n]["name"],
+        lambda n: g.nodes[n]["kind"] is NodeKind.PROCESS,
+        lambda n: [v for _, v, d in g.out_edges(n, data=True) if d["kind"] is EdgeKind.DRIVES],
+    )
 
 
 def reset_tree(g: nx.MultiDiGraph) -> list[ResetGroup]:
@@ -408,27 +1034,32 @@ def reset_tree(g: nx.MultiDiGraph) -> list[ResetGroup]:
     return sorted(groups.values(), key=lambda r: r.reset_names[0])
 
 
-def cdc_suspects(g: nx.MultiDiGraph) -> list[CdcSuspect]:
-    """Signals driven in one domain and read by a process in another.
+#: ``(signal, driver, driver_root, reader, reader_root, confidence)``.
+Crossing = tuple[str, str, str, str, str, float]
 
-    A crossing an SDC constraint declares safe (``set_clock_groups
-    -asynchronous`` / ``set_false_path``) is still returned, flagged
-    ``declared_safe`` — the report partitions it out of the active list (M10).
+
+def cdc_crossings(
+    view: AliasView,
+    clocked: Iterable[tuple[str, str, float]],
+    reads: Iterable[tuple[str, str, float]],
+    drives: Iterable[tuple[str, str, float]],
+) -> list[Crossing]:
+    """The crossing core shared by :func:`cdc_suspects` and its SQL twin.
+
+    Inputs are ``(process, net, confidence)`` edges whose src is a PROCESS,
+    in real ids; the per-instance copies (#180) are introduced here. Output
+    ids may be copies — callers map them back with :func:`base_id`.
     """
-    uf = net_aliases(g)
-    async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(g, uf)
-
+    find = view.find
     # Process -> its unique domain (root, confidence); ambiguous ones skipped.
     proc_domain: dict[str, tuple[str, float]] = {}
     clock_nets: set[str] = set()
-    for proc, clock, data in _edges(g, EdgeKind.CLOCKED_BY):
-        if g.nodes[proc]["kind"] is not NodeKind.PROCESS:
-            continue
-        root = uf.find(clock)
+    for proc, clock, conf in view.expand_edges(clocked, cap=True):
+        root = find(clock)
         clock_nets.add(root)
         held = proc_domain.get(proc)
         if held is None:
-            proc_domain[proc] = (root, data["confidence"])
+            proc_domain[proc] = (root, conf)
         elif held[0] != root:
             proc_domain[proc] = ("", 0.0)  # multi-clock process: ambiguous
     proc_domain = {p: d for p, d in proc_domain.items() if d[0]}
@@ -437,68 +1068,155 @@ def cdc_suspects(g: nx.MultiDiGraph) -> list[CdcSuspect]:
     sig_domain: dict[str, dict[str, tuple[float, str]]] = {}
     reads_of_proc: dict[str, list[tuple[str, float]]] = {}
     drives_of_proc: dict[str, list[tuple[str, float]]] = {}
-    for proc, sig, data in _edges(g, EdgeKind.READS):
-        if g.nodes[proc]["kind"] is NodeKind.PROCESS:
-            reads_of_proc.setdefault(proc, []).append((uf.find(sig), data["confidence"]))
-    for proc, sig, data in _edges(g, EdgeKind.DRIVES):
-        if g.nodes[proc]["kind"] is not NodeKind.PROCESS:
-            continue
-        drives_of_proc.setdefault(proc, []).append((uf.find(sig), data["confidence"]))
+    for proc, sig, conf in view.expand_edges(reads):
+        reads_of_proc.setdefault(proc, []).append((find(sig), conf))
+    for proc, sig, conf in view.expand_edges(drives):
+        drives_of_proc.setdefault(proc, []).append((find(sig), conf))
         domain = proc_domain.get(proc)
         if domain is not None:
             root, dconf = domain
-            sig_domains = sig_domain.setdefault(uf.find(sig), {})
-            conf = min(dconf, data["confidence"])
-            if root not in sig_domains or sig_domains[root][0] < conf:
-                sig_domains[root] = (conf, proc)
+            _keep_best(sig_domain.setdefault(find(sig), {}), root, min(dconf, conf), proc)
 
     # One-step combinational bridge: an undomained process hands the domains
-    # of what it reads to what it drives.
+    # of what it reads to what it drives (a single sweep, no fixpoint). It
+    # reads the *registered* domains only — a snapshot — so the result does not
+    # depend on edge order: iterating over a map it was also writing let a
+    # two-deep combinational path through or not depending on which process
+    # came first, which made the NetworkX and SQL paths disagree once #180
+    # stopped collapsing every clock into one domain.
+    registered = {sig: dict(domains) for sig, domains in sig_domain.items()}
     for proc, driven in drives_of_proc.items():
         if proc in proc_domain:
             continue
         inherited: dict[str, tuple[float, str]] = {}
         for read_sig, rconf in reads_of_proc.get(proc, []):
-            for root, (conf, driver) in sig_domain.get(read_sig, {}).items():
-                merged = min(conf, rconf)
-                if root not in inherited or inherited[root][0] < merged:
-                    inherited[root] = (merged, driver)
+            for root, (conf, driver) in registered.get(read_sig, {}).items():
+                _keep_best(inherited, root, min(conf, rconf), driver)
         for sig, dconf in driven:
             sig_domains = sig_domain.setdefault(sig, {})
             for root, (conf, driver) in inherited.items():
-                merged = min(conf, dconf)
-                if root not in sig_domains or sig_domains[root][0] < merged:
-                    sig_domains[root] = (merged, driver)
+                _keep_best(sig_domains, root, min(conf, dconf), driver)
 
-    suspects: list[CdcSuspect] = []
+    crossings: list[Crossing] = []
     for proc, (reader_root, reader_conf) in sorted(proc_domain.items()):
+        # One entry per (reader, net): several READS edges onto one alias
+        # component (two aliased names, or two read sites) are one crossing,
+        # reported at the strongest read's confidence.
+        strongest: dict[str, float] = {}
         for sig, rconf in reads_of_proc.get(proc, []):
+            strongest[sig] = max(rconf, strongest.get(sig, rconf))
+        for sig, rconf in sorted(strongest.items()):
             if sig in clock_nets:
                 continue  # reading a clock net is not a data crossing
             for root, (conf, driver) in sorted(sig_domain.get(sig, {}).items()):
                 if root == reader_root:
                     continue
-                node = g.nodes[sig]
-                # ``root`` is the driver (launch) domain, ``reader_root`` the
-                # reader (capture) domain: a directional false path must match
-                # the (driver, reader) order; clock groups suppress both ways.
-                declared_safe = (
+                crossings.append(
+                    (sig, driver, root, proc, reader_root, min(conf, rconf, reader_conf))
+                )
+    return crossings
+
+
+def _keep_best(domains: dict[str, tuple[float, str]], root: str, conf: float, driver: str) -> None:
+    """Keep the strongest evidence per domain; ties go to the smaller driver id,
+    so the choice never depends on edge iteration order."""
+    held = domains.get(root)
+    if held is None or held[0] < conf or (held[0] == conf and driver < held[1]):
+        domains[root] = (conf, driver)
+
+
+def suspect_sort_key(
+    signal_name: str,
+    reader_id: str,
+    driver_domain: str,
+    reader_inst: str | None,
+    driver_inst: str | None,
+    signal_id: str,
+    driver_id: str,
+) -> tuple[str, ...]:
+    """The CDC list order, shared by both paths. The trailing keys only break
+    ties — instance paths (#180), then ids — so the order is total and never
+    falls back on edge iteration order, which the two paths do not share."""
+    return (
+        signal_name,
+        reader_id,
+        driver_domain,
+        reader_inst or "",
+        driver_inst or "",
+        signal_id,
+        driver_id,
+    )
+
+
+def cdc_suspects(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[CdcSuspect]:
+    """Signals driven in one domain and read by a process in another.
+
+    A crossing an SDC constraint declares safe (``set_clock_groups
+    -asynchronous`` / ``set_false_path``) is still returned, flagged
+    ``declared_safe`` — the report partitions it out of the active list (M10).
+    A crossing inside a per-instance copy (#180) names its instance path.
+    """
+    view = view or clock_view(g)
+    async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(g, view.roots_of)
+
+    def process_edges(kind: EdgeKind) -> list[tuple[str, str, float]]:
+        return [
+            (u, v, d["confidence"])
+            for u, v, d in _edges(g, kind)
+            if g.nodes[u]["kind"] is NodeKind.PROCESS
+        ]
+
+    def name_of(node_id: str) -> str:
+        return str(g.nodes[node_id]["name"])
+
+    def qual_of(node_id: str) -> str:
+        data = g.nodes.get(node_id) or {}
+        return str(data.get("qualified_name") or data.get("name") or node_id)
+
+    def instance(node_id: str) -> str | None:
+        path = ctx_path(node_id)
+        return None if path is None else context_label(path, qual_of, name_of)
+
+    suspects: list[CdcSuspect] = []
+    for sig, driver, root, proc, reader_root, conf in cdc_crossings(
+        view,
+        process_edges(EdgeKind.CLOCKED_BY),
+        process_edges(EdgeKind.READS),
+        process_edges(EdgeKind.DRIVES),
+    ):
+        node = g.nodes[base_id(sig)]
+        # ``root`` is the driver (launch) domain, ``reader_root`` the reader
+        # (capture) domain: a directional false path must match the (driver,
+        # reader) order; clock groups suppress both ways.
+        suspects.append(
+            CdcSuspect(
+                signal_id=base_id(sig),
+                signal_name=node["name"],
+                file=node["file"],
+                line=node["line_span"][0],
+                driver_id=base_id(driver),
+                driver_domain=display_name(root, name_of),
+                reader_id=base_id(proc),
+                reader_domain=display_name(reader_root, name_of),
+                confidence=conf,
+                declared_safe=(
                     frozenset((root, reader_root)) in async_pairs
                     or (root, reader_root) in false_path_pairs
                     or sig in false_path_roots
-                )
-                suspects.append(
-                    CdcSuspect(
-                        signal_id=sig,
-                        signal_name=node["name"],
-                        file=node["file"],
-                        line=node["line_span"][0],
-                        driver_id=driver,
-                        driver_domain=g.nodes[root]["name"],
-                        reader_id=proc,
-                        reader_domain=g.nodes[reader_root]["name"],
-                        confidence=min(conf, rconf, reader_conf),
-                        declared_safe=declared_safe,
-                    )
-                )
-    return sorted(suspects, key=lambda s: (s.signal_name, s.reader_id, s.driver_domain))
+                ),
+                driver_instance=instance(driver),
+                reader_instance=instance(proc),
+            )
+        )
+    return sorted(
+        suspects,
+        key=lambda s: suspect_sort_key(
+            s.signal_name,
+            s.reader_id,
+            s.driver_domain,
+            s.reader_instance,
+            s.driver_instance,
+            s.signal_id,
+            s.driver_id,
+        ),
+    )

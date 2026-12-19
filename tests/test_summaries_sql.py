@@ -41,6 +41,15 @@ _FIXTURE_SETS = [
     ["dup_clk_top.sv", "dup_clk_leaf_a.sv", "dup_clk_leaf_b.sv"],
     ["multi_instance_reset.sv"],
     ["multi_instance_clock.sv", "shared_leaf_clock.sv", "two_clock_cdc.sv"],
+    # #180: per-instance expansion — into a sub-hierarchy (with the same leaf
+    # also used outside it), a mixed same-/cross-clock pair, an unresolvable
+    # (recursive) collapse, and the last next to a resolvable one.
+    ["multi_instance_nested.sv"],
+    ["multi_instance_same_clock.sv"],
+    ["multi_instance_recursive.sv"],
+    ["multi_instance_recursive.sv", "multi_instance_clock.sv", "two_clock_cdc.sv"],
+    ["multi_top_same_dut.sv"],
+    ["multi_top_same_dut.sv", "multi_instance_nested.sv", "multi_instance_same_clock.sv"],
 ]
 
 
@@ -69,19 +78,48 @@ def test_sql_reports_the_degraded_analysis(tmp_path: Path, fixtures_dir: Path) -
     ``pipeline._refresh_summaries_and_counts_from_db`` rewrites the stored
     summary from this function after every bounded ``update``; if it omitted
     the field, an update would silently downgrade a degraded payload to one
-    that reads as complete.
+    that reads as complete. Since #180 the swapped-clock repro is *resolved*,
+    so the degraded case is the recursive instantiation the expansion cannot
+    bottom out.
     """
-    db = _build(tmp_path, fixtures_dir, ["multi_instance_clock.sv"])
+    db = _build(tmp_path, fixtures_dir, ["multi_instance_recursive.sv"])
     with SqliteStore(db)._connect() as conn:
         payload = clock_summary_sql(conn)
 
     assert payload["cdc_analysis"] == "degraded"
-    assert payload["cdc_suspect_count"] == 0  # the false zero, now labelled
+    assert payload["cdc_suspect_count"] == 0  # the false zero, labelled
     assert [d["collapsed"] for d in payload["domains"]] == [True]
     ports = {c["port"] for c in payload["alias_collapses"]}
-    assert ports == {"cdc_gray_fifo.wr_clk_i", "cdc_gray_fifo.rd_clk_i"}
-    for collapse in payload["alias_collapses"]:
-        assert set(collapse["nets"]) == {"async_axi_fifo.s_clk_i", "async_axi_fifo.m_clk_i"}
+    assert ports == {"rec_swap.lclk", "rec_swap.rclk"}
+    assert payload["instance_contexts"] == []
+
+
+def test_sql_recovers_the_multi_instance_crossings(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#180 on the out-of-core path: the swapped-clock repro reports both
+    crossings with their instance paths, and is complete."""
+    db = _build(tmp_path, fixtures_dir, ["multi_instance_clock.sv"])
+    with SqliteStore(db)._connect() as conn:
+        payload = clock_summary_sql(conn)
+
+    assert payload["cdc_analysis"] == "complete"
+    assert payload["alias_collapses"] == []
+    assert [d["collapsed"] for d in payload["domains"]] == [False, False]
+    assert {d["qualified_name"] for d in payload["domains"]} == {
+        "async_axi_fifo.s_clk_i",
+        "async_axi_fifo.m_clk_i",
+    }
+    assert payload["instance_contexts"] == [
+        {
+            "module": "cdc_gray_fifo",
+            "instance_count": 2,
+            "instances": ["async_axi_fifo.u_fwd", "async_axi_fifo.u_rev"],
+        }
+    ]
+    assert payload["cdc_suspect_count"] == 2
+    assert {(s["reader_instance"], s["driver_domain"]) for s in payload["cdc_suspects"]} == {
+        ("async_axi_fifo.u_fwd", "s_clk_i"),
+        ("async_axi_fifo.u_rev", "m_clk_i"),
+    }
 
 
 def test_sql_reports_complete_on_ordinary_hierarchy(tmp_path: Path, fixtures_dir: Path) -> None:

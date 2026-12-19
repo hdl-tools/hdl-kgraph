@@ -94,30 +94,61 @@ def _sv_graph(fixtures_dir: Path, *names: str):
     return build_graph([sv.parse(Path(n), (fixtures_dir / n).read_text()) for n in names])
 
 
-def test_swapped_instantiation_collapses_and_is_flagged(fixtures_dir: Path) -> None:
-    """The motivating bug: one dual-clock module, two instances, actuals swapped.
+def _detected_collapses(g):
+    """The #176 detector on the *name-level* aliasing, before #180's expansion."""
+    pairs = clocks.alias_pairs(g)
+    uf = clocks.alias_uf(pairs)
+    roots = {uf.find(v) for _u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)}
+    return [site for sites in clocks.alias_collapses(pairs, uf, roots).values() for site in sites]
 
-    The collapse itself is not fixed — name-level aliasing cannot separate the
-    nets — but it must no longer be silent.
+
+def test_swapped_instantiation_is_resolved_per_instance(fixtures_dir: Path) -> None:
+    """The motivating bug (#176), now recovered (#180): one dual-clock module,
+    two instances, actuals swapped. Analysed per instance, the two clocks are
+    two domains again and each instance's internal crossing is reported with
+    the instance path it occurs in.
+
+    (Previously pinned: one merged domain, zero suspects, ``collapsed``.)
     """
     g = _sv_graph(fixtures_dir, "multi_instance_clock.sv")
     domains = clocks.clock_domains(g)
 
-    # Still one merged domain, and still no crossings: this is the false zero.
-    assert len(domains) == 1
-    assert clocks.cdc_suspects(g) == []
-    # ...but it is now reported as such.
-    assert domains[0].collapsed is True
-    assert domains[0].collapse_sites
+    assert [d.collapsed for d in domains] == [False, False]
+    by_net = {g.nodes[d.clock_id]["name"]: d for d in domains}
+    assert set(by_net) == {"s_clk_i", "m_clk_i"}
+    # The resolved net leads; the per-instance formal names follow.
+    assert by_net["s_clk_i"].clock_names == ["s_clk_i", "rd_clk_i", "wr_clk_i"]
+    assert by_net["m_clk_i"].clock_names == ["m_clk_i", "rd_clk_i", "wr_clk_i"]
+
+    suspects = clocks.cdc_suspects(g)
+    got = {
+        (s.signal_name, s.driver_domain, s.reader_domain, s.driver_instance, s.reader_instance)
+        for s in suspects
+    }
+    assert got == {
+        ("wr_q", "s_clk_i", "m_clk_i", "async_axi_fifo.u_fwd", "async_axi_fifo.u_fwd"),
+        ("wr_q", "m_clk_i", "s_clk_i", "async_axi_fifo.u_rev", "async_axi_fifo.u_rev"),
+    }
+    # Suspect ids stay real graph nodes, never per-instance copies.
+    assert all(s.signal_id in g and s.driver_id in g and s.reader_id in g for s in suspects)
+
+
+def test_no_false_crossing_through_the_shared_data_ports(fixtures_dir: Path) -> None:
+    """``a2b`` is written by u_fwd's read side and read by u_rev's write side —
+    both on m_clk_i. Name-level aliasing of the shared ``d_i``/``q_o`` formals
+    would make it look like a crossing; per-instance aliasing must not."""
+    g = _sv_graph(fixtures_dir, "multi_instance_clock.sv")
+    assert {s.signal_name for s in clocks.cdc_suspects(g)} == {"wr_q"}
 
 
 def test_collapse_names_the_conflicting_nets(fixtures_dir: Path) -> None:
+    """The #176 detector still finds the sites; they are what #180 expands."""
     g = _sv_graph(fixtures_dir, "multi_instance_clock.sv")
-    (domain,) = clocks.clock_domains(g)
+    sites = _detected_collapses(g)
 
-    ports = {g.nodes[s.formal_id]["name"] for s in domain.collapse_sites}
+    ports = {g.nodes[s.formal_id]["name"] for s in sites}
     assert ports == {"wr_clk_i", "rd_clk_i"}
-    for site in domain.collapse_sites:
+    for site in sites:
         assert {g.nodes[n]["name"] for n in site.net_ids} == {"s_clk_i", "m_clk_i"}
 
 
@@ -128,10 +159,154 @@ def test_collapse_ignores_data_ports(fixtures_dir: Path) -> None:
     instantiated leaf — i.e. on every design.
     """
     g = _sv_graph(fixtures_dir, "multi_instance_clock.sv")
-    flagged = {
-        g.nodes[s.formal_id]["name"] for d in clocks.clock_domains(g) for s in d.collapse_sites
-    }
+    flagged = {g.nodes[s.formal_id]["name"] for s in _detected_collapses(g)}
+    assert flagged == {"wr_clk_i", "rd_clk_i"}
     assert not flagged & {"d_i", "q_o"}
+
+
+def test_same_module_on_the_same_clock_has_no_false_crossing(fixtures_dir: Path) -> None:
+    """Negative case (#180): `u_same` ties both sides of the dual-clock module to
+    one clock, `u_cross` does not. Only u_cross may report a crossing; the
+    single-clock leaf instantiated twice on one clock is not even a collapse."""
+    g = _sv_graph(fixtures_dir, "multi_instance_same_clock.sv")
+    assert not any(d.collapsed for d in clocks.clock_domains(g))
+
+    suspects = clocks.cdc_suspects(g)
+    assert [(s.signal_name, s.reader_instance) for s in suspects] == [
+        ("wr_q", "same_clock_top.u_cross")
+    ]
+    assert (suspects[0].driver_domain, suspects[0].reader_domain) == ("a_clk", "b_clk")
+
+
+def test_expansion_reaches_the_sub_hierarchy(fixtures_dir: Path) -> None:
+    """The synchronizer inside the multi-clock FIFO takes its clock per path;
+    the same synchronizer used at the top level keeps its real nodes."""
+    g = _sv_graph(fixtures_dir, "multi_instance_nested.sv")
+    domains = clocks.clock_domains(g)
+    assert [d.collapsed for d in domains] == [False, False]
+    a_clk = next(d for d in domains if "a_clk" in d.clock_names)
+    assert a_clk.clock_names[0] == "a_clk"
+    assert "clk" in a_clk.clock_names  # sync_2ff's formal, via u_ba.u_sync and u_top_sync
+
+    got = {(s.driver_instance, s.reader_instance) for s in clocks.cdc_suspects(g)}
+    assert got == {
+        ("nested_top.u_ab", "nested_top.u_ab.u_sync"),
+        ("nested_top.u_ba", "nested_top.u_ba.u_sync"),
+    }
+
+
+def test_unresolvable_collapse_stays_degraded(fixtures_dir: Path) -> None:
+    """A recursive instantiation never bottoms out syntactically: the expansion
+    hits its depth bound, and the collapse is reported rather than guessed."""
+    from hdl_kgraph.graph.summary import clock_summary
+
+    g = _sv_graph(fixtures_dir, "multi_instance_recursive.sv")
+    payload = clock_summary(g)
+    assert payload["cdc_analysis"] == "degraded"
+    assert payload["instance_contexts"] == []
+    assert {c["port"] for c in payload["alias_collapses"]} == {"rec_swap.lclk", "rec_swap.rclk"}
+
+
+def test_one_unresolvable_root_does_not_cancel_the_others(fixtures_dir: Path) -> None:
+    from hdl_kgraph.graph.summary import clock_summary
+
+    g = _sv_graph(fixtures_dir, "multi_instance_recursive.sv", "multi_instance_clock.sv")
+    payload = clock_summary(g)
+    assert payload["cdc_analysis"] == "degraded"  # the recursive one remains
+    assert {c["port"] for c in payload["alias_collapses"]} == {"rec_swap.lclk", "rec_swap.rclk"}
+    assert [c["module"] for c in payload["instance_contexts"]] == ["cdc_gray_fifo"]
+    assert payload["cdc_suspect_count"] == 2
+
+
+def test_merge_across_testbench_tops_is_benign(fixtures_dir: Path) -> None:
+    """Two testbenches drive one DUT from their own clocks: the formal binds
+    distinct nets, but never two in one elaboration. No degradation, no
+    per-testbench expansion — and the DUT's own crossing is still found."""
+    from hdl_kgraph.graph.summary import clock_summary
+
+    g = _sv_graph(fixtures_dir, "multi_top_same_dut.sv")
+    assert {g.nodes[s.formal_id]["name"] for s in _detected_collapses(g)} == {
+        "wr_clk_i",
+        "rd_clk_i",
+    }
+    payload = clock_summary(g)
+    assert payload["cdc_analysis"] == "complete"
+    assert payload["alias_collapses"] == []
+    assert payload["instance_contexts"] == []
+    assert [(s["signal_name"], s["reader_instance"]) for s in payload["cdc_suspects"]] == [
+        ("wr_q", None)
+    ]
+
+
+def test_over_budget_expansion_stays_degraded(
+    fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hdl_kgraph.graph.summary import clock_summary
+
+    monkeypatch.setattr(clocks, "MAX_CONTEXTS", 1)
+    payload = clock_summary(_sv_graph(fixtures_dir, "multi_instance_clock.sv"))
+    assert payload["cdc_analysis"] == "degraded"
+    assert payload["cdc_suspect_count"] == 0
+    assert payload["instance_contexts"] == []
+
+
+class _DictHierarchy:
+    """A :class:`clocks.Hierarchy` over literal edge lists, for unit tests."""
+
+    def __init__(self, declares, instantiates):
+        self._declares = declares
+        self._inst = instantiates
+
+    @staticmethod
+    def _map(pairs, ids, outgoing):
+        ids = set(ids)
+        out: dict[str, set[str]] = {}
+        for a, b in pairs:
+            key, val = (a, b) if outgoing else (b, a)
+            if key in ids:
+                out.setdefault(key, set()).add(val)
+        return {k: sorted(v) for k, v in out.items()}
+
+    def declarers(self, ids):
+        return self._map(self._declares, ids, outgoing=False)
+
+    def children(self, ids):
+        return self._map(self._declares, ids, outgoing=True)
+
+    def implementers(self, ids):
+        return {}
+
+    def instances_of(self, ids):
+        return self._map(self._inst, ids, outgoing=False)
+
+    def targets(self, ids):
+        return self._map(self._inst, ids, outgoing=True)
+
+    def implemented(self, ids):
+        return {}
+
+    def kinds(self, ids):
+        return {n: ("module" if n in {"M", "T"} else "instance") for n in ids}
+
+
+def test_context_confidence_is_capped_by_its_bindings() -> None:
+    """A per-instance domain rests on that instance's CONNECTS bindings, so a
+    copy's CLOCKED_BY confidence can be no higher than they are."""
+    declares = [("M", "M.wr"), ("M", "M.rd"), ("M", "M.p"), ("T", "T.u1"), ("T", "T.u2")]
+    instantiates = [("T.u1", "M"), ("T.u2", "M")]
+    bindings = [
+        ("T.u1", "M.wr", "T.a", 1.0),
+        ("T.u1", "M.rd", "T.b", 0.8),
+        ("T.u2", "M.wr", "T.b", 1.0),
+        ("T.u2", "M.rd", "T.a", 1.0),
+    ]
+    view = clocks.alias_view(
+        bindings, [("M.p", "M.wr")], lambda: _DictHierarchy(declares, instantiates)
+    )
+    assert view.collapses == {}
+    assert view.contexts is not None
+    copies = list(view.expand_edges([("M.p", "M.wr", 1.0)], cap=True))
+    assert [(view.find(d), c) for _s, d, c in copies] == [("T.a", 0.8), ("T.b", 1.0)]
 
 
 def test_shared_leaf_across_parents_is_not_flagged(fixtures_dir: Path) -> None:

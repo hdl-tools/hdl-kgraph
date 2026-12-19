@@ -104,9 +104,11 @@ or `hdl-kgraph update`.
 `mental_model`: one capped call that returns the tops, the main hierarchy,
 clock/reset/UVM/power/protocol/subsystem summaries and a `trust` header — read
 `trust.warnings` before relying on the rest. In `clock_domains`, check
-`cdc_analysis` first: `"degraded"` means multi-instance clock aliasing merged
-distinct nets, so
-`cdc_suspect_count` is a lower bound and not a clean bill of health.
+`cdc_analysis` first: `"degraded"` means clock aliasing merged distinct nets
+the per-instance analysis could not separate, so
+`cdc_suspect_count` is a lower bound and not a clean bill of health; a module
+instantiated on several clocks is analysed per instance, and its crossings
+name the instance (`reader_instance`).
 `protocols` lists the bus/handshake protocol each port group speaks (axi,
 axi-lite, apb, ahb, valid-ready), recognised from port names: 0.4 is a partial
 match, 0.6 a complete signal set, 0.8 confirmed by a declared modport.

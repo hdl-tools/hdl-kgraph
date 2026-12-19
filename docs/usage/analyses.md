@@ -32,18 +32,34 @@ graphml|gexf|json`).
   -asynchronous` or `set_false_path` covering a crossing marks it
   `declared_safe`, and the report partitions it out of the active list (a
   `cdc_suppressed_count` keeps it visible); everything else is worth reviewing.
-- **A module instantiated on more than one clock degrades the CDC report.**
+- **A module instantiated on more than one clock is analysed per instance.**
   Aliasing is name-level, so a module has one node per formal port shared by
-  every instance of it; binding it to different actuals merges those actuals
-  with each other. Two asynchronous clocks then become one domain, and nothing
-  "crosses" within a domain — so the crossings become invisible rather than
-  reported. The analysis detects this (a formal binding nets that no
-  single-actual, and therefore unaggregated, port binding also connects),
-  marks the domain `collapsed`, and reports `cdc_analysis: "degraded"` with the
-  offending ports and nets in `alias_collapses`. **`cdc_suspect_count` is then
-  a lower bound, not a clean bill of health.** Detection is not recovery:
-  separating the nets needs per-instance identity, i.e. elaboration. Reset
-  groups collapse the same way and carry the same `collapsed` flag.
+  every instance of it; binding it to different actuals would merge those
+  actuals with each other, turning two asynchronous clocks into one domain in
+  which nothing "crosses" (#176). The analysis detects such a port (a formal
+  binding nets that no single-actual, and therefore unaggregated, port binding
+  also connects) and then **expands just the modules that own one — plus the
+  sub-hierarchy inside them — once per instance path** (#180): each instance's
+  copy of the module aliases to *its* actuals, so the domains stay distinct and
+  the crossings inside each copy are reported. Such a crossing names the
+  instance it occurs in (`driver_instance` / `reader_instance`, e.g.
+  `async_axi_fifo.u_fwd`), its confidence is capped by that path's port
+  bindings, and the expanded modules are listed in `instance_contexts`. A
+  crossing inside a module used N times is listed once per instance;
+  `cdc_site_count` counts the distinct places.
+  - A formal that binds different nets only in **different top-level units**
+    (one DUT under several testbenches, each on its own clock) is *not* a
+    collapse: no single elaboration contains two of those nets, so the merge
+    hides nothing and the DUT is not copied per testbench.
+  - What the expansion cannot resolve stays **`cdc_analysis: "degraded"`**:
+    the domain is marked `collapsed` and the port and nets are listed in
+    `alias_collapses`, and **`cdc_suspect_count` is then a lower bound, not a
+    clean bill of health.** That happens when a module's expansion exceeds
+    4096 instance paths or 16 levels — in practice a recursive
+    instantiation, whose generate condition the syntactic tier does not
+    evaluate. `"complete"` means every collapse site was resolved.
+  - Reset groups (`query reset-tree`) are **not** expanded: a reset merged
+    the same way still carries the `collapsed` flag.
 - **Power domains** (`query power-domains`, UPF M10) list each
   `create_power_domain` with its resolved element instances and its
   isolation/retention strategies — the power-intent analogue of the

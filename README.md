@@ -186,10 +186,12 @@ Every cross-file edge carries a confidence score:
 
 `--enrich` upgrades edges a native frontend confirms to `1.0`.
 
-Where an analysis is blind, it says so rather than staying silent: a design that
-instantiates a module on more than one clock is reported `degraded`, not as
-having no clock crossings
-([#176](https://github.com/hdl-tools/hdl-kgraph/issues/176)). Full list and
+Where an analysis is blind, it says so rather than staying silent: a module
+instantiated on more than one clock is analysed per instance path, and a clock
+merge that still cannot be separated is reported `degraded`, not as having no
+clock crossings
+([#176](https://github.com/hdl-tools/hdl-kgraph/issues/176),
+[#180](https://github.com/hdl-tools/hdl-kgraph/issues/180)). Full list and
 details: [extraction](docs/internals/extraction.md).
 
 ## Roadmap
