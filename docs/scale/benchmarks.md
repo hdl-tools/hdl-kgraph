@@ -771,6 +771,42 @@ Per task, median of 4 repetitions:
   `tests/fixtures/clock_fold_tops.sv`), so the ports are part of the key.
   The live A/B is not re-run (API budget).
 
+  **Resets no longer read as clocks (#212).** Same build and benchmark
+  (offline `bench context`, grep baseline capped at 10 of 85 files); "before"
+  is `main` at 5780531 (#211 merged). Sixteen processes reset by
+  `rst_tck_n` (`jtag_tap`), `rst_a_n` (`mbist_ctrl`, `bad_cdc`),
+  `rst_tck_n_i` (`mbist_status_sync`) and `soft_rst_q` (`bad_cdc`) had the
+  reset read as a second clock, so they were skipped as multi-clock and the
+  reset nets headed clock domains. One of them (`bad_cdc`'s process reset
+  by `soft_rst_q`) is recognised only by the `if`-template, the other 15 by
+  the wider name rule too; the template also classifies the `SETN` of an
+  ASAP7 set/reset flop model (a 0.4 clock candidate before, so that process
+  was skipped too; not counted above).
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `cdc_analysis` | complete | complete | complete | complete |
+  | `domains` entries (reset-named) | 80 (6) | 73 (0) | 77 (6) | 70 (0) |
+  | `domain_instance_count` | 96 | 66 | 56 | 26 |
+  | `cdc_suspect_count` / `unsynchronized_count` | 564 / 129 | 585 / 149 | 231 / 28 | 245 / 41 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 50 / 26 | 54 / 29 | 25 / 12 | 29 / 15 |
+  | reset-tree groups (async) | 61 (37) | 66 (42) | 59 (37) | 64 (42) |
+  | `dft_ctrl.sw_rst_n` occurrences (`tck_i -> pin_test_clk`) | 1 | 8 | 1 | 8 |
+  | clock-domains row, graph vs grep tokens | 20 328 vs 22 160 (+8.3%) | **19 282** vs 22 160 (**+13.0%**) | 13 545 vs 22 160 (+38.9%) | **13 584** vs 22 160 (**+38.7%**) |
+
+  With `-D SYNTHESIS` the counts are exactly the issue's hand-corrected ones
+  (245 / 41 / 29 / 15): `sw_rst_n` back to 8, `soc_top.dft_scan_mode`
+  `tck_i -> core_clk` (4) and the `bad_cdc` self-test's `src_q` (2) and
+  `soft_rst_q` (1), which were silent. The token row moves both ways: with
+  `-D SYNTHESIS` four more crossings cost 39 tokens more than the seven
+  false domains saved; with no defines the list was already at its 50-entry
+  cap, so the extra crossings only set `cdc_suspects_truncated` while the
+  domains shrink. No process is skipped on this design, so `"partial"` does
+  not appear. The 20 / 25 `sdc_create_clock` promotions of `main` drop to 0
+  / 5: the false reset domains had picked up `nexys_video.xdc`'s
+  `create_clock` on `nexys_video_top.clk` through the module-level port
+  aliasing (see the #212 PR). The live A/B is not re-run (API budget).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

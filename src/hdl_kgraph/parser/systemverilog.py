@@ -44,11 +44,13 @@ Implementation notes:
     refs resolve in pass 2 against the *enclosing unit's* PORT/SIGNAL
     children (see graph/builder.py), never by global name.
   - CLOCKED_BY/RESETS: one edge term in the event control → CLOCKED_BY at
-    1.0 (``evidence: "sensitivity"``); several → reset-named terms
-    (rst/reset/clr/clear) become RESETS at 1.0 (``async: True``) and a
-    unique remaining term CLOCKED_BY at 1.0, else each unclassified term
-    CLOCKED_BY at 0.4. A reset-named signal *read* in a clocked block is a
-    sync-reset RESETS at 0.4 (``evidence: "name"``).
+    1.0 (``evidence: "sensitivity"``); several → the terms the outermost
+    ``if``/``else if`` chain tests (``if (!x)``, ``if (x == 1'b0)``; #212,
+    ``evidence: "reset_test"``) and reset-named terms (rst/reset/clr/clear)
+    become RESETS at 1.0 (``async: True``) and a unique remaining term
+    CLOCKED_BY at 1.0, else each unclassified term CLOCKED_BY at 0.4
+    (``evidence: "ambiguous_sensitivity"``). A reset-named signal *read* in a
+    clocked block is a sync-reset RESETS at 0.4 (``evidence: "name"``).
   - PROPERTY/SEQUENCE/ASSERTION (labeled or ``assert@<line>``; statement
     flavor in ``attrs["statement"]``), COVERGROUP/COVERPOINT, CONSTRAINT,
     and CLOCKING_BLOCK nodes; ASSERTS_ON refs from assertion/property/
@@ -77,6 +79,7 @@ from hdl_kgraph.parser.base import (
     UnresolvedRef,
     _WalkerBase,
     error_snippet,
+    reset_test_term,
     validate_grammar,
 )
 from hdl_kgraph.parser.preprocessor import LineOrigin
@@ -1154,10 +1157,66 @@ class _Walker(_WalkerBase[_Scope]):
                 entries.append({"edge": None, "name": name})
         return entries
 
+    def _first_conditional(self, node: TSNode | None) -> TSNode | None:
+        """The ``if`` that *node* (a statement) starts with, looking through
+        ``begin``/``end`` to the block's first statement; else None."""
+        for _ in range(16):  # bounded: statement nesting is shallow here
+            if node is None:
+                return None
+            if node.type == "conditional_statement":
+                return node
+            if node.type in ("statement_or_null", "statement", "statement_item"):
+                node = next((c for c in node.children if c.is_named), None)
+            elif node.type == "seq_block":
+                node = self._child(node, "statement_or_null", "statement")
+            else:
+                return None
+        return None
+
+    def _reset_tests(self, event_control: TSNode | None) -> list[str]:
+        """Nets the outermost ``if``/``else if`` chain of an always body tests
+        in the async-reset form (``if (!rst)``, ``if (rst == 1'b0)``), in order;
+        the chain stops at the first condition of any other shape (#212).
+
+        The grammar keeps an ``else if`` chain flat — one
+        ``conditional_statement`` with a ``cond_predicate`` per branch — and an
+        ``else begin if ... end`` nests one; both are followed.
+        """
+        if event_control is None or event_control.parent is None:
+            return []
+        body = self._child(event_control.parent, "statement_or_null", "statement")
+        cond = self._first_conditional(body)
+        tested: list[str] = []
+        while cond is not None:
+            branch: TSNode | None = None
+            after_else = False
+            for child in cond.children:
+                if child.type == "cond_predicate":
+                    name = reset_test_term(self._text(child))
+                    if name is None:
+                        return tested
+                    tested.append(name)
+                    after_else = False
+                elif child.type == "else":
+                    after_else = True
+                elif after_else and child.type in ("statement_or_null", "statement"):
+                    branch = child  # a final plain ``else``: may nest another if
+            cond = self._first_conditional(branch)
+        return tested
+
     def _clock_reset_refs(
-        self, src: Node, entries: list[dict[str, object]], site: TSNode
+        self,
+        src: Node,
+        entries: list[dict[str, object]],
+        site: TSNode,
+        tested: Sequence[str] = (),
     ) -> tuple[bool, set[str]]:
         """CLOCKED_BY/RESETS refs from edge-sensitivity terms.
+
+        With several edge terms, structure decides before names (#212): a term
+        the outermost ``if`` chain tests (*tested*, :meth:`_reset_tests`) is an
+        asynchronous reset, as is a reset-named one, and a unique untested term
+        is the clock. Structure is ignored if it would leave no clock at all.
 
         Returns (edge-clocked at 1.0, names already emitted as async RESETS) —
         the former enables the sync-reset name heuristic on the block's reads,
@@ -1177,7 +1236,11 @@ class _Walker(_WalkerBase[_Scope]):
                 edge=term["edge"],
             )
             return True, set()
-        resets = [t for t in edge_terms if RESET_NAME_RE.search(str(t["name"]))]
+        named = [t for t in edge_terms if RESET_NAME_RE.search(str(t["name"]))]
+        structural = [t for t in edge_terms if str(t["name"]) in tested and t not in named]
+        if len(named) + len(structural) == len(edge_terms):
+            structural = []  # every term "tested": not the template, no clock left
+        resets = [t for t in edge_terms if t in named or t in structural]
         others = [t for t in edge_terms if t not in resets]
         reset_names = {str(t["name"]) for t in resets}
         for term in resets:
@@ -1186,7 +1249,8 @@ class _Walker(_WalkerBase[_Scope]):
                 src.id,
                 str(term["name"]),
                 site,
-                evidence="sensitivity",
+                # "reset_test": recognised by the if-template, not the name.
+                evidence="reset_test" if term in structural else "sensitivity",
                 edge=term["edge"],
                 is_async=True,
             )
@@ -1236,7 +1300,9 @@ class _Walker(_WalkerBase[_Scope]):
         clocked = False
         async_resets: set[str] = set()
         if entries:
-            clocked, async_resets = self._clock_reset_refs(proc, entries, event_control or node)
+            clocked, async_resets = self._clock_reset_refs(
+                proc, entries, event_control or node, self._reset_tests(event_control)
+            )
         reads = self._statement_dataflow(proc, node)
         # Conditions on an async/sync reset are not data the block depends on.
         proc.attrs["cond_reads"] = [

@@ -344,7 +344,13 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         `cdc_suspect_count` is then a LOWER BOUND: do not report "no CDC
         issues" from it. The remaining ports and nets are listed in
         `alias_collapses`, and each affected domain carries `collapsed: true`;
-        read the RTL for those clocks instead.
+        read the RTL for those clocks instead. `"partial"` means some
+        processes are clocked by more than one domain (e.g. two real clocks
+        in one sensitivity list), have no single domain, and were SKIPPED:
+        crossings into or out of them are missing, so the counts are again a
+        LOWER BOUND. `ambiguous_process_count` says how many and
+        `ambiguous_processes` names the first 5 as `{process, clocks}`; both
+        are present only then. Read those processes in the RTL.
 
         Entries are grouped. A `domains` entry is one clock net
         declaration; the copies of it inside a per-instance module are counted

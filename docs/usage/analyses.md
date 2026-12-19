@@ -261,7 +261,38 @@ graphml|gexf|json`).
     clean bill of health.** That happens when a module's expansion exceeds
     4096 instance paths or 16 levels — in practice a recursive
     instantiation, whose generate condition the syntactic tier does not
-    evaluate. `"complete"` means every collapse site was resolved.
+    evaluate. `"complete"` means every collapse site was resolved and no
+    process was skipped (next item).
+  - **Which edge term is the clock (#212).** With one edge term in an
+    `always` sensitivity list, it is the clock. With several, structure
+    decides first: the terms the outermost `if` / `else if` chain tests in
+    the async-reset form — `if (!x)`, `if (~x)`, `if (x)`, `if (x == 1'b0)`,
+    `if (x == 0)`, parenthesised or inside `begin`/`end` — are asynchronous
+    resets (or sets), `RESETS` at 1.0 with `evidence: "reset_test"`, and the
+    term never tested is the clock. Reset-like names are the fallback
+    (`evidence: "sensitivity"`): `rst`/`reset`/`clr`/`clear` with polarity,
+    `sync` and direction suffixes, and one free word before a polarity
+    suffix (`rst_tck_n`, `rst_a_n`, `rst_core_n`, `rst_sys_n_i`), while
+    `rst_count` and `reset_value` (no polarity suffix) stay data. Structure
+    is ignored when the chain tests *every* edge term (that is not the
+    template and would leave no clock). A reset misread as a clock used to
+    make every process it reset look multi-clock and silently drop out of
+    the CDC analysis, and the reset net was exempt as "a clock net".
+    VHDL processes are not affected: their clock comes from
+    `rising_edge`/`falling_edge`, never from the sensitivity list, and the
+    wider name rule only adds name-heuristic `RESETS` there.
+  - **Skipped processes: `cdc_analysis: "partial"` (#212).** A process still
+    clocked by two or more domains (two real clocks in one sensitivity list,
+    or two terms neither structure nor name can tell apart) has no single
+    domain, so the CDC analysis skips it: nothing it drives or reads is
+    checked. The payload then says `"partial"` and adds
+    `ambiguous_process_count` (exact, counted once per process, not per
+    instance path) and `ambiguous_processes`, the first 5 by name as
+    `{process, clocks}` (`{"process": "y.always@2", "clocks": ["clk_a",
+    "clk_b"]}`); both keys are absent when nothing was skipped.
+    `cdc_suspect_count` is then a lower bound; `query cdc` prints a warning
+    naming them and `mental_model` adds a trust warning. `"degraded"` wins
+    over `"partial"` when both apply.
   - **Reset groups** (`query reset-tree`, #201) go through the same
     resolution, with the `RESETS` targets as the roots: a module instantiated
     on two resets is analysed per instance, a testbench tying two reset ports

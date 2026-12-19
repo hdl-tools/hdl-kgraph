@@ -156,6 +156,23 @@ an older entry as before; `review` and `mental_model` read a folded entry
 through `summary.unfold_domains`, so an older summary reads exactly as a new
 one. `SCHEMA_VERSION` stays put; rebuild once for the folded payload.
 
+### Reset classification by structure and skipped processes need no bump (#212)
+
+#212 changes which `RESETS` / `CLOCKED_BY` refs pass 1 emits for a
+multi-edge SV `always` (the outermost `if` chain marks the async resets, and
+the reset name rule allows `rst_<word>_n`), and adds two optional keys to the
+stored `clock_domains` summary (`ambiguous_process_count`,
+`ambiguous_processes`) with a new `cdc_analysis` value, `"partial"`. No
+table, column or IR encoding changed. An older IR blob keeps its old refs:
+a reset it misread stays a second clock candidate, so the process is
+ambiguous — which the analysis now *reports* (`"partial"`, with the process
+named) instead of hiding. A stale blob can therefore only under-report in
+a way the payload says, never claim `"complete"` for a process it skipped.
+Readers default the new keys to `0` / absent and treat any `cdc_analysis`
+other than `"complete"` as incomplete. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put; `update` re-parses what changed, and one full
+`build` reclassifies the rest.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their

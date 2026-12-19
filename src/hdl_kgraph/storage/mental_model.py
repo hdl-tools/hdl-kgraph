@@ -329,6 +329,8 @@ def _clock_section(payload: dict[str, Any], max_items: int) -> dict[str, Any]:
             payload.get("unsynchronized_count", payload.get("cdc_suspect_count", 0)),
         ),
         "conditional_excluded_count": payload.get("conditional_excluded_count", 0),
+        # Multi-clock processes the CDC analysis skipped (#212); 0 when absent.
+        "ambiguous_process_count": payload.get("ambiguous_process_count", 0),
     }
 
 
@@ -471,11 +473,17 @@ def _warnings(
     resets: dict[str, Any],
 ) -> list[str]:
     out: list[str] = []
-    if clocks["cdc_analysis"] != "complete":
+    if clocks["cdc_analysis"] == "degraded":
         out.append(
             f"clock analysis is {clocks['cdc_analysis']}: {clocks['alias_collapse_count']} "
             "alias collapse(s) merged distinct clocks, so unsynchronized_count is a LOWER "
             "BOUND; call clock_domains and read the RTL for domains marked collapsed"
+        )
+    if clocks["ambiguous_process_count"]:
+        out.append(
+            f"clock analysis skipped {clocks['ambiguous_process_count']} process(es) clocked "
+            "by more than one domain, so unsynchronized_count is a LOWER BOUND; call "
+            "clock_domains (`ambiguous_processes`) and read those processes in the RTL"
         )
     if clocks["unsynchronized_count"]:
         out.append(

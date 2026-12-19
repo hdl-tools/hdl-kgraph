@@ -105,6 +105,11 @@ _FIXTURE_SETS = [
     ["cdc_comb_depth.sv"],
     ["cdc_comb_depth.sv", "cdc_unsync_reason.sv", "sync_gray_fifo.sv", "multi_instance_clock.sv"],
     ["cdc_comb_depth.sv", "multi_instance_reset_sync.sv", "reset_assign_buffer.sv"],
+    # #212: resets recognised by the if-template and the widened name rule,
+    # and a process with two real clocks reported as skipped ("partial").
+    ["reset_domain_word.sv"],
+    ["two_clock_process.sv"],
+    ["reset_domain_word.sv", "two_clock_process.sv", "multi_instance_clock.sv"],
 ]
 
 

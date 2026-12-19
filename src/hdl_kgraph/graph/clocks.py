@@ -1678,6 +1678,8 @@ class CdcIndex:
     drivers: dict[str, list[str]]
     #: clocked processes skipped as multi-domain.
     ambiguous: set[str] = field(default_factory=set)
+    #: ambiguous process -> the domain roots it is clocked by, sorted (#212).
+    ambiguous_roots: dict[str, list[str]] = field(default_factory=dict)
 
 
 def cdc_crossings(
@@ -1716,10 +1718,12 @@ def cdc_analysis(
     find = view.find
     # Process -> its unique domain (root, confidence); ambiguous ones skipped.
     proc_domain: dict[str, tuple[str, float]] = {}
+    proc_roots: dict[str, set[str]] = defaultdict(set)
     clock_nets: set[str] = set()
     for proc, clock, conf in view.expand_edges(clocked, cap=True):
         root = find(clock)
         clock_nets.add(root)
+        proc_roots[proc].add(root)
         held = proc_domain.get(proc)
         if held is None:
             proc_domain[proc] = (root, conf)
@@ -1796,6 +1800,7 @@ def cdc_analysis(
         readers={k: sorted(v) for k, v in readers.items()},
         drivers={k: sorted(v) for k, v in drivers.items()},
         ambiguous=ambiguous,
+        ambiguous_roots={p: sorted(proc_roots[p]) for p in sorted(ambiguous)},
     )
     return crossings, index
 
@@ -1899,6 +1904,32 @@ def _keep_nearest(
     return False
 
 
+#: Cap on the skipped multi-clock processes the clock payload names (#212);
+#: ``ambiguous_process_count`` stays exact.
+MAX_AMBIGUOUS_PROCESSES = 5
+
+
+def shape_ambiguous(
+    index: CdcIndex, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+) -> tuple[int, list[dict[str, Any]]]:
+    """``(ambiguous_process_count, ambiguous_processes)`` of the clock payload (#212).
+
+    A process clocked by two or more domains has no single domain, so
+    :func:`cdc_analysis` skips it: nothing it drives or reads is checked for
+    crossings. Per-instance copies (#180) count once, as their real process;
+    each listed entry names the process and the clocks (bare names) it saw.
+    Shared by the NetworkX and SQL builders, so order and cap cannot drift.
+    """
+    clocks_of: dict[str, set[str]] = defaultdict(set)
+    for proc, roots in index.ambiguous_roots.items():
+        clocks_of[base_id(proc)].update(name_of(base_id(root)) for root in roots)
+    rows = sorted(
+        ({"process": qual_of(proc), "clocks": sorted(names)} for proc, names in clocks_of.items()),
+        key=lambda row: (row["process"], row["clocks"]),
+    )
+    return len(rows), rows[:MAX_AMBIGUOUS_PROCESSES]
+
+
 def suspect_sort_key(
     synchronizer: Any,
     signal_name: str,
@@ -1931,7 +1962,16 @@ def suspect_sort_key(
 def cdc_suspects(
     g: nx.MultiDiGraph, view: AliasView | None = None, tops: Iterable[str] = ()
 ) -> list[CdcSuspect]:
-    """Signals driven in one domain and read by a process in another.
+    """Signals driven in one domain and read by a process in another
+    (:func:`cdc_report` without its :class:`CdcIndex`)."""
+    return cdc_report(g, view, tops)[0]
+
+
+def cdc_report(
+    g: nx.MultiDiGraph, view: AliasView | None = None, tops: Iterable[str] = ()
+) -> tuple[list[CdcSuspect], CdcIndex]:
+    """Signals driven in one domain and read by a process in another, plus the
+    :class:`CdcIndex` they came from (its ``ambiguous`` processes were skipped).
 
     A crossing an SDC constraint declares safe (``set_clock_groups
     -asynchronous`` / ``set_false_path``) is still returned, flagged
@@ -2019,7 +2059,7 @@ def cdc_suspects(
                 placement=sites.placement(driver, proc, root, reader_root),
             )
         )
-    return sorted(
+    ordered = sorted(
         suspects,
         key=lambda s: suspect_sort_key(
             s.synchronizer,
@@ -2033,3 +2073,4 @@ def cdc_suspects(
             s.conditional,
         ),
     )
+    return ordered, index

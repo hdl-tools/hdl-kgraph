@@ -1082,3 +1082,48 @@ def test_incremental_matches_full_folded_clocks(
     run_build(tmp_path)
     assert incremental == _clock_summary(tmp_path)
     assert _folded(incremental) == folded
+
+
+# -- #212: resets classified by structure; skipped processes reported ---------
+
+
+def _edit_rename_reset(p: Path) -> None:
+    # A name the old rule misread as a clock, in place of one it always knew.
+    text = (p / "rst.sv").read_text().replace("rst_tck_n", "rst_jtag_n")
+    (p / "rst.sv").write_text(text)
+
+
+def _edit_make_one_clock(p: Path) -> None:
+    _replace(p, "two.sv", "@(posedge clk_a or posedge clk_b) q", "@(posedge clk_a) q")
+
+
+def _edit_make_two_clocks(p: Path) -> None:
+    # Without the if-template and with no reset-like name, `init_q` is a
+    # second clock candidate: the process becomes ambiguous.
+    _replace(p, "rst.sv", "if (init_q == 1'b0) a_q <= 1'b0;\n    else a_q <= d;", "a_q <= d;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "analysis", "skipped"),
+    [
+        (_edit_rename_reset, "partial", 1),
+        (_edit_make_one_clock, "complete", 0),
+        (_edit_make_two_clocks, "partial", 2),
+        (_edit_unrelated, "partial", 1),
+    ],
+    ids=["rename-reset", "one-clock", "untested-reset", "unrelated"],
+)
+def test_incremental_matches_full_reset_structure(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], analysis: str, skipped: int
+) -> None:
+    shutil.copy(fixtures_dir / "reset_domain_word.sv", tmp_path / "rst.sv")
+    shutil.copy(fixtures_dir / "two_clock_process.sv", tmp_path / "two.sv")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert payload["cdc_analysis"] == analysis
+    assert payload.get("ambiguous_process_count", 0) == skipped
