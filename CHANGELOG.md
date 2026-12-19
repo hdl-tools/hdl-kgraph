@@ -56,6 +56,29 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`serve --mcp` answers the MCP handshake sooner and no longer dies before
+  it (#181).** The live A/B lost 2 of 16 sessions to an MCP server that never
+  showed as connected. Before the handshake `serve` used to: open the
+  database for a schema check (on a locked database that waited out the 5 s
+  busy timeout and then exited with a traceback); exit outright when `--db`
+  did not exist yet; import networkx and the whole build pipeline through the
+  CLI group; and let fastmcp render its banner, which runs a **blocking PyPI
+  update check** (2 s timeout plus DNS) whenever its 12-hour cache is cold —
+  on every spawn where PyPI is unreachable. Now the database is first touched
+  by a tool call (a missing/locked/incompatible database is a clear tool error
+  — "not found", "busy … retry shortly", the schema message — while the server
+  keeps running; a missing `--db` is a stderr warning), CLI subcommands load
+  lazily, the MCP server module defers networkx and the graph stack to the
+  first call, fastmcp's banner and update check are off (unless
+  `FASTMCP_SHOW_SERVER_BANNER`/`FASTMCP_CHECK_FOR_UPDATES` are set), and
+  anything printed while the server is built goes to stderr, never into the
+  stdio JSON-RPC stream. Measured locally (handshake p50): 0.95 s → 0.84 s sequential,
+  2.15 s → 1.83 s eight at a time, 3.0 s → 0.85 s with PyPI unreachable; a
+  locked database at startup went from a crash to a normal handshake
+  (docs/scale/benchmarks.md). The live A/B failure did not reproduce locally. Tier-3 `bench agent`
+  now records the server status Claude Code reported (`pending` vs `failed`)
+  in a rejected run's note and in the per-run JSON.
+
 - **Incremental `update` left an orphaned stub port behind.** When a stub
   module's stub port lost its last binding while the stub module itself stayed
   instantiated, stub GC kept the port alive through its stub parent, so the

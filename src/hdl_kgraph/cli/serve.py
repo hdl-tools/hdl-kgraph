@@ -1,21 +1,50 @@
-"""hdl-kgraph CLI: serve and setup commands."""
+"""hdl-kgraph CLI: serve and setup commands.
+
+``serve`` is spawned by an AI assistant at the start of every session and must
+answer the MCP ``initialize`` handshake quickly: an assistant that does not see
+the server connected in time starts the session without it (#181). So nothing
+here touches the database, imports networkx or the build pipeline, or writes
+to stdout before the handshake — the database is opened per tool call, which
+reports a missing/locked/incompatible database as a tool error instead.
+"""
 
 from __future__ import annotations
 
+import contextlib
+import os
+import sys
 from pathlib import Path
 
 import click
 
-from hdl_kgraph.cli._common import (
-    CliError,
+from hdl_kgraph.cli._base import CliError, _db_option
+
+#: fastmcp settings ``serve`` turns off unless the user set them in the
+#: environment: ``(setting, env var, quiet value)``. The banner is decoration on
+#: stderr, but rendering it also runs fastmcp's PyPI update check — a *blocking*
+#: HTTP request (2 s timeout, plus DNS) made before the stdio transport starts,
+#: on every spawn whose 12-hour cache is cold, and on *every* spawn where PyPI
+#: is unreachable (a failed check caches nothing).
+_FASTMCP_QUIET: tuple[tuple[str, str, object], ...] = (
+    ("show_server_banner", "FASTMCP_SHOW_SERVER_BANNER", False),
+    ("check_for_updates", "FASTMCP_CHECK_FOR_UPDATES", "off"),
 )
-from hdl_kgraph.cli._options import (
-    _db_option,
-)
-from hdl_kgraph.pipeline import (
-    find_db,
-)
-from hdl_kgraph.storage.sqlite_store import SchemaVersionError, SqliteStore
+
+
+def _quiet_fastmcp() -> None:
+    """Disable fastmcp's banner and update check for this process, unless the
+    user configured them via the environment. Tolerates fastmcp versions that
+    lack either setting (and a missing fastmcp, which create_server reports)."""
+    try:
+        import fastmcp
+    except ImportError:
+        return
+    settings = getattr(fastmcp, "settings", None)
+    for attribute, env_var, quiet in _FASTMCP_QUIET:
+        if env_var in os.environ or not hasattr(settings, attribute):
+            continue
+        with contextlib.suppress(Exception):  # e.g. a validating settings model
+            setattr(settings, attribute, quiet)
 
 
 @click.command()
@@ -58,26 +87,35 @@ def serve(mcp_mode: bool, db_path: Path | None, http_addr: str | None, token: st
     """
     del mcp_mode  # MCP is the default and only mode; the flag is a no-op
     if db_path is None:
+        from hdl_kgraph.pipeline import find_db
+
         db_path = find_db(Path.cwd())
         if db_path is None:
             raise CliError(
                 "no .hdl-kgraph/graph.db found here or in any parent directory; "
                 "run `hdl-kgraph build` first or pass --db"
             )
-    if not db_path.is_file():
-        raise CliError(f"database not found: {db_path}")
-    try:
-        SqliteStore(db_path).load_meta()  # schema check before the MCP handshake
-    except SchemaVersionError as exc:
-        raise CliError(str(exc)) from exc
+    elif not db_path.is_file():
+        # Start anyway: the database may be mid-rebuild or not built yet, and a
+        # server that exits here shows up in the assistant only as "failed".
+        # Every tool call re-checks and reports the problem to the client.
+        click.echo(
+            f"warning: database not found: {db_path}; serving anyway (tool calls "
+            "report the error until `hdl-kgraph build` creates it)",
+            err=True,
+        )
 
+    _quiet_fastmcp()
     from hdl_kgraph.mcp import McpUnavailableError, create_server
 
     # stdio is a local pipe with no network surface, so a token is meaningless
     # there; only wire auth into the HTTP transport.
     http_token = token if http_addr is not None else None
     try:
-        server = create_server(db_path, token=http_token)
+        # stdout *is* the stdio transport: anything a dependency prints while
+        # the server is being built would corrupt the JSON-RPC stream.
+        with contextlib.redirect_stdout(sys.stderr):
+            server = create_server(db_path, token=http_token)
     except McpUnavailableError as exc:
         raise CliError(str(exc)) from exc
     if http_addr is None:
@@ -100,6 +138,7 @@ def serve(mcp_mode: bool, db_path: Path | None, http_addr: str | None, token: st
             "trusted (see docs/usage/mcp.md)",
             err=True,
         )
+    click.echo(f"serving hdl-kgraph MCP over HTTP on {host}:{port_text} (path /mcp)", err=True)
     server.run(transport="http", host=host, port=int(port_text))
 
 
@@ -168,6 +207,8 @@ def setup(
         raise CliError("no supported AI assistant detected; see docs/usage/mcp.md for manual setup")
 
     if db_path is None:
+        from hdl_kgraph.pipeline import find_db
+
         db_path = find_db(Path.cwd())
         if db_path is None:
             raise CliError(

@@ -131,6 +131,28 @@ stdio is a local pipe and ignores it.
 > address when every host on the network is trusted, you set a `--token`, or
 > you put an authenticating reverse proxy in front.
 
+### Startup and a missing or busy database
+
+Assistants spawn the server at the start of every session and start the session
+without it if the handshake is slow, so `serve` answers `initialize` before it
+touches the database or loads the graph stack (#181). The database is opened per
+tool call, and problems are reported there, as tool errors, while the server
+keeps running:
+
+- **missing** (`--db` points at a file that does not exist yet): `serve` warns on
+  stderr and starts; each call reports `graph database not found … run
+  hdl-kgraph build first` until the database appears;
+- **locked** by a concurrent writer: the call waits up to 5 s, then reports
+  `graph database is busy … retry shortly`; the next call retries;
+- **incompatible schema**: the call reports the schema-version message (rebuild
+  or run `hdl-kgraph update`).
+
+With no `--db` and no `.hdl-kgraph/graph.db` above the working directory there is
+nothing to serve, and `serve` still exits with an error. The server writes only
+JSON-RPC to stdout (diagnostics go to stderr), and turns off fastmcp's startup
+banner and its PyPI update check — a blocking network request — unless you set
+`FASTMCP_SHOW_SERVER_BANNER` / `FASTMCP_CHECK_FOR_UPDATES` yourself.
+
 ## Tools
 
 Every list-returning tool paginates: responses carry

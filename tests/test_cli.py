@@ -737,19 +737,109 @@ def test_impact_top_has_no_dependents(small_project: Path) -> None:
     assert "no dependents found" in result.output
 
 
-def test_serve_defaults_to_mcp(tmp_path: Path) -> None:
+class _RecordingServer:
+    """Stands in for the fastmcp server so ``serve`` can be invoked in-process."""
+
+    def __init__(self) -> None:
+        self.runs: list[dict[str, object]] = []
+
+    def run(self, **kwargs: object) -> None:
+        self.runs.append(dict(kwargs))
+
+
+def _stub_create_server(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    import hdl_kgraph.mcp
+
+    seen: list[Path] = []
+
+    def fake(db_path: Path, *, token: str | None = None) -> _RecordingServer:
+        seen.append(db_path)
+        return _RecordingServer()
+
+    monkeypatch.setattr(hdl_kgraph.mcp, "create_server", fake)
+    return seen
+
+
+def test_serve_defaults_to_mcp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # MCP is the default mode: without --mcp the command proceeds far enough
     # to notice the missing database instead of demanding the flag.
+    _stub_create_server(monkeypatch)
     result = CliRunner().invoke(main, ["serve", "--db", str(tmp_path / "nope.db")])
-    assert result.exit_code != 0
     assert "pass --mcp" not in result.output
     assert "database not found" in result.output
 
 
-def test_serve_missing_db(tmp_path: Path) -> None:
-    result = CliRunner().invoke(main, ["serve", "--mcp", "--db", str(tmp_path / "nope.db")])
-    assert result.exit_code != 0
+def test_serve_missing_db_still_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A missing database is a warning, not an exit: a server that dies before
+    # the MCP handshake shows up in the assistant only as "failed", while a
+    # running one reports the problem on every tool call (#181).
+    seen = _stub_create_server(monkeypatch)
+    db = tmp_path / "nope.db"
+    result = CliRunner().invoke(main, ["serve", "--mcp", "--db", str(db)])
+    assert result.exit_code == 0, result.output
     assert "database not found" in result.output
+    assert seen == [db]
+
+
+def test_serve_without_any_db_found_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With no --db and no database above the cwd there is nothing to serve.
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(main, ["serve", "--mcp"])
+    assert result.exit_code == 2
+    assert "no .hdl-kgraph/graph.db found" in result.output
+
+
+def test_serve_does_not_open_the_db_before_the_handshake(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The schema/lock check moved to the tool calls: touching the database
+    # before the handshake could stall on a lock (5 s busy timeout) and then
+    # kill the server with a traceback (#181).
+    from hdl_kgraph.storage import sqlite_store
+
+    def boom(*args: object, **kwargs: object) -> object:
+        raise AssertionError("serve opened the database before the handshake")
+
+    monkeypatch.setattr(sqlite_store.SqliteStore, "_connect", boom)
+    _stub_create_server(monkeypatch)
+    result = CliRunner().invoke(main, ["serve", "--mcp", *db_args(project)])
+    assert result.exit_code == 0, result.output
+
+
+def test_serve_quiets_fastmcp_banner_and_update_check(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # fastmcp's banner runs a blocking PyPI update check before the stdio
+    # transport starts; serve turns both off unless the user set them (#181).
+    pytest.importorskip("fastmcp")
+    import fastmcp
+
+    for var in ("FASTMCP_SHOW_SERVER_BANNER", "FASTMCP_CHECK_FOR_UPDATES"):
+        monkeypatch.setenv(var, "")  # records the original value for undo
+        monkeypatch.delenv(var)
+    monkeypatch.setattr(fastmcp.settings, "show_server_banner", True)
+    monkeypatch.setattr(fastmcp.settings, "check_for_updates", "stable")
+    _stub_create_server(monkeypatch)
+    result = CliRunner().invoke(main, ["serve", "--mcp", *db_args(project)])
+    assert result.exit_code == 0, result.output
+    assert fastmcp.settings.show_server_banner is False
+    assert fastmcp.settings.check_for_updates == "off"
+
+
+def test_serve_respects_an_explicit_fastmcp_banner_setting(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("fastmcp")
+    import fastmcp
+
+    monkeypatch.setenv("FASTMCP_SHOW_SERVER_BANNER", "true")
+    monkeypatch.setattr(fastmcp.settings, "show_server_banner", True)
+    _stub_create_server(monkeypatch)
+    result = CliRunner().invoke(main, ["serve", "--mcp", *db_args(project)])
+    assert result.exit_code == 0, result.output
+    assert fastmcp.settings.show_server_banner is True
 
 
 def test_serve_bad_http_address(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:

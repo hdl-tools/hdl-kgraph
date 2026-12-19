@@ -11,21 +11,9 @@ from typing import Any
 import click
 import networkx as nx
 
+from hdl_kgraph.cli._base import CliError
 from hdl_kgraph.pipeline import find_db
 from hdl_kgraph.storage.sqlite_store import SchemaVersionError, SqliteStore
-
-
-class CliError(click.ClickException):
-    """An application/usage error.
-
-    Exits ``2`` — distinct from a documented *negative result* (exit ``1``,
-    e.g. ``detect-changes`` finding changes, or a name lookup matching nothing)
-    and from success (``0``). This mirrors the ``git diff --exit-code``
-    convention so scripts can tell "broken" from "found nothing". See the
-    exit-code policy in :func:`main`'s help.
-    """
-
-    exit_code = 2
 
 
 def _run_pipeline(action: Callable[[], Any], what: str) -> Any:
