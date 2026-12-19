@@ -832,6 +832,39 @@ Per task, median of 4 repetitions:
   no defines and 1 017 / 813 → 490 / 286 with `-D SYNTHESIS`. The live A/B is
   not re-run (API budget).
 
+  **Async FIFO read data recognized from the memory (#218).** Same build and
+  benchmark (offline `bench context`, grep baseline capped at 10 of 85
+  files); "before" is `main` at a6f7b36. The data `cdc_gray_fifo` reads out
+  of `mem_q` is now `async_fifo`: its write and read index registers
+  (`wr_bin_q`, `rd_bin_q`) are the binary pointers whose gray codes
+  (`wr_gray_q`, `rd_gray_q`, from `(bin_d >> 1) ^ bin_d`) cross through
+  `cdc_sync` each way. The FIFO registers `empty_q` and its readers use the
+  data in logic, which is why the read was `logic_in_chain` before. On `main`
+  the memory's crossings are `mbist_xing.rd_data_w` only (the one-step
+  combinational bridge stops there).
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 585 / 149 | 585 / **135** | 245 / 41 | 245 / **27** |
+  | `cdc_group_count` / `unsynchronized_group_count` | 54 / 29 | 54 / **28** | 29 / 15 | 29 / **14** |
+  | launched by `cdc_gray_fifo`'s memory: occurrences (unsynchronized) | 14 (14) | 14 (**0**) | 14 (14) | 14 (**0**) |
+  | clock-domains row, graph vs grep tokens | 19 282 vs 22 160 (+13.0%) | 19 304 vs 22 160 (+12.9%) | 13 584 vs 22 160 (+38.7%) | 13 606 vs 22 160 (+38.6%) |
+
+  The token row grows by 22: the entry now carries a synchronizer record
+  instead of a `why`. The pointers keep `gray` (82 occurrences either way).
+  With #213's combinational fixpoint (PR #215, not merged; measured on a
+  scratch merge of both), the memory launches 126 occurrences with no
+  defines and 78 with `-D SYNTHESIS` (AXI read data and responses of
+  `async_axi_fifo`, followed into the instruction and data caches): all 78
+  are `async_fifo` with `-D SYNTHESIS` (`unsynchronized_count` 813 → 735,
+  groups 231 → 214), and 110 of 126 with no defines (1 081 → 971, groups
+  297 → 272). The other 16 reach the data cache's tag SRAM, which is clocked
+  by the gated `tag_gclk`; that is a domain of its own in the current model,
+  so no pointer synchronizer connects it to the FIFO's write clock and they
+  stay unsynchronized. The token row does not move with #215 (its capped
+  list is all unsynchronized entries either way). The live A/B is not re-run
+  (API budget).
+
   **A cut CDC list keeps every kind of crossing (#217).** Same build and
   benchmark; "main" is a6f7b36, "#215" is PR #215 at 2fdfde6 (CDC through
   any depth of logic, #213), each without and with this change. Groups are

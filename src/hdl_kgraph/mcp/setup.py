@@ -115,7 +115,8 @@ domains named by the `scope` module's own clock nets and `clock_pairs` naming
 the real clocks they connect (counts are per occurrence; `cdc_group_count`
 counts entries). `instances` lists a few distinct uses; when
 `instances_truncated` is `true` there are more, so do not count from it. Each entry's
-`synchronizer` says how it is synchronized (`n_flop`, `gray`, `handshake`) or
+`synchronizer` says how it is synchronized (`n_flop`, `gray`, `handshake`,
+`async_fifo`) or
 `null` with the reason in `why` (`logic_before_sync` names the glitch-prone
 driver in `via`; `logic_in_chain`, `no_synchronizer`, `unknown`); review the
 `unsynchronized_count` crossings (`null` or the unsafe `multi_bit_n_flop`),

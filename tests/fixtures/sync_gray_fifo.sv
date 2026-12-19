@@ -2,8 +2,8 @@
 // registered from a binary-to-gray conversion and synchronized into the read
 // domain by a shift-register synchronizer module (an array that shifts into
 // itself, like most library syncs). Expect {gray, 2}. The FIFO memory read
-// (`mem_q[rd_addr]`) crosses unsynchronized: protected by the pointers,
-// which is not recognized (stays null).
+// (`mem_q[rd_addr]`) stays unsynchronized (null): its index is a port, not a
+// read pointer, and no read pointer crosses back (#218, async_fifo).
 module sync_shift #(parameter int W = 1, parameter int STAGES = 2) (
     input  logic         clk,
     input  logic [W-1:0] d,

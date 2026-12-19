@@ -24,6 +24,22 @@ the major version, and schema changes ship with a migration.
   prints it. Counts are unchanged, and a list that is not cut lists the same
   entries in the same order. Rebuild to refresh a stored summary.
 
+- **Async FIFO read data is recognized (#218).** Data read out of a
+  gray-pointer FIFO's memory is now classified `async_fifo`, from the memory
+  rather than from the reader: the launching process writes the net only at
+  an index from write-domain registers, every read is at an index from
+  read-domain registers, and those index registers are the pointers (binary
+  next to the gray one, or the gray one) that `gray` crossings carry each
+  way. Logic after the read belongs to the read domain, so a registered
+  `empty` flag or a reader that uses the data in logic no longer makes it
+  unsynchronized (it was `handshake` only with a combinational `empty` and a
+  plain copy). Binary or unsynchronized pointers and a read at a write-domain
+  or unrelated index stay unsynchronized. That the reader respects `empty` is
+  not checked. On `claude_verilog_test` this clears the 14
+  `mbist_xing.rd_data_w` occurrences (`unsynchronized_count` 41 → 27 with
+  `-D SYNTHESIS`); see `docs/scale/benchmarks.md`. No schema change: rebuild
+  once for the new verdicts.
+
 - **Unsynchronized CDC entries say why (#203).** An entry with
   `synchronizer: null` now carries the reason in `why`: `logic_before_sync`
   (logic or a mux between the launching register and the crossing, which can
