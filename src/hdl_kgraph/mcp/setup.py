@@ -117,9 +117,12 @@ counts entries). `instances` lists a few distinct uses; when
 `null` with the reason in `why` (`logic_before_sync` names the glitch-prone
 driver in `via`; `logic_in_chain`, `no_synchronizer`, `unknown`); review the
 `unsynchronized_count` crossings (`null` or the unsafe `multi_bit_n_flop`),
-which are listed first. `conditional` non-null marks an
+which are listed first. `conditional` marks an
 `` `ifdef `` alternative kept with no defines; with `alternative` set, the
 selected branch synchronizes it and it is not counted.
+`cdc_suspects_truncated: true` marks a cut list. Keys holding their default
+are left out (absent `scope`/`conditional` mean `null`, `collapsed` `false`,
+`instances` `[]`, `aliases` `[clock]`).
 `protocols` lists the bus/handshake protocol each port group speaks (axi,
 axi-lite, apb, ahb, valid-ready), recognised from port names: 0.4 is a partial
 match, 0.6 a complete signal set, 0.8 confirmed by a declared modport.

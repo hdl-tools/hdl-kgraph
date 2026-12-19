@@ -56,7 +56,8 @@ def _clock_counts(payload: dict[str, Any]) -> dict[str, Any]:
             "count": len(domains),
             "per_domain": [
                 {
-                    "alias_count": len(d.get("aliases", [])),
+                    # Absent `aliases` means `[clock]` (#207).
+                    "alias_count": len(d["aliases"]) if "aliases" in d else 1,
                     "process_count": d.get("process_count", 0),
                     "signal_count": d.get("signal_count", 0),
                     "min_confidence": d.get("min_confidence"),

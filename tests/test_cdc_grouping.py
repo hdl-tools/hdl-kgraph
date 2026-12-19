@@ -47,7 +47,7 @@ def _entries(payload: dict[str, Any]) -> list[tuple[Any, ...]]:
     return [
         (
             s["signal_name"],
-            s["scope"],
+            s.get("scope"),
             s["driver_domain"],
             s["reader_domain"],
             s["occurrence_count"],
@@ -137,7 +137,7 @@ def test_instance_lists_are_capped_counts_are_exact(monkeypatch: pytest.MonkeyPa
 
 
 def _fifo_entry(payload: dict[str, Any]) -> dict[str, Any]:
-    (entry,) = [s for s in payload["cdc_suspects"] if s["scope"] == "rp_fifo"]
+    (entry,) = [s for s in payload["cdc_suspects"] if s.get("scope") == "rp_fifo"]
     return entry
 
 
@@ -293,7 +293,7 @@ def test_ifdef_alternative_of_a_synchronizer_is_not_counted(
     rows = {
         (s["signal_name"], s["reader_id"].rsplit(".", 1)[-1]): (
             None if s["synchronizer"] is None else s["synchronizer"]["kind"],
-            s["conditional"],
+            s.get("conditional"),
         )
         for s in payload["cdc_suspects"]
     }
@@ -320,7 +320,8 @@ def test_explicit_defines_mark_nothing(tmp_path: Path, fixtures_dir: Path, defin
     """With defines given there is one configuration and no branch evidence:
     nothing is marked, and every unsynchronized crossing counts (as before)."""
     payload = _payload(tmp_path, fixtures_dir, ["cdc_branch_sync.sv"], [define])
-    assert all(s["conditional"] is None for s in payload["cdc_suspects"])
+    # Absent `conditional` means null (#207).
+    assert all("conditional" not in s for s in payload["cdc_suspects"])
     assert payload["conditional_excluded_count"] == 0
     assert payload["unsynchronized_count"] == sum(
         s["occurrence_count"]

@@ -193,9 +193,8 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
     assert any(c["module"] == "cdc_gray_fifo" for c in payload["instance_contexts"])
     assert payload["domains"]
     for domain in payload["domains"]:
-        assert set(domain) == {
+        assert {
             "clock",
-            "aliases",
             # Declaring scope, so identically-named domains stay distinguishable.
             "qualified_name",
             "file",
@@ -203,11 +202,26 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
             "process_count",
             "signal_count",
             "min_confidence",
+        } <= set(domain)
+        # Optional keys, absent when they hold their default (#207): `aliases`
+        # (`[clock]`), `collapsed` (false), and the per-instance copies of this
+        # declaration merged into it (#193; 0 and []).
+        assert set(domain) <= {
+            "clock",
+            "aliases",
+            "qualified_name",
+            "file",
+            "line",
+            "process_count",
+            "signal_count",
+            "min_confidence",
             "collapsed",
-            # Per-instance copies of this declaration merged into it (#193).
             "instance_count",
             "instances",
         }
+        assert domain.get("aliases") != [domain["clock"]]
+        assert domain.get("collapsed", True) is True
+        assert ("instance_count" in domain) == ("instances" in domain)
     assert payload == GraphQuery(default_db_path(project)).clock_domains()
 
 

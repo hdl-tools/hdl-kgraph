@@ -147,7 +147,8 @@ def clock_domains_cmd(db_path: Path | None, as_json: bool) -> None:
         click.echo(warning)
     for domain in domains:
         label = domain["clock"]
-        aliases = [n for n in domain["aliases"] if n != domain["clock"]]
+        # Absent `aliases` means the net goes by its clock name only (#207).
+        aliases = [n for n in domain.get("aliases", ()) if n != domain["clock"]]
         if aliases:
             label += " (= " + ", ".join(aliases) + ")"
         confidence = domain["min_confidence"]
@@ -159,7 +160,9 @@ def clock_domains_cmd(db_path: Path | None, as_json: bool) -> None:
             # One entry per declaration (#193): the copies of a net inside a
             # module analysed per instance are listed by instance path.
             click.echo(f"    declared: {domain['qualified_name']}")
-            click.echo(f"    in: {_instance_list(domain['instances'], domain['instance_count'])}")
+            click.echo(
+                f"    in: {_instance_list(domain['instances'], domain.get('instance_count', 0))}"
+            )
         click.echo(f"    processes: {domain['process_count']}")
         click.echo(f"    signals driven: {domain['signal_count']}")
     # The evidence goes in one trailing block, not under each domain: several
@@ -299,6 +302,9 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
                 else ""
             )
         )
+    if payload.get("cdc_suspects_truncated"):
+        # The list is capped (#207); unsynchronized crossings are listed first.
+        click.echo(f"listing the first {len(suspects)} crossing(s)")
     readers = query.qualified_names([s["reader_id"] for s in suspects])
     for s in suspects:
         location = f"{s['file']}:{s['line']}" if s["file"] else "?"

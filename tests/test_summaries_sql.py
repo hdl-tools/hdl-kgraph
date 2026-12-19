@@ -164,7 +164,8 @@ def test_sql_recovers_the_multi_instance_crossings(tmp_path: Path, fixtures_dir:
 
     assert payload["cdc_analysis"] == "complete"
     assert payload["alias_collapses"] == []
-    assert [d["collapsed"] for d in payload["domains"]] == [False, False]
+    # Absent `collapsed` means false (#207).
+    assert not any("collapsed" in d for d in payload["domains"])
     assert {d["qualified_name"] for d in payload["domains"]} == {
         "async_axi_fifo.s_clk_i",
         "async_axi_fifo.m_clk_i",
