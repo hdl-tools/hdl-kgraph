@@ -792,7 +792,9 @@ def test_incremental_matches_full_grouped_cdc(
 
 
 def _edit_break_copy(p: Path) -> None:
-    _replace(p, "alias.sv", "assign ref_o = w;", "assign ref_o = ~w;")
+    # Not ``~w``: an inverted clock is the same clock since #216 (a gate of one
+    # clock term). An XOR with data is neither a copy nor a gate.
+    _replace(p, "alias.sv", "assign ref_o = w;", "assign ref_o = w ^ d;")
 
 
 def _edit_copy_into_generate(p: Path) -> None:
@@ -1053,6 +1055,49 @@ def test_incremental_matches_full_reset_structure(
     payload = json.loads(incremental or "{}")
     assert payload["cdc_analysis"] == analysis
     assert payload.get("ambiguous_process_count", 0) == skipped
+
+
+# -- #216: gated clocks join their source's domain across update ----------------
+
+
+def _edit_gate_two_clocks(p: Path) -> None:
+    # g_and becomes a gate of two clocks: its own domain, and g2 (gated from
+    # it) follows it there.
+    _replace(p, "gated.sv", "assign g_and = clk_a & en_q;", "assign g_and = clk_a & clk_b;")
+
+
+def _edit_icg_body_mux(p: Path) -> None:
+    # The ICG module's gate becomes a mux: gclk_a / gclk_b are their own domains.
+    _replace(p, "gated.sv", "assign gclk = clk & en_latch;", "assign gclk = en_latch ? clk : 1'b0;")
+
+
+def _edit_alt_agree(p: Path) -> None:
+    # The generate arms now agree on the source: g_alt joins clk_a.
+    _replace(p, "gated.sv", "assign g_alt = clk_b & en_q;", "assign g_alt = clk_a & ~en_q;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "suspects"),
+    [
+        (_edit_gate_two_clocks, 9),
+        (_edit_icg_body_mux, 8),
+        (_edit_alt_agree, 6),
+        (_edit_unrelated, 7),
+    ],
+    ids=["two-clock-gate", "icg-mux", "alternatives-agree", "unrelated"],
+)
+def test_incremental_matches_full_gated_clocks(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], suspects: int
+) -> None:
+    shutil.copy(fixtures_dir / "clocks" / "clock_gated.sv", tmp_path / "gated.sv")
+    run_build(tmp_path)
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspect_count"] == 7
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert json.loads(incremental or "{}")["cdc_suspect_count"] == suspects
 
 
 # -- #218: async FIFO memories, on update as on build --------------------------

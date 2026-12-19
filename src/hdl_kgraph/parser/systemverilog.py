@@ -36,6 +36,10 @@ Implementation notes:
     recorded as ``attrs["net_aliases"]`` (``[[lhs, rhs], ...]``), and one
     inside an ``if``/``case`` generate construct also gets
     ``attrs["cond_generate"]`` (#198), as does an INSTANCE declared there.
+    An AND/OR/NOT gate of bare identifiers (``assign gclk = clk & en;``)
+    is recorded as ``attrs["gate_terms"]`` (``[[lhs, [terms]], ...]``,
+    #216): the clock analysis takes one with exactly one clock term as a
+    gated clock of that clock's domain.
   - DRIVES/READS refs go from the PROCESS to *root identifiers*:
     ``mem[addr] <= w`` drives ``mem`` and reads ``addr``/``w``;
     ``top.sub.sig`` reads ``top``. Subroutine callee names, ``pkg::`` scope
@@ -65,6 +69,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import tree_sitter_systemverilog
 from tree_sitter import Language as TSLanguage
@@ -1054,6 +1059,8 @@ class _Walker(_WalkerBase[_Scope]):
         proc.attrs["cond_reads"] = []
         pair = self._alias_pair(name, expr)
         self._alias_facts(proc, decl, [pair] if pair is not None else [])
+        if pair is None and (gate := self._gate_fact(name, expr)) is not None:
+            proc.attrs["gate_terms"] = [gate]
 
     def _attribute_instances(self, decl: TSNode) -> dict[str, str] | None:
         """``(* NAME = value *)`` instances right before a declaration (#190).
@@ -1085,14 +1092,19 @@ class _Walker(_WalkerBase[_Scope]):
         )
         self._statement_dataflow(proc, node)
         aliases: list[list[str]] = []
+        gates: list[list[Any]] = []
         for assignments in self._children(node, "list_of_net_assignments"):
             for assignment in self._children(assignments, "net_assignment"):
-                pair = self._net_alias(
-                    self._child(assignment, "net_lvalue"), self._child(assignment, "expression")
-                )
+                lvalue = self._child(assignment, "net_lvalue")
+                expr = self._child(assignment, "expression")
+                pair = self._net_alias(lvalue, expr)
                 if pair is not None:
                     aliases.append(pair)
+                elif (gate := self._net_gate(lvalue, expr)) is not None:
+                    gates.append(gate)
         self._alias_facts(proc, node, aliases)
+        if gates:
+            proc.attrs["gate_terms"] = gates
 
     def _net_alias(self, lvalue: TSNode | None, expr: TSNode | None) -> list[str] | None:
         """``[lhs, rhs]`` when an assignment is a whole-net copy (#198), else None.
@@ -1106,6 +1118,49 @@ class _Walker(_WalkerBase[_Scope]):
         if len(kids) != 1 or kids[0].type not in _IDENTIFIER_TYPES:
             return None
         return self._alias_pair(self._text(kids[0]), expr)
+
+    def _net_gate(self, lvalue: TSNode | None, expr: TSNode | None) -> list[Any] | None:
+        """``[lhs, [terms]]`` when an assignment is a bare AND/OR gate (#216), else None.
+
+        The LHS is a bare identifier and the RHS combines bare identifiers with
+        ``&`` / ``|`` / ``&&`` / ``||`` and the inversions ``~`` / ``!`` only
+        (parentheses transparent): ``clk & en``, ``clk | ~en``,
+        ``~(~clk | en)``, ``~clk``. No select, literal, mux or other operator.
+        The clock analysis decides which term, if any, is a clock
+        (:func:`hdl_kgraph.graph.clocks.gate_sources`).
+        """
+        if lvalue is None or expr is None:
+            return None
+        kids = [c for c in lvalue.children if c.type != "comment"]
+        if len(kids) != 1 or kids[0].type not in _IDENTIFIER_TYPES:
+            return None
+        return self._gate_fact(self._text(kids[0]), expr)
+
+    def _gate_fact(self, lhs: str, expr: TSNode) -> list[Any] | None:
+        terms: list[str] = []
+        if not lhs or not self._gate_terms(expr, terms) or lhs in terms:
+            return None
+        return [lhs, list(dict.fromkeys(terms))]
+
+    def _gate_terms(self, node: TSNode, out: list[str]) -> bool:
+        """Append the identifiers of an AND/OR/NOT tree to *out*; False if *node*
+        is anything else. A bare identifier alone is not a gate (that is a
+        whole-net copy, #198): the caller only gets here when it is not one."""
+        node = self._strip_parens(node)
+        name = self._bare_name(node)
+        if name:
+            out.append(name)
+            return True
+        kids = [c for c in node.children if c.type != "comment"]
+        if node.type != "expression":
+            return False
+        if len(kids) == 2 and kids[0].type == "unary_operator":
+            if self._text(kids[0]).strip() not in ("~", "!"):
+                return False
+            return self._gate_terms(kids[1], out)
+        if len(kids) == 3 and self._text(kids[1]).strip() in ("&", "|", "&&", "||"):
+            return self._gate_terms(kids[0], out) and self._gate_terms(kids[2], out)
+        return False
 
     def _alias_pair(self, lhs: str, expr: TSNode) -> list[str] | None:
         rhs = self._bare_name(expr)
