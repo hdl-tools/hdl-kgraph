@@ -162,6 +162,27 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **Reset groups are resolved per instance and follow reset copies (#201).**
+  `query reset-tree` still aliased reset nets by name, so a module bound to
+  different resets in different instances merged them: on the validation SoC
+  one `collapsed` group held the core and CPU-domain resets and both sides of
+  the CDC FIFOs' and bridges' resets. Resets now go through the clocks'
+  resolution (#176/#180/#198) with the `RESETS` targets as roots: per-instance
+  expansion, the per-top check (a testbench tying two reset ports no longer
+  merges the real top's resets), and whole-net `assign rst_o = rst_i;` copies
+  on reset paths, skipping `if`/`case` generate code and `` `ifdef ``
+  alternatives as clocks do. A reset declared inside a module analysed per
+  instance is listed once per declaration with `instance_count` and up to 4
+  `instances` (new keys, also in the `mental_model` resets section);
+  `process_ids` stay real node ids. On the SoC (`-D SYNTHESIS`) the one
+  collapsed group becomes 59 uncollapsed groups (13 before), e.g. `core_rst_n`
+  and `cpu_core_rst_n` apart and each FIFO side with its domain's reset.
+  `subsystems` classifies shared nets by the same resolved clock and reset
+  views: the name-level aliasing had merged resets and data pins into clock
+  roots (an input-buffer cell on both a clock and a reset pad), so
+  `shared_reset` was never reported on the SoC; it now has 19 relations,
+  `shared_clock` 51 (54) and `connected` 58 (56). No schema change.
+
 - **A clock copied by a plain `assign` is one clock domain (#198).**
   `clock_domains` followed clocks through port connections but not through a
   continuous assign, so `assign ref_clk_o = ref_clk_w;` split one clock into

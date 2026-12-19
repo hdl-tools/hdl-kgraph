@@ -337,6 +337,9 @@ def _reset_section(payload: list[dict[str, Any]], max_items: int) -> dict[str, A
             "is_async": bool(r.get("is_async", False)),
             "process_count": len(r.get("process_ids", [])),
             "collapsed": bool(r.get("collapsed", False)),
+            # Per-instance copies this reset net stands for (#201); 0 for an
+            # ordinary net.
+            "instance_count": r.get("instance_count", 0),
         }
         for r in payload
     ]

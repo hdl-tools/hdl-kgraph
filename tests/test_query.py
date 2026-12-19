@@ -223,11 +223,11 @@ def test_modules_parity(query: GraphQuery, loaded) -> None:
 
 def test_reset_tree_parity(query: GraphQuery, loaded) -> None:
     # The CLI `reset-tree` routes through this bounded SQL scan; it must equal the
-    # NetworkX oracle (alias-merged reset groups), dataclass→dict.
-    from hdl_kgraph.graph import clocks
+    # NetworkX oracle (alias-merged reset groups, #201 payload).
+    from hdl_kgraph.graph import summary
 
     graph, _ = loaded
-    assert query.reset_tree() == srv._jsonable(clocks.reset_tree(graph))
+    assert query.reset_tree() == summary.reset_summary(graph)
 
 
 def test_unresolved_stubs_parity(query: GraphQuery, loaded) -> None:

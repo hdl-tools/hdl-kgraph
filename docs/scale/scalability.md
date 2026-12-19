@@ -75,8 +75,9 @@ recomputing the report, and both summary families now do so **out-of-core**
   reusing `clocks._UnionFind` over a SQL-derived pair list — without ever materializing
   the graph (validated on a real design in [v2/m12_real_design.md](../project/v2/m12_real_design.md)).
 - **Reset tree** (`reset_summary_sql`): `RESETS` edges grouped by canonical reset net via
-  the *same* net-alias union-find as the clock report — bounded by the `RESETS` edges plus
-  the alias pairs. Computed this way on every call (there is no persisted reset summary);
+  the *same* alias resolution as the clock report (`clocks.alias_view` with the `RESETS`
+  targets as roots, #201) — bounded by the `RESETS` edges, the alias bindings and the
+  whole-net copy processes, plus the hierarchy behind a collapse or a reset-path copy. Computed this way on every call (there is no persisted reset summary);
   the CLI resolves the reset processes' qualified names with a bounded id lookup.
 - **UVM topology** (`uvm_summary_sql`): hydrates only the bounded *class* subgraph (CLASS
   nodes plus `EXTENDS`/`TEST_COVERS` edges) and runs the same `graph/uvm.py` functions on

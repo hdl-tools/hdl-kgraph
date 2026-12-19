@@ -180,6 +180,9 @@ _FIXTURE_SETS = [
     ["vhdl_top.vhd", "alu.vhd", "util_pkg.vhd", "cfg_override.vhd"],
     ["wildcard_conn.sv", "param_generate.sv", "vhdl_for_generate.vhd", "missing_child.sv"],
     ["protocols/apb_bridge.sv", "protocols/axil_master.sv", "protocols/axil_slave.sv"],
+    # #201: shared nets classified by the resolved clock / reset views.
+    ["subsystems_pad_buffers.sv", "multi_top_tied_resets.sv", "reset_assign_cond.sv"],
+    ["cdc_multi_top.sv", "multi_instance_reset.sv", "clock_assign_alias.sv"],
 ]
 
 
