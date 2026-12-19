@@ -389,6 +389,14 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     ``logic_before_sync``, ``via``: the qualified name of the process
     between the launching register and the crossing (``timer.assign@230``).
     """
+    return [entry for entry, _ in _grouped(suspects)]
+
+
+def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
+    """:func:`group_suspects` with, for each entry, whether any of its
+    occurrences is under a configured top (``[build].top``), for
+    :func:`select_listed` (#217). Configured-top pairs rank first in
+    ``clock_pairs`` (#204), so then the entry's first pair is one of them."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for s in suspects:
         sync = s.get("synchronizer")
@@ -418,7 +426,7 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
             ]
         )
         groups.setdefault(key, []).append(s)
-    out: list[dict[str, Any]] = []
+    out: list[tuple[dict[str, Any], bool]] = []
     for members in groups.values():
         first = members[0]
         site = first.get("site")
@@ -461,18 +469,19 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
             entry["clock_pairs"] = {f"{d} -> {r}": n for d, r, n in pairs[:MAX_CLOCK_PAIRS]}
             if len(pairs) > MAX_CLOCK_PAIRS:
                 entry["clock_pairs_truncated"] = True
-        out.append(entry)
+        configured = any((m.get("placement") or {}).get("configured") for m in members)
+        out.append((entry, configured))
     return sorted(
         out,
-        key=lambda g: (
-            _listing_tier(g),
-            g["signal_name"],
-            g["reader_id"],
-            g["driver_domain"],
-            g["reader_domain"],
-            g["signal_id"],
-            g["driver_id"],
-            json.dumps(g),
+        key=lambda item: (
+            _listing_tier(item[0]),
+            item[0]["signal_name"],
+            item[0]["reader_id"],
+            item[0]["driver_domain"],
+            item[0]["reader_domain"],
+            item[0]["signal_id"],
+            item[0]["driver_id"],
+            json.dumps(item[0]),
         ),
     )
 
@@ -566,12 +575,93 @@ def _listed_uses(members: list[dict[str, Any]]) -> tuple[list[str], bool]:
 #: Cap on the listed CDC entries (groups, #193); every count stays exact.
 MAX_CDC_ENTRIES = 50
 
+#: Cap on the (clock pair, reason) groups a cut CDC list counts as left out (#217).
+MAX_CDC_OMITTED_GROUPS = 50
+
+
+def _listing_group(entry: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """The (clock pair, reason) group of a grouped CDC entry, for
+    :func:`select_listed` (#217).
+
+    The pair is the entry's first ``clock_pairs`` key (a configured-top pair
+    when there is one, #204), else its own ``driver_domain -> reader_domain``.
+    The reason is ``{"why": ...}`` for an entry with no synchronizer (#203),
+    else ``{"synchronizer": kind}``, so an unsafe ``multi_bit_n_flop`` and a
+    safe synchronizer never share a group."""
+    pairs = entry.get("clock_pairs")
+    pair = next(iter(pairs)) if pairs else f"{entry['driver_domain']} -> {entry['reader_domain']}"
+    sync = entry["synchronizer"]
+    if sync is not None:
+        return pair, {"synchronizer": sync["kind"]}
+    return pair, {"why": entry["why"]} if entry.get("why") is not None else {}
+
+
+def select_listed(
+    ranked: list[tuple[dict[str, Any], bool]], cap: int
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """The entries listed under *cap*, and a count of those left out per group (#217).
+
+    *ranked* is :func:`_grouped`'s output: entries in listing order, each with
+    whether it occurs under a configured top. An uncut list is returned whole,
+    in that order, with no counts. A cut list fills the listing tiers in
+    order (:func:`_listing_tier`, #207: unsynchronized, synchronized, then
+    not-counted `` `ifdef`` alternatives). Within the tier where the cap
+    falls, entries are picked round-robin over their (clock pair, reason)
+    groups (:func:`_listing_group`): the first entry of every group, then the
+    second, and so on, so one busy clock pair cannot fill the list and push
+    another pair's crossings out by the alphabet. Groups with an occurrence
+    under a configured top go first in each round (#204), then by pair and
+    reason; inside a group entries keep the listing order. The picked
+    entries are returned in the listing order, so the list reads as before.
+
+    The counts cover the entries that count as unsynchronized (the ones to
+    review): each of their groups with entries left out, in the order above,
+    maps to how many — ``"<clock pair>: <reason>": n``, the reason being the
+    ``why`` or the unsafe synchronizer kind (no ``: <reason>`` when unknown):
+    ``{"soc_top.core_clk -> soc_top.cpu_clk: no_synchronizer": 12}``. A flat
+    map like ``clock_pairs``, because the summary is read whole into an
+    assistant's context (#207); at most :data:`MAX_CDC_OMITTED_GROUPS` groups,
+    the first in that order. Synchronized entries and not-counted
+    alternatives left out are not broken down: ``cdc_group_count`` and
+    ``unsynchronized_group_count`` say how many there are.
+    """
+    if len(ranked) <= cap:
+        return [entry for entry, _ in ranked], {}
+    groups: dict[tuple[int, str], tuple[tuple[Any, ...], list[int]]] = {}
+    for index, (entry, configured) in enumerate(ranked):
+        tier = _listing_tier(entry)
+        pair, reason = _listing_group(entry)
+        label = ": ".join([pair, *reason.values()])
+        key = (tier, label)
+        rank = (tier, not configured, label)
+        held = groups.get(key)
+        groups[key] = (rank, [index]) if held is None else (min(held[0], rank), [*held[1], index])
+    ordered = sorted(groups.items(), key=lambda g: g[1][0])
+    picked: set[int] = set()
+    for tier in sorted({rank[0] for _, (rank, _) in ordered}):
+        members = [indices for _, (rank, indices) in ordered if rank[0] == tier]
+        for depth in range(max(len(m) for m in members)):
+            for indices in members:
+                if depth < len(indices) and len(picked) < cap:
+                    picked.add(indices[depth])
+    omitted = {
+        label: left
+        for (tier, label), (_, indices) in ordered
+        if tier == 0 and (left := sum(1 for i in indices if i not in picked))
+    }
+    return [ranked[i][0] for i in sorted(picked)], dict(
+        list(omitted.items())[:MAX_CDC_OMITTED_GROUPS]
+    )
+
 
 def shape_cdc(active: list[dict[str, Any]], suppressed: list[dict[str, Any]]) -> dict[str, Any]:
     """The CDC part of the ``clock_domains`` payload from per-occurrence suspect
     dicts — shared by both builders so the counts cannot drift (#193)."""
-    groups = group_suspects(active)
-    suppressed_groups = group_suspects(suppressed)
+    ranked = _grouped(active)
+    groups = [entry for entry, _ in ranked]
+    listed, omitted = select_listed(ranked, MAX_CDC_ENTRIES)
+    ranked_suppressed = _grouped(suppressed)
+    listed_suppressed, omitted_suppressed = select_listed(ranked_suppressed, MAX_CDC_ENTRIES)
     return {
         "cdc_suspect_count": len(active),
         # Crossings with no recognized synchronizer, or an unsafe one (#190),
@@ -581,9 +671,9 @@ def shape_cdc(active: list[dict[str, Any]], suppressed: list[dict[str, Any]]) ->
             for s in active
             if synchronizers.counts_unsynchronized(s["synchronizer"], s.get("conditional"))
         ),
-        "cdc_suspects": groups[:MAX_CDC_ENTRIES],
+        "cdc_suspects": listed,
         "cdc_suppressed_count": len(suppressed),
-        "cdc_suppressed": suppressed_groups[:MAX_CDC_ENTRIES],
+        "cdc_suppressed": listed_suppressed,
         # Distinct (signal, driver, reader) sites (#180).
         "cdc_site_count": len({(s["signal_id"], s["driver_id"], s["reader_id"]) for s in active}),
         # Entries of `cdc_suspects` before the cap, and how many of them count
@@ -604,7 +694,10 @@ def shape_cdc(active: list[dict[str, Any]], suppressed: list[dict[str, Any]]) ->
         ),
         # Whether either list was cut at MAX_CDC_ENTRIES (#207).
         "cdc_suspects_truncated": len(groups) > MAX_CDC_ENTRIES,
-        "cdc_suppressed_truncated": len(suppressed_groups) > MAX_CDC_ENTRIES,
+        "cdc_suppressed_truncated": len(ranked_suppressed) > MAX_CDC_ENTRIES,
+        # What a cut list left out, per (clock pair, reason) group (#217).
+        "cdc_suspects_omitted": omitted,
+        "cdc_suppressed_omitted": omitted_suppressed,
     }
 
 
@@ -849,6 +942,11 @@ def assemble_clock_payload(
     for key in ("cdc_suspects_truncated", "cdc_suppressed_truncated"):
         if cdc[key]:
             payload[key] = True
+    # Likewise only on a cut list (#217): how many entries each (clock pair,
+    # reason) group has beyond those listed.
+    for key in ("cdc_suspects_omitted", "cdc_suppressed_omitted"):
+        if cdc[key]:
+            payload[key] = cdc[key]
     # Present only when some process was skipped (#212): a process clocked by
     # two or more domains has no single domain, so its reads and drives were
     # not checked and `cdc_analysis` is "partial". The count is exact; the

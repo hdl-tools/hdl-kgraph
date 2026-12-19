@@ -123,7 +123,8 @@ driver in `via`; `logic_in_chain`, `no_synchronizer`, `unknown`); review the
 which are listed first. `conditional` marks an
 `` `ifdef `` alternative kept with no defines; with `alternative` set, the
 selected branch synchronizes it and it is not counted.
-`cdc_suspects_truncated: true` marks a cut list. Keys holding their default
+`cdc_suspects_truncated: true` marks a cut list, spread over (clock pair, `why`)
+groups; `cdc_suspects_omitted` counts what each group left out. Keys holding their default
 are left out (absent `scope`/`conditional` mean `null`, `collapsed` `false`,
 `instances` `[]`, `aliases` `[clock]`).
 `protocols` lists the bus/handshake protocol each port group speaks (axi,

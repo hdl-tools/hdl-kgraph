@@ -266,6 +266,24 @@ graphml|gexf|json`).
     list adds `cdc_suspects_truncated: true` (`cdc_suppressed_truncated`), and
     `query cdc` then says how many it lists; `unsynchronized_group_count`
     larger than the list means unsynchronized entries were cut.
+  - **Which entries a cut list keeps (#217).** Cut by name, one busy clock
+    pair could fill the 50 entries and push every crossing of another pair
+    out. So the tiers above are filled in order, and in the tier where the
+    cap falls the entries are picked round-robin over (clock pair, reason)
+    groups: the first entry of every group, then the second, and so on. The
+    pair is the entry's first `clock_pairs` key (or its own
+    `driver_domain -> reader_domain`), the reason its `why` (its synchronizer
+    kind when it has one). Groups that occur under a configured `[build].top`
+    go first in each round (as for `clock_pairs`, #204), then by pair and
+    reason; inside a group, by signal name. So whenever there are at most 50
+    groups, each has an entry listed. The picked entries are listed in the
+    order above, and a list that is not cut is exactly what it was. A cut
+    list also gets `cdc_suspects_omitted` (`cdc_suppressed_omitted`) when
+    unsynchronized entries were left out: how many per group,
+    `{"soc_top.core_clk -> soc_top.cpu_clk: no_synchronizer": 12}`, first 50
+    groups; `query cdc` prints it under the count. Synchronized entries and
+    not-counted alternatives left out are not broken down
+    (`cdc_group_count` / `unsynchronized_group_count` count them).
   - **Default-valued keys are left out (#207).** The payload is read whole
     into an assistant's context, so an entry omits a key that holds its
     default: in `cdc_suspects` / `cdc_suppressed`, absent `scope` and

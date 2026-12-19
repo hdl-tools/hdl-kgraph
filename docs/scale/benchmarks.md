@@ -865,6 +865,34 @@ Per task, median of 4 repetitions:
   list is all unsynchronized entries either way). The live A/B is not re-run
   (API budget).
 
+  **A cut CDC list keeps every kind of crossing (#217).** Same build and
+  benchmark; "main" is ca565e6 (#216 and #218 merged), "#215" is PR #215 at
+  2fdfde6 (CDC through any depth of logic, #213) merged with that `main` in
+  a scratch tree, each without and with this change. Groups are the
+  (clock pair, `why`) groups of the unsynchronized entries.
+
+  | | main | main + #217 | #215 | #215 + #217 |
+  |---|---|---|---|---|
+  | no defines: unsynchronized entries / groups | 16 / 10 | 16 / 10 | 89 / 22 | 89 / 22 |
+  | no defines: groups with a listed entry | 10 | 10 | 20 | **22** |
+  | no defines: listed of `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n`, `dft_scan_mode` | 4 (not `ext_irq`) | 4 (not `ext_irq`) | 2 (`ext_irq`, `dft_scan_mode`) | **4** (not `sw_rst_n`) |
+  | no defines: clock-domains row, graph vs grep tokens | 17 315 vs 22 160 (+21.9%) | 17 315 vs 22 160 (+21.9%) | 17 621 vs 22 160 (+20.5%) | 17 621 vs 22 160 (+20.5%) |
+  | `-D SYNTHESIS`: unsynchronized entries / groups | 14 / 9 | 14 / 9 | 74 / 20 | 74 / 20 |
+  | `-D SYNTHESIS`: groups with a listed entry | 9 | 9 | 19 | **20** |
+  | `-D SYNTHESIS`: listed of the five | 4 (not `ext_irq`) | 4 (not `ext_irq`) | 2 (`ext_irq`, `dft_scan_mode`) | **all 5** |
+  | `-D SYNTHESIS`: clock-domains row, graph vs grep tokens | 13 374 vs 22 160 (+39.6%) | 13 374 vs 22 160 (+39.6%) | 16 940 vs 22 160 (+23.6%) | 16 945 vs 22 160 (+23.5%) |
+
+  On `main` neither list is cut (42 and 29 entries), so the payload is
+  byte-identical. With #215 the list is cut inside the unsynchronized tier:
+  every group now has an entry listed, and `cdc_suspects_omitted` (9 / 5
+  groups, 39 / 24 entries) says what is left, for +0 / +5 tokens. With
+  `-D SYNTHESIS` all five crossings are listed, `ext_irq` and `timer_irq`
+  included. With no defines `sw_rst_n` is the third of 4 entries in
+  `soc_top.tck_i -> soc_top.scan_clk_i: logic_before_sync`, so with 22 groups
+  for 50 slots it stays out (its group is counted in the omitted map). On the
+  earlier `main` a6f7b36 (before #216), whose no-defines list was cut among
+  the not-counted alternatives, the change cost 28 tokens there.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

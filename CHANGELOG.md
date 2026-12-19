@@ -11,6 +11,19 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **A cut CDC list keeps every kind of crossing (#217).** When there are
+  more than 50 `cdc_suspects` entries, the listed ones were the first 50 by
+  signal name, so one busy clock pair could push every crossing of another
+  pair out. Within each listing tier (unsynchronized, synchronized,
+  not-counted alternatives, #207) the entries are now picked round-robin over
+  (clock pair, `why`) groups, groups under a configured `[build].top` first:
+  while there are at most 50 groups, each has an entry listed. A cut list
+  also gets `cdc_suspects_omitted` (`cdc_suppressed_omitted`), the
+  unsynchronized entries left out per group:
+  `{"soc_top.core_clk -> soc_top.cpu_clk: no_synchronizer": 12}`; `query cdc`
+  prints it. Counts are unchanged, and a list that is not cut lists the same
+  entries in the same order. Rebuild to refresh a stored summary.
+
 - **Async FIFO read data is recognized (#218).** Data read out of a
   gray-pointer FIFO's memory is now classified `async_fifo`, from the memory
   rather than from the reader: the launching process writes the net only at
