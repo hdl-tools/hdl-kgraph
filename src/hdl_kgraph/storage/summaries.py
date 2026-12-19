@@ -756,14 +756,7 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
         list(_process_edges(conn, EdgeKind.READS)),
         list(_process_edges(conn, EdgeKind.DRIVES)),
-        [
-            (src, dst, conf, bool(is_async))
-            for src, dst, conf, is_async in conn.execute(
-                "SELECT e.src, e.dst, e.confidence, json_extract(e.attrs, '$.is_async') "
-                "FROM edges e JOIN nodes n ON n.id = e.src WHERE e.kind = ? AND n.kind = ?",
-                (EdgeKind.RESETS.value, NodeKind.PROCESS.value),
-            )
-        ],
+        list(_process_edges(conn, EdgeKind.RESETS)),
     )
     facts = _SqlSyncFacts(conn, index, raw)
     syncs, unsyncs = synchronizers.classify_with_reasons(index, raw, facts, clocks.base_id)

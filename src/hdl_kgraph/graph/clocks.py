@@ -35,14 +35,12 @@ Everything here is name-level and evidence-scored — no elaboration:
   to a fixpoint (#213): a signal driven by one inherits the domains of the
   signals it reads, however many such processes are chained, so the depth of
   the logic never decides whether a crossing is seen. Clocked processes
-  (ambiguous ones included) and reset nets pass no domain on; per (signal,
+  (ambiguous ones included) and reset nets pass no domain on, and a reset
+  net takes one through one combinational process at most, as before; per (signal,
   domain) the strongest path is kept, then the shallowest, then the smaller
   launching-register id (:func:`_bridge_combinational`).
 * **CDC suspects.** A READS edge from a process in domain B of a signal
-  whose (bridged) domain is A ≠ B. Clock nets themselves are exempt, and so
-  are reset reads: a net some process uses as an asynchronous reset, or one
-  the reader uses as its own reset (#213) — reset-domain crossings are not
-  analysed here.
+  whose (bridged) domain is A ≠ B. Clock nets themselves are exempt.
   Confidence is the minimum along the evidence path. Every suspect is kept
   and classified by its synchronizer, if any (#190,
   :mod:`hdl_kgraph.graph.synchronizers`); SDC ``set_clock_groups`` /
@@ -1687,7 +1685,7 @@ def cdc_crossings(
     clocked: Iterable[tuple[str, str, float]],
     reads: Iterable[tuple[str, str, float]],
     drives: Iterable[tuple[str, str, float]],
-    resets: Iterable[ResetEdge] = (),
+    resets: Iterable[tuple[str, str, float]] = (),
 ) -> list[Crossing]:
     """The crossing core shared by :func:`cdc_suspects` and its SQL twin.
 
@@ -1703,17 +1701,13 @@ def cdc_analysis(
     clocked: Iterable[tuple[str, str, float]],
     reads: Iterable[tuple[str, str, float]],
     drives: Iterable[tuple[str, str, float]],
-    resets: Iterable[ResetEdge] = (),
+    resets: Iterable[tuple[str, str, float]] = (),
 ) -> tuple[list[Crossing], CdcIndex]:
     """:func:`cdc_crossings` plus the :class:`CdcIndex` it was computed from.
 
-    *resets* are the RESETS edges whose src is a process (#213). Reading a
-    reset is not capturing data: a crossing is not reported on a net some
-    process uses as an *asynchronous* reset (like a clock net), nor on a net
-    the reader itself uses as a reset (a name-evidence synchronous reset
-    counts only for its own process, so a data ``clear`` read elsewhere is
-    still checked). Reset-domain crossings are the reset tree's concern. No
-    reset net hands a domain on through logic: see :func:`_bridge_combinational`.
+    *resets* are the RESETS edges whose src is a process (#213): a reset net
+    takes a domain through one combinational process at most, as before, and
+    hands none on (:func:`_bridge_combinational`).
     """
     find = view.find
     # Process -> its unique domain (root, confidence); ambiguous ones skipped.
@@ -1729,19 +1723,8 @@ def cdc_analysis(
             proc_domain[proc] = (root, conf)
         elif held[0] != root:
             proc_domain[proc] = ("", 0.0)  # multi-clock process: ambiguous
-    # Reset nets (alias roots of RESETS targets) and each process's own resets.
-    reset_nets: set[str] = set()
-    async_reset_nets: set[str] = set()
-    own_resets: set[tuple[str, str]] = set()
-    reset_edges = list(resets)
-    for is_async in (False, True):
-        subset = [(p, n, c) for p, n, c, a in reset_edges if bool(a) is is_async]
-        for proc, net, _conf in view.expand_edges(subset):
-            root = find(net)
-            reset_nets.add(root)
-            own_resets.add((proc, root))
-            if is_async:
-                async_reset_nets.add(root)
+    # Reset nets: the alias roots of RESETS targets (#213).
+    reset_nets = {find(net) for _proc, net, _conf in view.expand_edges(resets)}
     ambiguous = {p for p, d in proc_domain.items() if not d[0]}
     proc_domain = {p: d for p, d in proc_domain.items() if d[0]}
 
@@ -1785,8 +1768,8 @@ def cdc_analysis(
         for sig, rconf in reads_of_proc.get(proc, []):
             strongest[sig] = max(rconf, strongest.get(sig, rconf))
         for sig, rconf in sorted(strongest.items()):
-            if sig in clock_nets or sig in async_reset_nets or (proc, sig) in own_resets:
-                continue  # reading a clock or a reset is not a data crossing
+            if sig in clock_nets:
+                continue  # reading a clock net is not a data crossing
             for root, (conf, driver) in sorted(sig_domain.get(sig, {}).items()):
                 if root == reader_root:
                     continue
@@ -1825,9 +1808,16 @@ def _bridge_combinational(
     * a process with a clock — one clocked by several domains (ambiguous,
       skipped by the crossing check) included: a register's output is launched
       by its own clock, not combinationally from its inputs;
-    * a reset net (a RESETS target): a reset gating logic is a reset-domain
-      matter, and following it would hand the reset synchronizer's domain to
-      everything the reset touches.
+    * a reset net (a RESETS target). Nor does the fixpoint carry a domain
+      *into* one beyond what the pre-#213 one-step bridge did: a register
+      driving it directly, or through a single combinational process (a
+      reset synchronizer's DFT output mux), so a reset deasserting in another
+      domain is reported exactly as before. Through deeper logic, a reset
+      tree (a PLL lock ANDed in, a JTAG-driven scan mux, synchronized resets
+      ANDed together) would carry its launchers' domains to every flop it
+      resets and every datapath it gates: on the validation SoC some 1 800
+      extra suspects, all on reset networks. Reset-domain crossings deserve
+      their own analysis; this one leaves them where they were.
 
     The result must not depend on edge order (the NetworkX and SQL paths feed
     edges in different orders). Per (net, domain) the reported evidence is the
@@ -1873,12 +1863,16 @@ def _bridge_combinational(
                 for conf, (depth, driver) in by_conf.items():
                     _keep_nearest(into, min(conf, rconf), depth + 1, driver)
         for sig, dconf in drives_of_proc[proc]:
+            # A reset net takes a domain through one process at most, as before
+            # #213; it never hands one on, so readers of it are never queued.
+            cap = 1 if sig in reset_nets else None
             changed = False
             sig_levels = levels.setdefault(sig, {})
             for root, by_conf in inherited.items():
                 into = sig_levels.setdefault(root, {})
                 for conf, (depth, driver) in by_conf.items():
-                    changed |= _keep_nearest(into, min(conf, dconf), depth, driver)
+                    if cap is None or depth <= cap:
+                        changed |= _keep_nearest(into, min(conf, dconf), depth, driver)
             if changed:
                 for reader in readers.get(sig, ()):
                     if reader in is_comb and reader not in queued:
@@ -1888,8 +1882,9 @@ def _bridge_combinational(
     for sig, by_root in levels.items():
         domains = sig_domain.setdefault(sig, {})
         for root, by_conf in by_root.items():
-            best = max(by_conf)
-            domains[root] = (best, by_conf[best][1])
+            if by_conf:  # empty when a capped reset net took nothing
+                best = max(by_conf)
+                domains[root] = (best, by_conf[best][1])
     return sig_domain
 
 
@@ -2006,11 +2001,7 @@ def cdc_report(
         process_edges(EdgeKind.CLOCKED_BY),
         process_edges(EdgeKind.READS),
         process_edges(EdgeKind.DRIVES),
-        [
-            (u, v, d["confidence"], bool(d["attrs"].get("is_async")))
-            for u, v, d in _edges(g, EdgeKind.RESETS)
-            if g.nodes[u]["kind"] is NodeKind.PROCESS
-        ],
+        process_edges(EdgeKind.RESETS),
     )
 
     def node_facts(node_id: str, key: str) -> tuple[str, dict[str, Any]] | None:

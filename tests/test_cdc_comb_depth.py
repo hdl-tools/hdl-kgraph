@@ -4,15 +4,14 @@ Register-launch domains are carried through combinational processes to a
 fixpoint: the depth of the logic between the launching register and the
 capturing one no longer decides whether a crossing is reported. A loop
 terminates, the result does not depend on edge order, a clocked process
-(ambiguous ones included) never passes a domain on, and neither does a reset.
+(ambiguous ones included) never passes a domain on, and neither does a reset
+net, which takes one through one combinational process at most.
 """
 
 from __future__ import annotations
 
 import random
 from pathlib import Path
-
-import pytest
 
 from hdl_kgraph.graph import clocks
 from hdl_kgraph.graph.builder import build_graph
@@ -82,8 +81,9 @@ def test_three_deep_and_a_loop_are_reported(fixtures_dir: Path) -> None:
                 "logic_before_sync", f"cd_loop.assign@{_line_of(text, '  assign lb =')}"
             ),
         ),
-        # cd_reset: nothing — the reset hands no domain to `valid`/`v1`, and
-        # reading `rst_n` as an asynchronous reset is not a data crossing.
+        # cd_reset: nothing — `rst_n` is two processes from its register, and
+        # hands no domain to `valid`/`v1`. cd_rdc: a register reset is reported.
+        "soft_rst_q": ("clk_a", "clk_b", Unsynchronized("no_synchronizer")),
     }
 
 
@@ -167,26 +167,30 @@ def test_an_ambiguous_process_does_not_bridge() -> None:
     assert _analyse(clocked, reads, drives) == []
 
 
-@pytest.mark.parametrize("is_async", [True, False])
-def test_a_reset_net_hands_no_domain_on(is_async: bool) -> None:
-    clocked = [("r_a", "ca", 1.0), ("rd", "cb", 1.0), ("other", "cb", 1.0)]
-    reads = [("c1", "rst", 1.0), ("c1", "d", 1.0), ("rd", "data", 1.0), ("other", "rst", 1.0)]
-    drives = [("r_a", "rst", 1.0), ("c1", "data", 1.0)]
-    resets = [("rd", "rst", 1.0, is_async)]
-    got = _analyse(clocked, reads, drives, resets)
-    # `data` is gated by the reset: never a crossing. `rst` itself, read as
-    # data by `other`: exempt when some process uses it as an asynchronous
-    # reset; a name-evidence synchronous reset only exempts its own process.
-    assert got == ([] if is_async else [("rst", "r_a", "ca", "other", "cb", 1.0)])
-    assert _analyse(clocked, reads, drives) == [
-        ("rst", "r_a", "ca", "other", "cb", 1.0),
-        ("data", "r_a", "ca", "rd", "cb", 1.0),
-    ]
-
-
-def test_reading_ones_own_reset_is_not_a_crossing() -> None:
+def test_a_reset_net_takes_a_domain_through_one_process_at_most_and_hands_none_on() -> None:
     clocked = [("r_a", "ca", 1.0), ("rd", "cb", 1.0)]
-    reads = [("rd", "rst", 1.0)]
-    drives = [("r_a", "rst", 1.0)]
-    assert _analyse(clocked, reads, drives, [("rd", "rst", 0.4, False)]) == []
-    assert _analyse(clocked, reads, drives) == [("rst", "r_a", "ca", "rd", "cb", 1.0)]
+    reads = [("g", "rst_q", 1.0), ("c1", "rst", 1.0), ("c1", "d", 1.0), ("rd", "data", 1.0)]
+    reads += [("rd", "rst", 1.0)]
+    drives = [("r_a", "rst_q", 1.0), ("g", "rst", 1.0), ("c1", "data", 1.0)]
+    resets = [("rd", "rst", 1.0)]
+    # Without RESETS facts both are ordinary logic: two crossings.
+    assert _analyse(clocked, reads, drives) == [
+        ("data", "r_a", "ca", "rd", "cb", 1.0),
+        ("rst", "r_a", "ca", "rd", "cb", 1.0),
+    ]
+    # One process deep (the pre-#213 bridge): `rst` is reported, `data` is not.
+    assert _analyse(clocked, reads, drives, resets) == [("rst", "r_a", "ca", "rd", "cb", 1.0)]
+    # Two processes deep: the fixpoint does not extend into the reset tree.
+    reads2 = [("g", "rst_q", 1.0), ("g2", "mid", 1.0), *reads[1:]]
+    drives2 = [("r_a", "rst_q", 1.0), ("g", "mid", 1.0), ("g2", "rst", 1.0), drives[2]]
+    assert _analyse(clocked, reads2, drives2, resets) == []
+
+
+def test_a_reset_net_keeps_the_domain_of_a_register_driving_it() -> None:
+    clocked = [("r_a", "ca", 1.0), ("rd", "cb", 1.0)]
+    reads = [("rd", "rst", 1.0), ("c1", "rst", 1.0), ("rd", "data", 1.0)]
+    drives = [("r_a", "rst", 1.0), ("c1", "data", 1.0)]
+    # The reset-domain crossing on `rst` is reported; `data` gets nothing.
+    assert _analyse(clocked, reads, drives, [("rd", "rst", 1.0)]) == [
+        ("rst", "r_a", "ca", "rd", "cb", 1.0)
+    ]

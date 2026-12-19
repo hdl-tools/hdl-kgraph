@@ -199,6 +199,31 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **CDC crossings behind two or more combinational processes are reported
+  (#213).** Launch domains used to cross one combinational process only, so
+  `assign masked = src_q & mask; assign irq = |masked;` hid a crossing that
+  `assign irq = |(src_q & mask);` reported. They now propagate through any
+  number of combinational processes to a fixpoint (loops terminate; the
+  result does not depend on edge order, and NetworkX and SQL agree): both
+  forms report `irq` with `why: logic_before_sync`, `via` the `assign`
+  driving it. The launching register (`driver_id`) is the strongest path's,
+  then the shallowest, then the smaller id. A clocked process — one clocked
+  by several domains included, which used to pass its inputs' domains on as
+  if it were logic — and a reset net pass no domain on; a reset net still
+  takes one through at most one combinational process, as before, so the
+  reset tree does not spread its synchronizers' domains.
+- On the validation SoC (`claude_verilog_test@4f243795`), `soc_top.ext_irq`
+  (three processes deep) is now reported `core_clk -> cpu_core_clk`,
+  `logic_before_sync` via `interrupt_controller.assign@158`, like `timer_irq`.
+  Suspects rise 585 → 1 521 with no defines (245 → 1 017 with `-D
+  SYNTHESIS`), and none is lost; about 80% of the new ones are between a
+  gated clock and its source, which the analysis treats as separate domains
+  (as it did before, one process deep), and the 50-entry list, sorted by
+  name, no longer reaches `ext_irq` / `timer_irq`. The `bench context`
+  clock-domains row is 16 758 / 16 116 graph tokens (no defines / `-D
+  SYNTHESIS`; was 19 282 / 13 584) against 22 160 for grep. See `docs/scale/benchmarks.md`. No schema bump:
+  the payload's shape is unchanged; rebuild for the new crossings.
+
 - **Resets named like `rst_tck_n` are no longer clocks, and skipped
   processes are reported (#212).** In a multi-edge `always`, the terms the
   outermost `if` / `else if` chain tests (`if (!x)`, `if (~x)`, `if (x)`,
