@@ -38,7 +38,7 @@ from typing import Any
 
 import networkx as nx
 
-from hdl_kgraph.graph import clocks, summary, synchronizers, uvm
+from hdl_kgraph.graph import clocks, rdc, summary, synchronizers, uvm
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
     EDGE_COLUMNS,
@@ -113,6 +113,7 @@ def clock_summary_sql(
         ambiguous,
         clocks.capped_count(index),
         clocks.shape_static(index, names.qual),
+        _rdc_keys(conn, clocked, names, index.static_nets),
     )
 
 
@@ -689,6 +690,61 @@ def _clock_domains(
     )
 
 
+def _rdc_keys(
+    conn: sqlite3.Connection,
+    clocked: list[tuple[str, str, float, str]],
+    names: _Names,
+    static_nets: list[str],
+) -> dict[str, Any]:
+    """The reset-domain-crossing keys (#225), mirroring
+    :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite."""
+    resets = conn.execute(
+        "SELECT e.src, e.dst, e.confidence, json_extract(e.attrs, '$.is_async'), n.kind "
+        "FROM edges e JOIN nodes n ON n.id = e.src WHERE e.kind = ?",
+        (EdgeKind.RESETS.value,),
+    ).fetchall()
+    view = rdc.rdc_view(
+        _alias_bindings(conn),
+        [(src, dst) for src, dst, _c, _n in clocked],
+        [(src, dst) for src, dst, *_rest in resets],
+        lambda: _SqlHierarchy(conn),
+        _assign_copies(conn),
+        _assign_gates(conn),
+        lambda: _process_edges(conn, EdgeKind.DRIVES),
+        _select_bindings(conn),
+    )
+    index = rdc.rdc_index(
+        view,
+        list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
+        list(_process_edges(conn, EdgeKind.READS)),
+        list(_process_edges(conn, EdgeKind.DRIVES)),
+    )
+    facts = _SqlSyncFacts(conn, index, [])
+    async_resets = [
+        (src, dst, conf)
+        for src, dst, conf, flag, kind in resets
+        if flag and kind == NodeKind.PROCESS.value
+    ]
+    tops_of = clocks.elaboration_tops(_SqlHierarchy(conn))
+    crossings = rdc.rdc_crossings(
+        index, async_resets, view, facts, facts.prefetch, tops_of, static_nets
+    )
+    hidden = 0
+    if static_nets:
+        untied = rdc.rdc_crossings(index, async_resets, view, facts, facts.prefetch, tops_of)
+        hidden = rdc.static_hidden(crossings, untied)
+    if view.contexts is not None:
+        names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
+    names.prefetch(
+        {
+            clocks.base_id(n)
+            for c in crossings
+            for n in (c.reset, c.launch_root, c.domain_root, c.launcher, c.via or c.launcher)
+        }
+    )
+    return rdc.shape_rdc(crossings, names.qual, names.name, hidden)
+
+
 # --------------------------------------------------------------------------- #
 # reset_tree
 # --------------------------------------------------------------------------- #
@@ -950,6 +1006,10 @@ class _SqlSyncFacts(synchronizers.MappingFacts):
                 self._rows[nid] = (name, language, json.loads(attrs))
         for i in missing:
             self._rows.setdefault(i, None)
+
+    def prefetch(self, ids: set[str]) -> None:
+        """Fetch *ids* (real ids) in one batch ahead of their lookups (#225)."""
+        self._fetch(ids)
 
     def _row(self, node_id: str) -> tuple[str, str, dict[str, Any]] | None:
         if node_id not in self._rows:

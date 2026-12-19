@@ -9,6 +9,7 @@ directions; clocks and resets carry evidence scores (sensitivity-list proof
 hdl-kgraph query clock-domains     # clock nets, alias-merged across hierarchy
 hdl-kgraph query cdc               # signals driven in domain A, read in domain B
 hdl-kgraph query reset-tree        # async vs (heuristic) sync resets
+hdl-kgraph query rdc               # async resets launched in domain A, resetting flops in B
 hdl-kgraph query drivers ready     # what drives signal 'ready' (--readers flips it)
 hdl-kgraph query uvm               # UVM components by role + TEST_COVERS links
 hdl-kgraph query power-domains     # UPF power domains, elements + strategies
@@ -99,8 +100,8 @@ graphml|gexf|json`).
   reported exactly as before. Followed deeper, a reset tree would carry its
   launchers' domains (a PLL lock, a JTAG-driven scan mux) to every flop it
   resets and every datapath it gates — about 1 800 more suspects on the
-  validation SoC, all on reset networks; reset-domain crossings are not
-  analysed as such. The clock network — every net carrying a clock to a
+  validation SoC, all on reset networks; reset-domain crossings are
+  analysed separately (#225, below). The clock network — every net carrying a clock to a
   clock pin through logic: a gated clock, a clock mux's inputs, a PLL model's
   pass-through output — takes a domain through one process at most too, so
   a synchronized clock-switch enable does not ride the clock path to a PLL
@@ -164,6 +165,47 @@ graphml|gexf|json`).
   evaluating the logic with the constant (a `?:` mux whose select is tied
   still passes both inputs' domains on), so tie each control a flow ties (on
   the validation SoC, the scan-side TAP outputs as well as `scan_mode_o`).
+- **Reset-domain crossings are a separate view (#225), not CDC suspects.**
+  `query rdc` (and the `rdc_*` keys of the `clock_domains` payload) walks
+  each **asynchronous** reset back through combinational logic of any depth
+  — a PLL lock ANDed in, a scan reset mux, synchronized resets ANDed
+  together — to the registers driving it; their clock domains are the
+  reset's launch domains. A register ends the walk, so a reset a
+  synchronizer re-times in domain B is launched in B, and an undriven
+  reset input launches nothing. A reset launched in domain A that resets
+  flops clocked in B is reported, unless those flops are a recognized
+  **reset synchronizer**: two or more stages loading a constant,
+  asynchronously asserted by the reset (`q1 <= 1'b1; q2 <= q1;`,
+  `rst_n_q <= {rst_n_q[0], 1'b1}`, `sync_q[0] <= 1'b1` / `sync_q[g] <=
+  sync_q[g-1]` in a generate loop), only those flops driving the stages and
+  nothing but the reset in their conditions. Each crossing says why:
+  `logic_after_sync` (a synchronizer of B drives the reset too, but logic
+  after it — an AND of resets, a scan reset mux — mixes in the A register),
+  `sync_in_other_domain` (the A register is itself a reset synchronizer: the
+  reset is synchronized to A, not to the flops' B) or `no_synchronizer`.
+  The view is resolved like the reset tree (#201): a reset mux or
+  synchronizer instantiated on several resets is analysed per instance
+  path, and a launcher is paired only with flops some top elaborates with
+  it. The list is grouped for review, not per flop: one entry per reason
+  and set of launching registers that reach exactly the same flops through
+  the same resets (`launchers`, `launch_domains`, `reset_domains`,
+  `resets`, `flop_count`, and the shortest path's `depth` and `via`, the
+  process driving the reset), at most 20, cut round-robin over reasons
+  (`rdc_crossings_truncated`, `rdc_crossings_omitted`); `rdc_count` and
+  `rdc_flop_count` stay exact. None of it is counted in
+  `cdc_suspect_count`, and a design with no crossing has no `rdc_*` key. A
+  net an SDC `set_case_analysis` ties (#222) stops the walk — a scan-mode
+  select tied to 0 launches nothing through the DFT reset muxes it drives —
+  and `rdc_static_suppressed_count` counts the (reset, launcher, domain
+  pair) crossings that hides. On the validation SoC the list has 11 entries
+  (43 flops): the PLL models' lock registers deasserting `core_rst_n` /
+  `cpu_core_rst_n` into the PLL output clocks, the board's reset
+  synchronizers in `clk_sys_i` / `clk_cpu_i` whose output is used raw in
+  `core_clk`, the TAP's scan-mode register behind every DFT reset mux, and
+  `bad_cdc`'s `soft_rst_q`. Not modelled: synchronous resets (read as data,
+  they are the CDC report's), multi-clock launchers or flops,
+  `set_clock_groups` / `set_false_path`, and the #193 `` `ifdef ``
+  alternative mark.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
   defines, both branches of every `` `ifdef `` on an undefined name are kept,
   and the declarations of the non-selected branch carry `conditional` (their

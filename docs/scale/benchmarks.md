@@ -1172,6 +1172,67 @@ Per task, median of 4 repetitions:
   fallback is byte-identical on the constrained
   databases.
 
+  **Reset-domain crossings as their own view (#225).** Same build and
+  benchmark; "main" is c932595 (#222 merged). The RDC keys are appended to
+  the `clock_domains` payload; every other key is byte-identical to main's
+  in both modes (CDC counts unchanged: 1 191 / 312 and 771 / 212,
+  `clock_capped_count` 42). **functional view** is #222's scratch copy with
+  the five scan-side ties.
+
+  | | main, no defines | branch, no defines | main, `-D SYNTHESIS` | branch, `-D SYNTHESIS` | branch, functional view (no defines / `SYNTHESIS`) |
+  |---|---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 | 1 191 / 312 | 771 / 212 | 771 / 212 | 1 063 / 184 · 667 / 108 (as main with the ties) |
+  | `rdc_count` / `rdc_flop_count` | – | 11 / 43 | – | 11 / 42 | 10 / 43 · 10 / 42 |
+  | `rdc_static_suppressed_count` | – | – | – | – | 90 · 90 |
+  | clock-domains row, graph vs grep tokens | 17 133 vs 22 160 (+22.7%) | 18 607 (+16.0%) | 16 382 (+26.1%) | 17 856 (+19.4%) | 18 581 (+16.2%) · 17 196 (+22.4%) |
+
+  Following resets through every level of logic as *data* gave about 1 800
+  extra CDC suspects (#213); as one view per reset, grouped by the
+  registers that launch it, the same structure is 11 entries, each a
+  source to review (no defines; `-D SYNTHESIS` lists the same 11):
+
+  - `pll_rnm.always@85` / `@101` and `pll_clkgen_stub.always@55` — the PLL
+    models' lock registers, in the reference clock: `core_rst_n` (and
+    `gpu_domain_rst_n`, the AND with the PMU reset) is `rst_n_i &
+    pll_locked` through the DFT reset mux, so it de-asserts on the lock
+    flag and resets 22 `core_clk` flops raw (`no_synchronizer`, depth 2 via
+    `dft_rst_mux.assign@17`); the same registers reach `cpu_core_rst_n` /
+    `mb_cpu_ctl_rst_n` and the MBIST controller resets, which a
+    synchronizer of the flops' clock also drives through an AND or the
+    scan mux (`logic_after_sync`, 9 flops).
+  - `nexys_video_top.always@94` / `@96` — the board's 2-flop reset
+    synchronizers in `clk_sys_i` / `clk_cpu_i`: their output becomes
+    `rst_n_i` / `cpu_rst_n_i`, hence `core_rst_n` / `pll_rst_n`, used raw in
+    the PLL clocks (`sync_in_other_domain`, 27 and 5 flops), and mixed after
+    a `core_clk` synchronizer into `cpu_core_rst_n` and the MBIST resets
+    (`logic_after_sync`, two entries).
+  - `ecp5_timing_harness.always@37` — the timing harness drives every SoC
+    input from one `clk_i` shift register, the reset and the scan-reset pin
+    included: the same `core_rst_n` / `gpu_domain_rst_n` / `pll_rst_n`
+    structure (`no_synchronizer`, one entry with the TAP below, 27 flops),
+    and through `scan_rst_ni` into the scan mux after every
+    `cdc_reset_sync` (`logic_after_sync`, 10 resets, 17 flops).
+  - `jtag_tap.always@380` — the TAP register whose `scan_mode_o` /
+    `rst_assert_o` select and drive every DFT reset mux: the scan mux after
+    each `cdc_reset_sync` (`cdc_reset_sync.assign@74`, 13 resets, 17 flops,
+    `logic_after_sync`) and the `dft_rst_mux` on `core_rst_n` and its
+    siblings (`no_synchronizer`, with the harness).
+  - `cdc_reset_sync.always@52` / `@60` — `u_dft_ctrl.u_sw_rst`, a reset
+    synchronizer in `tck_i`, whose `mbist_rst_tck_n` resets flops in
+    `scan_clk_i` (`sync_in_other_domain`; the same in four MBIST/DFT
+    testbenches).
+  - `bad_cdc.always@36` — the self-test's deliberate `soft_rst_q`
+    (`clk_a` register as a `clk_b` async reset, depth 0).
+
+  With the functional-view ties the TAP's scan-mode and `rst_assert`
+  outputs launch nothing: both `jtag_tap.always@380` entries go (90
+  (reset, launcher, domain pair) crossings counted in
+  `rdc_static_suppressed_count`), and the harness's `no_synchronizer` entry
+  is left on its own; the harness's scan-reset pin is not tied, so its
+  `logic_after_sync` entry stays. The analysis adds about 1.5 s to a 6.6 s
+  build (no defines: 8.1 s vs 6.6 s; it builds a second alias view, with
+  the reset targets as roots, and walks every async reset). The SQL fallback is byte-identical on every database above.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

@@ -11,6 +11,29 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Reset-domain crossings, as their own view (#225).** Since #213 data
+  crossings are followed through any depth of logic, but reset nets take a
+  launch domain through one process at most: followed fully they made some
+  1 800 extra CDC suspects on the validation SoC. Each asynchronous reset is
+  now walked back through combinational logic of any depth to the registers
+  launching it, and a reset launched in one clock domain that resets flops
+  of another is reported unless those flops are a recognized reset
+  synchronizer (two or more stages loading a constant with async assert:
+  `q1 <= 1'b1; q2 <= q1;`, `rst_n_q <= {rst_n_q[0], 1'b1}`, a generate-loop
+  `sync_q[g] <= sync_q[g-1]`). Reasons: `logic_after_sync`,
+  `sync_in_other_domain`, `no_synchronizer`. The view aliases resets per
+  instance like the reset tree (#201), pairs a launcher only with flops of
+  its own top, and stops at nets an SDC `set_case_analysis` ties (#222).
+  The `clock_domains` payload gains `rdc_count`, `rdc_flop_count`,
+  `rdc_crossings` (one entry per reason and set of launching registers with
+  the same reach, at most 20, round-robin over reasons when cut:
+  `rdc_crossings_truncated` / `rdc_crossings_omitted`) and
+  `rdc_static_suppressed_count`, each present only when non-empty and never
+  counted in `cdc_suspect_count`; new `query rdc` CLI command. On the
+  validation SoC: 11 entries (43 flops) — the PLL lock, the board reset
+  synchronizers used in the PLL clocks, the TAP's scan-mode register behind
+  the DFT reset muxes, and `bad_cdc`'s `soft_rst_q`; CDC counts unchanged.
+  No schema or IR-codec bump.
 - **SDC `set_case_analysis` ties quasi-static nets for CDC (#222).** A DFT
   scan-mode control launched by a TCK register and fanned out into
   functional logic made every net that logic feeds a crossing since #213,

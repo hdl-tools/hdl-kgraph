@@ -1414,3 +1414,72 @@ def test_incremental_matches_full_case_analysis(
     payload = json.loads(incremental or "{}")
     assert {e["signal_name"] for e in payload["cdc_suspects"]} == listed
     assert payload.get("static_suppressed_count", 0) == hidden
+
+
+# -- #225: reset-domain crossings, on update as on build -----------------------
+
+
+def _edit_rdc_drop_raw_flop(p: Path) -> None:
+    # rd_raw's flop now uses the synchronized reset: no crossing left there.
+    _replace(
+        p,
+        "rdc.sv",
+        "always_ff @(posedge clk_b or negedge soft_rst_q) if (!soft_rst_q) r <= 1'b0;",
+        "always_ff @(posedge clk_b or negedge rst_b_n) if (!rst_b_n) r <= 1'b0;",
+    )
+
+
+def _edit_rdc_sync_one_stage(p: Path) -> None:
+    # The shared synchronizer, in another file, loses its second stage: every
+    # instance's flops are now raw users of the foreign reset.
+    _replace(p, "sync.sv", "q2 <= q1;", "q2 <= 1'b1;")
+
+
+def _split_rdc(fixtures_dir: Path, root: Path) -> None:
+    """rdc_sync.sv with its synchronizer module in a file of its own."""
+    text = (fixtures_dir / "rdc" / "rdc_sync.sv").read_text()
+    start = text.index("module rd_rst_sync ")
+    end = text.index("endmodule", start) + len("endmodule\n")
+    (root / "sync.sv").write_text(text[start:end])
+    (root / "rdc.sv").write_text(text[:start] + text[end:])
+
+
+@pytest.mark.parametrize(
+    ("edit", "launchers"),
+    [
+        (
+            _edit_rdc_drop_raw_flop,
+            {"rd_after_sync", "rd_deep", "rd_inline", "rd_rst_sync", "rd_wrong_domain"},
+        ),
+        (
+            _edit_rdc_sync_one_stage,
+            {
+                "rd_after_sync",
+                "rd_deep",
+                "rd_inline",
+                "rd_raw",
+                "rd_rst_sync",
+                "rd_synced",
+                "rd_two_inst",
+                "rd_wrong_domain",
+            },
+        ),
+        (
+            _edit_unrelated,
+            {"rd_after_sync", "rd_deep", "rd_inline", "rd_raw", "rd_rst_sync", "rd_wrong_domain"},
+        ),
+    ],
+    ids=["drop-raw-flop", "sync-one-stage", "unrelated"],
+)
+def test_incremental_matches_full_reset_domain_crossings(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], launchers: set[str]
+) -> None:
+    _split_rdc(fixtures_dir, tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    entries = json.loads(incremental or "{}").get("rdc_crossings", [])
+    assert {n.split(".")[0] for e in entries for n in e["launchers"]} == launchers

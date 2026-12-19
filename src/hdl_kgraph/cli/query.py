@@ -405,6 +405,62 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             click.echo(f"    clocks: {pairs}{more}")
 
 
+@query.command("rdc")
+@_db_option
+@_json_option
+def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
+    """Report reset-domain crossings (#225).
+
+    An asynchronous reset launched by registers of one clock domain, through
+    any depth of logic, that resets flops of another domain with no reset
+    synchronizer (2-flop async assert / sync de-assert) re-timing it there.
+    Kept apart from the CDC report and its counts. One line per reason and set
+    of launching registers that reach the same flops through the same resets:
+    ``no_synchronizer``, ``sync_in_other_domain`` (synchronized, but to the
+    launch domain) or ``logic_after_sync`` (logic after a synchronizer of the
+    flops' domain mixes the foreign launcher in), the launch -> reset clocks,
+    the launchers, the resets, how many flops, and the shortest path's depth
+    and first process. Review each finding (the exit code is always 0).
+
+    Answered from the bounded out-of-core summary (the first 20 entries).
+    """
+    query = _query(db_path)
+    try:
+        payload = query.clock_domains()
+    except SchemaVersionError as exc:
+        raise CliError(str(exc)) from exc
+    keys = {k: v for k, v in payload.items() if k.startswith("rdc_")}
+    if as_json:
+        _emit_json(keys)
+        return
+    entries = keys.get("rdc_crossings", [])
+    if not entries:
+        click.echo("no reset-domain crossings found")
+        return
+    click.echo(
+        f"{keys['rdc_count']} reset-domain crossing(s), "
+        f"{keys['rdc_flop_count']} flop(s) reset from another domain"
+    )
+    if keys.get("rdc_crossings_truncated"):
+        click.echo(f"listing {len(entries)}; not listed:")
+        for why, n in keys.get("rdc_crossings_omitted", {}).items():
+            click.echo(f"    {n:4} x {why}")
+    for e in entries:
+        launchers = ", ".join(e["launchers"])
+        if e["launcher_count"] > len(e["launchers"]):
+            launchers += f" (+{e['launcher_count'] - len(e['launchers'])} more)"
+        resets = ", ".join(e["resets"])
+        if e["reset_count"] > len(e["resets"]):
+            resets += f" (+{e['reset_count'] - len(e['resets'])} more)"
+        path = f"depth {e['depth']}" + (f" via {e['via']}" if e.get("via") else "")
+        click.echo(
+            f"UNSYNCHRONIZED({e['why']})  "
+            f"{', '.join(e['launch_domains'])} -> {', '.join(e['reset_domains'])}"
+        )
+        click.echo(f"    launched by {launchers}")
+        click.echo(f"    resets {resets}: {e['flop_count']} flop(s), {path}")
+
+
 def _use_list(suspect: dict[str, Any]) -> str:
     """The listed uses of a CDC entry (#197), marked when truncated, and its
     occurrence count. A summary written before #197 lists the first paths of

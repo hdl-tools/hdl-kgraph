@@ -225,6 +225,21 @@ treat every new key as optional (`query cdc` prints its note only when
 `update` re-parses an edited constraint file, and one full `build` picks up
 the ties in the ones it does not touch.
 
+### Reset-domain crossings need no bump (#225)
+
+#225 adds optional keys to the stored `clock_domains` summary, appended
+after every existing one: `rdc_count`, `rdc_flop_count`, `rdc_crossings`,
+and on a cut list `rdc_crossings_truncated` / `rdc_crossings_omitted`, plus
+`rdc_static_suppressed_count` when a case-analysis tie hides a crossing;
+each present only when non-empty, so a design with no reset-domain crossing
+stores exactly the pre-#225 payload. No table, column or IR encoding
+changed: the analysis reads the RESETS `is_async` attr and the #190
+register-transfer facts already stored. Readers treat every key as
+optional (`query rdc` reports none found when they are absent), so a
+summary written before #225 reads as "no RDC entries"; one `build` (or an
+`update` touching any file, which rewrites the summary) adds them.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their

@@ -363,6 +363,22 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         above 0, counts the crossings NOT listed for that (per instance path,
         like `cdc_suspect_count`); `static_suppressed` names the nets they are
         on. A flop reading a tied net itself is still listed.
+        Reset-domain crossings are a separate view, NOT in
+        `cdc_suspect_count`: `rdc_count` (entries), `rdc_flop_count` and
+        `rdc_crossings`, present only when some asynchronous reset launched
+        by registers of one domain (through any depth of logic) resets flops
+        of another without a reset synchronizer (2-flop async assert / sync
+        de-assert) there. Each entry: `why` (`logic_after_sync`: logic after
+        a synchronizer of the flops' domain mixes the foreign register in;
+        `sync_in_other_domain`: synchronized, but to the launch domain;
+        `no_synchronizer`), `launchers` (registers reaching the same flops
+        through the same resets, first 3; `launcher_count`),
+        `launch_domains`, `reset_domains`, `resets` (first 3; `reset_count`),
+        `flop_count`, `depth` and `via` (the process driving the reset). At
+        most 20 are listed (`rdc_crossings_truncated`,
+        `rdc_crossings_omitted` per reason). A case-analysis tie stops the
+        walk back from a reset; `rdc_static_suppressed_count` counts what
+        that hides.
 
         Entries are grouped. A `domains` entry is one clock net
         declaration; the copies of it inside a per-instance module are counted

@@ -2616,8 +2616,9 @@ def _bridge_combinational(
       scan mux, synchronized resets ANDed together) would carry its
       launchers' domains to every flop it resets and every datapath it
       gates: on the validation SoC some 1 800 extra suspects, all on reset
-      networks. Reset-domain crossings deserve their own analysis; this one
-      leaves them where they were.
+      networks. Reset-domain crossings have their own analysis
+      (:mod:`hdl_kgraph.graph.rdc`, #225); this one leaves them where they
+      were.
 
     The same depth cap applies to the clock network (*clock_nets*, the
     clock-carrying nets of :func:`clock_network`): a net carrying a clock to

@@ -173,6 +173,14 @@ _FIXTURE_SETS = [
         "clocks/clock_gate_enable_depth.sv",
         "multi_instance_clock.sv",
     ],
+    # #225: reset-domain crossings — synchronized, raw, deep, after-sync,
+    # wrong-domain and per-instance synchronizers; next to the #213 reset
+    # depths, the #201 per-instance resets and the #180 expansion.
+    ["rdc/rdc_sync.sv"],
+    ["rdc/rdc_sync.sv", "cdc_comb_depth.sv", "multi_instance_reset_sync.sv"],
+    ["rdc/rdc_sync.sv", "multi_instance_reset.sv", "multi_instance_clock.sv"],
+    # ... and a scan reset mux whose select an SDC case analysis ties (#222).
+    ["rdc/rdc_scan.sv", "rdc/rdc_scan.sdc", "rdc/rdc_sync.sv"],
 ]
 
 

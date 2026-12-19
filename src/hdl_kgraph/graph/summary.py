@@ -20,7 +20,7 @@ from typing import Any
 
 import networkx as nx
 
-from hdl_kgraph.graph import clocks, power, protocols, subsystems, synchronizers, uvm
+from hdl_kgraph.graph import clocks, power, protocols, rdc, subsystems, synchronizers, uvm
 
 
 def jsonable(value: Any) -> Any:
@@ -848,6 +848,7 @@ def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str,
         ambiguous,
         clocks.capped_count(index),
         clocks.shape_static(index, qual_of),
+        rdc.graph_rdc_keys(graph, qual_of, name_of, index.static_nets),
     )
 
 
@@ -912,6 +913,7 @@ def assemble_clock_payload(
     ambiguous: tuple[int, list[dict[str, Any]]] = (0, []),
     clock_capped: int = 0,
     static: dict[str, Any] | None = None,
+    rdc_keys: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` payload, in its key order — shared by the NetworkX
     and SQL builders, which supply per-occurrence suspect dicts. Keys added
@@ -969,6 +971,11 @@ def assemble_clock_payload(
     # crossings they hide (a tied net hands no domain on through logic), and
     # `static_suppressed` names the nets those crossings are on.
     payload |= static or {}
+    # Present only when some asynchronous reset crosses domains (#225): a
+    # reset launched by registers of one domain, through any depth of logic,
+    # resetting flops of another without a reset synchronizer there. Counted
+    # apart from `cdc_suspect_count` (:func:`rdc.shape_rdc`).
+    payload.update(rdc_keys or {})
     return payload
 
 
