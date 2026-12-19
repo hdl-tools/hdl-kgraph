@@ -307,6 +307,11 @@ def _clock_section(payload: dict[str, Any], max_items: int) -> dict[str, Any]:
         "cdc_analysis": payload.get("cdc_analysis", "complete"),
         "domain_count": len(domains),
         "cdc_suspect_count": payload.get("cdc_suspect_count", 0),
+        # Crossings with no recognized synchronizer (#190). A summary written
+        # before #190 has no classification: every suspect counts.
+        "unsynchronized_count": payload.get(
+            "unsynchronized_count", payload.get("cdc_suspect_count", 0)
+        ),
         "cdc_suppressed_count": payload.get("cdc_suppressed_count", 0),
         "alias_collapse_count": len(payload.get("alias_collapses", [])),
         "domains": _envelope(domains, max_items),
@@ -452,8 +457,14 @@ def _warnings(
     if clocks["cdc_analysis"] != "complete":
         out.append(
             f"clock analysis is {clocks['cdc_analysis']}: {clocks['alias_collapse_count']} "
-            "alias collapse(s) merged distinct clocks, so cdc_suspect_count is a LOWER BOUND; "
-            "call clock_domains and read the RTL for domains marked collapsed"
+            "alias collapse(s) merged distinct clocks, so unsynchronized_count is a LOWER "
+            "BOUND; call clock_domains and read the RTL for domains marked collapsed"
+        )
+    if clocks["unsynchronized_count"]:
+        out.append(
+            f"{clocks['unsynchronized_count']} of {clocks['cdc_suspect_count']} CDC "
+            "suspect(s) have no recognized synchronizer; call clock_domains (they are "
+            "listed first) and review them in the RTL"
         )
     if resets["collapsed_count"]:
         out.append(

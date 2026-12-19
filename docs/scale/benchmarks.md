@@ -551,6 +551,46 @@ Per task, median of 4 repetitions:
   it spends API budget — so no wall-clock improvement is claimed here;
   re-run tier 3 before quoting one.
 
+  **The suspects are now classified by synchronizer (#190)** (see
+  [analyses](../usage/analyses.md#caveats--reports-not-gates)). Same build
+  (regime A, `claude_verilog_test@756b694`, no defines, so `` `ifdef ``
+  both-branches mode): of the 155 suspects, **59 are recognized** — 11
+  `n_flop`, 18 `gray`, 30 `handshake` (11 of the 52 sites) — and **96
+  remain unsynchronized** (`unsynchronized_count`, 41 sites). NetworkX and SQL agree (stored summary == SQL
+  fallback, 0.29 s).
+
+  | | suspects | sites | what it is |
+  |---|---|---|---|
+  | `gray` | 18 | 2 | every `cdc_gray_fifo` write/read pointer into its `cdc_sync`, both directions, all 9 instance paths |
+  | `n_flop` | 11 | 3 | `apb_cdc_bridge` `req_q`/`ack_q` into `cdc_sync` (5 paths each); the `snitch_latch_repro` `sync2` control |
+  | `handshake` | 30 | 6 | `apb_cdc_bridge` command (`cmd_p*_q`, captured under `d_start` = f(synchronized `req_m`)) and response (`resp_p*_dq`, under synchronized `ack_s`) |
+  | unsynchronized: sim-only `cdc_sync` delay model | 56 | 8 | `` `ifdef SIMULATION `` random-delay model, kept by both-branches mode: the `d_prev_q` single-flop capture (28) and the `stage0_d` mux in front of the first stage (28) |
+  | unsynchronized: other | 40 | 33 | gated or derived clocks the name-level analysis does not trace (SRAM macro models on a clock-gate output, `pll_ref_clk`, the FPGA debug path), a reset-synchronizer output read as an async reset, FIFO memory read-out, FPGA output-pad registers |
+
+  **Spot check, against the RTL.** Recognized, 10 checked, 0 false
+  positives: the `cdc_gray_fifo` pointers (gray code from
+  `(bin >> 1) ^ bin`, registered, into a 2-stage `cdc_sync`), `req_q`/`ack_q`
+  (1-bit level signals into `cdc_sync`), the bridge's `cmd_*` / `resp_*`
+  payloads (captured only on the synchronized handshake; the classifier does
+  not verify they are held stable — the bridge's comments say they are), and
+  `sync2` in the CDC-tool reproducer. Unsynchronized, 10 checked: none is a
+  synchronizer the rules should have found **in the synthesized design**; the
+  two closest are conservative by design — the `stage0_d` crossings (56 with
+  `d_prev_q`) exist only under `` `ifdef SIMULATION ``, where a random-delay
+  mux really does sit before the first flop, and `mem_collar`'s
+  negedge→posedge retime of a *combinational* compare (logic before the first
+  stage, rejected). Most of the other 40 are not real crossings at all but
+  clock-derivation artefacts (gated clocks, `assign`ed clock outputs), which
+  #190 does not try to fix. Defining the simulation macro away (`-D`) would
+  remove the 56 model crossings; not re-measured.
+
+  **Tokens:** `bench context --baseline-max-files 10`, tier-1 `clock-domains`
+  row: 15 789 → **16 211** graph tokens (43.4% → **41.9%** saved). The payload
+  grows (each listed suspect carries its `synchronizer`), so classification
+  does not make the answer cheaper; what it changes is that the capped list
+  now leads with the 96 crossings worth reviewing and `unsynchronized_count`
+  says how many there are. The live A/B is not re-run (API budget).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

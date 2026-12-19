@@ -112,6 +112,25 @@ _DATAFLOW_SCOPE_KINDS = frozenset({NodeKind.MODULE, NodeKind.INTERFACE, NodeKind
 #: Procedural/continuous assignment node types (lvalue child + RHS).
 _ASSIGNMENT_TYPES = frozenset({"nonblocking_assignment", "operator_assignment", "net_assignment"})
 
+#: Expression node types a *plain copy* RHS may consist of (#190): bare
+#: identifiers (any select's index is recorded separately), concatenations,
+#: parentheses and literals. Anything else is an operator, a call or a cast,
+#: i.e. combinational logic.
+_COPY_RHS_TYPES = frozenset(
+    {
+        "expression",
+        "primary",
+        "mintypmax_expression",
+        "concatenation",
+        "multiple_concatenation",
+        "(",
+        ")",
+        "{",
+        "}",
+        ",",
+    }
+)
+
 # Anchored to whole `_`-delimited tokens (optionally with an `_n`/`_b` polarity
 # suffix) so a control name like ``rst``/``rst_n``/``sys_rst`` matches but a data
 # name that merely contains the substring (``clear_count``, ``reset_value``,
@@ -803,7 +822,143 @@ class _Walker(_WalkerBase[_Scope]):
             if node.id in drive_ids:
                 continue
             emit(EdgeKind.READS, self._hier_root(node), node, "rhs")
-        return {name for kind, name in emitted if kind is EdgeKind.READS}
+        reads = {name for kind, name in emitted if kind is EdgeKind.READS}
+        facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
+        for assignment in assignments:
+            facts.update(self._assign_facts(assignment, locals_))
+        # Register-transfer facts for synchronizer recognition (#190): one
+        # ``[lhs, op, data roots, index roots]`` per assigned root, ``op`` being
+        # ``copy`` / ``gray`` / ``logic``. Lists, so cached IRs round-trip.
+        proc.attrs["assigns"] = [
+            [lhs, op, list(data), list(index)] for lhs, op, data, index in sorted(facts)
+        ]
+        # Names read outside every assignment: conditions, case selectors.
+        in_assign: set[int] = set()
+        for assignment in assignments:
+            inner: list[TSNode] = []
+            self._collect_signal_idents(assignment, inner)
+            in_assign.update(n.id for n in inner)
+        proc.attrs["cond_reads"] = sorted(
+            {self._hier_root(n) for n in idents if n.id not in in_assign} - locals_ - {""}
+        )
+        return reads
+
+    def _assign_facts(
+        self, assignment: TSNode, locals_: set[str]
+    ) -> list[tuple[str, str, tuple[str, ...], tuple[str, ...]]]:
+        """``(lhs root, op, data roots, index roots)`` for one assignment (#190).
+
+        ``op`` is ``copy`` when the RHS only moves bits (identifiers,
+        concatenations, literals), ``gray`` for the binary-to-gray idiom
+        ``b ^ (b >> 1)``, else ``logic``. Identifiers inside a select (on either
+        side) are *index* roots: a non-constant index is a mux, not a copy.
+        """
+        lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+        if lvalue is None:
+            return []
+        roots: list[TSNode] = []
+        self._lvalue_roots(lvalue, roots)
+        root_ids = {n.id for n in roots}
+        lhs_names = sorted(
+            {
+                self._hier_root(n) if n.type == "hierarchical_identifier" else self._text(n)
+                for n in roots
+            }
+            - locals_
+        )
+        if not lhs_names:
+            return []
+        index: set[str] = set()
+        lhs_idents: list[TSNode] = []
+        self._collect_signal_idents(lvalue, lhs_idents)
+        index.update(self._hier_root(n) for n in lhs_idents if n.id not in root_ids)
+        expr = None
+        for child in assignment.children:
+            if child.type == "expression":
+                expr = child
+        if expr is None:
+            return [(lhs, "logic", (), tuple(sorted(index - locals_))) for lhs in lhs_names]
+        op, data_t, index_t = self._rhs_facts(expr)
+        op_node = self._child(assignment, "assignment_operator")
+        if op_node is not None and self._text(op_node).strip() != "=":
+            op = "logic"  # ``x += y`` reads and combines
+        data = set(data_t) - locals_
+        index = (index | set(index_t)) - locals_
+        index.discard("")
+        return [(lhs, op, tuple(sorted(data)), tuple(sorted(index))) for lhs in lhs_names]
+
+    def _rhs_facts(self, expr: TSNode) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+        """``(op, data roots, index roots)`` of a right-hand side (#190)."""
+        data: set[str] = set()
+        index: set[str] = set()
+        op = "copy"
+        if self._gray_source(expr) is not None:
+            op = "gray"
+        if not self._copy_rhs(expr, data, index):
+            op = "logic" if op == "copy" else op
+            idents: list[TSNode] = []
+            self._collect_signal_idents(expr, idents)
+            data.update(self._hier_root(n) for n in idents)
+            data -= index
+        data.discard("")
+        index.discard("")
+        return op, tuple(sorted(data)), tuple(sorted(index))
+
+    def _copy_rhs(self, node: TSNode, data: set[str], index: set[str]) -> bool:
+        """Collect *node*'s roots; True when it is a plain bit copy (#190)."""
+        if node.type == "hierarchical_identifier":
+            data.add(self._hier_root(node))
+            return True
+        if node.type == "select":
+            idents: list[TSNode] = []
+            self._collect_signal_idents(node, idents)
+            index.update(self._hier_root(n) for n in idents)
+            return True
+        if node.type == "primary_literal":
+            return True
+        if node.type not in _COPY_RHS_TYPES:
+            return False
+        ok = True
+        for child in node.children:
+            ok = self._copy_rhs(child, data, index) and ok
+        return ok
+
+    def _gray_source(self, expr: TSNode) -> str | None:
+        """``b`` when *expr* is ``b ^ (b >> 1)`` (either operand order), else None."""
+        expr = self._strip_parens(expr)
+        kids = [c for c in expr.children if c.type != "comment"]
+        if len(kids) != 3 or kids[1].type != "^":
+            return None
+        for plain, shifted in ((kids[0], kids[2]), (kids[2], kids[0])):
+            name = self._bare_name(plain)
+            inner = self._strip_parens(shifted)
+            parts = [c for c in inner.children if c.type != "comment"]
+            if (
+                name
+                and len(parts) == 3
+                and parts[1].type == ">>"
+                and self._bare_name(parts[0]) == name
+                and self._text(parts[2]).strip() in ("1", "1'b1", "1'd1")
+            ):
+                return name
+        return None
+
+    def _strip_parens(self, node: TSNode) -> TSNode:
+        while True:
+            if node.type in ("expression", "mintypmax_expression") and node.named_child_count == 1:
+                node = node.named_children[0]
+            elif node.type == "primary" and node.child_count == 3 and node.children[0].type == "(":
+                node = node.children[1]
+            else:
+                return node
+
+    def _bare_name(self, node: TSNode) -> str:
+        node = self._strip_parens(node)
+        if node.type == "primary" and node.child_count == 1:
+            node = node.children[0]
+        if node.type == "hierarchical_identifier" and node.child_count == 1:
+            return self._hier_root(node)
+        return ""
 
     def _on_net_declaration(self, node: TSNode) -> None:
         if not self._in_dataflow_scope():
@@ -825,6 +980,7 @@ class _Walker(_WalkerBase[_Scope]):
                 net_type=self._text(net_type_node) if net_type_node is not None else None,
                 type_text=self._text(type_node) if type_node is not None else None,
                 is_net=True,
+                attributes=self._attribute_instances(node),
             )
             self._decl_init_dataflow(decl, name)
 
@@ -849,6 +1005,7 @@ class _Walker(_WalkerBase[_Scope]):
                 decl,
                 type_text=self._text(type_node) if type_node is not None else None,
                 is_net=False,
+                attributes=self._attribute_instances(node),
             )
             self._decl_init_dataflow(decl, name)
 
@@ -874,6 +1031,29 @@ class _Walker(_WalkerBase[_Scope]):
             if root and root not in seen:
                 seen.add(root)
                 self._dataflow_ref(EdgeKind.READS, proc.id, root, ident, role="rhs")
+        op, data, index = self._rhs_facts(expr)
+        proc.attrs["assigns"] = [[name, op, list(data), list(index)]]
+        proc.attrs["cond_reads"] = []
+
+    def _attribute_instances(self, decl: TSNode) -> dict[str, str] | None:
+        """``(* NAME = value *)`` instances right before a declaration (#190).
+
+        ``{NAME: value text}`` (``""`` for a bare ``(* NAME *)``), or None.
+        Used as a synchronizer hint (``ASYNC_REG``), never as structure.
+        """
+        out: dict[str, str] = {}
+        prev = decl.prev_sibling
+        while prev is not None and prev.type in ("attribute_instance", "comment"):
+            if prev.type == "attribute_instance":
+                for spec in self._children(prev, "attr_spec"):
+                    ident = self._child(spec, *_IDENTIFIER_TYPES)
+                    if ident is None:
+                        continue
+                    value = self._child(spec, "constant_expression")
+                    text = self._text(value).strip().strip('"') if value is not None else ""
+                    out.setdefault(self._text(ident), text)
+            prev = prev.prev_sibling
+        return dict(sorted(out.items())) or None
 
     def _on_continuous_assign(self, node: TSNode) -> None:
         if not self._in_dataflow_scope():
@@ -991,6 +1171,12 @@ class _Walker(_WalkerBase[_Scope]):
         if entries:
             clocked, async_resets = self._clock_reset_refs(proc, entries, event_control or node)
         reads = self._statement_dataflow(proc, node)
+        # Conditions on an async/sync reset are not data the block depends on.
+        proc.attrs["cond_reads"] = [
+            n
+            for n in proc.attrs.get("cond_reads", [])
+            if n not in async_resets and not RESET_NAME_RE.search(n)
+        ]
         for entry in entries or ():
             if not entry["edge"] and str(entry["name"]) not in reads:
                 self._dataflow_ref(

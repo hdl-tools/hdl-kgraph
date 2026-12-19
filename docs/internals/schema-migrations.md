@@ -54,6 +54,20 @@ already treats as optional:
   re-link without them, so only a re-parse is correct: the step is left
   unregistered and every pre-v10 database routes to a full rebuild.
 
+### Additive pass-1 facts that need no bump (#190)
+
+Not every change to what pass 1 records needs a version step. #190 added
+register-transfer facts to SV `PROCESS` attrs (`assigns`, `cond_reads`) and
+declaration attributes to `SIGNAL` attrs, read only by the CDC synchronizer
+classifier. An older IR blob simply lacks them, and the classifier treats a
+SystemVerilog process without facts as *unknown* — no structural verdict and
+no name/attribute hint — so a stale blob can only make a crossing read as
+unsynchronized, never as synchronized. That is the same "conservatively
+stale" argument as #180's summary-only change, and unlike v9→v10, where a
+missing pass-1 fact made a reused unit silently wrong. So `SCHEMA_VERSION`
+and `IR_CODEC_VERSION` stay put and no full rebuild is forced: `update`
+re-parses what changed, and a one-off `build` refreshes the rest.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their

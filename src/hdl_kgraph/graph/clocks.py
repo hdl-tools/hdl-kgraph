@@ -17,9 +17,10 @@ Everything here is name-level and evidence-scored — no elaboration:
   limitation: a two-deep combinational path hides the origin domain).
 * **CDC suspects.** A READS edge from a process in domain B of a signal
   whose (bridged) domain is A ≠ B. Clock nets themselves are exempt.
-  Confidence is the minimum along the evidence path; synchronizers are NOT
-  recognized — a proper 2-flop sync still shows up, which is why these are
-  *suspects* (M10's SDC ``set_clock_groups`` is the planned suppressor).
+  Confidence is the minimum along the evidence path. Every suspect is kept
+  and classified by its synchronizer, if any (#190,
+  :mod:`hdl_kgraph.graph.synchronizers`); SDC ``set_clock_groups`` /
+  ``set_false_path`` suppression (M10) is a separate, constraint-level signal.
 
   **A module instantiated on two different clocks (#176, #180).** Aliasing
   is name-level, so a module has *one* node per formal port, shared by every
@@ -65,11 +66,14 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import networkx as nx
 
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, NodeKind
+
+if TYPE_CHECKING:
+    from hdl_kgraph.graph.synchronizers import Synchronizer
 
 #: ``attrs["evidence"]`` stamped on a CLOCKED_BY edge an SDC ``create_clock`` upgraded.
 SDC_CLOCK_EVIDENCE = "sdc_create_clock"
@@ -141,6 +145,9 @@ class CdcSuspect:
     #: context (#180); ``None`` for an ordinary, instance-independent process.
     driver_instance: str | None = None
     reader_instance: str | None = None
+    #: How the crossing is synchronized in the reader's domain (#190), or
+    #: ``None`` when no synchronizer was recognized. See :mod:`hdl_kgraph.graph.synchronizers`.
+    synchronizer: Synchronizer | None = None
 
 
 class _UnionFind:
@@ -1038,6 +1045,25 @@ def reset_tree(g: nx.MultiDiGraph) -> list[ResetGroup]:
 Crossing = tuple[str, str, str, str, str, float]
 
 
+@dataclass
+class CdcIndex:
+    """The per-process facts :func:`cdc_crossings` derives, kept for
+    :func:`classify_crossings` (#190). Ids may be per-instance copies."""
+
+    #: process -> (domain root, CLOCKED_BY confidence); ambiguous ones absent.
+    proc_domain: dict[str, tuple[str, float]]
+    #: process -> [(net root, confidence, net id as read)].
+    reads: dict[str, list[tuple[str, float, str]]]
+    #: process -> [(net root, confidence, net id as driven)].
+    drives: dict[str, list[tuple[str, float, str]]]
+    #: net root -> processes reading it, sorted.
+    readers: dict[str, list[str]]
+    #: net root -> processes driving it, sorted.
+    drivers: dict[str, list[str]]
+    #: clocked processes skipped as multi-domain.
+    ambiguous: set[str] = field(default_factory=set)
+
+
 def cdc_crossings(
     view: AliasView,
     clocked: Iterable[tuple[str, str, float]],
@@ -1050,6 +1076,16 @@ def cdc_crossings(
     in real ids; the per-instance copies (#180) are introduced here. Output
     ids may be copies — callers map them back with :func:`base_id`.
     """
+    return cdc_analysis(view, clocked, reads, drives)[0]
+
+
+def cdc_analysis(
+    view: AliasView,
+    clocked: Iterable[tuple[str, str, float]],
+    reads: Iterable[tuple[str, str, float]],
+    drives: Iterable[tuple[str, str, float]],
+) -> tuple[list[Crossing], CdcIndex]:
+    """:func:`cdc_crossings` plus the :class:`CdcIndex` it was computed from."""
     find = view.find
     # Process -> its unique domain (root, confidence); ambiguous ones skipped.
     proc_domain: dict[str, tuple[str, float]] = {}
@@ -1062,16 +1098,25 @@ def cdc_crossings(
             proc_domain[proc] = (root, conf)
         elif held[0] != root:
             proc_domain[proc] = ("", 0.0)  # multi-clock process: ambiguous
+    ambiguous = {p for p, d in proc_domain.items() if not d[0]}
     proc_domain = {p: d for p, d in proc_domain.items() if d[0]}
 
     # Canonical signal -> {domain root: (confidence, driver id)}.
     sig_domain: dict[str, dict[str, tuple[float, str]]] = {}
     reads_of_proc: dict[str, list[tuple[str, float]]] = {}
     drives_of_proc: dict[str, list[tuple[str, float]]] = {}
+    read_facts: dict[str, list[tuple[str, float, str]]] = {}
+    drive_facts: dict[str, list[tuple[str, float, str]]] = {}
+    readers: dict[str, set[str]] = defaultdict(set)
+    drivers: dict[str, set[str]] = defaultdict(set)
     for proc, sig, conf in view.expand_edges(reads):
         reads_of_proc.setdefault(proc, []).append((find(sig), conf))
+        read_facts.setdefault(proc, []).append((find(sig), conf, sig))
+        readers[find(sig)].add(proc)
     for proc, sig, conf in view.expand_edges(drives):
         drives_of_proc.setdefault(proc, []).append((find(sig), conf))
+        drive_facts.setdefault(proc, []).append((find(sig), conf, sig))
+        drivers[find(sig)].add(proc)
         domain = proc_domain.get(proc)
         if domain is not None:
             root, dconf = domain
@@ -1114,7 +1159,15 @@ def cdc_crossings(
                 crossings.append(
                     (sig, driver, root, proc, reader_root, min(conf, rconf, reader_conf))
                 )
-    return crossings
+    index = CdcIndex(
+        proc_domain=proc_domain,
+        reads=read_facts,
+        drives=drive_facts,
+        readers={k: sorted(v) for k, v in readers.items()},
+        drivers={k: sorted(v) for k, v in drivers.items()},
+        ambiguous=ambiguous,
+    )
+    return crossings, index
 
 
 def _keep_best(domains: dict[str, tuple[float, str]], root: str, conf: float, driver: str) -> None:
@@ -1126,6 +1179,7 @@ def _keep_best(domains: dict[str, tuple[float, str]], root: str, conf: float, dr
 
 
 def suspect_sort_key(
+    synchronizer: Any,
     signal_name: str,
     reader_id: str,
     driver_domain: str,
@@ -1134,10 +1188,14 @@ def suspect_sort_key(
     signal_id: str,
     driver_id: str,
 ) -> tuple[str, ...]:
-    """The CDC list order, shared by both paths. The trailing keys only break
-    ties — instance paths (#180), then ids — so the order is total and never
-    falls back on edge iteration order, which the two paths do not share."""
+    """The CDC list order, shared by both paths: unsynchronized crossings
+    first (#190), then by name. The trailing keys only break ties — instance
+    paths (#180), then ids — so the order is total and never falls back on edge
+    iteration order, which the two paths do not share."""
+    from hdl_kgraph.graph.synchronizers import is_unsynchronized
+
     return (
+        "0" if is_unsynchronized(synchronizer) else "1",
         signal_name,
         reader_id,
         driver_domain,
@@ -1177,13 +1235,32 @@ def cdc_suspects(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[CdcS
         path = ctx_path(node_id)
         return None if path is None else context_label(path, qual_of, name_of)
 
-    suspects: list[CdcSuspect] = []
-    for sig, driver, root, proc, reader_root, conf in cdc_crossings(
+    from hdl_kgraph.graph import synchronizers
+
+    crossings, index = cdc_analysis(
         view,
         process_edges(EdgeKind.CLOCKED_BY),
         process_edges(EdgeKind.READS),
         process_edges(EdgeKind.DRIVES),
-    ):
+    )
+
+    def node_facts(node_id: str, key: str) -> tuple[str, dict[str, Any]] | None:
+        data = g.nodes.get(node_id)
+        if not data:
+            return None
+        head = data["language"].value if key == "language" else str(data["name"])
+        return head, data.get("attrs") or {}
+
+    syncs = synchronizers.classify_crossings(
+        index,
+        crossings,
+        synchronizers.MappingFacts(
+            lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
+        ),
+        base_id,
+    )
+    suspects: list[CdcSuspect] = []
+    for (sig, driver, root, proc, reader_root, conf), sync in zip(crossings, syncs, strict=True):
         node = g.nodes[base_id(sig)]
         # ``root`` is the driver (launch) domain, ``reader_root`` the reader
         # (capture) domain: a directional false path must match the (driver,
@@ -1206,11 +1283,13 @@ def cdc_suspects(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[CdcS
                 ),
                 driver_instance=instance(driver),
                 reader_instance=instance(proc),
+                synchronizer=sync,
             )
         )
     return sorted(
         suspects,
         key=lambda s: suspect_sort_key(
+            s.synchronizer,
             s.signal_name,
             s.reader_id,
             s.driver_domain,

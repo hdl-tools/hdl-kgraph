@@ -17,7 +17,7 @@ from typing import Any
 
 import networkx as nx
 
-from hdl_kgraph.graph import clocks, power, protocols, subsystems, uvm
+from hdl_kgraph.graph import clocks, power, protocols, subsystems, synchronizers, uvm
 
 
 def jsonable(value: Any) -> Any:
@@ -156,6 +156,11 @@ def clock_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
         "cdc_analysis": "degraded" if any(d.collapsed for d in domain_objs) else "complete",
         "domains": domains,
         "cdc_suspect_count": len(active),
+        # Of those, the crossings with no recognized synchronizer, or a unsafe
+        # one (a bus synchronized bit by bit); listed first (#190).
+        "unsynchronized_count": sum(
+            1 for s in active if synchronizers.is_unsynchronized(s.synchronizer)
+        ),
         "cdc_suspects": jsonable(active[:50]),
         # Crossings an SDC constraint declares safe — reported, not silently
         # dropped, so a suppressed crossing stays visible (M10).

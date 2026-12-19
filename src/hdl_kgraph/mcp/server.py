@@ -347,7 +347,18 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         them are invisible. `cdc_suspect_count` is then a LOWER BOUND: do not
         report "no CDC issues" from it. The remaining ports and nets are listed
         in `alias_collapses`, and each affected domain carries
-        `collapsed: true`; read the RTL for those clocks instead."""
+        `collapsed: true`; read the RTL for those clocks instead.
+
+        Each suspect carries `synchronizer`: `null`, or `{kind, stages,
+        confidence, evidence}` with kind `n_flop` (2+ back-to-back flops in
+        the reader's domain), `gray` (multi-bit gray-coded, e.g. async FIFO
+        pointers), `handshake` (data captured under a synchronized req/ack) or
+        `multi_bit_n_flop` (a bus synchronized bit by bit: UNSAFE).
+        `unsynchronized_count` counts `null` plus `multi_bit_n_flop`; those are
+        listed first and are the ones to review. Evidence `attribute`/`name`
+        (ASYNC_REG, `*_sync`/`*_meta`) is capped at 0.6. A summary from an
+        older build has no `synchronizer` keys: treat every suspect as
+        unsynchronized until `hdl-kgraph update` refreshes it."""
         return ctx.run(lambda q: q.clock_domains())
 
     @mcp.tool
