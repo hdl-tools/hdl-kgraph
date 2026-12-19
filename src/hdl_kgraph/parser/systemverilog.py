@@ -31,7 +31,11 @@ Implementation notes:
     sensitivity lists in ``attrs["sensitivity"]`` as ``{"edge", "name"}``
     dicts — lists, never tuples, so cached IRs round-trip identically).
     A declaration initializer (``wire x = ...``) is its own ``assign@<line>``
-    PROCESS with ``attrs["decl_init"]``, per the LRM equivalence.
+    PROCESS with ``attrs["decl_init"]``, per the LRM equivalence. A
+    whole-net copy (``assign a = b;``, bare identifiers on both sides) is
+    recorded as ``attrs["net_aliases"]`` (``[[lhs, rhs], ...]``), and one
+    inside an ``if``/``case`` generate construct also gets
+    ``attrs["cond_generate"]`` (#198), as does an INSTANCE declared there.
   - DRIVES/READS refs go from the PROCESS to *root identifiers*:
     ``mem[addr] <= w`` drives ``mem`` and reads ``addr``/``w``;
     ``top.sub.sig`` reads ``top``. Subroutine callee names, ``pkg::`` scope
@@ -111,6 +115,11 @@ _DATAFLOW_SCOPE_KINDS = frozenset({NodeKind.MODULE, NodeKind.INTERFACE, NodeKind
 
 #: Procedural/continuous assignment node types (lvalue child + RHS).
 _ASSIGNMENT_TYPES = frozenset({"nonblocking_assignment", "operator_assignment", "net_assignment"})
+
+#: Design-unit declarations: the upward climb for a generate ancestor stops here.
+_UNIT_DECL_TYPES = frozenset(
+    {"module_declaration", "interface_declaration", "program_declaration", "source_file"}
+)
 
 #: Expression node types a *plain copy* RHS may consist of (#190): bare
 #: identifiers (any select's index is recorded separately), concatenations,
@@ -559,12 +568,18 @@ class _Walker(_WalkerBase[_Scope]):
         if not target:
             return
         param_overrides = self._collect_param_overrides(node)
+        # An instance inside an if/case generate exists only in some
+        # elaborations (#198): the clock aliasing then does not follow the
+        # whole-net copies of a module instantiated only that way.
+        cond_generate = True if self._in_conditional_generate(node) else None
         for hier in self._children(node, "hierarchical_instance"):
             name_node = self._child(hier, "name_of_instance")
             inst_name = self._identifier(name_node) if name_node is not None else ""
             if not inst_name:
                 continue
-            inst = self._new_node(NodeKind.INSTANCE, inst_name, hier, target=target)
+            inst = self._new_node(
+                NodeKind.INSTANCE, inst_name, hier, target=target, cond_generate=cond_generate
+            )
             self.ir.unresolved_refs.append(
                 UnresolvedRef(
                     edge_kind=EdgeKind.INSTANTIATES,
@@ -1034,6 +1049,8 @@ class _Walker(_WalkerBase[_Scope]):
         op, data, index = self._rhs_facts(expr)
         proc.attrs["assigns"] = [[name, op, list(data), list(index)]]
         proc.attrs["cond_reads"] = []
+        pair = self._alias_pair(name, expr)
+        self._alias_facts(proc, decl, [pair] if pair is not None else [])
 
     def _attribute_instances(self, decl: TSNode) -> dict[str, str] | None:
         """``(* NAME = value *)`` instances right before a declaration (#190).
@@ -1064,6 +1081,56 @@ class _Walker(_WalkerBase[_Scope]):
             NodeKind.PROCESS, f"assign@{origin.line}", node, style="continuous_assign"
         )
         self._statement_dataflow(proc, node)
+        aliases: list[list[str]] = []
+        for assignments in self._children(node, "list_of_net_assignments"):
+            for assignment in self._children(assignments, "net_assignment"):
+                pair = self._net_alias(
+                    self._child(assignment, "net_lvalue"), self._child(assignment, "expression")
+                )
+                if pair is not None:
+                    aliases.append(pair)
+        self._alias_facts(proc, node, aliases)
+
+    def _net_alias(self, lvalue: TSNode | None, expr: TSNode | None) -> list[str] | None:
+        """``[lhs, rhs]`` when an assignment is a whole-net copy (#198), else None.
+
+        Both sides must be a bare, unhierarchical identifier: no select, no
+        concatenation, no operator. Parentheses are transparent.
+        """
+        if lvalue is None or expr is None:
+            return None
+        kids = [c for c in lvalue.children if c.type != "comment"]
+        if len(kids) != 1 or kids[0].type not in _IDENTIFIER_TYPES:
+            return None
+        return self._alias_pair(self._text(kids[0]), expr)
+
+    def _alias_pair(self, lhs: str, expr: TSNode) -> list[str] | None:
+        rhs = self._bare_name(expr)
+        return [lhs, rhs] if lhs and rhs and rhs != lhs else None
+
+    def _alias_facts(self, proc: Node, site: TSNode, aliases: list[list[str]]) -> None:
+        """Record whole-net copies (``attrs["net_aliases"]``, #198).
+
+        A copy inside an ``if``/``case`` generate construct is also stamped
+        ``attrs["cond_generate"]``: generate conditions are not elaborated, so
+        the clock analysis must not take that copy as fact (a stub PLL's
+        ``assign core_clk = pll_clk;`` branch would merge a PLL output with its
+        reference).
+        """
+        if not aliases:
+            return
+        proc.attrs["net_aliases"] = aliases
+        if self._in_conditional_generate(site):
+            proc.attrs["cond_generate"] = True
+
+    @staticmethod
+    def _in_conditional_generate(node: TSNode) -> bool:
+        parent = node.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "conditional_generate_construct":
+                return True
+            parent = parent.parent
+        return False
 
     # -- always blocks, clocks, resets (M5) -----------------------------------------
 
@@ -1409,7 +1476,10 @@ def _validate_sv_grammar() -> None:
         return
     validate_grammar(
         SV_LANGUAGE,
-        set(_Walker._DISPATCH) | set(_HEADER_TYPES) | set(_IDENTIFIER_TYPES),
+        set(_Walker._DISPATCH)
+        | set(_HEADER_TYPES)
+        | set(_IDENTIFIER_TYPES)
+        | {"conditional_generate_construct", "net_lvalue"},
         grammar="tree-sitter-systemverilog grammar",
     )
     _grammar_validated = True
