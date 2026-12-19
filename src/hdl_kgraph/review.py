@@ -84,6 +84,8 @@ def _clock_counts(payload: dict[str, Any]) -> dict[str, Any]:
             # a fixed string, so the digest stays free of design identifiers.
             "analysis": payload.get("cdc_analysis", "unknown"),
             "collapsed_domain_count": sum(1 for d in domains if d.get("collapsed")),
+            # "partial": multi-clock processes skipped (#212); a count only.
+            "ambiguous_process_count": payload.get("ambiguous_process_count", 0),
         },
     }
 

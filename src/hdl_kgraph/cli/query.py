@@ -104,6 +104,17 @@ def _cdc_degraded_warning(payload: dict) -> str:
             "warning: this database predates the clock-collapse check; "
             "run `hdl-kgraph build` to refresh it before trusting the CDC result."
         )
+    if analysis == "partial":
+        skipped = payload.get("ambiguous_process_count", 0)
+        listed = payload.get("ambiguous_processes", [])
+        names = [f"{row['process']} ({' & '.join(row['clocks'])})" for row in listed]
+        if skipped > len(listed):
+            names.append(f"+{skipped - len(listed)} more")
+        return (
+            f"warning: {skipped} process(es) clocked by more than one domain were SKIPPED "
+            f"({', '.join(names)}). Crossings into or out of them are not reported: the "
+            "suspect count below is a lower bound."
+        )
     if analysis != "degraded":
         return ""
     collapsed = sum(1 for d in payload.get("domains", []) if d.get("collapsed"))

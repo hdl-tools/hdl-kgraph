@@ -44,6 +44,11 @@ RESET_NAMES = [
     "s_rst_sync_n",
     "clear_i",
     "auto_clear",
+    # #212: a domain word between the reset token and the polarity suffix.
+    "rst_tck_n",
+    "rst_a_n",
+    "rst_core_n",
+    "rst_sys_n_i",
 ]
 
 #: Names that must NOT be read as resets — clocks, and words that merely
@@ -66,6 +71,9 @@ NON_RESET_NAMES = [
     "wrist_data",
     "crystal_en",
     "color_reg",
+    # Data named after a reset: no polarity suffix, so still not a reset.
+    "rst_count",
+    "reset_value",
 ]
 
 

@@ -184,7 +184,12 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
         "unsynchronized_group_count",
         "conditional_excluded_count",
         "domain_instance_count",
+        # Present only when a multi-clock process was skipped (#212): the
+        # corpus has one, two_clock_process.sv.
+        "ambiguous_process_count",
+        "ambiguous_processes",
     }
+    assert payload["ambiguous_process_count"] == 1
     # The project fixture copies the whole corpus. Its #176 repro
     # (multi_instance_clock.sv) is resolved per instance since #180, but the
     # recursive fixture (multi_instance_recursive.sv) cannot be, so the

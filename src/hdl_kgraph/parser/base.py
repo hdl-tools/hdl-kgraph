@@ -52,6 +52,14 @@ MAX_PARSE_ERRORS = 20
 #: `rst_count`, `reset_value`, and `clear_count` out: those are data signals
 #: named after a reset, not resets. `restart`, `wrist_data`, `crystal_en`, and
 #: `color_reg` are excluded by the leading `(?:^|_)` token boundary.
+#:
+#: One free word *is* allowed between the reset token and a polarity suffix
+#: (#212): `rst_tck_n`, `rst_a_n`, `rst_core_n`, `rst_sys_n_i`. The same word in
+#: front (`tck_rst_n`) always matched; in the middle it did not, so a design
+#: that names its per-domain resets `rst_<domain>_n` had every one read as a
+#: clock. The polarity suffix is what makes it safe: `rst_count` and
+#: `reset_value` carry none and stay excluded. Names are only the fallback —
+#: :func:`reset_test_term` classifies a multi-edge process by its structure first.
 #: Port-direction suffix words (`data_i`, `valid_o`, `rd_in`, `wr_out`). One
 #: list, shared by :data:`RESET_NAME_RE` and :func:`strip_direction_suffix`, so
 #: the reset classifier and the protocol recogniser cannot disagree on what a
@@ -60,10 +68,53 @@ DIRECTION_SUFFIX_WORDS = ("i", "o", "in", "out")
 _DIRECTION_SUFFIX_ALT = "|".join(DIRECTION_SUFFIX_WORDS)
 
 RESET_NAME_RE = re.compile(
-    r"(?:^|_)(?:a?rst|a?reset|clr|clear)(?:_?[nb]i?)?"
+    r"(?:^|_)(?:a?rst|a?reset|clr|clear)(?:_?[nb]i?|_[a-z0-9]+_[nb]i?)?"
     rf"(?:_(?:sync|async|n|b|{_DIRECTION_SUFFIX_ALT}))*$",
     re.IGNORECASE,
 )
+
+#: A one-bit literal on the other side of a reset comparison: `1'b0`, `'0`, `0`.
+_BIT_LITERAL = r"(?:1?'[bBhHdD]?[01]|[01])"
+_IDENT = r"[A-Za-z_][A-Za-z0-9_$]*"
+_RESET_TEST_RES = (
+    re.compile(rf"[!~]?(?P<name>{_IDENT})"),
+    re.compile(rf"(?P<name>{_IDENT})(?:===?|!==?){_BIT_LITERAL}"),
+    re.compile(rf"{_BIT_LITERAL}(?:===?|!==?)(?P<name>{_IDENT})"),
+)
+
+
+def _strip_parens(text: str) -> str:
+    """*text* without parentheses that enclose all of it (``((x))`` -> ``x``)."""
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        for i, ch in enumerate(text):
+            depth += ch == "("
+            depth -= ch == ")"
+            if depth == 0 and i < len(text) - 1:
+                return text  # `(a) & (b)`: the outer pair is not one group
+        text = text[1:-1]
+    return text
+
+
+def reset_test_term(condition: str) -> str | None:
+    """The single net an ``if`` condition tests in the async-reset template (#212).
+
+    ``x``, ``!x``, ``~x``, ``x == 1'b0``, ``x == 0``, ``1'b1 === x`` and their
+    parenthesised forms yield ``x``; anything else (``a & b``, ``x[0]``,
+    ``cnt == 3``) yields ``None``. In a multi-edge ``always`` the edge term the
+    outermost ``if`` tests this way is the asynchronous reset (or set) and the
+    term it never tests is the clock — the synthesis template, independent of
+    naming.
+    """
+    text = _strip_parens("".join(condition.split()))
+    if text[:1] in "!~" and len(text) > 1:
+        text = text[0] + _strip_parens(text[1:])
+    for pattern in _RESET_TEST_RES:
+        match = pattern.fullmatch(text)
+        if match:
+            return match["name"]
+    return None
+
 
 #: One or more trailing direction suffixes (`valid_o`, `wdata_i`, `x_in_o`).
 DIRECTION_SUFFIX_RE = re.compile(rf"(?:_(?:{_DIRECTION_SUFFIX_ALT}))+$", re.IGNORECASE)
