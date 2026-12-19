@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -191,7 +192,10 @@ def reset_tree_cmd(db_path: Path | None, as_json: bool) -> None:
 
     Answered from the bounded out-of-core scan (RESETS edges + net aliases), never
     a full graph load; each net is labelled by name (the reset processes' qualified
-    names are resolved with a bounded lookup).
+    names are resolved with a bounded lookup). Reset nets alias like clock nets:
+    through single-identifier port connections, whole-net continuous assigns on
+    reset paths (``assign rst_o = rst_i;``, not inside an if/case generate
+    branch), and per instance for a module instantiated on several resets.
     """
     q = _query(db_path)
     try:
@@ -204,7 +208,10 @@ def reset_tree_cmd(db_path: Path | None, as_json: bool) -> None:
     if not groups:
         click.echo("no resets found")
         return
-    proc_names = q.qualified_names([proc for g in groups for proc in g["process_ids"]])
+    proc_names = q.qualified_names(
+        [proc for g in groups for proc in g["process_ids"]] + [g["reset_id"] for g in groups]
+    )
+    heads = Counter(g["reset_names"][0] for g in groups)
     for group in groups:
         names = group["reset_names"]
         label = names[0]
@@ -219,6 +226,13 @@ def reset_tree_cmd(db_path: Path | None, as_json: bool) -> None:
             # nets that only a shared formal port connects (#176).
             marker += "  [collapsed]"
         click.echo(f"{label}  {flavor}{marker}")
+        if group.get("instances") or heads[names[0]] > 1:
+            # Several unrelated nets share a name (`rst_n` under every
+            # testbench), and a net inside a module analysed per instance is
+            # one entry per declaration (#201): say which net this is.
+            click.echo(f"    declared: {proc_names.get(group['reset_id'], group['reset_id'])}")
+        if group.get("instances"):
+            click.echo(f"    in: {_instance_list(group['instances'], group['instance_count'])}")
         for proc in group["process_ids"]:
             click.echo(f"    resets {proc_names.get(proc, proc)}")
 

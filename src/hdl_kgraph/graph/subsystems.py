@@ -10,8 +10,10 @@ already in the graph:
     (a data net: one that is neither a clock nor a reset).
 ``shared_clock`` / ``shared_reset``
     they are bound to the same parent net, and that net is a clock (resp. reset)
-    domain net — its alias root (the clock report's net-alias union-find) is the
-    target of a ``CLOCKED_BY`` (resp. ``RESETS``) edge somewhere below.
+    domain net — its alias root in the clock (resp. reset) report's resolved
+    aliasing (:func:`hdl_kgraph.graph.clocks.clock_view` / ``reset_view``:
+    per instance, copies followed, #201) is the root of a ``CLOCKED_BY``
+    (resp. ``RESETS``) target somewhere below.
 ``shared_protocol``
     both instantiated units speak a protocol of the same family
     (``SPEAKS_PROTOCOL`` → ``PROTOCOL.family``, #170).
@@ -397,12 +399,9 @@ def facts_from_graph(g: nx.MultiDiGraph) -> SubsystemFacts:
         for inst, net, name, conf, port in raw
     ]
 
-    uf = clocks.net_aliases(g)
-    clock_roots = {
-        uf.find(v) for _u, v, d in g.edges(data=True) if d["kind"] is EdgeKind.CLOCKED_BY
-    }
-    reset_roots = {uf.find(v) for _u, v, d in g.edges(data=True) if d["kind"] is EdgeKind.RESETS}
-    facts.net_class = classify_nets({b[1] for b in facts.bindings}, uf, clock_roots, reset_roots)
+    facts.net_class = classify_nets(
+        {b[1] for b in facts.bindings}, clocks.clock_view(g), clocks.reset_view(g)
+    )
 
     for unit in {c[3] for c in facts.children}:
         for proto, e in _out(g, unit, EdgeKind.SPEAKS_PROTOCOL):
@@ -413,15 +412,21 @@ def facts_from_graph(g: nx.MultiDiGraph) -> SubsystemFacts:
 
 
 def classify_nets(
-    nets: Iterable[str], uf: Any, clock_roots: set[str], reset_roots: set[str]
+    nets: Iterable[str], clock_view: clocks.AliasView, reset_view: clocks.AliasView
 ) -> dict[str, str]:
-    """``net -> "clock"/"reset"`` by alias root (clock wins); shared by both paths."""
+    """``net -> "clock"/"reset"`` by resolved alias root (clock wins); shared by both paths.
+
+    Each view is the analysis' own (#201): a net is a clock net when, in the
+    clock aliasing resolved per instance with clock-path copies followed, its
+    root is a CLOCKED_BY target's; likewise for resets. The plain name-level
+    union-find merged nets through shared formal ports (#176), so a reset
+    bound to a formal some other instance binds to a clock read as a clock.
+    """
     out: dict[str, str] = {}
     for net in nets:
-        root = uf.find(net)
-        if root in clock_roots:
+        if clock_view.find(net) in clock_view.target_roots:
             out[net] = "clock"
-        elif root in reset_roots:
+        elif reset_view.find(net) in reset_view.target_roots:
             out[net] = "reset"
     return out
 

@@ -605,43 +605,54 @@ def _clock_domains(
 # reset_tree
 # --------------------------------------------------------------------------- #
 def reset_summary_sql(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """``clocks.reset_tree`` from SQLite — RESETS edges grouped by canonical reset
-    net, byte-identical to the NetworkX oracle (reuses the same net-alias
-    union-find). Bounded: scans only RESETS edges + the alias pairs, never the
-    whole graph. Keys match ``ResetGroup`` field order so the CLI ``--json`` is
-    identical to the dataclass path."""
-    pairs = _alias_pairs(conn)
-    uf = clocks.alias_uf(pairs)
-    find = uf.find
-    names: dict[str, set[str]] = defaultdict(set)
-    process_ids: dict[str, list[str]] = defaultdict(list)
-    is_async: dict[str, bool] = defaultdict(bool)
-    min_conf: dict[str, float] = defaultdict(lambda: 1.0)
-    for src, reset, conf, async_flag, reset_name in conn.execute(
+    """The ``reset-tree`` payload from SQLite, byte-identical to
+    :func:`hdl_kgraph.graph.summary.reset_summary`.
+
+    Runs the same :func:`hdl_kgraph.graph.clocks.alias_view` as the clock
+    report with the RESETS targets as roots (#201): collapse detection, the
+    per-instance expansion and the reset-path whole-net copies. Bounded: scans
+    the RESETS edges, the alias bindings and the copy processes; hierarchy
+    lookups are issued only when a collapse or a reset-path copy exists."""
+    view, rows = reset_view_sql(conn)
+    names = _Names(conn)
+    names.seed({dst: name for _s, dst, _c, _a, name in rows})
+    if view.contexts is not None:
+        names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
+    groups = clocks.build_reset_groups(
+        view, [(src, dst, conf, bool(flag)) for src, dst, conf, flag, _n in rows], names.name
+    )
+    return summary.shape_reset_groups(groups, names.qual, names.name)
+
+
+def reset_view_sql(
+    conn: sqlite3.Connection,
+) -> tuple[clocks.AliasView, list[tuple[str, str, float, Any, str]]]:
+    """SQL twin of :func:`hdl_kgraph.graph.clocks.reset_view`, plus the RESETS
+    rows ``(src, dst, confidence, is_async, dst name)`` it was built from."""
+    rows = conn.execute(
         "SELECT e.src, e.dst, e.confidence, json_extract(e.attrs, '$.is_async'), n.name "
         "FROM edges e JOIN nodes n ON n.id = e.dst WHERE e.kind = ?",
         (EdgeKind.RESETS.value,),
-    ):
-        root = find(reset)
-        names[root].add(reset_name)
-        if src not in process_ids[root]:  # dedup, preserve order (oracle parity)
-            process_ids[root].append(src)
-        is_async[root] = is_async[root] or bool(async_flag)
-        min_conf[root] = min(min_conf[root], conf)
-    collapsed = clocks.alias_collapses(pairs, uf, set(names))
-    groups: list[dict[str, Any]] = [
-        {
-            "reset_id": root,
-            "reset_names": sorted(nameset),
-            "is_async": is_async[root],
-            "process_ids": sorted(process_ids[root]),
-            "min_confidence": min_conf[root],
-            "collapsed": root in collapsed,
-        }
-        for root, nameset in names.items()
-    ]
-    groups.sort(key=lambda g: g["reset_names"][0])
-    return groups
+    ).fetchall()
+    view = clocks.alias_view(
+        _alias_bindings(conn),
+        [(src, dst) for src, dst, *_rest in rows],
+        lambda: _SqlHierarchy(conn),
+        _assign_copies(conn),
+    )
+    return view, rows
+
+
+def clock_view_sql(conn: sqlite3.Connection) -> clocks.AliasView:
+    """SQL twin of :func:`hdl_kgraph.graph.clocks.clock_view`."""
+    return clocks.alias_view(
+        _alias_bindings(conn),
+        conn.execute(
+            "SELECT src, dst FROM edges WHERE kind = ?", (EdgeKind.CLOCKED_BY.value,)
+        ).fetchall(),
+        lambda: _SqlHierarchy(conn),
+        _assign_copies(conn),
+    )
 
 
 # --------------------------------------------------------------------------- #

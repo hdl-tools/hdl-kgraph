@@ -105,6 +105,20 @@ prints the clock pairs and the truncation mark only when present), so a
 summary from an older build only lacks the pairs and lists its first paths.
 `SCHEMA_VERSION` stays put; rebuild once for the new fields.
 
+### Reset grouping and subsystem net classes need no bump (#201)
+
+#201 runs reset grouping through the clocks' per-instance alias resolution and
+whole-net copy following, and classifies the `subsystems` shared nets by the
+resolved clock / reset views. The reset tree is not persisted: `query
+reset-tree` and the `mental_model` resets section recompute it from SQLite on
+every read, so an existing database reports the resolved groups at once (the
+`instance_count` / `instances` keys it adds are read as optional). The stored
+`subsystems` summary keeps its shape; only which relations are `connected`,
+`shared_clock` or `shared_reset` changes, and it is recomputed by every build
+and every `update` that finds a change. No table, column or IR encoding
+changed, and the facts both read (`net_aliases`, `cond_generate`) date from
+#198. `SCHEMA_VERSION` stays put; rebuild once to refresh `subsystems`.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their
