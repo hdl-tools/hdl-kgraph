@@ -173,6 +173,19 @@ other than `"complete"` as incomplete. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put; `update` re-parses what changed, and one full
 `build` reclassifies the rest.
 
+### Gated-clock facts need no bump (#216)
+
+#216 adds `gate_terms` (``[[lhs, [terms]], ...]``) to SV continuous-assign
+`PROCESS` attrs in pass 1 and an optional `gated` list to the stored
+`clock_domains` entries. No table, column or IR encoding changed. An older IR
+blob lacks the facts, and the clock analysis then joins no gated clock to its
+source — the pre-#216 behaviour: the gated clock stays its own domain and its
+crossings with the source stay reported. A stale blob can only over-report,
+never hide a crossing. Readers treat `gated` as optional (`query
+clock-domains` prints it only when present). `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put; `update` re-parses what changed, and one full
+`build` picks up the gates in the files it does not touch.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their

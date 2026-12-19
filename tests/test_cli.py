@@ -245,9 +245,12 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
             "collapsed",
             "instance_count",
             "instances",
+            # Clocks gated from this one (#216); absent when none.
+            "gated",
         }
         assert domain.get("aliases") != [domain["clock"]]
         assert domain.get("collapsed", True) is True
+        assert domain.get("gated", [None]) != []
         assert ("instance_count" in domain) == ("instances" in domain)
     assert payload == GraphQuery(default_db_path(project)).clock_domains()
 

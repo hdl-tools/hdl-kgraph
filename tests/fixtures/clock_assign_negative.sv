@@ -17,7 +17,7 @@ module cn_top #(parameter string IMPL = "STUB") (
 );
   logic gated, sel, gen_clk, case_clk;
   logic x0, x1, x2, x3, x4;
-  // An operator: a gated clock is not the same net.
+  // An operator: not the same net (nor gated, #216: `en` is an undriven input).
   assign gated = clk & en;
   // A select: one bit of a vector is not the vector.
   assign sel = clks[0];
