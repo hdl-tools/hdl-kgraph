@@ -1274,6 +1274,32 @@ Per task, median of 4 repetitions:
   `soft_rst_q` and `dft_scan_mode` listed in both modes, `timer_irq` and
   `sw_rst_n` with `-D SYNTHESIS` only, as before.
 
+  **The `[cdc] static` config list (#237).** Same build and benchmark;
+  "main" is 2f899ae (#225 merged). **SDC** is #222's functional-view scratch
+  copy (one `case_analysis.sdc` at the root with the five ties); **config**
+  is a scratch copy of the untouched corpus with an `hdl-kgraph.toml`
+  holding the same five nets as `[cdc] static` (`u_dft_ctrl/scan_mode_o`,
+  `u_dft_ctrl/u_tap/{serial_o,parallel_o,rst_assert_o,scan_en_o}`).
+
+  | no defines · `-D SYNTHESIS` | main | branch, no tie | branch, SDC | branch, config |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | 1 191 / 312 · 771 / 212 | 1 063 / 184 · 667 / 108 | 1 063 / 184 · 667 / 108 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 253 / 115 · 193 / 89 | 253 / 115 · 193 / 89 | 218 / 80 · 166 / 62 | 218 / 80 · 166 / 62 |
+  | `static_suppressed_count` (`static_net_count`) | – | – | 128 (5) · 104 (5) | 128 (5) · 104 (5) |
+  | `rdc_count` / `rdc_static_suppressed_count` | 11 / – · 11 / – | 11 / – · 11 / – | 10 / 90 · 10 / 90 | 10 / 90 · 10 / 90 |
+  | clock-domains row, graph vs grep tokens | 18 607 (+16.0%) · 17 856 (+19.4%) | same | 18 581 (+16.2%) · 17 196 (+22.4%) | 18 581 (+16.2%) · 17 196 (+22.4%) |
+
+  The config run's stored `clock_domains` payload is byte-identical to the
+  SDC run's in both modes (and to main's SDC run); without a tie the
+  branch's payload is main's, and main ignores the `[cdc]` section. The SQL
+  fallback is byte-identical on the config databases (it reads the list
+  from the `cdc_static` meta key). Building the config copy with
+  `--no-config` and then running `update` with the config applies the list
+  without re-parsing anything (5.2 s, the summaries recomputed out of core)
+  and gives the full build's payload byte for byte. `ext_irq`, `timer_irq`,
+  `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are among the 50 listed
+  entries in every tied run.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

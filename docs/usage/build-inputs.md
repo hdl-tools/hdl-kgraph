@@ -83,6 +83,9 @@ top       = ["soc_top"]  # intended tops; lint's dead-module exempts them
 [vhdl.libraries]
 work = "src/vhdl"        # or: hdl-kgraph build --lib work=./src/vhdl
 
+[cdc]                    # quasi-static nets, tied like SDC set_case_analysis
+static = ["u_dft_ctrl/scan_mode_o"]   # get_nets patterns (see analyses.md)
+
 [[lint.waivers]]         # acknowledge a known lint finding (see analyses.md)
 check  = "open-port"
 name   = "soc_top.u_dbg"

@@ -141,7 +141,8 @@ def _cdc_capped_note(payload: dict) -> str:
 
 
 def _cdc_static_note(payload: dict) -> str:
-    """The note for nets SDC ``set_case_analysis`` ties, else ``""`` (#222)."""
+    """The note for nets SDC ``set_case_analysis`` (#222) or the ``[cdc]
+    static`` config list (#237) ties, else ``""``."""
     nets = payload.get("static_nets", [])
     if not nets:
         return ""
@@ -149,11 +150,14 @@ def _cdc_static_note(payload: dict) -> str:
     named = ", ".join(nets) + (f", +{more} more" if more > 0 else "")
     hidden = payload.get("static_suppressed_count", 0)
     if not hidden:
-        return f"note: tied by set_case_analysis: {named}; no crossing through them was hidden."
+        return (
+            f"note: tied by set_case_analysis or [cdc] static: {named}; "
+            "no crossing through them was hidden."
+        )
     listed = payload.get("static_suppressed", [])
     return (
         f"note: {hidden} crossing(s) NOT listed: launched through a net tied by "
-        f"set_case_analysis ({named}), which hands no domain on through logic; "
+        f"set_case_analysis or [cdc] static ({named}), which hands no domain on through logic; "
         f"on {', '.join(listed)}"
         + ("" if hidden <= len(listed) else ", ...")
         + ". A clocked read of a tied net itself is still listed."

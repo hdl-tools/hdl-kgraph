@@ -21,6 +21,10 @@ Schema::
     [vhdl.libraries]                 # VHDL library name -> source directory
     work = "src/vhdl"                # (M3; CLI --lib NAME=PATH wins per name)
 
+    [cdc]                            # nets tied like SDC set_case_analysis (#237)
+    static = ["u_dft/scan_mode_o"]   # get_nets patterns: a/b/leaf (or a.b.leaf),
+                                     # globs; an ambiguous bare name only on a top
+
     [[lint.waivers]]                 # acknowledge a known lint finding
     check  = "unread-signal"         # required; exact check name
     name   = "soc_top.dbg_*"         # glob on the finding name
@@ -63,6 +67,8 @@ _BUILD_KEYS = frozenset(
 )
 
 _LINT_KEYS = frozenset({"waivers"})
+
+_CDC_KEYS = frozenset({"static"})
 
 _WAIVER_KEYS = frozenset({"check", "name", "module", "file", "line", "reason"})
 
@@ -112,6 +118,8 @@ class BuildConfig:
     enrich: bool = False  # opt-in M7 native-frontend elaboration
     vhdl_libraries: dict[str, Path] = field(default_factory=dict)
     lint_waivers: list[LintWaiver] = field(default_factory=list)
+    # ``[cdc] static``: nets tied as if by SDC ``set_case_analysis`` (#237).
+    cdc_static: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     @classmethod
@@ -167,15 +175,22 @@ class BuildConfig:
             config.warnings.append(f"unknown key [lint].{key} ignored")
         config.lint_waivers = _parse_waivers(path, lint_table, config.warnings)
 
+        cdc = data.pop("cdc", {})
+        if not isinstance(cdc, dict):
+            raise ConfigError(f"{path}: [cdc] must be a table")
+        for key in sorted(set(cdc) - _CDC_KEYS):
+            config.warnings.append(f"unknown key [cdc].{key} ignored")
+        config.cdc_static = _str_list(path, cdc, "static", "cdc")
+
         for section in sorted(data):
             config.warnings.append(f"unknown section [{section}] ignored")
         return config
 
 
-def _str_list(path: Path, table: dict[str, object], key: str) -> list[str]:
+def _str_list(path: Path, table: dict[str, object], key: str, section: str = "build") -> list[str]:
     value = table.get(key, [])
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ConfigError(f"{path}: [build].{key} must be a list of strings")
+        raise ConfigError(f"{path}: [{section}].{key} must be a list of strings")
     return value
 
 
@@ -255,6 +270,10 @@ class BuildOptions:
     max_file_size_kb: int | None = None
     top: list[str] = field(default_factory=list)
     vhdl_libraries: dict[str, Path] = field(default_factory=dict)
+    # ``[cdc] static`` (#237): nets the CDC/RDC views tie like SDC
+    # ``set_case_analysis``. Stored in the ``cdc_static`` meta key; a change
+    # re-runs ``update``'s summaries like an SDC edit (not ``options_hash``).
+    static: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     jobs: int | None = None  # pass-1 parse workers; None = auto, 1 = serial
     # Let filelists reference sources/+incdir+ dirs outside the build root,
@@ -309,6 +328,7 @@ def resolve_build_options(
         ),
         top=list(config.top),
         vhdl_libraries=vhdl_libraries,
+        static=list(config.cdc_static),
         warnings=list(config.warnings),
         enrich=config.enrich,
     )

@@ -2826,6 +2826,72 @@ def suspect_sort_key(
     )
 
 
+#: The constraint id of the ``i``-th ``[cdc] static`` config pattern (#237):
+#: one pseudo ``set_case_analysis`` per pattern. Never a graph node; it only
+#: keys :func:`case_analysis_targets`' grouping, which also keys on the
+#: pattern, so the result does not depend on it.
+CONFIG_STATIC_ID = "config:cdc.static:{}"
+
+
+def static_pattern(text: str) -> str:
+    """A ``[cdc] static`` entry as the ``get_nets`` pattern it stands for
+    (#237): ``.`` is accepted as the hierarchy separator, like ``/``."""
+    return text.strip().replace(".", "/")
+
+
+def static_leaf(pattern: str) -> tuple[str, bool]:
+    """``(leaf net name, is a glob)`` of a ``[cdc] static`` pattern: the name
+    pass 2 resolves an SDC ``get_pins`` / ``get_nets`` object by (the last
+    path element without its bit select, as ``builder._pin_leaf``), and
+    whether it carries a glob metacharacter (``builder._is_glob``)."""
+    leaf = pattern.rsplit("/", 1)[-1].split("[", 1)[0]
+    return leaf, any(ch in leaf for ch in "*?[")
+
+
+def config_case_refs(
+    patterns: Iterable[str], nets_named: Callable[[str, bool], Iterable[str]]
+) -> list[CaseRef]:
+    """The :data:`CaseRef` of the ``[cdc] static`` config list (#237).
+
+    Each pattern stands for ``set_case_analysis 0 [get_nets <pattern>]``:
+    its candidates are the nets pass 2 would resolve that SDC object to —
+    ``nets_named(leaf, is_glob)``, every parsed PORT/SIGNAL whose name is
+    the leaf (or matches it as a glob) — and :func:`case_analysis_targets`
+    then applies the same path / bare-name / top rules to both. Shared by
+    the NetworkX and SQL paths.
+    """
+    refs: list[CaseRef] = []
+    for i, text in enumerate(patterns):
+        pattern = static_pattern(text)
+        leaf, glob = static_leaf(pattern)
+        if not leaf:
+            continue
+        tc_id = CONFIG_STATIC_ID.format(i)
+        refs.extend((tc_id, "nets", pattern, net) for net in sorted(set(nets_named(leaf, glob))))
+    return refs
+
+
+def graph_nets_named(g: nx.MultiDiGraph) -> Callable[[str, bool], list[str]]:
+    """The ``nets_named`` lookup of :func:`config_case_refs` over *g*: the
+    PORT/SIGNAL nodes pass 2 can resolve an SDC object to (parsed nodes —
+    not resolution stubs nor nodes added by enrichment, which runs after)."""
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for node_id, data in g.nodes(data=True):
+        if data["kind"] not in (NodeKind.PORT, NodeKind.SIGNAL):
+            continue
+        attrs = data.get("attrs") or {}
+        if attrs.get("unresolved") or attrs.get("source") == "elaborated":
+            continue
+        by_name[str(data["name"])].append(node_id)
+
+    def nets_named(leaf: str, glob: bool) -> list[str]:
+        if not glob:
+            return list(by_name.get(leaf, ()))
+        return [n for name, ids in by_name.items() if fnmatch.fnmatchcase(name, leaf) for n in ids]
+
+    return nets_named
+
+
 def cdc_suspects(
     g: nx.MultiDiGraph, view: AliasView | None = None, tops: Iterable[str] = ()
 ) -> list[CdcSuspect]:
@@ -2835,7 +2901,10 @@ def cdc_suspects(
 
 
 def cdc_report(
-    g: nx.MultiDiGraph, view: AliasView | None = None, tops: Iterable[str] = ()
+    g: nx.MultiDiGraph,
+    view: AliasView | None = None,
+    tops: Iterable[str] = (),
+    static: Iterable[str] = (),
 ) -> tuple[list[CdcSuspect], CdcIndex]:
     """Signals driven in one domain and read by a process in another, plus the
     :class:`CdcIndex` they came from (its ``ambiguous`` processes were skipped).
@@ -2845,9 +2914,11 @@ def cdc_report(
     ``declared_safe`` — the report partitions it out of the active list (M10).
     A crossing inside a per-instance copy (#180) names its instance path.
     The nets an SDC ``set_case_analysis`` ties hand no domain on (#222); the
-    crossings that hides are counted in :attr:`CdcIndex.static`.
+    crossings that hides are counted in :attr:`CdcIndex.static`. *static* is
+    the ``[cdc] static`` config list (#237), tied like those.
     """
     tops = list(tops)
+    static = list(static)
     view = view or clock_view(g)
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(g, view.roots_of)
 
@@ -2878,7 +2949,11 @@ def cdc_report(
         process_edges(EdgeKind.DRIVES),
         process_edges(EdgeKind.RESETS),
         case_analysis_targets(
-            graph_case_analysis_refs(g), lambda: GraphHierarchy(g), name_of, tops
+            graph_case_analysis_refs(g)
+            + (config_case_refs(static, graph_nets_named(g)) if static else []),
+            lambda: GraphHierarchy(g),
+            name_of,
+            tops,
         ),
     )
 

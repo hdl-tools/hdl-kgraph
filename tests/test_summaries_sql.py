@@ -228,6 +228,45 @@ def test_sql_clock_summary_matches_oracle_with_a_configured_top(
     assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == oracle
 
 
+#: #237: fixture sets built with a ``[cdc] static`` list — by path, glob,
+#: ambiguous bare name, next to an SDC tie and the RDC scan mux.
+_STATIC_SETS = [
+    (["case_analysis/case_scan.sv"], ["u_dft/scan_mode_o"]),
+    (["case_analysis/case_scan.sv"], ["u_dft/tap_scan", "d", "u_d*/scan_*"]),
+    (
+        ["case_analysis/case_scan.sv", "case_analysis/case_scan.sdc", "cdc_comb_depth.sv"],
+        ["u_dft.tap_scan", "multi_instance_clock_missing"],
+    ),
+    (["rdc/rdc_scan.sv", "rdc/rdc_sync.sv"], ["u_tap/scan_mode_o"]),
+    (
+        ["rdc/rdc_scan.sv", "case_analysis/case_scan.sv", "multi_instance_clock.sv"],
+        ["scan_mode_o", "u_*/scan_mode_o"],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("names", "static"), _STATIC_SETS, ids=lambda v: "+".join(v) if isinstance(v, list) else v
+)
+def test_sql_clock_summary_matches_oracle_with_cdc_static(
+    tmp_path: Path, fixtures_dir: Path, names: list[str], static: list[str]
+) -> None:
+    """#237: the config list reaches both builders; the SQL path reads it from
+    the database's ``cdc_static`` meta key when not given."""
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text((fixtures_dir / name).read_text())
+    run_build(tmp_path, options=BuildOptions(static=static))
+    db = default_db_path(tmp_path)
+    graph, _f, _m = SqliteStore(db).load()
+    oracle = summary.clock_summary(graph, (), static)
+    assert oracle != summary.clock_summary(graph)  # the list changes the payload
+    with SqliteStore(db)._connect() as conn:
+        assert clock_summary_sql(conn) == oracle
+        assert clock_summary_sql(conn, static=static) == oracle
+    assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == oracle
+
+
 def test_sql_reports_the_degraded_analysis(tmp_path: Path, fixtures_dir: Path) -> None:
     """The bounded SQL path must carry the #176 verdict, not just the oracle.
 

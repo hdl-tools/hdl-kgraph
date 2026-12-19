@@ -225,6 +225,16 @@ treat every new key as optional (`query cdc` prints its note only when
 `update` re-parses an edited constraint file, and one full `build` picks up
 the ties in the ones it does not touch.
 
+### The `[cdc] static` config list needs no bump (#237)
+
+#237 stores the config's `[cdc] static` list in a new `cdc_static` row of
+the existing `meta` table (a JSON list, sorted), next to `top`. No table,
+column or IR encoding changed, and the payload keys are #222's. A database
+without the row reads as an empty list, which is what it was built with;
+`update` compares the row with the config and recomputes the summaries when
+they differ (it is not part of `options_hash`, so no full rebuild).
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Reset-domain crossings need no bump (#225)
 
 #225 adds optional keys to the stored `clock_domains` summary, appended

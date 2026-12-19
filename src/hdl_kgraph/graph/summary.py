@@ -791,7 +791,9 @@ def _node_name(graph: nx.MultiDiGraph, node_id: str) -> str:
     return str(data.get("name") or node_id) if data else node_id
 
 
-def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str, Any]:
+def clock_summary(
+    graph: nx.MultiDiGraph, tops: Iterable[str] = (), static: Iterable[str] = ()
+) -> dict[str, Any]:
     """The ``clock_domains`` tool payload: domains plus CDC suspects.
 
     A module instantiated on several clocks is analysed per instance path
@@ -837,7 +839,7 @@ def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str,
         for site in d.collapse_sites
         for node_id in (site.formal_id, *site.net_ids)
     }
-    suspect_objs, index = clocks.cdc_report(graph, view, tops)
+    suspect_objs, index = clocks.cdc_report(graph, view, tops, static)
     ambiguous = clocks.shape_ambiguous(index, qual_of, name_of)
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing
@@ -1042,18 +1044,24 @@ BUILDERS = {
 }
 
 
-def build_summaries(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
+def build_summaries(
+    graph: nx.MultiDiGraph, tops: Iterable[str] = (), static: Iterable[str] = ()
+) -> dict[str, dict[str, Any]]:
     """Compute every persisted whole-design summary from *graph*.
 
     *tops* are the configured top modules (``[build].top``), which the clock
-    summary prefers when listing instance paths (#197).
+    summary prefers when listing instance paths (#197); *static* is the
+    ``[cdc] static`` list (#237), tied like SDC ``set_case_analysis``.
 
     The result is passed straight to ``json.dumps`` by the pipeline, so run it
     through :func:`jsonable` here — one place — rather than trusting every
     builder to return only JSON-native types.
     """
     tops = tuple(tops)
+    static = tuple(static)
     return {
-        name: jsonable(clock_summary(graph, tops) if name == "clock_domains" else builder(graph))
+        name: jsonable(
+            clock_summary(graph, tops, static) if name == "clock_domains" else builder(graph)
+        )
         for name, builder in BUILDERS.items()
     }
