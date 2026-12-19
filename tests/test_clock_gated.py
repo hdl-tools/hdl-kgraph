@@ -34,7 +34,7 @@ def _graph(*texts: str):
 
 def _build(tmp_path: Path, fixtures_dir: Path, *names: str):
     for name in names:
-        shutil.copy(fixtures_dir / name, tmp_path / name)
+        shutil.copy(fixtures_dir / name, tmp_path / Path(name).name)
     run_build(tmp_path)  # no defines: both-branches mode keeps every `ifdef arm
     db = default_db_path(tmp_path)
     graph, _f, _m = SqliteStore(db).load()
@@ -81,7 +81,7 @@ def test_parser_records_bare_and_or_not_gates_only() -> None:
 # the fixture: gated vs not gated
 # --------------------------------------------------------------------------- #
 def test_gated_clocks_join_their_source_domain(tmp_path: Path, fixtures_dir: Path) -> None:
-    db, g = _build(tmp_path, fixtures_dir, "clock_gated.sv")
+    db, g = _build(tmp_path, fixtures_dir, "clocks/clock_gated.sv")
     payload = summary.clock_summary(g)
     with SqliteStore(db)._connect() as conn:
         assert clock_summary_sql(conn) == payload
@@ -113,14 +113,14 @@ def test_gated_clocks_join_their_source_domain(tmp_path: Path, fixtures_dir: Pat
 
 
 def test_gate_facts_match_between_graph_and_sql(tmp_path: Path, fixtures_dir: Path) -> None:
-    db, g = _build(tmp_path, fixtures_dir, "clock_gated.sv")
+    db, g = _build(tmp_path, fixtures_dir, "clocks/clock_gated.sv")
     with SqliteStore(db)._connect() as conn:
         assert _assign_gates(conn) == clocks.assign_gates(g)
     assert clocks.assign_gates(g)
 
 
 def test_view_records_how_each_clock_was_gated(tmp_path: Path, fixtures_dir: Path) -> None:
-    _db, g = _build(tmp_path, fixtures_dir, "clock_gated.sv")
+    _db, g = _build(tmp_path, fixtures_dir, "clocks/clock_gated.sv")
     view = clocks.clock_view(g)
     by_name = {g.nodes[clocks.base_id(k)]["name"]: v for k, v in view.gated.items()}
     assert {"g_and", "g_or", "g_not", "g2", "gclk_a", "gclk_b", "g_ifdef"} <= set(by_name)
@@ -226,7 +226,7 @@ def test_divider_and_mux_stay_separate(body: str) -> None:
 
 
 def test_payload_omits_an_empty_gated_list(tmp_path: Path, fixtures_dir: Path) -> None:
-    _db, g = _build(tmp_path, fixtures_dir, "clock_gated.sv")
+    _db, g = _build(tmp_path, fixtures_dir, "clocks/clock_gated.sv")
     text = json.dumps(summary.clock_summary(g))
     assert '"gated": []' not in text
 
@@ -236,7 +236,7 @@ def test_query_clock_domains_prints_the_gated_members(tmp_path: Path, fixtures_d
 
     from hdl_kgraph.cli.main import main
 
-    db, _g = _build(tmp_path, fixtures_dir, "clock_gated.sv")
+    db, _g = _build(tmp_path, fixtures_dir, "clocks/clock_gated.sv")
     result = CliRunner().invoke(main, ["query", "clock-domains", "--db", str(db)])
     assert result.exit_code == 0, result.output
     assert "    gated: g2 from g_and via gt_top.assign@45\n" in result.output

@@ -91,8 +91,9 @@ _FIXTURE_SETS = [
     # #216: gated clocks joined to their source (ICG module per instance,
     # gated from gated, `ifdef arms) next to muxes, a divider, a blackbox cell
     # and disagreeing generate arms; and next to the #198 copies and negatives.
-    ["clock_gated.sv"],
-    ["clock_gated.sv", "clock_assign_alias.sv", "clock_assign_negative.sv"],
+    # (In a subdirectory, so the corpus-wide tests do not copy it.)
+    ["clocks/clock_gated.sv"],
+    ["clocks/clock_gated.sv", "clock_assign_alias.sv", "clock_assign_negative.sv"],
     # #203: why a crossing is unsynchronized (logic before the synchronizer,
     # a single flop), next to the other reason codes.
     ["cdc_unsync_reason.sv"],
@@ -114,7 +115,7 @@ _FIXTURE_SETS = [
 
 def _build(tmp_path: Path, fixtures_dir: Path, names: list[str]) -> Path:
     for name in names:
-        (tmp_path / name).write_text((fixtures_dir / name).read_text())
+        (tmp_path / Path(name).name).write_text((fixtures_dir / name).read_text())
     run_build(tmp_path)
     return default_db_path(tmp_path)
 

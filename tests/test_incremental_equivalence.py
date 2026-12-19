@@ -1089,7 +1089,7 @@ def _edit_alt_agree(p: Path) -> None:
 def test_incremental_matches_full_gated_clocks(
     tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], suspects: int
 ) -> None:
-    shutil.copy(fixtures_dir / "clock_gated.sv", tmp_path / "gated.sv")
+    shutil.copy(fixtures_dir / "clocks" / "clock_gated.sv", tmp_path / "gated.sv")
     run_build(tmp_path)
     assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspect_count"] == 7
 
