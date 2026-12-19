@@ -177,6 +177,23 @@ the major version, and schema changes ship with a migration.
   summary is recomputed by `build`, and a summary from an older build is read
   as before (see `docs/internals/schema-migrations.md`).
 
+- **Bus-protocol resets are recognised by name (#226).** The reset name rule
+  now allows the bus's letter in front of the token: `presetn`, `preset_n`,
+  `prst_n` (APB), `hresetn`, `hrst_n` (AHB), next to the AXI `aresetn` /
+  `s_axi_aresetn` it already matched. `p` and `h` need a polarity suffix, so
+  `preset`, `preset_val` and `hreset` stay data, as do `rst_count`,
+  `reset_value` and `rst_tck`. Names are the only evidence for a synchronous
+  reset (`if (!presetn)` in `always_ff @(posedge pclk)`): such a process now
+  gets its `RESETS` edge (0.4, `evidence: "name"`), `presetn` is no longer
+  recorded as a data condition, and as a reset net it takes a clock domain
+  through one combinational process at most (#213). VHDL shares the rule
+  (name-evidence `RESETS` only). On `claude_verilog_test` only `presetn`
+  newly matches (`apb4_register_bank`, reached from `pll_subsystem`'s scan
+  reset mux `rst_n_regs`): 9 `rst_n_regs` `logic_in_chain` crossings go,
+  `cdc_suspect_count` 720 → 711 and `unsynchronized_count` 154 → 145 with no
+  defines, 378 → 369 and 96 → 87 with `-D SYNTHESIS`. No schema bump:
+  rebuild to reclassify.
+
 ### Added
 
 - **CDC synchronizer recognition (#190).** Every CDC suspect is classified

@@ -362,7 +362,18 @@ graphml|gexf|json`).
     (`evidence: "sensitivity"`): `rst`/`reset`/`clr`/`clear` with polarity,
     `sync` and direction suffixes, and one free word before a polarity
     suffix (`rst_tck_n`, `rst_a_n`, `rst_core_n`, `rst_sys_n_i`), while
-    `rst_count` and `reset_value` (no polarity suffix) stay data. Structure
+    `rst_count` and `reset_value` (no polarity suffix) stay data. Bus-protocol
+    resets carry the bus's letter in front (#226): `aresetn`/`areset`,
+    `s_axi_aresetn`, and — with a polarity suffix, since `preset` is an
+    ordinary word — `presetn`, `preset_n`, `prst_n`, `hresetn`, `hrst_n`
+    (`preset`, `preset_val`, `hreset` stay data). The same rule is the only
+    evidence for a *synchronous* reset (`if (!presetn)` in
+    `always_ff @(posedge pclk)`, `RESETS` at 0.4 with `evidence: "name"`): a
+    reset it misses is recorded as a data condition of the process, and logic
+    driving it carries a clock domain into it as into data, so a reset
+    combined two processes from a register in another domain was reported as
+    a crossing (a recognised reset net takes a domain through one process at
+    most, #213). Structure
     is ignored when the chain tests *every* edge term (that is not the
     template and would leave no clock). A reset misread as a clock used to
     make every process it reset look multi-clock and silently drop out of

@@ -129,6 +129,11 @@ _FIXTURE_SETS = [
     # the #216 gated clocks and the #213 depth fixture.
     ["clocks/clock_gate_enable_depth.sv"],
     ["clocks/clock_gate_enable_depth.sv", "clocks/clock_gated.sv", "cdc_comb_depth.sv"],
+    # #226: synchronous bus-protocol resets (`presetn`, `hresetn`,
+    # `s_axi_aresetn`) read by name, a reset net two processes from its
+    # register, next to the #212 name/structure resets and the #213 depths.
+    ["resets/apb_sync_reset.sv"],
+    ["resets/apb_sync_reset.sv", "reset_domain_word.sv", "cdc_comb_depth.sv"],
 ]
 
 
