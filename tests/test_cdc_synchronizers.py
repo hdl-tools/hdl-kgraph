@@ -104,7 +104,10 @@ def test_handshake_payload(fixtures_dir: Path) -> None:
     got = _by_signal(_graph(fixtures_dir, "sync_handshake.sv"))
     assert got["req_q"] == Synchronizer("n_flop", 2, 1.0, "structure")
     assert got["ack_q"] == Synchronizer("n_flop", 2, 1.0, "structure")
-    assert got["data_q"] == Synchronizer("handshake", None, 1.0, "structure")
+    # ``via`` (#235): the req synchronizer's first stage, by declaration.
+    assert got["data_q"] == Synchronizer(
+        "handshake", None, 1.0, "structure", "sync_handshake_top.always@26"
+    )
 
 
 def test_vhdl_uses_name_hints_only(fixtures_dir: Path) -> None:

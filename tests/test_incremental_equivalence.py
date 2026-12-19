@@ -1483,3 +1483,70 @@ def test_incremental_matches_full_reset_domain_crossings(
     assert incremental == _clock_summary(tmp_path)
     entries = json.loads(incremental or "{}").get("rdc_crossings", [])
     assert {n.split(".")[0] for e in entries for n in e["launchers"]} == launchers
+
+
+# -- #235: a req/ack bridge's handshake, on update -----------------------------
+
+
+def _split_hs_bridge(fixtures_dir: Path, root: Path) -> None:
+    """hs_bridge.sv with its synchronizer module in a file of its own."""
+    text = (fixtures_dir / "handshake_bridge" / "hs_bridge.sv").read_text()
+    start = text.index("module hs_sync ")
+    end = text.index("endmodule", start) + len("endmodule\n")
+    (root / "sync.sv").write_text(text[start:end])
+    (root / "top.sv").write_text(text[:start] + text[end:])
+
+
+def _edit_hs_sync_one_stage(p: Path) -> None:
+    _replace(p, "sync.sv", "parameter int STAGES = 2", "parameter int STAGES = 1")
+    _replace(p, "sync.sv", "{sync_q[STAGES-2:0], d_i}", "d_i")
+
+
+def _edit_hs_drop_enable(p: Path) -> None:
+    _replace(p, "top.sv", "if (pulse_q) cap_reg <= edge_reg_q;", "cap_reg <= edge_reg_q;")
+
+
+def _edit_hs_decode_pulse(p: Path) -> None:
+    _replace(p, "top.sv", "pulse_q <= tog_m2 ^ tog_m3;", "pulse_q <= tog_edge;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "handshakes"),
+    [
+        (_edit_hs_sync_one_stage, {"edge_comb_q", "edge_reg_q", "edge_gated_q"}),
+        (
+            _edit_hs_drop_enable,
+            {"cmd_addr_q", "cmd_wdata_q", "resp_rdata_q", "edge_comb_q", "edge_gated_q"},
+        ),
+        (_edit_hs_decode_pulse, {"cmd_addr_q", "cmd_wdata_q", "resp_rdata_q", "edge_comb_q"}),
+        (
+            _edit_unrelated,
+            {
+                "cmd_addr_q",
+                "cmd_wdata_q",
+                "resp_rdata_q",
+                "edge_comb_q",
+                "edge_reg_q",
+                "edge_gated_q",
+            },
+        ),
+    ],
+    ids=["sync-one-stage", "drop-enable", "decode-pulse", "unrelated"],
+)
+def test_incremental_matches_full_handshake_bridge(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], handshakes: set[str]
+) -> None:
+    _split_hs_bridge(fixtures_dir, tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    entries = json.loads(incremental or "{}")["cdc_suspects"]
+    got = {
+        e["signal_name"]
+        for e in entries
+        if (e.get("synchronizer") or {}).get("kind") == "handshake"
+    }
+    assert got == handshakes

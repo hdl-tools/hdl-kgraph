@@ -1233,6 +1233,47 @@ Per task, median of 4 repetitions:
   build (no defines: 8.1 s vs 6.6 s; it builds a second alias view, with
   the reset targets as roots, and walks every async reset). The SQL fallback is byte-identical on every database above.
 
+  **The APB CDC bridge's handshake (#235).** Same build and benchmark
+  (`bench context --baseline-max-files 10`); "main" is 2f899ae. The #224
+  note above ("`no_synchronizer` for address and data: the bridge's
+  handshake is not recognized") misread those entries: the bridge's own
+  handshake is recognized, and has been since #190 — its command
+  (`cmd_p*_q`, captured under `d_start` = f(synchronized `req_m`)) and
+  response (`resp_p*_dq`, under the synchronized `ack_s`) are `handshake`
+  in all 14 instance paths. The `no_synchronizer` entries are
+  `apb_paddr_i` / `apb_pwdata_i` / `apb_pwrite_i` from the harness's
+  `in_sr` (`clk_i`) into the bridge's **source** face
+  (`apb_cdc_bridge.always@203`, `core_clk`, the PLL output), captured
+  into `cmd_*_q` under `s_psel_i && !s_penable_i` — the raw select from
+  the same `clk_i` shift register (itself listed, `logic_in_chain`). No
+  synchronized request qualifies that capture, so it is not a handshake
+  and stays `no_synchronizer`, as the issue's own negative case requires;
+  `soc_top` asks for the `apb_*` ports to be driven synchronously to
+  `core_clk`, and the harness drives them from `clk_i`. What #235 changes
+  is narrower: a `handshake` now names its request's synchronizer
+  (`via: "cdc_sync.always@114"` on the six bridge entries), and a capture
+  under a registered edge detect of the request is recognized (none on the
+  SoC). A first cut that also followed logic before that register turned
+  the harness's `tdi_i` into the TAP into a `handshake` through the
+  instruction decode `dec_*_q` ← `ir_d`, and one that let a gray pointer
+  load the register made a registered FIFO `empty` qualify a read at the
+  write pointer (the #218 negative); both were narrowed: the register must
+  load straight from a single-bit synchronized request.
+
+  | | main, no defines | #235, no defines | main, `-D SYNTHESIS` | #235, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` | 1 191 | 1 191 | 771 | 771 |
+  | `unsynchronized_count` | 312 | 312 | 212 | 212 |
+  | `cdc_group_count` / unsynchronized | 253 / 115 | 253 / 115 | 193 / 89 | 193 / 89 |
+  | `handshake` entries (with `via`) | 6 (0) | 6 (6) | 6 (0) | 6 (6) |
+  | `rdc_count` | 11 | 11 | 11 | 11 |
+  | bench `clock-domains` (graph tokens vs grep 22 160) | 18 607 | 18 607 | 17 856 | 17 856 |
+
+  Every entry keeps its reason in both modes, and the 50 listed entries are
+  byte-identical (the six handshakes are not among them): `ext_irq`,
+  `soft_rst_q` and `dft_scan_mode` listed in both modes, `timer_irq` and
+  `sw_rst_n` with `-D SYNTHESIS` only, as before.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

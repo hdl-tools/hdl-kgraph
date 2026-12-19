@@ -53,9 +53,11 @@ An ``ASYNC_REG``-style attribute (``(* ASYNC_REG = "TRUE" *)``, any
 * **Handshake** (``handshake``, second pass): a crossing the reader only
   *copies*, in a process whose condition reads — directly or through one
   combinational net — a net another crossing from the same launch domain
-  synchronized into this one (req/ack, mux-recirculation). Stability of the
-  data while the control is in flight is a protocol property and is not
-  checked.
+  synchronized into this one (req/ack, mux-recirculation) — or, #235, through
+  a register of this domain loaded straight from a single-bit one (a
+  registered edge detect, ``start_q <= req_m & ~req_d``). ``via`` names the
+  request's synchronizer. Stability of the data while the control is in
+  flight is a protocol property and is not checked.
 
 * **Async FIFO** (``async_fifo``, second pass, #218): data read out of a
   gray-pointer FIFO's memory, recognized from the memory rather than from the
@@ -151,12 +153,26 @@ _SCALAR_WORDS = frozenset(
 @dataclass(frozen=True)
 class Synchronizer:
     """A recognized synchronizer on a CDC suspect. ``stages`` is a lower bound
-    (``None`` for hint-only evidence)."""
+    (``None`` for hint-only evidence).
+
+    ``via`` (#235) is set on a ``handshake`` only: the synchronizer of the
+    request that qualifies the capture — the first-stage process of that
+    request's crossing; its node id from the classifier, its qualified name
+    (``cdc_sync.always@114``) once :meth:`labelled` for the payload, where it
+    is present only when set.
+    """
 
     kind: str
     stages: int | None
     confidence: float
     evidence: str
+    via: str | None = None
+
+    def labelled(self, label: Callable[[str], str]) -> Synchronizer:
+        """This verdict with ``via`` mapped through *label* (an id -> qualified name)."""
+        if self.via is None:
+            return self
+        return Synchronizer(self.kind, self.stages, self.confidence, self.evidence, label(self.via))
 
 
 #: Why a crossing has no synchronizer (#203); see :class:`Unsynchronized`.
@@ -431,6 +447,14 @@ class _Classifier:
         #: (launch root, capture root) -> synchronized nets in the capture domain,
         #: with that synchronizer's confidence; the handshake qualifiers.
         self.sync_out: dict[tuple[str, str], dict[str, float]] = {}
+        #: (launch root, capture root) -> synchronized net -> the first-stage
+        #: process of the synchronizer behind it (best confidence, then
+        #: smallest id): a handshake's ``via`` (#235).
+        self.sync_via: dict[tuple[str, str], dict[str, str]] = {}
+        #: (launch root, capture root) -> the synchronized nets of single-bit
+        #: (``n_flop``) verdicts: the requests a registered enable may load
+        #: from (#235). A gray pointer is no request.
+        self.sync_bits: dict[tuple[str, str], set[str]] = {}
         #: (launch root, capture root) -> launching registers of the ``gray``
         #: crossings between them, with that verdict's confidence; the
         #: pointers :meth:`async_fifo` looks for.
@@ -660,9 +684,15 @@ class _Classifier:
         """Data captured under a synchronized control from its own domain.
 
         The reader copies *sig* (never uses it in logic) in a process whose
-        condition reads — directly, or through one combinational process — a
-        net another crossing from *launch* synchronized into *capture*: the
-        req/ack (mux-recirculation) scheme. That the data is held stable while
+        condition — the capture enable — is derived from a net another
+        crossing from *launch* synchronized into *capture* (the req/ack,
+        mux-recirculation scheme): the synchronized net itself, or one reached
+        back from the condition through at most one combinational process
+        (``assign d_start = armed_q && req_m``, a comb edge detect
+        ``req_m & ~req_d``) and at most one register of *capture* loaded
+        straight from a single-bit one (#235: a registered edge detect,
+        ``start_q <= req_m & ~req_d``; see :meth:`_enable_sources`). ``via`` is the request's
+        synchronizer (:attr:`sync_via`). That the data is held stable while
         the control is in flight is a protocol property this does not check.
         """
         held = self._ix.proc_domain.get(proc)
@@ -672,21 +702,74 @@ class _Classifier:
             return None
         if sig in shape.logic or not shape.edges.get(sig):
             return None
-        best: float | None = None
+        found: dict[str, float] = {}
+        bits = self.sync_bits.get((launch, capture), set())
         for cond in sorted(shape.cond):
-            if cond in qualifiers:
-                best = max(best or 0.0, qualifiers[cond])
-                continue
-            for comb in self._ix.drivers.get(cond, []):
-                if comb in self._ix.proc_domain or comb in self._ix.ambiguous:
-                    continue
-                for root, _conf, _sig in self._ix.reads.get(comb, []):
-                    if root in qualifiers:
-                        best = max(best or 0.0, qualifiers[root])
-        if best is None:
+            self._enable_sources(cond, held[0], qualifiers, bits, False, found, 1, 1, frozenset())
+        if not found:
             return None
+        names = self.sync_via.get((launch, capture), {})
+        best = max(found.values())
+        via = min(names.get(net, "") for net, conf in found.items() if conf == best)
         conf = min(held[1], shape.read_conf.get(sig, 1.0), best)
-        return Synchronizer("handshake", None, conf, "structure")
+        # By declaration, like :attr:`Unsynchronized.via`: the copies of one
+        # crossing under several instances and tops stay one reported entry.
+        return Synchronizer("handshake", None, conf, "structure", self._base(via) if via else None)
+
+    def _enable_sources(
+        self,
+        net: str,
+        domain: str,
+        qualifiers: Mapping[str, float],
+        bits: set[str],
+        behind: bool,
+        found: dict[str, float],
+        comb: int,
+        regs: int,
+        seen: frozenset[str],
+    ) -> None:
+        """The synchronized nets (*qualifiers*) a capture enable *net* is
+        derived from, into *found*: *net* itself, or one reached back through
+        at most *comb* combinational processes and *regs* registers of
+        *domain*, with no combinational process behind a register. Behind a
+        register (*behind*) only the single-bit requests in *bits* count; in
+        front of one, any synchronized net."""
+        if net in qualifiers and (not behind or net in bits):
+            found[net] = max(found.get(net, 0.0), qualifiers[net])
+            return
+        if net in seen:
+            return
+        seen = seen | {net}
+        for drv in self._ix.drivers.get(net, []):
+            if drv in self._ix.ambiguous:
+                continue
+            clocked = self._ix.proc_domain.get(drv)
+            if clocked is None:
+                if comb < 1:
+                    continue
+                for root, _conf, _sig in self._ix.reads.get(drv, []):
+                    self._enable_sources(
+                        root, domain, qualifiers, bits, behind, found, comb - 1, regs, seen
+                    )
+                continue
+            if clocked[0] != domain or regs < 1:
+                continue
+            # A register of the capture domain loaded straight from the
+            # request: its data (``start_q <= req_m & ~req_d``), or, when it
+            # only loads constants (``if (req_m && !req_d) start_q <= 1'b1``),
+            # its process's conditions. No logic before it: a register
+            # decoded from a synchronized word is not a request.
+            shape = self.shape(drv)
+            if shape is None:
+                continue
+            srcs: set[str] = set()
+            for lhs, _op, data, index in shape.transfers:
+                if lhs == net:
+                    srcs |= data | index
+            if not srcs:
+                srcs = set(shape.cond)
+            for src in sorted(srcs - {net}):
+                self._enable_sources(src, domain, qualifiers, bits, True, found, 0, regs - 1, seen)
 
     # -- async FIFO memory (#218) ------------------------------------------- #
     def async_fifo(
@@ -1080,7 +1163,17 @@ class _Classifier:
         sync = self._classify(sig, driver, proc, stages, status, conf, cconf)
         if sync is not None and not is_unsynchronized(sync) and sync.kind != "handshake":
             out = self.sync_out.setdefault((launch, capture), {})
+            via = self.sync_via.setdefault((launch, capture), {})
+            if sync.kind == "n_flop":
+                self.sync_bits.setdefault((launch, capture), set()).update(self._finals)
             for net in self._finals:
+                held = out.get(net)
+                if (
+                    held is None
+                    or sync.confidence > held
+                    or (sync.confidence == held and proc < via[net])
+                ):
+                    via[net] = proc
                 out[net] = max(out.get(net, 0.0), sync.confidence)
         if sync is not None and sync.kind == "gray":
             src, _why = self.source(sig, driver)
