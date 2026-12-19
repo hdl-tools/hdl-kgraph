@@ -503,6 +503,9 @@ def test_graph_arm_is_rejected_when_the_server_did_not_connect(
     record = _run_with(monkeypatch, "graph", stdout)
     assert record.ok is False
     assert "no connected hdl-kgraph server" in record.note
+    # The reported status is kept: "pending" (slow start) and "failed" (exited)
+    # point at different causes (#181).
+    assert "status failed" in record.note
 
 
 def test_control_arm_is_rejected_when_an_mcp_server_leaked_in(

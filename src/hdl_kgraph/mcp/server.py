@@ -19,6 +19,11 @@ Design notes:
 * The ``_impl`` helpers hold the response-shaping logic and are shared by
   ``GraphQuery`` (which runs them on a hydrated subgraph) and tested without
   fastmcp; :func:`create_server` only wraps the tools in typed closures.
+* **Fast handshake** — importing this module and building the server touches
+  neither the database nor networkx/the graph-analysis stack; they load on the
+  first tool call. An assistant spawns the server at every session start and
+  drops it if ``initialize`` is slow, so that cost must not precede the
+  handshake (#181).
 """
 
 from __future__ import annotations
@@ -28,17 +33,14 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import networkx as nx
-
-from hdl_kgraph.cli.render import jsonable as _jsonable
-from hdl_kgraph.cli.render import page as _render_page
-from hdl_kgraph.graph import analysis, summary
 from hdl_kgraph.schema import EdgeKind, NodeKind
-from hdl_kgraph.storage.query import GraphQuery
-from hdl_kgraph.storage.sqlite_store import FileMeta, SchemaVersionError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    import networkx as nx
     from fastmcp import FastMCP
+
+    from hdl_kgraph.storage.query import GraphQuery
+    from hdl_kgraph.storage.sqlite_store import FileMeta
 
 MAX_LIMIT = 500
 
@@ -58,36 +60,65 @@ class GraphContext:
     error contract (missing/busy/incompatible database).
     """
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, error: type[Exception] = RuntimeError) -> None:
         self.db_path = db_path
-        self.query = GraphQuery(db_path)
+        #: What a storage problem is raised as. :func:`create_server` passes
+        #: fastmcp's ``ToolError``: an *expected* error (database missing, busy,
+        #: incompatible) is then logged as one line instead of a multi-KB rich
+        #: traceback on stderr per call — on Windows' ~4 KB pipe buffer, a
+        #: client slow to drain stderr would otherwise stall the server (#181).
+        self.error = error
+        self._query: GraphQuery | None = None
+
+    @property
+    def query(self) -> GraphQuery:
+        """The reader, built on first use so the storage/networkx imports happen
+        on the first tool call rather than before the MCP handshake."""
+        if self._query is None:
+            from hdl_kgraph.storage.query import GraphQuery
+
+            self._query = GraphQuery(self.db_path)
+        return self._query
 
     def run(self, fn: Any) -> Any:
         """Invoke ``fn(self.query)``, translating storage errors for the client."""
+        from hdl_kgraph.storage.sqlite_store import SchemaVersionError
+
         try:
             self.db_path.stat()
         except FileNotFoundError:
-            raise RuntimeError(
+            raise self.error(
                 f"graph database not found: {self.db_path}; run `hdl-kgraph build` first"
             ) from None
         try:
             return fn(self.query)
         except SchemaVersionError as exc:
-            raise RuntimeError(str(exc)) from exc
+            raise self.error(str(exc)) from None
         except sqlite3.OperationalError as exc:
             # A concurrent `update`/`watch` may be rebuilding the database.
-            raise RuntimeError(
+            raise self.error(
                 f"graph database is busy ({exc}); a rebuild may be in progress — retry shortly"
-            ) from exc
+            ) from None
+
+
+def _jsonable(value: Any) -> Any:
+    """``cli.render.jsonable``, imported on first use (it pulls in networkx)."""
+    from hdl_kgraph.cli.render import jsonable
+
+    return jsonable(value)
 
 
 def _page(items: list[Any], limit: int, offset: int) -> dict[str, Any]:
     """The pagination envelope every list-returning tool uses, bound to this
     server's ``MAX_LIMIT`` (the shared implementation lives in ``cli.render``)."""
-    return _render_page(items, limit, offset, MAX_LIMIT)
+    from hdl_kgraph.cli.render import page
+
+    return page(items, limit, offset, MAX_LIMIT)
 
 
 def _find_module_impl(g: nx.MultiDiGraph, name: str, limit: int) -> dict[str, Any]:
+    from hdl_kgraph.graph import analysis
+
     matches = analysis.search_nodes(g, name=name, kinds=list(analysis.INSTANTIABLE_KINDS))
     for record in matches:
         unit_id = record["id"]
@@ -135,6 +166,8 @@ def _impact_impl(
     limit: int,
     offset: int,
 ) -> dict[str, Any]:
+    from hdl_kgraph.graph import analysis
+
     seeds = analysis.impact_seeds(g, files, target)
     if not seeds:
         raise ValueError(
@@ -154,18 +187,26 @@ def _impact_impl(
 
 
 def _clock_domains_impl(g: nx.MultiDiGraph) -> dict[str, Any]:
+    from hdl_kgraph.graph import summary
+
     return summary.clock_summary(g)
 
 
 def _uvm_impl(g: nx.MultiDiGraph) -> dict[str, Any]:
+    from hdl_kgraph.graph import summary
+
     return summary.uvm_summary(g)
 
 
 def _power_domains_impl(g: nx.MultiDiGraph) -> dict[str, Any]:
+    from hdl_kgraph.graph import summary
+
     return summary.power_summary(g)
 
 
 def _protocols_impl(g: nx.MultiDiGraph) -> dict[str, Any]:
+    from hdl_kgraph.graph import summary
+
     return summary.protocol_summary(g)
 
 
@@ -181,6 +222,8 @@ def _validate_kinds(kinds: list[str] | None) -> list[NodeKind] | None:
 
 
 def _port_map_impl(g: nx.MultiDiGraph, module: str, instance: str | None) -> dict[str, Any]:
+    from hdl_kgraph.graph import analysis
+
     units = analysis.port_map(g, module, instance=instance)
     if not units:
         raise ValueError(f"no module or entity named {module!r} in the graph")
@@ -227,7 +270,9 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         # the read-only HTTP surface without standing up an OAuth/JWT provider.
         auth = StaticTokenVerifier({token: {"client_id": "hdl-kgraph", "scopes": []}})
 
-    ctx = GraphContext(db_path)
+    from fastmcp.exceptions import ToolError
+
+    ctx = GraphContext(db_path, error=ToolError)
     mcp: FastMCP = FastMCP(name="hdl-kgraph", instructions=_INSTRUCTIONS, auth=auth)
 
     @mcp.tool

@@ -252,7 +252,16 @@ def run_once(
     # Provenance: prove the arms actually differed, rather than trusting flags.
     connected = [s for s in record.mcp_servers if s.get("status") == "connected"]
     if arm == "graph" and not any(s.get("name") == MCP_SERVER_NAME for s in connected):
-        record.note = "arm 'graph' had no connected hdl-kgraph server — not comparable"
+        # Record what Claude Code *did* report for the server (e.g. "pending":
+        # still starting when the session began, vs "failed": it exited) — the
+        # only clue to why, since the server's own stderr is not captured (#181).
+        statuses = [
+            str(s.get("status")) for s in record.mcp_servers if s.get("name") == MCP_SERVER_NAME
+        ]
+        reported = f"status {', '.join(statuses)}" if statuses else "not listed"
+        record.note = (
+            f"arm 'graph' had no connected hdl-kgraph server ({reported}) — not comparable"
+        )
         return record
     if arm == "graph" and record.graph_tool_calls == 0:
         # Connected is not the same as used. Without an explicit allow rule
@@ -424,6 +433,7 @@ def summarize(runs: list[Run]) -> dict[str, Any]:
             "duration_ms": r.duration_ms,
             "cost_usd": r.cost_usd,
             "model": r.model,
+            "mcp_servers": r.mcp_servers,
             "answer": r.answer,
         }
         for r in runs
