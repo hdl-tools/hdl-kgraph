@@ -110,6 +110,8 @@ _SYNC_NAME_RE = re.compile(r"sync|meta|_ff\d+(?:_|$)", re.IGNORECASE)
 _SYNC_ATTR_RE = re.compile(r"^async_reg$|sync|cdc", re.IGNORECASE)
 _GRAY_NAME_RE = re.compile(r"gr[ae]y|gry", re.IGNORECASE)
 _FALSE_VALUES = frozenset({"false", "0", "no", "off"})
+#: Id prefix of a name no declaration resolved (:func:`hdl_kgraph.ids.stub_node_id`).
+_UNRESOLVED = "unresolved:"
 _HDL_WITH_FACTS = frozenset({"systemverilog", "verilog"})
 #: Type words that leave a net one bit wide (SV and VHDL).
 _SCALAR_WORDS = frozenset(
@@ -1260,3 +1262,70 @@ def classify_with_reasons(
         for sync, why in zip(final, reasons, strict=True)
     ]
     return final, out
+
+
+def reset_sync_stages(
+    index: Any,  # clocks.CdcIndex
+    facts: Facts,
+    base_id: Callable[[str], str],
+    flops: Iterable[str],
+) -> dict[str, int]:
+    """The reset-synchronizer stages among *flops* (#225): net root -> stages.
+
+    *flops* are the processes one asynchronous reset resets in one clock
+    domain. A net is a stage when every assignment to it in those processes
+    is a plain copy (no operator, no run-time select) of constants, of itself
+    (a shift register, ``rst_n_q <= {rst_n_q[0], 1'b1}``, counted as two
+    stages like an n-flop's self-shift) or of other stages, and only those
+    processes drive it: the 2-flop async-assert / sync-deassert pattern
+    (``q1 <= 1'b1; q2 <= q1;``, or ``sync_q[0] <= 1'b1`` and ``sync_q[g] <=
+    sync_q[g-1]`` in a generate loop: an index the design declares no net
+    for, a genvar or a parameter, is constant). A process reading anything in a
+    condition (other than its reset, which the facts exclude) has no stages.
+    Stages count the registers from the constant: ``q1`` is 1, ``q2`` 2.
+    Only the stages of a chain reaching two or more are returned.
+    """
+    classifier = _Classifier(index, facts, base_id)
+    group = set(flops)
+    into: dict[str, list[tuple[str, frozenset[str], frozenset[str]]]] = defaultdict(list)
+    barred: set[str] = set()
+    for proc in sorted(group):
+        shape = classifier.shape(proc)
+        if shape is None or shape.cond:
+            # No facts, or a condition beside the reset: nothing it drives is a stage.
+            barred.update(root for root, _c, _sig in index.drives.get(proc, []))
+            continue
+        for lhs, op, srcs, idx in shape.transfers:
+            # A name the design does not declare (a genvar: ``sync_q[g]``)
+            # is no run-time select.
+            known = frozenset(i for i in idx if not base_id(i).startswith(_UNRESOLVED))
+            into[lhs].append((op, srcs, known))
+    owned = sorted(
+        lhs for lhs in into if lhs not in barred and set(index.drivers.get(lhs, ())) <= group
+    )
+    stages: dict[str, int] = {}
+    grew = True
+    while grew:
+        grew = False
+        for lhs in owned:
+            if lhs in stages:
+                continue
+            ts = into[lhs]
+            srcs = frozenset().union(*(s for _op, s, _i in ts))
+            if any(op != "copy" or idx for op, _s, idx in ts) or not srcs <= {lhs, *stages}:
+                continue
+            stages[lhs] = max((stages[s] for s in srcs - {lhs}), default=0) + (
+                2 if lhs in srcs else 1
+            )
+            grew = True
+    # Only the stages of a chain that reaches two: a lone flop loading a
+    # constant beside a real synchronizer is no synchronizer itself.
+    feeds: dict[str, set[str]] = defaultdict(set)
+    for lhs in stages:
+        for _op, srcs, _idx in into[lhs]:
+            for src in srcs - {lhs}:
+                feeds[src].add(lhs)
+    reach: dict[str, int] = {}
+    for lhs in sorted(stages, key=lambda n: -stages[n]):  # downstream first
+        reach[lhs] = max([stages[lhs], *(reach[x] for x in feeds[lhs])])
+    return {lhs: n for lhs, n in stages.items() if reach[lhs] >= 2}

@@ -160,6 +160,12 @@ _FIXTURE_SETS = [
     # register, next to the #212 name/structure resets and the #213 depths.
     ["resets/apb_sync_reset.sv"],
     ["resets/apb_sync_reset.sv", "reset_domain_word.sv", "cdc_comb_depth.sv"],
+    # #225: reset-domain crossings — synchronized, raw, deep, after-sync,
+    # wrong-domain and per-instance synchronizers; next to the #213 reset
+    # depths, the #201 per-instance resets and the #180 expansion.
+    ["rdc/rdc_sync.sv"],
+    ["rdc/rdc_sync.sv", "cdc_comb_depth.sv", "multi_instance_reset_sync.sv"],
+    ["rdc/rdc_sync.sv", "multi_instance_reset.sv", "multi_instance_clock.sv"],
 ]
 
 
