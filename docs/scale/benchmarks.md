@@ -1015,11 +1015,12 @@ Per task, median of 4 repetitions:
   after, the second bridge pass for the count included.
 
   **Bit-select port actuals linked to their net (#224).** Same build and
-  benchmark; "before" is `main` at 186b198 (#226 and #227 merged). Constant
-  and genvar select actuals (`.q_o(irq_src_sync_q[s])`) are now directed
-  links in the CDC core; a crossing whose cone holds another recognized
-  FIFO's read data can be `async_fifo`; and each crossing is checked against
-  the assignment facts before it is classified.
+  benchmark; "before" is `main` at 233f431 (#223, #226 and #227 merged;
+  #223 changes no CDC figure here). Constant and genvar select actuals
+  (`.q_o(irq_src_sync_q[s])`) are now directed links in the CDC core; a
+  crossing whose cone holds another recognized FIFO's read data can be
+  `async_fifo`; and each crossing is checked against the assignment facts
+  before it is classified.
 
   | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
   |---|---|---|---|---|
