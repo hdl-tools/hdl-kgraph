@@ -114,8 +114,10 @@ the real clocks they connect (counts are per occurrence; `cdc_group_count`
 counts entries). `instances` lists a few distinct uses; when
 `instances_truncated` is `true` there are more, so do not count from it. Each entry's
 `synchronizer` says how it is synchronized (`n_flop`, `gray`, `handshake`) or
-`null`; review the `unsynchronized_count` crossings (`null` or the unsafe
-`multi_bit_n_flop`), which are listed first. `conditional` non-null marks an
+`null` with the reason in `why` (`logic_before_sync` names the glitch-prone
+driver in `via`; `logic_in_chain`, `no_synchronizer`, `unknown`); review the
+`unsynchronized_count` crossings (`null` or the unsafe `multi_bit_n_flop`),
+which are listed first. `conditional` non-null marks an
 `` `ifdef `` alternative kept with no defines; with `alternative` set, the
 selected branch synchronizes it and it is not counted.
 `protocols` lists the bus/handshake protocol each port group speaks (axi,

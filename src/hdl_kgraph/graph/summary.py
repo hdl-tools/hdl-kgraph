@@ -127,8 +127,9 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     times, and a FIFO used by ten testbenches ten times under ten clock names.
     Occurrences are merged when they are the same crossing of the design — the
     same signal, driver and reader process, the same domain pair, the same
-    synchronizer verdict (kind / stages / evidence), the same ``conditional``
-    mark and the same SDC verdict — and differ only in *where* they occur.
+    synchronizer verdict (kind / stages / evidence, or the reason for none,
+    #203), the same ``conditional`` mark and the same SDC verdict — and differ
+    only in *where* they occur.
 
     The domain pair of a per-instance crossing is named relative to its
     ``scope``, the module it occurs in (:class:`hdl_kgraph.graph.clocks.CrossingSites`):
@@ -148,7 +149,10 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     ``{"soc_top.cpu_gated_clk -> soc_top.core_clk": 12}`` — at most
     :data:`MAX_CLOCK_PAIRS` (``clock_pairs_truncated: true`` when more).
     ``confidence`` and the synchronizer's confidence are the lowest among the
-    occurrences.
+    occurrences. An entry with ``synchronizer: null`` also has ``why``, the
+    reason (:class:`hdl_kgraph.graph.synchronizers.Unsynchronized`) and, for
+    ``logic_before_sync``, ``via``: the qualified name of the process
+    between the launching register and the crossing (``timer.assign@230``).
     """
     groups: dict[str, list[dict[str, Any]]] = {}
     for s in suspects:
@@ -174,6 +178,7 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                 where,
                 s["declared_safe"],
                 None if sync is None else [sync["kind"], sync["stages"], sync["evidence"]],
+                s.get("unsynchronized"),
                 s.get("conditional"),
             ]
         )
@@ -200,6 +205,15 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
             "confidence": min(m["confidence"] for m in members),
             "declared_safe": first["declared_safe"],
             "synchronizer": sync,
+        }
+        # Why there is no synchronizer (#203), on null entries only: terse
+        # keys, ``via`` only when a process is named.
+        unsync = first.get("unsynchronized")
+        if unsync is not None:
+            entry["why"] = unsync["reason"]
+            if unsync.get("via") is not None:
+                entry["via"] = unsync["via"]
+        entry |= {
             "conditional": first.get("conditional"),
             "occurrence_count": len(members),
             "instances": instances,

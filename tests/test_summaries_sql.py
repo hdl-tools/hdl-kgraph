@@ -81,6 +81,10 @@ _FIXTURE_SETS = [
     ["cdc_reuse.sv", "cdc_reuse_extra.sv", "cdc_reuse_tb.sv"],
     ["cdc_reuse.sv", "cdc_reuse_tb_fifo.sv"],
     ["cdc_reuse.sv", "cdc_multi_top.sv", "cdc_branch_sync.sv"],
+    # #203: why a crossing is unsynchronized (logic before the synchronizer,
+    # a single flop), next to the other reason codes.
+    ["cdc_unsync_reason.sv"],
+    ["cdc_unsync_reason.sv", "sync_negative.sv", "cdc_branch_sync.sv", "cdc_reuse.sv"],
 ]
 
 

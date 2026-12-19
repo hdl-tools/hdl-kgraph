@@ -11,6 +11,17 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Unsynchronized CDC entries say why (#203).** An entry with
+  `synchronizer: null` now carries the reason in `why`: `logic_before_sync`
+  (logic or a mux between the launching register and the crossing, which can
+  glitch; `via` names the process, e.g. `timer.assign@230`, the `assign`
+  computing the net), `logic_in_chain` (the reader uses the net in logic, or
+  a first-stage flop feeds logic or fans out), `no_synchronizer` (no second stage) or `unknown`
+  (no register-transfer facts: an older IR, or VHDL). The same classifier
+  decides it on the NetworkX and SQL paths; `unsynchronized_count` is
+  unchanged. `query cdc` prints `UNSYNCHRONIZED(<reason>[: <process>])`. No
+  schema change: rebuild once for the reasons.
+
 - **Grouped CDC entries name the real clocks they connect (#196).** A crossing
   inside a shared module is reported with the module's own domain names
   (`cdc_gray_fifo` `wr_clk_i -> rd_clk_i`); each such scoped entry now also
