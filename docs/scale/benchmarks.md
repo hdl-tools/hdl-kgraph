@@ -836,9 +836,27 @@ Per task, median of 4 repetitions:
   same-pair entries they replace. `sw_rst_n` is the second entry of its
   group (`soc_top.tck_i -> soc_top.scan_clk_i: logic_before_sync`), and
   `timer_irq` with no defines the fourth of its, so with 43 groups for 50
-  slots they stay out. The issue's simulation of #216 (gated clock = its
-  source's domain) leaves 23 groups, which leaves more room; #216 is not
-  merged, so that combination is not measured here.
+  slots they stay out.
+
+  With #216 too (branch `claude/gated-clock-domain` at 5fccb0a, a gated
+  clock in its source's domain), merged with #215 in a scratch tree:
+
+  | | #215 + #216 | #215 + #216 + #217 |
+  |---|---|---|
+  | no defines: unsynchronized entries / groups | 118 / 23 | 118 / 23 |
+  | no defines: groups with a listed entry | 19 | **23** |
+  | no defines: listed of the five | 2 (`ext_irq`, `dft_scan_mode`) | **3** (not `timer_irq`, `sw_rst_n`) |
+  | no defines: clock-domains row, graph vs grep tokens | 17 231 vs 22 160 (+22.2%) | 17 675 vs 22 160 (+20.2%) |
+  | `-D SYNTHESIS`: unsynchronized entries / groups | 91 / 22 | 91 / 22 |
+  | `-D SYNTHESIS`: groups with a listed entry | 19 | **22** |
+  | `-D SYNTHESIS`: listed of the five | 2 (`ext_irq`, `dft_scan_mode`) | **all 5** |
+  | `-D SYNTHESIS`: clock-domains row, graph vs grep tokens | 16 617 vs 22 160 (+25.0%) | 17 086 vs 22 160 (+22.9%) |
+
+  With `-D SYNTHESIS` all five are listed, `ext_irq` and `timer_irq`
+  included. With no defines the `` `ifdef `` alternatives add entries:
+  `timer_irq` is the last of 30 in `soc_top.core_clk -> soc_top.cpu_core_clk:
+  logic_in_chain` and the fourth of 4 in its `logic_before_sync` group, and
+  `sw_rst_n` the third of 4 in its group.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
