@@ -109,6 +109,7 @@ def clock_summary_sql(
         summary.shape_alias_collapses(domain_objs, label),
         clocks.shape_instance_contexts(view, names.qual, names.name),
         ambiguous,
+        clocks.capped_count(index),
     )
 
 

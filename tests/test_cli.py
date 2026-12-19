@@ -192,6 +192,9 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
         # corpus has one, two_clock_process.sv.
         "ambiguous_process_count",
         "ambiguous_processes",
+        # Present only when the clock-network cap cut a crossing (#227): the
+        # corpus has cdc_comb_depth.sv's clock mux read as data two deep.
+        "clock_capped_count",
     }
     assert payload["ambiguous_process_count"] == 1
     # The project fixture copies the whole corpus. Its #176 repro
