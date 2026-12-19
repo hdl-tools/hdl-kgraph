@@ -23,7 +23,8 @@ Two things the table cannot convey, and which the sections say plainly:
 **localized query latency tracks the answer size, not the design size** (so it
 does not degrade as the graph grows), and **the graph loses on some questions** —
 `port-map` on hand-written RTL is cheaper to grep, and the clock-domains task is
-*slower* with the graph than without it. The offline figures are an upper bound
+no faster with the graph and costs more
+([re-measured 2026-12-19](#re-measured-2026-12-19-clock-domains-after-180-and-190)). The offline figures are an upper bound
 on the saving, not a prediction of it: a live agent greps far more cleverly than
 any scripted baseline.
 
@@ -530,7 +531,7 @@ Per task, median of 4 repetitions:
   `cdc_gray_fifo.wr_clk_i binds async_axi_fifo.{m,s}_clk_i` pair this issue was
   filed about. That converts a silent false negative into a visible gap; it
   does **not** recover the crossings, which still needs elaboration. The
-  −45.6% figure above predates the change and has not been re-measured, and
+  −45.6% figure above predates the change, and
   there is no reason to expect it to improve: removing a wrong answer is not
   the same as supplying a right one. Re-measure before quoting a new number.
 
@@ -547,9 +548,9 @@ Per task, median of 4 repetitions:
   --baseline-max-files 10`, the tier-1 `clock-domains` row goes from
   5 415 → **15 789** graph tokens against a 27 909-token grep baseline, i.e.
   **80.6% → 43.4%** saved. (The 401-token row in table A above predates the
-  #175/#176 payload changes.) **The live A/B −45.6% is not re-measured** —
-  it spends API budget — so no wall-clock improvement is claimed here;
-  re-run tier 3 before quoting one.
+  #175/#176 payload changes.) The live A/B was
+  [re-measured 2026-12-19](#re-measured-2026-12-19-clock-domains-after-180-and-190):
+  correct answers, no speedup.
 
   **The suspects are now classified by synchronizer (#190)** (see
   [analyses](../usage/analyses.md#caveats--reports-not-gates)). Same build
@@ -589,12 +590,70 @@ Per task, median of 4 repetitions:
   grows (each listed suspect carries its `synchronizer`), so classification
   does not make the answer cheaper; what it changes is that the capped list
   now leads with the 96 crossings worth reviewing and `unsynchronized_count`
-  says how many there are. The live A/B is not re-run (API budget).
+  says how many there are. The live A/B was
+  [re-measured 2026-12-19](#re-measured-2026-12-19-clock-domains-after-180-and-190).
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
 as a property of the task list first and the tool second.
+
+### Re-measured 2026-12-19: clock-domains after #180 and #190
+
+Claude Code 2.1.353, `claude-opus-5`, `--max-turns 12`,
+`claude_verilog_test@4f243795`. **Not comparable row by row with the table
+above:** the design has grown from 84 to 171 indexed HDL files, and
+`cdc_2ff_sync` is now `cdc_sync`, so that name was swapped in a copy of the task
+list. Regime A also needs `--exclude '.claude/**'` when the checkout holds agent
+worktrees, which are full copies of the RTL.
+
+**The clock-domains task**, hdl-kgraph at 5880313 (includes PRs #191 and #192),
+no defines, median (range) of 4 runs per arm:
+
+| | graph | no-graph | saved |
+|---|---|---|---|
+| wall clock | 51.7 s (37.7–59.4) | 49.3 s (33.7–56.1) | **-4.9%** |
+| billable tokens (in+out) | 3 851 | 3 589 | **-7.3%** |
+| cost (list price) | $0.72 | $0.40 | **-81%** |
+
+**The answers are now right, and the graph does not win.** All 4 graph runs kept
+`core_clk` and `cpu_core_clk` apart and reported crossings between them. Time
+and tokens are within the run-to-run spread; cost was higher for the graph in
+every pair. The 4 pairs come from two sessions on the same database: a usage
+limit stopped the first after one valid pair, so three more were run later.
+
+**A faster result was discarded because it was wrong.** The same task at 5e32142,
+before #192, measured +63.3% wall clock and +64.3% tokens. All 4 of those graph
+answers merged the two clocks, because a testbench tying both clock ports of
+`soc_mbist` to one net leaked into `soc_top`. This tier measures cost only, so
+read the answers before quoting a saving.
+
+What the fix changed on this design, `tb/` included:
+
+| | 5e32142 | 5880313 | 5880313, `-D SYNTHESIS` |
+|---|---|---|---|
+| `core_clk` / `cpu_core_clk` | **merged** | separate | separate |
+| suspects on `cpu_iso_clamp_q` | 0 | 8 | 4 |
+| suspects / distinct sites | 154 / 51 | 610 / 57 | 270 / 33 |
+| `unsynchronized_count` | n/a | 407 | 67 |
+| tier-1 graph tokens (grep: 22 160) | 13 024 | 25 987 | 22 402 |
+| tier-1 saved | 41.2% | **-17.3%** | -1.1% |
+
+The output grew because four tops instantiate `soc_top` and every crossing is
+listed once per top; #193 tracks grouping them. `-D SYNTHESIS` drops the
+simulation-only `cdc_sync` branch, but it also turns off both-branches mode, so
+code behind other undefined names (here `SRAM_SKY130`) is no longer indexed. The
+live A/B was not run with it.
+
+**The other three tasks**, measured once at 5e32142, median of 4 runs per arm:
+
+| task | graph wall | grep wall | time | tokens | cost |
+|---|---|---|---|---|---|
+| who instantiates `cdc_sync` | 11.8 s | 27.2 s | **+56.4%** | +54.3% | +34.1% |
+| impact of changing `apb4_register_bank` | 12.7 s | 33.6 s | **+62.1%** | +63.4% | +50.4% |
+| ports/params of `apb4_register_bank` | 16.5 s | 14.8 s | **-11.4%** | -17.0% | -21.3% |
+
+No four-task headline is given, because the rows come from two versions.
 
 ### Reliability: 2 of 16 graph runs lost their MCP server
 
@@ -608,9 +667,14 @@ That is a ~12% transient failure rate on MCP server startup under repeated
 back-to-back spawns, worth knowing before wiring the server into a workflow.
 The `who-instantiates` medians above therefore rest on n=2, not n=4.
 
-**Follow-up (#181): startup measured in isolation.** The live A/B was *not*
-re-run (it spends API budget), so whether the 2/16 is gone is unmeasured. What
-was measured is the server itself: a script spawns `hdl-kgraph serve --mcp`
+**Live re-run after #181: 0 of 23.** Every graph run on 2026-12-19 reported the
+server `connected` (16 in the four-task run, 7 in the clock-domains re-runs,
+three of which then stopped on an account usage limit). At the old ~12% rate, 23
+clean runs would still happen by chance about 1 time in 19, so this is strong
+evidence rather than proof.
+
+**Follow-up (#181): startup measured in isolation.** This measures the server
+itself: a script spawns `hdl-kgraph serve --mcp`
 over stdio, sends raw JSON-RPC `initialize` + `tools/list`, and records the time
 from process start to the tool list and any failure. Linux container, 4 cores,
 the fixture-corpus database, `main` before the fix vs. the #181 branch:
