@@ -568,6 +568,44 @@ That is a ~12% transient failure rate on MCP server startup under repeated
 back-to-back spawns, worth knowing before wiring the server into a workflow.
 The `who-instantiates` medians above therefore rest on n=2, not n=4.
 
+**Follow-up (#181): startup measured in isolation.** The live A/B was *not*
+re-run (it spends API budget), so whether the 2/16 is gone is unmeasured. What
+was measured is the server itself: a script spawns `hdl-kgraph serve --mcp`
+over stdio, sends raw JSON-RPC `initialize` + `tools/list`, and records the time
+from process start to the tool list and any failure. Linux container, 4 cores,
+the fixture-corpus database, `main` before the fix vs. the #181 branch:
+
+| Scenario | before p50 / p95 | after p50 / p95 | failures before → after |
+|---|---|---|---|
+| 100 sequential spawns | 950 / 1131 ms | 839 / 1127 ms | 0/100 → 0/100 |
+| 64 spawns, 8 at a time | 2146 / 2530 ms | 1830 / 2289 ms | 0/64 → 0/64 |
+| PyPI unreachable, 10 sequential | 3023 / 3099 ms | 848 / 960 ms | 0/10 → 0/10 |
+| PyPI unreachable, 16 spawns, 8 at a time | 4116 / 4846 ms | 2186 / 3409 ms | 0/16 → 0/16 |
+| database locked by a writer at startup | stalls 5 s, then exits (traceback) | 805 ms handshake; tool call reports "busy … retry shortly" | 1/1 → 0/1 |
+| `--db` not built yet | exits before the handshake | handshake; tool call reports "not found" | 1/1 → 0/1 |
+
+("PyPI unreachable": a local proxy that accepts and never answers, with a cold
+fastmcp cache.) No handshake failure reproduced in the normal case, so the
+original ~12% is **not reproduced locally**. What the measurements do show:
+
+- **fastmcp's banner ran a blocking PyPI update check before the stdio
+  transport started** — +2.2 s per spawn when PyPI is unreachable (a failed
+  check caches nothing, so *every* spawn pays it), otherwise once per 12 h.
+  `serve` now turns the banner and the check off.
+- **Startup touched the database.** A schema check before the handshake
+  turned a locked database into a 5 s stall and a crash, and a missing one
+  into an exit. Both are now tool errors on a running server.
+- **The CLI imported networkx and the build pipeline before serving** (~0.15 s
+  of the ~0.95 s). Subcommands now load lazily and the server defers the graph
+  stack to the first call. What remains (~0.6 s) is importing fastmcp/mcp.
+
+Remaining hypotheses for the live 2/16: Claude Code starts MCP servers alongside
+the session, and a server still connecting when the session's `init` event is
+emitted shows as not `connected` — a ~1 s handshake made slower by CPU
+contention or a cold update check would race that. Tier 3 now records the
+status Claude Code reported (`pending` vs `failed`) in the rejected run's note,
+so the next live run can tell a slow start from a crash.
+
 ### Tier 1 overstates what a live agent actually saves
 
 This is the most important number in this document. Tier 1 puts the saving at

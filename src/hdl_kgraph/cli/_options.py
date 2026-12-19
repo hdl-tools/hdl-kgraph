@@ -7,7 +7,7 @@ from pathlib import Path
 
 import click
 
-from hdl_kgraph.cli._common import CliError
+from hdl_kgraph.cli._base import CliError, _db_option
 from hdl_kgraph.config import (
     BuildConfig,
     BuildOptions,
@@ -16,14 +16,6 @@ from hdl_kgraph.config import (
     resolve_build_options,
 )
 from hdl_kgraph.discovery import DEFAULT_MAX_FILE_SIZE_KB
-
-_db_option = click.option(
-    "--db",
-    "db_path",
-    type=click.Path(path_type=Path),
-    default=None,
-    help="Path to the graph database (default: nearest .hdl-kgraph/graph.db).",
-)
 
 _json_option = click.option(
     "--json", "as_json", is_flag=True, help="Emit JSON instead of the text report."
