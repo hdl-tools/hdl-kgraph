@@ -866,55 +866,32 @@ Per task, median of 4 repetitions:
   (API budget).
 
   **A cut CDC list keeps every kind of crossing (#217).** Same build and
-  benchmark; "main" is a6f7b36, "#215" is PR #215 at 2fdfde6 (CDC through
-  any depth of logic, #213), each without and with this change. Groups are
-  the (clock pair, `why`) groups of the unsynchronized entries.
+  benchmark; "main" is ca565e6 (#216 and #218 merged), "#215" is PR #215 at
+  2fdfde6 (CDC through any depth of logic, #213) merged with that `main` in
+  a scratch tree, each without and with this change. Groups are the
+  (clock pair, `why`) groups of the unsynchronized entries.
 
   | | main | main + #217 | #215 | #215 + #217 |
   |---|---|---|---|---|
-  | no defines: unsynchronized entries / groups | 29 / 17 | 29 / 17 | 297 / 43 | 297 / 43 |
-  | no defines: groups with a listed entry | 17 | 17 | 14 | **43** |
-  | no defines: listed of `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n`, `dft_scan_mode` | 4 (not `ext_irq`) | 4 (not `ext_irq`) | 0 | **3** (not `timer_irq`, `sw_rst_n`) |
-  | no defines: clock-domains row, graph vs grep tokens | 19 282 vs 22 160 (+13.0%) | 19 310 vs 22 160 (+12.9%) | 16 758 vs 22 160 (+24.4%) | 18 108 vs 22 160 (+18.3%) |
-  | `-D SYNTHESIS`: unsynchronized entries / groups | 15 / 10 | 15 / 10 | 231 / 29 | 231 / 29 |
-  | `-D SYNTHESIS`: groups with a listed entry | 10 | 10 | 10 | **29** |
-  | `-D SYNTHESIS`: listed of the five | 4 (not `ext_irq`) | 4 (not `ext_irq`) | 0 | **4** (not `sw_rst_n`) |
-  | `-D SYNTHESIS`: clock-domains row, graph vs grep tokens | 13 584 vs 22 160 (+38.7%) | 13 584 vs 22 160 (+38.7%) | 16 116 vs 22 160 (+27.3%) | 17 353 vs 22 160 (+21.7%) |
+  | no defines: unsynchronized entries / groups | 16 / 10 | 16 / 10 | 89 / 22 | 89 / 22 |
+  | no defines: groups with a listed entry | 10 | 10 | 20 | **22** |
+  | no defines: listed of `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n`, `dft_scan_mode` | 4 (not `ext_irq`) | 4 (not `ext_irq`) | 2 (`ext_irq`, `dft_scan_mode`) | **4** (not `sw_rst_n`) |
+  | no defines: clock-domains row, graph vs grep tokens | 17 315 vs 22 160 (+21.9%) | 17 315 vs 22 160 (+21.9%) | 17 621 vs 22 160 (+20.5%) | 17 621 vs 22 160 (+20.5%) |
+  | `-D SYNTHESIS`: unsynchronized entries / groups | 14 / 9 | 14 / 9 | 74 / 20 | 74 / 20 |
+  | `-D SYNTHESIS`: groups with a listed entry | 9 | 9 | 19 | **20** |
+  | `-D SYNTHESIS`: listed of the five | 4 (not `ext_irq`) | 4 (not `ext_irq`) | 2 (`ext_irq`, `dft_scan_mode`) | **all 5** |
+  | `-D SYNTHESIS`: clock-domains row, graph vs grep tokens | 13 374 vs 22 160 (+39.6%) | 13 374 vs 22 160 (+39.6%) | 16 940 vs 22 160 (+23.6%) | 16 945 vs 22 160 (+23.5%) |
 
-  On `main` with `-D SYNTHESIS` the list is not cut and the payload is
-  byte-identical. With no defines `main` lists 50 of 54 entries; the cut
-  falls among the not-counted `` `ifdef `` alternatives, where one entry is
-  swapped for another of a different group (+28 tokens) and nothing is added
-  (`cdc_suspects_omitted` breaks down unsynchronized entries only). With #215
-  the list is cut inside the unsynchronized tier: every one of its 43 / 29
-  groups now has an entry listed, `ext_irq` appears, and
-  `cdc_suspects_omitted` (30 / 21 groups) says what is left. That costs
-  1 350 / 1 237 tokens over #215 alone: the omitted map, and the entries of
-  many small groups carry more `clock_pairs` and `instances` than the 50
-  same-pair entries they replace. `sw_rst_n` is the second entry of its
-  group (`soc_top.tck_i -> soc_top.scan_clk_i: logic_before_sync`), and
-  `timer_irq` with no defines the fourth of its, so with 43 groups for 50
-  slots they stay out.
-
-  With #216 too (branch `claude/gated-clock-domain` at 5fccb0a, a gated
-  clock in its source's domain), merged with #215 in a scratch tree:
-
-  | | #215 + #216 | #215 + #216 + #217 |
-  |---|---|---|
-  | no defines: unsynchronized entries / groups | 118 / 23 | 118 / 23 |
-  | no defines: groups with a listed entry | 19 | **23** |
-  | no defines: listed of the five | 2 (`ext_irq`, `dft_scan_mode`) | **3** (not `timer_irq`, `sw_rst_n`) |
-  | no defines: clock-domains row, graph vs grep tokens | 17 231 vs 22 160 (+22.2%) | 17 675 vs 22 160 (+20.2%) |
-  | `-D SYNTHESIS`: unsynchronized entries / groups | 91 / 22 | 91 / 22 |
-  | `-D SYNTHESIS`: groups with a listed entry | 19 | **22** |
-  | `-D SYNTHESIS`: listed of the five | 2 (`ext_irq`, `dft_scan_mode`) | **all 5** |
-  | `-D SYNTHESIS`: clock-domains row, graph vs grep tokens | 16 617 vs 22 160 (+25.0%) | 17 086 vs 22 160 (+22.9%) |
-
-  With `-D SYNTHESIS` all five are listed, `ext_irq` and `timer_irq`
-  included. With no defines the `` `ifdef `` alternatives add entries:
-  `timer_irq` is the last of 30 in `soc_top.core_clk -> soc_top.cpu_core_clk:
-  logic_in_chain` and the fourth of 4 in its `logic_before_sync` group, and
-  `sw_rst_n` the third of 4 in its group.
+  On `main` neither list is cut (42 and 29 entries), so the payload is
+  byte-identical. With #215 the list is cut inside the unsynchronized tier:
+  every group now has an entry listed, and `cdc_suspects_omitted` (9 / 5
+  groups, 39 / 24 entries) says what is left, for +0 / +5 tokens. With
+  `-D SYNTHESIS` all five crossings are listed, `ext_irq` and `timer_irq`
+  included. With no defines `sw_rst_n` is the third of 4 entries in
+  `soc_top.tck_i -> soc_top.scan_clk_i: logic_before_sync`, so with 22 groups
+  for 50 slots it stays out (its group is counted in the omitted map). On the
+  earlier `main` a6f7b36 (before #216), whose no-defines list was cut among
+  the not-counted alternatives, the change cost 28 tokens there.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
