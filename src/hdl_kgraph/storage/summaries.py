@@ -821,6 +821,7 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.RESETS)),
     )
     facts = _SqlSyncFacts(conn, index, raw)
+    raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id)
     syncs, unsyncs = synchronizers.classify_with_reasons(index, raw, facts, clocks.base_id)
     branches = synchronizers.branch_alternatives(raw, syncs, facts, clocks.base_id)
     # Attrs are needed only for the suspect signal (name/file/line) and the

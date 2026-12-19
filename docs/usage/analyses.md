@@ -181,7 +181,17 @@ graphml|gexf|json`).
   by a name the design does not declare (which bit is driven is not known
   statically), a VHDL `x(i)` actual, and any link touching a clock or reset
   net — `.clk(clks[0])` and `.clk(clks[1])` stay two domains, and the reset
-  tree and `subsystems` are unchanged. The link's confidence is the
+  tree and `subsystems` are unchanged. A combinational process hands the
+  domains it reads to every net it drives, so before a crossing is
+  classified its net is traced back through the assignments themselves
+  (each assignment's data and index names, the process's conditions, and
+  any read no assignment names): a crossing no assignment chain links to a
+  register of its launch domain is not a crossing and is dropped — an AXI
+  crossbar's `awvalid`, assigned from the crossbar's own state in the
+  process that also routes the FIFOs' write data, is no crossing from the
+  CPU clock — and the launcher is the nearest register of that domain on
+  such a chain. A cone through a process without assignment facts (VHDL, an
+  old IR) is kept as reported. The link's confidence is the
   connection's (0.6 when the select names a genvar, as for any
   multi-identifier actual). Through a link the synchronizer's width is judged
   on the net it reads, not on the source bus, so a bit of a bus synchronized

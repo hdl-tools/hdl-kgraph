@@ -989,15 +989,16 @@ Per task, median of 4 repetitions:
   benchmark; "before" is `main` at 186b198 (#226 and #227 merged). Constant
   and genvar select actuals (`.q_o(irq_src_sync_q[s])`) are now directed
   links in the CDC core; a crossing whose cone holds another recognized
-  FIFO's read data can be `async_fifo`.
+  FIFO's read data can be `async_fifo`; and each crossing is checked against
+  the assignment facts before it is classified.
 
   | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
   |---|---|---|---|---|
-  | `cdc_suspect_count` / `unsynchronized_count` | 799 / 233 | 1 307 / 432 | 449 / 167 | 847 / 292 |
-  | `cdc_group_count` / `unsynchronized_group_count` | 133 / 78 | 281 / 144 | 94 / 63 | 212 / 109 |
-  | `cdc_site_count` / `clock_capped_count` | 108 / 32 | 235 / 42 | 74 / 32 | 178 / 42 |
+  | `cdc_suspect_count` / `unsynchronized_count` | 799 / 233 | 1 191 / 312 | 449 / 167 | 771 / 212 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 133 / 78 | 253 / 115 | 94 / 63 | 193 / 89 |
+  | `cdc_site_count` / `clock_capped_count` | 108 / 32 | 207 / 42 | 74 / 32 | 159 / 42 |
   | domain entries | 65 | 65 | 67 | 67 |
-  | clock-domains row, graph vs grep tokens | 17 381 vs 22 160 (+21.6%) | **17 084** vs 22 160 (**+22.9%**) | 16 605 vs 22 160 (+25.1%) | **16 451** vs 22 160 (**+25.8%**) |
+  | clock-domains row, graph vs grep tokens | 17 381 vs 22 160 (+21.6%) | **17 133** vs 22 160 (**+22.7%**) | 16 605 vs 22 160 (+25.1%) | **16 382** vs 22 160 (**+26.1%**) |
 
   `interrupt_controller.irq_src_sync_q` had no driver; it is now driven by
   the `cdc_sync` outputs of its generate loop and in `soc_top.core_clk` (the
@@ -1005,28 +1006,74 @@ Per task, median of 4 repetitions:
   0.6, the genvar-select connection's). `ext_irq`'s entries are unchanged —
   still `core_clk -> cpu_core_clk`, `logic_before_sync` via
   `interrupt_controller.assign@158`, launched by `apb4_register_bank`: that
-  path is 0.8, so it stays the strongest of the two now known. No crossing
-  reported before is lost; two change reason only (`nexys_video_top`'s
-  `spi_cs_n_o` / `spi_mosi_o`, one pad register read by several `OBUF`
-  links: `no_synchronizer` → `logic_in_chain`). Of the 510 / 400 new
-  suspects, 412 / 344 are launched by the CPU AXI bridge's FIFO memories
-  (`cdc_gray_fifo.mem_q`), whose outputs reach the crossbar through constant
-  selects (`.m_awaddr_o(xbar_m_awaddr[0])`): 296 / 268 are `async_fifo` (184
-  / 184 of those only because the cone may hold the other FIFOs' read data;
-  without that the unsynchronized counts would be 616 / 476; on `main` it
-  changes nothing), and the other 116 / 76 reach the SRAM collars and
-  controllers through logic the FIFO cone rules do not follow (no assignment
-  facts on the path, so they stay `logic_in_chain`). The rest: 52 / 36 of
-  `ecp5_timing_harness` (its input register feeding the SoC through
-  `soc_in[...]`), 39 / 13 `mbist_status_sync` bits (each through its own
-  `cdc_sync`, after the status mux: `logic_before_sync`), and 7 single ones.
-  The listed entries lose `timer_irq` and `sw_rst_n` with no defines and
-  `sw_rst_n` with `-D SYNTHESIS` (21 / 18 omitted groups now compete for the
-  50 entries); `ext_irq`, `soft_rst_q` and `dft_scan_mode` stay listed. A
-  union of the select actuals instead — the first attempt, on c88df37 —
-  gave 1 565 / 888 with no defines: `ecp5_timing_harness` binds every output
-  of the SoC to one bus `soc_out`, which merged all of them inside the SoC.
-  The reset tree (365 / 306 groups) and `subsystems` are byte-identical.
+  path is 0.8, so it stays the strongest of the two now known.
+
+  The links first gave 1 307 / 432 and 847 / 292. 116 / 76 of those were
+  launched by the CPU AXI bridge's FIFO memories (`cdc_gray_fifo.mem_q`)
+  and read by the crossbar, the SRAM controller, the boot ROM and the SRAM
+  macros as `logic_in_chain`: `bus_mem_awvalid`, `xbar_s_wvalid`,
+  `xbar_s_bready`, the SRAM `addr0` / `csb0` / `web0`. None is a crossing.
+  The crossbar's write engine is one `always_comb` that routes the masters'
+  write data (`_s_wdata = m_wdata[wsel]`) and drives `_s_awvalid` from its
+  own `wstate` alone; the process-grained bridge handed `awvalid` the domain
+  of every FIFO behind `m_wdata`, and the D-cache's SRAM address likewise
+  "inherited" the read-response FIFO through the cache's `always_comb`.
+  Traced through the assignments, none of the 116 / 76 reaches a register
+  of the CPU clock. The check drops them, gives the crossbar's
+  `aw_unmapped` (4) the AW FIFO instead of the AR FIFO as launcher (now
+  `async_fifo`), and on `main` drops 4 crossings of the same kind
+  (`crypto_accel.hw_wen_i` from `jtag_tap`: the bank's write enables come
+  from the cores' done flags and the wipe pulse, only the write data from
+  the scan path). 2 of 973 (1 of 736) crossing nets pass a process without
+  assignment facts and stay as reported. The check takes about 0.1 s.
+
+  Of the 398 / 328 new suspects, 313 / 277 are not counted as
+  unsynchronized: `async_fifo` (the FIFOs' read data through the crossbar
+  into the slaves, DMA and GPU masters), 5 `n_flop`, and 4 `ifdef`-guarded
+  ones with no defines. The 85 / 51 counted ones (the counted total rises
+  by 79 / 45: 4 crypto crossings go, and 2 `nexys_video_top` pad outputs,
+  `spi_cs_n_o` / `spi_mosi_o`, change reason only, `no_synchronizer` →
+  `logic_in_chain`), all real:
+
+  * 44 / 36 from `ecp5_timing_harness`, the FPGA timing wrapper. One shift
+    register on `clk_i` (`in_sr`) drives every SoC input through bit
+    selects, and every output lands in one bus (`soc_out`) registered on
+    `clk_i`; the wrapper's own header says these are real cross-domain
+    paths in its netlist. They are `scan_mode_i` / `scan_rst_ni` through
+    the DFT reset muxes into the CPU-clock AXI FIFO pointers and
+    `cpu_iso_clamp` (static in function mode: case analysis, #222), the
+    APB inputs into `apb_cdc_bridge` (`no_synchronizer` for address and
+    data: the bridge's handshake is not recognized), `tdi_i` / `tms_i` into
+    the TAP, `gpio_in_i` into its 32-bit `cdc_sync` (`multi_bit_n_flop`),
+    and 5 launch domains into `soc_out`. All bits of `in_sr` are one
+    register in one domain, so linking the whole net instead of each bit
+    changes no launcher; the links run the right way (into each input
+    formal, out of each output formal).
+  * 39 / 13 from `mbist_ctrl` into `mbist_status_sync`, which puts each
+    bit of the 69-bit status through its own `cdc_sync`
+    (`.d_i(status_i[gb])`). 13 / 13 are `logic_before_sync`, one per
+    status block and top. The bus is decoded logic in part: `st_done =
+    (st_q == S_DONE)`, `st_busy`, `|fail_q` and the `cfg_rd_sel` muxes of
+    the failure records reach the synchronizers combinationally. The
+    module's own rule asks for flop outputs or `rd_sel` selects. A per-bit
+    view would clear the plain flop bits (`mask_q`, `fail_pad`,
+    `cfg_err_q`) but not the decoded `done` / `busy` bits, and the report
+    is per `cdc_sync` context, not per bit, so the verdict would be the
+    same. The other 26 with no defines are the simulation-only random-delay
+    model inside `cdc_sync` (`stage0_d`, `d_prev_q`, under `SIMULATION`),
+    reported for every other `cdc_sync` on `main` already.
+  * 2: the `nexys_video_top` reason changes above.
+
+  The listed entries keep `ext_irq`, `soft_rst_q` and `dft_scan_mode` in
+  both modes; with `-D SYNTHESIS`, `timer_irq` and `sw_rst_n` are listed
+  again (39 omitted groups). With no defines they are not (65 omitted
+  groups): the list is cut at 50 in the established order, and new real
+  entries (`d_i`, the harness's `soc_out`) sort before them; their groups
+  are counted in `cdc_suspects_omitted`. A union of the select actuals
+  instead — the first attempt, on c88df37 — gave 1 565 / 888 with no
+  defines: `ecp5_timing_harness` binds every output of the SoC to one bus
+  `soc_out`, which merged all of them inside the SoC. The reset tree
+  (365 / 306 groups) and `subsystems` are byte-identical.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%

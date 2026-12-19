@@ -75,12 +75,19 @@ the major version, and schema changes ship with a migration.
   (`x[sel_q]`), VHDL `x(i)` and links onto clock or reset nets are not
   followed; the reset tree and `subsystems` are unchanged. Through a link a
   synchronizer's width is judged on the net it reads. Logic combining the
-  read data of several recognized async FIFOs is now `async_fifo` too. On
-  `claude_verilog_test`, `interrupt_controller.irq_src_sync_q` is driven and
-  in `core_clk`; `cdc_suspect_count` / `unsynchronized_count` go 799 / 233 →
-  1 307 / 432 (no defines) and 449 / 167 → 847 / 292 (`-D SYNTHESIS`), mostly
-  the CPU AXI bridge's FIFO data now reaching the crossbar (`async_fifo` for
-  296 / 268); see `docs/scale/benchmarks.md`. The parser records
+  read data of several recognized async FIFOs is now `async_fifo` too. A
+  crossing is checked against the assignment facts before it is classified:
+  one whose net no assignment chain links to a register of its launch domain
+  (a net a combinational process assigns from other inputs than the ones
+  carrying that domain) is dropped, and the launcher is the nearest register
+  on such a chain. On `claude_verilog_test`,
+  `interrupt_controller.irq_src_sync_q` is driven and in `core_clk`;
+  `cdc_suspect_count` / `unsynchronized_count` go 799 / 233 → 1 191 / 312 (no
+  defines) and 449 / 167 → 771 / 212 (`-D SYNTHESIS`), mostly the CPU AXI
+  bridge's FIFO data now reaching the crossbar (`async_fifo`); the new
+  unsynchronized ones are the ECP5 timing harness's input shift register
+  reaching the SoC and the MBIST status bits decoded before their
+  synchronizers; see `docs/scale/benchmarks.md`. The parser records
   `genvars` on CONNECTS refs; no schema change: rebuild once.
 
 - **A clock gated from one source clock shares that source's domain

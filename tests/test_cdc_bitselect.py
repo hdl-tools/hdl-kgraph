@@ -15,7 +15,7 @@ from hdl_kgraph.graph import clocks
 from hdl_kgraph.graph.builder import build_graph
 from hdl_kgraph.graph.synchronizers import Synchronizer, is_unsynchronized
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
-from hdl_kgraph.schema import EdgeKind
+from hdl_kgraph.schema import EdgeKind, NodeKind
 
 N_FLOP = Synchronizer("n_flop", 2, 1.0, "structure")
 FIFO = Synchronizer("async_fifo", None, 1.0, "structure")
@@ -170,3 +170,24 @@ def test_combined_read_data_of_two_fifos(fixtures_dir: Path) -> None:
     assert not [s for s in suspects if is_unsynchronized(s.synchronizer) or s.synchronizer is None]
     assert {s.synchronizer for s in suspects if "rdata" in s.signal_id} == {FIFO}
     assert N_FLOP not in {s.synchronizer for s in suspects}
+
+
+def test_assignments_refute_a_process_grained_launch(fixtures_dir: Path) -> None:
+    """The bridge hands every read domain to every driven net of a process; the
+    assignment facts drop the net no assignment links to the other domain and
+    name the register that does launch a net (an AXI crossbar's `awvalid`
+    beside its `wdata`, once bit-select links expose the FIFOs' data)."""
+    rows = {r[0]: r for r in _rows(fixtures_dir, "bitsel_refine.sv")}
+    assert "signal:br_refine.out_ctl" not in rows  # assigned from st_q alone
+    assert rows["signal:br_refine.out_dat"][1] == "process:br_refine.always@16"  # a_q
+    assert rows["signal:br_refine.out_c"][1] == "process:br_refine.always@19"  # c_q
+
+
+def test_refinement_keeps_a_crossing_without_facts(fixtures_dir: Path) -> None:
+    """A process without assignment facts (a stale IR, VHDL) proves nothing."""
+    g = _graph(fixtures_dir, "bitsel_refine.sv")
+    for _n, data in g.nodes(data=True):
+        if data["kind"] is NodeKind.PROCESS and "out_ctl" in str(data["attrs"].get("assigns")):
+            del data["attrs"]["assigns"]
+    signals = {s.signal_id.rsplit("::", 1)[-1] for s in clocks.cdc_suspects(g)}
+    assert "signal:br_refine.out_ctl" in signals

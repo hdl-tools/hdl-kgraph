@@ -47,7 +47,11 @@ Everything here is name-level and evidence-scored — no elaboration:
   by the reset view, the collapse detection or the instance confidences. A
   dynamic select (a run-time index, or a name the design does not declare)
   is not followed: which bit it drives is not known statically. VHDL
-  ``x(i)`` actuals are not recognized.
+  ``x(i)`` actuals are not recognized. Links let a FIFO's read data reach
+  the processes that also drive a crossbar's or a controller's own control,
+  and the process-grained bridge would hand that control the FIFO's write
+  domain: :func:`hdl_kgraph.graph.synchronizers.refine_crossings` checks each
+  crossing against the assignment facts before it is classified.
 * **Domains.** A domain is the alias-root of a CLOCKED_BY target. A process
   belongs to the unique domain its CLOCKED_BY edges name (multi-domain
   processes are skipped as ambiguous); a signal belongs to the domains of
@@ -2564,6 +2568,7 @@ def cdc_report(
     facts = synchronizers.MappingFacts(
         lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
     )
+    crossings = synchronizers.refine_crossings(index, crossings, facts, base_id)
     syncs, unsyncs = synchronizers.classify_with_reasons(index, crossings, facts, base_id)
     branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     sites = CrossingSites(view, qual_of, name_of, tops)
