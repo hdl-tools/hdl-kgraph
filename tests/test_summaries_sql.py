@@ -181,6 +181,18 @@ _FIXTURE_SETS = [
     ["rdc/rdc_sync.sv", "multi_instance_reset.sv", "multi_instance_clock.sv"],
     # ... and a scan reset mux whose select an SDC case analysis ties (#222).
     ["rdc/rdc_scan.sv", "rdc/rdc_scan.sdc", "rdc/rdc_sync.sv"],
+    # #239: gate primitives, task outputs and subroutine bodies as drivers and
+    # readers (and their same-domain negatives), resets through them, next to
+    # the #224 select links, the #216 gated clocks and the #213 depths.
+    ["gate_task/gate_task.sv", "gate_task/gate_task_neg.sv"],
+    ["gate_task/gate_task_more.sv", "gate_task/gate_task_reset.sv", "cdc_comb_depth.sv"],
+    [
+        "gate_task/gate_task.sv",
+        "gate_task/gate_task_reset.sv",
+        "bitselect/bitsel_sync.sv",
+        "clocks/clock_gated.sv",
+        "rdc/rdc_sync.sv",
+    ],
 ]
 
 

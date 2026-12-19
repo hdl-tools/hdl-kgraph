@@ -275,3 +275,17 @@ hide what #224 adds, never change what was reported before, so
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; run one full `build` to
 pick up the genvar selects in files `update` does not re-parse.
 
+### Gate primitives and subroutine calls need no bump (#239)
+
+#239 adds pass-1 facts only: a `PROCESS` per gate or switch primitive
+(`attrs["style"] = "gate"`, with DRIVES/READS refs and the #190/#198/#216
+attrs of the equivalent `assign`), and DRIVES/READS refs (`role: "call"`)
+plus assignment facts for the calls a process makes to the subroutines its
+unit declares. No table, column or IR encoding changed. An older IR blob
+lacks them, and the graph then has the pre-#239 edges — the missing drivers
+and readers the issue describes — so a stale blob can only under-report a
+crossing that also went unreported before. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put; `update` re-parses the files that changed, and
+one full `build` picks up the rest. Every new fact is computed from one
+file's parse (a subroutine is followed only when the calling unit, or a
+package in the same file, declares it), so `update` and `build` agree.

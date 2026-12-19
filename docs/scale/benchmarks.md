@@ -1233,6 +1233,30 @@ Per task, median of 4 repetitions:
   build (no defines: 8.1 s vs 6.6 s; it builds a second alias view, with
   the reset targets as roots, and walks every async reset). The SQL fallback is byte-identical on every database above.
 
+  **Gate primitives, task outputs and subroutine bodies (#239).** Same build
+  and benchmark; "main" is 2f899ae (#225 merged). The SoC has no gate
+  primitives and three files with tasks; the only new edges are five READS
+  from `sram_fi_core.always@167`, the cocotb SRAM fault-injection model,
+  of the signals its `rd()` function and `wr()` task read (`mem`, `tw`,
+  `fi_a_bit`, `fi_dir`, `fi_ret_t`) — all in that block's own `negedge clk0`
+  domain or set by cocotb, so no crossing. The `clock_domains` payload is
+  byte-identical to main's in both modes, as are `ext_irq`, `timer_irq`,
+  `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` (listed as before).
+
+  | | main, no defines | branch, no defines | main, `-D SYNTHESIS` | branch, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 | 1 191 / 312 | 771 / 212 | 771 / 212 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 253 / 115 | 253 / 115 | 193 / 89 | 193 / 89 |
+  | `rdc_count` / `rdc_flop_count` | 11 / 43 | 11 / 43 | 11 / 42 | 11 / 42 |
+  | edges (gate processes) | 31 419 | 31 424 (0) | 30 299 | 30 304 (0) |
+  | clock-domains row, graph vs grep tokens | 18 607 vs 22 160 (+16.0%) | 18 607 (+16.0%) | 17 856 (+19.4%) | 17 856 (+19.4%) |
+
+  A first cut read every free name in a subroutine body, so a function
+  comparing against a package constant (`AXI_RESP_SLVERR` in
+  `axi4_to_axilite`, `SRAM_BASE` in `sram_controller`) made four
+  unresolved signal stubs; only the unit's own ports, nets and variables
+  are followed now.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

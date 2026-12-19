@@ -1483,3 +1483,55 @@ def test_incremental_matches_full_reset_domain_crossings(
     assert incremental == _clock_summary(tmp_path)
     entries = json.loads(incremental or "{}").get("rdc_crossings", [])
     assert {n.split(".")[0] for e in entries for n in e["launchers"]} == launchers
+
+
+# -- #239: gate primitives, task outputs and subroutine bodies, on update ------
+
+
+def _split_gate_task(fixtures_dir: Path, root: Path) -> None:
+    """gate_task.sv with its gate modules and its call modules in two files."""
+    text = (fixtures_dir / "gate_task" / "gate_task.sv").read_text()
+    start = text.index("module gt_task(")
+    (root / "gates.sv").write_text(text[:start])
+    (root / "calls.sv").write_text(text[start:])
+
+
+def _edit_function_reads_m(p: Path) -> None:
+    _replace(p, "calls.sv", "return a ^ 8'h5a;", "return m ^ 8'h5a;")
+
+
+def _edit_task_fed_from_m(p: Path) -> None:
+    _replace(p, "calls.sv", "tk(a, x);", "tk(m, x);")
+
+
+def _edit_gate_fed_from_m(p: Path) -> None:
+    _replace(p, "gates.sv", "and u1(x, a, m);", "and u1(x, m, m);")
+
+
+def _edit_gate_to_assign(p: Path) -> None:
+    _replace(p, "gates.sv", "and u1(x, a, m);", "assign x = a & m;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "modules"),
+    [
+        (_edit_function_reads_m, {"gt_gen", "gt_bit", "gt_task"}),
+        (_edit_task_fed_from_m, {"gt_gen", "gt_bit", "gt_func"}),
+        (_edit_gate_fed_from_m, {"gt_gen", "gt_task", "gt_func"}),
+        (_edit_gate_to_assign, {"gt_gen", "gt_bit", "gt_task", "gt_func"}),
+        (_edit_unrelated, {"gt_gen", "gt_bit", "gt_task", "gt_func"}),
+    ],
+    ids=["function-reads-m", "task-fed-from-m", "gate-fed-from-m", "gate-to-assign", "unrelated"],
+)
+def test_incremental_matches_full_gate_and_call_drivers(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], modules: set[str]
+) -> None:
+    _split_gate_task(fixtures_dir, tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    entries = json.loads(incremental or "{}")["cdc_suspects"]
+    assert {e["signal_id"].rsplit(":", 1)[-1].split(".")[0] for e in entries} == modules

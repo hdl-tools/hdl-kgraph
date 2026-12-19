@@ -117,6 +117,24 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **Gate primitives, task outputs and subroutine bodies drive and read
+  (#239).** A gate or switch primitive (`and u(x, a, b);`, `not`/`buf`,
+  tri-state, MOS and pass switches; inside a generate loop or not) is now a
+  combinational process of its own, `<type>@<line>`, driving its output
+  terminals (every terminal but the last for `not`/`buf`) and reading the
+  rest, with the assignment facts of the equivalent `assign` so #224's
+  refinement keeps its crossings. A call to a task or function the module
+  declares drives its `output`/`inout` actuals and reads its `input` ones,
+  and what the callee's body reads or writes of the module's own signals is
+  read or written by the calling process. Before, `x` driven by
+  `and u(x, a, m);` or by `tk(a, x);` had no driver, and `x = f();` with
+  `f` returning `a ^ 8'h5a` did not read `a`, so a crossing through them
+  was not reported and `find-signal-drivers` / `--readers` returned
+  nothing. The CDC and RDC views and the reset tree see the new edges (a
+  reset through a `buf` primitive is one reset group). On the validation
+  SoC (no gate primitives; one testbench memory model's functions read
+  five more signals) every `clock_domains` count is unchanged. No schema
+  or IR-codec bump: rebuild to pick the new edges up everywhere.
 - **Bit-select port actuals reach their net (#224).** A port bound to one
   identifier with only constant or genvar selects (`.q_o(x[s])` in a generate
   loop, `x[3]`, `x[3:0]`, `x[i*W +: W]`) is now a directed link in the CDC
