@@ -22,9 +22,9 @@ section named alongside it. Read the section before quoting the number.
 Two things the table cannot convey, and which the sections say plainly:
 **localized query latency tracks the answer size, not the design size** (so it
 does not degrade as the graph grows), and **the graph loses on some questions** —
-`port-map` on hand-written RTL is cheaper to grep, and the clock-domains task is
-no faster with the graph and costs more
-([re-measured 2026-12-19](#re-measured-2026-12-19-clock-domains-after-180-and-190)). The offline figures are an upper bound
+`port-map` on hand-written RTL is cheaper to grep, and the clock-domains task
+costs about 45% more with the graph, with no reliable speedup
+([live re-run after #193](#live-re-run-after-193)). The offline figures are an upper bound
 on the saving, not a prediction of it: a live agent greps far more cleverly than
 any scripted baseline.
 
@@ -640,8 +640,8 @@ Per task, median of 4 repetitions:
   85 hit files, which flatters it. What remains in the payload is mostly the
   88 domain entries (~8 k tokens, many of them reset nets the name-level
   analysis treats as clocks, and per-testbench `clk` nets that are genuinely
-  distinct) and the 50 listed entries' ids. The live A/B is not re-run (API
-  budget), so no cost or turn-count improvement is claimed.
+  distinct) and the 50 listed entries' ids. Live result:
+  [live re-run after #193](#live-re-run-after-193).
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
@@ -705,6 +705,42 @@ live A/B was not run with it.
 
 No four-task headline is given, because the rows come from two versions.
 
+### Live re-run after #193
+
+Same task, model, turn limit and design commit as above, hdl-kgraph at 90f1135,
+built with `-D SYNTHESIS`. Median (range) of 4 runs per arm, all 8 valid, $4.43
+in total:
+
+| | graph | no-graph | saved |
+|---|---|---|---|
+| wall clock | 48.8 s (34.9–62.7) | 64.1 s (47.8–78.9) | +23.8% |
+| billable tokens (in+out) | 3 620 | 4 739 | +23.6% |
+| turns | 5.5 | 12.5 | +56% |
+| cost (list price) | $0.65 | $0.45 | **-45%** |
+
+- **No speedup is claimed.** The graph was faster in 2 of 4 pairs, and the
+  ranges overlap.
+- **The graph costs more.** It did in all 4 pairs. Graph runs wrote about twice
+  as many prompt-cache tokens (44–60 k vs 22–31 k), which fits the size of the
+  `clock_domains` answer.
+- **Not a clean before/after for #193.** The previous run had no defines, so the
+  move from -81% to -45% mixes the grouping with the smaller `SYNTHESIS` graph.
+- **Accuracy.** All 4 graph answers kept `core_clk` and `cpu_core_clk` apart and
+  named the clocks on both sides of `u_cpu_axi_cdc`. One said that block holds 4
+  `cdc_gray_fifo`s; it holds 5, and the tool lists 4 paths per entry (#197).
+
+**The unsynchronized list, checked against the RTL.** The agents questioned two
+kinds of entry, and only one is a tool error:
+
+- `pll_m_*` / `pll2_m_*` (8 of 20 entries) are **false positives**. The clock is
+  copied by a plain `assign ref_clk_o = ref_clk_w;`, which the analysis does not
+  follow (#198).
+- `timer_irq` is **reported correctly**, although three graph answers suspected
+  or called it a false positive. `timer` drives it with
+  `assign irq_o = irq_en & irq_pending_q;`, so unregistered logic sits in front
+  of the synchronizer and can glitch. The similar `pmu_cpu_iso_en` comes straight
+  from a register and is recognized.
+
 ### Reliability: 2 of 16 graph runs lost their MCP server
 
 Two `who-instantiates` repetitions started with no connected `hdl-kgraph`
@@ -717,10 +753,10 @@ That is a ~12% transient failure rate on MCP server startup under repeated
 back-to-back spawns, worth knowing before wiring the server into a workflow.
 The `who-instantiates` medians above therefore rest on n=2, not n=4.
 
-**Live re-run after #181: 0 of 23.** Every graph run on 2026-12-19 reported the
-server `connected` (16 in the four-task run, 7 in the clock-domains re-runs,
-three of which then stopped on an account usage limit). At the old ~12% rate, 23
-clean runs would still happen by chance about 1 time in 19, so this is strong
+**Live re-runs after #181: 0 of 27.** Every graph run on 2026-12-19 reported the
+server `connected` (16 in the four-task run, 11 in the clock-domains re-runs,
+three of which then stopped on an account usage limit). At the old ~12% rate, 27
+clean runs would still happen by chance about 1 time in 32, so this is strong
 evidence rather than proof.
 
 **Follow-up (#181): startup measured in isolation.** This measures the server
