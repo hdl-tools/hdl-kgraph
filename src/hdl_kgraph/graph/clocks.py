@@ -18,7 +18,11 @@ Everything here is name-level and evidence-scored — no elaboration:
   followed: generate conditions are not elaborated, and a stub PLL's
   ``assign core_clk = pll_clk;`` branch would merge a PLL output with its
   asynchronous reference. Nor is one in an `` `ifdef `` alternative kept by
-  both-branches mode. A followed copy is corroborating evidence for #176 (one
+  both-branches mode, nor one in a module that is *only* instantiated in such
+  code — directly, or inside modules that are themselves only instantiated
+  that way (:func:`followed_copies`, :class:`_ConditionalUnits`; a bounded
+  upward climb). Port bindings in those branches are followed as before. A
+  followed copy is corroborating evidence for #176 (one
   assign joins the same two nets in every instance of its module) and is
   re-keyed per instance path by the #180 expansion
   (:meth:`InstanceContexts.copy_pairs`). Its confidence is the lower of its
@@ -326,6 +330,32 @@ def clock_copies(
     return sorted(taken)
 
 
+def followed_copies(
+    pairs: list[tuple[str, str]],
+    copies: list[Copy],
+    clock_nets: list[str],
+    hierarchy: Callable[[], Hierarchy],
+) -> list[Copy]:
+    """*copies* minus those of a module that is only instantiated conditionally (#198).
+
+    A whole-net copy holds only where its module is elaborated. A passthrough
+    module instantiated only inside an ``if``/``case`` generate branch (a stub
+    PLL next to the real one) is absent from the other configuration, so its
+    copy must not merge a PLL output with its reference
+    (:class:`_ConditionalUnits`). Port bindings are unaffected. *hierarchy* is
+    only called when some copy lies on a clock path, and only those copies'
+    modules (and the modules above them) are looked up.
+    """
+    nets = [(lhs, rhs) for _p, lhs, rhs, _c in copies]
+    on_clock = set(clock_copies(alias_uf(pairs), nets, clock_nets))
+    candidates = [c for c in copies if (c[1], c[2]) in on_clock]
+    if not candidates:
+        return copies
+    units = _ConditionalUnits(hierarchy())
+    dropped = {c for c in candidates if units.of_node(c[0])}
+    return [c for c in copies if c not in dropped]
+
+
 def alias_uf(pairs: Iterable[tuple[str, str]]) -> _UnionFind:
     """Union-find over alias pairs; shared verbatim with the SQL path."""
     uf = _UnionFind()
@@ -346,12 +376,11 @@ def clock_aliases(g: nx.MultiDiGraph) -> _UnionFind:
     on a port reaches the flops clocked through ``assign clk_buf = clk;``.
     SQL twin: ``storage.summaries._clock_alias_uf``.
     """
-    uf = net_aliases(g)
-    clock_copies(
-        uf,
-        [(lhs, rhs) for _p, lhs, rhs, _c in assign_copies(g)],
-        [v for _u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
-    )
+    pairs = alias_pairs(g)
+    dsts = [v for _u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)]
+    copies = followed_copies(pairs, assign_copies(g), dsts, lambda: GraphHierarchy(g))
+    uf = alias_uf(pairs)
+    clock_copies(uf, [(lhs, rhs) for _p, lhs, rhs, _c in copies], dsts)
     return uf
 
 
@@ -483,6 +512,8 @@ class Hierarchy(Protocol):
     def targets(self, ids: Iterable[str]) -> dict[str, list[str]]: ...  # INSTANTIATES out
     def implemented(self, ids: Iterable[str]) -> dict[str, list[str]]: ...  # IMPLEMENTS out
     def kinds(self, ids: Iterable[str]) -> dict[str, str]: ...  # node kind value
+    #: the ids whose ``attrs`` carry ``cond_generate`` or ``conditional`` (#198)
+    def conditional(self, ids: Iterable[str]) -> set[str]: ...
 
 
 class GraphHierarchy:
@@ -526,6 +557,17 @@ class GraphHierarchy:
 
     def kinds(self, ids: Iterable[str]) -> dict[str, str]:
         return {n: self._g.nodes[n]["kind"].value for n in ids if n in self._g}
+
+    def conditional(self, ids: Iterable[str]) -> set[str]:
+        return {
+            n
+            for n in ids
+            if n in self._g
+            and (
+                self._g.nodes[n]["attrs"].get("cond_generate")
+                or self._g.nodes[n]["attrs"].get("conditional")
+            )
+        }
 
 
 @dataclass
@@ -799,15 +841,22 @@ def alias_view(
     in how they read *bindings*, *clocked*, *copies* and the hierarchy.
     """
     clocked = list(clocked)
-    copies = sorted(copies)
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
+    cached: list[Hierarchy] = []
+
+    def hierarchy_once() -> Hierarchy:
+        if not cached:
+            cached.append(hierarchy())
+        return cached[0]
+
+    copies = followed_copies(pairs, sorted(copies), [d for _s, d in clocked], hierarchy_once)
     uf = alias_uf(pairs)
     local = [((lhs, rhs), conf) for _p, lhs, rhs, conf in copies]
     taken = clock_copies(uf, [pair for pair, _c in local], (d for _s, d in clocked))
     collapses = alias_collapses(pairs, uf, {uf.find(dst) for _src, dst in clocked}, taken)
     ctx: InstanceContexts | None = None
     if collapses:
-        h = hierarchy()
+        h = hierarchy_once()
         # Only nets that can coexist in one elaboration are a harmful merge.
         collapses = coexisting_collapses(collapses, bindings, h, taken)
         if collapses:
@@ -1044,6 +1093,45 @@ class _Tops:
 
     def of_instance(self, inst: str) -> frozenset[str]:
         return self.of_unit(self.unit_of_instance(inst))
+
+
+class _ConditionalUnits:
+    """Which design units exist only in some elaborations (#198, memoised, upward only).
+
+    A unit is *only conditionally instantiated* when it has at least one
+    instance and every instance either is stamped ``cond_generate`` (declared
+    in an ``if``/``case`` generate) or ``conditional`` (an `` `ifdef ``
+    alternative kept by both-branches mode), or is declared in a unit that is
+    itself only conditionally instantiated. The climb stops after
+    :data:`MAX_CONTEXT_DEPTH` levels and at a recursive instantiation; either
+    answers "unconditional", i.e. the copy is followed as before. A top (no
+    instances) is unconditional.
+    """
+
+    def __init__(self, hierarchy: Hierarchy) -> None:
+        self._h = hierarchy
+        self._tops = _Tops(hierarchy)
+        self._memo: dict[str, bool] = {}
+
+    def of_node(self, node: str) -> bool:
+        """Whether the unit declaring *node* is only conditionally instantiated."""
+        return self.only_conditional(self._tops.unit_of_instance(node))
+
+    def only_conditional(self, unit: str, stack: tuple[str, ...] = ()) -> bool:
+        if unit in self._memo:
+            return self._memo[unit]
+        if unit in stack or len(stack) >= MAX_CONTEXT_DEPTH:
+            return False
+        insts = self._h.instances_of([unit]).get(unit, [])
+        flagged = self._h.conditional(insts) if insts else set()
+        result = bool(insts) and all(
+            inst in flagged
+            or self.only_conditional(self._tops.unit_of_instance(inst), (*stack, unit))
+            for inst in insts
+        )
+        if not stack:
+            self._memo[unit] = result
+        return result
 
 
 def coexisting_collapses(

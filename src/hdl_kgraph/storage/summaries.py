@@ -328,17 +328,16 @@ def _alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
 
 def _clock_alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
     """SQL twin of ``clocks.clock_aliases``: port aliases + clock-path assigns (#198)."""
-    uf = _alias_uf(conn)
-    clocks.clock_copies(
-        uf,
-        [(lhs, rhs) for _p, lhs, rhs, _c in _assign_copies(conn)],
-        [
-            dst
-            for (dst,) in conn.execute(
-                "SELECT dst FROM edges WHERE kind = ?", (EdgeKind.CLOCKED_BY.value,)
-            )
-        ],
-    )
+    pairs = _alias_pairs(conn)
+    dsts = [
+        dst
+        for (dst,) in conn.execute(
+            "SELECT dst FROM edges WHERE kind = ?", (EdgeKind.CLOCKED_BY.value,)
+        )
+    ]
+    copies = clocks.followed_copies(pairs, _assign_copies(conn), dsts, lambda: _SqlHierarchy(conn))
+    uf = clocks.alias_uf(pairs)
+    clocks.clock_copies(uf, [(lhs, rhs) for _p, lhs, rhs, _c in copies], dsts)
     return uf
 
 
@@ -375,7 +374,8 @@ class _SqlHierarchy:
     """:class:`hdl_kgraph.graph.clocks.Hierarchy` over SQLite, chunked lookups.
 
     Only constructed when a collapse exists (#180), and only asked about the
-    modules behind it and the nodes they declare.
+    modules behind it and the nodes they declare; or when a whole-net copy lies
+    on a clock path (#198), and then only about the modules above that copy.
     """
 
     def __init__(self, conn: sqlite3.Connection) -> None:
@@ -413,6 +413,21 @@ class _SqlHierarchy:
 
     def kinds(self, ids: Iterable[str]) -> dict[str, str]:
         return _kinds_of(self._conn, set(ids))
+
+    def conditional(self, ids: Iterable[str]) -> set[str]:
+        out: set[str] = set()
+        for chunk in _chunks(set(ids)):
+            placeholders = ", ".join("?" for _ in chunk)
+            out.update(
+                node
+                for (node,) in self._conn.execute(
+                    f"SELECT id FROM nodes WHERE id IN ({placeholders}) "
+                    "AND (json_extract(attrs, '$.cond_generate') "
+                    "OR json_extract(attrs, '$.conditional'))",
+                    chunk,
+                )
+            )
+        return out
 
 
 class _Names:

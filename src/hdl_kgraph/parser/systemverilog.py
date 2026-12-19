@@ -35,7 +35,7 @@ Implementation notes:
     whole-net copy (``assign a = b;``, bare identifiers on both sides) is
     recorded as ``attrs["net_aliases"]`` (``[[lhs, rhs], ...]``), and one
     inside an ``if``/``case`` generate construct also gets
-    ``attrs["cond_generate"]`` (#198).
+    ``attrs["cond_generate"]`` (#198), as does an INSTANCE declared there.
   - DRIVES/READS refs go from the PROCESS to *root identifiers*:
     ``mem[addr] <= w`` drives ``mem`` and reads ``addr``/``w``;
     ``top.sub.sig`` reads ``top``. Subroutine callee names, ``pkg::`` scope
@@ -568,12 +568,18 @@ class _Walker(_WalkerBase[_Scope]):
         if not target:
             return
         param_overrides = self._collect_param_overrides(node)
+        # An instance inside an if/case generate exists only in some
+        # elaborations (#198): the clock aliasing then does not follow the
+        # whole-net copies of a module instantiated only that way.
+        cond_generate = True if self._in_conditional_generate(node) else None
         for hier in self._children(node, "hierarchical_instance"):
             name_node = self._child(hier, "name_of_instance")
             inst_name = self._identifier(name_node) if name_node is not None else ""
             if not inst_name:
                 continue
-            inst = self._new_node(NodeKind.INSTANCE, inst_name, hier, target=target)
+            inst = self._new_node(
+                NodeKind.INSTANCE, inst_name, hier, target=target, cond_generate=cond_generate
+            )
             self.ir.unresolved_refs.append(
                 UnresolvedRef(
                     edge_kind=EdgeKind.INSTANTIATES,

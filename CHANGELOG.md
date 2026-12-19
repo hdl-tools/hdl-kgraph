@@ -125,9 +125,10 @@ the major version, and schema changes ship with a migration.
   identifiers on both sides, no operator, select, concatenation or condition —
   now aliases its two nets when either is on a clock path. Data copies are not
   followed. A copy inside an `if`/`case` generate branch, or in an `` `ifdef ``
-  alternative kept by both-branches mode, is not followed either: generate
-  conditions are not elaborated, and a stub PLL's passthrough branch must not
-  merge a PLL output with its reference. A copy through an implicit net caps
+  alternative kept by both-branches mode, is not followed either, nor is one
+  in a module that is only ever instantiated in such code (instances there are
+  now stamped `cond_generate`): generate conditions are not elaborated, and a
+  stub PLL's passthrough must not merge a PLL output with its reference. A copy through an implicit net caps
   its domain's `min_confidence` at 0.6. SDC `create_clock` now also reaches
   flops clocked through such a copy. No schema bump; run one full `build` to
   pick the copies up in files `update` does not re-parse.

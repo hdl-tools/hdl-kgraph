@@ -71,6 +71,9 @@ _FIXTURE_SETS = [
     ["clock_assign_multi.sv"],
     ["clock_assign_pll_stub.sv", "clock_assign_ifdef.sv"],
     ["clock_assign_multi.sv", "clock_assign_alias.sv", "multi_instance_clock.sv"],
+    # ... and a passthrough instantiated only in a generate branch, next to
+    # the same shape instantiated unconditionally.
+    ["clock_assign_cond_inst.sv", "clock_assign_uncond_inst.sv"],
 ]
 
 

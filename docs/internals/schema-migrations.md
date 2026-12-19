@@ -83,7 +83,8 @@ stays put; rebuild once for the grouped report.
 ### Whole-net copy facts that need no bump (#198)
 
 #198 added `net_aliases` (and `cond_generate`) to SV continuous-assign
-`PROCESS` attrs in pass 1, read only by the clock aliasing. An older IR blob
+`PROCESS` attrs in pass 1, and `cond_generate` to `INSTANCE` nodes inside an
+`if`/`case` generate, read only by the clock aliasing. An older IR blob
 lacks them, and the aliasing then simply does not follow that assign — which
 is the pre-#198 behaviour: a clock copied through it stays split into two
 domains and the crossing stays reported. A stale blob can only over-report,

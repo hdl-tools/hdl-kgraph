@@ -89,11 +89,17 @@ graphml|gexf|json`).
   followed. A copy inside an `if`/`case` generate branch is not followed either
   — generate conditions are not elaborated, and a stub PLL's passthrough branch
   (`assign core_clk = pll_clk;`) must not merge the PLL output with its
-  reference — nor one in an `` `ifdef `` alternative kept with no defines. So a
-  clock that only a generate-branch assign connects stays a separate domain and
-  its crossings are reported. Not covered: a passthrough module that is itself
-  instantiated only inside a generate branch (its own assign is unconditional,
-  so it is followed, as its port connections always were).
+  reference — nor one in an `` `ifdef `` alternative kept with no defines. The
+  same holds for the copies of a module that is **only instantiated** in such
+  code: every instance of it sits in an `if`/`case` generate branch or an
+  `` `ifdef `` alternative, or inside modules that are themselves only
+  instantiated that way (a stub PLL passthrough next to the real PLL model).
+  The check climbs at most 16 levels and stops at a recursive instantiation;
+  either answers "unconditional", so the copy is followed. A module also
+  instantiated anywhere unconditionally has its copies followed. Port
+  connections inside generate branches are followed as always. So a clock
+  that only conditional code connects stays a separate domain and its
+  crossings are reported.
 - **A module instantiated on more than one clock is analysed per instance.**
   Aliasing is name-level, so a module has one node per formal port shared by
   every instance of it; binding it to different actuals would merge those

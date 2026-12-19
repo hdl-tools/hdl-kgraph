@@ -169,6 +169,100 @@ def test_ifdef_alternative_copy_is_not_followed(tmp_path: Path, fixtures_dir: Pa
     assert [s["signal_name"] for s in payload["cdc_suspects"]] == ["x"]
 
 
+def test_parser_stamps_instances_in_conditional_generates() -> None:
+    ir = _parse(
+        "module m #(parameter P = 1)(input logic a);\n"
+        "  leaf u_plain(.i(a));\n"
+        "  if (P == 1) begin : g_if\n    leaf u_if(.i(a));\n  end\n"
+        "  case (P)\n    1: begin : g_case leaf u_case(.i(a)); end\n    default: ;\n  endcase\n"
+        "  for (genvar k = 0; k < 2; k++) begin : g_for\n    leaf u_for(.i(a));\n  end\n"
+        "endmodule\n"
+    )
+    stamped = {
+        n.name: n.attrs.get("cond_generate") for n in ir.nodes if n.kind is NodeKind.INSTANCE
+    }
+    assert stamped == {"u_plain": None, "u_if": True, "u_case": True, "u_for": None}
+
+
+def _root(g, view: clocks.AliasView, qualified: str) -> str:
+    (node,) = (n for n, d in g.nodes(data=True) if d["qualified_name"] == qualified)
+    return view.find(node)
+
+
+def test_copy_in_a_module_instantiated_only_in_a_generate_branch_is_not_followed(
+    fixtures_dir: Path,
+) -> None:
+    """The SoC's stub PLL: its passthrough exists only in ``g_stub``, next to a
+    real PLL in ``g_rnm``. The flop clocked by the PLL output stays apart from
+    the reference, through a module (``gs_wire``) instantiated unconditionally
+    *inside* the conditional one."""
+    g = _graph(fixtures_dir, "clock_assign_cond_inst.sv")
+    view = clocks.clock_view(g)
+    assert _root(g, view, "gs_top.pll_clk") != _root(g, view, "gs_top.clk_i")
+    assert len(clocks.clock_domains(g, view)) == 2
+    assert [
+        (s.signal_name, s.driver_instance, s.reader_instance) for s in clocks.cdc_suspects(g)
+    ] == [("x", "gs_top.u_ref", "gs_top.u_core")]
+    # Port bindings are still followed: the stub's ports alias the clkgen's.
+    assert _root(g, view, "gs_stub.out_clk_o") == _root(g, view, "gs_top.pll_clk")
+
+
+def test_the_same_passthrough_instantiated_unconditionally_is_followed(
+    fixtures_dir: Path,
+) -> None:
+    g = _graph(fixtures_dir, "clock_assign_uncond_inst.sv")
+    view = clocks.clock_view(g)
+    assert _root(g, view, "gu_top.pll_clk") == _root(g, view, "gu_top.clk_i")
+    assert len(clocks.clock_domains(g, view)) == 1
+    assert clocks.cdc_suspects(g) == []
+
+
+class _FakeHierarchy:
+    """Just enough :class:`clocks.Hierarchy` for :class:`clocks._ConditionalUnits`."""
+
+    def __init__(self, declares: dict[str, str], instantiates: dict[str, str], flagged: set[str]):
+        self._declarer = declares  # child -> declaring unit
+        self._inst = instantiates  # instance -> target unit
+        self._flagged = flagged
+
+    def declarers(self, ids):
+        return {i: [self._declarer[i]] for i in ids if i in self._declarer}
+
+    def instances_of(self, ids):
+        out: dict[str, list[str]] = {}
+        for inst, unit in sorted(self._inst.items()):
+            if unit in ids:
+                out.setdefault(unit, []).append(inst)
+        return out
+
+    def kinds(self, ids):
+        return {i: "module" for i in ids if "." not in i}
+
+    def conditional(self, ids):
+        return set(ids) & self._flagged
+
+
+def test_conditional_units_climb_is_bounded() -> None:
+    # T instantiates A in a generate branch, A instantiates B plainly, and R
+    # instantiates itself.
+    declares = {"T.u_a": "T", "A.u_b": "A", "R.u_r": "R", "A.p": "A"}
+    units = clocks._ConditionalUnits(
+        _FakeHierarchy(declares, {"T.u_a": "A", "A.u_b": "B", "R.u_r": "R"}, {"T.u_a"})
+    )
+    assert units.only_conditional("A") is True
+    assert units.only_conditional("B") is True  # transitively, through A
+    assert units.only_conditional("T") is False  # a top
+    assert units.only_conditional("R") is False  # recursion: answered "unconditional"
+    assert units.of_node("A.p") is True
+    deep = {f"M{i}.u": f"M{i + 1}" for i in range(clocks.MAX_CONTEXT_DEPTH + 2)}
+    chain = clocks._ConditionalUnits(
+        _FakeHierarchy({k: k.split(".")[0] for k in deep}, deep, {"M0.u"})
+    )
+    assert chain.only_conditional("M1") is True
+    # Too deep to climb back to the conditional instance: followed, as before.
+    assert chain.only_conditional(f"M{clocks.MAX_CONTEXT_DEPTH + 2}") is False
+
+
 # --------------------------------------------------------------------------- #
 # per-instance expansion (#180) and collapse detection (#176)
 # --------------------------------------------------------------------------- #
@@ -251,6 +345,7 @@ def test_sdc_create_clock_reaches_through_a_copy() -> None:
     [
         ["clock_assign_alias.sv"],
         ["clock_assign_negative.sv", "clock_assign_multi.sv", "clock_assign_pll_stub.sv"],
+        ["clock_assign_cond_inst.sv", "clock_assign_uncond_inst.sv"],
     ],
     ids=lambda n: "+".join(n),
 )
