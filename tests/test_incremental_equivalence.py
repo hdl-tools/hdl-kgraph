@@ -788,6 +788,93 @@ def test_incremental_matches_full_grouped_cdc(
         assert after["cdc_suspect_count"] == before["cdc_suspect_count"] + 2
 
 
+# -- #198: clock copies through a continuous assign survive update -------------
+
+
+def _edit_break_copy(p: Path) -> None:
+    _replace(p, "alias.sv", "assign ref_o = w;", "assign ref_o = ~w;")
+
+
+def _edit_copy_into_generate(p: Path) -> None:
+    _replace(
+        p,
+        "alias.sv",
+        "assign ref_o = w;",
+        "if (1) begin : g_ref\n    assign ref_o = w;\n  end",
+    )
+
+
+def _edit_buffer_body(p: Path) -> None:
+    # The buffer's own copy goes; both registers still share ``w`` (through the
+    # outer assign), so no crossing appears — but the clock domain changes.
+    _replace(p, "alias.sv", "assign o = i;", "assign o = i & 1'b1;")
+
+
+def _edit_add_sdc(p: Path) -> None:
+    (p / "c.sdc").write_text("create_clock -name c -period 5 [get_ports clk]\n")
+
+
+@pytest.mark.parametrize(
+    ("edit", "suspects"),
+    [
+        (_edit_break_copy, 1),
+        (_edit_copy_into_generate, 1),
+        (_edit_buffer_body, 0),
+        (_edit_add_sdc, 0),
+        (_edit_unrelated, 0),
+    ],
+    ids=["break-copy", "copy-into-generate", "buffer-body", "add-sdc", "unrelated"],
+)
+def test_incremental_matches_full_assign_clock_alias(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], suspects: int
+) -> None:
+    shutil.copy(fixtures_dir / "clock_assign_alias.sv", tmp_path / "alias.sv")
+    run_build(tmp_path)
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspect_count"] == 0
+
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert json.loads(incremental or "{}")["cdc_suspect_count"] == suspects
+
+
+_STUB_BRANCH = (
+    '  if (PLL_IMPL == "RNM") begin : g_rnm\n'
+    "    gs_rnm u_rnm(.ref_clk_i(ref_clk_i), .out_clk_o(out_clk_o));\n"
+    "  end else begin : g_stub\n"
+    "    gs_stub u_stub(.ref_clk_i(ref_clk_i), .out_clk_o(out_clk_o));\n"
+    "  end\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("new", "suspects"),
+    [
+        # The stub becomes unconditional: its copy is followed, the crossing goes.
+        ("  gs_stub u_stub(.ref_clk_i(ref_clk_i), .out_clk_o(out_clk_o));\n", 0),
+        # Only the real PLL is left in the generate: nothing changes.
+        (_STUB_BRANCH.replace("gs_stub u_stub", "gs_rnm u_rnm2"), 1),
+    ],
+    ids=["stub-unconditional", "stub-removed"],
+)
+def test_incremental_matches_full_conditional_instance(
+    tmp_path: Path, fixtures_dir: Path, new: str, suspects: int
+) -> None:
+    """#198: a copy in a module instantiated only in a generate branch."""
+    shutil.copy(fixtures_dir / "clock_assign_cond_inst.sv", tmp_path / "pll.sv")
+    run_build(tmp_path)
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspect_count"] == 1
+
+    _replace(tmp_path, "pll.sv", _STUB_BRANCH, new)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert json.loads(incremental or "{}")["cdc_suspect_count"] == suspects
+
+
 # -- #196/#197: clock pairs and listed paths survive update ---------------------
 
 

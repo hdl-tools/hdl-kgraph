@@ -8,6 +8,26 @@ Everything here is name-level and evidence-scored — no elaboration:
   edges the linker derived from resolved CONNECTS bindings gives every net a
   canonical id, so a two-clock design reports two domains, not one per
   module, and crossings are visible through the hierarchy.
+
+  **Whole-net assigns (#198).** ``assign a = b;`` — both sides bare
+  identifiers: no operator, select, concatenation or condition — is the same
+  net too, when it lies on a clock path: one of its nets is (through ports or
+  earlier copies) a CLOCKED_BY target (:func:`clock_copies`). Data copies are
+  deliberately not followed, so data crossings keep being reported on the net
+  the reader reads. A copy inside an ``if``/``case`` generate branch is never
+  followed: generate conditions are not elaborated, and a stub PLL's
+  ``assign core_clk = pll_clk;`` branch would merge a PLL output with its
+  asynchronous reference. Nor is one in an `` `ifdef `` alternative kept by
+  both-branches mode, nor one in a module that is *only* instantiated in such
+  code — directly, or inside modules that are themselves only instantiated
+  that way (:func:`followed_copies`, :class:`_ConditionalUnits`; a bounded
+  upward climb). Port bindings in those branches are followed as before. A
+  followed copy is corroborating evidence for #176 (one
+  assign joins the same two nets in every instance of its module) and is
+  re-keyed per instance path by the #180 expansion
+  (:meth:`InstanceContexts.copy_pairs`). Its confidence is the lower of its
+  DRIVES / READS resolutions, and caps the ``min_confidence`` of the domain it
+  joins (1.0 for declared nets; an implicit net's stub is 0.6).
 * **Domains.** A domain is the alias-root of a CLOCKED_BY target. A process
   belongs to the unique domain its CLOCKED_BY edges name (multi-domain
   processes are skipped as ambiguous); a signal belongs to the domains of
@@ -67,7 +87,7 @@ Everything here is name-level and evidence-scored — no elaboration:
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Container, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -230,6 +250,119 @@ def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
     return bindings
 
 
+#: ``(process_id, lhs_id, rhs_id, confidence)`` — one whole-net continuous
+#: assign (``assign a = b;``, #198), resolved to the two nets it copies between.
+Copy = tuple[str, str, str, float]
+
+
+def copies_of(
+    proc_id: str,
+    attrs: Mapping[str, Any],
+    refs: Iterable[tuple[EdgeKind, str, str, float]],
+) -> list[Copy]:
+    """The whole-net copies one PROCESS records, resolved through its edges (#198).
+
+    *attrs* is the process's ``attrs``; *refs* its outgoing ``(kind, dst,
+    dst name, confidence)`` DRIVES / READS edges. The parser stamps
+    ``attrs["net_aliases"]`` (``[lhs, rhs]`` names) on an assign whose both
+    sides are bare identifiers. A copy is taken only when its two names each
+    resolve to exactly one net; an ambiguous resolution names no single net.
+
+    Not taken at all (the copy may not exist in a given elaboration, and
+    following it could merge asynchronous clocks): a process inside an
+    ``if``/``case`` generate construct (``attrs["cond_generate"]``) or inside
+    an `` `ifdef `` alternative kept by both-branches mode
+    (``attrs["conditional"]``). Shared by the NetworkX and SQL paths.
+    """
+    raw = attrs.get("net_aliases")
+    if not raw or attrs.get("cond_generate") or attrs.get("conditional"):
+        return []
+    drives: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    reads: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    for kind, dst, name, conf in refs:
+        if kind is EdgeKind.DRIVES:
+            drives[name].append((dst, conf))
+        elif kind is EdgeKind.READS:
+            reads[name].append((dst, conf))
+    out: list[Copy] = []
+    for lhs, rhs in raw:
+        lhs_nets, rhs_nets = drives.get(str(lhs), []), reads.get(str(rhs), [])
+        if len(lhs_nets) == 1 and len(rhs_nets) == 1 and lhs_nets[0][0] != rhs_nets[0][0]:
+            (lhs_id, lhs_conf), (rhs_id, rhs_conf) = lhs_nets[0], rhs_nets[0]
+            out.append((proc_id, lhs_id, rhs_id, min(lhs_conf, rhs_conf)))
+    return out
+
+
+def assign_copies(g: nx.MultiDiGraph) -> list[Copy]:
+    """Every whole-net copy in *g* (#198); SQL twin ``storage.summaries._assign_copies``."""
+    out: list[Copy] = []
+    for proc, data in g.nodes(data=True):
+        if data["kind"] is not NodeKind.PROCESS or not data["attrs"].get("net_aliases"):
+            continue
+        refs = [
+            (d["kind"], v, g.nodes[v]["name"], d["confidence"])
+            for _, v, d in g.out_edges(proc, data=True)
+            if d["kind"] in (EdgeKind.DRIVES, EdgeKind.READS)
+        ]
+        out.extend(copies_of(proc, data["attrs"], refs))
+    return sorted(out)
+
+
+def clock_copies(
+    uf: _UnionFind, copies: Iterable[tuple[str, str]], clock_nets: Iterable[str]
+) -> list[tuple[str, str]]:
+    """Union into *uf* the copies that lie on a clock path; returns them (#198).
+
+    A copy is followed only when one of its nets is (already, or through an
+    earlier copy) aliased with a CLOCKED_BY target in *clock_nets*: a chain
+    ``assign a = b; assign clk = a;`` is followed to ``b``, but a data copy
+    never merges two data nets, so the CDC report on data is unchanged. The
+    result is the closure, independent of the order of *copies*.
+    """
+    hot = {uf.find(n) for n in clock_nets}
+    pending = sorted(set(copies))
+    taken: list[tuple[str, str]] = []
+    while pending:
+        rest: list[tuple[str, str]] = []
+        for lhs, rhs in pending:
+            if uf.find(lhs) in hot or uf.find(rhs) in hot:
+                uf.union(lhs, rhs)
+                hot.add(uf.find(lhs))
+                taken.append((lhs, rhs))
+            else:
+                rest.append((lhs, rhs))
+        if len(rest) == len(pending):
+            break
+        pending = rest
+    return sorted(taken)
+
+
+def followed_copies(
+    pairs: list[tuple[str, str]],
+    copies: list[Copy],
+    clock_nets: list[str],
+    hierarchy: Callable[[], Hierarchy],
+) -> list[Copy]:
+    """*copies* minus those of a module that is only instantiated conditionally (#198).
+
+    A whole-net copy holds only where its module is elaborated. A passthrough
+    module instantiated only inside an ``if``/``case`` generate branch (a stub
+    PLL next to the real one) is absent from the other configuration, so its
+    copy must not merge a PLL output with its reference
+    (:class:`_ConditionalUnits`). Port bindings are unaffected. *hierarchy* is
+    only called when some copy lies on a clock path, and only those copies'
+    modules (and the modules above them) are looked up.
+    """
+    nets = [(lhs, rhs) for _p, lhs, rhs, _c in copies]
+    on_clock = set(clock_copies(alias_uf(pairs), nets, clock_nets))
+    candidates = [c for c in copies if (c[1], c[2]) in on_clock]
+    if not candidates:
+        return copies
+    units = _ConditionalUnits(hierarchy())
+    dropped = {c for c in candidates if units.of_node(c[0])}
+    return [c for c in copies if c not in dropped]
+
+
 def alias_uf(pairs: Iterable[tuple[str, str]]) -> _UnionFind:
     """Union-find over alias pairs; shared verbatim with the SQL path."""
     uf = _UnionFind()
@@ -243,10 +376,26 @@ def net_aliases(g: nx.MultiDiGraph) -> _UnionFind:
     return alias_uf(alias_pairs(g))
 
 
+def clock_aliases(g: nx.MultiDiGraph) -> _UnionFind:
+    """:func:`net_aliases` plus the whole-net assigns on clock paths (#198).
+
+    The non-expanded aliasing the SDC clock upgrade reads, so a ``create_clock``
+    on a port reaches the flops clocked through ``assign clk_buf = clk;``.
+    SQL twin: ``storage.summaries._clock_alias_uf``.
+    """
+    pairs = alias_pairs(g)
+    dsts = [v for _u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)]
+    copies = followed_copies(pairs, assign_copies(g), dsts, lambda: GraphHierarchy(g))
+    uf = alias_uf(pairs)
+    clock_copies(uf, [(lhs, rhs) for _p, lhs, rhs, _c in copies], dsts)
+    return uf
+
+
 def alias_collapses(
     pairs: Iterable[tuple[str, str]],
     uf: _UnionFind,
     domain_roots: Container[str],
+    copies: Iterable[tuple[str, str]] = (),
 ) -> dict[str, list[AliasCollapse]]:
     """Alias-roots merged *only* through a shared formal port (#176).
 
@@ -265,11 +414,17 @@ def alias_collapses(
 
     Restricted to roots in *domain_roots*: every data port of a multiply
     instantiated leaf is also a multi-actual formal, and none of those matter.
+
+    *copies* are the whole-net assigns followed on clock paths (#198). They
+    are not formal bindings (an output port assigned inside its module also
+    has its outside actuals, which must not count as a second "actual"), but
+    they are corroborating evidence: one assign, inside one module, joins the
+    same two nets in every instance of it.
     """
     by_formal: dict[str, set[str]] = defaultdict(set)
     for formal, actual in pairs:
         by_formal[formal].add(actual)
-    corroborated = _corroborated(by_formal)
+    corroborated = _corroborated(by_formal, copies)
     out: dict[str, list[AliasCollapse]] = defaultdict(list)
     for formal, actuals in sorted(by_formal.items()):
         if len(actuals) < 2:
@@ -364,6 +519,8 @@ class Hierarchy(Protocol):
     def targets(self, ids: Iterable[str]) -> dict[str, list[str]]: ...  # INSTANTIATES out
     def implemented(self, ids: Iterable[str]) -> dict[str, list[str]]: ...  # IMPLEMENTS out
     def kinds(self, ids: Iterable[str]) -> dict[str, str]: ...  # node kind value
+    #: the ids whose ``attrs`` carry ``cond_generate`` or ``conditional`` (#198)
+    def conditional(self, ids: Iterable[str]) -> set[str]: ...
 
 
 class GraphHierarchy:
@@ -407,6 +564,17 @@ class GraphHierarchy:
 
     def kinds(self, ids: Iterable[str]) -> dict[str, str]:
         return {n: self._g.nodes[n]["kind"].value for n in ids if n in self._g}
+
+    def conditional(self, ids: Iterable[str]) -> set[str]:
+        return {
+            n
+            for n in ids
+            if n in self._g
+            and (
+                self._g.nodes[n]["attrs"].get("cond_generate")
+                or self._g.nodes[n]["attrs"].get("conditional")
+            )
+        }
 
 
 @dataclass
@@ -485,6 +653,25 @@ class InstanceContexts:
                 else:
                     f = formal  # an outside instance of a non-root: the real node
                 out.append((f, a))
+        return out
+
+    def copy_pairs(self, copies: Iterable[Copy]) -> list[tuple[str, str]]:
+        """Whole-net assigns (#198) localised per instance path.
+
+        Unlike a port binding, an assign joins two nets of the *same* module, so
+        each context of that module gets its own pair (and the real nodes keep
+        theirs when the module is also instantiated outside the expansion).
+        """
+        out: list[tuple[str, str]] = []
+        for proc, lhs, rhs, _conf in copies:
+            module = self.owner.get(proc)
+            if module is None or module in self.real:
+                out.append((lhs, rhs))
+            if module is not None:
+                out.extend(
+                    (self._local(lhs, module, p), self._local(rhs, module, p))
+                    for p in self.paths.get(module, ())
+                )
         return out
 
     def instance_ids(self) -> set[str]:
@@ -611,6 +798,9 @@ class AliasView:
     #: alias-root -> collapse sites still unresolved (#176); empty = complete.
     collapses: dict[str, list[AliasCollapse]]
     contexts: InstanceContexts | None = None
+    #: alias-root -> min confidence of the whole-net assigns (#198) merged into
+    #: it; caps that domain's ``min_confidence``. Absent = no assign followed.
+    copy_conf: dict[str, float] = field(default_factory=dict)
 
     def find(self, node_id: str) -> str:
         return self.uf.find(node_id)
@@ -645,38 +835,74 @@ def alias_view(
     bindings: list[Binding],
     clocked: Iterable[tuple[str, str]],
     hierarchy: Callable[[], Hierarchy],
+    copies: Iterable[Copy] = (),
 ) -> AliasView:
     """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
 
     *clocked* is every CLOCKED_BY ``(src, dst)``. *hierarchy* is only called
     when something collapsed, so a design without the pattern pays nothing.
-    Shared by the NetworkX and SQL paths, which differ only in how they read
-    *bindings*, *clocked* and the hierarchy.
+    *copies* are the whole-net continuous assigns (#198); those on a clock path
+    alias their two nets (:func:`clock_copies`), corroborate a collapse
+    (:func:`alias_collapses`), and are re-keyed per instance path with the rest
+    of the expansion. Shared by the NetworkX and SQL paths, which differ only
+    in how they read *bindings*, *clocked*, *copies* and the hierarchy.
     """
     clocked = list(clocked)
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
+    cached: list[Hierarchy] = []
+
+    def hierarchy_once() -> Hierarchy:
+        if not cached:
+            cached.append(hierarchy())
+        return cached[0]
+
+    copies = followed_copies(pairs, sorted(copies), [d for _s, d in clocked], hierarchy_once)
     uf = alias_uf(pairs)
-    collapses = alias_collapses(pairs, uf, {uf.find(dst) for _src, dst in clocked})
-    if not collapses:
-        return AliasView(uf, collapses)
-    h = hierarchy()
-    # Only nets that can coexist in one elaboration are a harmful merge.
-    collapses = coexisting_collapses(collapses, bindings, h)
-    if not collapses:
-        return AliasView(uf, collapses)
-    ctx = instance_contexts(collapses, bindings, h)
+    local = [((lhs, rhs), conf) for _p, lhs, rhs, conf in copies]
+    taken = clock_copies(uf, [pair for pair, _c in local], (d for _s, d in clocked))
+    collapses = alias_collapses(pairs, uf, {uf.find(dst) for _src, dst in clocked}, taken)
+    ctx: InstanceContexts | None = None
+    if collapses:
+        h = hierarchy_once()
+        # Only nets that can coexist in one elaboration are a harmful merge.
+        collapses = coexisting_collapses(collapses, bindings, h, taken)
+        if collapses:
+            ctx = instance_contexts(collapses, bindings, h)
     if ctx is None:
-        return AliasView(uf, collapses)
+        return AliasView(uf, collapses, copy_conf=_copy_conf(uf, local, taken))
     harmful = {site.formal_id for sites in collapses.values() for site in sites}
     pairs = ctx.pairs(bindings)
     uf = alias_uf(pairs)
-    roots = {uf.find(d) for src, dst in clocked for _s, d, _p in ctx.expand(src, dst)}
+    dsts = [d for src, dst in clocked for _s, d, _p in ctx.expand(src, dst)]
+    local = [(pair, copy[3]) for copy in copies for pair in ctx.copy_pairs([copy])]
+    taken = clock_copies(uf, [pair for pair, _c in local], dsts)
+    roots = {uf.find(d) for d in dsts}
     remaining = {
         root: kept
-        for root, sites in alias_collapses(pairs, uf, roots).items()
+        for root, sites in alias_collapses(pairs, uf, roots, taken).items()
         if (kept := [site for site in sites if site.formal_id in harmful])
     }
-    return AliasView(uf, remaining, ctx)
+    return AliasView(uf, remaining, ctx, _copy_conf(uf, local, taken))
+
+
+def _copy_conf(
+    uf: _UnionFind,
+    copies: list[tuple[tuple[str, str], float]],
+    taken: list[tuple[str, str]],
+) -> dict[str, float]:
+    """alias-root -> min confidence of the followed copies merged into it.
+
+    A copy is as good as the DRIVES / READS resolution of its two names: a
+    copy through an implicit net (a ``CONFIDENCE_AMBIGUOUS`` stub) caps the
+    domain it joins at that confidence (:func:`build_domains`).
+    """
+    followed = set(taken)
+    conf: dict[str, float] = {}
+    for pair, c in copies:
+        if pair in followed:
+            root = uf.find(pair[0])
+            conf[root] = min(conf.get(root, 1.0), c)
+    return conf
 
 
 def clock_view(g: nx.MultiDiGraph) -> AliasView:
@@ -685,6 +911,7 @@ def clock_view(g: nx.MultiDiGraph) -> AliasView:
         alias_bindings(g),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
         lambda: GraphHierarchy(g),
+        assign_copies(g),
     )
 
 
@@ -913,12 +1140,18 @@ class CrossingSites:
         }
 
 
-def _corroborated(by_formal: dict[str, set[str]]) -> _UnionFind:
+def _corroborated(
+    by_formal: dict[str, set[str]], copies: Iterable[tuple[str, str]] = ()
+) -> _UnionFind:
     """Corroborating evidence: aliasing through only the formals that
-    aggregated nothing (bound to exactly one net)."""
-    return alias_uf(
+    aggregated nothing (bound to exactly one net), plus the whole-net assigns
+    followed on clock paths (#198), each of which joins two nets of one module."""
+    uf = alias_uf(
         (formal, next(iter(actuals))) for formal, actuals in by_formal.items() if len(actuals) == 1
     )
+    for lhs, rhs in copies:
+        uf.union(lhs, rhs)
+    return uf
 
 
 #: Node kinds an instance can elaborate; anything else declaring an instance
@@ -986,10 +1219,50 @@ class _Tops:
         return self.of_unit(self.unit_of_instance(inst))
 
 
+class _ConditionalUnits:
+    """Which design units exist only in some elaborations (#198, memoised, upward only).
+
+    A unit is *only conditionally instantiated* when it has at least one
+    instance and every instance either is stamped ``cond_generate`` (declared
+    in an ``if``/``case`` generate) or ``conditional`` (an `` `ifdef ``
+    alternative kept by both-branches mode), or is declared in a unit that is
+    itself only conditionally instantiated. The climb stops after
+    :data:`MAX_CONTEXT_DEPTH` levels and at a recursive instantiation; either
+    answers "unconditional", i.e. the copy is followed as before. A top (no
+    instances) is unconditional.
+    """
+
+    def __init__(self, hierarchy: Hierarchy) -> None:
+        self._h = hierarchy
+        self._tops = _Tops(hierarchy)
+        self._memo: dict[str, bool] = {}
+
+    def of_node(self, node: str) -> bool:
+        """Whether the unit declaring *node* is only conditionally instantiated."""
+        return self.only_conditional(self._tops.unit_of_instance(node))
+
+    def only_conditional(self, unit: str, stack: tuple[str, ...] = ()) -> bool:
+        if unit in self._memo:
+            return self._memo[unit]
+        if unit in stack or len(stack) >= MAX_CONTEXT_DEPTH:
+            return False
+        insts = self._h.instances_of([unit]).get(unit, [])
+        flagged = self._h.conditional(insts) if insts else set()
+        result = bool(insts) and all(
+            inst in flagged
+            or self.only_conditional(self._tops.unit_of_instance(inst), (*stack, unit))
+            for inst in insts
+        )
+        if not stack:
+            self._memo[unit] = result
+        return result
+
+
 def coexisting_collapses(
     collapses: dict[str, list[AliasCollapse]],
     bindings: list[Binding],
     hierarchy: Hierarchy,
+    copies: Iterable[tuple[str, str]] = (),
 ) -> dict[str, list[AliasCollapse]]:
     """The collapse sites whose conflicting nets can coexist in one elaboration.
 
@@ -1010,7 +1283,7 @@ def coexisting_collapses(
         by_formal[formal].add(actual)
         if formal in flagged:
             sites_of[formal].append((inst, actual))
-    corroborated = _corroborated(by_formal)
+    corroborated = _corroborated(by_formal, copies)
     tops = _Tops(hierarchy)
 
     def coexists(sites: list[AliasCollapse]) -> bool:
@@ -1078,7 +1351,7 @@ def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
     no SDC clocks are present, so it is safe to call on every link. Returns the
     srcs whose edges it upgraded (the incremental write must reconcile them, #90).
     """
-    uf = net_aliases(g)
+    uf = clock_aliases(g)
     backed: set[str] = set()
     for nets in _clock_net_roots(g, lambda n: {uf.find(n)}).values():
         backed |= nets
@@ -1172,7 +1445,7 @@ def build_domains(
         members = procs.setdefault(root, [])
         if src not in members:
             members.append(src)
-        min_conf[root] = min(min_conf.get(root, 1.0), conf)
+        min_conf[root] = min(min_conf.get(root, 1.0), conf, view.copy_conf.get(root, 1.0))
     domains: list[ClockDomain] = []
     # Root order, not insertion order, so equal headers sort identically on
     # both paths (the sort below is stable).

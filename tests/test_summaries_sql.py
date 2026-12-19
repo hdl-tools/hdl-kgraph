@@ -64,6 +64,17 @@ _FIXTURE_SETS = [
     ["cdc_multi_top.sv", "cdc_multi_top_extra.sv"],
     ["cdc_branch_sync.sv"],
     ["cdc_branch_sync.sv", "cdc_multi_top.sv", "multi_instance_clock.sv", "sync_gray_fifo.sv"],
+    # #198: clocks copied by a whole-net assign — the reproduction, the
+    # negatives, an assign buffer expanded per instance, the stub-PLL shape and
+    # an `ifdef alternative copy (both-branches mode).
+    ["clock_assign_alias.sv"],
+    ["clock_assign_negative.sv"],
+    ["clock_assign_multi.sv"],
+    ["clock_assign_pll_stub.sv", "clock_assign_ifdef.sv"],
+    ["clock_assign_multi.sv", "clock_assign_alias.sv", "multi_instance_clock.sv"],
+    # ... and a passthrough instantiated only in a generate branch, next to
+    # the same shape instantiated unconditionally.
+    ["clock_assign_cond_inst.sv", "clock_assign_uncond_inst.sv"],
     # #196/#197: a shared CDC module on several clock pairs, reused under
     # several parents and tops, next to its block testbench.
     ["cdc_reuse.sv"],
