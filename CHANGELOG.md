@@ -11,6 +11,59 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Reset-domain crossings, as their own view (#225).** Since #213 data
+  crossings are followed through any depth of logic, but reset nets take a
+  launch domain through one process at most: followed fully they made some
+  1 800 extra CDC suspects on the validation SoC. Each asynchronous reset is
+  now walked back through combinational logic of any depth to the registers
+  launching it, and a reset launched in one clock domain that resets flops
+  of another is reported unless those flops are a recognized reset
+  synchronizer (two or more stages loading a constant with async assert:
+  `q1 <= 1'b1; q2 <= q1;`, `rst_n_q <= {rst_n_q[0], 1'b1}`, a generate-loop
+  `sync_q[g] <= sync_q[g-1]`). Reasons: `logic_after_sync`,
+  `sync_in_other_domain`, `no_synchronizer`. The view aliases resets per
+  instance like the reset tree (#201), pairs a launcher only with flops of
+  its own top, and stops at nets an SDC `set_case_analysis` ties (#222).
+  The `clock_domains` payload gains `rdc_count`, `rdc_flop_count`,
+  `rdc_crossings` (one entry per reason and set of launching registers with
+  the same reach, at most 20, round-robin over reasons when cut:
+  `rdc_crossings_truncated` / `rdc_crossings_omitted`) and
+  `rdc_static_suppressed_count`, each present only when non-empty and never
+  counted in `cdc_suspect_count`; new `query rdc` CLI command. On the
+  validation SoC: 11 entries (43 flops) — the PLL lock, the board reset
+  synchronizers used in the PLL clocks, the TAP's scan-mode register behind
+  the DFT reset muxes, and `bad_cdc`'s `soft_rst_q`; CDC counts unchanged.
+  No schema or IR-codec bump.
+- **SDC `set_case_analysis` ties quasi-static nets for CDC (#222).** A DFT
+  scan-mode control launched by a TCK register and fanned out into
+  functional logic made every net that logic feeds a crossing since #213,
+  though it never toggles in mission mode. `set_case_analysis 0|1` (also
+  `zero` / `one`; `rise` / `fall` tie nothing) on `get_ports`, `get_pins`,
+  `get_nets` (newly resolved, for every SDC command, by the leaf name like
+  `get_pins`) or a bare name now ties the nets it names: a tied net hands no
+  domain on through combinational logic, like a reset net, while a flop
+  reading the tied net itself stays a listed crossing. A hierarchical path
+  keeps only the nets its instance names reach; an ambiguous bare name only
+  those in a top-level unit (a configured `[build].top`, else an
+  uninstantiated unit). Nothing is dropped silently: the `clock_domains`
+  payload gains `static_net_count` / `static_nets` (the tied nets) and
+  `static_suppressed_count` / `static_suppressed` (the crossings the ties
+  hide, per instance path, and the nets they are on), each present only
+  when non-empty, and `query cdc` prints a note. Hidden crossings go
+  through #224's `refine_crossings` like the listed ones, so
+  `cdc_suspect_count + cdc_suppressed_count + static_suppressed_count` is
+  the untied count. On the validation SoC (`claude_verilog_test@4f243795`,
+  main e60bc2b), tying `u_dft_ctrl/scan_mode_o` hides 16 occurrences in both
+  modes; tying the scan-side TAP outputs as well (the design's own
+  functional-view SDC ties `tap_serial`) leaves only the direct
+  `dft_scan_mode` crossing and the TAP's `tdo_o` into the timing harness of
+  the `jtag_tap` share: 1 191 / 312 → 1 063 / 184 suspects / unsynchronized
+  with no defines (771 / 212 → 667 / 108 with `-D SYNTHESIS`), 128 / 104
+  counted as suppressed. Without a constraint
+  nothing changes. See `docs/usage/analyses.md` and
+  `docs/scale/benchmarks.md`. No schema bump (see
+  `docs/internals/schema-migrations.md`); rebuild to pick up the ties.
+
 - **A cut CDC list keeps every kind of crossing (#217).** When there are
   more than 50 `cdc_suspects` entries, the listed ones were the first 50 by
   signal name, so one busy clock pair could push every crossing of another

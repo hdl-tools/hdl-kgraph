@@ -165,3 +165,37 @@ def test_query_rdc_cli_clean_design(tmp_path: Path, fixtures_dir: Path) -> None:
     result = CliRunner().invoke(main, ["query", "rdc", "--db", str(default_db_path(tmp_path))])
     assert result.exit_code == 0, result.output
     assert result.output.strip() == "no reset-domain crossings found"
+
+
+def _built(tmp_path: Path, fixtures_dir: Path, *names: str) -> dict[str, Any]:
+    from hdl_kgraph.storage.sqlite_store import SqliteStore
+    from hdl_kgraph.storage.summaries import clock_summary_sql
+
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text((fixtures_dir / name).read_text())
+    run_build(tmp_path)
+    db = default_db_path(tmp_path)
+    graph, _f, _m = SqliteStore(db).load()
+    payload = summary.clock_summary(graph)
+    with SqliteStore(db)._connect() as conn:
+        assert clock_summary_sql(conn) == payload
+    return payload
+
+
+def test_scan_mux_select_launches_a_crossing(tmp_path: Path, fixtures_dir: Path) -> None:
+    payload = _built(tmp_path, fixtures_dir, "rdc/rdc_scan.sv")
+    (entry,) = payload["rdc_crossings"]
+    assert entry["why"] == "logic_after_sync"
+    assert entry["launchers"] == ["rs_tap.always@5"]
+    assert entry["via"] == "rs_top.assign@16"
+    assert "rdc_static_suppressed_count" not in payload
+
+
+def test_case_analysis_tie_hides_the_scan_mux_crossing(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#222: a net SDC set_case_analysis ties launches nothing; the hidden
+    crossing is counted, never silent."""
+    payload = _built(tmp_path, fixtures_dir, "rdc/rdc_scan.sv", "rdc/rdc_scan.sdc")
+    assert payload["static_nets"] == ["rs_tap.scan_mode_o"]
+    assert not [k for k in payload if k.startswith("rdc_") and k != "rdc_static_suppressed_count"]
+    assert payload["rdc_static_suppressed_count"] == 1

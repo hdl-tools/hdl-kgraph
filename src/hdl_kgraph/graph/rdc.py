@@ -29,7 +29,7 @@ asynchronous reset rather than per flop, and never counts in
   (:func:`hdl_kgraph.graph.synchronizers.reset_sync_stages`: two or more
   stages loading a constant, async assert / sync de-assert) are exempt, since
   asserting them asynchronously is their purpose. One crossing per (reset,
-  launch domain, reset domain), naming how many flops it resets and why:
+  launching register, reset domain), naming the flops it resets and why:
 
   - ``logic_after_sync`` — a recognized reset synchronizer in B drives the
     reset too, but logic after it (an AND of resets, a scan reset mux) mixes
@@ -38,20 +38,31 @@ asynchronous reset rather than per flop, and never counts in
     synchronizer: the reset is synchronized, but to A, not to the flops' B;
   - ``no_synchronizer`` — neither.
 
-  ``launcher`` is the A-domain register nearest the reset (fewest
-  combinational processes, then smallest id); ``depth`` counts the
-  processes between them, ``via`` is the first one, the process driving the
-  reset (absent at depth 0).
+  A launcher is paired only with flops some top-level unit elaborates
+  together with it (:func:`hdl_kgraph.graph.clocks.elaboration_tops`): a
+  shared formal port can merge the resets of several testbenches.
+* **Case analysis.** A net an SDC ``set_case_analysis 0|1`` ties (#222) is
+  quasi-static, so the walk back from a reset stops there: a scan-mode
+  select tied to 0 launches no crossing through the DFT reset muxes it
+  drives, and a reset tied constant has no launcher at all. What the ties
+  hide is counted (``rdc_static_suppressed_count``), never dropped silently.
+* **Payload.** :func:`shape_rdc` lists one entry per reason and *reach*: the
+  launching registers that reach exactly the same flops through the same
+  resets are one entry, so a structure (a PLL model's lock registers, a
+  scan-mode register behind every DFT reset mux) is listed once with all its
+  sources, however many instance paths it occurs in.
 
 Not modelled: synchronous resets (a reset read as data is the CDC report's),
-multi-clock (ambiguous, #212) launchers or flops, SDC constraints, and the
-`` `ifdef`` alternative marking of #193.
+multi-clock (ambiguous, #212) launchers or flops, ``set_clock_groups`` /
+``set_false_path``, evaluating a mux with a tied select (a tied select stops
+the walk; the mux's data inputs are still followed), and the `` `ifdef``
+alternative marking of #193.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -134,13 +145,17 @@ def rdc_index(
     )
 
 
-def reset_sources(index: clocks.CdcIndex, reset: str) -> dict[str, tuple[int, str]]:
+def reset_sources(
+    index: clocks.CdcIndex, reset: str, tied: Container[str] = ()
+) -> dict[str, tuple[int, str]]:
     """The registers driving *reset* (a net root) through combinational
     logic of any depth: register -> (depth, first process from the reset).
 
     A breadth-first walk back from the reset through its drivers; a
-    clocked process (multi-clock ones included) ends it. Per register the
-    shallowest path is kept, then the smallest first process: order-free."""
+    clocked process (multi-clock ones included) ends it, and so does a net
+    an SDC ``set_case_analysis`` ties (*tied*, alias roots, #222): a
+    constant launches nothing. Per register the shallowest path is kept,
+    then the smallest first process: order-free."""
     clocked = index.proc_domain.keys() | index.ambiguous
     best: dict[str, tuple[int, str]] = {}
     seen: dict[str, str] = {reset: ""}
@@ -149,6 +164,8 @@ def reset_sources(index: clocks.CdcIndex, reset: str) -> dict[str, tuple[int, st
     while frontier:
         nxt: dict[str, str] = {}
         for net, via in sorted(frontier.items()):
+            if net in tied:
+                continue
             for proc in index.drivers.get(net, ()):
                 if proc in clocked:
                     held = best.get(proc)
@@ -172,6 +189,7 @@ def rdc_crossings(
     facts: synchronizers.Facts,
     prefetch: Callable[[set[str]], None] = lambda _ids: None,
     tops_of: Callable[[str], frozenset[str]] | None = None,
+    static_nets: Iterable[str] = (),
 ) -> list[RdcCrossing]:
     """Every reset-domain crossing (see the module docstring), one per
     (reset, launching register, reset domain), sorted by ids.
@@ -181,7 +199,9 @@ def rdc_crossings(
     *prefetch* is told which real ids the synchronizer recognition is about to
     read, so the SQL path can fetch them in one batch. *tops_of* (node ->
     the top-level units elaborating it, :func:`clocks.elaboration_tops`)
-    keeps a launcher and a flop apart unless some top holds both."""
+    keeps a launcher and a flop apart unless some top holds both.
+    *static_nets* are the nets SDC case analysis ties (#222), real ids: the
+    walk back from a reset stops at them (:func:`reset_sources`)."""
     base = clocks.base_id
     # (reset root, domain root) -> the flops it resets asynchronously.
     groups: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -192,7 +212,8 @@ def rdc_crossings(
     by_reset: dict[str, dict[str, set[str]]] = defaultdict(dict)
     for (reset, domain), flops in groups.items():
         by_reset[reset][domain] = flops
-    sources = {reset: reset_sources(index, reset) for reset in sorted(by_reset)}
+    tied: set[str] = set().union(*(view.roots_of(n) for n in sorted(set(static_nets))))
+    sources = {reset: reset_sources(index, reset, tied) for reset in sorted(by_reset)}
     # Only the (reset, domain) pairs some crossing may involve need the
     # synchronizer recognition: a launcher's own pair, a crossing's flops.
     candidates: dict[str, set[str]] = {}
@@ -225,8 +246,8 @@ def rdc_crossings(
         for proc in flops:
             drives = {root for root, _c, _s in index.drives.get(proc, ())}
             if drives and drives <= stages.keys():
-                held = max(stages[r] for r in drives)
-                sync_of_proc[proc] = max(held, sync_of_proc.get(proc, 0))
+                n = max(stages[r] for r in drives)
+                sync_of_proc[proc] = max(n, sync_of_proc.get(proc, 0))
 
     def is_sync(proc: str) -> bool:
         return sync_of_proc.get(proc, 0) > 0
@@ -264,6 +285,20 @@ def rdc_crossings(
     return out
 
 
+def static_hidden(tied: list[RdcCrossing], untied: list[RdcCrossing]) -> int:
+    """How many crossings SDC case-analysis ties hide (#222): found with the
+    ties ignored (*untied*) and not with them (*tied*), by real ids."""
+
+    def keys(crossings: list[RdcCrossing]) -> set[tuple[str, ...]]:
+        base = clocks.base_id
+        return {
+            (base(c.reset), base(c.launcher), base(c.launch_root), base(c.domain_root))
+            for c in crossings
+        }
+
+    return len(keys(untied) - keys(tied))
+
+
 def _launcher_resets(groups: dict[tuple[str, str], set[str]]) -> dict[str, list[tuple[str, str]]]:
     """process -> the (reset, domain) groups it belongs to."""
     out: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -287,6 +322,7 @@ def shape_rdc(
     crossings: Iterable[RdcCrossing],
     qual_of: Callable[[str], str],
     name_of: Callable[[str], str],
+    static_hidden: int = 0,
 ) -> dict[str, Any]:
     """The RDC keys of the ``clock_domains`` payload; shared by both builders.
 
@@ -312,13 +348,16 @@ def shape_rdc(
     ``rdc_crossings`` (at most :data:`MAX_RDC_ENTRIES`, picked round-robin
     over reasons when cut, as #217 does for CDC); on a cut list only,
     ``rdc_crossings_truncated`` and ``rdc_crossings_omitted`` (reason ->
-    entries left out)."""
+    entries left out). ``rdc_static_suppressed_count``, present only when
+    non-zero, counts the (reset, launcher, domain pair) crossings SDC
+    ``set_case_analysis`` ties hide (#222, :func:`static_hidden`)."""
+    hidden = {"rdc_static_suppressed_count": static_hidden} if static_hidden else {}
     base = clocks.base_id
     per_launcher: dict[tuple[str, str], list[RdcCrossing]] = defaultdict(list)
     for c in crossings:
         per_launcher[(base(c.launcher), c.why)].append(c)
     if not per_launcher:
-        return {}
+        return hidden
     # (why, reach) -> launchers; reach = the (reset, flops) pairs, by real id.
     groups: dict[tuple[str, frozenset[tuple[str, frozenset[str]]]], list[str]] = defaultdict(list)
     for (launcher, why), members in sorted(per_launcher.items()):
@@ -364,7 +403,7 @@ def shape_rdc(
     if len(listed) < len(rows):
         out["rdc_crossings_truncated"] = True
         out["rdc_crossings_omitted"] = omitted
-    return out
+    return out | hidden
 
 
 def _select(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -391,8 +430,14 @@ def _select(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str,
     return [rows[i] for i in sorted(picked)], omitted
 
 
-def graph_rdc_crossings(g: Any) -> list[RdcCrossing]:
-    """:func:`rdc_crossings` over a materialised graph (the NetworkX oracle)."""
+def graph_rdc_keys(
+    g: Any,
+    qual_of: Callable[[str], str],
+    name_of: Callable[[str], str],
+    static_nets: list[str] | None = None,
+) -> dict[str, Any]:
+    """The RDC payload keys over a materialised graph (the NetworkX oracle);
+    *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_nets`)."""
     from hdl_kgraph.schema import EdgeKind, NodeKind
 
     def edges(kind: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
@@ -438,10 +483,13 @@ def graph_rdc_crossings(g: Any) -> list[RdcCrossing]:
         for u, v, d in resets
         if g.nodes[u]["kind"] is NodeKind.PROCESS and d["attrs"].get("is_async")
     ]
-    return rdc_crossings(
-        index,
-        async_resets,
-        view,
-        facts,
-        tops_of=clocks.elaboration_tops(clocks.GraphHierarchy(g)),
+    tops_of = clocks.elaboration_tops(clocks.GraphHierarchy(g))
+    found = rdc_crossings(
+        index, async_resets, view, facts, tops_of=tops_of, static_nets=static_nets or ()
     )
+    hidden = 0
+    if static_nets:
+        hidden = static_hidden(
+            found, rdc_crossings(index, async_resets, view, facts, tops_of=tops_of)
+        )
+    return shape_rdc(found, qual_of, name_of, hidden)

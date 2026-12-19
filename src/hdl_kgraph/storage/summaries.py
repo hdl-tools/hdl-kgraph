@@ -112,7 +112,8 @@ def clock_summary_sql(
         clocks.shape_instance_contexts(view, names.qual, names.name),
         ambiguous,
         clocks.capped_count(index),
-        _rdc_keys(conn, clocked, names),
+        clocks.shape_static(index, names.qual),
+        _rdc_keys(conn, clocked, names, index.static_nets),
     )
 
 
@@ -690,7 +691,10 @@ def _clock_domains(
 
 
 def _rdc_keys(
-    conn: sqlite3.Connection, clocked: list[tuple[str, str, float, str]], names: _Names
+    conn: sqlite3.Connection,
+    clocked: list[tuple[str, str, float, str]],
+    names: _Names,
+    static_nets: list[str],
 ) -> dict[str, Any]:
     """The reset-domain-crossing keys (#225), mirroring
     :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite."""
@@ -716,18 +720,19 @@ def _rdc_keys(
         list(_process_edges(conn, EdgeKind.DRIVES)),
     )
     facts = _SqlSyncFacts(conn, index, [])
+    async_resets = [
+        (src, dst, conf)
+        for src, dst, conf, flag, kind in resets
+        if flag and kind == NodeKind.PROCESS.value
+    ]
+    tops_of = clocks.elaboration_tops(_SqlHierarchy(conn))
     crossings = rdc.rdc_crossings(
-        index,
-        [
-            (src, dst, conf)
-            for src, dst, conf, flag, kind in resets
-            if flag and kind == NodeKind.PROCESS.value
-        ],
-        view,
-        facts,
-        facts.prefetch,
-        clocks.elaboration_tops(_SqlHierarchy(conn)),
+        index, async_resets, view, facts, facts.prefetch, tops_of, static_nets
     )
+    hidden = 0
+    if static_nets:
+        untied = rdc.rdc_crossings(index, async_resets, view, facts, facts.prefetch, tops_of)
+        hidden = rdc.static_hidden(crossings, untied)
     if view.contexts is not None:
         names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
     names.prefetch(
@@ -737,7 +742,7 @@ def _rdc_keys(
             for n in (c.reset, c.launch_root, c.domain_root, c.launcher, c.via or c.launcher)
         }
     )
-    return rdc.shape_rdc(crossings, names.qual, names.name)
+    return rdc.shape_rdc(crossings, names.qual, names.name, hidden)
 
 
 # --------------------------------------------------------------------------- #
@@ -869,6 +874,27 @@ def _declared_safe_crossings(
     return async_pairs, false_path_pairs, false_path_roots
 
 
+def _case_analysis_refs(conn: sqlite3.Connection) -> list[clocks.CaseRef]:
+    """The net-tying ``set_case_analysis`` objects (#222), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_case_analysis_refs`."""
+    refs: list[clocks.CaseRef] = []
+    for tc_id, attrs_json in conn.execute(
+        "SELECT id, attrs FROM nodes WHERE kind = ? "
+        "AND json_extract(attrs, '$.set_type') = 'case_analysis'",
+        (NodeKind.TIMING_CONSTRAINT.value,),
+    ).fetchall():
+        if not clocks.ties_net(json.loads(attrs_json) if attrs_json else {}):
+            continue
+        for dst, query, pattern in conn.execute(
+            "SELECT e.dst, json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern') "
+            "FROM edges e JOIN nodes dn ON dn.id = e.dst "
+            "WHERE e.kind = ? AND e.src = ? AND dn.kind IN (?, ?)",
+            (EdgeKind.CONSTRAINS.value, tc_id, NodeKind.PORT.value, NodeKind.SIGNAL.value),
+        ):
+            refs.append((tc_id, str(query or ""), str(pattern or ""), dst))
+    return refs
+
+
 def _cdc_suspects(
     conn: sqlite3.Connection, view: clocks.AliasView, names: _Names, tops: Iterable[str]
 ) -> tuple[list[dict[str, Any]], clocks.CdcIndex]:
@@ -878,15 +904,20 @@ def _cdc_suspects(
     shaped and sorted like ``clocks.cdc_suspects``. Each suspect carries
     ``declared_safe`` (SDC-suppressed crossing, M10)."""
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, view.roots_of)
+    tops = list(tops)
     raw, index = clocks.cdc_analysis(
         view,
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
         list(_process_edges(conn, EdgeKind.READS)),
         list(_process_edges(conn, EdgeKind.DRIVES)),
         list(_process_edges(conn, EdgeKind.RESETS)),
+        clocks.case_analysis_targets(
+            _case_analysis_refs(conn), lambda: _SqlHierarchy(conn), names.name, tops
+        ),
     )
-    facts = _SqlSyncFacts(conn, index, raw)
+    facts = _SqlSyncFacts(conn, index, raw + index.static)
     raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id)
+    clocks.refine_static(index, facts)
     syncs, unsyncs = synchronizers.classify_with_reasons(index, raw, facts, clocks.base_id)
     branches = synchronizers.branch_alternatives(raw, syncs, facts, clocks.base_id)
     # Attrs are needed only for the suspect signal (name/file/line) and the

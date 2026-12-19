@@ -9,6 +9,7 @@ directions; clocks and resets carry evidence scores (sensitivity-list proof
 hdl-kgraph query clock-domains     # clock nets, alias-merged across hierarchy
 hdl-kgraph query cdc               # signals driven in domain A, read in domain B
 hdl-kgraph query reset-tree        # async vs (heuristic) sync resets
+hdl-kgraph query rdc               # async resets launched in domain A, resetting flops in B
 hdl-kgraph query drivers ready     # what drives signal 'ready' (--readers flips it)
 hdl-kgraph query uvm               # UVM components by role + TEST_COVERS links
 hdl-kgraph query power-domains     # UPF power domains, elements + strategies
@@ -30,7 +31,9 @@ graphml|gexf|json`).
 - **CDC findings are *suspects*, not violations** — an SDC `set_clock_groups
   -asynchronous` or `set_false_path` covering a crossing marks it
   `declared_safe`, and the report partitions it out of the active list (a
-  `cdc_suppressed_count` keeps it visible); everything else is worth reviewing.
+  `cdc_suppressed_count` keeps it visible); a net an SDC `set_case_analysis`
+  ties hands no domain on (#222, counted in `static_suppressed_count`, see
+  below); everything else is worth reviewing.
 - **Each suspect is classified by its synchronizer (#190), never dropped.**
   `synchronizer` is `null` or `{kind, stages, confidence, evidence}`, and
   `unsynchronized_count` (next to `cdc_suspect_count`) counts the `null` ones
@@ -97,8 +100,8 @@ graphml|gexf|json`).
   reported exactly as before. Followed deeper, a reset tree would carry its
   launchers' domains (a PLL lock, a JTAG-driven scan mux) to every flop it
   resets and every datapath it gates — about 1 800 more suspects on the
-  validation SoC, all on reset networks; reset-domain crossings are not
-  analysed as such. The clock network — every net carrying a clock to a
+  validation SoC, all on reset networks; reset-domain crossings are
+  analysed separately (#225, below). The clock network — every net carrying a clock to a
   clock pin through logic: a gated clock, a clock mux's inputs, a PLL model's
   pass-through output — takes a domain through one process at most too, so
   a synchronized clock-switch enable does not ride the clock path to a PLL
@@ -122,6 +125,87 @@ graphml|gexf|json`).
   else is listed). On the validation SoC it is 32 in both modes, all
   `pll_clk_w` read by the RNM PLL model: the false crossings the cap exists
   for.
+- **Quasi-static controls tied by SDC case analysis hand no domain on
+  (#222).** A DFT scan-mode bit launched by a TCK register and fanned out
+  into functional logic makes every net that logic feeds a crossing, though
+  the control never toggles in mission mode. An SDC
+  `set_case_analysis 0|1 <objects>` (also `zero`/`one`; `rise`/`fall` only
+  restrict transitions and tie nothing) ties the nets it names: a tied net
+  hands no domain on through combinational logic, like a reset net, so the
+  logic it gates is not a crossing because of it. A flop that reads the tied
+  net itself is still a crossing and stays listed — the control is still
+  launched in one domain and sampled in another, and it changes when the
+  chip enters or leaves test mode; declare that one safe with
+  `set_false_path -from` on the net if it is reviewed. Ties apply per module
+  net, in every instance path. The objects are `get_ports`, `get_pins`,
+  `get_nets` or a bare name, resolved by name and then narrowed, so one
+  pattern does not tie same-named nets all over an index:
+  - a hierarchical path (`u_dft_ctrl/scan_mode_o`, globs allowed) keeps the
+    nets declared in a unit the path's instances reach, matched from the
+    leaf up (the first instance may be under any parent: SDC paths are
+    relative to the current design);
+  - a bare name matching one net ties it, wherever it is;
+  - a bare name matching several (`get_ports scan_mode_i` in an index of
+    testbenches) ties only those in a top-level unit: a configured
+    `[build].top` when there is one, else a unit nothing instantiates. A
+    testbench's top-level port reaches the DUT's through the port binding,
+    so the DUT net is tied too.
+
+  Nothing is dropped silently. `static_nets` names the tied nets
+  (`static_net_count` counts them) whenever a constraint ties any;
+  `static_suppressed_count` (present only when above 0) counts the
+  crossings the ties hide — those found with the tied nets handing their
+  domains on and not without, per instance path like `cdc_suspect_count`, so
+  `cdc_suspect_count + cdc_suppressed_count + static_suppressed_count` is the
+  count without the ties (hidden crossings go through the #224 assignment
+  refinement like listed ones) — and `static_suppressed` names the nets
+  they are on (most first, at most 5). `clock_capped_count` is measured
+  with the ties in place. `query cdc` prints a note with them. A design
+  without SDC can add a one-line `.sdc` file to the build. Not modelled:
+  evaluating the logic with the constant (a `?:` mux whose select is tied
+  still passes both inputs' domains on), so tie each control a flow ties (on
+  the validation SoC, the scan-side TAP outputs as well as `scan_mode_o`).
+- **Reset-domain crossings are a separate view (#225), not CDC suspects.**
+  `query rdc` (and the `rdc_*` keys of the `clock_domains` payload) walks
+  each **asynchronous** reset back through combinational logic of any depth
+  — a PLL lock ANDed in, a scan reset mux, synchronized resets ANDed
+  together — to the registers driving it; their clock domains are the
+  reset's launch domains. A register ends the walk, so a reset a
+  synchronizer re-times in domain B is launched in B, and an undriven
+  reset input launches nothing. A reset launched in domain A that resets
+  flops clocked in B is reported, unless those flops are a recognized
+  **reset synchronizer**: two or more stages loading a constant,
+  asynchronously asserted by the reset (`q1 <= 1'b1; q2 <= q1;`,
+  `rst_n_q <= {rst_n_q[0], 1'b1}`, `sync_q[0] <= 1'b1` / `sync_q[g] <=
+  sync_q[g-1]` in a generate loop), only those flops driving the stages and
+  nothing but the reset in their conditions. Each crossing says why:
+  `logic_after_sync` (a synchronizer of B drives the reset too, but logic
+  after it — an AND of resets, a scan reset mux — mixes in the A register),
+  `sync_in_other_domain` (the A register is itself a reset synchronizer: the
+  reset is synchronized to A, not to the flops' B) or `no_synchronizer`.
+  The view is resolved like the reset tree (#201): a reset mux or
+  synchronizer instantiated on several resets is analysed per instance
+  path, and a launcher is paired only with flops some top elaborates with
+  it. The list is grouped for review, not per flop: one entry per reason
+  and set of launching registers that reach exactly the same flops through
+  the same resets (`launchers`, `launch_domains`, `reset_domains`,
+  `resets`, `flop_count`, and the shortest path's `depth` and `via`, the
+  process driving the reset), at most 20, cut round-robin over reasons
+  (`rdc_crossings_truncated`, `rdc_crossings_omitted`); `rdc_count` and
+  `rdc_flop_count` stay exact. None of it is counted in
+  `cdc_suspect_count`, and a design with no crossing has no `rdc_*` key. A
+  net an SDC `set_case_analysis` ties (#222) stops the walk — a scan-mode
+  select tied to 0 launches nothing through the DFT reset muxes it drives —
+  and `rdc_static_suppressed_count` counts the (reset, launcher, domain
+  pair) crossings that hides. On the validation SoC the list has 11 entries
+  (43 flops): the PLL models' lock registers deasserting `core_rst_n` /
+  `cpu_core_rst_n` into the PLL output clocks, the board's reset
+  synchronizers in `clk_sys_i` / `clk_cpu_i` whose output is used raw in
+  `core_clk`, the TAP's scan-mode register behind every DFT reset mux, and
+  `bad_cdc`'s `soft_rst_q`. Not modelled: synchronous resets (read as data,
+  they are the CDC report's), multi-clock launchers or flops,
+  `set_clock_groups` / `set_false_path`, and the #193 `` `ifdef ``
+  alternative mark.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
   defines, both branches of every `` `ifdef `` on an undefined name are kept,
   and the declarations of the non-selected branch carry `conditional` (their

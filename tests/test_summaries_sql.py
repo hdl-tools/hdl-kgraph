@@ -160,12 +160,27 @@ _FIXTURE_SETS = [
     # register, next to the #212 name/structure resets and the #213 depths.
     ["resets/apb_sync_reset.sv"],
     ["resets/apb_sync_reset.sv", "reset_domain_word.sv", "cdc_comb_depth.sv"],
+    # #222: a scan-mode net tied by SDC set_case_analysis (by pin path, by
+    # net path, an ambiguous bare port), next to the #213 depths, the #227
+    # clock-network cap and a per-instance expansion.
+    ["case_analysis/case_scan.sv", "case_analysis/case_scan.sdc"],
+    ["case_analysis/case_scan.sv", "case_analysis/case_scan_net.sdc"],
+    [
+        "case_analysis/case_scan.sv",
+        "case_analysis/case_scan.sdc",
+        "case_analysis/case_scan_net.sdc",
+        "cdc_comb_depth.sv",
+        "clocks/clock_gate_enable_depth.sv",
+        "multi_instance_clock.sv",
+    ],
     # #225: reset-domain crossings — synchronized, raw, deep, after-sync,
     # wrong-domain and per-instance synchronizers; next to the #213 reset
     # depths, the #201 per-instance resets and the #180 expansion.
     ["rdc/rdc_sync.sv"],
     ["rdc/rdc_sync.sv", "cdc_comb_depth.sv", "multi_instance_reset_sync.sv"],
     ["rdc/rdc_sync.sv", "multi_instance_reset.sv", "multi_instance_clock.sv"],
+    # ... and a scan reset mux whose select an SDC case analysis ties (#222).
+    ["rdc/rdc_scan.sv", "rdc/rdc_scan.sdc", "rdc/rdc_sync.sv"],
 ]
 
 

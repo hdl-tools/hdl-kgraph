@@ -140,6 +140,26 @@ def _cdc_capped_note(payload: dict) -> str:
     )
 
 
+def _cdc_static_note(payload: dict) -> str:
+    """The note for nets SDC ``set_case_analysis`` ties, else ``""`` (#222)."""
+    nets = payload.get("static_nets", [])
+    if not nets:
+        return ""
+    more = payload.get("static_net_count", len(nets)) - len(nets)
+    named = ", ".join(nets) + (f", +{more} more" if more > 0 else "")
+    hidden = payload.get("static_suppressed_count", 0)
+    if not hidden:
+        return f"note: tied by set_case_analysis: {named}; no crossing through them was hidden."
+    listed = payload.get("static_suppressed", [])
+    return (
+        f"note: {hidden} crossing(s) NOT listed: launched through a net tied by "
+        f"set_case_analysis ({named}), which hands no domain on through logic; "
+        f"on {', '.join(listed)}"
+        + ("" if hidden <= len(listed) else ", ...")
+        + ". A clocked read of a tied net itself is still listed."
+    )
+
+
 @query.command("clock-domains")
 @_db_option
 @_json_option
@@ -316,19 +336,21 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
         _emit_json(suspects)
         return
     warning = _cdc_degraded_warning(payload)
-    capped = _cdc_capped_note(payload)
+    # Crossings not listed, and why (#227 the clock-network cap, #222 case
+    # analysis): never dropped silently.
+    notes = [n for n in (_cdc_capped_note(payload), _cdc_static_note(payload)) if n]
     if not suspects:
         # Never "no CDC suspects found" on a degraded result: that reads as a
         # clean bill of health for a design the analysis could not see (#176),
         # nor when the clock-network cap cut a crossing (#227).
-        click.echo(warning or capped or "no CDC suspects found")
-        if warning and capped:
-            click.echo(capped)
+        for line in [warning, *notes] if warning or notes else ["no CDC suspects found"]:
+            if line:
+                click.echo(line)
         return
     if warning:
         click.echo(warning)
-    if capped:
-        click.echo(capped)
+    for note in notes:
+        click.echo(note)
     if "unsynchronized_count" in payload:
         click.echo(
             f"{payload['unsynchronized_count']} of {payload['cdc_suspect_count']} "
