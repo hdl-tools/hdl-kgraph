@@ -40,6 +40,10 @@ Implementation notes:
     is recorded as ``attrs["gate_terms"]`` (``[[lhs, [terms]], ...]``,
     #216): the clock analysis takes one with exactly one clock term as a
     gated clock of that clock's domain.
+  - A port connection inside a generate ``for`` loop records, on its CONNECTS
+    ref, ``attrs["genvars"]``: the loop variables of the enclosing generate
+    loops that its actual mentions (``.q_o(x[s])`` → ``["s"]``, #224). The
+    linker uses it to tell a genvar select of a net from a run-time one.
   - DRIVES/READS refs go from the PROCESS to *root identifiers*:
     ``mem[addr] <= w`` drives ``mem`` and reads ``addr``/``w``;
     ``top.sub.sig`` reads ``top``. Subroutine callee names, ``pkg::`` scope
@@ -66,6 +70,7 @@ Implementation notes:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -117,6 +122,8 @@ _HEADER_TYPES = frozenset(
 )
 
 _IDENTIFIER_TYPES = ("simple_identifier", "escaped_identifier")
+#: Identifier-shaped words of an expression's text (genvar lookup, #224).
+_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 #: Scopes whose nets/variables are design signals (dataflow endpoints).
 _DATAFLOW_SCOPE_KINDS = frozenset({NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM})
@@ -580,6 +587,7 @@ class _Walker(_WalkerBase[_Scope]):
         # elaborations (#198): the clock aliasing then does not follow the
         # whole-net copies of a module instantiated only that way.
         cond_generate = True if self._in_conditional_generate(node) else None
+        genvars = self._loop_genvars(node)
         for hier in self._children(node, "hierarchical_instance"):
             name_node = self._child(hier, "name_of_instance")
             inst_name = self._identifier(name_node) if name_node is not None else ""
@@ -608,7 +616,7 @@ class _Walker(_WalkerBase[_Scope]):
                         confidence=self._ref_confidence(hier),
                     )
                 )
-            self._collect_connections(hier, inst, target)
+            self._collect_connections(hier, inst, target, genvars)
 
     def _collect_param_overrides(self, node: TSNode) -> list[dict[str, object]]:
         pva = self._child(node, "parameter_value_assignment")
@@ -636,7 +644,22 @@ class _Walker(_WalkerBase[_Scope]):
                 position += 1
         return overrides
 
-    def _collect_connections(self, hier: TSNode, inst: Node, target: str) -> None:
+    def _loop_genvars(self, node: TSNode) -> frozenset[str]:
+        """Loop variables of the generate ``for`` loops enclosing *node* (#224)."""
+        out: set[str] = set()
+        parent = node.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "loop_generate_construct":
+                init = self._child(parent, "genvar_initialization")
+                ident = self._child(init, *_IDENTIFIER_TYPES) if init is not None else None
+                if ident is not None:
+                    out.add(self._text(ident))
+            parent = parent.parent
+        return frozenset(out)
+
+    def _collect_connections(
+        self, hier: TSNode, inst: Node, target: str, genvars: frozenset[str] = frozenset()
+    ) -> None:
         connections = self._child(hier, "list_of_port_connections")
         if connections is None:
             return
@@ -675,6 +698,10 @@ class _Walker(_WalkerBase[_Scope]):
                 }
                 position += 1
             if attrs is not None:
+                if genvars and "[" in str(attrs["expr_text"]):
+                    used = sorted(genvars.intersection(_WORD_RE.findall(str(attrs["expr_text"]))))
+                    if used:
+                        attrs["genvars"] = used
                 self.ir.unresolved_refs.append(
                     UnresolvedRef(
                         edge_kind=EdgeKind.CONNECTS,

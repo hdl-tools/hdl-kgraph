@@ -246,3 +246,17 @@ When you bump `SCHEMA_VERSION`:
 2. If the change alters the persisted IR encoding, bump `IR_CODEC_VERSION` and do
    **not** register an in-place step — let it rebuild.
 3. Add a round-trip test mirroring `tests/test_store.py::test_migrate_*`.
+
+### Bit-select port links need no bump (#224)
+
+#224 adds `genvars` (the loop variables of the enclosing generate `for`
+loops that the actual names) to SV CONNECTS refs in pass 1, and the linker
+stamps `select: "static"` on the derived READS / DRIVES edge onto the base
+net of a constant or genvar select actual. Only the clock view reads them, as
+directed links. An older IR blob lacks `genvars`, so a genvar select is not
+stamped and not followed — the pre-#224 behaviour (constant selects such as
+`x[3]` need no parser fact and are stamped on the next link). That can only
+hide what #224 adds, never change what was reported before, so
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; run one full `build` to
+pick up the genvar selects in files `update` does not re-parse.
+

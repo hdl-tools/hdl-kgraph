@@ -26,13 +26,17 @@ the major version, and schema changes ship with a migration.
   payload gains `static_net_count` / `static_nets` (the tied nets) and
   `static_suppressed_count` / `static_suppressed` (the crossings the ties
   hide, per instance path, and the nets they are on), each present only
-  when non-empty, and `query cdc` prints a note. On the validation SoC
-  (`claude_verilog_test@4f243795`), tying `u_dft_ctrl/scan_mode_o` hides 20
-  occurrences in both modes; tying the scan-side TAP outputs as well (the
-  design's own functional-view SDC ties `tap_serial`) leaves only the direct
-  `dft_scan_mode` crossing of the `jtag_tap` share: 799 / 233 → 667 / 101
-  suspects / unsynchronized with no defines (449 / 167 → 341 / 59 with
-  `-D SYNTHESIS`), 132 / 108 counted as suppressed. Without a constraint
+  when non-empty, and `query cdc` prints a note. Hidden crossings go
+  through #224's `refine_crossings` like the listed ones, so
+  `cdc_suspect_count + cdc_suppressed_count + static_suppressed_count` is
+  the untied count. On the validation SoC (`claude_verilog_test@4f243795`,
+  main e60bc2b), tying `u_dft_ctrl/scan_mode_o` hides 16 occurrences in both
+  modes; tying the scan-side TAP outputs as well (the design's own
+  functional-view SDC ties `tap_serial`) leaves only the direct
+  `dft_scan_mode` crossing and the TAP's `tdo_o` into the timing harness of
+  the `jtag_tap` share: 1 191 / 312 → 1 063 / 184 suspects / unsynchronized
+  with no defines (771 / 212 → 667 / 108 with `-D SYNTHESIS`), 128 / 104
+  counted as suppressed. Without a constraint
   nothing changes. See `docs/usage/analyses.md` and
   `docs/scale/benchmarks.md`. No schema bump (see
   `docs/internals/schema-migrations.md`); rebuild to pick up the ties.
@@ -89,6 +93,32 @@ the major version, and schema changes ship with a migration.
   `clocks:` line.
 
 ### Changed
+
+- **Bit-select port actuals reach their net (#224).** A port bound to one
+  identifier with only constant or genvar selects (`.q_o(x[s])` in a generate
+  loop, `x[3]`, `x[3:0]`, `x[i*W +: W]`) is now a directed link in the CDC
+  analysis: data flows from the formal into `x` (or back, for an input), as
+  through a plain assign. A generate loop of synchronizers writing `x[s]`
+  drives `x`, which is then in the destination domain; a bus is
+  synchronized only if all its bits' drivers are. A link is not an alias, so
+  two ports bound to bits of one bus are not merged. Dynamic selects
+  (`x[sel_q]`), VHDL `x(i)` and links onto clock or reset nets are not
+  followed; the reset tree and `subsystems` are unchanged. Through a link a
+  synchronizer's width is judged on the net it reads. Logic combining the
+  read data of several recognized async FIFOs is now `async_fifo` too. A
+  crossing is checked against the assignment facts before it is classified:
+  one whose net no assignment chain links to a register of its launch domain
+  (a net a combinational process assigns from other inputs than the ones
+  carrying that domain) is dropped, and the launcher is the nearest register
+  on such a chain. On `claude_verilog_test`,
+  `interrupt_controller.irq_src_sync_q` is driven and in `core_clk`;
+  `cdc_suspect_count` / `unsynchronized_count` go 799 / 233 → 1 191 / 312 (no
+  defines) and 449 / 167 → 771 / 212 (`-D SYNTHESIS`), mostly the CPU AXI
+  bridge's FIFO data now reaching the crossbar (`async_fifo`); the new
+  unsynchronized ones are the ECP5 timing harness's input shift register
+  reaching the SoC and the MBIST status bits decoded before their
+  synchronizers; see `docs/scale/benchmarks.md`. The parser records
+  `genvars` on CONNECTS refs; no schema change: rebuild once.
 
 - **A clock gated from one source clock shares that source's domain
   (#216).** An ICG output (the module's `assign gclk = clk & en_latch;`,

@@ -1249,6 +1249,61 @@ def test_incremental_matches_full_async_fifo(
     assert {(e.get("synchronizer") or {}).get("kind") for e in data} - {None} == kinds
 
 
+# -- #224: bit/part-select actuals as directed links, on update ----------------
+
+
+def _split_bitsel(fixtures_dir: Path, root: Path) -> None:
+    """bitsel_sync.sv with its synchronizer module in a file of its own."""
+    text = (fixtures_dir / "bitselect" / "bitsel_sync.sv").read_text()
+    start = text.index("module bs_sync ")
+    end = text.index("endmodule", start) + len("endmodule\n")
+    (root / "sync.sv").write_text(text[start:end])
+    (root / "top.sv").write_text(text[:start] + text[end:])
+
+
+def _edit_select_dynamic(p: Path) -> None:
+    _replace(p, "top.sv", ".q_o(x[s])", ".q_o(x[src_q[0]])")
+
+
+def _edit_select_constant(p: Path) -> None:
+    _replace(p, "top.sv", ".q_o(x[s])", ".q_o(x[0])")
+
+
+def _edit_rename_sync_port(p: Path) -> None:
+    _replace(p, "sync.sv", "output logic q_o", "output logic q2_o")
+    _replace(p, "sync.sv", "q_o <= meta_q;", "q2_o <= meta_q;")
+
+
+def _edit_param_to_signal(p: Path) -> None:
+    _replace(p, "top.sv", "  logic [1:0] z;\n", "  logic [1:0] z;\n  logic W;\n")
+
+
+@pytest.mark.parametrize(
+    ("edit", "any_c"),
+    [
+        (_edit_select_dynamic, False),
+        (_edit_select_constant, True),
+        (_edit_rename_sync_port, False),
+        (_edit_param_to_signal, True),
+        (_edit_unrelated, True),
+    ],
+    ids=["dynamic", "constant", "rename-port", "param-to-signal", "unrelated"],
+)
+def test_incremental_matches_full_bit_select_links(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], any_c: bool
+) -> None:
+    _split_bitsel(fixtures_dir, tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    entries = json.loads(incremental or "{}")["cdc_suspects"]
+    # x_any (logic of x read in clk_c) crosses only while x[s] is linked.
+    assert any(e["signal_name"] == "x_any" for e in entries) is any_c
+
+
 # -- #223: SDC create_clock evidence resolved per instance path -----------------
 
 

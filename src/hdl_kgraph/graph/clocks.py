@@ -28,6 +28,30 @@ Everything here is name-level and evidence-scored — no elaboration:
   (:meth:`InstanceContexts.copy_pairs`). Its confidence is the lower of its
   DRIVES / READS resolutions, and caps the ``min_confidence`` of the domain it
   joins (1.0 for declared nets; an implicit net's stub is 0.6).
+
+  **Bit- and part-select actuals (#224).** ``.q_o(x[s])`` — one identifier
+  and only constant or genvar selects (``x[3]``, ``x[3:0]``, ``x[i*W +: W]``
+  with ``i`` a generate-loop variable; the linker stamps the derived edge
+  ``select: "static"``) — is a *directed link*, not an alias: the CDC core
+  (:func:`cdc_analysis`) runs it as a plain combinational copy from the
+  formal to ``x`` for an output (``x`` to the formal for an input; both for an
+  inout). So a generate loop of synchronizers writing ``x[s]`` drives ``x``,
+  which takes the domain of every bit's driver — synchronized only if every
+  driver is — and the synchronizer classifier sees a plain buffer
+  (:func:`select_links`). A union would be wrong here: binding
+  ``.a(bus[0])`` and ``.b(bus[1])`` would make ``a`` and ``b`` one net, so a
+  harness gathering every output of a SoC into one bus would merge all of
+  them inside the SoC. A link touching a clock or reset net (a CLOCKED_BY or
+  RESETS target's root) is not taken: ``.clk(clks[0])`` never carries a
+  domain, and a bit of a reset bus never joins a reset tree; nor is any taken
+  by the reset view, the collapse detection or the instance confidences. A
+  dynamic select (a run-time index, or a name the design does not declare)
+  is not followed: which bit it drives is not known statically. VHDL
+  ``x(i)`` actuals are not recognized. Links let a FIFO's read data reach
+  the processes that also drive a crossbar's or a controller's own control,
+  and the process-grained bridge would hand that control the FIFO's write
+  domain: :func:`hdl_kgraph.graph.synchronizers.refine_crossings` checks each
+  crossing against the assignment facts before it is classified.
 * **Domains.** A domain is the alias-root of a CLOCKED_BY target. A process
   belongs to the unique domain its CLOCKED_BY edges name (multi-domain
   processes are skipped as ambiguous); a signal belongs to the domains of
@@ -108,6 +132,7 @@ import fnmatch
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import TYPE_CHECKING, Any, Protocol
 
 import networkx as nx
@@ -281,6 +306,78 @@ def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
         for formal in _formal_ports(g, inst_id, str(attrs.get("via_port", ""))):
             bindings.append((inst_id, formal, actual, data["confidence"]))
     return bindings
+
+
+#: ``(instance_id, formal_port_id, actual_id, confidence, outward)`` — a port
+#: bound to a constant / genvar select of a net (#224); *outward* when the
+#: formal drives the net (an output, or the DRIVES half of an inout).
+SelectBinding = tuple[str, str, str, float, bool]
+
+#: ``(link_id, src_net, dst_net, confidence)`` — a select binding in the
+#: direction data flows, per instance context; run as a copy process.
+Link = tuple[str, str, str, float]
+
+#: Separates the two nets in a link's pseudo-process id (:func:`link_id`).
+LINK_SEP = "\x1d"
+
+
+def select_bindings(g: nx.MultiDiGraph) -> list[SelectBinding]:
+    """Port bindings whose actual is a constant / genvar select of a net (#224).
+
+    The derived READS / DRIVES edges the linker stamped ``select: "static"``
+    (``.q_o(x[s])`` → ``x``). Kept apart from :func:`alias_bindings`: they
+    are directed links, never aliases (:func:`select_links`). SQL twin:
+    ``storage.summaries._select_bindings``.
+    """
+    bindings: list[SelectBinding] = []
+    for inst_id, actual, data in _edges(g, EdgeKind.READS, EdgeKind.DRIVES):
+        attrs = data["attrs"]
+        if attrs.get("derived") != "connects" or attrs.get("select") != "static":
+            continue
+        outward = data["kind"] is EdgeKind.DRIVES
+        for formal in _formal_ports(g, inst_id, str(attrs.get("via_port", ""))):
+            bindings.append((inst_id, formal, actual, data["confidence"], outward))
+    return bindings
+
+
+def link_id(src: str, dst: str) -> str:
+    """The pseudo-process id of the link carrying *src* to *dst* (#224). Never
+    a graph node; :func:`base_id` of it names none either."""
+    return f"{dst}{LINK_SEP}{src}"
+
+
+def select_links(
+    view: AliasView,
+    selects: Iterable[SelectBinding],
+    guarded: Iterable[tuple[str, str]],
+) -> list[Link]:
+    """The select bindings as directed links, per instance context (#224).
+
+    Each binding is re-keyed per instance path like a whole-net one
+    (:meth:`InstanceContexts.pairs`) and oriented the way data flows: formal to
+    actual for an output, actual to formal for an input. *guarded* are the
+    ``(src, dst)`` edges whose targets must not take part (CLOCKED_BY and
+    RESETS): a link with either net in such a target's alias component is
+    dropped, as is one inside a single component. Sorted, deduplicated (a
+    binding through two candidate definitions, or both halves of an inout,
+    can repeat), keeping the highest confidence.
+    """
+    ctx = view.contexts
+    guarded = list(guarded)
+    if ctx is None:
+        hot = {view.find(dst) for _src, dst in guarded}
+    else:
+        hot = {view.find(d) for src, dst in guarded for _s, d, _p in ctx.expand(src, dst)}
+    best: dict[tuple[str, str], float] = {}
+    for inst, formal, actual, conf, outward in selects:
+        pairs = [(formal, actual)] if ctx is None else ctx.pairs([(inst, formal, actual, conf)])
+        for f, a in pairs:
+            src, dst = (f, a) if outward else (a, f)
+            rs, rd = view.find(src), view.find(dst)
+            if rs == rd or rs in hot or rd in hot:
+                continue
+            best[(src, dst)] = max(conf, best.get((src, dst), conf))
+    return [(link_id(src, dst), src, dst, conf) for (src, dst), conf in sorted(best.items())]
 
 
 #: ``(process_id, lhs_id, rhs_id, confidence)`` — one whole-net continuous
@@ -927,6 +1024,9 @@ class AliasView:
     gated: dict[str, GatedClock] = field(default_factory=dict)
     #: node -> the key of :attr:`gated` its net belonged to before the join.
     gated_members: dict[str, str] = field(default_factory=dict)
+    #: Constant / genvar select bindings as directed copies (#224), in the ids
+    #: the analysis uses (per-instance copies included); clock view only.
+    links: list[Link] = field(default_factory=list)
     #: Every gate of the design as analysed (#216), per instance path where its
     #: module is expanded (#180), joined or not: :func:`clock_network` reads
     #: their terms to tell a clock term from an enable or a select (#227).
@@ -973,6 +1073,8 @@ def alias_view(
     copies: Iterable[Copy] = (),
     gates: Iterable[Gate] = (),
     drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
+    selects: Iterable[SelectBinding] = (),
+    guarded: Iterable[tuple[str, str]] = (),
 ) -> AliasView:
     """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
 
@@ -986,12 +1088,21 @@ def alias_view(
     of the expansion. *gates* (#216, the clock view only) then join each
     gated clock to its source's domain (:func:`gate_sources`); *drives* (the
     PROCESS DRIVES edges, ``(proc, net, conf)``) is only called when there are
-    gates, to tell an enable from an undriven input. Shared by the
-    NetworkX and SQL paths, which differ only in how they read *bindings*,
-    *clocked*, *copies*, *gates* and the hierarchy.
+    gates, to tell an enable from an undriven input. *selects* (#224, the
+    clock view only) become :attr:`AliasView.links` once everything else is
+    resolved — after the gates, so #216 sees exactly what it saw before —
+    minus those touching a *clocked* target or one of *guarded* (``(src,
+    dst)``, the RESETS edges for the clock view; :func:`select_links`). They
+    never change the union-find. Shared by the NetworkX and SQL paths, which
+    differ only in how they read *bindings*, *clocked*, *copies*, *gates*,
+    *selects*, *guarded* and the hierarchy.
     """
+    clocked = list(clocked)
     view = _resolve_aliases(bindings, clocked, hierarchy, copies)
     gate_sources(view, gates, drives)
+    selects = list(selects)
+    if selects:
+        view.links = select_links(view, selects, [*clocked, *guarded])
     return view
 
 
@@ -1183,6 +1294,8 @@ def clock_view(g: nx.MultiDiGraph) -> AliasView:
             for u, v, d in _edges(g, EdgeKind.DRIVES)
             if g.nodes[u]["kind"] is NodeKind.PROCESS
         ],
+        select_bindings(g),
+        [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
     )
 
 
@@ -2149,6 +2262,8 @@ class CdcIndex:
     ambiguous: set[str] = field(default_factory=set)
     #: ambiguous process -> the domain roots it is clocked by, sorted (#212).
     ambiguous_roots: dict[str, list[str]] = field(default_factory=dict)
+    #: select-link pseudo-process -> (src root, dst root): a plain copy (#224).
+    links: dict[str, tuple[str, str]] = field(default_factory=dict)
     #: Crossings the clock-network cap hides (#227): ``(signal, driver root,
     #: reader, reader root)`` reported with the cap lifted and not with it,
     #: sorted. See :func:`_bridge_combinational`.
@@ -2156,9 +2271,13 @@ class CdcIndex:
     #: The nets an SDC ``set_case_analysis`` ties (#222), real ids, sorted
     #: (:func:`case_analysis_targets`).
     static_nets: list[str] = field(default_factory=list)
-    #: Crossings those ties hide (#222), keyed like :attr:`capped`: found
-    #: with the tied nets handing their domains on, and not without.
-    static: list[tuple[str, str, str, str]] = field(default_factory=list)
+    #: Crossings those ties hide (#222), whole :data:`Crossing` tuples,
+    #: sorted: found with the tied nets handing their domains on, and not
+    #: without (compared by the :attr:`capped` key). The builders pass them
+    #: through ``synchronizers.refine_crossings`` (#224) like the listed
+    #: ones (:func:`refine_static`), so only crossings the assignment facts
+    #: do not refute are counted.
+    static: list[Crossing] = field(default_factory=list)
 
 
 def cdc_crossings(
@@ -2237,11 +2356,15 @@ def cdc_analysis(
     drive_facts: dict[str, list[tuple[str, float, str]]] = {}
     readers: dict[str, set[str]] = defaultdict(set)
     drivers: dict[str, set[str]] = defaultdict(set)
-    for proc, sig, conf in view.expand_edges(reads):
+    # Select links (#224) run as combinational copies, in already-expanded ids.
+    links = {lid: (find(src), find(dst)) for lid, src, dst, _c in view.links}
+    link_reads = [(lid, src, conf) for lid, src, _dst, conf in view.links]
+    link_drives = [(lid, dst, conf) for lid, _src, dst, conf in view.links]
+    for proc, sig, conf in chain(view.expand_edges(reads), link_reads):
         reads_of_proc.setdefault(proc, []).append((find(sig), conf))
         read_facts.setdefault(proc, []).append((find(sig), conf, sig))
         readers[find(sig)].add(proc)
-    for proc, sig, conf in view.expand_edges(drives):
+    for proc, sig, conf in chain(view.expand_edges(drives), link_drives):
         drives_of_proc.setdefault(proc, []).append((find(sig), conf))
         drive_facts.setdefault(proc, []).append((find(sig), conf, sig))
         drivers[find(sig)].add(proc)
@@ -2271,15 +2394,16 @@ def cdc_analysis(
     crossings = _reader_crossings(proc_domain, reads_of_proc, clock_nets, sig_domain)
     seen = {(c[0], c[2], c[3], c[4]) for c in crossings}
 
-    def hidden(rerun: Mapping[str, Mapping[str, tuple[float, str]]]) -> list[_Key]:
+    def missed(rerun: Mapping[str, Mapping[str, tuple[float, str]]]) -> list[Crossing]:
         """The crossings a rerun of the bridge finds and the real run does not."""
         return sorted(
-            {
-                key
-                for c in _reader_crossings(proc_domain, reads_of_proc, clock_nets, rerun)
-                if (key := (c[0], c[2], c[3], c[4])) not in seen
-            }
+            c
+            for c in _reader_crossings(proc_domain, reads_of_proc, clock_nets, rerun)
+            if (c[0], c[2], c[3], c[4]) not in seen
         )
+
+    def hidden(rerun: Mapping[str, Mapping[str, tuple[float, str]]]) -> list[_Key]:
+        return sorted({(c[0], c[2], c[3], c[4]) for c in missed(rerun)})
 
     capped: list[_Key] = []
     if any(p not in clocked_procs for n in network.carrying for p in drivers.get(n, ())):
@@ -2298,12 +2422,12 @@ def cdc_analysis(
                 static_nets=static_roots,
             )
         )
-    static: list[_Key] = []
+    static: list[Crossing] = []
     if any(p not in clocked_procs for n in static_roots for p in readers.get(n, ())):
         # What the case-analysis ties hide (#222): the crossings found with
         # the tied nets handing their domains on (the clock-network cap
         # kept), counted in the payload like the capped ones.
-        static = hidden(
+        static = missed(
             _bridge_combinational(
                 launched,
                 clocked_procs,
@@ -2325,6 +2449,7 @@ def cdc_analysis(
         capped=capped,
         static_nets=tied,
         static=static,
+        links=links,
     )
     return crossings, index
 
@@ -2599,6 +2724,22 @@ def capped_count(index: CdcIndex) -> int:
     return len({tuple(base_id(n) for n in key) for key in index.capped})
 
 
+def refine_static(index: CdcIndex, facts: Any) -> None:
+    """Refine :attr:`CdcIndex.static` in place like the listed crossings (#224).
+
+    ``synchronizers.refine_crossings`` drops a crossing whose assignment
+    facts show no path from its launch domain. Whether it does depends on
+    the crossing's net and domains only, not on its launcher, so a crossing
+    hidden by a case-analysis tie (#222) is counted exactly when the untied
+    run would have listed it: ``cdc_suspect_count + cdc_suppressed_count +
+    static_suppressed_count`` is the untied count. Shared by both builders.
+    """
+    from hdl_kgraph.graph import synchronizers
+
+    if index.static:
+        index.static = synchronizers.refine_crossings(index, index.static, facts, base_id)
+
+
 #: Cap on the tied nets and on the hidden crossings' nets the clock payload
 #: names (#222); the counts stay exact.
 MAX_STATIC_NAMES = 5
@@ -2750,6 +2891,8 @@ def cdc_report(
     facts = synchronizers.MappingFacts(
         lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
     )
+    crossings = synchronizers.refine_crossings(index, crossings, facts, base_id)
+    refine_static(index, facts)
     syncs, unsyncs = synchronizers.classify_with_reasons(index, crossings, facts, base_id)
     branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     sites = CrossingSites(view, qual_of, name_of, tops)

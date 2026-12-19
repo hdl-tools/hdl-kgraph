@@ -1014,11 +1014,102 @@ Per task, median of 4 repetitions:
   unchanged). The NetworkX clock summary (no defines) takes 1.9 s before and
   after, the second bridge pass for the count included.
 
+  **Bit-select port actuals linked to their net (#224).** Same build and
+  benchmark; "before" is `main` at 233f431 (#223, #226 and #227 merged;
+  #223 changes no CDC figure here). Constant and genvar select actuals
+  (`.q_o(irq_src_sync_q[s])`) are now directed links in the CDC core; a
+  crossing whose cone holds another recognized FIFO's read data can be
+  `async_fifo`; and each crossing is checked against the assignment facts
+  before it is classified.
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 799 / 233 | 1 191 / 312 | 449 / 167 | 771 / 212 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 133 / 78 | 253 / 115 | 94 / 63 | 193 / 89 |
+  | `cdc_site_count` / `clock_capped_count` | 108 / 32 | 207 / 42 | 74 / 32 | 159 / 42 |
+  | domain entries | 65 | 65 | 67 | 67 |
+  | clock-domains row, graph vs grep tokens | 17 381 vs 22 160 (+21.6%) | **17 133** vs 22 160 (**+22.7%**) | 16 605 vs 22 160 (+25.1%) | **16 382** vs 22 160 (**+26.1%**) |
+
+  `interrupt_controller.irq_src_sync_q` had no driver; it is now driven by
+  the `cdc_sync` outputs of its generate loop and in `soc_top.core_clk` (the
+  interrupt controller's clock; launcher `cdc_sync.always@114`, confidence
+  0.6, the genvar-select connection's). `ext_irq`'s entries are unchanged —
+  still `core_clk -> cpu_core_clk`, `logic_before_sync` via
+  `interrupt_controller.assign@158`, launched by `apb4_register_bank`: that
+  path is 0.8, so it stays the strongest of the two now known.
+
+  The links first gave 1 307 / 432 and 847 / 292. 116 / 76 of those were
+  launched by the CPU AXI bridge's FIFO memories (`cdc_gray_fifo.mem_q`)
+  and read by the crossbar, the SRAM controller, the boot ROM and the SRAM
+  macros as `logic_in_chain`: `bus_mem_awvalid`, `xbar_s_wvalid`,
+  `xbar_s_bready`, the SRAM `addr0` / `csb0` / `web0`. None is a crossing.
+  The crossbar's write engine is one `always_comb` that routes the masters'
+  write data (`_s_wdata = m_wdata[wsel]`) and drives `_s_awvalid` from its
+  own `wstate` alone; the process-grained bridge handed `awvalid` the domain
+  of every FIFO behind `m_wdata`, and the D-cache's SRAM address likewise
+  "inherited" the read-response FIFO through the cache's `always_comb`.
+  Traced through the assignments, none of the 116 / 76 reaches a register
+  of the CPU clock. The check drops them, gives the crossbar's
+  `aw_unmapped` (4) the AW FIFO instead of the AR FIFO as launcher (now
+  `async_fifo`), and on `main` drops 4 crossings of the same kind
+  (`crypto_accel.hw_wen_i` from `jtag_tap`: the bank's write enables come
+  from the cores' done flags and the wipe pulse, only the write data from
+  the scan path). 2 of 973 (1 of 736) crossing nets pass a process without
+  assignment facts and stay as reported. The check takes about 0.1 s.
+
+  Of the 398 / 328 new suspects, 313 / 277 are not counted as
+  unsynchronized: `async_fifo` (the FIFOs' read data through the crossbar
+  into the slaves, DMA and GPU masters), 5 `n_flop`, and 4 `ifdef`-guarded
+  ones with no defines. The 85 / 51 counted ones (the counted total rises
+  by 79 / 45: 4 crypto crossings go, and 2 `nexys_video_top` pad outputs,
+  `spi_cs_n_o` / `spi_mosi_o`, change reason only, `no_synchronizer` →
+  `logic_in_chain`), all real:
+
+  * 44 / 36 from `ecp5_timing_harness`, the FPGA timing wrapper. One shift
+    register on `clk_i` (`in_sr`) drives every SoC input through bit
+    selects, and every output lands in one bus (`soc_out`) registered on
+    `clk_i`; the wrapper's own header says these are real cross-domain
+    paths in its netlist. They are `scan_mode_i` / `scan_rst_ni` through
+    the DFT reset muxes into the CPU-clock AXI FIFO pointers and
+    `cpu_iso_clamp` (static in function mode: case analysis, #222), the
+    APB inputs into `apb_cdc_bridge` (`no_synchronizer` for address and
+    data: the bridge's handshake is not recognized), `tdi_i` / `tms_i` into
+    the TAP, `gpio_in_i` into its 32-bit `cdc_sync` (`multi_bit_n_flop`),
+    and 5 launch domains into `soc_out`. All bits of `in_sr` are one
+    register in one domain, so linking the whole net instead of each bit
+    changes no launcher; the links run the right way (into each input
+    formal, out of each output formal).
+  * 39 / 13 from `mbist_ctrl` into `mbist_status_sync`, which puts each
+    bit of the 69-bit status through its own `cdc_sync`
+    (`.d_i(status_i[gb])`). 13 / 13 are `logic_before_sync`, one per
+    status block and top. The bus is decoded logic in part: `st_done =
+    (st_q == S_DONE)`, `st_busy`, `|fail_q` and the `cfg_rd_sel` muxes of
+    the failure records reach the synchronizers combinationally. The
+    module's own rule asks for flop outputs or `rd_sel` selects. A per-bit
+    view would clear the plain flop bits (`mask_q`, `fail_pad`,
+    `cfg_err_q`) but not the decoded `done` / `busy` bits, and the report
+    is per `cdc_sync` context, not per bit, so the verdict would be the
+    same. The other 26 with no defines are the simulation-only random-delay
+    model inside `cdc_sync` (`stage0_d`, `d_prev_q`, under `SIMULATION`),
+    reported for every other `cdc_sync` on `main` already.
+  * 2: the `nexys_video_top` reason changes above.
+
+  The listed entries keep `ext_irq`, `soft_rst_q` and `dft_scan_mode` in
+  both modes; with `-D SYNTHESIS`, `timer_irq` and `sw_rst_n` are listed
+  again (39 omitted groups). With no defines they are not (65 omitted
+  groups): the list is cut at 50 in the established order, and new real
+  entries (`d_i`, the harness's `soc_out`) sort before them; their groups
+  are counted in `cdc_suspects_omitted`. A union of the select actuals
+  instead — the first attempt, on c88df37 — gave 1 565 / 888 with no
+  defines: `ecp5_timing_harness` binds every output of the SoC to one bus
+  `soc_out`, which merged all of them inside the SoC. The reset tree
+  (365 / 306 groups) and `subsystems` are byte-identical.
+
   **Quasi-static controls tied by SDC case analysis (#222).** Same build and
-  benchmark (`bench context --baseline-max-files 10`); "main" is 233f431
-  (#227 and #223 merged). The constraints are added to a scratch copy of the
-  corpus as one `.sdc` file at its root (the corpus itself is unchanged; its
-  own SDC sits under the excluded `pnr/`). **scan mode**:
+  benchmark (`bench context --baseline-max-files 10`); "main" is e60bc2b
+  (#223, #227 and #224 merged). The constraints are added to a scratch copy
+  of the corpus as one `.sdc` file at its root (the corpus itself is
+  unchanged; its own SDC sits under the excluded `pnr/`). **scan mode**:
   `set_case_analysis 0 [get_pins u_dft_ctrl/scan_mode_o]`, the
   `dft_ctrl.assign@141` combiner output (`soc_top.dft_scan_mode`).
   **functional view**: that, plus `set_case_analysis 0` on
@@ -1029,27 +1120,33 @@ Per task, median of 4 repetitions:
 
   | no defines | main | branch, no constraint | scan mode | functional view |
   |---|---|---|---|---|
-  | `cdc_suspect_count` / `unsynchronized_count` | 799 / 233 | 799 / 233 | 779 / 213 | 667 / 101 |
-  | `cdc_group_count` / `unsynchronized_group_count` | 133 / 78 | 133 / 78 | 128 / 73 | 97 / 42 |
-  | `cdc_site_count` | 108 | 108 | 103 | 90 |
-  | `static_suppressed_count` (`static_net_count`) | – | – | 20 (1) | 132 (5) |
-  | `jtag_tap.always@380` occurrences | 160 | 160 | 140 | 4 |
-  | clock-domains row, graph vs grep tokens | 17 381 vs 22 160 (+21.6%) | 17 381 (+21.6%) | 17 489 (+21.1%) | 17 039 (+23.1%) |
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 | 1 191 / 312 | 1 175 / 296 | 1 063 / 184 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 253 / 115 | 253 / 115 | 249 / 111 | 218 / 80 |
+  | `cdc_site_count` | 207 | 207 | 203 | 190 |
+  | `static_suppressed_count` (`static_net_count`) | – | – | 16 (1) | 128 (5) |
+  | `clock_capped_count` | 42 | 42 | 33 | 33 |
+  | `jtag_tap.always@380` occurrences | 157 | 157 | 141 | 5 |
+  | clock-domains row, graph vs grep tokens | 17 133 vs 22 160 (+22.7%) | 17 133 (+22.7%) | 17 213 (+22.3%) | 17 286 (+22.0%) |
 
   | `-D SYNTHESIS` | main | branch, no constraint | scan mode | functional view |
   |---|---|---|---|---|
-  | `cdc_suspect_count` / `unsynchronized_count` | 449 / 167 | 449 / 167 | 429 / 147 | 341 / 59 |
-  | `cdc_group_count` / `unsynchronized_group_count` | 94 / 63 | 94 / 63 | 89 / 58 | 66 / 35 |
-  | `cdc_site_count` | 74 | 74 | 69 | 59 |
-  | `static_suppressed_count` (`static_net_count`) | – | – | 20 (1) | 108 (5) |
-  | `jtag_tap.always@380` occurrences | 120 | 120 | 100 | 4 |
-  | clock-domains row, graph vs grep tokens | 16 605 vs 22 160 (+25.1%) | 16 605 (+25.1%) | 16 521 (+25.4%) | 16 693 (+24.7%) |
+  | `cdc_suspect_count` / `unsynchronized_count` | 771 / 212 | 771 / 212 | 755 / 196 | 667 / 108 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 193 / 89 | 193 / 89 | 189 / 85 | 166 / 62 |
+  | `cdc_site_count` | 159 | 159 | 155 | 145 |
+  | `static_suppressed_count` (`static_net_count`) | – | – | 16 (1) | 104 (5) |
+  | `clock_capped_count` | 42 | 42 | 33 | 33 |
+  | `jtag_tap.always@380` occurrences | 117 | 117 | 101 | 5 |
+  | clock-domains row, graph vs grep tokens | 16 382 vs 22 160 (+26.1%) | 16 382 (+26.1%) | 16 360 (+26.2%) | 15 901 (+28.2%) |
 
   Without a constraint the payload is byte-for-byte main's. In every
   constrained run `cdc_suspect_count + static_suppressed_count` is main's
-  count, so nothing is lost unreported. Tying the scan-mode net alone hides
-  the fan-out the issue lists (`crypto_accel.key_eff_w`, `hw_wdata_i`,
-  `hw_wen_i`, `aes128_core.rk_next_w`, `s_adv_w`), but most of the
+  count, so nothing is lost unreported: the crossings the ties hide go
+  through #224's `refine_crossings` like the listed ones, so a crossing the
+  assignment facts refute is not counted as hidden either (without that, the
+  untied re-run's process-grained bridge would over-count). Tying the
+  scan-mode net alone hides the fan-out the issue lists
+  (`crypto_accel.key_eff_w`, `hw_wdata_i`, `aes128_core.rk_next_w`,
+  `s_adv_w`; `hw_wen_i` is already refuted on main), but most of the
   `jtag_tap` share comes from the same register process's other outputs:
   `rst_assert_o` through `dft_scan_rst_n` into the reset synchronizers' scan
   mux (`cdc_reset_sync.assign@74`, then `m_alive_fast_s`, `cpu_iso_clamp`
@@ -1058,13 +1155,21 @@ Per task, median of 4 repetitions:
   those outputs need their own tie. With the functional view the `jtag_tap`
   share drops to the direct `dft_scan_mode` crossing
   (`tck_i -> soc_top.core_clk`, 4 occurrences, one entry), which stays
-  listed: a flop reads the tied net itself. The clock switch's handshake
-  (`dft_clk_switch.en_a_q`, `stage0_d` into `cdc_sync`) stays reported,
-  launched by the switch's own TCK flops instead of the TAP (the same
-  crossings, so not counted as hidden). `ext_irq`, `timer_irq`,
-  `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are listed in every run. The
-  NetworkX clock summary (no defines) takes 2.4 s with or without the ties
-  (2.5 s on main). The SQL fallback is byte-identical on the constrained
+  listed because a flop reads the tied net itself, plus the TAP's functional
+  `tdo_o` into the timing harness's `soc_out` register (`tck_i -> clk_i`,
+  a #224 bit-select link), which no scan-side tie covers. The clock switch's
+  handshake (`dft_clk_switch.en_a_q`, `stage0_d` into `cdc_sync`) stays
+  reported, launched by the switch's own TCK flops instead of the TAP (the
+  same crossings, so not counted as hidden). `clock_capped_count` is
+  measured with the ties in place: 9 distinct capped crossings (the
+  scan-mode fan-out into `aes128_core` / `apb4_register_bank`, and
+  `pll_clk_w` into the RNM PLL model) exist only through the tied net, so
+  they leave the capped count; they are not in main's listed count either.
+  `ext_irq`, `soft_rst_q` and `dft_scan_mode` are in the 50 listed entries
+  in every run; `timer_irq` and `sw_rst_n` too with `-D SYNTHESIS` and in
+  the functional view (with no defines on main and with the scan-mode tie
+  alone they are counted but not among the 50 listed entries). The SQL
+  fallback is byte-identical on the constrained
   databases.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the

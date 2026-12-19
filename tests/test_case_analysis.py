@@ -207,3 +207,42 @@ def test_query_cdc_note_when_every_crossing_is_hidden(tmp_path: Path, fixtures_d
     assert result.exit_code == 0, result.output
     assert "no CDC suspects found" not in result.output
     assert result.output.startswith("note: 2 crossing(s) NOT listed")
+
+
+_REFINED = """module rf_top(input logic tck, input logic clk, input logic d, input logic k,
+              output logic qa, output logic qb);
+  logic s_q, a, b;
+  always_ff @(posedge tck) s_q <= d;
+  always_comb begin
+    a = k & ~s_q;
+    b = k;
+  end
+  always_ff @(posedge clk) qa <= a;
+  always_ff @(posedge clk) qb <= b;
+endmodule
+"""
+
+
+@pytest.mark.parametrize("tied", [False, True], ids=["untied", "tied"])
+def test_hidden_crossings_are_refined_like_listed_ones(tmp_path: Path, tied: bool) -> None:
+    """#224 refinement: the bridge is process-grained, so untied it hands the
+    TCK domain to ``b`` too, which the assignment facts refute (``b = k``).
+    A crossing hidden by a tie is counted only if the untied run would list
+    it, so the counts still add up to the untied run's."""
+    (tmp_path / "rf.sv").write_text(_REFINED)
+    if tied:
+        (tmp_path / "c.sdc").write_text("set_case_analysis 0 [get_nets s_q]\n")
+    run_build(tmp_path)
+    db = default_db_path(tmp_path)
+    payload = json.loads(SqliteStore(db).load_summary("clock_domains") or "{}")
+    graph, _f, _m = SqliteStore(db).load()
+    assert payload == summary.clock_summary(graph)
+    with SqliteStore(db)._connect() as conn:
+        assert clock_summary_sql(conn) == payload
+    if tied:
+        assert _crossings(payload) == set()
+        assert payload["static_suppressed_count"] == 1
+        assert payload["static_suppressed"] == ["rf_top.a"]
+    else:
+        assert _crossings(payload) == {"a"}
+        assert payload["cdc_suspect_count"] == 1
