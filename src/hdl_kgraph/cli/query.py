@@ -106,7 +106,8 @@ def _cdc_degraded_warning(payload: dict) -> str:
     collapsed = sum(1 for d in payload.get("domains", []) if d.get("collapsed"))
     return (
         f"warning: {collapsed} clock domain(s) COLLAPSED — a module instantiated on more "
-        "than one clock shares a single node per formal port, so distinct nets were merged. "
+        "than one clock shares a single node per formal port, and the per-instance "
+        "analysis could not separate these nets (e.g. a recursive instantiation). "
         "Crossings through those domains are invisible: the suspect count below is a lower "
         "bound, NOT a clean bill of health. See `query clock-domains`."
     )
@@ -162,6 +163,15 @@ def clock_domains_cmd(db_path: Path | None, as_json: bool) -> None:
             # Qualified names: a collapsed domain's aliases are the *callee's*
             # formal port names, which match none of the design's own nets.
             click.echo(f"    {collapse['port']}  binds  " + ", ".join(collapse["nets"]))
+    contexts = payload.get("instance_contexts", [])
+    if contexts:
+        # Resolved, not degraded (#180): these modules are instantiated on more
+        # than one clock and were analysed once per instance path.
+        click.echo("\nanalysed per instance (instantiated on more than one clock):")
+        for ctx in contexts:
+            more = ctx.get("instance_count", len(ctx["instances"])) - len(ctx["instances"])
+            tail = f"  (+{more} more)" if more > 0 else ""
+            click.echo(f"    {ctx['module']}  in  " + ", ".join(ctx["instances"]) + tail)
 
 
 @query.command("reset-tree")
@@ -239,9 +249,12 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
     readers = query.qualified_names([s["reader_id"] for s in suspects])
     for s in suspects:
         location = f"{s['file']}:{s['line']}" if s["file"] else "?"
+        # A crossing recovered per instance (#180) names the instance path it
+        # occurs in; the reader's qualified name alone is shared by every copy.
+        where = f"  in {s['reader_instance']}" if s.get("reader_instance") else ""
         click.echo(
             f"{s['signal_name']:24} {s['driver_domain']} -> {s['reader_domain']}"
-            f"  read by {readers.get(s['reader_id'], s['reader_id'])}"
+            f"  read by {readers.get(s['reader_id'], s['reader_id'])}{where}"
             f"  {location}  confidence={s['confidence']:.1f}"
         )
 

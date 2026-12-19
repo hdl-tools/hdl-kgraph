@@ -145,10 +145,15 @@ def test_clock_domains_tool(server: Any) -> None:
     assert len(result["domains"]) >= 2  # two_clock_cdc.sv
     assert result["cdc_suspect_count"] >= 1
     # The agent must be able to tell a real zero from an unanalysable one (#176).
-    # The fixture corpus includes multi_instance_clock.sv, so this one is
-    # degraded — and says so, with the offending port and nets named.
+    # The fixture corpus includes multi_instance_recursive.sv, which the
+    # per-instance analysis cannot resolve, so this one is degraded — and says
+    # so, with the offending port and nets named.
     assert result["cdc_analysis"] == "degraded"
     assert result["alias_collapses"]
+    # ...while the swapped-clock repro is resolved per instance (#180), and its
+    # crossings carry the instance path.
+    assert any(c["module"] == "cdc_gray_fifo" for c in result["instance_contexts"])
+    assert any(s.get("reader_instance") == "async_axi_fifo.u_fwd" for s in result["cdc_suspects"])
     assert any(d["collapsed"] for d in result["domains"])
     assert any(not d["collapsed"] for d in result["domains"])  # per-domain, not global
 

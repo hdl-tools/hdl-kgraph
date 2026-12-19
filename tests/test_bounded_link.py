@@ -61,10 +61,11 @@ def test_bounded_update_preserves_the_degraded_verdict(tmp_path: Path, fixtures_
     """A bounded update rewrites the summary from SQL, so it must keep #176's
     verdict. If the SQL path lacked the field, an update would silently replace
     a degraded payload with one whose missing status reads as complete —
-    strictly worse than before the fix.
+    strictly worse than before the fix. (Recursive fixture: since #180 the
+    swapped-clock repro resolves; see the test below.)
     """
-    (tmp_path / "multi_instance_clock.sv").write_text(
-        (fixtures_dir / "multi_instance_clock.sv").read_text()
+    (tmp_path / "multi_instance_recursive.sv").write_text(
+        (fixtures_dir / "multi_instance_recursive.sv").read_text()
     )
     (tmp_path / "extra.sv").write_text(
         "module extra(input logic a, output logic y);\n  assign y = a;\nendmodule\n"
@@ -78,6 +79,32 @@ def test_bounded_update_preserves_the_degraded_verdict(tmp_path: Path, fixtures_
     payload = json.loads(SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains"))
     assert payload["cdc_analysis"] == "degraded"
     assert payload["alias_collapses"]
+
+
+def test_bounded_update_preserves_the_recovered_crossings(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#180: the bounded refresh recomputes the per-instance expansion
+    out-of-core, so an update keeps the recovered crossings and the full
+    build's exact payload."""
+    (tmp_path / "multi_instance_clock.sv").write_text(
+        (fixtures_dir / "multi_instance_clock.sv").read_text()
+    )
+    (tmp_path / "extra.sv").write_text(
+        "module extra(input logic a, output logic y);\n  assign y = a;\nendmodule\n"
+    )
+    run_build(tmp_path)
+    built = SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains")
+    (tmp_path / "extra.sv").write_text((tmp_path / "extra.sv").read_text() + "// touch\n")
+
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=True))
+    assert report.build is not None and report.build.bounded_link is True
+
+    stored = SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains")
+    assert stored == built
+    payload = json.loads(stored)
+    assert payload["cdc_analysis"] == "complete"
+    assert payload["cdc_suspect_count"] == 2
 
 
 def test_cli_update_bounded_link(tmp_path: Path, fixtures_dir: Path) -> None:

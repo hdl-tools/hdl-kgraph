@@ -45,12 +45,18 @@ def _domain_scope(graph: nx.MultiDiGraph, clock_id: str) -> dict[str, Any]:
     them apart, which is unusable to a reader and to an assistant. Carry the
     declaring scope so identically-named domains stay distinguishable.
     """
-    data = graph.nodes.get(clock_id)
+    data = graph.nodes.get(clocks.base_id(clock_id))
     if not data:
         return {"qualified_name": None, "file": None, "line": None}
     span = data.get("line_span") or (None, None)
+    if clocks.ctx_path(clock_id) is not None:
+        # A net inside a module analysed per instance (#180): qualify it by
+        # its instance path, or every copy would read as the same declaration.
+        qualified: str | None = _node_label(graph, clock_id)
+    else:
+        qualified = data.get("qualified_name") or None
     return {
-        "qualified_name": data.get("qualified_name") or None,
+        "qualified_name": qualified,
         "file": data.get("file") or None,
         "line": span[0],
     }
@@ -89,27 +95,44 @@ def shape_alias_collapses(
 
 
 def _node_label(graph: nx.MultiDiGraph, node_id: str) -> str:
-    """Qualified name of *node_id*, falling back to its bare name then its id."""
+    """Qualified name of *node_id*, falling back to its bare name then its id.
+
+    A per-instance copy (#180) reads ``async_axi_fifo.u_fwd.wr_clk_i``.
+    """
+    if clocks.ctx_path(node_id) is not None:
+        return clocks.qualified_label(
+            node_id, lambda n: _node_label(graph, n), lambda n: _node_name(graph, n)
+        )
     data = graph.nodes.get(node_id)
     if not data:
         return node_id
     return str(data.get("qualified_name") or data.get("name") or node_id)
 
 
+def _node_name(graph: nx.MultiDiGraph, node_id: str) -> str:
+    data = graph.nodes.get(node_id)
+    return str(data.get("name") or node_id) if data else node_id
+
+
 def clock_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
     """The ``clock_domains`` tool payload: domains plus CDC suspects.
 
-    ``cdc_analysis`` is ``"degraded"`` when any domain is ``collapsed`` (#176):
-    multi-instance clock aliasing merged distinct nets, so crossings through
-    those domains are invisible and ``cdc_suspect_count`` is a lower bound, not
-    a clean bill of health.
+    A module instantiated on several clocks is analysed per instance path
+    (#180); ``instance_contexts`` lists those modules and paths, and a crossing
+    found inside one names it (``driver_instance``/``reader_instance``).
+    ``cdc_analysis`` is ``"degraded"`` when a domain is *still* ``collapsed``
+    after that (#176): multi-instance clock aliasing merged distinct nets the
+    expansion could not separate, so crossings through those domains are
+    invisible and ``cdc_suspect_count`` is a lower bound, not a clean bill of
+    health. ``"complete"`` means every collapse site was resolved.
     """
-    domain_objs = clocks.clock_domains(graph)
+    view = clocks.clock_view(graph)
+    domain_objs = clocks.clock_domains(graph, view)
     domains = [
         {
             "clock": d.clock_names[0] if d.clock_names else d.clock_id,
             "aliases": d.clock_names,
-            **_domain_scope(graph, d.clock_id),
+            **_domain_scope(graph, d.root_id or d.clock_id),
             "process_count": len(d.process_ids),
             "signal_count": len(d.signal_ids),
             "min_confidence": d.min_confidence,
@@ -123,13 +146,13 @@ def clock_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
         for site in d.collapse_sites
         for node_id in (site.formal_id, *site.net_ids)
     }
-    suspects = clocks.cdc_suspects(graph)
+    suspects = clocks.cdc_suspects(graph, view)
     active = [s for s in suspects if not s.declared_safe]
     suppressed = [s for s in suspects if s.declared_safe]
     return {
         # Read this before the counts below: on a degraded result the crossing
         # list is incomplete by construction, not empty because the design is
-        # clean (#176).
+        # clean (#176). Collapses resolved per instance (#180) do not degrade.
         "cdc_analysis": "degraded" if any(d.collapsed for d in domain_objs) else "complete",
         "domains": domains,
         "cdc_suspect_count": len(active),
@@ -139,6 +162,15 @@ def clock_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
         "cdc_suppressed_count": len(suppressed),
         "cdc_suppressed": jsonable(suppressed[:50]),
         "alias_collapses": shape_alias_collapses(domain_objs, label),
+        # Modules analysed per instance path because they are instantiated on
+        # more than one clock (#180); appended last for key-order stability.
+        "instance_contexts": clocks.shape_instance_contexts(
+            view, lambda n: _node_label(graph, n), lambda n: _node_name(graph, n)
+        ),
+        # Distinct (signal, driver, reader) sites behind the active suspects:
+        # a crossing inside a module analysed per instance is listed once per
+        # instance path, so this is the number of places to review (#180).
+        "cdc_site_count": len({(s.signal_id, s.driver_id, s.reader_id) for s in active}),
     }
 
 

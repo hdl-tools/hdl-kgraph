@@ -170,11 +170,18 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
         # suspect count cannot be misread as a clean bill of health (#176).
         "cdc_analysis",
         "alias_collapses",
+        # Modules analysed per instance path (#180), and the distinct sites
+        # behind the (per-instance) suspect list.
+        "instance_contexts",
+        "cdc_site_count",
     }
-    # The project fixture copies the whole corpus, which includes the #176
-    # repro (multi_instance_clock.sv), so the whole-design verdict is degraded.
+    # The project fixture copies the whole corpus. Its #176 repro
+    # (multi_instance_clock.sv) is resolved per instance since #180, but the
+    # recursive fixture (multi_instance_recursive.sv) cannot be, so the
+    # whole-design verdict is still degraded.
     assert payload["cdc_analysis"] == "degraded"
     assert any(c["nets"] for c in payload["alias_collapses"])
+    assert any(c["module"] == "cdc_gray_fifo" for c in payload["instance_contexts"])
     assert payload["domains"]
     for domain in payload["domains"]:
         assert set(domain) == {
@@ -204,8 +211,11 @@ def test_query_cdc_refuses_instead_of_reporting_clean(tmp_path: Path, fixtures_d
 
     The suspect list is empty because the analysis cannot see the crossings,
     not because the design has none (#176) — and the two must not read alike.
+    (The recursive fixture: the swapped-clock repro is resolved since #180.)
     """
-    shutil.copy(fixtures_dir / "multi_instance_clock.sv", tmp_path / "multi_instance_clock.sv")
+    shutil.copy(
+        fixtures_dir / "multi_instance_recursive.sv", tmp_path / "multi_instance_recursive.sv"
+    )
     assert CliRunner().invoke(main, ["build", str(tmp_path)]).exit_code == 0
 
     result = CliRunner().invoke(main, ["query", "cdc", *db_args(tmp_path)])
@@ -217,7 +227,9 @@ def test_query_cdc_refuses_instead_of_reporting_clean(tmp_path: Path, fixtures_d
 
 
 def test_query_clock_domains_marks_the_collapsed_domain(tmp_path: Path, fixtures_dir: Path) -> None:
-    shutil.copy(fixtures_dir / "multi_instance_clock.sv", tmp_path / "multi_instance_clock.sv")
+    shutil.copy(
+        fixtures_dir / "multi_instance_recursive.sv", tmp_path / "multi_instance_recursive.sv"
+    )
     assert CliRunner().invoke(main, ["build", str(tmp_path)]).exit_code == 0
 
     result = CliRunner().invoke(main, ["query", "clock-domains", *db_args(tmp_path)])
@@ -226,8 +238,27 @@ def test_query_clock_domains_marks_the_collapsed_domain(tmp_path: Path, fixtures
     assert "[collapsed]" in result.output
     # Qualified, so the nets are identifiable: the domain header shows only the
     # callee's formal names, which match no clock net in the design.
-    assert "async_axi_fifo.s_clk_i" in result.output
-    assert "cdc_gray_fifo.wr_clk_i" in result.output
+    assert "rec_top.x_clk" in result.output
+    assert "rec_swap.lclk" in result.output
+
+
+def test_query_cdc_names_the_instance_of_a_recovered_crossing(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#180: the swapped-clock repro now reports its crossings, per instance."""
+    shutil.copy(fixtures_dir / "multi_instance_clock.sv", tmp_path / "multi_instance_clock.sv")
+    assert CliRunner().invoke(main, ["build", str(tmp_path)]).exit_code == 0
+
+    cdc = CliRunner().invoke(main, ["query", "cdc", *db_args(tmp_path)])
+    assert cdc.exit_code == 0, cdc.output
+    assert "COLLAPSED" not in cdc.output
+    assert "s_clk_i -> m_clk_i" in cdc.output and "in async_axi_fifo.u_fwd" in cdc.output
+    assert "m_clk_i -> s_clk_i" in cdc.output and "in async_axi_fifo.u_rev" in cdc.output
+
+    domains = CliRunner().invoke(main, ["query", "clock-domains", *db_args(tmp_path)])
+    assert "[collapsed]" not in domains.output
+    assert "analysed per instance" in domains.output
+    assert "cdc_gray_fifo  in  async_axi_fifo.u_fwd, async_axi_fifo.u_rev" in domains.output
 
 
 def test_query_cdc_json(project: Path) -> None:

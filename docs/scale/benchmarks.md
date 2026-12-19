@@ -519,8 +519,9 @@ Per task, median of 4 repetitions:
   twice.
 
   **So `clock_domains` should not be relied on for "which signals cross"** on a
-  design that instantiates a module on more than one clock. That is the honest
-  scope of the tool today, and it is why this row is kept in the table.
+  design that instantiates a module on more than one clock. That was the
+  honest scope of the tool at the time of this run (#180 below changes it),
+  and it is why this row is kept in the table.
 
   **The tool now says so itself (#176).** It detects the collapse and reports
   `cdc_analysis: "degraded"` with the offending ports and nets, instead of a
@@ -532,6 +533,23 @@ Per task, median of 4 repetitions:
   −45.6% figure above predates the change and has not been re-measured, and
   there is no reason to expect it to improve: removing a wrong answer is not
   the same as supplying a right one. Re-measure before quoting a new number.
+
+  **The crossings are now recovered (#180)** — a module instantiated on more
+  than one clock is analysed per instance path (see
+  [analyses](../usage/analyses.md#caveats--reports-not-gates)). On the same
+  design (regime A build, `claude_verilog_test@756b694`) the report goes from
+  `degraded` — 55 domains, 20 collapse sites, **1** suspect — to `complete`:
+  88 domains, **155** instance-level suspects at 52 distinct sites, including
+  the pointer crossings of every `cdc_gray_fifo` inside `async_axi_fifo`
+  (`async_axi_fifo.u_ar_fifo` … `u_w_fifo`, both directions, at the 0.8/0.6
+  confidence of their port bindings). The right answer costs more tokens than
+  the wrong one: re-measured offline with `bench context
+  --baseline-max-files 10`, the tier-1 `clock-domains` row goes from
+  5 415 → **15 789** graph tokens against a 27 909-token grep baseline, i.e.
+  **80.6% → 43.4%** saved. (The 401-token row in table A above predates the
+  #175/#176 payload changes.) **The live A/B −45.6% is not re-measured** —
+  it spends API budget — so no wall-clock improvement is claimed here;
+  re-run tier 3 before quoting one.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%

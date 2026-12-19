@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import networkx as nx
@@ -56,22 +56,29 @@ def clock_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
 
     Byte-identical to :func:`hdl_kgraph.graph.summary.clock_summary`, but reads
     directly from *conn* (a read-only connection) instead of a materialised
-    graph. See the module docstring for the bounded-RAM contract.
+    graph. See the module docstring for the bounded-RAM contract. The
+    per-instance expansion (#180) runs through the same
+    :func:`hdl_kgraph.graph.clocks.alias_view`; its hierarchy lookups are
+    issued only when a collapse exists, and only for the modules behind it.
     """
-    pairs = _alias_pairs(conn)
-    uf = clocks.alias_uf(pairs)
-    find = uf.find  # un-aliased ids resolve to themselves, as in the oracle
-    domain_roots = {
-        find(root)
-        for (root,) in conn.execute(
-            "SELECT DISTINCT dst FROM edges WHERE kind = ?", (EdgeKind.CLOCKED_BY.value,)
-        )
-    }
-    collapses = clocks.alias_collapses(pairs, uf, domain_roots)
-    suspects = _cdc_suspects(conn, find)
+    clocked = conn.execute(
+        "SELECT e.src, e.dst, e.confidence, n.name FROM edges e "
+        "JOIN nodes n ON n.id = e.dst WHERE e.kind = ?",
+        (EdgeKind.CLOCKED_BY.value,),
+    ).fetchall()
+    view = clocks.alias_view(
+        _alias_bindings(conn),
+        [(src, dst) for src, dst, _c, _n in clocked],
+        lambda: _SqlHierarchy(conn),
+    )
+    names = _Names(conn)
+    names.seed({dst: name for _s, dst, _c, name in clocked})
+    if view.contexts is not None:
+        names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
+    suspects = _cdc_suspects(conn, view, names)
     active = [s for s in suspects if not s["declared_safe"]]
     suppressed = [s for s in suspects if s["declared_safe"]]
-    domain_objs = _clock_domain_objs(conn, find, collapses)
+    domain_objs = _clock_domain_objs(conn, view, clocked, names)
     label = _labels_of(
         conn,
         {
@@ -80,15 +87,18 @@ def clock_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
             for site in d.collapse_sites
             for node_id in (site.formal_id, *site.net_ids)
         },
+        names,
     )
     return {
-        "cdc_analysis": "degraded" if collapses else "complete",
-        "domains": _clock_domains(conn, domain_objs),
+        "cdc_analysis": "degraded" if view.collapses else "complete",
+        "domains": _clock_domains(conn, domain_objs, names),
         "cdc_suspect_count": len(active),
         "cdc_suspects": active[:50],
         "cdc_suppressed_count": len(suppressed),
         "cdc_suppressed": suppressed[:50],
         "alias_collapses": summary.shape_alias_collapses(domain_objs, label),
+        "instance_contexts": clocks.shape_instance_contexts(view, names.qual, names.name),
+        "cdc_site_count": len({(s["signal_id"], s["driver_id"], s["reader_id"]) for s in active}),
     }
 
 
@@ -248,7 +258,7 @@ def sdc_clock_evidence_sql(conn: sqlite3.Connection) -> list[tuple[int, float, s
     if has_clock is None:
         return []
     uf = _alias_uf(conn)
-    roots, _names = _sdc_clock_roots(conn, uf.find)
+    roots, _names = _sdc_clock_roots(conn, lambda n: {uf.find(n)})
     backed: set[str] = set().union(*roots.values()) if roots else set()
     if not backed:
         return []
@@ -276,22 +286,27 @@ def _alias_pairs(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     node's name (VHDL casefold included). The join walks INSTANTIATES → DECLARES
     to the formal PORT named by ``via_port``.
     """
+    return [(formal, actual) for _inst, formal, actual, _conf in _alias_bindings(conn)]
+
+
+def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
+    """``(instance, formal, actual, confidence)``: SQL twin of ``clocks.alias_bindings``."""
     conn.create_function("strip", 1, lambda s: s.strip() if s else None)
     return conn.execute(
         """
         WITH a AS (
-          SELECT e.src inst, e.dst actual,
+          SELECT e.src inst, e.dst actual, e.confidence conf,
                  json_extract(e.attrs,'$.expr_text') expr,
                  json_extract(e.attrs,'$.via_port')  via
           FROM edges e
           WHERE e.kind IN (?, ?) AND json_extract(e.attrs,'$.derived')='connects'
         ),
         matched AS (
-          SELECT a.inst, a.actual, a.via, na.name actual_name
+          SELECT a.inst, a.actual, a.via, a.conf, na.name actual_name
           FROM a JOIN nodes na ON na.id=a.actual
           WHERE a.expr IS NOT NULL AND (strip(a.expr)=na.name OR lower(strip(a.expr))=na.name)
         )
-        SELECT p.id formal, m.actual
+        SELECT m.inst, p.id formal, m.actual, m.conf
         FROM matched m
         JOIN edges i ON i.src=m.inst AND i.kind=?
         JOIN edges d ON d.src=i.dst AND d.kind=?
@@ -313,6 +328,88 @@ def _alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
     for formal, actual in _alias_pairs(conn):
         uf.union(formal, actual)
     return uf
+
+
+class _SqlHierarchy:
+    """:class:`hdl_kgraph.graph.clocks.Hierarchy` over SQLite, chunked lookups.
+
+    Only constructed when a collapse exists (#180), and only asked about the
+    modules behind it and the nodes they declare.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def _collect(self, ids: Iterable[str], kind: EdgeKind, outgoing: bool) -> dict[str, list[str]]:
+        key, other = ("src", "dst") if outgoing else ("dst", "src")
+        out: dict[str, set[str]] = defaultdict(set)
+        for chunk in _chunks(set(ids)):
+            placeholders = ", ".join("?" for _ in chunk)
+            for node, peer in self._conn.execute(
+                f"SELECT {key}, {other} FROM edges WHERE kind = ? AND {key} IN ({placeholders})",
+                (kind.value, *chunk),
+            ):
+                out[node].add(peer)
+        return {k: sorted(v) for k, v in out.items()}
+
+    def declarers(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.DECLARES, outgoing=False)
+
+    def children(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.DECLARES, outgoing=True)
+
+    def implementers(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.IMPLEMENTS, outgoing=False)
+
+    def instances_of(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.INSTANTIATES, outgoing=False)
+
+    def targets(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.INSTANTIATES, outgoing=True)
+
+    def implemented(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._collect(ids, EdgeKind.IMPLEMENTS, outgoing=True)
+
+    def kinds(self, ids: Iterable[str]) -> dict[str, str]:
+        return _kinds_of(self._conn, set(ids))
+
+
+class _Names:
+    """Bounded, cached ``id -> name`` / ``id -> qualified label`` lookups.
+
+    Mirrors the oracle's ``g.nodes[id]["name"]`` and ``summary._node_label``
+    (``qualified_name or name or id``) for exactly the ids a payload emits.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._name: dict[str, str] = {}
+        self._qual: dict[str, str] = {}
+
+    def seed(self, names: dict[str, str]) -> None:
+        self._name.update(names)
+
+    def prefetch(self, ids: Iterable[str]) -> None:
+        missing = {i for i in ids if i not in self._qual}
+        for chunk in _chunks(missing):
+            placeholders = ", ".join("?" for _ in chunk)
+            for node_id, name, qual in self._conn.execute(
+                f"SELECT id, name, COALESCE(NULLIF(qualified_name, ''), name) FROM nodes "
+                f"WHERE id IN ({placeholders})",
+                tuple(chunk),
+            ):
+                self._name[node_id] = name or node_id
+                self._qual[node_id] = qual or node_id
+
+    def name(self, node_id: str) -> str:
+        if node_id not in self._name:
+            self.prefetch([node_id])
+        return self._name.get(node_id, node_id)
+
+    def qual(self, node_id: str) -> str:
+        if node_id not in self._qual:
+            self.prefetch([node_id])
+        return self._qual.get(node_id, node_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -339,13 +436,19 @@ def _scopes_of(conn: sqlite3.Connection, node_ids: set[str]) -> dict[str, dict[s
     return out
 
 
-def _labels_of(conn: sqlite3.Connection, node_ids: set[str]) -> dict[str, str]:
+def _labels_of(conn: sqlite3.Connection, node_ids: set[str], names: _Names) -> dict[str, str]:
     """``id -> qualified_name or name``, for the alias-collapse evidence (#176).
 
     ``COALESCE(NULLIF(qualified_name, ''), name)`` matches the oracle's
     ``qualified_name or name`` on the empty string, which the parity test pins.
+    A per-instance copy (#180) is labelled through its instance path.
     """
-    out: dict[str, str] = {}
+    out: dict[str, str] = {
+        n: clocks.qualified_label(n, names.qual, names.name)
+        for n in node_ids
+        if clocks.ctx_path(n) is not None
+    }
+    node_ids = {n for n in node_ids if n not in out}
     for chunk in _chunks(node_ids):
         placeholders = ", ".join("?" for _ in chunk)
         for node_id, label in conn.execute(
@@ -359,67 +462,61 @@ def _labels_of(conn: sqlite3.Connection, node_ids: set[str]) -> dict[str, str]:
 
 def _clock_domain_objs(
     conn: sqlite3.Connection,
-    find: Any,
-    collapses: dict[str, list[clocks.AliasCollapse]],
+    view: clocks.AliasView,
+    clocked: list[tuple[str, str, float, str]],
+    names: _Names,
 ) -> list[clocks.ClockDomain]:
-    """``clocks.ClockDomain`` records from SQLite, mirroring the oracle's
-    ``clocks.clock_domains`` (including the #176 ``collapsed`` marking)."""
-    names: dict[str, set[str]] = defaultdict(set)
-    process_ids: dict[str, list[str]] = defaultdict(list)
-    min_conf: dict[str, float] = defaultdict(lambda: 1.0)
-    for src, clock, conf, clock_name in conn.execute(
-        "SELECT e.src, e.dst, e.confidence, n.name FROM edges e "
-        "JOIN nodes n ON n.id = e.dst WHERE e.kind = ?",
-        (EdgeKind.CLOCKED_BY.value,),
-    ):
-        root = find(clock)
-        names[root].add(clock_name)
-        if src not in process_ids[root]:  # dedup, preserve order (oracle parity)
-            process_ids[root].append(src)
-        min_conf[root] = min(min_conf[root], conf)
+    """``clocks.ClockDomain`` records from SQLite, through the oracle's own
+    :func:`hdl_kgraph.graph.clocks.build_domains` (incl. #176/#180 marking)."""
+    procs = {src for src, *_ in clocked}
+    proc_kind = _kinds_of(conn, procs)
+    driven_cache: dict[str, list[str]] = {}
 
-    # signal_count: driven nets of the PROCESS-kind procs only (the rest of the
-    # process_ids list counts toward process_count but drives nothing relevant).
-    all_procs = {p for procs in process_ids.values() for p in procs}
-    proc_kind = _kinds_of(conn, all_procs)
-    domains: list[clocks.ClockDomain] = []
-    for root, aliases_set in names.items():
-        driven: set[str] = set()
-        for proc in process_ids[root]:
-            if proc_kind.get(proc) != NodeKind.PROCESS.value:
-                continue
-            for (sig,) in conn.execute(
-                "SELECT dst FROM edges WHERE kind = ? AND src = ?",
-                (EdgeKind.DRIVES.value, proc),
-            ):
-                driven.add(find(sig))
-        sites = collapses.get(root, [])
-        domains.append(
-            clocks.ClockDomain(
-                clock_id=root,
-                clock_names=sorted(aliases_set),
-                process_ids=sorted(process_ids[root]),
-                signal_ids=sorted(driven),
-                min_confidence=min_conf[root],
-                collapsed=bool(sites),
-                collapse_sites=sites,
-            )
-        )
-    domains.sort(key=lambda d: d.clock_names[0])
-    return domains
+    def driven_of(proc: str) -> list[str]:
+        if proc not in driven_cache:
+            driven_cache[proc] = [
+                sig
+                for (sig,) in conn.execute(
+                    "SELECT dst FROM edges WHERE kind = ? AND src = ?",
+                    (EdgeKind.DRIVES.value, proc),
+                )
+            ]
+        return driven_cache[proc]
+
+    return clocks.build_domains(
+        view,
+        [(src, dst, conf) for src, dst, conf, _name in clocked],
+        names.name,
+        lambda n: proc_kind.get(n) == NodeKind.PROCESS.value,
+        driven_of,
+    )
 
 
 def _clock_domains(
-    conn: sqlite3.Connection, domain_objs: list[clocks.ClockDomain]
+    conn: sqlite3.Connection, domain_objs: list[clocks.ClockDomain], names: _Names
 ) -> list[dict[str, Any]]:
     """The ``domains`` payload entries, mirroring the ``summary.clock_summary``
-    shaping (names stripped to counts upstream)."""
+    shaping (names stripped to counts upstream). A domain rooted at a
+    per-instance copy (#180) is qualified by its instance path."""
     scopes = _scopes_of(conn, {d.clock_id for d in domain_objs})
+    missing = {"qualified_name": None, "file": None, "line": None}
+
+    def scope(d: clocks.ClockDomain) -> dict[str, Any]:
+        found = scopes.get(d.clock_id)
+        if found is None:
+            return missing
+        if clocks.ctx_path(d.root_id) is not None:
+            return {
+                **found,
+                "qualified_name": clocks.qualified_label(d.root_id, names.qual, names.name),
+            }
+        return found
+
     return [
         {
             "clock": d.clock_names[0],
             "aliases": d.clock_names,
-            **scopes.get(d.clock_id, {"qualified_name": None, "file": None, "line": None}),
+            **scope(d),
             "process_count": len(d.process_ids),
             "signal_count": len(d.signal_ids),
             "min_confidence": d.min_confidence,
@@ -476,7 +573,7 @@ def reset_summary_sql(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 # cdc_suspects (the combinational-bridge logic, mirroring clocks.cdc_suspects)
 # --------------------------------------------------------------------------- #
 def _sdc_clock_roots(
-    conn: sqlite3.Connection, find: Any
+    conn: sqlite3.Connection, roots_of: Any
 ) -> tuple[dict[str, set[str]], dict[str, str]]:
     """``(clock_id -> net alias-roots, clock_id -> name)`` from CLOCK CONSTRAINS edges
     (M10), mirroring :func:`hdl_kgraph.graph.clocks._clock_net_roots`."""
@@ -489,20 +586,20 @@ def _sdc_clock_roots(
         (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
     ):
         if dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
-            id_roots[cid].add(find(dst))
+            id_roots[cid] |= roots_of(dst)
             id_name[cid] = name
     return id_roots, id_name
 
 
 def _declared_safe_crossings(
-    conn: sqlite3.Connection, find: Any
+    conn: sqlite3.Connection, roots_of: Any
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
     """SDC-declared safe crossings from SQLite (M10), mirroring
     :func:`hdl_kgraph.graph.clocks._declared_safe_crossings`: ``(async clock-root
     pairs, directional false-path clock pairs, false-path net roots)``. Clock
     groups suppress both directions; a clock-to-clock ``set_false_path`` is
     directional (``-from A -to B`` declares only A→B safe)."""
-    id_roots, id_name = _sdc_clock_roots(conn, find)
+    id_roots, id_name = _sdc_clock_roots(conn, roots_of)
     name_roots: dict[str, set[str]] = defaultdict(set)
     for cid, roots in id_roots.items():
         name_roots[id_name[cid]] |= roots
@@ -538,103 +635,67 @@ def _declared_safe_crossings(
                 if dkind == NodeKind.CLOCK.value:
                     (from_roots if role == "from" else to_roots).update(id_roots.get(dst, set()))
                 elif dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
-                    false_path_roots.add(find(dst))
+                    false_path_roots |= roots_of(dst)
             false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
     return async_pairs, false_path_pairs, false_path_roots
 
 
-def _cdc_suspects(conn: sqlite3.Connection, find: Any) -> list[dict[str, Any]]:
-    """CDC suspects (a signal driven in one domain and read in another), mirroring
-    ``clocks.cdc_suspects``: per-process domains, the one-step combinational bridge,
-    then the crossing list sorted by ``(signal_name, reader_id, driver_domain)``.
-    Each suspect carries ``declared_safe`` (SDC-suppressed crossing, M10)."""
-    async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, find)
-    # Process -> its unique domain (root, confidence); ambiguous ones skipped.
-    proc_domain: dict[str, tuple[str, float]] = {}
-    clock_nets: set[str] = set()
-    for proc, clock, conf in _process_edges(conn, EdgeKind.CLOCKED_BY):
-        root = find(clock)
-        clock_nets.add(root)
-        held = proc_domain.get(proc)
-        if held is None:
-            proc_domain[proc] = (root, conf)
-        elif held[0] != root:
-            proc_domain[proc] = ("", 0.0)  # multi-clock process: ambiguous
-    proc_domain = {p: d for p, d in proc_domain.items() if d[0]}
-
-    sig_domain: dict[str, dict[str, tuple[float, str]]] = defaultdict(dict)
-    reads: dict[str, list[tuple[str, float]]] = defaultdict(list)
-    drives: dict[str, list[tuple[str, float]]] = defaultdict(list)
-    for proc, sig, conf in _process_edges(conn, EdgeKind.READS):
-        reads[proc].append((find(sig), conf))
-    for proc, sig, conf in _process_edges(conn, EdgeKind.DRIVES):
-        drives[proc].append((find(sig), conf))
-        domain = proc_domain.get(proc)
-        if domain is not None:
-            root, dconf = domain
-            sig_domains = sig_domain[find(sig)]
-            conf_m = min(dconf, conf)
-            if root not in sig_domains or sig_domains[root][0] < conf_m:
-                sig_domains[root] = (conf_m, proc)
-
-    # One-step combinational bridge: an undomained process hands the domains of
-    # what it reads to what it drives (a single sweep, no fixpoint).
-    for proc, driven_list in drives.items():
-        if proc in proc_domain:
-            continue
-        inherited: dict[str, tuple[float, str]] = {}
-        for read_sig, rconf in reads.get(proc, []):
-            for root, (conf, driver) in sig_domain.get(read_sig, {}).items():
-                merged = min(conf, rconf)
-                if root not in inherited or inherited[root][0] < merged:
-                    inherited[root] = (merged, driver)
-        for sig, dconf in driven_list:
-            sig_domains = sig_domain[sig]
-            for root, (conf, driver) in inherited.items():
-                merged = min(conf, dconf)
-                if root not in sig_domains or sig_domains[root][0] < merged:
-                    sig_domains[root] = (merged, driver)
-
-    # Build suspects as id-tuples, then fetch name/file/line for just the ids we
-    # emit (bounded) before shaping + sorting.
-    raw: list[tuple[str, str, str, str, float]] = []  # sig, driver, driver_root, reader, conf
-    for proc, (reader_root, reader_conf) in sorted(proc_domain.items()):
-        for sig, rconf in reads.get(proc, []):
-            if sig in clock_nets:
-                continue  # reading a clock net is not a data crossing
-            for root, (conf, driver) in sorted(sig_domain.get(sig, {}).items()):
-                if root == reader_root:
-                    continue
-                raw.append((sig, driver, root, proc, min(conf, rconf, reader_conf)))
-
-    # Attrs are needed only for the suspect signal (name/file/line), the driver
-    # domain root and the reader domain root (names) — a bounded set.
-    need = (
-        {sig for sig, *_ in raw}
-        | {root for _s, _d, root, *_ in raw}
-        | {proc_domain[proc][0] for *_, proc, _c in raw}
+def _cdc_suspects(
+    conn: sqlite3.Connection, view: clocks.AliasView, names: _Names
+) -> list[dict[str, Any]]:
+    """CDC suspects through the oracle's own :func:`hdl_kgraph.graph.clocks.cdc_crossings`
+    (per-process domains, the one-step combinational bridge, #180 contexts),
+    shaped and sorted like ``clocks.cdc_suspects``. Each suspect carries
+    ``declared_safe`` (SDC-suppressed crossing, M10)."""
+    async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, view.roots_of)
+    raw = clocks.cdc_crossings(
+        view,
+        list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
+        list(_process_edges(conn, EdgeKind.READS)),
+        list(_process_edges(conn, EdgeKind.DRIVES)),
     )
-    attrs = _node_attrs(conn, need)
-    suspects = [
+    # Attrs are needed only for the suspect signal (name/file/line) and the
+    # domain roots (names) — a bounded set.
+    base = clocks.base_id
+    attrs = _node_attrs(conn, {base(sig) for sig, *_ in raw})
+    names.prefetch({base(n) for _s, _d, root, _p, rroot, _c in raw for n in (root, rroot)})
+
+    def instance(node_id: str) -> str | None:
+        path = clocks.ctx_path(node_id)
+        return None if path is None else clocks.context_label(path, names.qual, names.name)
+
+    suspects: list[dict[str, Any]] = [
         {
-            "signal_id": sig,
-            "signal_name": attrs[sig][0],
-            "file": attrs[sig][1],
-            "line": attrs[sig][2],
-            "driver_id": driver,
-            "driver_domain": attrs[root][0],
-            "reader_id": proc,
-            "reader_domain": attrs[proc_domain[proc][0]][0],
+            "signal_id": base(sig),
+            "signal_name": attrs[base(sig)][0],
+            "file": attrs[base(sig)][1],
+            "line": attrs[base(sig)][2],
+            "driver_id": base(driver),
+            "driver_domain": clocks.display_name(root, names.name),
+            "reader_id": base(proc),
+            "reader_domain": clocks.display_name(reader_root, names.name),
             "confidence": conf,
             "declared_safe": (
-                frozenset((root, proc_domain[proc][0])) in async_pairs
-                or (root, proc_domain[proc][0]) in false_path_pairs
+                frozenset((root, reader_root)) in async_pairs
+                or (root, reader_root) in false_path_pairs
                 or sig in false_path_roots
             ),
+            "driver_instance": instance(driver),
+            "reader_instance": instance(proc),
         }
-        for sig, driver, root, proc, conf in raw
+        for sig, driver, root, proc, reader_root, conf in raw
     ]
-    suspects.sort(key=lambda s: (s["signal_name"], s["reader_id"], s["driver_domain"]))
+    suspects.sort(
+        key=lambda s: clocks.suspect_sort_key(
+            s["signal_name"],
+            s["reader_id"],
+            s["driver_domain"],
+            s["reader_instance"],
+            s["driver_instance"],
+            s["signal_id"],
+            s["driver_id"],
+        )
+    )
     return suspects
 
 

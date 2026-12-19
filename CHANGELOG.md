@@ -56,6 +56,42 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **CDC through a module instantiated on more than one clock is recovered
+  (#180).** #176 made the collapse visible (`cdc_analysis: "degraded"`); the
+  syntactic tier now resolves it. The modules owning a collapse-site port —
+  and the sub-hierarchy inside them, and nothing else — are expanded once per
+  instance path, so each instance aliases to its own actuals and the
+  crossings inside it are reported. On `tests/fixtures/multi_instance_clock.sv`
+  the swapped-clock FIFO pair now reports two domains and both crossings
+  (`async_axi_fifo.u_fwd`: `s_clk_i → m_clk_i`, `async_axi_fifo.u_rev`:
+  `m_clk_i → s_clk_i`) and is `complete`; on the validation SoC the report
+  goes from `degraded` (1 suspect) to `complete` (155 suspects at 52 sites,
+  incl. every `cdc_gray_fifo` inside `async_axi_fifo`). A formal that binds
+  different nets only under *different top-level units* (one DUT, several
+  testbenches) is no longer counted as a collapse, since no elaboration holds
+  two of them. What the expansion cannot resolve (a recursive instantiation,
+  or more than 4096 paths / 16 levels for one module) stays `degraded`.
+  Payload additions, nothing renamed: suspects gain `driver_instance` /
+  `reader_instance`; the report gains `instance_contexts` (module,
+  `instance_count`, first 8 paths) and `cdc_site_count` (distinct sites; a
+  crossing in a module used N times is listed N times). A domain rooted inside
+  an expanded module is qualified by its instance path, and a domain fed by
+  per-instance copies lists its resolved net first in `aliases`. A copy's
+  confidence is capped by its path's port bindings. `query cdc` prints the
+  instance; `query clock-domains` lists the per-instance modules. No schema
+  bump: a summary stored by an older build is conservatively stale (it can
+  only say `degraded` where this one resolves) until the next build/update.
+  Reset groups are not expanded and keep their `collapsed` flag.
+- **CDC combinational bridge is order-independent.** The one-step bridge read
+  a map it was also writing, so whether a two-deep combinational path crossed
+  depended on edge iteration order — which the NetworkX and out-of-core SQL
+  paths do not share. Harmless while #176 collapsed real designs into one
+  domain; with #180 it made the two paths disagree on the validation SoC. The
+  bridge now reads the registered domains only (the documented single step),
+  ties between equally confident drivers go to the smaller id, repeated reads
+  of one net by one process are one crossing, and the domain and suspect
+  orders are total.
+
 - **Incremental `update` left an orphaned stub port behind.** When a stub
   module's stub port lost its last binding while the stub module itself stayed
   instantiated, stub GC kept the port alive through its stub parent, so the

@@ -640,3 +640,74 @@ def test_flow_design_with_vhdl_still_falls_back(flow_project: Path) -> None:
     inc = _signature(_graph(flow_project))
     run_build(flow_project)
     assert inc == _signature(_graph(flow_project))
+
+
+# -- #180: the per-instance clock analysis survives incremental update --------
+#
+# The clock summary is refreshed out-of-core on the bounded path and from the
+# in-memory graph otherwise; with multi-instance expansion in play both must
+# still equal a full build, under edits that create, remove and reshape the
+# collapse the expansion resolves.
+_FIFO_LEAF = (
+    "module cdc_leaf(input logic wr_clk_i, input logic rd_clk_i,\n"
+    "                input logic d_i, output logic q_o);\n"
+    "  logic wr_q;\n"
+    "  always_ff @(posedge wr_clk_i) wr_q <= d_i;\n"
+    "  always_ff @(posedge rd_clk_i) q_o <= wr_q;\n"
+    "endmodule\n"
+)
+_FIFO_TOP = (
+    "module cdc_top(input logic s_clk, input logic m_clk, input logic d,\n"
+    "               output logic q1, output logic q2);\n"
+    "  cdc_leaf u_fwd(.wr_clk_i(s_clk), .rd_clk_i(m_clk), .d_i(d), .q_o(q1));\n"
+    "  cdc_leaf u_rev(.wr_clk_i(m_clk), .rd_clk_i(s_clk), .d_i(d), .q_o(q2));\n"
+    "endmodule\n"
+)
+
+
+def _clock_summary(root: Path) -> str | None:
+    return SqliteStore(default_db_path(root)).load_summary("clock_domains")
+
+
+def _edit_same_clock(p: Path) -> None:
+    _replace(p, "top.sv", ".rd_clk_i(s_clk)", ".rd_clk_i(m_clk)")
+
+
+def _edit_third_instance(p: Path) -> None:
+    _replace(
+        p,
+        "top.sv",
+        "endmodule",
+        "  cdc_leaf u_3(.wr_clk_i(s_clk), .rd_clk_i(s_clk), .d_i(q1), .q_o());\nendmodule",
+    )
+
+
+def _edit_leaf_body(p: Path) -> None:
+    _replace(p, "leaf.sv", "q_o <= wr_q;", "q_o <= ~wr_q;")
+
+
+def _edit_unrelated(p: Path) -> None:
+    (p / "other.sv").write_text(
+        "module other(input logic a, output logic y);\n  assign y = a;\nendmodule\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [_edit_same_clock, _edit_third_instance, _edit_leaf_body, _edit_unrelated],
+    ids=["same-clock", "third-instance", "leaf-body", "unrelated"],
+)
+def test_incremental_matches_full_multi_instance_clocks(
+    tmp_path: Path, edit: Callable[[Path], None]
+) -> None:
+    (tmp_path / "leaf.sv").write_text(_FIFO_LEAF)
+    (tmp_path / "top.sv").write_text(_FIFO_TOP)
+    run_build(tmp_path)
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspect_count"] == 2
+
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert json.loads(incremental or "{}")["cdc_analysis"] == "complete"

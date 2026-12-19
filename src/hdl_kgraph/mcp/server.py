@@ -291,13 +291,18 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         and clock-domain-crossing suspects.
 
         Read `cdc_analysis` BEFORE `cdc_suspect_count`. `"complete"` means the
-        crossing list is the full name-level result. `"degraded"` means clock
-        aliasing merged nets that only a shared formal port connects — a module
-        instantiated on more than one clock — so the affected domains are wrong
-        and crossings through them are invisible. `cdc_suspect_count` is then a
-        LOWER BOUND: do not report "no CDC issues" from it. The offending ports
-        and nets are listed in `alias_collapses`, and each affected domain
-        carries `collapsed: true`; read the RTL for those clocks instead."""
+        crossing list is the full name-level result. A module instantiated on
+        more than one clock is analysed once per instance path: its crossings
+        name the instance (`driver_instance`/`reader_instance`, e.g.
+        `async_axi_fifo.u_fwd`), the modules are listed in `instance_contexts`,
+        and `cdc_site_count` counts distinct sites (a crossing inside a module
+        used N times is listed N times). `"degraded"` means some clock
+        aliasing could NOT be separated that way (e.g. a recursive
+        instantiation), so the affected domains are wrong and crossings through
+        them are invisible. `cdc_suspect_count` is then a LOWER BOUND: do not
+        report "no CDC issues" from it. The remaining ports and nets are listed
+        in `alias_collapses`, and each affected domain carries
+        `collapsed: true`; read the RTL for those clocks instead."""
         return ctx.run(lambda q: q.clock_domains())
 
     @mcp.tool
