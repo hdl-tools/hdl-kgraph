@@ -24,6 +24,14 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **`clock_pairs` lists the configured design's pairs first (#204).** Pairs
+  that occur under a configured `[build].top` now rank ahead of the rest, as
+  `instances` already does, then by count. A testbench-only pair can no
+  longer push a pair of the configured design out of the capped list (on the
+  validation SoC, `soc_top.tck_i -> soc_top.cpu_core_clk` was dropped from
+  `cdc_gray_fifo`'s `wr_gray_q` in favour of a `soc_mbist` testbench pair).
+  With no configured top the order is unchanged.
+
 - **Listed CDC instance paths cover distinct uses (#197).** `instances` used
   to be the first 4 paths alphabetically, which on a widely reused module
   could all sit under one parent of one top. Paths that differ only by the

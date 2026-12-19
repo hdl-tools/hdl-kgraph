@@ -234,6 +234,31 @@ def test_the_configured_top_is_preferred(tmp_path: Path, fixtures_dir: Path) -> 
     assert "instances_truncated" not in entry
 
 
+def test_configured_top_pairs_are_listed_before_testbench_pairs(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#204: pairs are ranked like ``instances``. A testbench-only pair that
+    outnumbers a pair of the configured design must not push it out of the
+    capped list; with no configured top the order stays by count."""
+    monkeypatch.setattr(summary, "MAX_CLOCK_PAIRS", 3)
+    names = ["cdc_reuse.sv", "cdc_reuse_tb_fifo.sv"]
+    base_dir, top_dir = tmp_path / "base", tmp_path / "top"
+    base_dir.mkdir()
+    top_dir.mkdir()
+
+    by_count = _fifo_entry(_payload(base_dir, fixtures_dir, names))["clock_pairs"]
+    assert list(by_count.values()) == [6, 6, 5]
+    assert "rp_soc.z_clk -> rp_soc.x_clk" not in by_count
+
+    entry = _fifo_entry(_payload(top_dir, fixtures_dir, names, tops=["rp_soc"]))
+    assert entry["clock_pairs"] == {
+        "rp_soc.x_clk -> rp_soc.y_clk": 6,
+        "rp_soc.y_clk -> rp_soc.z_clk": 6,
+        "rp_soc.z_clk -> rp_soc.x_clk": 2,
+    }
+    assert entry["clock_pairs_truncated"] is True
+
+
 def test_diverse_paths_spread_before_siblings() -> None:
     rank = dict.fromkeys(
         [
