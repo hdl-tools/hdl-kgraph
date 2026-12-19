@@ -954,6 +954,80 @@ def test_incremental_matches_full_unsync_reason(
     assert {e["signal_name"]: e.get("why") for e in entries}["irq_o"] == why
 
 
+# -- #213: crossings behind several combinational processes, on update ---------
+
+
+def _edit_comb_deeper(p: Path) -> None:
+    _replace(
+        p,
+        "depth.sv",
+        "  assign irq = |masked;",
+        "  logic m2;\n  assign m2 = ~masked;\n  assign irq = ~|m2;",
+    )
+
+
+def _edit_comb_shallower(p: Path) -> None:
+    _replace(
+        p,
+        "depth.sv",
+        "  assign masked = src_q & mask;\n  assign irq = |masked;",
+        "  assign irq = |(src_q & mask);",
+    )
+
+
+def _edit_comb_registered(p: Path) -> None:
+    _replace(
+        p, "depth.sv", "  assign irq3 = |flipped;", "  always_ff @(posedge clk_a) irq3 <= |flipped;"
+    )
+
+
+def _edit_comb_break_loop(p: Path) -> None:
+    _replace(p, "depth.sv", "  assign la = src_q | lb;", "  assign la = d | lb;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "why"),
+    [
+        (
+            _edit_comb_deeper,
+            {"irq": "logic_before_sync", "irq3": "logic_before_sync", "lb": "logic_before_sync"},
+        ),
+        (
+            _edit_comb_shallower,
+            {"irq": "logic_before_sync", "irq3": "logic_before_sync", "lb": "logic_before_sync"},
+        ),
+        (
+            _edit_comb_registered,
+            {"irq": "logic_before_sync", "irq3": None, "lb": "logic_before_sync"},
+        ),
+        (_edit_comb_break_loop, {"irq": "logic_before_sync", "irq3": "logic_before_sync"}),
+        (
+            _edit_unrelated,
+            {"irq": "logic_before_sync", "irq3": "logic_before_sync", "lb": "logic_before_sync"},
+        ),
+    ],
+    ids=["deeper", "shallower", "registered", "break-loop", "unrelated"],
+)
+def test_incremental_matches_full_comb_depth(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], why: dict[str, str | None]
+) -> None:
+    shutil.copy(fixtures_dir / "cdc_comb_depth.sv", tmp_path / "depth.sv")
+    shutil.copy(fixtures_dir / "cdc_unsync_reason.sv", tmp_path / "reason.sv")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    entries = json.loads(incremental or "{}")["cdc_suspects"]
+    got = {
+        e["signal_name"]: e.get("why")
+        for e in entries
+        if e["signal_name"] not in ("irq_o", "raw_q")
+    }
+    assert got == why
+
+
 # -- #210: per-top copies of one clock fold, on update as on build -------------
 
 

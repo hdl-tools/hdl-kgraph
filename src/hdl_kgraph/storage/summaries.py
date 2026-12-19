@@ -741,7 +741,8 @@ def _cdc_suspects(
     conn: sqlite3.Connection, view: clocks.AliasView, names: _Names, tops: Iterable[str]
 ) -> list[dict[str, Any]]:
     """CDC suspects through the oracle's own :func:`hdl_kgraph.graph.clocks.cdc_crossings`
-    (per-process domains, the one-step combinational bridge, #180 contexts),
+    (per-process domains, the combinational bridge to a fixpoint (#213), #180
+    contexts),
     shaped and sorted like ``clocks.cdc_suspects``. Each suspect carries
     ``declared_safe`` (SDC-suppressed crossing, M10)."""
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, view.roots_of)
@@ -750,6 +751,14 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
         list(_process_edges(conn, EdgeKind.READS)),
         list(_process_edges(conn, EdgeKind.DRIVES)),
+        [
+            (src, dst, conf, bool(is_async))
+            for src, dst, conf, is_async in conn.execute(
+                "SELECT e.src, e.dst, e.confidence, json_extract(e.attrs, '$.is_async') "
+                "FROM edges e JOIN nodes n ON n.id = e.src WHERE e.kind = ? AND n.kind = ?",
+                (EdgeKind.RESETS.value, NodeKind.PROCESS.value),
+            )
+        ],
     )
     facts = _SqlSyncFacts(conn, index, raw)
     syncs, unsyncs = synchronizers.classify_with_reasons(index, raw, facts, clocks.base_id)

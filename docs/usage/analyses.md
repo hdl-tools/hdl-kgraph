@@ -76,6 +76,23 @@ graphml|gexf|json`).
 
   The reason is part of the grouping key, so the occurrences merged into one
   entry share it.
+- **A crossing is found whatever the depth of the logic in front of it
+  (#213).** A net driven by combinational processes (no clock) takes the
+  domains of every register reaching it through them, to a fixpoint: `assign
+  masked = src_q & mask; assign irq = |masked;` is reported exactly like
+  `assign irq = |(src_q & mask);` (`logic_before_sync`, `via` the `assign`
+  driving `irq`), and a combinational loop terminates. `driver_id` is the
+  launching register: the strongest path's (confidence is the minimum along
+  it), then the shallowest, then the smaller id, so the result never depends
+  on edge order. Two things pass no domain on: a clocked process — a register
+  launches on its own clock, and one clocked by several domains is skipped,
+  not treated as logic — and a reset net, whose synchronizer's domain would
+  otherwise spread to every datapath the reset gates. Reading a reset is not
+  a data crossing either: a net some process uses as an asynchronous reset is
+  exempt for every reader, like a clock net, and a name-evidence synchronous
+  reset (`if (!rst_n)` in a clocked block) for the process that uses it.
+  Reset-domain crossings — a reset deasserting in another domain without a
+  reset synchronizer — are not analysed.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
   defines, both branches of every `` `ifdef `` on an undefined name are kept,
   and the declarations of the non-selected branch carry `conditional` (their
