@@ -100,7 +100,15 @@ Two analyses consume this (the M5 synergy):
 
 - **Clock evidence.** A `create_clock` on a net is authoritative, so every
   `CLOCKED_BY` edge it backs is upgraded from the 0.4 name heuristic to 1.0
-  (`attrs["evidence"]="sdc_create_clock"`).
+  (`attrs["evidence"]="sdc_create_clock"`). "Backs" is judged in the same
+  aliasing as the clock domains, per instance path (#223): a formal shared by
+  several instances (a pad buffer stub on a clock pin and a data pin, a
+  synchronizer's `d_i`) does not carry the constraint from one instance's net
+  to another's. A module-level edge is upgraded when its clock is the
+  constrained net in at least one instance path and in every path under a
+  top the constrained net lives in (a block testbench's own clock does not
+  count against it); a root whose collapse stays unresolved (`degraded`)
+  backs nothing.
 - **CDC suppression.** A crossing covered by `set_clock_groups -asynchronous`
   (cross-group clock pair) or `set_false_path` is flagged `declared_safe`; the
   `clock_domains`/`cdc` report partitions these out of the active suspect list
