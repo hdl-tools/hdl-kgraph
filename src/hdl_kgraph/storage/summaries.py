@@ -52,7 +52,9 @@ from hdl_kgraph.storage.sqlite_store import (
 _IN_CHUNK = 800
 
 
-def clock_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
+def clock_summary_sql(
+    conn: sqlite3.Connection, tops: Iterable[str] | None = None
+) -> dict[str, Any]:
     """The ``clock_domains`` tool payload (domains + CDC suspects) from SQLite.
 
     Byte-identical to :func:`hdl_kgraph.graph.summary.clock_summary`, but reads
@@ -61,7 +63,12 @@ def clock_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
     per-instance expansion (#180) runs through the same
     :func:`hdl_kgraph.graph.clocks.alias_view`; its hierarchy lookups are
     issued only when a collapse exists, and only for the modules behind it.
+
+    *tops* are the configured top modules (#197); ``None`` reads the ones the
+    database was built with (the ``top`` meta key).
     """
+    if tops is None:
+        tops = configured_tops(conn)
     clocked = conn.execute(
         "SELECT e.src, e.dst, e.confidence, n.name FROM edges e "
         "JOIN nodes n ON n.id = e.dst WHERE e.kind = ?",
@@ -77,7 +84,7 @@ def clock_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
     names.seed({dst: name for _s, dst, _c, name in clocked})
     if view.contexts is not None:
         names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
-    suspects = _cdc_suspects(conn, view, names)
+    suspects = _cdc_suspects(conn, view, names, tops)
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
     label = _labels_of(
         conn,
@@ -96,6 +103,21 @@ def clock_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
         summary.shape_alias_collapses(domain_objs, label),
         clocks.shape_instance_contexts(view, names.qual, names.name),
     )
+
+
+def configured_tops(conn: sqlite3.Connection) -> list[str]:
+    """The configured top modules (``[build].top``) a database was built with.
+
+    Stored in the ``top`` meta key since #197; a database without it (older,
+    or merged) has none."""
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'top'").fetchone()
+    except sqlite3.OperationalError:
+        return []
+    if row is None:
+        return []
+    value = json.loads(row[0])
+    return [str(t) for t in value] if isinstance(value, list) else []
 
 
 def uvm_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -694,7 +716,7 @@ def _declared_safe_crossings(
 
 
 def _cdc_suspects(
-    conn: sqlite3.Connection, view: clocks.AliasView, names: _Names
+    conn: sqlite3.Connection, view: clocks.AliasView, names: _Names, tops: Iterable[str]
 ) -> list[dict[str, Any]]:
     """CDC suspects through the oracle's own :func:`hdl_kgraph.graph.clocks.cdc_crossings`
     (per-process domains, the one-step combinational bridge, #180 contexts),
@@ -720,7 +742,7 @@ def _cdc_suspects(
         path = clocks.ctx_path(node_id)
         return None if path is None else clocks.context_label(path, names.qual, names.name)
 
-    sites = clocks.CrossingSites(view, names.qual, names.name)
+    sites = clocks.CrossingSites(view, names.qual, names.name, tops)
     suspects: list[dict[str, Any]] = [
         {
             "signal_id": base(sig),
@@ -742,6 +764,7 @@ def _cdc_suspects(
             "synchronizer": None if sync is None else dataclasses.asdict(sync),
             "conditional": branch,
             "site": sites.site(driver, proc, root, reader_root),
+            "placement": sites.placement(driver, proc, root, reader_root),
         }
         for (sig, driver, root, proc, reader_root, conf), sync, branch in zip(
             raw, syncs, branches, strict=True

@@ -218,6 +218,23 @@ def test_query_cdc_finds_the_planted_crossing(project: Path) -> None:
     assert "clk_a ->" in result.output
 
 
+def test_query_cdc_prints_clock_pairs_and_truncation(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#196/#197: a scoped crossing names the real clocks it connects, and a
+    cut path list says so."""
+    shutil.copy(fixtures_dir / "cdc_reuse.sv", tmp_path / "cdc_reuse.sv")
+    assert CliRunner().invoke(main, ["build", str(tmp_path)]).exit_code == 0
+
+    result = CliRunner().invoke(main, ["query", "cdc", *db_args(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "wr_clk_i -> rd_clk_i (rp_fifo)" in result.output
+    assert "rp_soc.u_solo (+ more)  [14 occurrences]" in result.output
+    assert (
+        "    clocks: rp_soc.x_clk -> rp_soc.y_clk (6), rp_soc.y_clk -> rp_soc.z_clk (6), "
+        "rp_soc.z_clk -> rp_soc.x_clk (2)\n" in result.output
+    )
+
+
 def test_query_cdc_refuses_instead_of_reporting_clean(tmp_path: Path, fixtures_dir: Path) -> None:
     """On a collapsed design `query cdc` must not print a clean bill of health.
 

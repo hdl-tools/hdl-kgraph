@@ -873,3 +873,45 @@ def test_incremental_matches_full_conditional_instance(
     run_build(tmp_path)
     assert incremental == _clock_summary(tmp_path)
     assert json.loads(incremental or "{}")["cdc_suspect_count"] == suspects
+
+
+# -- #196/#197: clock pairs and listed paths survive update ---------------------
+
+
+def _edit_reuse_add_top(p: Path) -> None:
+    shutil.copy(p / "_extra.sv.txt", p / "extra.sv")
+
+
+def _edit_reuse_add_tb(p: Path) -> None:
+    shutil.copy(p / "_tb.sv.txt", p / "tb.sv")
+
+
+def _edit_reuse_rewire(p: Path) -> None:
+    # The SoC's lone FIFO changes clock pair: a pair goes, another grows.
+    _replace(
+        p, "reuse.sv", ".wr_clk_i(z_clk), .rd_clk_i(x_clk)", ".wr_clk_i(x_clk), .rd_clk_i(y_clk)"
+    )
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [_edit_reuse_add_top, _edit_reuse_add_tb, _edit_reuse_rewire, _edit_unrelated],
+    ids=["add-top", "add-testbench", "rewire", "unrelated"],
+)
+@pytest.mark.parametrize("tops", [[], ["rp_bank"]], ids=["no-top", "configured-top"])
+def test_incremental_matches_full_clock_pairs(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], tops: list[str]
+) -> None:
+    shutil.copy(fixtures_dir / "cdc_reuse.sv", tmp_path / "reuse.sv")
+    # Kept under a non-HDL name until the edit puts them in the design.
+    shutil.copy(fixtures_dir / "cdc_reuse_extra.sv", tmp_path / "_extra.sv.txt")
+    shutil.copy(fixtures_dir / "cdc_reuse_tb.sv", tmp_path / "_tb.sv.txt")
+    options = BuildOptions(top=tops)
+    run_build(tmp_path, options=options)
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"][0]["clock_pairs"]
+
+    edit(tmp_path)
+    run_update(tmp_path, options=BuildOptions(top=tops, bounded_link=_BOUNDED_LINK))
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path, options=options)
+    assert incremental == _clock_summary(tmp_path)

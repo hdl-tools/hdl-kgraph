@@ -92,6 +92,19 @@ never hide a crossing, so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 `update` re-parses what changed; run one full `build` to pick up the copies in
 the files it does not touch.
 
+### Clock pairs and chosen instance paths need no bump (#196/#197)
+
+#196/#197 added optional keys to the stored `clock_domains` entries
+(`clock_pairs`, `clock_pairs_truncated`, `instances_truncated`) and changed
+which paths `instances` lists. No table, column or IR encoding changed. The
+configured tops (`[build].top`) the selection prefers are written to a new
+`meta` key, `top`, after every build and update; a database without it (an
+older one, or a merged one) reads as having no configured top, exactly what
+such a build used. Readers treat every new key as optional (`query cdc`
+prints the clock pairs and the truncation mark only when present), so a
+summary from an older build only lacks the pairs and lists its first paths.
+`SCHEMA_VERSION` stays put; rebuild once for the new fields.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their

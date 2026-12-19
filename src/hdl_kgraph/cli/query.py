@@ -290,7 +290,7 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
         # occurs at (#193); the reader's qualified name alone is shared by
         # every copy. A summary written before #193 has one `reader_instance`.
         if s.get("instances"):
-            where = "  in " + _instance_list(s["instances"], s.get("occurrence_count", 1))
+            where = "  in " + _use_list(s)
         elif s.get("reader_instance"):
             where = f"  in {s['reader_instance']}"
         else:
@@ -302,6 +302,22 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             f"  {location}  confidence={s['confidence']:.1f}  {_sync_label(s)}"
             f"{_branch_label(s)}"
         )
+        if s.get("clock_pairs"):
+            # The real clocks a scoped crossing connects, by declaration (#196).
+            pairs = ", ".join(f"{pair} ({n})" for pair, n in s["clock_pairs"].items())
+            more = " (+ more)" if s.get("clock_pairs_truncated") else ""
+            click.echo(f"    clocks: {pairs}{more}")
+
+
+def _use_list(suspect: dict[str, Any]) -> str:
+    """The listed uses of a CDC entry (#197), marked when truncated, and its
+    occurrence count. A summary written before #197 lists the first paths of
+    its occurrences and has no truncation mark: the count still says how many."""
+    text = ", ".join(suspect["instances"])
+    if suspect.get("instances_truncated"):
+        text += " (+ more)"
+    count = suspect.get("occurrence_count", 1)
+    return text + (f"  [{count} occurrences]" if count > 1 else "")
 
 
 def _instance_list(instances: list[str], total: int) -> str:

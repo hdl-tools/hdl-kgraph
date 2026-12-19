@@ -349,10 +349,17 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         Entries are grouped. A `domains` entry is one clock net
         declaration; the copies of it inside a per-instance module are counted
         in `instance_count` and the first few listed in `instances`. A
-        `cdc_suspects` entry is one distinct crossing: `occurrence_count`
-        instance paths, the first few in `instances`. When `scope` is set, the
-        domains are named by that module's own clock nets (e.g. a FIFO's
-        `wr_clk_i -> rd_clk_i`), whichever top-level clocks drive them.
+        `cdc_suspects` entry is one distinct crossing found at
+        `occurrence_count` instance paths. When `scope` is set, the domains
+        are named by that module's own clock nets (e.g. a FIFO's `wr_clk_i ->
+        rd_clk_i`), and `clock_pairs` maps the real clocks they resolve to,
+        by declaration (`"soc_top.cpu_gated_clk -> soc_top.core_clk"`), to
+        occurrence counts. `instances` lists up to 4 distinct uses, spread
+        across parents: paths that differ only by the top above them are one
+        use, shown relative to the design (`soc_top.u_cpu_axi_cdc.u_w_fifo`),
+        and a configured `[build].top` is preferred. `instances_truncated` /
+        `clock_pairs_truncated` are present and `true` when a list is cut, so
+        do not count instances from a truncated list.
         Counts: `cdc_suspect_count` / `unsynchronized_count` are per
         occurrence; `cdc_group_count` / `unsynchronized_group_count` count
         entries; `cdc_site_count` counts distinct (signal, driver, reader).
