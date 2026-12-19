@@ -274,8 +274,8 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
 
     A suspect is a signal driven in one domain and read by a process in
     another. Each is classified (#190): ``sync=<kind>/<stages>@<confidence>``
-    names a recognized synchronizer (n_flop, gray, handshake), ``UNSYNCHRONIZED``
-    marks none or an unsafe one (multi_bit_n_flop: a bus synchronized bit by
+    names a recognized synchronizer (n_flop, gray, handshake, async_fifo),
+    ``UNSYNCHRONIZED`` marks none or an unsafe one (multi_bit_n_flop: a bus synchronized bit by
     bit), with the reason for none (#203): ``UNSYNCHRONIZED(logic_before_sync:
     <driving process>)``, ``logic_in_chain``, ``no_synchronizer`` or
     ``unknown``; unsynchronized crossings are listed first. Review each finding (this

@@ -110,12 +110,21 @@ _FIXTURE_SETS = [
     ["reset_domain_word.sv"],
     ["two_clock_process.sv"],
     ["reset_domain_word.sv", "two_clock_process.sv", "multi_instance_clock.sv"],
+    # #218: async FIFO memories recognized from the pointers (the issue's
+    # variants, the SoC shape per instance) next to unprotected memories.
+    ["async_fifo/sync_async_fifo.sv", "async_fifo/sync_async_fifo_negative.sv"],
+    [
+        "async_fifo/sync_async_fifo_soc.sv",
+        "async_fifo/sync_async_fifo_sync.sv",
+        "sync_gray_fifo.sv",
+    ],
 ]
 
 
 def _build(tmp_path: Path, fixtures_dir: Path, names: list[str]) -> Path:
     for name in names:
-        (tmp_path / Path(name).name).write_text((fixtures_dir / name).read_text())
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text((fixtures_dir / name).read_text())
     run_build(tmp_path)
     return default_db_path(tmp_path)
 
