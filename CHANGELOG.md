@@ -11,6 +11,20 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **`[cdc] static` config list for quasi-static nets (#237).** A design
+  without SDC, or whose SDC lacks the DFT ties, no longer needs a `.sdc`
+  file added to the corpus to get #222's case analysis: `hdl-kgraph.toml`
+  takes `[cdc] static = ["u_dft_ctrl/scan_mode_o", ...]`. Each entry is
+  exactly `set_case_analysis 0 [get_nets <entry>]` — the same candidates
+  and the same hierarchical-path / glob / bare-name-on-a-top rules, merged
+  with the SDC ties — so the `clock_domains` payload is byte-identical to
+  the equivalent SDC line, config ties are reported in `static_nets`, and
+  they stop the RDC walk (#225) too. `.` is accepted as the hierarchy
+  separator. The list is stored with the build (`cdc_static` meta key), so
+  the SQL fallback ties the same nets; `update` applies a change to it like
+  an SDC edit (summaries recomputed, nothing re-parsed). On the validation
+  SoC the config holding #222's functional-view ties gives the SDC run's
+  payload byte for byte. No schema or IR-codec bump.
 - **Reset-domain crossings, as their own view (#225).** Since #213 data
   crossings are followed through any depth of logic, but reset nets take a
   launch domain through one process at most: followed fully they made some

@@ -328,6 +328,14 @@ def options_hash(base: Path, options: BuildOptions, inputs: _Inputs) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
+def static_meta(options: BuildOptions) -> str:
+    """The ``cdc_static`` meta value of *options* (#237): its ``[cdc] static``
+    list, sorted and deduplicated (order does not matter). Not part of
+    :func:`options_hash`: like an SDC edit, a change to it makes ``update``
+    run the incremental path, whose summaries then see it."""
+    return json.dumps(sorted(set(options.static)))
+
+
 def run_build(
     root: Path,
     db_path: Path | None = None,
@@ -725,7 +733,7 @@ def _refresh_test_covers_from_db(store: SqliteStore) -> None:
 
 
 def _refresh_summaries_and_counts_from_db(
-    store: SqliteStore, report: BuildReport, tops: Iterable[str] = ()
+    store: SqliteStore, report: BuildReport, tops: Iterable[str] = (), static: Iterable[str] = ()
 ) -> None:
     """After a bounded-link scoped write, recompute the whole-design summaries
     out-of-core (M12.5 SQL scans) from the now-current DB and read back the graph
@@ -741,7 +749,7 @@ def _refresh_summaries_and_counts_from_db(
     with store._connect() as conn:
         store._check_version(conn)
         summaries = {
-            "clock_domains": json.dumps(clock_summary_sql(conn, list(tops))),
+            "clock_domains": json.dumps(clock_summary_sql(conn, list(tops), list(static))),
             "power_domains": json.dumps(power_summary_sql(conn)),
             "protocols": json.dumps(protocol_summary_sql(conn)),
             "subsystems": json.dumps(subsystem_summary_sql(conn)),
@@ -1220,7 +1228,10 @@ def _execute(
     if report.bounded_link:
         summaries = None
     else:
-        summaries = {name: json.dumps(p) for name, p in build_summaries(graph, options.top).items()}
+        summaries = {
+            name: json.dumps(p)
+            for name, p in build_summaries(graph, options.top, options.static).items()
+        }
     opts_hash = options_hash(base, options, inputs)
     if incremental:
         # Scope the delta write to the dirty closure only when the link was
@@ -1254,7 +1265,7 @@ def _execute(
             _refresh_sdc_clock_evidence_from_db(store)
             # Now the DB reflects the delta: recompute the whole-design summaries
             # out-of-core (M12.5 SQL scans) and read the graph counts back.
-            _refresh_summaries_and_counts_from_db(store, report, options.top)
+            _refresh_summaries_and_counts_from_db(store, report, options.top, options.static)
     else:
         store.save(
             graph,
@@ -1270,6 +1281,9 @@ def _execute(
     # alone (a reader whose stored summary is missing) prefers them as the
     # build did (#197).
     store.set_meta("top", json.dumps(sorted(options.top)))
+    # The `[cdc] static` list (#237), so the SQL fallback ties the same nets
+    # and `update` sees a change to it (see `static_meta`).
+    store.set_meta("cdc_static", static_meta(options))
     report.persist_s = time.perf_counter() - _t_persist
     # Persist content-free build telemetry so `hdl-kgraph review` can report it
     # from a static DB (timings live only in the report otherwise). Best-effort:
@@ -1437,8 +1451,26 @@ def run_update(
     discovered = _discover(root, base, options, inputs, max_kb)
     current = _current_hashes(base, inputs, discovered)
     changes = diff_hashes(stored_hashes, current)
-    if not changes:
+    # A `[cdc] static` change (#237) is applied like an SDC edit: it changes
+    # no node or edge, only the whole-design summaries. With file changes the
+    # incremental path below recomputes them with the new list; without, they
+    # are recomputed here from the database (the SQL-native scans).
+    static_changed = meta.get("cdc_static", "[]") != static_meta(options)
+    if not changes and not static_changed:
         report.up_to_date = True
+        report.elapsed_s = time.perf_counter() - started
+        return report
+    if not changes:
+        if progress is not None:
+            progress("recomputing summaries ([cdc] static changed)")
+        # Every stored unit is reused as is.
+        units = store.unit_count()
+        report.build = BuildReport(
+            root=root, db_path=db_path, parsed_files=units, reused_files=units
+        )
+        _refresh_summaries_and_counts_from_db(store, report.build, options.top, options.static)
+        store.set_meta("cdc_static", static_meta(options))
+        report.build.warnings = list(options.warnings)
         report.elapsed_s = time.perf_counter() - started
         return report
     dependencies = store.load_dependency_graph()

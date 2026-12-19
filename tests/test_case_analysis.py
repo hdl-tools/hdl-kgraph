@@ -186,7 +186,7 @@ def test_query_cdc_says_what_case_analysis_hid(tmp_path: Path, fixtures_dir: Pat
     assert result.exit_code == 0, result.output
     assert result.output.startswith(
         "note: 1 crossing(s) NOT listed: launched through a net tied by set_case_analysis "
-        "(ca_dft.scan_mode_o)"
+        "or [cdc] static (ca_dft.scan_mode_o)"
     )
     assert "on ca_core.key_eff." in result.output
 
