@@ -186,6 +186,16 @@ clock-domains` prints it only when present). `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put; `update` re-parses what changed, and one full
 `build` picks up the gates in the files it does not touch.
 
+### Bus-protocol reset names need no bump (#226)
+
+#226 widens the reset name rule (`presetn`, `hresetn`, `prst_n`, ...), which
+changes which `RESETS` refs pass 1 emits and which names it records in a
+process's `cond_reads`. No table, column, payload key or IR encoding changed.
+An older IR blob keeps its old refs: such a reset stays unrecognised there —
+the pre-#226 behaviour, which can only over-report a crossing, never hide
+one. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; `update` re-parses
+what changed, and one full `build` reclassifies the rest.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their
