@@ -57,14 +57,28 @@ An ``ASYNC_REG``-style attribute (``(* ASYNC_REG = "TRUE" *)``, any
   data while the control is in flight is a protocol property and is not
   checked.
 
+* **Async FIFO** (``async_fifo``, second pass, #218): data read out of a
+  gray-pointer FIFO's memory, recognized from the memory rather than from the
+  reader. The launching process is the only writer of a net it writes only at
+  an index computed from write-domain registers; the crossing net is that net,
+  or combinational logic of it (any depth) with no other write-domain register
+  in the cone, and every read of the memory is at an index computed from
+  read-domain registers; each write-index register is the pointer (binary or
+  gray) a ``gray`` crossing carries into the read domain, and each read-index
+  register one a ``gray`` crossing carries back. Logic after the read belongs
+  to the read domain, so neither a registered ``empty`` nor the reader using
+  the data in logic changes the verdict. That the reader only reads while the
+  FIFO is not empty is not checked. See :meth:`_Classifier.async_fifo`.
+
 Disqualifying also: logic or a mux between the launching register and the
 crossing net (it can glitch); see :meth:`_Classifier.source`. Every ``None``
 verdict says why (:class:`Unsynchronized`, #203).
 
 Not recognized: pulse/toggle synchronizers as such (their single-bit leg is an
-ordinary ``n_flop``), data read out of an async FIFO's memory (protected by the
-pointers), and the clock edge (a negedge/posedge pair of one clock is one
-domain here).
+ordinary ``n_flop``), a FIFO memory whose pointers are not both recognized as
+``gray`` (binary pointers, a pointer synchronized bit by bit through
+per-bit connections the alias view does not merge), and the clock edge (a
+negedge/posedge pair of one clock is one domain here).
 """
 
 from __future__ import annotations
@@ -79,6 +93,8 @@ from typing import Any, Protocol
 SYNC_HINT_CAP = 0.6
 #: Stages counted past this are not chased (the verdict is already ``n_flop``).
 MAX_SYNC_STAGES = 8
+#: Combinational levels :meth:`_Classifier.async_fifo` follows (cone and index).
+MAX_FIFO_CONE = 64
 #: Kinds that still count as unsynchronized (``unsynchronized_count``).
 UNSAFE_KINDS = frozenset({"multi_bit_n_flop"})
 
@@ -366,7 +382,13 @@ class _Shape:
     read_conf: dict[str, float]
     drive_conf: dict[str, float]
     drive_ids: dict[str, list[str]]  # lhs root -> driven net ids
+    #: Every assignment in root space: ``(lhs, op, data roots, index roots)``.
+    transfers: tuple[tuple[str, str, frozenset[str], frozenset[str]], ...] = ()
 
+
+#: One process's reads of a cone: its assignments (``_Shape.transfers``) and
+#: condition roots.
+_Reads = tuple[Iterable[tuple[str, str, frozenset[str], frozenset[str]]], set[str]]
 
 #: ``(stages, status, confidence)``; status ``ok`` (2+ stages), ``logic``
 #: (disqualified) or ``unknown`` (inconclusive).
@@ -397,6 +419,10 @@ class _Classifier:
         #: (launch root, capture root) -> synchronized nets in the capture domain,
         #: with that synchronizer's confidence; the handshake qualifiers.
         self.sync_out: dict[tuple[str, str], dict[str, float]] = {}
+        #: (launch root, capture root) -> launching registers of the ``gray``
+        #: crossings between them, with that verdict's confidence; the
+        #: pointers :meth:`async_fifo` looks for.
+        self.gray_src: dict[tuple[str, str], dict[str, float]] = {}
 
     # -- per-process shape -------------------------------------------------- #
     def _name(self, node_id: str) -> str | None:
@@ -440,12 +466,14 @@ class _Classifier:
         logic: set[str] = set()
         gray_lhs: set[str] = set()
         logic_lhs: set[str] = set()
+        transfers: list[tuple[str, str, frozenset[str], frozenset[str]]] = []
         for lhs, op, data, index in facts.assigns:
             lroot = drive_root.get(lhs)
             if lroot is None:
                 continue
             srcs = {r for r in map(root_of, data) if r is not None}
             idx = {r for r in map(root_of, index) if r is not None}
+            transfers.append((lroot, op, frozenset(srcs), frozenset(idx)))
             if op == "copy" and not idx:
                 for src in srcs:
                     edges.setdefault(src, set()).add(lroot)
@@ -458,7 +486,16 @@ class _Classifier:
         cond = {r for r in map(root_of, facts.cond_reads) if r is not None}
         logic |= cond
         return _Shape(
-            edges, logic, cond, gray_lhs, logic_lhs, copy_srcs, read_conf, drive_conf, drive_ids
+            edges,
+            logic,
+            cond,
+            gray_lhs,
+            logic_lhs,
+            copy_srcs,
+            read_conf,
+            drive_conf,
+            drive_ids,
+            tuple(transfers),
         )
 
     # -- the stage walk ----------------------------------------------------- #
@@ -615,6 +652,217 @@ class _Classifier:
         conf = min(held[1], shape.read_conf.get(sig, 1.0), best)
         return Synchronizer("handshake", None, conf, "structure")
 
+    # -- async FIFO memory (#218) ------------------------------------------- #
+    def async_fifo(
+        self, sig: str, driver: str, launch: str, proc: str, capture: str, cconf: float
+    ) -> Synchronizer | None:
+        """Data read out of a gray-pointer async FIFO's memory (#218).
+
+        Recognized from the memory, not from how the reader uses the data:
+
+        * *driver* (in *launch*) is the only writer of a net it writes **only**
+          at an index (``mem[wptr] <= d``; constant clears aside), never from
+          itself, and every index traces back through combinational logic to
+          registers in *launch*;
+        * *sig* is that net or is computed from it by combinational logic only
+          (any depth, no other register of *launch* in the cone), and every
+          read of the net is indexed, the index tracing back to registers in
+          *capture*;
+        * each write-index register is the binary (or the gray) pointer a
+          ``gray`` crossing from *launch* into *capture* carries, and each
+          read-index register one carried back from *capture* into *launch*
+          (:meth:`_pointer`).
+
+        Logic after the memory read then belongs to the read domain. That the
+        reader only takes data while the FIFO is not empty is a protocol
+        property this does not check.
+        """
+        fwd = self.gray_src.get((launch, capture))
+        back = self.gray_src.get((capture, launch))
+        held = self._ix.proc_domain.get(driver)
+        wshape = self.shape(driver)
+        if not fwd or not back or held is None or held[0] != launch or wshape is None:
+            return None
+        cone = self._read_cone(sig, driver, launch)
+        if cone is None:
+            return None
+        mems, reads = cone
+        if sig in mems:
+            pshape = self.shape(proc)
+            if pshape is None:
+                return None
+            reads.append((pshape.transfers, pshape.cond))
+        # Every read of the memory is indexed, and not by the memory itself.
+        read_idx: set[str] = set()
+        for transfers, cond in reads:
+            if cond & mems:
+                return None
+            for _lhs, _op, data, idx in transfers:
+                if idx & mems:
+                    return None
+                if data & mems:
+                    if not idx:
+                        return None
+                    read_idx |= idx
+        # Every write of the memory is indexed (or a constant clear).
+        write_idx: set[str] = set()
+        for mem in mems:
+            if self._ix.drivers.get(mem, []) != [driver]:
+                return None
+            writes = [t for t in wshape.transfers if t[0] == mem]
+            if not any(idx for _l, _o, _d, idx in writes):
+                return None
+            for _lhs, _op, data, idx in wshape.transfers:
+                if mem in data or mem in idx:
+                    return None  # the array feeds itself: a shift register
+            for _lhs, _op, data, idx in writes:
+                if data and not idx:
+                    return None
+                write_idx |= idx
+        if wshape.cond & mems:
+            return None
+        wregs = self._index_registers(write_idx, launch)
+        rregs = self._index_registers(read_idx, capture)
+        if not wregs or not rregs:
+            return None
+        confs = [cconf]
+        for regs, ptrs in ((wregs, fwd), (rregs, back)):
+            for reg in sorted(regs):
+                conf = self._pointer(reg, ptrs)
+                if conf is None:
+                    return None
+                confs.append(conf)
+        return Synchronizer("async_fifo", None, min(confs), "structure")
+
+    def _read_cone(
+        self, sig: str, driver: str, launch: str
+    ) -> tuple[set[str], list[_Reads]] | None:
+        """``(memory nets, reading transfers)`` of the combinational cone of *sig*.
+
+        Walks back from *sig* through combinational processes to the nets
+        *driver* writes (the memory). Registers of other domains end the walk
+        (the read domain's own, or another crossing reported on its own); any
+        other register of *launch*, an ambiguous process or one without
+        transfer facts gives ``None``. The second item lists, per
+        combinational process in the cone, the assignments onto cone nets and
+        its condition roots.
+        """
+        mems: set[str] = set()
+        reads: list[_Reads] = []
+        frontier, seen = {sig}, {sig}
+        for _ in range(MAX_FIFO_CONE):
+            nxt: set[str] = set()
+            for net in sorted(frontier):
+                for p in self._ix.drivers.get(net, []):
+                    if p == driver:
+                        mems.add(net)
+                        continue
+                    held = self._ix.proc_domain.get(p)
+                    if held is not None:
+                        if held[0] == launch:
+                            return None
+                        continue
+                    if p in self._ix.ambiguous:
+                        return None
+                    shape = self.shape(p)
+                    if shape is None:
+                        return None
+                    onto = [t for t in shape.transfers if t[0] == net]
+                    reads.append((onto, shape.cond))
+                    for _lhs, _op, data, idx in onto:
+                        nxt |= data | idx
+                    nxt |= shape.cond
+            frontier = nxt - seen
+            seen |= nxt
+            if not frontier:
+                break
+        else:
+            return None
+        if not mems:
+            return None
+        return mems, reads
+
+    def _index_registers(self, roots: Iterable[str], domain: str) -> set[str] | None:
+        """The registers of *domain* an index is computed from, or ``None``.
+
+        Follows combinational logic back from *roots*; a register of another
+        domain, an undriven net (a port), an ambiguous process or one without
+        facts gives ``None``.
+        """
+        regs: set[str] = set()
+        frontier, seen = set(roots), set(roots)
+        for _ in range(MAX_FIFO_CONE):
+            nxt: set[str] = set()
+            for net in sorted(frontier):
+                drivers = self._ix.drivers.get(net, [])
+                if not drivers:
+                    return None
+                for p in drivers:
+                    held = self._ix.proc_domain.get(p)
+                    if held is not None:
+                        if held[0] != domain:
+                            return None
+                        regs.add(net)
+                        continue
+                    if p in self._ix.ambiguous:
+                        return None
+                    shape = self.shape(p)
+                    if shape is None:
+                        return None
+                    for lhs, _op, data, idx in shape.transfers:
+                        if lhs == net:
+                            nxt |= data | idx
+                    nxt |= shape.cond
+            frontier = nxt - seen
+            seen |= nxt
+            if not frontier:
+                return regs or None
+        return None
+
+    def _pointer(self, reg: str, ptrs: Mapping[str, float]) -> float | None:
+        """The confidence of the ``gray`` crossing that carries index *reg*.
+
+        *reg* is a gray-crossing source itself, or it is loaded from the same
+        binary value one of them is the gray code of: the pointer register
+        pair ``bin_q <= bin_d; gray_q <= bin_d ^ (bin_d >> 1)`` (the
+        conversion inline or in the next-state logic), or ``gray_q`` encoding
+        ``bin_q`` directly.
+        """
+        if reg in ptrs:
+            return ptrs[reg]
+        loaded = {reg}
+        for p in self._ix.drivers.get(reg, []):
+            shape = self.shape(p)
+            if shape is not None:
+                loaded |= shape.copy_srcs.get(reg, set())
+        best: float | None = None
+        for ptr, conf in sorted(ptrs.items()):
+            if loaded & self._gray_base(ptr):
+                best = max(best or 0.0, conf)
+        return best
+
+    def _gray_base(self, ptr: str) -> set[str]:
+        """The nets register *ptr* holds the gray code of (``b`` in ``b ^ (b >> 1)``)."""
+        base: set[str] = set()
+        for p in self._ix.drivers.get(ptr, []):
+            shape = self.shape(p)
+            if shape is None:
+                continue
+            for lhs, op, data, _idx in shape.transfers:
+                if lhs == ptr and op == "gray":
+                    base |= data
+            for src in shape.copy_srcs.get(ptr, set()):
+                for comb in self._ix.drivers.get(src, []):
+                    if comb in self._ix.proc_domain:
+                        continue
+                    cshape = self.shape(comb)
+                    if cshape is None:
+                        continue
+                    for lhs, op, data, _idx in cshape.transfers:
+                        if lhs == src and op == "gray":
+                            base |= data
+        return base
+
     # -- gray source and hints ---------------------------------------------- #
     def gray(self, sig: str, driver: str) -> tuple[str, float] | None:
         """Gray-code evidence for the crossing net *sig* launched by *driver*."""
@@ -713,6 +961,11 @@ class _Classifier:
             out = self.sync_out.setdefault((launch, capture), {})
             for net in self._finals:
                 out[net] = max(out.get(net, 0.0), sync.confidence)
+        if sync is not None and sync.kind == "gray":
+            src, _why = self.source(sig, driver)
+            if src is not None:
+                ptrs = self.gray_src.setdefault((launch, capture), {})
+                ptrs[src] = max(ptrs.get(src, 0.0), sync.confidence)
         return sync
 
     def _classify(
@@ -809,7 +1062,7 @@ def classify_with_reasons(
     final = [
         sync
         if sync is not None and not is_unsynchronized(sync)
-        else classifier.handshake(c[0], c[3], c[2], c[4]) or sync
+        else classifier.async_fifo(*c) or classifier.handshake(c[0], c[3], c[2], c[4]) or sync
         for c, sync in zip(crossings, syncs, strict=True)
     ]
     # Every ``None`` verdict records a reason above; ``unknown`` is only a

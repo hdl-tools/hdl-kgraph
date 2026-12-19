@@ -11,6 +11,35 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **A cut CDC list keeps every kind of crossing (#217).** When there are
+  more than 50 `cdc_suspects` entries, the listed ones were the first 50 by
+  signal name, so one busy clock pair could push every crossing of another
+  pair out. Within each listing tier (unsynchronized, synchronized,
+  not-counted alternatives, #207) the entries are now picked round-robin over
+  (clock pair, `why`) groups, groups under a configured `[build].top` first:
+  while there are at most 50 groups, each has an entry listed. A cut list
+  also gets `cdc_suspects_omitted` (`cdc_suppressed_omitted`), the
+  unsynchronized entries left out per group:
+  `{"soc_top.core_clk -> soc_top.cpu_clk: no_synchronizer": 12}`; `query cdc`
+  prints it. Counts are unchanged, and a list that is not cut lists the same
+  entries in the same order. Rebuild to refresh a stored summary.
+
+- **Async FIFO read data is recognized (#218).** Data read out of a
+  gray-pointer FIFO's memory is now classified `async_fifo`, from the memory
+  rather than from the reader: the launching process writes the net only at
+  an index from write-domain registers, every read is at an index from
+  read-domain registers, and those index registers are the pointers (binary
+  next to the gray one, or the gray one) that `gray` crossings carry each
+  way. Logic after the read belongs to the read domain, so a registered
+  `empty` flag or a reader that uses the data in logic no longer makes it
+  unsynchronized (it was `handshake` only with a combinational `empty` and a
+  plain copy). Binary or unsynchronized pointers and a read at a write-domain
+  or unrelated index stay unsynchronized. That the reader respects `empty` is
+  not checked. On `claude_verilog_test` this clears the 14
+  `mbist_xing.rd_data_w` occurrences (`unsynchronized_count` 41 → 27 with
+  `-D SYNTHESIS`); see `docs/scale/benchmarks.md`. No schema change: rebuild
+  once for the new verdicts.
+
 - **Unsynchronized CDC entries say why (#203).** An entry with
   `synchronizer: null` now carries the reason in `why`: `logic_before_sync`
   (logic or a mux between the launching register and the crossing, which can
@@ -34,6 +63,25 @@ the major version, and schema changes ship with a migration.
   `clocks:` line.
 
 ### Changed
+
+- **A clock gated from one source clock shares that source's domain
+  (#216).** An ICG output (the module's `assign gclk = clk & en_latch;`,
+  through its ports, per instance), `assign gclk = clk & en;`, `clk | ~en`,
+  `~(~clk | en)` or `~clk`, transitively, is no longer a domain of its own:
+  its processes join the source's domain and the entry's new `gated` list
+  names it as `{clock, from, via}` (absent when empty). Structure only: every
+  gate driving the net has exactly one clock term, all name the same source,
+  the other terms are driven, and the net clocks something; a mux of two
+  clocks, a divider, a PLL output, a body-less ICG cell and disagreeing
+  generate arms stay separate. Crossings between a gated clock and its source
+  are not reported or counted. On the validation SoC with no defines,
+  `cdc_suspect_count` / `unsynchronized_count` go from 585 / 149 to 489 / 53
+  and `domains` from 73 to 65 entries (the clock-domains bench row from 19 282
+  to 17 293 tokens); with `-D SYNTHESIS` the counts are unchanged (245 / 41:
+  no gated pair crossed there) and `domains` go from 70 to 67 (13 584 → 13 352
+  tokens). Pass 1 records `gate_terms` on SV continuous assigns; no schema
+  change: rebuild once for the facts. `query clock-domains` prints a `gated:`
+  line per member.
 
 - **Per-top copies of one clock are one `clock_domains` entry (#210).** A
   clock declared once per top (each testbench's own `tck_i` driving the SoC's

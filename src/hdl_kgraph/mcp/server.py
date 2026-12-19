@@ -372,7 +372,13 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         use, shown relative to the design (`soc_top.u_cpu_axi_cdc.u_w_fifo`),
         and a configured `[build].top` is preferred. `instances_truncated` /
         `clock_pairs_truncated` are present and `true` when a list is cut, so
-        do not count instances from a truncated list.
+        do not count instances from a truncated list. A clock gated from one
+        source clock (an ICG output, `assign gclk = clk & en;`, gated from
+        gated) is in its source's domain, not a domain of its own: the entry's
+        `gated` lists each as `{clock, from, via}` (via = the gating process,
+        `count` when one ICG module repeats), and no crossing between a gated
+        clock and its source is reported or counted. A mux of two clocks, a
+        divider or a PLL output stays its own domain.
         Counts: `cdc_suspect_count` / `unsynchronized_count` are per
         occurrence; `cdc_group_count` / `unsynchronized_group_count` count
         entries; `cdc_site_count` counts distinct (signal, driver, reader).
@@ -380,7 +386,9 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         Each entry carries `synchronizer`: `null`, or `{kind, stages,
         confidence, evidence}` with kind `n_flop` (2+ back-to-back flops in
         the reader's domain), `gray` (multi-bit gray-coded, e.g. async FIFO
-        pointers), `handshake` (data captured under a synchronized req/ack) or
+        pointers), `handshake` (data captured under a synchronized req/ack),
+        `async_fifo` (data read out of a FIFO memory whose pointers cross as
+        `gray` both ways; reading only while not empty is not checked) or
         `multi_bit_n_flop` (a bus synchronized bit by bit: UNSAFE).
         `unsynchronized_count` counts `null` plus `multi_bit_n_flop`; those are
         listed first and are the ones to review. A `null` entry gives the
@@ -398,9 +406,12 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         the same crossing and it is NOT counted (`conditional_excluded_count`).
         At most 50 entries are listed: unsynchronized, then synchronized, then
         those not-counted alternatives; `cdc_suspects_truncated: true` marks a
-        cut list. Keys holding their default are left out: absent `scope` /
-        `conditional` mean `null`, `declared_safe` / `collapsed` `false`,
-        `instance_count` / `instances` `0` / `[]`, `aliases` `[clock]`.
+        cut list, whose entries are spread over (clock pair, `why`) groups,
+        and `cdc_suspects_omitted` counts the unsynchronized entries left out
+        per group (`"a -> b: logic_in_chain": 12`). Keys holding their
+        default are left out: absent `scope` / `conditional` mean `null`,
+        `declared_safe` / `collapsed` `false`, `instance_count` / `instances`
+        `0` / `[]`, `aliases` `[clock]`.
         A summary from an older build has no `synchronizer` keys: treat every
         suspect as unsynchronized until `hdl-kgraph update` refreshes it."""
         return ctx.run(lambda q: q.clock_domains())

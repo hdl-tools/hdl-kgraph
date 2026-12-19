@@ -807,6 +807,92 @@ Per task, median of 4 repetitions:
   `create_clock` on `nexys_video_top.clk` through the module-level port
   aliasing (see the #212 PR). The live A/B is not re-run (API budget).
 
+  **Gated clocks share their source's domain (#216).** Same build and
+  benchmark; "before" is `main` at a6f7b36 (#214 merged). The SoC gates its
+  clocks through `rv32i_clock_gate` (`u_cpu_cg`: `cpu_core_clk` →
+  `cpu_gated_clk`, `u_gpu_cg`: `core_clk` → `gpu_gated_clk`, the caches'
+  `u_tag_cg` / `u_data_cg`: `clk` → `tag_gclk` / `data_gclk`), whose arms
+  are a behavioural latch + AND, a `BUFGCE` model and ASAP7 / sky130 ICG cell
+  models — all gates of the one input clock, so they agree.
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `domains` entries | 73 | 65 | 70 | 67 |
+  | `domain_instance_count` | 66 | 18 | 26 | 18 |
+  | `cdc_suspect_count` / `unsynchronized_count` | 585 / 149 | 489 / 53 | 245 / 41 | 245 / 41 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 54 / 29 | 42 / 17 | 29 / 15 | 29 / 15 |
+  | clock-domains row, graph vs grep tokens | 19 282 vs 22 160 (+13.0%) | **17 293** vs 22 160 (**+22.0%**) | 13 584 vs 22 160 (+38.7%) | **13 352** vs 22 160 (**+39.7%**) |
+
+  With no defines the 96 removed occurrences are all between a gated clock
+  and its own source; the list is no longer cut (42 entries), so
+  `timer_irq` and `soft_rst_q` are listed. With `-D SYNTHESIS` no gated pair
+  crossed on `main` (the cache gates exist only in the `SRAM_ASAP7` arm), so
+  only the domains shrink. Measured together with the combinational fixpoint
+  of #213 (PR #215, not merged at the time): 1 521 / 1 081 → 840 / 400 with
+  no defines and 1 017 / 813 → 490 / 286 with `-D SYNTHESIS`. The live A/B is
+  not re-run (API budget).
+
+  **Async FIFO read data recognized from the memory (#218).** Same build and
+  benchmark (offline `bench context`, grep baseline capped at 10 of 85
+  files); "before" is `main` at a6f7b36. The data `cdc_gray_fifo` reads out
+  of `mem_q` is now `async_fifo`: its write and read index registers
+  (`wr_bin_q`, `rd_bin_q`) are the binary pointers whose gray codes
+  (`wr_gray_q`, `rd_gray_q`, from `(bin_d >> 1) ^ bin_d`) cross through
+  `cdc_sync` each way. The FIFO registers `empty_q` and its readers use the
+  data in logic, which is why the read was `logic_in_chain` before. On `main`
+  the memory's crossings are `mbist_xing.rd_data_w` only (the one-step
+  combinational bridge stops there).
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 585 / 149 | 585 / **135** | 245 / 41 | 245 / **27** |
+  | `cdc_group_count` / `unsynchronized_group_count` | 54 / 29 | 54 / **28** | 29 / 15 | 29 / **14** |
+  | launched by `cdc_gray_fifo`'s memory: occurrences (unsynchronized) | 14 (14) | 14 (**0**) | 14 (14) | 14 (**0**) |
+  | clock-domains row, graph vs grep tokens | 19 282 vs 22 160 (+13.0%) | 19 304 vs 22 160 (+12.9%) | 13 584 vs 22 160 (+38.7%) | 13 606 vs 22 160 (+38.6%) |
+
+  The token row grows by 22: the entry now carries a synchronizer record
+  instead of a `why`. The pointers keep `gray` (82 occurrences either way).
+  With #213's combinational fixpoint (PR #215, not merged; measured on a
+  scratch merge of both), the memory launches 126 occurrences with no
+  defines and 78 with `-D SYNTHESIS` (AXI read data and responses of
+  `async_axi_fifo`, followed into the instruction and data caches): all 78
+  are `async_fifo` with `-D SYNTHESIS` (`unsynchronized_count` 813 → 735,
+  groups 231 → 214), and 110 of 126 with no defines (1 081 → 971, groups
+  297 → 272). The other 16 reach the data cache's tag SRAM, which is clocked
+  by the gated `tag_gclk`; that is a domain of its own in the current model,
+  so no pointer synchronizer connects it to the FIFO's write clock and they
+  stay unsynchronized. The token row does not move with #215 (its capped
+  list is all unsynchronized entries either way). The live A/B is not re-run
+  (API budget).
+
+  **A cut CDC list keeps every kind of crossing (#217).** Same build and
+  benchmark; "main" is ca565e6 (#216 and #218 merged), "#215" is PR #215 at
+  2fdfde6 (CDC through any depth of logic, #213) merged with that `main` in
+  a scratch tree, each without and with this change. Groups are the
+  (clock pair, `why`) groups of the unsynchronized entries.
+
+  | | main | main + #217 | #215 | #215 + #217 |
+  |---|---|---|---|---|
+  | no defines: unsynchronized entries / groups | 16 / 10 | 16 / 10 | 89 / 22 | 89 / 22 |
+  | no defines: groups with a listed entry | 10 | 10 | 20 | **22** |
+  | no defines: listed of `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n`, `dft_scan_mode` | 4 (not `ext_irq`) | 4 (not `ext_irq`) | 2 (`ext_irq`, `dft_scan_mode`) | **4** (not `sw_rst_n`) |
+  | no defines: clock-domains row, graph vs grep tokens | 17 315 vs 22 160 (+21.9%) | 17 315 vs 22 160 (+21.9%) | 17 621 vs 22 160 (+20.5%) | 17 621 vs 22 160 (+20.5%) |
+  | `-D SYNTHESIS`: unsynchronized entries / groups | 14 / 9 | 14 / 9 | 74 / 20 | 74 / 20 |
+  | `-D SYNTHESIS`: groups with a listed entry | 9 | 9 | 19 | **20** |
+  | `-D SYNTHESIS`: listed of the five | 4 (not `ext_irq`) | 4 (not `ext_irq`) | 2 (`ext_irq`, `dft_scan_mode`) | **all 5** |
+  | `-D SYNTHESIS`: clock-domains row, graph vs grep tokens | 13 374 vs 22 160 (+39.6%) | 13 374 vs 22 160 (+39.6%) | 16 940 vs 22 160 (+23.6%) | 16 945 vs 22 160 (+23.5%) |
+
+  On `main` neither list is cut (42 and 29 entries), so the payload is
+  byte-identical. With #215 the list is cut inside the unsynchronized tier:
+  every group now has an entry listed, and `cdc_suspects_omitted` (9 / 5
+  groups, 39 / 24 entries) says what is left, for +0 / +5 tokens. With
+  `-D SYNTHESIS` all five crossings are listed, `ext_irq` and `timer_irq`
+  included. With no defines `sw_rst_n` is the third of 4 entries in
+  `soc_top.tck_i -> soc_top.scan_clk_i: logic_before_sync`, so with 22 groups
+  for 50 slots it stays out (its group is counted in the omitted map). On the
+  earlier `main` a6f7b36 (before #216), whose no-defines list was cut among
+  the not-counted alternatives, the change cost 28 tokens there.
+
   **Crossings behind any depth of combinational logic (#213).** Same build
   and benchmark (offline `bench context`, grep baseline capped at 10 of 85
   files); "before" is `main` at a6f7b36 (#214 merged). Launch domains now

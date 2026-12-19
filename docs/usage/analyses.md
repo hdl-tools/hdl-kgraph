@@ -44,6 +44,7 @@ graphml|gexf|json`).
   | `n_flop` | the reader copies the crossing net into a register (no operator, no non-constant select) that is copied into another register in the same domain, and so on; every register before the last feeds **only** the next stage. Stages chain within a process, across processes and through plain `assign` buffers (`stages` is the count, a lower bound for an array/vector that shifts into itself) | synchronized |
   | `gray` | a multi-bit crossing into an n-flop synchronizer whose launching register is loaded from `b ^ (b >> 1)` (directly or through its combinational next-state), e.g. async-FIFO pointers | synchronized |
   | `handshake` | a crossing the reader only *copies*, in a process whose condition reads (directly or through one combinational net) a control that another crossing from the same domain synchronized: the req/ack (mux-recirculation) scheme. That the data is held stable meanwhile is not checked | synchronized |
+  | `async_fifo` | data read out of a gray-pointer async FIFO's memory (#218), recognized from the memory, not from the reader: the launching process is the only writer of a net it writes only at an index computed from write-domain registers (`mem[wr_ptr] <= d`); the crossing is that net, or combinational logic of it at any depth with no other write-domain register in the cone, and every read of it is at an index computed from read-domain registers (`mem[rd_ptr]`); the write-index register is the pointer (binary, next to the gray one, or the gray one) that a `gray` crossing carries into the read domain, and the read-index register one carried back. Logic after the read belongs to the read domain, so a registered `empty` or a reader that uses the data in logic does not change it. That the reader only reads while the FIFO is not empty is **not** checked, as with `handshake`. `stages: null`; confidence is the weakest of the crossing and the two pointer synchronizers | synchronized |
   | `multi_bit_n_flop` | a multi-bit crossing (packed range, parametric width, non-scalar type) into an n-flop with no gray evidence: each bit resolves on its own cycle | **unsynchronized** |
 
   `null` when the crossing net, or a register before the second stage, feeds
@@ -57,10 +58,13 @@ graphml|gexf|json`).
   used only when the structure is *inconclusive* (a first stage fanning out
   to several flops; a VHDL process, for which no register-transfer facts are
   recorded), never against a disqualifying structure, and are capped at
-  **0.6** with `stages: null`. Not recognized: data read out of an async
-  FIFO's memory (protected by the pointers), pulse/toggle synchronizers as
-  such (their single-bit leg is an `n_flop`), and a negedge/posedge pair of
-  one clock is treated as one domain.
+  **0.6** with `stages: null`. Not recognized: a FIFO memory whose pointers
+  are not both `gray` (binary pointers synchronized bit by bit stay
+  `multi_bit_n_flop`, and their memory `null`; a memory read at a
+  write-domain index, or at a read-domain register that no synchronized
+  pointer belongs to, is `null` too), pulse/toggle synchronizers as such
+  (their single-bit leg is an `n_flop`), and a negedge/posedge pair of one
+  clock is treated as one domain.
 
   <a id="unsynchronized-reasons"></a>**Every `null` says why (#203).** A
   `null` entry carries `why`, the reason: the first check that failed, in the
@@ -124,7 +128,8 @@ graphml|gexf|json`).
   a continuous assign copies one into the other (`assign clk_o = clk_i;`, bare
   identifiers on both sides) and either net is a clock. A gated or muxed clock
   (`clk & en`, `sel ? a : b`), a bit select (`clks[0]`) or a data copy is not
-  followed. A copy inside an `if`/`case` generate branch is not followed either
+  followed as an alias (a gated clock joins its source's *domain* instead, next
+  item). A copy inside an `if`/`case` generate branch is not followed either
   — generate conditions are not elaborated, and a stub PLL's passthrough branch
   (`assign core_clk = pll_clk;`) must not merge the PLL output with its
   reference — nor one in an `` `ifdef `` alternative kept with no defines. The
@@ -138,6 +143,47 @@ graphml|gexf|json`).
   connections inside generate branches are followed as always. So a clock
   that only conditional code connects stays a separate domain and its
   crossings are reported.
+- **A clock gated from one source clock is in that clock's domain (#216).**
+  Logic between a gated clock and its own source runs on the same clock edge,
+  so it is not a crossing. The evidence is structural, never a name: a clock
+  net driven by gates — continuous assigns (or `wire` initialisers) of bare
+  identifiers combined with `&`, `|`, `&&`, `||`, `~`, `!` only (`clk & en`,
+  `clk | ~en`, `~(~clk | en)`, `~clk`), including the `assign gclk = clk &
+  en_latch;` inside an ICG module, reached through its port bindings and
+  judged per instance path when the module is instantiated on several clocks
+  — where every gate driving it has **exactly one clock term**, all of them
+  name the **same** source, and every other term (the enables) is driven by
+  a process of the design. A clock term is a `CLOCKED_BY` target or a net a
+  gate derives from one. The gated net must itself clock something or feed
+  another gated clock (gated from gated is transitive); a gate of a clock read
+  only as data is not joined, so its reads stay data reads. Gates inside
+  `if`/`case` generate branches and `` `ifdef `` alternatives count, because
+  every alternative must agree on the source: an ICG module whose arms are a
+  behavioural latch + AND, a `BUFGCE` model and an ICG cell model is one
+  gated clock; arms that gate from different clocks cancel it.
+  - **Not gated, so their own domains:** a mux of two clocks (`sel ? a : b`
+    is not a gate; an AND-OR mux has two clock terms), a divider (a
+    register), a PLL/MMCM output, a gate with an undriven term (a top-level
+    `scan_clk` that clocks nothing is not known as a clock, so it is not
+    trusted as an enable either — the crossing stays reported), and a library
+    ICG cell **without a body** (a port-only stub or an unresolved cell: no
+    structure to read, and a cell name is not evidence; give the analysis a
+    behavioural model, as `tools/dft/*_cell_models.v` do on the validation
+    SoC). A procedural gate (`always_comb gclk = clk & en;`) and VHDL are not
+    recognised yet.
+  - **Reported in the domain, not as crossings.** The gated net is listed in
+    its source domain's `gated` as `{clock, from, via}` — `from` is the net it
+    is gated from (the domain's clock, or another gated clock), `via` the
+    qualified name of the gating process nearest the net (the ICG module's own
+    gate before a cell model inside one of its arms); rows that read the same
+    are listed once with `count`. Its processes count in the domain's
+    `process_count` / `signal_count`, and its name is not an alias. A
+    crossing between a gated clock and its source is not a suspect, so it is
+    neither listed nor in `cdc_suspect_count` / `unsynchronized_count`: those
+    counts stay exact counts of crossings between distinct domains, and every
+    gated clock is named in `domains`. `query clock-domains` prints a
+    `gated:` line per member. An IR built before #216 has no gate facts, so the
+    gated clock stays its own domain (crossings reported) until a rebuild.
 - **A module instantiated on more than one clock is analysed per instance.**
   Aliasing is name-level, so a module has one node per formal port shared by
   every instance of it; binding it to different actuals would merge those
@@ -242,6 +288,24 @@ graphml|gexf|json`).
     list adds `cdc_suspects_truncated: true` (`cdc_suppressed_truncated`), and
     `query cdc` then says how many it lists; `unsynchronized_group_count`
     larger than the list means unsynchronized entries were cut.
+  - **Which entries a cut list keeps (#217).** Cut by name, one busy clock
+    pair could fill the 50 entries and push every crossing of another pair
+    out. So the tiers above are filled in order, and in the tier where the
+    cap falls the entries are picked round-robin over (clock pair, reason)
+    groups: the first entry of every group, then the second, and so on. The
+    pair is the entry's first `clock_pairs` key (or its own
+    `driver_domain -> reader_domain`), the reason its `why` (its synchronizer
+    kind when it has one). Groups that occur under a configured `[build].top`
+    go first in each round (as for `clock_pairs`, #204), then by pair and
+    reason; inside a group, by signal name. So whenever there are at most 50
+    groups, each has an entry listed. The picked entries are listed in the
+    order above, and a list that is not cut is exactly what it was. A cut
+    list also gets `cdc_suspects_omitted` (`cdc_suppressed_omitted`) when
+    unsynchronized entries were left out: how many per group,
+    `{"soc_top.core_clk -> soc_top.cpu_clk: no_synchronizer": 12}`, first 50
+    groups; `query cdc` prints it under the count. Synchronized entries and
+    not-counted alternatives left out are not broken down
+    (`cdc_group_count` / `unsynchronized_group_count` count them).
   - **Default-valued keys are left out (#207).** The payload is read whole
     into an assistant's context, so an entry omits a key that holds its
     default: in `cdc_suspects` / `cdc_suppressed`, absent `scope` and

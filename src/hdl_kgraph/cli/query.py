@@ -187,6 +187,10 @@ def clock_domains_cmd(db_path: Path | None, as_json: bool) -> None:
             )
         click.echo(f"    processes: {domain['process_count']}")
         click.echo(f"    signals driven: {domain['signal_count']}")
+        # Clocks gated from this one (#216): members of this domain, not aliases.
+        for gate in domain.get("gated", ()):
+            times = f" x{gate['count']}" if gate.get("count", 1) > 1 else ""
+            click.echo(f"    gated: {gate['clock']} from {gate['from']} via {gate['via']}{times}")
     # The evidence goes in one trailing block, not under each domain: several
     # unrelated domains routinely share a representative name (`clk`), so a
     # per-domain lookup keyed on that name would attach the same ports to all
@@ -270,8 +274,8 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
 
     A suspect is a signal driven in one domain and read by a process in
     another. Each is classified (#190): ``sync=<kind>/<stages>@<confidence>``
-    names a recognized synchronizer (n_flop, gray, handshake), ``UNSYNCHRONIZED``
-    marks none or an unsafe one (multi_bit_n_flop: a bus synchronized bit by
+    names a recognized synchronizer (n_flop, gray, handshake, async_fifo),
+    ``UNSYNCHRONIZED`` marks none or an unsafe one (multi_bit_n_flop: a bus synchronized bit by
     bit), with the reason for none (#203): ``UNSYNCHRONIZED(logic_before_sync:
     <driving process>)``, ``logic_in_chain``, ``no_synchronizer`` or
     ``unknown``; unsynchronized crossings are listed first. Review each finding (this
@@ -325,8 +329,15 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             )
         )
     if payload.get("cdc_suspects_truncated"):
-        # The list is capped (#207); unsynchronized crossings are listed first.
-        click.echo(f"listing the first {len(suspects)} crossing(s)")
+        # The list is capped (#207); unsynchronized crossings are listed
+        # first, chosen across (clock pair, reason) groups (#217).
+        omitted = payload.get("cdc_suspects_omitted", {})
+        click.echo(
+            f"listing {len(suspects)} crossing(s), spread over clock pairs"
+            + ("; not listed:" if omitted else "")
+        )
+        for group, n in omitted.items():
+            click.echo(f"    {n:4} x {group}")
     readers = query.qualified_names([s["reader_id"] for s in suspects])
     for s in suspects:
         location = f"{s['file']}:{s['line']}" if s["file"] else "?"
