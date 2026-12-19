@@ -161,7 +161,24 @@ graphml|gexf|json`).
   refinement like listed ones) — and `static_suppressed` names the nets
   they are on (most first, at most 5). `clock_capped_count` is measured
   with the ties in place. `query cdc` prints a note with them. A design
-  without SDC can add a one-line `.sdc` file to the build. Not modelled:
+  without SDC (or whose SDC lacks the DFT ties) can list the nets in the
+  config instead (#237), with no file added to the corpus:
+
+  ```toml
+  [cdc]
+  static = ["u_dft_ctrl/scan_mode_o", "u_dft_ctrl/u_tap/*_o"]
+  ```
+
+  Each entry is exactly `set_case_analysis 0 [get_nets <entry>]`: the same
+  candidates (every parsed port or signal named like the leaf, a bit select
+  dropped, globs allowed) and the same path / bare-name / top rules, merged
+  with the SDC ties, so the payload is byte-identical to the equivalent SDC
+  line — config ties are reported in `static_nets` like SDC ones, and stop
+  the RDC walk below too. `.` is accepted as the hierarchy separator
+  (`u_dft_ctrl.scan_mode_o`). The list is stored with the build (the
+  `cdc_static` meta key), so the SQL fallback ties the same nets, and a
+  change to it is applied by `update` like an SDC edit: nothing is
+  re-parsed, the whole-design summaries are recomputed. Not modelled:
   evaluating the logic with the constant (a `?:` mux whose select is tied
   still passes both inputs' domains on), so tie each control a flow ties (on
   the validation SoC, the scan-side TAP outputs as well as `scan_mode_o`).
@@ -194,7 +211,8 @@ graphml|gexf|json`).
   (`rdc_crossings_truncated`, `rdc_crossings_omitted`); `rdc_count` and
   `rdc_flop_count` stay exact. None of it is counted in
   `cdc_suspect_count`, and a design with no crossing has no `rdc_*` key. A
-  net an SDC `set_case_analysis` ties (#222) stops the walk — a scan-mode
+  net an SDC `set_case_analysis` or the `[cdc] static` config ties (#222,
+  #237) stops the walk — a scan-mode
   select tied to 0 launches nothing through the DFT reset muxes it drives —
   and `rdc_static_suppressed_count` counts the (reset, launcher, domain
   pair) crossings that hides. On the validation SoC the list has 11 entries

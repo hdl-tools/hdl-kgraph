@@ -30,10 +30,11 @@ cap — so RAM tracks the *answer*, not the design.
 from __future__ import annotations
 
 import dataclasses
+import fnmatch
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 import networkx as nx
@@ -53,7 +54,9 @@ _IN_CHUNK = 800
 
 
 def clock_summary_sql(
-    conn: sqlite3.Connection, tops: Iterable[str] | None = None
+    conn: sqlite3.Connection,
+    tops: Iterable[str] | None = None,
+    static: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload (domains + CDC suspects) from SQLite.
 
@@ -65,10 +68,14 @@ def clock_summary_sql(
     issued only when a collapse exists, and only for the modules behind it.
 
     *tops* are the configured top modules (#197); ``None`` reads the ones the
-    database was built with (the ``top`` meta key).
+    database was built with (the ``top`` meta key). *static* is the
+    ``[cdc] static`` list (#237); ``None`` reads the one the database was
+    built with (the ``cdc_static`` meta key).
     """
     if tops is None:
         tops = configured_tops(conn)
+    if static is None:
+        static = configured_static(conn)
     clocked = conn.execute(
         "SELECT e.src, e.dst, e.confidence, n.name FROM edges e "
         "JOIN nodes n ON n.id = e.dst WHERE e.kind = ?",
@@ -88,7 +95,7 @@ def clock_summary_sql(
     names.seed({dst: name for _s, dst, _c, name in clocked})
     if view.contexts is not None:
         names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
-    suspects, index = _cdc_suspects(conn, view, names, tops)
+    suspects, index = _cdc_suspects(conn, view, names, tops, list(static))
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
     label = _labels_of(
         conn,
@@ -117,19 +124,32 @@ def clock_summary_sql(
     )
 
 
-def configured_tops(conn: sqlite3.Connection) -> list[str]:
-    """The configured top modules (``[build].top``) a database was built with.
-
-    Stored in the ``top`` meta key since #197; a database without it (older,
-    or merged) has none."""
+def _meta_str_list(conn: sqlite3.Connection, key: str) -> list[str]:
+    """The JSON string list stored under meta *key*, else ``[]``."""
     try:
-        row = conn.execute("SELECT value FROM meta WHERE key = 'top'").fetchone()
+        row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     except sqlite3.OperationalError:
         return []
     if row is None:
         return []
     value = json.loads(row[0])
     return [str(t) for t in value] if isinstance(value, list) else []
+
+
+def configured_tops(conn: sqlite3.Connection) -> list[str]:
+    """The configured top modules (``[build].top``) a database was built with.
+
+    Stored in the ``top`` meta key since #197; a database without it (older,
+    or merged) has none."""
+    return _meta_str_list(conn, "top")
+
+
+def configured_static(conn: sqlite3.Connection) -> list[str]:
+    """The ``[cdc] static`` list (#237) a database was built with.
+
+    Stored in the ``cdc_static`` meta key; a database without it (older, or
+    merged) has none."""
+    return _meta_str_list(conn, "cdc_static")
 
 
 def uvm_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -895,8 +915,42 @@ def _case_analysis_refs(conn: sqlite3.Connection) -> list[clocks.CaseRef]:
     return refs
 
 
+def _sql_nets_named(conn: sqlite3.Connection) -> Callable[[str, bool], list[str]]:
+    """The ``nets_named`` lookup of :func:`hdl_kgraph.graph.clocks.config_case_refs`,
+    mirroring :func:`hdl_kgraph.graph.clocks.graph_nets_named` (#237): an exact
+    leaf is one indexed lookup; a glob scans the PORT/SIGNAL names."""
+    kinds = (NodeKind.PORT.value, NodeKind.SIGNAL.value)
+    parsed = (
+        "COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
+        "AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'"
+    )
+
+    def nets_named(leaf: str, glob: bool) -> list[str]:
+        if not glob:
+            return [
+                n
+                for (n,) in conn.execute(
+                    f"SELECT id FROM nodes WHERE kind IN (?, ?) AND name = ? AND {parsed}",
+                    (*kinds, leaf),
+                )
+            ]
+        return [
+            n
+            for n, name in conn.execute(
+                f"SELECT id, name FROM nodes WHERE kind IN (?, ?) AND {parsed}", kinds
+            )
+            if fnmatch.fnmatchcase(name, leaf)
+        ]
+
+    return nets_named
+
+
 def _cdc_suspects(
-    conn: sqlite3.Connection, view: clocks.AliasView, names: _Names, tops: Iterable[str]
+    conn: sqlite3.Connection,
+    view: clocks.AliasView,
+    names: _Names,
+    tops: Iterable[str],
+    static: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], clocks.CdcIndex]:
     """CDC suspects through the oracle's own :func:`hdl_kgraph.graph.clocks.cdc_crossings`
     (per-process domains, the combinational bridge to a fixpoint (#213), #180
@@ -912,7 +966,11 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.DRIVES)),
         list(_process_edges(conn, EdgeKind.RESETS)),
         clocks.case_analysis_targets(
-            _case_analysis_refs(conn), lambda: _SqlHierarchy(conn), names.name, tops
+            _case_analysis_refs(conn)
+            + (clocks.config_case_refs(static, _sql_nets_named(conn)) if static else []),
+            lambda: _SqlHierarchy(conn),
+            names.name,
+            tops,
         ),
     )
     facts = _SqlSyncFacts(conn, index, raw + index.static)

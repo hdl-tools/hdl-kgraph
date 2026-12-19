@@ -357,8 +357,9 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         clock mux's inputs, a PLL pass-through): such a net takes a launch
         through one process at most. Clock-gate enables and AND-OR clock-mux
         selects are not capped; a `?:` clock mux's select is.
-        `static_nets`, present only when an SDC `set_case_analysis 0|1` ties
-        some net (a DFT scan-mode control), names the tied nets: they hand no
+        `static_nets`, present only when an SDC `set_case_analysis 0|1` or
+        the `[cdc] static` config list ties some net (a DFT scan-mode
+        control), names the tied nets: they hand no
         domain on through logic. `static_suppressed_count`, present only when
         above 0, counts the crossings NOT listed for that (per instance path,
         like `cdc_suspect_count`); `static_suppressed` names the nets they are
