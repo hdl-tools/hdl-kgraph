@@ -217,13 +217,15 @@ _SIGNAL_KINDS = (NodeKind.PORT, NodeKind.SIGNAL)
 _ASSERTABLE_KINDS = (NodeKind.PROPERTY, NodeKind.SEQUENCE)
 
 #: SDC ``get_*`` query kind → the design NodeKinds a CONSTRAINS ref may resolve
-#: to (M10). ``pins`` is best-effort: a hierarchical pin path degrades to its
-#: leaf signal/port name.
+#: to (M10). ``pins`` and ``nets`` (#222) are best-effort: a hierarchical path
+#: degrades to its leaf signal/port name (the CONSTRAINS edge keeps the full
+#: ``pattern``; ``clocks.case_analysis_targets`` checks the instance path).
 _CONSTRAINS_QUERY_KINDS: dict[str, tuple[NodeKind, ...]] = {
     "ports": (NodeKind.PORT,),
     "clocks": (NodeKind.CLOCK,),
     "cells": (NodeKind.INSTANCE,),
     "pins": (NodeKind.PORT, NodeKind.SIGNAL),
+    "nets": (NodeKind.PORT, NodeKind.SIGNAL),
 }
 _CONSTRAINS_DEFAULT_KINDS = (NodeKind.PORT, NodeKind.SIGNAL, NodeKind.CLOCK, NodeKind.INSTANCE)
 
@@ -919,7 +921,7 @@ class _Linker:
         """
         query = str(ref.attrs.get("query", ""))
         kinds = _CONSTRAINS_QUERY_KINDS.get(query, _CONSTRAINS_DEFAULT_KINDS)
-        name = _pin_leaf(ref.target_name) if query == "pins" else ref.target_name
+        name = _pin_leaf(ref.target_name) if query in ("pins", "nets") else ref.target_name
         if _is_glob(name):
             matches = self._glob_targets(kinds, name)
             if not matches:

@@ -104,6 +104,7 @@ Everything here is name-level and evidence-scored — no elaboration:
 
 from __future__ import annotations
 
+import fnmatch
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -1830,6 +1831,119 @@ def _declared_safe_crossings(
     return async_pairs, false_path_pairs, false_path_roots
 
 
+#: ``set_case_analysis`` values that tie a net (#222). ``rise``/``fall`` only
+#: restrict which transitions are timed: the net still toggles.
+CASE_ANALYSIS_VALUES = frozenset({"0", "1", "zero", "one", "1'b0", "1'b1"})
+
+#: One resolved ``set_case_analysis`` object (#222): ``(constraint id, query
+#: kind, pattern, target net id)``, from a CONSTRAINS edge of a
+#: TIMING_CONSTRAINT whose ``set_type`` is ``case_analysis`` and whose value
+#: ties the net (:data:`CASE_ANALYSIS_VALUES`).
+CaseRef = tuple[str, str, str, str]
+
+
+def ties_net(attrs: Mapping[str, Any]) -> bool:
+    """True for a TIMING_CONSTRAINT's *attrs* that tie a net (#222)."""
+    return (
+        attrs.get("set_type") == "case_analysis"
+        and str(attrs.get("value", "")).lower() in CASE_ANALYSIS_VALUES
+    )
+
+
+def case_analysis_targets(
+    refs: Iterable[CaseRef],
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+) -> list[str]:
+    """The nets SDC ``set_case_analysis`` ties (#222), real ids, sorted.
+
+    Pass 2 resolves an SDC object by name only (``get_pins`` / ``get_nets``
+    by the leaf of the path), so a pattern can match same-named nets all over
+    the corpus. Each pattern keeps only:
+
+    * a hierarchical ``get_pins`` / ``get_nets`` path (``u_dft/scan_mode_o``):
+      the nets declared in a unit that the path's instances reach, matched
+      from the leaf up (``u_dft`` instantiates the unit declaring
+      ``scan_mode_o``; the first instance of the path may be under any
+      parent, as SDC paths are relative to the current design);
+    * a bare name matching one net: that net;
+    * a bare name matching several (``get_ports scan_mode_i`` in an index of
+      testbenches around the SoC): only those declared in a top-level unit —
+      a configured top (*tops*, ``[build].top``) when there is one, else a
+      unit no instance instantiates. A testbench's top-level port reaches the
+      DUT's port through the port binding (aliasing), so the DUT net is tied
+      too.
+
+    *hierarchy* is only called when some pattern needs it. Shared by the
+    NetworkX and SQL paths.
+    """
+    groups: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for tc_id, query, pattern, target in refs:
+        groups[(tc_id, query, pattern)].add(target)
+    if not groups:
+        return []
+    top_names = frozenset(tops)
+    cached: list[tuple[Hierarchy, _Tops]] = []
+
+    def lookup() -> tuple[Hierarchy, _Tops]:
+        if not cached:
+            h = hierarchy()
+            cached.append((h, _Tops(h)))
+        return cached[0]
+
+    def unit_of(node: str) -> str:
+        return lookup()[1].unit_of_instance(node)
+
+    def instances(unit: str) -> list[str]:
+        return lookup()[0].instances_of([unit]).get(unit, [])
+
+    def reaches(unit: str, path: list[str], depth: int = 0) -> bool:
+        """Some instance named ``path[-1]`` (glob) instantiates *unit*, inside a
+        unit the rest of *path* reaches."""
+        if not path:
+            return True
+        if depth > MAX_CONTEXT_DEPTH:
+            return False
+        return any(
+            fnmatch.fnmatchcase(name_of(inst), path[-1])
+            and reaches(unit_of(inst), path[:-1], depth + 1)
+            for inst in instances(unit)
+        )
+
+    def is_top(unit: str) -> bool:
+        return name_of(unit) in top_names if top_names else not instances(unit)
+
+    tied: set[str] = set()
+    for (_tc, query, pattern), targets in groups.items():
+        path = pattern.split("/")[:-1] if query in ("pins", "nets") else []
+        if path:
+            tied.update(t for t in targets if reaches(unit_of(t), path))
+        elif len(targets) == 1:
+            tied |= targets
+        else:
+            tied.update(t for t in targets if is_top(unit_of(t)))
+    return sorted(tied)
+
+
+def graph_case_analysis_refs(g: nx.MultiDiGraph) -> list[CaseRef]:
+    """The :data:`CaseRef` of every net-tying ``set_case_analysis`` in *g* (#222)."""
+    refs: list[CaseRef] = []
+    for tc_id, data in g.nodes(data=True):
+        if data["kind"] is not NodeKind.TIMING_CONSTRAINT or not ties_net(data["attrs"]):
+            continue
+        for _, target, d in g.out_edges(tc_id, data=True):
+            if d["kind"] is EdgeKind.CONSTRAINS and g.nodes[target]["kind"] in (
+                NodeKind.PORT,
+                NodeKind.SIGNAL,
+            ):
+                attrs = d["attrs"]
+                refs.append(
+                    (tc_id, str(attrs.get("query", "")), str(attrs.get("pattern", "")), target)
+                )
+    return refs
+
+
 def build_domains(
     view: AliasView,
     clocked: Iterable[tuple[str, str, float]],
@@ -2011,6 +2125,9 @@ def reset_tree(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[ResetG
 
 #: ``(signal, driver, driver_root, reader, reader_root, confidence)``.
 Crossing = tuple[str, str, str, str, str, float]
+#: A crossing's identity in :attr:`CdcIndex.capped` / :attr:`CdcIndex.static`:
+#: ``(signal, driver root, reader, reader root)``.
+_Key = tuple[str, str, str, str]
 
 
 @dataclass
@@ -2036,6 +2153,12 @@ class CdcIndex:
     #: reader, reader root)`` reported with the cap lifted and not with it,
     #: sorted. See :func:`_bridge_combinational`.
     capped: list[tuple[str, str, str, str]] = field(default_factory=list)
+    #: The nets an SDC ``set_case_analysis`` ties (#222), real ids, sorted
+    #: (:func:`case_analysis_targets`).
+    static_nets: list[str] = field(default_factory=list)
+    #: Crossings those ties hide (#222), keyed like :attr:`capped`: found
+    #: with the tied nets handing their domains on, and not without.
+    static: list[tuple[str, str, str, str]] = field(default_factory=list)
 
 
 def cdc_crossings(
@@ -2060,8 +2183,19 @@ def cdc_analysis(
     reads: Iterable[tuple[str, str, float]],
     drives: Iterable[tuple[str, str, float]],
     resets: Iterable[tuple[str, str, float]] = (),
+    static_nets: Iterable[str] = (),
 ) -> tuple[list[Crossing], CdcIndex]:
     """:func:`cdc_crossings` plus the :class:`CdcIndex` it was computed from.
+
+    *static_nets* are the nets an SDC ``set_case_analysis`` ties
+    (:func:`case_analysis_targets`, #222), real ids. A tied net is
+    quasi-static: it hands no domain on through combinational logic (like a
+    reset net, :func:`_bridge_combinational`), so nothing it feeds is a
+    crossing because of it. A clocked process reading the tied net itself is
+    still a crossing, reported as before. The crossings the ties hide are kept
+    in :attr:`CdcIndex.static`, found by rerunning the bridge without them
+    (only when a tied net has a combinational reader, the only case they can
+    act on).
 
     *resets* are the RESETS edges whose src is a process (#213): a reset net,
     like a net of the clock network (:func:`clock_network`), takes a domain
@@ -2089,6 +2223,9 @@ def cdc_analysis(
             proc_domain[proc] = ("", 0.0)  # multi-clock process: ambiguous
     # Reset nets: the alias roots of RESETS targets (#213).
     reset_nets = {find(net) for _proc, net, _conf in view.expand_edges(resets)}
+    # Nets tied by SDC case analysis: the alias roots of every copy (#222).
+    tied = sorted(set(static_nets))
+    static_roots: set[str] = set().union(*(view.roots_of(net) for net in tied))
     ambiguous = {p for p, d in proc_domain.items() if not d[0]}
     proc_domain = {p: d for p, d in proc_domain.items() if d[0]}
 
@@ -2129,23 +2266,53 @@ def cdc_analysis(
         readers,
         reset_nets,
         network.carrying,
+        static_roots,
     )
     crossings = _reader_crossings(proc_domain, reads_of_proc, clock_nets, sig_domain)
-    capped: list[tuple[str, str, str, str]] = []
-    if any(p not in clocked_procs for n in network.carrying for p in drivers.get(n, ())):
-        # What the clock-network cap hides (#227): the crossings found with
-        # it lifted (resets keep theirs) and not with it, counted in the
-        # payload so a capped crossing is never a silent "clean".
-        seen = {(c[0], c[2], c[3], c[4]) for c in crossings}
-        lifted = _bridge_combinational(
-            launched, clocked_procs, reads_of_proc, drives_of_proc, readers, reset_nets
-        )
-        capped = sorted(
+    seen = {(c[0], c[2], c[3], c[4]) for c in crossings}
+
+    def hidden(rerun: Mapping[str, Mapping[str, tuple[float, str]]]) -> list[_Key]:
+        """The crossings a rerun of the bridge finds and the real run does not."""
+        return sorted(
             {
                 key
-                for c in _reader_crossings(proc_domain, reads_of_proc, clock_nets, lifted)
+                for c in _reader_crossings(proc_domain, reads_of_proc, clock_nets, rerun)
                 if (key := (c[0], c[2], c[3], c[4])) not in seen
             }
+        )
+
+    capped: list[_Key] = []
+    if any(p not in clocked_procs for n in network.carrying for p in drivers.get(n, ())):
+        # What the clock-network cap hides (#227): the crossings found with
+        # it lifted (resets and case-analysis ties keep theirs) and not with
+        # it, counted in the payload so a capped crossing is never a silent
+        # "clean".
+        capped = hidden(
+            _bridge_combinational(
+                launched,
+                clocked_procs,
+                reads_of_proc,
+                drives_of_proc,
+                readers,
+                reset_nets,
+                static_nets=static_roots,
+            )
+        )
+    static: list[_Key] = []
+    if any(p not in clocked_procs for n in static_roots for p in readers.get(n, ())):
+        # What the case-analysis ties hide (#222): the crossings found with
+        # the tied nets handing their domains on (the clock-network cap
+        # kept), counted in the payload like the capped ones.
+        static = hidden(
+            _bridge_combinational(
+                launched,
+                clocked_procs,
+                reads_of_proc,
+                drives_of_proc,
+                readers,
+                reset_nets,
+                network.carrying,
+            )
         )
     index = CdcIndex(
         proc_domain=proc_domain,
@@ -2156,6 +2323,8 @@ def cdc_analysis(
         ambiguous=ambiguous,
         ambiguous_roots={p: sorted(proc_roots[p]) for p in sorted(ambiguous)},
         capped=capped,
+        static_nets=tied,
+        static=static,
     )
     return crossings, index
 
@@ -2299,6 +2468,7 @@ def _bridge_combinational(
     readers: Mapping[str, set[str]],
     reset_nets: Container[str] = (),
     clock_nets: Container[str] = (),
+    static_nets: Container[str] = (),
 ) -> dict[str, dict[str, tuple[float, str]]]:
     """Carry register-launch domains through combinational logic, to a fixpoint (#213).
 
@@ -2335,6 +2505,10 @@ def _bridge_combinational(
     A gate's enable or AND-OR select is not on it (#227): it takes domains
     at any depth, and only the gated clock it drives is capped.
 
+    A net an SDC ``set_case_analysis`` ties (*static_nets*, #222) hands
+    nothing on, like a reset: it is constant in mission mode, so the logic it
+    feeds takes no domain from it. It keeps the domains it takes itself.
+
     The result must not depend on edge order (the NetworkX and SQL paths feed
     edges in different orders). Per (net, domain) the reported evidence is the
     best path: the highest bottleneck confidence (the minimum along the path),
@@ -2363,7 +2537,10 @@ def _bridge_combinational(
     pending = [
         p
         for p in comb
-        if any(s in levels and s not in reset_nets for s, _c in reads_of_proc.get(p, []))
+        if any(
+            s in levels and s not in reset_nets and s not in static_nets
+            for s, _c in reads_of_proc.get(p, [])
+        )
     ]
     queued = set(pending)
     pending.reverse()  # pop() takes the smallest id first; order only affects cost
@@ -2372,8 +2549,8 @@ def _bridge_combinational(
         queued.discard(proc)
         inherited: dict[str, dict[float, tuple[int, str]]] = {}
         for read_sig, rconf in reads_of_proc.get(proc, []):
-            if read_sig in reset_nets:
-                continue  # a reset gating logic does not launch data
+            if read_sig in reset_nets or read_sig in static_nets:
+                continue  # a reset or a tied net gating logic does not launch data
             for root, by_conf in levels.get(read_sig, {}).items():
                 into = inherited.setdefault(root, {})
                 for conf, (depth, driver) in by_conf.items():
@@ -2420,6 +2597,36 @@ def capped_count(index: CdcIndex) -> int:
     clock-network cap hides (:attr:`CdcIndex.capped`), per-instance copies
     (#180) counted once, as their real ids. Shared by both builders."""
     return len({tuple(base_id(n) for n in key) for key in index.capped})
+
+
+#: Cap on the tied nets and on the hidden crossings' nets the clock payload
+#: names (#222); the counts stay exact.
+MAX_STATIC_NAMES = 5
+
+
+def shape_static(index: CdcIndex, qual_of: Callable[[str], str]) -> dict[str, Any]:
+    """The case-analysis keys of the clock payload (#222), each present only
+    when non-empty: ``static_net_count`` and ``static_nets``, the nets an SDC
+    ``set_case_analysis`` ties (qualified names); ``static_suppressed_count``,
+    the crossings those ties hide (:attr:`CdcIndex.static`), counted per
+    instance path like ``cdc_suspect_count``, so that the two add up to the
+    count without the ties (unlike :func:`capped_count`); and
+    ``static_suppressed``, the qualified names of the nets those crossings
+    are on, most crossings first, then by name. Lists are capped at
+    :data:`MAX_STATIC_NAMES`. Shared by both builders."""
+    out: dict[str, Any] = {}
+    nets = sorted({qual_of(n) for n in index.static_nets})
+    if nets:
+        out["static_net_count"] = len(nets)
+        out["static_nets"] = nets[:MAX_STATIC_NAMES]
+    if index.static:
+        per_net: dict[str, int] = defaultdict(int)
+        for key in index.static:
+            per_net[qual_of(base_id(key[0]))] += 1
+        out["static_suppressed_count"] = len(index.static)
+        ranked = sorted(per_net.items(), key=lambda kv: (-kv[1], kv[0]))
+        out["static_suppressed"] = [name for name, _n in ranked[:MAX_STATIC_NAMES]]
+    return out
 
 
 #: Cap on the skipped multi-clock processes the clock payload names (#212);
@@ -2495,7 +2702,10 @@ def cdc_report(
     -asynchronous`` / ``set_false_path``) is still returned, flagged
     ``declared_safe`` — the report partitions it out of the active list (M10).
     A crossing inside a per-instance copy (#180) names its instance path.
+    The nets an SDC ``set_case_analysis`` ties hand no domain on (#222); the
+    crossings that hides are counted in :attr:`CdcIndex.static`.
     """
+    tops = list(tops)
     view = view or clock_view(g)
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(g, view.roots_of)
 
@@ -2525,6 +2735,9 @@ def cdc_report(
         process_edges(EdgeKind.READS),
         process_edges(EdgeKind.DRIVES),
         process_edges(EdgeKind.RESETS),
+        case_analysis_targets(
+            graph_case_analysis_refs(g), lambda: GraphHierarchy(g), name_of, tops
+        ),
     )
 
     def node_facts(node_id: str, key: str) -> tuple[str, dict[str, Any]] | None:

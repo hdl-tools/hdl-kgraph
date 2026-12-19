@@ -209,6 +209,22 @@ the key to absent (`query cdc` prints its note only when present).
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; rebuild for the new
 crossings.
 
+### Case-analysis ties need no bump (#222)
+
+#222 makes the SDC pass 1 record `set_case_analysis` as a
+`TIMING_CONSTRAINT` (`set_type: "case_analysis"`, `value`) with CONSTRAINS
+refs, resolves `get_nets` queries (by the leaf name, like `get_pins`), and
+adds optional keys to the stored `clock_domains` summary (`static_net_count`,
+`static_nets`, `static_suppressed_count`, `static_suppressed`), present only
+when non-empty. No table, column or IR encoding changed: the new node and
+edges use existing kinds and attrs. An older IR blob of an `.sdc` file
+simply lacks the tie, and the CDC analysis then ties nothing — the pre-#222
+behaviour, which can only over-report a crossing, never hide one. Readers
+treat every new key as optional (`query cdc` prints its note only when
+`static_nets` is present). `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put;
+`update` re-parses an edited constraint file, and one full `build` picks up
+the ties in the ones it does not touch.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their

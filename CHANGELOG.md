@@ -11,6 +11,32 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **SDC `set_case_analysis` ties quasi-static nets for CDC (#222).** A DFT
+  scan-mode control launched by a TCK register and fanned out into
+  functional logic made every net that logic feeds a crossing since #213,
+  though it never toggles in mission mode. `set_case_analysis 0|1` (also
+  `zero` / `one`; `rise` / `fall` tie nothing) on `get_ports`, `get_pins`,
+  `get_nets` (newly resolved, for every SDC command, by the leaf name like
+  `get_pins`) or a bare name now ties the nets it names: a tied net hands no
+  domain on through combinational logic, like a reset net, while a flop
+  reading the tied net itself stays a listed crossing. A hierarchical path
+  keeps only the nets its instance names reach; an ambiguous bare name only
+  those in a top-level unit (a configured `[build].top`, else an
+  uninstantiated unit). Nothing is dropped silently: the `clock_domains`
+  payload gains `static_net_count` / `static_nets` (the tied nets) and
+  `static_suppressed_count` / `static_suppressed` (the crossings the ties
+  hide, per instance path, and the nets they are on), each present only
+  when non-empty, and `query cdc` prints a note. On the validation SoC
+  (`claude_verilog_test@4f243795`), tying `u_dft_ctrl/scan_mode_o` hides 20
+  occurrences in both modes; tying the scan-side TAP outputs as well (the
+  design's own functional-view SDC ties `tap_serial`) leaves only the direct
+  `dft_scan_mode` crossing of the `jtag_tap` share: 799 / 233 → 667 / 101
+  suspects / unsynchronized with no defines (449 / 167 → 341 / 59 with
+  `-D SYNTHESIS`), 132 / 108 counted as suppressed. Without a constraint
+  nothing changes. See `docs/usage/analyses.md` and
+  `docs/scale/benchmarks.md`. No schema bump (see
+  `docs/internals/schema-migrations.md`); rebuild to pick up the ties.
+
 - **A cut CDC list keeps every kind of crossing (#217).** When there are
   more than 50 `cdc_suspects` entries, the listed ones were the first 50 by
   signal name, so one busy clock pair could push every crossing of another

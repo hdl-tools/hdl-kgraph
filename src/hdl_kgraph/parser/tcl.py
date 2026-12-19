@@ -8,13 +8,17 @@ only literal ``set NAME value`` substitution is attempted (see ROADMAP.md
 
 * **SDC/XDC** (:class:`SdcParser`): ``create_clock``/``create_generated_clock``
   -> CLOCK nodes; ``set_false_path``/``set_multicycle_path``/``set_input_delay``/
-  ``set_output_delay``/``set_clock_groups`` -> TIMING_CONSTRAINT nodes with
-  CONSTRAINS edges (``get_*`` object queries resolved in pass 2: exact 1.0, glob
-  0.8/0.6). ``create_clock`` is authoritative clock evidence — it upgrades M5's
-  0.4 CLOCKED_BY heuristic to 1.0 (see
+  ``set_output_delay``/``set_clock_groups``/``set_case_analysis`` ->
+  TIMING_CONSTRAINT nodes with CONSTRAINS edges (``get_*`` object queries
+  resolved in pass 2: exact 1.0, glob 0.8/0.6). ``create_clock`` is
+  authoritative clock evidence — it upgrades M5's 0.4 CLOCKED_BY heuristic to
+  1.0 (see
   :func:`hdl_kgraph.graph.clocks.apply_sdc_clock_evidence`), and
   ``set_clock_groups -asynchronous`` / ``set_false_path`` feed the CDC report as
   declared-safe crossings (see :func:`hdl_kgraph.graph.clocks.cdc_suspects`).
+  ``set_case_analysis 0|1`` ties a quasi-static net (#222): the CDC bridge
+  hands no domain on through it (see
+  :func:`hdl_kgraph.graph.clocks.case_analysis_targets`).
 * **UPF** (:class:`UpfParser`): ``create_power_domain`` -> POWER_DOMAIN nodes;
   ``-elements`` -> CONSTRAINS edges; isolation/retention/level-shifter
   strategies folded into the domain's attrs.
@@ -43,6 +47,7 @@ SCRIPT_SUFFIXES = frozenset({".tcl"})
 _GET_QUERY = {
     "get_ports": "ports",
     "get_pins": "pins",
+    "get_nets": "nets",
     "get_cells": "cells",
     "get_clocks": "clocks",
     "all_clocks": "clocks",
@@ -58,6 +63,7 @@ _CONSTRAINT_COMMANDS = frozenset(
         "set_clock_groups",
         "set_max_delay",
         "set_min_delay",
+        "set_case_analysis",
     }
 )
 
@@ -404,6 +410,11 @@ class SdcParser(_TclConstraintParser):
                 for query_kind, pattern in _object_patterns(word, "ports"):
                     endpoints.setdefault("to", []).append(pattern)
                     self._constrains(ir, node.id, query_kind, pattern, line, role="to")
+            elif command == "set_case_analysis" and i > 1 and not word.startswith("-"):
+                # A bare object name (``set_case_analysis 0 scan_mode``): a pin
+                # or port, resolved like ``get_pins`` (#222).
+                endpoints.setdefault("to", []).append(word)
+                self._constrains(ir, node.id, "pins", word, line, role="to")
             elif not word.startswith("-") and i == 1:
                 node.attrs["value"] = word  # multicycle count / delay value
             i += 1

@@ -110,6 +110,7 @@ def clock_summary_sql(
         clocks.shape_instance_contexts(view, names.qual, names.name),
         ambiguous,
         clocks.capped_count(index),
+        clocks.shape_static(index, names.qual),
     )
 
 
@@ -779,6 +780,27 @@ def _declared_safe_crossings(
     return async_pairs, false_path_pairs, false_path_roots
 
 
+def _case_analysis_refs(conn: sqlite3.Connection) -> list[clocks.CaseRef]:
+    """The net-tying ``set_case_analysis`` objects (#222), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_case_analysis_refs`."""
+    refs: list[clocks.CaseRef] = []
+    for tc_id, attrs_json in conn.execute(
+        "SELECT id, attrs FROM nodes WHERE kind = ? "
+        "AND json_extract(attrs, '$.set_type') = 'case_analysis'",
+        (NodeKind.TIMING_CONSTRAINT.value,),
+    ).fetchall():
+        if not clocks.ties_net(json.loads(attrs_json) if attrs_json else {}):
+            continue
+        for dst, query, pattern in conn.execute(
+            "SELECT e.dst, json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern') "
+            "FROM edges e JOIN nodes dn ON dn.id = e.dst "
+            "WHERE e.kind = ? AND e.src = ? AND dn.kind IN (?, ?)",
+            (EdgeKind.CONSTRAINS.value, tc_id, NodeKind.PORT.value, NodeKind.SIGNAL.value),
+        ):
+            refs.append((tc_id, str(query or ""), str(pattern or ""), dst))
+    return refs
+
+
 def _cdc_suspects(
     conn: sqlite3.Connection, view: clocks.AliasView, names: _Names, tops: Iterable[str]
 ) -> tuple[list[dict[str, Any]], clocks.CdcIndex]:
@@ -788,12 +810,16 @@ def _cdc_suspects(
     shaped and sorted like ``clocks.cdc_suspects``. Each suspect carries
     ``declared_safe`` (SDC-suppressed crossing, M10)."""
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, view.roots_of)
+    tops = list(tops)
     raw, index = clocks.cdc_analysis(
         view,
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
         list(_process_edges(conn, EdgeKind.READS)),
         list(_process_edges(conn, EdgeKind.DRIVES)),
         list(_process_edges(conn, EdgeKind.RESETS)),
+        clocks.case_analysis_targets(
+            _case_analysis_refs(conn), lambda: _SqlHierarchy(conn), names.name, tops
+        ),
     )
     facts = _SqlSyncFacts(conn, index, raw)
     syncs, unsyncs = synchronizers.classify_with_reasons(index, raw, facts, clocks.base_id)

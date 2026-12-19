@@ -144,6 +144,19 @@ _FIXTURE_SETS = [
     # register, next to the #212 name/structure resets and the #213 depths.
     ["resets/apb_sync_reset.sv"],
     ["resets/apb_sync_reset.sv", "reset_domain_word.sv", "cdc_comb_depth.sv"],
+    # #222: a scan-mode net tied by SDC set_case_analysis (by pin path, by
+    # net path, an ambiguous bare port), next to the #213 depths, the #227
+    # clock-network cap and a per-instance expansion.
+    ["case_analysis/case_scan.sv", "case_analysis/case_scan.sdc"],
+    ["case_analysis/case_scan.sv", "case_analysis/case_scan_net.sdc"],
+    [
+        "case_analysis/case_scan.sv",
+        "case_analysis/case_scan.sdc",
+        "case_analysis/case_scan_net.sdc",
+        "cdc_comb_depth.sv",
+        "clocks/clock_gate_enable_depth.sv",
+        "multi_instance_clock.sv",
+    ],
 ]
 
 

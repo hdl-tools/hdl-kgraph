@@ -1014,6 +1014,59 @@ Per task, median of 4 repetitions:
   unchanged). The NetworkX clock summary (no defines) takes 1.9 s before and
   after, the second bridge pass for the count included.
 
+  **Quasi-static controls tied by SDC case analysis (#222).** Same build and
+  benchmark (`bench context --baseline-max-files 10`); "main" is 233f431
+  (#227 and #223 merged). The constraints are added to a scratch copy of the
+  corpus as one `.sdc` file at its root (the corpus itself is unchanged; its
+  own SDC sits under the excluded `pnr/`). **scan mode**:
+  `set_case_analysis 0 [get_pins u_dft_ctrl/scan_mode_o]`, the
+  `dft_ctrl.assign@141` combiner output (`soc_top.dft_scan_mode`).
+  **functional view**: that, plus `set_case_analysis 0` on
+  `u_dft_ctrl/u_tap/{serial_o,parallel_o,rst_assert_o,scan_en_o}`, the other
+  scan-side outputs of the same `jtag_tap` register process (0 whenever the
+  TAP is not in its SCAN instruction; the design's own functional-view CDC
+  SDC ties `tap_serial`).
+
+  | no defines | main | branch, no constraint | scan mode | functional view |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 799 / 233 | 799 / 233 | 779 / 213 | 667 / 101 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 133 / 78 | 133 / 78 | 128 / 73 | 97 / 42 |
+  | `cdc_site_count` | 108 | 108 | 103 | 90 |
+  | `static_suppressed_count` (`static_net_count`) | – | – | 20 (1) | 132 (5) |
+  | `jtag_tap.always@380` occurrences | 160 | 160 | 140 | 4 |
+  | clock-domains row, graph vs grep tokens | 17 381 vs 22 160 (+21.6%) | 17 381 (+21.6%) | 17 489 (+21.1%) | 17 039 (+23.1%) |
+
+  | `-D SYNTHESIS` | main | branch, no constraint | scan mode | functional view |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 449 / 167 | 449 / 167 | 429 / 147 | 341 / 59 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 94 / 63 | 94 / 63 | 89 / 58 | 66 / 35 |
+  | `cdc_site_count` | 74 | 74 | 69 | 59 |
+  | `static_suppressed_count` (`static_net_count`) | – | – | 20 (1) | 108 (5) |
+  | `jtag_tap.always@380` occurrences | 120 | 120 | 100 | 4 |
+  | clock-domains row, graph vs grep tokens | 16 605 vs 22 160 (+25.1%) | 16 605 (+25.1%) | 16 521 (+25.4%) | 16 693 (+24.7%) |
+
+  Without a constraint the payload is byte-for-byte main's. In every
+  constrained run `cdc_suspect_count + static_suppressed_count` is main's
+  count, so nothing is lost unreported. Tying the scan-mode net alone hides
+  the fan-out the issue lists (`crypto_accel.key_eff_w`, `hw_wdata_i`,
+  `hw_wen_i`, `aes128_core.rk_next_w`, `s_adv_w`), but most of the
+  `jtag_tap` share comes from the same register process's other outputs:
+  `rst_assert_o` through `dft_scan_rst_n` into the reset synchronizers' scan
+  mux (`cdc_reset_sync.assign@74`, then `m_alive_fast_s`, `cpu_iso_clamp`
+  and the CPU AXI FIFOs' pointer logic) and `serial_o` into the clock
+  switch. The analysis does not evaluate that mux with its select tied, so
+  those outputs need their own tie. With the functional view the `jtag_tap`
+  share drops to the direct `dft_scan_mode` crossing
+  (`tck_i -> soc_top.core_clk`, 4 occurrences, one entry), which stays
+  listed: a flop reads the tied net itself. The clock switch's handshake
+  (`dft_clk_switch.en_a_q`, `stage0_d` into `cdc_sync`) stays reported,
+  launched by the switch's own TCK flops instead of the TAP (the same
+  crossings, so not counted as hidden). `ext_irq`, `timer_irq`,
+  `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are listed in every run. The
+  NetworkX clock summary (no defines) takes 2.4 s with or without the ties
+  (2.5 s on main). The SQL fallback is byte-identical on the constrained
+  databases.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
