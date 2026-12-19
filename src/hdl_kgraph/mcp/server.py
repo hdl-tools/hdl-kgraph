@@ -351,6 +351,12 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         LOWER BOUND. `ambiguous_process_count` says how many and
         `ambiguous_processes` names the first 5 as `{process, clocks}`; both
         are present only then. Read those processes in the RTL.
+        `clock_capped_count`, present only when above 0, counts crossings NOT
+        listed because they are launched more than one combinational process
+        before a net that carries a clock to a clock pin (a gated clock, a
+        clock mux's inputs, a PLL pass-through): such a net takes a launch
+        through one process at most. Clock-gate enables and AND-OR clock-mux
+        selects are not capped; a `?:` clock mux's select is.
 
         Entries are grouped. A `domains` entry is one clock net
         declaration; the copies of it inside a per-instance module are counted

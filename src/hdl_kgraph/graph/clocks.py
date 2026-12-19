@@ -36,9 +36,12 @@ Everything here is name-level and evidence-scored — no elaboration:
   signals it reads, however many such processes are chained, so the depth of
   the logic never decides whether a crossing is seen. Clocked processes
   (ambiguous ones included) and reset nets pass no domain on; a reset net,
-  and a net of the clock network (one reaching a clock pin through logic:
-  gates, muxes, PLL pass-throughs, :func:`clock_network`), takes one
-  through one combinational process at most, as before; per (signal,
+  and a net of the clock network (one carrying a clock to a clock pin
+  through logic: a gate's clock term, a mux's inputs, a PLL pass-through,
+  :func:`clock_network`), takes one through one combinational process at
+  most, as before. A clock gate's enable and an AND-OR clock mux's select
+  are not clock network (#227): they take domains at any depth. Crossings
+  the cap still cuts are counted (:attr:`CdcIndex.capped`); per (signal,
   domain) the strongest path is kept, then the shallowest, then the smaller
   launching-register id (:func:`_bridge_combinational`).
 * **CDC suspects.** A READS edge from a process in domain B of a signal
@@ -923,6 +926,10 @@ class AliasView:
     gated: dict[str, GatedClock] = field(default_factory=dict)
     #: node -> the key of :attr:`gated` its net belonged to before the join.
     gated_members: dict[str, str] = field(default_factory=dict)
+    #: Every gate of the design as analysed (#216), per instance path where its
+    #: module is expanded (#180), joined or not: :func:`clock_network` reads
+    #: their terms to tell a clock term from an enable or a select (#227).
+    gates: list[Gate] = field(default_factory=list)
 
     def find(self, node_id: str) -> str:
         return self.uf.find(node_id)
@@ -1074,6 +1081,7 @@ def gate_sources(
         return
     if view.contexts is not None:
         gates = sorted(view.contexts.gate_instances(gates))
+    view.gates = gates
     find = view.find
     resolved = [
         (find(lhs), {find(t) for t in terms}, proc, conf) for proc, lhs, terms, conf in gates
@@ -2024,6 +2032,10 @@ class CdcIndex:
     ambiguous: set[str] = field(default_factory=set)
     #: ambiguous process -> the domain roots it is clocked by, sorted (#212).
     ambiguous_roots: dict[str, list[str]] = field(default_factory=dict)
+    #: Crossings the clock-network cap hides (#227): ``(signal, driver root,
+    #: reader, reader root)`` reported with the cap lifted and not with it,
+    #: sorted. See :func:`_bridge_combinational`.
+    capped: list[tuple[str, str, str, str]] = field(default_factory=list)
 
 
 def cdc_crossings(
@@ -2054,7 +2066,12 @@ def cdc_analysis(
     *resets* are the RESETS edges whose src is a process (#213): a reset net,
     like a net of the clock network (:func:`clock_network`), takes a domain
     through one combinational process at most, as before, and hands none on
-    (:func:`_bridge_combinational`).
+    (:func:`_bridge_combinational`). The gates of *view* (:attr:`AliasView.gates`)
+    tell the clock network's clock terms from gate enables and selects (#227).
+    The crossings that cap still hides — found when the bridge is rerun with
+    the clock-network cap lifted, resets still capped — are kept in
+    :attr:`CdcIndex.capped`; the rerun only happens when some clock-network
+    net has a combinational driver, which is the only case the cap can act on.
     """
     find = view.find
     # Process -> its unique domain (root, confidence); ambiguous ones skipped.
@@ -2097,6 +2114,12 @@ def cdc_analysis(
             launched.append((find(sig), root, min(dconf, conf), proc))
 
     clocked_procs = proc_domain.keys() | ambiguous
+    gates: dict[str, list[tuple[str, frozenset[str]]]] = defaultdict(list)
+    for gproc, lhs, terms, _gconf in view.gates:
+        gates[gproc].append((find(lhs), frozenset(find(t) for t in terms)))
+    network = clock_network(
+        clock_nets, clocked_procs, drivers, reads_of_proc, drives_of_proc, readers, gates
+    )
     # Canonical signal -> {domain root: (confidence, launching register id)}.
     sig_domain = _bridge_combinational(
         launched,
@@ -2105,9 +2128,45 @@ def cdc_analysis(
         drives_of_proc,
         readers,
         reset_nets,
-        clock_network(clock_nets, clocked_procs, drivers, reads_of_proc),
+        network.carrying,
     )
+    crossings = _reader_crossings(proc_domain, reads_of_proc, clock_nets, sig_domain)
+    capped: list[tuple[str, str, str, str]] = []
+    if any(p not in clocked_procs for n in network.carrying for p in drivers.get(n, ())):
+        # What the clock-network cap hides (#227): the crossings found with
+        # it lifted (resets keep theirs) and not with it, counted in the
+        # payload so a capped crossing is never a silent "clean".
+        seen = {(c[0], c[2], c[3], c[4]) for c in crossings}
+        lifted = _bridge_combinational(
+            launched, clocked_procs, reads_of_proc, drives_of_proc, readers, reset_nets
+        )
+        capped = sorted(
+            {
+                key
+                for c in _reader_crossings(proc_domain, reads_of_proc, clock_nets, lifted)
+                if (key := (c[0], c[2], c[3], c[4])) not in seen
+            }
+        )
+    index = CdcIndex(
+        proc_domain=proc_domain,
+        reads=read_facts,
+        drives=drive_facts,
+        readers={k: sorted(v) for k, v in readers.items()},
+        drivers={k: sorted(v) for k, v in drivers.items()},
+        ambiguous=ambiguous,
+        ambiguous_roots={p: sorted(proc_roots[p]) for p in sorted(ambiguous)},
+        capped=capped,
+    )
+    return crossings, index
 
+
+def _reader_crossings(
+    proc_domain: Mapping[str, tuple[str, float]],
+    reads_of_proc: Mapping[str, list[tuple[str, float]]],
+    clock_nets: Container[str],
+    sig_domain: Mapping[str, Mapping[str, tuple[float, str]]],
+) -> list[Crossing]:
+    """Every read by a clocked process of a net launched in another domain."""
     crossings: list[Crossing] = []
     for proc, (reader_root, reader_conf) in sorted(proc_domain.items()):
         # One entry per (reader, net): several READS edges onto one alias
@@ -2125,16 +2184,23 @@ def cdc_analysis(
                 crossings.append(
                     (sig, driver, root, proc, reader_root, min(conf, rconf, reader_conf))
                 )
-    index = CdcIndex(
-        proc_domain=proc_domain,
-        reads=read_facts,
-        drives=drive_facts,
-        readers={k: sorted(v) for k, v in readers.items()},
-        drivers={k: sorted(v) for k, v in drivers.items()},
-        ambiguous=ambiguous,
-        ambiguous_roots={p: sorted(proc_roots[p]) for p in sorted(ambiguous)},
-    )
-    return crossings, index
+    return crossings
+
+
+@dataclass
+class ClockNetwork:
+    """The nets that carry a clock to a clock pin, and the enables and selects
+    beside them (:func:`clock_network`, #213, #227)."""
+
+    #: The clock nets and every net that carries one to them through
+    #: combinational processes: capped to one process by the CDC bridge.
+    carrying: set[str]
+    #: Non-clock terms of a gate with one clock term (``clk & en``) that
+    #: carry no clock themselves: ordinary data to the bridge.
+    enables: set[str] = field(default_factory=set)
+    #: Non-clock terms of a gate with several clock terms (an AND-OR clock
+    #: mux's select) that carry no clock themselves: ordinary data too.
+    selects: set[str] = field(default_factory=set)
 
 
 def clock_network(
@@ -2142,24 +2208,87 @@ def clock_network(
     clocked: Container[str],
     drivers: Mapping[str, Iterable[str]],
     reads_of_proc: Mapping[str, list[tuple[str, float]]],
-) -> set[str]:
-    """The clock nets and every net that reaches one through combinational
-    processes: clock gates, clock muxes, PLL pass-throughs and their enables
-    and selects (#213). Walks back from each clock net through the
-    combinational processes driving it; a clocked process ends the walk.
+    drives_of_proc: Mapping[str, list[tuple[str, float]]] | None = None,
+    readers: Mapping[str, Iterable[str]] | None = None,
+    gates: Mapping[str, list[tuple[str, frozenset[str]]]] | None = None,
+) -> ClockNetwork:
+    """The nets that carry a clock to a clock pin through combinational
+    processes (#213): clock gates' clock terms, clock muxes' data inputs, PLL
+    pass-throughs. Walks back from each clock net through the combinational
+    processes driving it; a clocked process ends the walk.
+
+    A gate (*gates*: process -> ``(lhs root, term roots)``, the #216
+    ``gate_terms`` facts) is followed through its **clock terms** only
+    (#227): the terms on a clock net — a clock, or a net some gate derives
+    from one — or, when it has none, the terms some clock reaches through
+    combinational logic (``mclk & en`` behind a ``?:`` mux). Its other terms
+    are not clock-carrying: an **enable** when the gate has one clock term
+    (``clk & en``, an ICG's ``clk_i & en_latch``), a **select** when it has
+    several (an AND-OR clock mux). Neither they nor their fan-in join the
+    network, so they take domains at any depth like any other data. A gate
+    with no clock term at all, and every other process (a ``?:`` mux, whose
+    select is not told from its data inputs, a PLL model), is followed
+    through every net it reads, as before #227.
     """
-    network = set(clock_nets)
+    gates = gates or {}
+    roots = set(clock_nets)
+    derived = set(roots)
+    grew = bool(gates)
+    while grew:
+        grew = False
+        for facts in gates.values():
+            for lhs, terms in facts:
+                if lhs not in derived and terms & derived:
+                    derived.add(lhs)
+                    grew = True
+    reached: list[set[str]] = []
+
+    def reach() -> set[str]:
+        """Nets a clock reaches through combinational processes (lazily)."""
+        if not reached:
+            seen = set(roots)
+            todo = sorted(roots)
+            while todo:
+                net = todo.pop()
+                for proc in (readers or {}).get(net, ()):
+                    if proc in clocked:
+                        continue
+                    for out, _c in (drives_of_proc or {}).get(proc, ()):
+                        if out not in seen:
+                            seen.add(out)
+                            todo.append(out)
+            reached.append(seen)
+        return reached[0]
+
+    network = set(roots)
+    side: dict[str, set[str]] = {"enable": set(), "select": set()}
     stack = sorted(network)
     while stack:
         net = stack.pop()
         for proc in drivers.get(net, ()):
             if proc in clocked:
                 continue
-            for read, _conf in reads_of_proc.get(proc, ()):
+            follow: set[str] | None = None
+            on_net = [terms for lhs, terms in gates.get(proc, ()) if lhs == net]
+            if on_net:
+                follow = set()
+                for terms in on_net:
+                    clock_terms = (terms & derived) or (terms & reach())
+                    if not clock_terms:
+                        follow = None
+                        break
+                    follow |= clock_terms
+                    side["enable" if len(clock_terms) == 1 else "select"] |= terms - clock_terms
+            reads = (
+                [read for read, _conf in reads_of_proc.get(proc, ())]
+                if follow is None
+                else sorted(follow)
+            )
+            for read in reads:
                 if read not in network:
                     network.add(read)
                     stack.append(read)
-    return network
+    return ClockNetwork(network, side["enable"] - network, side["select"] - network)
 
 
 def _bridge_combinational(
@@ -2188,20 +2317,23 @@ def _bridge_combinational(
       did: a register driving it directly, or through a single
       combinational process (a reset synchronizer's DFT output mux), so a
       reset deasserting in another domain is reported exactly as before.
+      Through deeper logic, a reset tree (a PLL lock ANDed in, a JTAG-driven
+      scan mux, synchronized resets ANDed together) would carry its
+      launchers' domains to every flop it resets and every datapath it
+      gates: on the validation SoC some 1 800 extra suspects, all on reset
+      networks. Reset-domain crossings deserve their own analysis; this one
+      leaves them where they were.
 
-    The same depth cap applies to the clock network (*clock_nets*,
-    :func:`clock_network`): a net reaching a clock pin through
-    combinational logic takes a domain through one process at most, so a
-    synchronized clock-switch enable does not ride the gated clock, the
-    clock mux and a PLL's pass-through output to a PLL model that reads its
-    own output clock. Unlike a reset, such a net passes on what it took —
-    the network holds enables and selects (``dft_scan_mode``) that are read
-    as data too, and their one-step crossings are kept. Through deeper logic, a reset
-      tree (a PLL lock ANDed in, a JTAG-driven scan mux, synchronized resets
-      ANDed together) would carry its launchers' domains to every flop it
-      resets and every datapath it gates: on the validation SoC some 1 800
-      extra suspects, all on reset networks. Reset-domain crossings deserve
-      their own analysis; this one leaves them where they were.
+    The same depth cap applies to the clock network (*clock_nets*, the
+    clock-carrying nets of :func:`clock_network`): a net carrying a clock to
+    a clock pin through combinational logic takes a domain through one
+    process at most, so a synchronized clock-switch enable does not ride the
+    gated clock, the clock mux and a PLL's pass-through output to a PLL
+    model that reads its own output clock. Unlike a reset, such a net passes
+    on what it took — a ``?:`` clock mux's select (``dft_scan_mode``) is on
+    the network and read as data too, and its one-step crossings are kept.
+    A gate's enable or AND-OR select is not on it (#227): it takes domains
+    at any depth, and only the gated clock it drives is capped.
 
     The result must not depend on edge order (the NetworkX and SQL paths feed
     edges in different orders). Per (net, domain) the reported evidence is the
@@ -2281,6 +2413,13 @@ def _keep_nearest(
         levels[conf] = (depth, driver)
         return True
     return False
+
+
+def capped_count(index: CdcIndex) -> int:
+    """``clock_capped_count`` of the clock payload (#227): the crossings the
+    clock-network cap hides (:attr:`CdcIndex.capped`), per-instance copies
+    (#180) counted once, as their real ids. Shared by both builders."""
+    return len({tuple(base_id(n) for n in key) for key in index.capped})
 
 
 #: Cap on the skipped multi-clock processes the clock payload names (#212);

@@ -280,6 +280,30 @@ the major version, and schema changes ship with a migration.
   board clock does not reach), so 19 domains' `min_confidence` reads 0.6
   instead of 0.8; CDC counts are unchanged (see `docs/scale/benchmarks.md`).
   No schema change: rebuild to refresh stored edges.
+- **Crossings into a clock-gate enable are reported at any depth (#227).**
+  The #213 clock network held every net reaching a clock pin through logic,
+  a gate's enable and its fan-in included, and capped each at one
+  combinational process: a net launched two or more processes before an ICG
+  enable was not reported even where an ordinary flop read it as data
+  (`query cdc`: `no CDC suspects found`). The network now holds only the
+  nets that carry the clock: the #216 `gate_terms` facts tell a gate's clock
+  term (a clock, a net gated from one, or else a net a clock reaches through
+  logic) from its other terms, and the enables (one clock term) and AND-OR
+  clock-mux selects (several) and their fan-in take domains at any depth.
+  Gated clocks, clock muxes' inputs, PLL pass-throughs and `?:` mux selects
+  (which no fact tells from the data inputs) keep the cap, so nothing rides a
+  clock: no `pll_clk_w` crossing returns, and a gated clock stays in its
+  source's domain. What the cap still cuts is counted in a new
+  `clock_capped_count` (present only when above 0), and `query cdc` prints a
+  note instead of `no CDC suspects found`. On the validation SoC
+  (`claude_verilog_test@4f243795`) suspects rise 720 → 808 with no defines
+  (378 → 458 with `-D SYNTHESIS`), all launched by the `jtag_tap` scan-mode
+  register (`tck_i -> cpu_core_clk`, `tck_i -> scan_clk_i`, e.g.
+  `soc_top.cpu_iso_clamp`); none is lost; `clock_capped_count` is 32 in both
+  modes, all `pll_clk_w` read by the RNM PLL model. The `bench context`
+  clock-domains row is 17 340 / 16 624 graph tokens (was 17 197 / 16 084)
+  against 22 160 for grep. See `docs/scale/benchmarks.md`. No schema bump
+  (see `docs/internals/schema-migrations.md`); rebuild for the new crossings.
 
 - **CDC crossings behind two or more combinational processes are reported
   (#213).** Launch domains used to cross one combinational process only, so

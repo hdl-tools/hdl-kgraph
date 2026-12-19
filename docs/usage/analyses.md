@@ -98,13 +98,30 @@ graphml|gexf|json`).
   launchers' domains (a PLL lock, a JTAG-driven scan mux) to every flop it
   resets and every datapath it gates — about 1 800 more suspects on the
   validation SoC, all on reset networks; reset-domain crossings are not
-  analysed as such. The clock network — every net reaching a clock pin
-  through logic: clock gates, clock muxes, a PLL model's pass-through output,
-  and their enables and selects — takes a domain through one process at most
-  too, so a synchronized clock-switch enable does not ride the clock path to
-  a PLL model that reads its own output clock; unlike a reset, such a net
-  passes on what it took, so a select read as data (`dft_scan_mode`) keeps
-  its crossings.
+  analysed as such. The clock network — every net carrying a clock to a
+  clock pin through logic: a gated clock, a clock mux's inputs, a PLL model's
+  pass-through output — takes a domain through one process at most too, so
+  a synchronized clock-switch enable does not ride the clock path to a PLL
+  model that reads its own output clock; unlike a reset, such a net passes on
+  what it took. A clock gate's **enable** is not on that network (#227): of
+  a gate (`clk & en`, an ICG's `clk_i & en_latch`, the #216 `gate_terms`
+  facts) only the clock term carries the clock — a clock, a net gated from
+  one, or else a net a clock reaches through logic (`mclk & en` behind a
+  `?:` mux) — so the enable and its fan-in take domains at any depth, like
+  any data read by a flop. So do an AND-OR clock mux's **selects** (a gate
+  with several clock terms, `dft_clk_switch`'s `en_a_q`): capping them would
+  hide the clock switch's own handshake into its synchronizer. A `?:` clock
+  mux's select (`dft_scan_mode` into `dft_clk_mux`) cannot be told from its
+  data inputs and stays capped, as does a gate with no recognizable clock
+  term; on the validation SoC lifting the cap on those `?:` selects changes
+  no crossing. Whatever the cap still cuts is counted, never dropped
+  silently: `clock_capped_count` (present only when above 0) is the number
+  of distinct (signal, launch domain, reader, capture domain) crossings
+  found with the clock-network cap lifted and not with it, and `query cdc`
+  prints a note with it (in place of `no CDC suspects found` when nothing
+  else is listed). On the validation SoC it is 32 in both modes, all
+  `pll_clk_w` read by the RNM PLL model: the false crossings the cap exists
+  for.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
   defines, both branches of every `` `ifdef `` on an undefined name are kept,
   and the declarations of the non-selected branch carry `conditional` (their

@@ -979,6 +979,40 @@ Per task, median of 4 repetitions:
   the corpus, `rv32i_core.clk` among them, not only the top's. With
   `-D SYNTHESIS` there was nothing to drop. Building the per-instance view
   once more costs about 0.4 s of a 7 s build.
+  **Crossings into a clock-gate enable at any depth (#227).** Same build and
+  benchmark; "before" is `main` at c88df37 (#213 merged). The clock network
+  the bridge caps at one process now holds only the nets that carry a clock:
+  a gate's enables and an AND-OR clock mux's selects (the #216 `gate_terms`
+  facts) and their fan-in take domains at any depth (see
+  [analyses](../usage/analyses.md)).
+
+  | | before, no defines | after, no defines | before, `-D SYNTHESIS` | after, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 720 / 154 | 808 / 242 | 378 / 96 | 458 / 176 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 117 / 62 | 136 / 81 | 78 / 47 | 97 / 66 |
+  | `cdc_site_count` | 102 | 110 | 68 | 76 |
+  | `clock_capped_count` | – | 32 | – | 32 |
+  | domain entries | 65 | 65 | 67 | 67 |
+  | clock-domains row, graph vs grep tokens | 17 197 vs 22 160 (+22.4%) | **17 340** vs 22 160 (**+21.8%**) | 16 084 vs 22 160 (+27.4%) | **16 624** vs 22 160 (**+25.0%**) |
+
+  No crossing is lost. Every new one (88 / 80 occurrences, 9 distinct
+  (signal, reader) pairs with `-D SYNTHESIS`) is launched by the `jtag_tap`
+  scan-mode register (`jtag_tap.always@380`, `tck_i`) — the scan-mode
+  crossings #213 measured as cut by the cap, left for case analysis (#222):
+  `soc_top.cpu_iso_clamp` (`tck_i -> cpu_core_clk`, through the reset
+  synchronizer's scan mux into `cpu_gated_clk_en`, the CPU ICG's enable),
+  the CPU AXI CDC FIFOs' pointer logic behind it (`cdc_gray_fifo.wr_en`,
+  `wr_bin_d`, `wr_gray_d`, `rd_bin_d`, `rd_gray_d`), and the clock switch's
+  enable latch `dft_clk_switch.en_a_q` into its own synchronizer
+  (`tck_i -> scan_clk_i`). No `pll_clk_w` crossing returns: all 32 capped
+  crossings are `pll_clk_w` read by the RNM PLL model, the false crossings
+  the cap is for. Measured separately: capping the AND-OR selects as well
+  would hide 12 / 4 of the new ones (`en_a_q` into `cdc_sync`), and lifting
+  the cap on `?:` clock-mux selects (`dft_scan_mode` into `dft_clk_mux`,
+  recognized by which reads a clock reaches) changes no count, so those stay
+  capped. A gated clock stays in its source's domain (domain entries
+  unchanged). The NetworkX clock summary (no defines) takes 1.9 s before and
+  after, the second bridge pass for the count included.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
