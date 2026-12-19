@@ -99,6 +99,11 @@ _FIXTURE_SETS = [
     ["clock_fold_tops.sv", "clock_fold_tops_tb.sv"],
     ["clock_fold_tops.sv", "clock_fold_tops_tb.sv", "cdc_reuse.sv", "cdc_reuse_tb.sv"],
     ["cdc_reuse.sv", "cdc_reuse_tb.sv", "cdc_reuse_tb_fifo.sv", "cdc_multi_top.sv"],
+    # #212: resets recognised by the if-template and the widened name rule,
+    # and a process with two real clocks reported as skipped ("partial").
+    ["reset_domain_word.sv"],
+    ["two_clock_process.sv"],
+    ["reset_domain_word.sv", "two_clock_process.sv", "multi_instance_clock.sv"],
 ]
 
 

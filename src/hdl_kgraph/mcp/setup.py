@@ -106,8 +106,10 @@ clock/reset/UVM/power/protocol/subsystem summaries and a `trust` header — read
 `trust.warnings` before relying on the rest. In `clock_domains`, check
 `cdc_analysis` first: `"degraded"` means clock aliasing merged distinct nets
 the per-instance analysis could not separate, so
-`cdc_suspect_count` is a lower bound and not a clean bill of health; a module
-instantiated on several clocks is analysed per instance. Each `cdc_suspects`
+`cdc_suspect_count` is a lower bound and not a clean bill of health, and
+`"partial"` means processes clocked by more than one domain were skipped
+(`ambiguous_process_count`, `ambiguous_processes`), so it is a lower bound too;
+a module instantiated on several clocks is analysed per instance. Each `cdc_suspects`
 entry is one distinct crossing: `occurrence_count` instance paths, with
 domains named by the `scope` module's own clock nets and `clock_pairs` naming
 the real clocks they connect (counts are per occurrence; `cdc_group_count`

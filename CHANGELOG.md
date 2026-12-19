@@ -199,6 +199,25 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **Resets named like `rst_tck_n` are no longer clocks, and skipped
+  processes are reported (#212).** In a multi-edge `always`, the terms the
+  outermost `if` / `else if` chain tests (`if (!x)`, `if (~x)`, `if (x)`,
+  `if (x == 1'b0)`) are now the asynchronous resets and the untested term is
+  the clock, whatever the names (`RESETS` `evidence: "reset_test"`); the
+  reset name rule, the fallback, also accepts a word before a polarity
+  suffix (`rst_tck_n`, `rst_a_n`, `rst_core_n`, `rst_sys_n_i`; `rst_count`
+  and `reset_value` stay data). Before, such a reset became a second clock:
+  the process was skipped as multi-clock, the reset headed a clock domain,
+  and reads of it were exempt as reading a clock — while the payload said
+  `cdc_analysis: "complete"`. A process that really has two clocks is still
+  skipped, but the payload now says `"partial"` and adds
+  `ambiguous_process_count` and `ambiguous_processes` (first 5, `{process,
+  clocks}`), present only then; `query cdc` and `mental_model` warn. On the
+  validation SoC with `-D SYNTHESIS`: 6 false domains gone,
+  `cdc_suspect_count` 231 → 245, `unsynchronized_count` 28 → 41,
+  `dft_ctrl.sw_rst_n` back to 8 occurrences, and the `bad_cdc` self-test
+  reports its 3 crossings. No schema change: rebuild once to reclassify.
+
 - **Reset groups are resolved per instance and follow reset copies (#201).**
   `query reset-tree` still aliased reset nets by name, so a module bound to
   different resets in different instances merged them: on the validation SoC

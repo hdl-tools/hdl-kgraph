@@ -84,7 +84,7 @@ def clock_summary_sql(
     names.seed({dst: name for _s, dst, _c, name in clocked})
     if view.contexts is not None:
         names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
-    suspects = _cdc_suspects(conn, view, names, tops)
+    suspects, index = _cdc_suspects(conn, view, names, tops)
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
     label = _labels_of(
         conn,
@@ -96,12 +96,17 @@ def clock_summary_sql(
         },
         names,
     )
+    names.prefetch(
+        {clocks.base_id(n) for p, roots in index.ambiguous_roots.items() for n in (p, *roots)}
+    )
+    ambiguous = clocks.shape_ambiguous(index, names.qual, names.name)
     return summary.assemble_clock_payload(
-        "degraded" if view.collapses else "complete",
+        summary.analysis_status(bool(view.collapses), ambiguous[0]),
         _clock_domains(conn, view, domain_objs, names),
         suspects,
         summary.shape_alias_collapses(domain_objs, label),
         clocks.shape_instance_contexts(view, names.qual, names.name),
+        ambiguous,
     )
 
 
@@ -739,7 +744,7 @@ def _declared_safe_crossings(
 
 def _cdc_suspects(
     conn: sqlite3.Connection, view: clocks.AliasView, names: _Names, tops: Iterable[str]
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], clocks.CdcIndex]:
     """CDC suspects through the oracle's own :func:`hdl_kgraph.graph.clocks.cdc_crossings`
     (per-process domains, the one-step combinational bridge, #180 contexts),
     shaped and sorted like ``clocks.cdc_suspects``. Each suspect carries
@@ -808,7 +813,7 @@ def _cdc_suspects(
             s["conditional"],
         )
     )
-    return suspects
+    return suspects, index
 
 
 class _SqlSyncFacts(synchronizers.MappingFacts):

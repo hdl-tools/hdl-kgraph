@@ -732,19 +732,34 @@ def clock_summary(graph: nx.MultiDiGraph, tops: Iterable[str] = ()) -> dict[str,
         for site in d.collapse_sites
         for node_id in (site.formal_id, *site.net_ids)
     }
-    suspects = jsonable(clocks.cdc_suspects(graph, view, tops))
+    suspect_objs, index = clocks.cdc_report(graph, view, tops)
+    ambiguous = clocks.shape_ambiguous(index, qual_of, name_of)
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing
         # list is incomplete by construction, not empty because the design is
         # clean (#176). Collapses resolved per instance (#180) do not degrade.
-        "degraded" if any(d.collapsed for d in domain_objs) else "complete",
+        analysis_status(any(d.collapsed for d in domain_objs), ambiguous[0]),
         domains,
-        suspects,
+        jsonable(suspect_objs),
         shape_alias_collapses(domain_objs, label),
         # Modules analysed per instance path because they are instantiated on
         # more than one clock (#180).
         clocks.shape_instance_contexts(view, qual_of, name_of),
+        ambiguous,
     )
+
+
+def analysis_status(degraded: bool, ambiguous_count: int) -> str:
+    """The ``cdc_analysis`` value; shared by both builders.
+
+    ``"degraded"``: clock aliasing merged distinct nets (#176), so whole
+    domains are blind. Else ``"partial"``: some multi-clock processes were
+    skipped (``ambiguous_process_count``, #212), so the crossings through
+    them are missing. Else ``"complete"``.
+    """
+    if degraded:
+        return "degraded"
+    return "partial" if ambiguous_count else "complete"
 
 
 def domain_evidence(d: clocks.ClockDomain, copies: dict[str, frozenset[str]]) -> DomainEvidence:
@@ -768,6 +783,7 @@ def assemble_clock_payload(
     suspects: list[dict[str, Any]],
     alias_collapses: list[dict[str, Any]],
     instance_contexts: list[dict[str, Any]],
+    ambiguous: tuple[int, list[dict[str, Any]]] = (0, []),
 ) -> dict[str, Any]:
     """The ``clock_domains`` payload, in its key order — shared by the NetworkX
     and SQL builders, which supply per-occurrence suspect dicts. Keys added
@@ -802,6 +818,13 @@ def assemble_clock_payload(
     for key in ("cdc_suspects_truncated", "cdc_suppressed_truncated"):
         if cdc[key]:
             payload[key] = True
+    # Present only when some process was skipped (#212): a process clocked by
+    # two or more domains has no single domain, so its reads and drives were
+    # not checked and `cdc_analysis` is "partial". The count is exact; the
+    # list names the first few (`process`, `clocks`).
+    if ambiguous[0]:
+        payload["ambiguous_process_count"] = ambiguous[0]
+        payload["ambiguous_processes"] = ambiguous[1]
     return payload
 
 
