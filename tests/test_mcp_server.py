@@ -154,8 +154,8 @@ def test_clock_domains_tool(server: Any) -> None:
     # crossings carry the instance path.
     assert any(c["module"] == "cdc_gray_fifo" for c in result["instance_contexts"])
     assert any("async_axi_fifo.u_fwd" in s["instances"] for s in result["cdc_suspects"])
-    assert any(d["collapsed"] for d in result["domains"])
-    assert any(not d["collapsed"] for d in result["domains"])  # per-domain, not global
+    assert any(d.get("collapsed") for d in result["domains"])
+    assert any(not d.get("collapsed") for d in result["domains"])  # per-domain, not global
 
 
 def test_mental_model_tool_matches_cli_mirror(server: Any, project: Path) -> None:

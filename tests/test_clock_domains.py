@@ -235,7 +235,7 @@ def test_merge_across_testbench_tops_is_benign(fixtures_dir: Path) -> None:
     assert payload["instance_contexts"] == []
     # Not per-instance, so the entry names no instance and no scope (#193).
     assert [
-        (s["signal_name"], s["scope"], s["occurrence_count"], s["instances"])
+        (s["signal_name"], s.get("scope"), s["occurrence_count"], s["instances"])
         for s in payload["cdc_suspects"]
     ] == [("wr_q", None, 1, [])]
 
@@ -484,7 +484,7 @@ def test_clock_summary_reports_where_each_domain_is_declared(fixtures_dir: Path)
     assert domains
 
     for domain in domains:
-        assert set(domain) >= {"clock", "aliases", "qualified_name", "file", "line"}
+        assert set(domain) >= {"clock", "qualified_name", "file", "line"}
         # The scope must actually locate the net, not just be present.
         assert domain["file"] in names
         assert isinstance(domain["line"], int)

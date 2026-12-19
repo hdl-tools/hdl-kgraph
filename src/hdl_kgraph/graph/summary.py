@@ -230,9 +230,7 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(
         out,
         key=lambda g: (
-            "0"
-            if synchronizers.counts_unsynchronized(g["synchronizer"], g["conditional"])
-            else "1",
+            _listing_tier(g),
             g["signal_name"],
             g["reader_id"],
             g["driver_domain"],
@@ -242,6 +240,19 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
             json.dumps(g),
         ),
     )
+
+
+def _listing_tier(entry: dict[str, Any]) -> int:
+    """Where a grouped CDC entry sorts, so the listed-entry cap cuts the least
+    useful entries first (#207): ``0`` for an entry that counts as
+    unsynchronized (the ones to review), ``2`` for an `` `ifdef``-alternative
+    crossing that is unsynchronized but NOT counted because the selected
+    branch synchronizes it (:func:`hdl_kgraph.graph.synchronizers.counts_unsynchronized`),
+    ``1`` for everything else (synchronized crossings)."""
+    sync, branch = entry["synchronizer"], entry["conditional"]
+    if synchronizers.counts_unsynchronized(sync, branch):
+        return 0
+    return 2 if synchronizers.is_unsynchronized(sync) else 1
 
 
 #: Cap on the resolved clock pairs listed per scoped CDC entry (#196).
@@ -325,6 +336,7 @@ def shape_cdc(active: list[dict[str, Any]], suppressed: list[dict[str, Any]]) ->
     """The CDC part of the ``clock_domains`` payload from per-occurrence suspect
     dicts — shared by both builders so the counts cannot drift (#193)."""
     groups = group_suspects(active)
+    suppressed_groups = group_suspects(suppressed)
     return {
         "cdc_suspect_count": len(active),
         # Crossings with no recognized synchronizer, or an unsafe one (#190),
@@ -336,7 +348,7 @@ def shape_cdc(active: list[dict[str, Any]], suppressed: list[dict[str, Any]]) ->
         ),
         "cdc_suspects": groups[:MAX_CDC_ENTRIES],
         "cdc_suppressed_count": len(suppressed),
-        "cdc_suppressed": group_suspects(suppressed)[:MAX_CDC_ENTRIES],
+        "cdc_suppressed": suppressed_groups[:MAX_CDC_ENTRIES],
         # Distinct (signal, driver, reader) sites (#180).
         "cdc_site_count": len({(s["signal_id"], s["driver_id"], s["reader_id"]) for s in active}),
         # Entries of `cdc_suspects` before the cap, and how many of them count
@@ -355,7 +367,38 @@ def shape_cdc(active: list[dict[str, Any]], suppressed: list[dict[str, Any]]) ->
             if synchronizers.is_unsynchronized(s["synchronizer"])
             and not synchronizers.counts_unsynchronized(s["synchronizer"], s.get("conditional"))
         ),
+        # Whether either list was cut at MAX_CDC_ENTRIES (#207).
+        "cdc_suspects_truncated": len(groups) > MAX_CDC_ENTRIES,
+        "cdc_suppressed_truncated": len(suppressed_groups) > MAX_CDC_ENTRIES,
     }
+
+
+#: Per-entry keys left out of the stored ``clock_domains`` payload when they
+#: hold their default (#207): the summary is read whole into an assistant's
+#: context, and these were most of the repeated text. Absent means the value
+#: here, so a reader uses ``entry.get(key, default)``.
+DOMAIN_DEFAULTS: dict[str, Any] = {"collapsed": False, "instance_count": 0, "instances": []}
+CDC_DEFAULTS: dict[str, Any] = {"scope": None, "declared_safe": False, "conditional": None}
+
+
+def compact_domain(entry: dict[str, Any]) -> dict[str, Any]:
+    """A ``domains`` entry without its default-valued keys (#207).
+
+    :data:`DOMAIN_DEFAULTS` are dropped when they hold the default, and
+    ``aliases`` when it is exactly ``[clock]`` (the net goes by no other
+    name). Absent ``aliases`` therefore means ``[clock]``."""
+    out = {k: v for k, v in entry.items() if k not in DOMAIN_DEFAULTS or v != DOMAIN_DEFAULTS[k]}
+    if out.get("aliases") == [out["clock"]]:
+        del out["aliases"]
+    return out
+
+
+def compact_suspect(entry: dict[str, Any]) -> dict[str, Any]:
+    """A ``cdc_suspects`` / ``cdc_suppressed`` entry without the
+    :data:`CDC_DEFAULTS` keys that hold their default (#207): absent ``scope``
+    and ``conditional`` mean ``null``, absent ``declared_safe`` means ``false``
+    (every ``cdc_suppressed`` entry keeps ``declared_safe: true``)."""
+    return {k: v for k, v in entry.items() if k not in CDC_DEFAULTS or v != CDC_DEFAULTS[k]}
 
 
 #: Cap on the collapse evidence list, mirroring the CDC top-50 cap: enough to
@@ -484,21 +527,23 @@ def assemble_clock_payload(
 ) -> dict[str, Any]:
     """The ``clock_domains`` payload, in its key order — shared by the NetworkX
     and SQL builders, which supply per-occurrence suspect dicts. Keys added
-    after #180 are appended, so the established order never moves."""
+    after #180 are appended, so the established order never moves. Entries
+    are stored without their default-valued keys (:func:`compact_domain`,
+    :func:`compact_suspect`, #207)."""
     cdc = shape_cdc(
         [s for s in suspects if not s["declared_safe"]],
         [s for s in suspects if s["declared_safe"]],
     )
-    return {
+    payload: dict[str, Any] = {
         "cdc_analysis": analysis,
-        "domains": domains,
+        "domains": [compact_domain(d) for d in domains],
         "cdc_suspect_count": cdc["cdc_suspect_count"],
         "unsynchronized_count": cdc["unsynchronized_count"],
-        "cdc_suspects": cdc["cdc_suspects"],
+        "cdc_suspects": [compact_suspect(g) for g in cdc["cdc_suspects"]],
         # Crossings an SDC constraint declares safe — reported, not silently
         # dropped, so a suppressed crossing stays visible (M10).
         "cdc_suppressed_count": cdc["cdc_suppressed_count"],
-        "cdc_suppressed": cdc["cdc_suppressed"],
+        "cdc_suppressed": [compact_suspect(g) for g in cdc["cdc_suppressed"]],
         "alias_collapses": alias_collapses,
         "instance_contexts": instance_contexts,
         "cdc_site_count": cdc["cdc_site_count"],
@@ -508,6 +553,12 @@ def assemble_clock_payload(
         # Per-instance domain copies merged into `domains` entries (#193).
         "domain_instance_count": sum(d["instance_count"] for d in domains),
     }
+    # Present only when a list was cut (#207), like `instances_truncated`:
+    # then `cdc_group_count` / `cdc_suppressed_count` say how many there are.
+    for key in ("cdc_suspects_truncated", "cdc_suppressed_truncated"):
+        if cdc[key]:
+            payload[key] = True
+    return payload
 
 
 def power_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
