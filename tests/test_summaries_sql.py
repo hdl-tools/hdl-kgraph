@@ -124,6 +124,22 @@ _FIXTURE_SETS = [
         "async_fifo/sync_async_fifo_sync.sv",
         "sync_gray_fifo.sv",
     ],
+    # #224: bit/part-select actuals as directed links — a generate loop of
+    # synchronizers, part-selects, a bus with a raw driver too, the
+    # per-instance expansion, dynamic selects and a clock bus (negatives), and
+    # the combined read data of two FIFOs, a combinational process whose
+    # assignments refute part of its process-grained launch; next to #218 and
+    # #180 shapes.
+    ["bitselect/bitsel_sync.sv"],
+    ["bitselect/bitsel_refine.sv", "cdc_comb_depth.sv"],
+    ["bitselect/bitsel_dynamic.sv", "bitselect/bitsel_expand.sv"],
+    ["bitselect/bitsel_two_fifos.sv", "async_fifo/sync_async_fifo.sv"],
+    [
+        "bitselect/bitsel_sync.sv",
+        "bitselect/bitsel_expand.sv",
+        "multi_instance_clock.sv",
+        "sync_gray_fifo.sv",
+    ],
     # #223: SDC create_clock evidence resolved per instance path (a pad buffer
     # stub and a synchronizer shared by a clock and data; a block testbench
     # path), next to the recursive collapse it must not back.

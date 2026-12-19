@@ -66,7 +66,11 @@ M5 — dataflow, clocks, and verification refs:
   inputs, ``--DRIVES-->`` for outputs/buffers, both (≤ 0.6) for inouts.
   Actual-expression identifiers are re-lexed from ``expr_text`` (a regex
   word lexer — the honest approximation); a multi-identifier actual caps at
-  0.6. Edge attrs carry ``via_port``/``derived``/``expr_text``.
+  0.6. Edge attrs carry ``via_port``/``derived``/``expr_text``. The edge onto
+  the base net of a constant or genvar select actual (``x[3]``, ``x[s]`` with
+  ``s`` a generate-loop variable the parser listed in ``genvars``,
+  ``x[i*W +: W]`` with ``W`` a constant) also carries ``select: "static"``
+  (#224); the clock view runs it as a directed link.
 """
 
 from __future__ import annotations
@@ -291,6 +295,31 @@ _EXPR_KEYWORDS = frozenset(
         "to",
     }
 )
+
+
+_SELECT_HEAD_RE = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_$]*)\s*\[")
+
+
+def _select_shape(expr_text: str) -> tuple[str, str] | None:
+    """``(base, index text)`` when *expr_text* is ``base[...]...``: one bare
+    identifier followed only by bracketed selects (#224), else ``None``."""
+    head = _SELECT_HEAD_RE.match(expr_text)
+    if head is None:
+        return None
+    rest = expr_text[head.end() - 1 :].rstrip()
+    depth = 0
+    for ch in rest:
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0 and not ch.isspace():
+            return None  # ``x[3] & y``, ``x[3].f``: not a plain select
+    if depth != 0:
+        return None
+    return head.group(1), rest
 
 
 def _lex_identifiers(expr_text: str) -> list[str]:
@@ -985,22 +1014,48 @@ class _Linker:
         if len(flows) > 1:  # inout: direction is a guess either way
             base = min(base, CONFIDENCE_AMBIGUOUS)
         vhdl = self._src_language(ref) is Language.VHDL
-        for name in identifiers:
-            targets, cap = self._scoped_signal_target(unit_id, name.lower() if vhdl else name)
+        resolved = [
+            (name, *self._scoped_signal_target(unit_id, name.lower() if vhdl else name))
+            for name in identifiers
+        ]
+        static_base = None if vhdl else self._static_select_base(ref, actual_text, resolved)
+        for name, targets, cap in resolved:
             for target in targets:
+                attrs: dict[str, Any] = {
+                    "via_port": port.name,
+                    "derived": "connects",
+                    "expr_text": actual_text,
+                    "line_span": ref.line_span,
+                }
+                if name == static_base:
+                    attrs["select"] = "static"
                 for kind in flows:
                     self._emit_edge(
-                        ref.src_id,
-                        target,
-                        kind,
-                        min(base, cap, ref.confidence),
-                        {
-                            "via_port": port.name,
-                            "derived": "connects",
-                            "expr_text": actual_text,
-                            "line_span": ref.line_span,
-                        },
+                        ref.src_id, target, kind, min(base, cap, ref.confidence), dict(attrs)
                     )
+
+    @staticmethod
+    def _static_select_base(
+        ref: UnresolvedRef, actual_text: str, resolved: list[tuple[str, list[str], float]]
+    ) -> str | None:
+        """The net a constant or genvar bit/part-select actual selects from (#224).
+
+        ``x[3]``, ``x[3:0]``, ``x[s]`` and ``x[s*W +: W]`` with ``s`` a loop
+        variable of an enclosing generate ``for`` (``attrs["genvars"]``, from the
+        parser) and ``W`` a constant (a name resolving to no signal) name ``x``.
+        A select with any other name in it — a run-time index, or a name the
+        design does not declare — is dynamic: ``None``, as for any expression.
+        """
+        shape = _select_shape(actual_text)
+        if shape is None:
+            return None
+        base_name, index_text = shape
+        genvars = {str(g) for g in ref.attrs.get("genvars") or ()}
+        signals = {name: targets for name, targets, _cap in resolved}
+        for name in _lex_identifiers(index_text):
+            if name not in genvars and signals.get(name, []):
+                return None  # a signal (or an undeclared name) in the index
+        return base_name if signals.get(base_name) else None
 
     def _emit_edge(
         self, src: str, dst: str, kind: EdgeKind, confidence: float, attrs: dict[str, Any]

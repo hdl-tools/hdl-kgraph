@@ -163,6 +163,42 @@ graphml|gexf|json`).
   connections inside generate branches are followed as always. So a clock
   that only conditional code connects stays a separate domain and its
   crossings are reported.
+- **A bit or part of a net bound to a port is linked to the net (#224).** A
+  port connection whose actual is one identifier with only constant or
+  genvar selects — `.q_o(x[s])` with `s` the variable of an enclosing
+  generate `for` loop, `.q_o(x[3])`, `.d_i(x[3:0])`, `.d_i(x[i*W +: W])` with
+  `W` a parameter — is a *directed link*: data flows from the formal to `x`
+  for an output (from `x` to the formal for an input, both for an inout), as
+  through a plain `assign`. So a generate loop of synchronizers writing
+  `x[s]` drives `x`, `x` is in the destination domain, and logic of `x` read
+  in yet another domain is a crossing launched by the synchronizers' output
+  flop. The net is the unit: `x` takes the domains of every bit's driver, so
+  a bus is synchronized only if all its drivers are, and a crossing on one
+  bit is reported on the whole bus. A link is never an alias: `.a(bus[0])`
+  and `.b(bus[1])` on one instance do not make `a` and `b` one net, so a
+  harness gathering every output of a design into one bus does not merge
+  them inside it. Not followed: a select by a run-time index (`x[sel_q]`) or
+  by a name the design does not declare (which bit is driven is not known
+  statically), a VHDL `x(i)` actual, and any link touching a clock or reset
+  net — `.clk(clks[0])` and `.clk(clks[1])` stay two domains, and the reset
+  tree and `subsystems` are unchanged. A combinational process hands the
+  domains it reads to every net it drives, so before a crossing is
+  classified its net is traced back through the assignments themselves
+  (each assignment's data and index names, the process's conditions, and
+  any read no assignment names): a crossing no assignment chain links to a
+  register of its launch domain is not a crossing and is dropped — an AXI
+  crossbar's `awvalid`, assigned from the crossbar's own state in the
+  process that also routes the FIFOs' write data, is no crossing from the
+  CPU clock — and the launcher is the nearest register of that domain on
+  such a chain. A cone through a process without assignment facts (VHDL, an
+  old IR) is kept as reported. The link's confidence is the
+  connection's (0.6 when the select names a genvar, as for any
+  multi-identifier actual). Through a link the synchronizer's width is judged
+  on the net it reads, not on the source bus, so a bit of a bus synchronized
+  by a one-bit synchronizer is `n_flop`. Logic combining the read data of
+  several recognized async FIFOs (an AXI bridge's address and data FIFOs
+  feeding one crossbar) is `async_fifo` too, once each FIFO has a crossing
+  recognized on its own.
 - **A clock gated from one source clock is in that clock's domain (#216).**
   Logic between a gated clock and its own source runs on the same clock edge,
   so it is not a crossing. The evidence is structural, never a name: a clock
