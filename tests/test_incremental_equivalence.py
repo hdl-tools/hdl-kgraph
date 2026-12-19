@@ -711,3 +711,24 @@ def test_incremental_matches_full_multi_instance_clocks(
     run_build(tmp_path)
     assert incremental == _clock_summary(tmp_path)
     assert json.loads(incremental or "{}")["cdc_analysis"] == "complete"
+
+
+def test_incremental_matches_full_when_a_testbench_ties_two_clocks(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#180: adding a testbench that ties a DUT's two clock formals to one
+    clock must not merge the real top's two clocks, on update as on build."""
+    text = (fixtures_dir / "multi_top_tied_clocks.sv").read_text()
+    head, sep, tb = text.partition("module tb_tied_dut")
+    (tmp_path / "top.sv").write_text(head)
+    run_build(tmp_path)
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspect_count"] == 1
+
+    (tmp_path / "tb.sv").write_text(sep + tb)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert payload["cdc_analysis"] == "complete"
+    assert payload["cdc_suspect_count"] == 1

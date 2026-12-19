@@ -79,6 +79,15 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A testbench tying two clock ports together no longer merges the real
+  top's clocks (#180).** When a testbench drives a DUT's two clock formals
+  from its one clock while the real top drives them from two asynchronous
+  clocks, each formal alone binds distinct nets only under different tops, so
+  the multi-top check dropped both sites. The un-expanded aliasing still
+  chained the top's two clocks through the testbench net into one domain,
+  reported `complete` with the crossing missing. The check now judges the
+  whole merged alias root, and such a site is resolved per instance.
+
 - **`serve --mcp` answers the MCP handshake sooner and no longer dies before
   it (#181).** The live A/B lost 2 of 16 sessions to an MCP server that never
   showed as connected. Before the handshake `serve` used to: open the

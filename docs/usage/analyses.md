@@ -79,6 +79,11 @@ graphml|gexf|json`).
     (one DUT under several testbenches, each on its own clock) is *not* a
     collapse: no single elaboration contains two of those nets, so the merge
     hides nothing and the DUT is not copied per testbench.
+    This is judged over the whole merged domain, not one port at a time: a
+    testbench that ties a DUT's two clock ports to its one clock, while the
+    real top drives them from two clocks, would otherwise chain the top's two
+    clocks into one domain. That case is expanded per instance like any other
+    collapse.
   - What the expansion cannot resolve stays **`cdc_analysis: "degraded"`**:
     the domain is marked `collapsed` and the port and nets are listed in
     `alias_collapses`, and **`cdc_suspect_count` is then a lower bound, not a
