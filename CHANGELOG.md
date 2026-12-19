@@ -11,6 +11,17 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Unsynchronized CDC entries say why (#203).** An entry with
+  `synchronizer: null` now carries the reason in `why`: `logic_before_sync`
+  (logic or a mux between the launching register and the crossing, which can
+  glitch; `via` names the process, e.g. `timer.assign@230`, the `assign`
+  computing the net), `logic_in_chain` (the reader uses the net in logic, or
+  a first-stage flop feeds logic or fans out), `no_synchronizer` (no second stage) or `unknown`
+  (no register-transfer facts: an older IR, or VHDL). The same classifier
+  decides it on the NetworkX and SQL paths; `unsynchronized_count` is
+  unchanged. `query cdc` prints `UNSYNCHRONIZED(<reason>[: <process>])`. No
+  schema change: rebuild once for the reasons.
+
 - **Grouped CDC entries name the real clocks they connect (#196).** A crossing
   inside a shared module is reported with the module's own domain names
   (`cdc_gray_fifo` `wr_clk_i -> rd_clk_i`); each such scoped entry now also
@@ -23,6 +34,14 @@ the major version, and schema changes ship with a migration.
   `clocks:` line.
 
 ### Changed
+
+- **`clock_pairs` lists the configured design's pairs first (#204).** Pairs
+  that occur under a configured `[build].top` now rank ahead of the rest, as
+  `instances` already does, then by count. A testbench-only pair can no
+  longer push a pair of the configured design out of the capped list (on the
+  validation SoC, `soc_top.tck_i -> soc_top.cpu_core_clk` was dropped from
+  `cdc_gray_fifo`'s `wr_gray_q` in favour of a `soc_mbist` testbench pair).
+  With no configured top the order is unchanged.
 
 - **Listed CDC instance paths cover distinct uses (#197).** `instances` used
   to be the first 4 paths alphabetically, which on a widely reused module

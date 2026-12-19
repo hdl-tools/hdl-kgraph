@@ -79,6 +79,7 @@ _FIXTURE_SETS = [
     # several parents and tops, next to its block testbench.
     ["cdc_reuse.sv"],
     ["cdc_reuse.sv", "cdc_reuse_extra.sv", "cdc_reuse_tb.sv"],
+    ["cdc_reuse.sv", "cdc_reuse_tb_fifo.sv"],
     ["cdc_reuse.sv", "cdc_multi_top.sv", "cdc_branch_sync.sv"],
     # #201: resets resolved per instance (a reset local to an expanded module
     # too), a reset buffer, conditional reset copies, a testbench tying two
@@ -87,6 +88,10 @@ _FIXTURE_SETS = [
     ["reset_assign_buffer.sv", "reset_assign_cond.sv"],
     ["multi_top_tied_resets.sv", "multi_top_tied_clocks.sv"],
     ["subsystems_pad_buffers.sv", "cdc_multi_top.sv"],
+    # #203: why a crossing is unsynchronized (logic before the synchronizer,
+    # a single flop), next to the other reason codes.
+    ["cdc_unsync_reason.sv"],
+    ["cdc_unsync_reason.sv", "sync_negative.sv", "cdc_branch_sync.sv", "cdc_reuse.sv"],
 ]
 
 
@@ -114,7 +119,7 @@ def test_sql_clock_summary_matches_oracle_with_a_configured_top(
 ) -> None:
     """#197: the configured tops reach both builders; the SQL path reads them
     from the database's ``top`` meta key when not given."""
-    names = ["cdc_reuse.sv", "cdc_reuse_tb.sv", "cdc_multi_top.sv"]
+    names = ["cdc_reuse.sv", "cdc_reuse_tb.sv", "cdc_reuse_tb_fifo.sv", "cdc_multi_top.sv"]
     for name in names:
         (tmp_path / name).write_text((fixtures_dir / name).read_text())
     run_build(tmp_path, options=BuildOptions(top=["rp_bank", "mt_soc"]))

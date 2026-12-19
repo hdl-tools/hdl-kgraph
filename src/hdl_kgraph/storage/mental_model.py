@@ -480,7 +480,7 @@ def _warnings(
             f"{clocks['unsynchronized_count']} of {clocks['cdc_suspect_count']} CDC "
             "suspect(s) have no recognized synchronizer, at "
             f"{clocks['unsynchronized_group_count']} distinct crossing(s); call "
-            "clock_domains (they are listed first) and review them in the RTL"
+            "clock_domains (listed first, each says `why`) and review them in the RTL"
         )
     if resets["collapsed_count"]:
         out.append(

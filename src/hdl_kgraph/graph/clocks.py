@@ -101,7 +101,7 @@ import networkx as nx
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, NodeKind
 
 if TYPE_CHECKING:
-    from hdl_kgraph.graph.synchronizers import Synchronizer
+    from hdl_kgraph.graph.synchronizers import Synchronizer, Unsynchronized
 
 #: ``attrs["evidence"]`` stamped on a CLOCKED_BY edge an SDC ``create_clock`` upgraded.
 SDC_CLOCK_EVIDENCE = "sdc_create_clock"
@@ -181,6 +181,10 @@ class CdcSuspect:
     #: How the crossing is synchronized in the reader's domain (#190), or
     #: ``None`` when no synchronizer was recognized. See :mod:`hdl_kgraph.graph.synchronizers`.
     synchronizer: Synchronizer | None = None
+    #: Why ``synchronizer`` is ``None`` (#203): ``{reason, via}`` with ``via``
+    #: a process's qualified name, else ``None``; see
+    #: :class:`hdl_kgraph.graph.synchronizers.Unsynchronized`.
+    unsynchronized: Unsynchronized | None = None
     #: ``None``, or ``{"alternative": kind | None}`` when the crossing rests on
     #: an `` `ifdef `` alternative kept by both-branches mode (#193); see
     #: :func:`hdl_kgraph.graph.synchronizers.branch_alternatives`.
@@ -1823,12 +1827,12 @@ def cdc_suspects(
     facts = synchronizers.MappingFacts(
         lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
     )
-    syncs = synchronizers.classify_crossings(index, crossings, facts, base_id)
+    syncs, unsyncs = synchronizers.classify_with_reasons(index, crossings, facts, base_id)
     branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     sites = CrossingSites(view, qual_of, name_of, tops)
     suspects: list[CdcSuspect] = []
-    for (sig, driver, root, proc, reader_root, conf), sync, branch in zip(
-        crossings, syncs, branches, strict=True
+    for (sig, driver, root, proc, reader_root, conf), sync, unsync, branch in zip(
+        crossings, syncs, unsyncs, branches, strict=True
     ):
         node = g.nodes[base_id(sig)]
         # ``root`` is the driver (launch) domain, ``reader_root`` the reader
@@ -1853,6 +1857,7 @@ def cdc_suspects(
                 driver_instance=instance(driver),
                 reader_instance=instance(proc),
                 synchronizer=sync,
+                unsynchronized=None if unsync is None else unsync.labelled(qual_of),
                 conditional=branch,
                 site=sites.site(driver, proc, root, reader_root),
                 placement=sites.placement(driver, proc, root, reader_root),

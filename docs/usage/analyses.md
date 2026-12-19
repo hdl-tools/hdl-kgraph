@@ -36,7 +36,8 @@ graphml|gexf|json`).
   `unsynchronized_count` (next to `cdc_suspect_count`) counts the `null` ones
   plus the unsafe kind; those are listed first, so the capped list leads with
   what needs review. `query cdc` prints `sync=<kind>/<stages>@<confidence>` or
-  `UNSYNCHRONIZED` per crossing.
+  `UNSYNCHRONIZED` per crossing, with the reason for a `null` one
+  (`UNSYNCHRONIZED(logic_before_sync: timer.assign@230)`, see below).
 
   | kind | recognized when | counts as |
   |---|---|---|
@@ -60,6 +61,21 @@ graphml|gexf|json`).
   FIFO's memory (protected by the pointers), pulse/toggle synchronizers as
   such (their single-bit leg is an `n_flop`), and a negedge/posedge pair of
   one clock is treated as one domain.
+
+  <a id="unsynchronized-reasons"></a>**Every `null` says why (#203).** A
+  `null` entry carries `why`, the reason: the first check that failed, in the
+  order the classifier makes them (a `multi_bit_n_flop` has a kind and needs
+  none). These are findings about the RTL, not gaps in the tool:
+
+  | `why` (reason) | case |
+  |---|---|
+  | `logic_in_chain` | the reader uses the crossing net in logic, a mux select or a condition; or a register before the second stage feeds logic, or fans out to several processes with no attribute/name hint to rescue it |
+  | `logic_before_sync` | the capture side may be fine, but the crossing net is not a plain copy of the launching register: logic, a mux or a second register drives it, and that can glitch (`assign irq_o = en & pend;` in front of a 2-flop synchronizer; registering `irq_o` gives `n_flop`). `via` is that process's qualified name (`timer.assign@230`) |
+  | `no_synchronizer` | no second register stage follows the capture (a single flop, or the net is not registered at all) |
+  | `unknown` | the walk reached a process without register-transfer facts (an IR built before #190, or VHDL with no hint), so no verdict can be given; rebuild, or read the RTL |
+
+  The reason is part of the grouping key, so the occurrences merged into one
+  entry share it.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
   defines, both branches of every `` `ifdef `` on an undefined name are kept,
   and the declarations of the non-selected branch carry `conditional` (their
@@ -123,7 +139,7 @@ graphml|gexf|json`).
     ten different clocks, is one entry per crossing, and adding a top adds
     occurrences, not entries. Occurrences are merged only when they agree on
     signal, driver and reader process, relative domains and instance paths
-    inside the scope, synchronizer verdict, `conditional` mark and SDC verdict;
+    inside the scope, synchronizer verdict (or `why`), `conditional` mark and SDC verdict;
     `confidence` is the lowest of them. A crossing outside every per-instance
     module keeps its absolute domain names and `scope: null`. Likewise each
     `domains` entry is one clock-net **declaration** (`qualified_name`
@@ -132,7 +148,8 @@ graphml|gexf|json`).
   - **A scoped entry lists the real clocks it connects (#196).** The relative
     names say nothing about which clocks drive the module, so a scoped entry
     also has `clock_pairs`: each distinct pair the occurrences resolve to,
-    named by declaration, with its occurrence count, most frequent first —
+    named by declaration, with its occurrence count — pairs that occur under a
+    configured `[build].top` first (as for `instances`), then most frequent first —
     e.g. `{"soc_top.cpu_gated_clk -> soc_top.core_clk": 12,
     "soc_top.core_clk -> soc_top.cpu_gated_clk": 8, ...}` for `cdc_gray_fifo`'s
     `wr_gray_q`. A clock is named relative to the top: by the net it is in the

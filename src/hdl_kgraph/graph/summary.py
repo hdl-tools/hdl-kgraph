@@ -184,8 +184,9 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     times, and a FIFO used by ten testbenches ten times under ten clock names.
     Occurrences are merged when they are the same crossing of the design — the
     same signal, driver and reader process, the same domain pair, the same
-    synchronizer verdict (kind / stages / evidence), the same ``conditional``
-    mark and the same SDC verdict — and differ only in *where* they occur.
+    synchronizer verdict (kind / stages / evidence, or the reason for none,
+    #203), the same ``conditional`` mark and the same SDC verdict — and differ
+    only in *where* they occur.
 
     The domain pair of a per-instance crossing is named relative to its
     ``scope``, the module it occurs in (:class:`hdl_kgraph.graph.clocks.CrossingSites`):
@@ -200,11 +201,15 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     uses (:func:`_listed_uses`, #197); ``instances_truncated: true`` is added
     when any use was left out. A scoped entry also has ``clock_pairs`` (#196):
     the distinct clocks its scope-relative domains resolve to, named by
-    declaration, each with its occurrence count, most frequent first —
+    declaration, each with its occurrence count, configured-top pairs first,
+    then most frequent —
     ``{"soc_top.cpu_gated_clk -> soc_top.core_clk": 12}`` — at most
     :data:`MAX_CLOCK_PAIRS` (``clock_pairs_truncated: true`` when more).
     ``confidence`` and the synchronizer's confidence are the lowest among the
-    occurrences.
+    occurrences. An entry with ``synchronizer: null`` also has ``why``, the
+    reason (:class:`hdl_kgraph.graph.synchronizers.Unsynchronized`) and, for
+    ``logic_before_sync``, ``via``: the qualified name of the process
+    between the launching register and the crossing (``timer.assign@230``).
     """
     groups: dict[str, list[dict[str, Any]]] = {}
     for s in suspects:
@@ -230,6 +235,7 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                 where,
                 s["declared_safe"],
                 None if sync is None else [sync["kind"], sync["stages"], sync["evidence"]],
+                s.get("unsynchronized"),
                 s.get("conditional"),
             ]
         )
@@ -256,6 +262,15 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
             "confidence": min(m["confidence"] for m in members),
             "declared_safe": first["declared_safe"],
             "synchronizer": sync,
+        }
+        # Why there is no synchronizer (#203), on null entries only: terse
+        # keys, ``via`` only when a process is named.
+        unsync = first.get("unsynchronized")
+        if unsync is not None:
+            entry["why"] = unsync["reason"]
+            if unsync.get("via") is not None:
+                entry["via"] = unsync["via"]
+        entry |= {
             "conditional": first.get("conditional"),
             "occurrence_count": len(members),
             "instances": instances,
@@ -291,18 +306,28 @@ MAX_CLOCK_PAIRS = 4
 
 
 def _clock_pairs(members: list[dict[str, Any]]) -> list[tuple[str, str, int]]:
-    """The distinct declared clock pairs of a scoped entry's occurrences (#196),
-    most frequent first. A clock is named by its net in the module the top
-    instantiates (:meth:`hdl_kgraph.graph.clocks.CrossingSites.placement`), so
-    one design under several tops adds occurrences, not pairs."""
+    """The distinct declared clock pairs of a scoped entry's occurrences (#196).
+
+    A clock is named by its net in the module the top instantiates
+    (:meth:`hdl_kgraph.graph.clocks.CrossingSites.placement`), so one design
+    under several tops adds occurrences, not pairs. Pairs that occur under a
+    configured top (``[build].top``) come first, as in :func:`_listed_uses`
+    (#204), so testbench-only pairs cannot push a pair of the configured
+    design out of the capped list; then most frequent first. With no
+    configured top the order is by count alone.
+    """
     counts: dict[tuple[str, str], int] = {}
+    configured: set[tuple[str, str]] = set()
     for m in members:
         place = m.get("placement")
         if place is None:
             continue
         pair = (place["clocks"][0], place["clocks"][1])
         counts[pair] = counts.get(pair, 0) + 1
-    return [(d, r, n) for (d, r), n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+        if place["configured"]:
+            configured.add(pair)
+    ranked = sorted(counts.items(), key=lambda kv: (kv[0] not in configured, -kv[1], kv[0]))
+    return [(d, r, n) for (d, r), n in ranked]
 
 
 def _listed_uses(members: list[dict[str, Any]]) -> tuple[list[str], bool]:

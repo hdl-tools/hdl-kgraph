@@ -247,7 +247,9 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
     another. Each is classified (#190): ``sync=<kind>/<stages>@<confidence>``
     names a recognized synchronizer (n_flop, gray, handshake), ``UNSYNCHRONIZED``
     marks none or an unsafe one (multi_bit_n_flop: a bus synchronized bit by
-    bit); unsynchronized crossings are listed first. Review each finding (this
+    bit), with the reason for none (#203): ``UNSYNCHRONIZED(logic_before_sync:
+    <driving process>)``, ``logic_in_chain``, ``no_synchronizer`` or
+    ``unknown``; unsynchronized crossings are listed first. Review each finding (this
     is a report, not a gate; the exit code is always 0).
 
     One line per distinct crossing (#193): a crossing inside a module analysed
@@ -351,12 +353,19 @@ def _branch_label(suspect: dict[str, Any]) -> str:
 
 
 def _sync_label(suspect: dict[str, Any]) -> str:
-    """``sync=gray/2@0.8``, or ``UNSYNCHRONIZED`` (#190)."""
+    """``sync=gray/2@0.8``, or ``UNSYNCHRONIZED`` with its kind or reason
+    (#190, #203): ``UNSYNCHRONIZED(logic_before_sync: timer.assign@230)``."""
     sync = suspect.get("synchronizer")
     if sync is None and "synchronizer" not in suspect:
         return ""  # a summary written before #190
-    if sync is None or is_unsynchronized(sync):
-        return "UNSYNCHRONIZED" + (f" ({sync['kind']})" if sync else "")
+    if sync is None:
+        reason = suspect.get("why")
+        if reason is None:
+            return "UNSYNCHRONIZED"  # a summary written before #203
+        via = suspect.get("via")
+        return f"UNSYNCHRONIZED({reason}" + (f": {via})" if via else ")")
+    if is_unsynchronized(sync):
+        return f"UNSYNCHRONIZED ({sync['kind']})"
     stages = "" if sync["stages"] is None else f"/{sync['stages']}"
     hint = "" if sync["evidence"] == "structure" else f" [{sync['evidence']}]"
     return f"sync={sync['kind']}{stages}@{sync['confidence']:.1f}{hint}"

@@ -119,6 +119,16 @@ and every `update` that finds a change. No table, column or IR encoding
 changed, and the facts both read (`net_aliases`, `cond_generate`) date from
 #198. `SCHEMA_VERSION` stays put; rebuild once to refresh `subsystems`.
 
+### Unsynchronized reasons need no bump (#203)
+
+#203 added optional keys to the stored `clock_domains` entries whose
+`synchronizer` is `null` (`why`, and `via` naming a process).
+They are derived from the pass-1 facts #190 already records; no table, column
+or IR encoding changed. A summary from an older build only lacks the keys:
+`query cdc` then prints a bare `UNSYNCHRONIZED`, as before. An older IR blob
+without transfer facts yields the `unknown` reason, never a synchronizer.
+`SCHEMA_VERSION` stays put; rebuild once for the reasons.
+
 ## IR-codec compatibility
 
 The per-file pass-1 IR blobs (`file_irs.ir`) cannot be `ALTER`ed — if their

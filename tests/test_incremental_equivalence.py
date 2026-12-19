@@ -915,3 +915,40 @@ def test_incremental_matches_full_clock_pairs(
     incremental = _clock_summary(tmp_path)
     run_build(tmp_path, options=options)
     assert incremental == _clock_summary(tmp_path)
+
+
+# -- #203: the reason a crossing is unsynchronized survives update -------------
+
+
+def _edit_register_irq(p: Path) -> None:
+    _replace(
+        p, "reason.sv", "assign irq_o = en & pend;", "always_ff @(posedge clk) irq_o <= en & pend;"
+    )
+
+
+def _edit_glitchy_irq(p: Path) -> None:
+    _replace(p, "reason.sv", "assign irq_o = en & pend;", "assign irq_o = en | pend;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "why"),
+    [
+        (_edit_register_irq, None),
+        (_edit_glitchy_irq, "logic_before_sync"),
+        (_edit_unrelated, "logic_before_sync"),
+    ],
+    ids=["register-irq", "change-logic", "unrelated"],
+)
+def test_incremental_matches_full_unsync_reason(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], why: str | None
+) -> None:
+    shutil.copy(fixtures_dir / "cdc_unsync_reason.sv", tmp_path / "reason.sv")
+    shutil.copy(fixtures_dir / "sync_negative.sv", tmp_path / "negative.sv")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    entries = json.loads(incremental or "{}")["cdc_suspects"]
+    assert {e["signal_name"]: e.get("why") for e in entries}["irq_o"] == why
