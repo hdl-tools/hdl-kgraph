@@ -144,3 +144,40 @@ def test_watch_loop_without_on_error_propagates() -> None:
     clock = count(step=0.2)
     with pytest.raises(RuntimeError, match="boom"):
         watch_loop(events, boom, quiet_s=0.3, clock=lambda: next(clock) * 1.0, max_batches=1)
+
+
+def test_watch_sees_an_edit_made_during_the_initial_sync(tmp_path) -> None:
+    """The observer starts before the initial sync, so an edit made while the
+    sync runs or reports (here: from the report callback itself) is seen.
+    Before, the observer started only after the initial report, and such an
+    edit was lost (the cause of a flaky ``real_observer_smoke`` on CI)."""
+    pytest.importorskip("watchdog")
+    import contextlib
+    import threading
+
+    from hdl_kgraph.pipeline import run_build
+    from hdl_kgraph.watch import run_watch
+
+    (tmp_path / "a.sv").write_text("module a;\nendmodule\n")
+    run_build(tmp_path)
+    reports = []
+    done = threading.Event()
+
+    def on_report(report) -> None:
+        reports.append(report)
+        if len(reports) == 1:
+            (tmp_path / "a.sv").write_text("module a2;\nendmodule\n")
+        else:
+            done.set()
+            raise KeyboardInterrupt
+
+    def runner() -> None:
+        with contextlib.suppress(KeyboardInterrupt):
+            run_watch(tmp_path, quiet_s=0.05, on_report=on_report)
+
+    thread = threading.Thread(target=runner, daemon=True)
+    thread.start()
+    done.wait(timeout=10)
+    thread.join(timeout=10)
+    assert len(reports) >= 2
+    assert reports[1].reparsed == {"a.sv": "changed"}

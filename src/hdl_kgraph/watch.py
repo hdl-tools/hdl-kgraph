@@ -135,16 +135,20 @@ def run_watch(
     def do_update(_batch: set[str]) -> None:
         on_report(run_update(root, db_path, options, progress=progress, tick=tick))
 
-    try:
-        do_update(set())  # initial sync (full build if no database yet)
-    except Exception as exc:
-        if on_error is None:
-            raise
-        on_error(exc)
+    # Start watching before the initial sync, so an edit made while it runs
+    # (or right after its report) is queued, not lost: it only costs one
+    # more update, which re-hashes the tree. The sync's own writes land
+    # under .hdl-kgraph/ and are ignored.
     observer = Observer()
     observer.schedule(_Handler(), str(base), recursive=True)
     observer.start()
     try:
+        try:
+            do_update(set())  # initial sync (full build if no database yet)
+        except Exception as exc:
+            if on_error is None:
+                raise
+            on_error(exc)
         watch_loop(events, do_update, quiet_s=quiet_s, on_error=on_error)
     finally:
         observer.stop()

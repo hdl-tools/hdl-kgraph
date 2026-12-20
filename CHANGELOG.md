@@ -431,6 +431,12 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`watch` could miss an edit made during its initial sync.** `run_watch`
+  started the filesystem observer only after the initial `update` had run
+  and reported, so a file saved in that window produced no event and the
+  graph stayed stale until the next edit. The observer now starts first;
+  such an edit costs one more update. This was also the cause of an
+  intermittent CI failure in `test_watch_loop_real_observer_smoke`.
 - **Bounded incremental update with an empty dirty set (#243).** The
   memory-bounded re-link selected the prior "dirty" nodes with
   `file IN (...)`, and for an empty set fell back to `file IN ('')`, which
