@@ -692,6 +692,29 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **SDC object query flags are not object names (#309).** `[get_nets
+  -quiet a_q]` gave the objects `-quiet` and `a_q`, so each such query
+  stored `-quiet` on its constraint, listed it in `unmatched_names` and
+  warned `SDC set_false_path object '-quiet' (c.sdc:3) matches no net;
+  it waives nothing` (an unnamed `create_clock [get_ports -quiet clk]`
+  was even named `-quiet`). The query's `-quiet`, `-verbose`,
+  `-hierarchical` / `-hier`, `-nocase` and `-include_generated_clocks`
+  (the XDC `-group [get_clocks -include_generated_clocks clk]` idiom reads
+  the named clock only, not those generated from it) are now dropped where it is
+  parsed, so clock objects and sources, false-path, case-analysis,
+  delay, multicycle and clock-group objects, `clock_objects` and the
+  one-edge `rise_*` / `fall_*` lists all see the plain names. Any other
+  flag (`-filter`, `-regexp`, `-of_objects`, ...) changes what matches in a way not
+  modelled: the command is not read, with one warning per file (`c.sdc:
+  2 SDC command(s) with an object query option not modelled (-filter,
+  -of_objects; line 5, 6); they constrain nothing`), instead of reading
+  the flag's value as a name. On the validation SoC no payload changes;
+  the two Nexys Video `set_max_delay -from/-to [get_clocks -of_objects
+  ...]` bounds (which no analysis reads) are no longer stored with the
+  objects `-of_objects` and `[get_pins ...]`, and are warned about.
+  NetworkX and SQL, `update` equals `build`; no schema change, no bump
+  (rebuild to re-read SDC files).
+
 - **SDC: a false path split into `-setup`/`-hold` or `-rise`/`-fall`
   commands waives like one plain command (#305).** Since #280 a
   `set_false_path` with only one of `-setup` / `-hold` (or `-rise` /

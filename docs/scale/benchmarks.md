@@ -2328,6 +2328,37 @@ Per task, median of 4 repetitions:
   suppressed with it, as on main; `dft_scan_mode` is listed without the
   SDC and, now, suppressed with it.
 
+  **SDC object query flags (#309).** Same build and benchmark, without
+  and with the in-use `pnr/sky130/soc/constraints/sky130_soc.sdc` added
+  at the root of a scratch copy; "main" is 7ec4c71 (#305 merged; fb13233
+  gave the same figures).
+  The SoC's `-quiet` queries are all inside existence guards, which
+  already dropped `-quiet`, so no payload changes: every count, list and
+  `unmatched_names` entry is identical to main's in all four runs, and
+  no CONSTRAINS edge changes. The two Nexys Video bounds
+  `set_max_delay -datapath_only ... -from $nv_cpu -to $nv_sys` (and the
+  reverse; `fpga/nexys_video/nexys_video_cdc.xdc` lines 37-38,
+  `$nv_sys` being `[get_clocks -of_objects [get_pins u_mmcm/CLKOUT0]]`) were stored with the objects
+  `-of_objects` and `[get_pins u_mmcm/CLKOUT1]`; they are now not read
+  (2 TIMING_CONSTRAINT nodes and their DECLARES edges fewer) and the file
+  warns `2 SDC command(s) with an object query option not modelled
+  (-of_objects; line 37, 38); they constrain nothing`. No analysis reads
+  `set_max_delay`.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC · sky130 SDC | 1 191 / 312 · 771 / 212 ; 467 / 292 · 299 / 200 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 724 · 472 | same |
+  | `cdc_group_count` / unsynchronized, no SDC · sky130 SDC | 253 / 115 · 193 / 89 ; 134 / 112 · 98 / 85 | same |
+  | `rdc_count` / `rdc_suppressed_count`, sky130 SDC | 15 / – · 15 / – ; 15 / 34 · 15 / 34 | same |
+  | `unmatched_name_count`, no SDC ; sky130 SDC | – ; 1 · 1 (`rst_n_i`) | same |
+  | nodes / edges, no SDC ; sky130 SDC | 12 052 / 31 433 · 11 902 / 30 313 ; 12 086 / 31 746 · 11 936 / 30 626 | 12 050 / 31 431 · 11 900 / 30 311 ; 12 084 / 31 744 · 11 934 / 30 624 |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 431 · 29 386 | same |
+
+  `ext_irq`, `timer_irq`, `soft_rst_q` and `dft_scan_mode` are listed in
+  all four runs; `sw_rst_n` is listed without the SDC and suppressed with
+  it, as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

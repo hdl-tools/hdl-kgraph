@@ -3348,3 +3348,50 @@ def test_incremental_matches_full_split_false_path(
     assert incremental == _clock_summary(tmp_path)
     payload = json.loads(incremental or "{}")
     assert len(payload.get("cdc_suspects", [])) == listed
+
+
+# -- #309: get_* query flags ---------------------------------------------------
+
+
+def _flags_known(p: Path) -> None:
+    # The query loses its -filter / -of_objects: the commands are read.
+    _replace(p, "c.sdc", "-filter {NAME =~ a_q}", "-hierarchical a_q")
+    _replace(p, "c.sdc", "-of_objects [get_nets d]", "-quiet d")
+
+
+def _flags_unknown(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_nets -hierarchical -quiet a_q]", "[get_nets -regexp a_.]")
+
+
+def _rename_a_q(p: Path) -> None:
+    # The net the -quiet query names is gone.
+    _replace(p, "top.sv", "a_q", "b_q")
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit", "listed"),
+    [
+        ("unknown.sdc", _flags_known, 0),
+        ("quiet.sdc", _flags_unknown, 2),
+        ("quiet.sdc", _rename_a_q, 2),
+        ("quiet.sdc", _edit_unrelated, 0),
+    ],
+    ids=["known", "unknown", "rename", "unrelated"],
+)
+def test_incremental_matches_full_sdc_query_flags(
+    tmp_path: Path, fixtures_dir: Path, sdc: str, edit: Callable[[Path], None], listed: int
+) -> None:
+    """#309: update == build when a query's flags, or the net it names,
+    change."""
+    src = fixtures_dir / "sdc_query_flags"
+    shutil.copy(src / "qtop.sv", tmp_path / "top.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, f"query-flags-{sdc}")
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert payload["cdc_suspect_count"] == listed
+    assert not [r for r in payload.get("unmatched_names", ()) if r["name"].startswith("-")]
