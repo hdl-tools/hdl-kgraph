@@ -44,6 +44,7 @@ def _build(
     *,
     same_clock: list[list[str]] | None = None,
     sdc: str | None = None,
+    async_groups: str = "synchronized",
 ) -> dict:
     """Build *sv* under *root*; the stored payload, checked against the
     NetworkX oracle and the SQL fallback (which reads the groups from the
@@ -52,12 +53,14 @@ def _build(
     (root / "design.sv").write_text((fixtures_dir / sv).read_text())
     if sdc is not None:
         (root / "clocks.sdc").write_text(sdc)
-    options = BuildOptions(same_clock=clocks.same_clock_groups(same_clock or []))
+    options = BuildOptions(
+        same_clock=clocks.same_clock_groups(same_clock or []), async_groups=async_groups
+    )
     run_build(root, options=options)
     db = default_db_path(root)
     payload = json.loads(SqliteStore(db).load_summary("clock_domains") or "{}")
     graph, _f, _m = SqliteStore(db).load()
-    assert payload == summary.clock_summary(graph, (), (), options.same_clock)
+    assert payload == summary.clock_summary(graph, (), (), options.same_clock, async_groups)
     with SqliteStore(db)._connect() as conn:
         assert clock_summary_sql(conn) == payload  # NetworkX / SQL parity
     return payload
@@ -163,12 +166,22 @@ def test_an_sdc_declaration_keeps_precedence(tmp_path: Path, fixtures_dir: Path)
         "create_clock -name aux -period 7 [get_ports aux_clk_i]\n"
         "set_clock_groups -asynchronous -group {ck} -group {aux}\n"
     )
-    before = _build(tmp_path / "before", fixtures_dir, sdc=sdc)
-    after = _build(tmp_path / "after", fixtures_dir, sdc=sdc, same_clock=[["clk_i", "aux_clk_i"]])
+    same = [["clk_i", "aux_clk_i"]]
+    before = _build(tmp_path / "before", fixtures_dir, sdc=sdc, async_groups="all")
+    after = _build(tmp_path / "after", fixtures_dir, sdc=sdc, same_clock=same, async_groups="all")
     assert before["cdc_suppressed_count"] >= 1
     assert after["cdc_suppressed"] == before["cdc_suppressed"]
     assert after["cdc_suspects"] == before["cdc_suspects"]
     assert "same_clock_suppressed_count" not in after
+    # By default (#276) the clock groups declare safe only the synchronized
+    # crossings; the unsynchronized ones they flag are left to `same_clock`.
+    before = _build(tmp_path / "before2", fixtures_dir, sdc=sdc)
+    after = _build(tmp_path / "after2", fixtures_dir, sdc=sdc, same_clock=same)
+    flagged = [s for s in before["cdc_suspects"] if s.get("declared_async")]
+    assert flagged
+    assert after["cdc_suppressed"] == before["cdc_suppressed"]
+    assert not [s for s in after["cdc_suspects"] if s.get("declared_async")]
+    assert after["same_clock_suppressed_count"] >= sum(s["occurrence_count"] for s in flagged)
 
 
 # -- per instance path ---------------------------------------------------------

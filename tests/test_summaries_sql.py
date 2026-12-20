@@ -166,6 +166,10 @@ _FIXTURE_SETS = [
     # pass 1 cannot evaluate (left out).
     ["sdc_tcl_expansion/gtop.sv", "sdc_tcl_expansion/expand.sdc"],
     ["sdc_tcl_expansion/gtop.sv", "sdc_tcl_expansion/optional.sdc"],
+    # #276: unsynchronized crossings between asynchronous clock groups stay
+    # listed (`declared_async`), CDC and RDC.
+    ["async_groups/async_groups.sv", "async_groups/async_groups.sdc"],
+    ["rdc_sync/sdc_top.sv", "rdc_sync/sdc_top.sdc"],
     # #227: crossings into a gate enable and an AND-OR mux select at depth,
     # and a `?:` mux select the cap still cuts (`clock_capped_count`), next to
     # the #216 gated clocks and the #213 depth fixture.

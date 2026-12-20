@@ -149,9 +149,13 @@ def test_set_clock_groups_suppresses_cdc_suspect(fixtures_dir) -> None:
     assert [s.signal_name for s in baseline] == ["data_a"]
     assert baseline[0].declared_safe is False
 
-    suspects = clocks.cdc_suspects(build_graph([sv, parse_sdc(fixtures_dir, "sdc/two_clock.sdc")]))
+    g = build_graph([sv, parse_sdc(fixtures_dir, "sdc/two_clock.sdc")])
+    suspects = clocks.cdc_report(g, async_groups="all")[0]
     assert [s.signal_name for s in suspects] == ["data_a"]
     assert suspects[0].declared_safe is True  # set_clock_groups -asynchronous covers it
+    # By default (#276) the unsynchronized crossing stays listed, flagged.
+    (default,) = clocks.cdc_suspects(g)
+    assert (default.declared_safe, default.declared_async) == (False, True)
 
 
 _CREATE_CLOCKS = (
@@ -173,33 +177,43 @@ def test_false_path_suppression_is_directional(fixtures_dir) -> None:
         Path("fwd.sdc"),
         _CREATE_CLOCKS + "set_false_path -from [get_clocks clk_a] -to [get_clocks clk_b]\n",
     )
-    fwd_suspects = clocks.cdc_suspects(build_graph([sv, forward]))
+    fwd_suspects = clocks.cdc_report(build_graph([sv, forward]), async_groups="all")[0]
     assert [s.signal_name for s in fwd_suspects] == ["data_a"]
     assert fwd_suspects[0].declared_safe is True
+    # A clock-to-clock false path is domain-level, like clock groups (#276).
+    (default,) = clocks.cdc_suspects(build_graph([sv, forward]))
+    assert (default.declared_safe, default.declared_async) == (False, True)
 
     reverse = SdcParser().parse(
         Path("rev.sdc"),
         _CREATE_CLOCKS + "set_false_path -from [get_clocks clk_b] -to [get_clocks clk_a]\n",
     )
-    rev_suspects = clocks.cdc_suspects(build_graph([sv, reverse]))
+    rev_suspects = clocks.cdc_report(build_graph([sv, reverse]), async_groups="all")[0]
     assert [s.signal_name for s in rev_suspects] == ["data_a"]
     assert rev_suspects[0].declared_safe is False  # reverse exception does not cover clk_a -> clk_b
+    assert rev_suspects[0].declared_async is False
 
 
 def test_bare_clock_groups_async_suppresses_all(fixtures_dir) -> None:
     """``set_clock_groups -asynchronous`` with no -group marks all clocks async."""
     sv = parse_sv(fixtures_dir, "two_clock_cdc.sv")
     sdc = SdcParser().parse(Path("bare.sdc"), _CREATE_CLOCKS + "set_clock_groups -asynchronous\n")
-    suspects = clocks.cdc_suspects(build_graph([sv, sdc]))
+    suspects = clocks.cdc_report(build_graph([sv, sdc]), async_groups="all")[0]
     assert [s.signal_name for s in suspects] == ["data_a"]
     assert suspects[0].declared_safe is True
+    assert clocks.cdc_suspects(build_graph([sv, sdc]))[0].declared_async is True
 
 
 def test_clock_summary_partitions_suppressed(fixtures_dir) -> None:
     from hdl_kgraph.graph.summary import clock_summary
 
     sv = parse_sv(fixtures_dir, "two_clock_cdc.sv")
-    payload = clock_summary(build_graph([sv, parse_sdc(fixtures_dir, "sdc/two_clock.sdc")]))
+    g = build_graph([sv, parse_sdc(fixtures_dir, "sdc/two_clock.sdc")])
+    payload = clock_summary(g, async_groups="all")
     assert payload["cdc_suspect_count"] == 0  # the only crossing is declared safe
     assert payload["cdc_suppressed_count"] == 1
     assert payload["cdc_suppressed"][0]["signal_name"] == "data_a"
+    # By default (#276) it is unsynchronized, so it stays listed, flagged.
+    payload = clock_summary(g)
+    assert (payload["cdc_suspect_count"], payload["cdc_suppressed_count"]) == (1, 0)
+    assert payload["cdc_suspects"][0]["declared_async"] is True

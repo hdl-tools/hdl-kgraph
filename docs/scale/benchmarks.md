@@ -1864,6 +1864,50 @@ Per task, median of 4 repetitions:
   `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are
   listed as on main.
 
+  **Asynchronous clock groups keep unsynchronized crossings listed
+  (#276).** Same build and benchmark with the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root (it
+  declares `core_clk` and `cpu_clk` asynchronous, #270); "main" is a3c2797.
+  `[cdc] async_groups = "all"` (a scratch config passed with `--config`)
+  stores a `clock_domains` payload byte-identical to main's in both modes.
+
+  | no defines · `-D SYNTHESIS`, with the sky130 SDC | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 515 / 248 · 311 / 172 | 559 / 292 · 339 / 200 |
+  | `cdc_suppressed_count` | 676 · 460 | 632 · 432 |
+  | `cdc_group_count` / unsynchronized | 117 / 94 · 87 / 73 | 132 / 109 · 98 / 84 |
+  | entries with `declared_async` (occurrences) | – | 15 (44) · 11 (28) |
+  | `rdc_count` / `rdc_flop_count` | 10 / 39 · 10 / 38 | 12 / 39 · 12 / 38 |
+  | `rdc_suppressed_count` | 40 · 40 | 34 · 34 |
+  | clock-domains row, graph tokens (grep 22 160) | 28 990 · 27 979 | 29 622 · 28 560 |
+
+  Of main's 154 · 116 suppressed entries, 37 · 16 have no recognized
+  synchronizer (23 `logic_in_chain` and 14 `logic_before_sync` · 8 and 8).
+  With no defines, 16 of the 37 are `` `ifdef `` alternatives whose
+  selected branch synchronizes the crossing (not counted as
+  unsynchronized), so they stay suppressed. Of the other 21 · 16, the 15 ·
+  11 that only the clock groups cover return to `cdc_suspects` with
+  `declared_async: true` (11 `logic_in_chain` and 4 `logic_before_sync` ·
+  6 and 5): `ext_irq` and `timer_irq` (`soc_top` `core_clk ->
+  cpu_core_clk`, `logic_before_sync` via `interrupt_controller` /
+  `timer`), `stage0_d` in `rtl/soc/cdc/cdc_sync.sv:76`, `cpu_iso_clamp`
+  and the `cdc_gray_fifo` pointer nets (`clk_i -> u_soc.cpu_core_clk`, in
+  the ECP5 timing harness) and the harness's `soc_out`. All are listed
+  without the SDC too. The other 6 · 5 stay suppressed by an endpoint
+  `set_false_path`, a waiver: the Nexys wrapper's `spi_*` / `pwm_o` into
+  `clk_sys_i` (`set_false_path -to [get_ports spi_sclk_o]`, ...) and
+  `sw_rst_n` (`tck_i -> pin_test_clk`, `set_false_path -from [get_ports
+  rst_n_i]`, which reaches it through `dft_clk_switch`'s own `rst_n_i`
+  port: a `get_ports` endpoint matching a sub-module port is not yet said,
+  as #271 does for clock objects).
+  Two RDC entries (6 crossings) return marked `declared_async`, both
+  `logic_after_sync` into `u_soc.cpu_core_clk` (the ECP5 harness's reset
+  shift register, the Nexys wrapper's `cpu_rst_q` through `dft_rst_mux`),
+  as without the SDC. Without the SDC every payload is byte-identical to
+  main's. `ext_irq` and `timer_irq` are listed (`declared_async`),
+  `soft_rst_q` and `dft_scan_mode` stay listed (`soft_rst_q` in the RDC
+  list too), and `sw_rst_n` stays suppressed by its endpoint waiver.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

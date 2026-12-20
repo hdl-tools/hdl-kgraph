@@ -60,10 +60,11 @@ def _build(root: Path, options: BuildOptions | None = None) -> tuple[list[str], 
 
 
 def _crossings(payload: dict) -> list[tuple[str, str, str, bool]]:
-    """``(signal, driver domain, reader domain, declared safe)`` of every
-    reported and every SDC-suppressed crossing."""
+    """``(signal, driver domain, reader domain, covered by SDC)`` of every
+    reported and every SDC-suppressed crossing: a listed one is covered when
+    a domain-level declaration flags it ``declared_async`` (#276)."""
     return sorted(
-        (s["signal_name"], s["driver_domain"], s["reader_domain"], safe)
+        (s["signal_name"], s["driver_domain"], s["reader_domain"], safe or "declared_async" in s)
         for key, safe in (("cdc_suspects", False), ("cdc_suppressed", True))
         for s in payload.get(key, [])
     )

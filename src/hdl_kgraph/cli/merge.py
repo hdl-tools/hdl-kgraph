@@ -48,9 +48,9 @@ def _echo_merge_report(report: MergeReport) -> None:
     "config_path",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     default=None,
-    help="Take [build] top, [cdc] static and [cdc] same_clock from this "
+    help="Take [build] top, [cdc] static, same_clock and async_groups from this "
     "hdl-kgraph.toml instead of combining the ones the sources were built with "
-    "(a key the file omits is empty). Other keys are ignored.",
+    "(a key the file omits is empty, or its default). Other keys are ignored.",
 )
 def merge(
     sources: tuple[Path, ...], db_path: Path | None, on_conflict: str, config_path: Path | None
@@ -66,8 +66,9 @@ def merge(
 
         hdl-kgraph merge blockA.db blockB.db --db soc.db
 
-    The [build] top, [cdc] static and [cdc] same_clock settings of the sources
-    are combined (the union of each) unless --config gives them.
+    The [build] top, [cdc] static, same_clock and async_groups settings of the
+    sources are combined (the union of each; async_groups when they agree)
+    unless --config gives them.
     """
     if db_path is None:
         raise CliError("merge requires an output database: --db OUT")
@@ -85,6 +86,7 @@ def merge(
             top=list(config.top),
             static=list(config.cdc_static),
             same_clock=same_clock_groups(config.cdc_same_clock),
+            async_groups=config.cdc_async_groups,
         )
     renderer = _ProgressRenderer()
     try:

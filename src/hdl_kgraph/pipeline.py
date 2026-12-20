@@ -46,7 +46,7 @@ from pathlib import Path
 
 import networkx as nx
 
-from hdl_kgraph.config import BuildOptions
+from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS, BuildOptions
 from hdl_kgraph.discovery import (
     DEFAULT_MAX_FILE_SIZE_KB,
     DiscoveredFile,
@@ -344,6 +344,13 @@ def same_clock_meta(options: BuildOptions) -> str:
     from hdl_kgraph.graph.clocks import same_clock_groups
 
     return json.dumps(same_clock_groups(options.same_clock))
+
+
+def async_groups_meta(options: BuildOptions) -> str:
+    """The ``cdc_async_groups`` meta value of *options* (#276): its ``[cdc]
+    async_groups`` mode as a JSON string. Not part of :func:`options_hash`;
+    a change makes ``update`` recompute the summaries, like :func:`static_meta`."""
+    return json.dumps(options.async_groups)
 
 
 def unmatched_warnings(store: SqliteStore) -> list[str]:
@@ -764,6 +771,7 @@ def _refresh_summaries_and_counts_from_db(
     tops: Iterable[str] = (),
     static: Iterable[str] = (),
     same_clock: Iterable[Iterable[str]] = (),
+    async_groups: str = DEFAULT_ASYNC_GROUPS,
 ) -> None:
     """After a bounded-link scoped write, recompute the whole-design summaries
     out-of-core (M12.5 SQL scans) from the now-current DB and read back the graph
@@ -780,7 +788,7 @@ def _refresh_summaries_and_counts_from_db(
         store._check_version(conn)
         summaries = {
             "clock_domains": json.dumps(
-                clock_summary_sql(conn, list(tops), list(static), list(same_clock))
+                clock_summary_sql(conn, list(tops), list(static), list(same_clock), async_groups)
             ),
             "power_domains": json.dumps(power_summary_sql(conn)),
             "protocols": json.dumps(protocol_summary_sql(conn)),
@@ -1266,7 +1274,7 @@ def _execute(
         summaries = {
             name: json.dumps(p)
             for name, p in build_summaries(
-                graph, options.top, options.static, options.same_clock
+                graph, options.top, options.static, options.same_clock, options.async_groups
             ).items()
         }
     opts_hash = options_hash(base, options, inputs)
@@ -1303,7 +1311,12 @@ def _execute(
             # Now the DB reflects the delta: recompute the whole-design summaries
             # out-of-core (M12.5 SQL scans) and read the graph counts back.
             _refresh_summaries_and_counts_from_db(
-                store, report, options.top, options.static, options.same_clock
+                store,
+                report,
+                options.top,
+                options.static,
+                options.same_clock,
+                options.async_groups,
             )
     else:
         store.save(
@@ -1325,6 +1338,8 @@ def _execute(
     store.set_meta("cdc_static", static_meta(options))
     # The `[cdc] same_clock` groups (#248), likewise (see `same_clock_meta`).
     store.set_meta("cdc_same_clock", same_clock_meta(options))
+    # The `[cdc] async_groups` mode (#276), likewise (see `async_groups_meta`).
+    store.set_meta("cdc_async_groups", async_groups_meta(options))
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
     report.persist_s = time.perf_counter() - _t_persist
@@ -1498,27 +1513,37 @@ def run_update(
     # no node or edge, only the whole-design summaries. With file changes the
     # incremental path below recomputes them with the new list; without, they
     # are recomputed here from the database (the SQL-native scans).
-    # The `[cdc] same_clock` groups (#248) likewise.
-    cdc_changed = meta.get("cdc_static", "[]") != static_meta(options) or meta.get(
-        "cdc_same_clock", "[]"
-    ) != same_clock_meta(options)
+    # The `[cdc] same_clock` groups (#248) and `async_groups` mode (#276)
+    # likewise; a database without the mode key was built with the default.
+    cdc_changed = (
+        meta.get("cdc_static", "[]") != static_meta(options)
+        or meta.get("cdc_same_clock", "[]") != same_clock_meta(options)
+        or meta.get("cdc_async_groups", json.dumps(DEFAULT_ASYNC_GROUPS))
+        != async_groups_meta(options)
+    )
     if not changes and not cdc_changed:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
         return report
     if not changes:
         if progress is not None:
-            progress("recomputing summaries ([cdc] static or same_clock changed)")
+            progress("recomputing summaries ([cdc] static, same_clock or async_groups changed)")
         # Every stored unit is reused as is.
         units = store.unit_count()
         report.build = BuildReport(
             root=root, db_path=db_path, parsed_files=units, reused_files=units
         )
         _refresh_summaries_and_counts_from_db(
-            store, report.build, options.top, options.static, options.same_clock
+            store,
+            report.build,
+            options.top,
+            options.static,
+            options.same_clock,
+            options.async_groups,
         )
         store.set_meta("cdc_static", static_meta(options))
         store.set_meta("cdc_same_clock", same_clock_meta(options))
+        store.set_meta("cdc_async_groups", async_groups_meta(options))
         report.build.warnings = [*options.warnings, *unmatched_warnings(store)]
         report.elapsed_s = time.perf_counter() - started
         return report

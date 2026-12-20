@@ -482,7 +482,8 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             f"{s['signal_name']:24} {s['driver_domain']} -> {s['reader_domain']}{scope}"
             f"  read by {readers.get(s['reader_id'], s['reader_id'])}{where}"
             f"  {location}  confidence={s['confidence']:.1f}  {_sync_label(s)}"
-            f"{_branch_label(s)}"
+            f"{_branch_label(s)}" + ("  [SDC: declared async]" if s.get("declared_async") else "")
+            # SDC declares the clocks asynchronous, yet no synchronizer (#276).
         )
         if s.get("clock_pairs"):
             # The real clocks a scoped crossing connects, by declaration (#196).
@@ -552,6 +553,8 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
             resets += f" (+{e['reset_count'] - len(e['resets'])} more)"
         path = f"depth {e['depth']}" + (f" via {e['via']}" if e.get("via") else "")
         mark = " AMBIGUOUS(multi-clock)" if e.get("ambiguous") else ""
+        if e.get("declared_async"):  # SDC declares the clocks asynchronous (#276)
+            mark += " [SDC: declared async]"
         click.echo(
             f"UNSYNCHRONIZED({e['why']}){mark}  "
             f"{', '.join(e['launch_domains'])} -> {', '.join(e['reset_domains'])}"

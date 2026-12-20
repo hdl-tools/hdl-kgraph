@@ -109,10 +109,14 @@ Two analyses consume this (the M5 synergy):
   top the constrained net lives in (a block testbench's own clock does not
   count against it); a root whose collapse stays unresolved (`degraded`)
   backs nothing.
-- **CDC suppression.** A crossing covered by `set_clock_groups -asynchronous`
-  (cross-group clock pair) or `set_false_path` is flagged `declared_safe`; the
-  `clock_domains`/`cdc` report partitions these out of the active suspect list
-  and reports a `cdc_suppressed_count`.
+- **CDC suppression.** A crossing covered by a net/endpoint `set_false_path`,
+  or by `set_clock_groups -asynchronous` (cross-group clock pair) or a
+  clock-to-clock `set_false_path` when it has a recognized synchronizer
+  (#276, `clocks.sdc_verdict`; `[cdc] async_groups = "all"` drops that
+  condition), is flagged `declared_safe`; the `clock_domains`/`cdc` report
+  partitions these out of the active suspect list and reports a
+  `cdc_suppressed_count`. An unsynchronized crossing the domain-level
+  declaration covers stays listed with `declared_async: true`.
 
 Because both are cross-file/design-wide, `update` re-links an SDC-bearing
 design fully (still re-parsing only changed files), like cocotb/VHDL.

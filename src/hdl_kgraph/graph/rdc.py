@@ -59,10 +59,14 @@ asynchronous reset rather than per flop, and never counts in
   domains (#212) counts in each of them; a launcher and a flop on exactly
   the same clocks are not paired, and an entry involving such a process is
   marked ``ambiguous`` and counted (``rdc_ambiguous_count``).
-* **SDC exceptions (#238).** ``set_clock_groups -asynchronous`` (or
-  ``-logically_exclusive`` / ``-physically_exclusive``) and ``set_false_path``
-  declare crossings safe as in the CDC report (:func:`declared_safe`); they
-  are dropped and counted (``rdc_suppressed_count``).
+* **SDC exceptions (#238, #276).** A ``set_false_path`` on the reset net
+  declares its crossings safe: they are dropped and counted
+  (``rdc_suppressed_count``). ``set_clock_groups -asynchronous`` (or
+  ``-logically_exclusive`` / ``-physically_exclusive``) and a clock-to-clock
+  ``set_false_path`` only declare the clocks asynchronous: as in the CDC
+  report, an unsynchronized crossing between them stays listed, marked
+  ``declared_async`` (every reset-domain crossing is unsynchronized in its
+  reset domain), unless ``[cdc] async_groups = "all"`` (:func:`declared_safe`).
 * **Payload.** :func:`shape_rdc` lists one entry per reason and *reach*: the
   launching registers that reach exactly the same flops through the same
   resets are one entry, so a structure (a PLL model's lock registers, a
@@ -85,7 +89,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from hdl_kgraph.graph import clocks, synchronizers
@@ -115,6 +119,9 @@ class RdcCrossing:
     why: str
     #: The launcher or a flop is clocked by several domains (#212, #238).
     ambiguous: bool = False
+    #: An SDC domain-level declaration (``set_clock_groups`` or a clock-to-clock
+    #: ``set_false_path``) covers the crossing, which is still listed (#276).
+    declared_async: bool = False
 
 
 def rdc_view(
@@ -467,26 +474,28 @@ DeclaredSafe = tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]
 
 
 def declared_safe(
-    crossings: list[RdcCrossing], safe: DeclaredSafe
+    crossings: list[RdcCrossing],
+    safe: DeclaredSafe,
+    async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
 ) -> tuple[list[RdcCrossing], int]:
     """*crossings* without those an SDC constraint declares safe (#238), and
     how many (reset, launcher, domain pair) crossings that drops, by real ids.
 
-    As in the CDC report (M10): ``set_clock_groups -asynchronous`` (or
-    ``-exclusive``) suppresses a crossing between its groups both ways, a
-    clock-to-clock ``set_false_path -from A -to B`` only from A to B, and a
-    port or signal ``set_false_path`` endpoint every crossing on that net,
-    here the reset."""
-    async_pairs, false_path_pairs, false_path_roots = safe
-
-    def is_safe(c: RdcCrossing) -> bool:
-        return (
-            frozenset((c.launch_root, c.domain_root)) in async_pairs
-            or (c.launch_root, c.domain_root) in false_path_pairs
-            or c.reset in false_path_roots
+    As in the CDC report (M10, :func:`hdl_kgraph.graph.clocks.sdc_verdict`):
+    a port or signal ``set_false_path`` endpoint suppresses every crossing on
+    that net, here the reset. ``set_clock_groups -asynchronous`` (or
+    ``-exclusive``, between its groups both ways) and a clock-to-clock
+    ``set_false_path -from A -to B`` (only from A to B) declare the clocks
+    asynchronous: every reset-domain crossing is unsynchronized in its reset
+    domain by construction, so it is kept, marked ``declared_async`` (#276),
+    unless *async_groups* is ``"all"``, which suppresses it as before."""
+    kept: list[RdcCrossing] = []
+    for c in crossings:
+        is_safe, is_async = clocks.sdc_verdict(
+            safe, c.reset, c.launch_root, c.domain_root, True, async_groups
         )
-
-    kept = [c for c in crossings if not is_safe(c)]
+        if not is_safe:
+            kept.append(replace(c, declared_async=True) if is_async else c)
     return kept, static_hidden(kept, crossings)
 
 
@@ -550,28 +559,32 @@ def shape_rdc(
     ``launcher_instance_count`` (:func:`_instances`); ``rdc_ambiguous_count`` (such
     entries) and ``rdc_suppressed_count`` (the (reset, launcher, domain pair)
     crossings an SDC ``set_false_path`` / ``set_clock_groups`` declares safe,
-    :func:`declared_safe`)."""
+    :func:`declared_safe`). #276 appends an entry's ``declared_async``
+    (``true``: an SDC domain-level declaration covers it, which no longer
+    suppresses a reset-domain crossing), present only when true."""
     hidden = {"rdc_static_suppressed_count": static_hidden} if static_hidden else {}
     tail = {"rdc_suppressed_count": suppressed} if suppressed else {}
     base = clocks.base_id
-    per_launcher: dict[tuple[str, str, bool], list[RdcCrossing]] = defaultdict(list)
+    per_launcher: dict[tuple[str, str, bool, bool], list[RdcCrossing]] = defaultdict(list)
     for c in crossings:
-        per_launcher[(base(c.launcher), c.why, c.ambiguous)].append(c)
+        per_launcher[(base(c.launcher), c.why, c.ambiguous, c.declared_async)].append(c)
     if not per_launcher:
         return hidden | tail
     # (why, ambiguous, reach) -> launchers; reach = the (reset, flops) pairs, by real id.
     Reach = frozenset[tuple[str, frozenset[str]]]
-    groups: dict[tuple[str, bool, Reach], list[str]] = defaultdict(list)
-    for (launcher, why, odd), members in sorted(per_launcher.items()):
+    groups: dict[tuple[str, bool, bool, Reach], list[str]] = defaultdict(list)
+    for (launcher, why, odd, declared), members in sorted(per_launcher.items()):
         reach: dict[str, set[str]] = defaultdict(set)
         for c in members:
             reach[base(c.reset)].update(base(p) for p in c.flops)
         key = frozenset((r, frozenset(f)) for r, f in reach.items())
-        groups[(why, odd, key)].append(launcher)
+        groups[(why, odd, declared, key)].append(launcher)
     every: set[str] = set()
     rows: list[dict[str, Any]] = []
-    for (why, odd, reach_key), launchers in groups.items():
-        members = [c for launcher in launchers for c in per_launcher[(launcher, why, odd)]]
+    for (why, odd, declared, reach_key), launchers in groups.items():
+        members = [
+            c for launcher in launchers for c in per_launcher[(launcher, why, odd, declared)]
+        ]
         flops = {f for _r, fs in reach_key for f in fs}
         every |= flops
         resets = sorted({qual_of(r) for r, _fs in reach_key})
@@ -595,6 +608,7 @@ def shape_rdc(
                 **({"via": via} if via else {}),
                 **({"ambiguous": True} if odd else {}),
                 **_instances(members, qual_of, name_of),
+                **({"declared_async": True} if declared else {}),
             }
         )
     rows.sort(
@@ -603,6 +617,7 @@ def shape_rdc(
             r["launchers"],
             r["resets"],
             r.get("ambiguous", False),
+            r.get("declared_async", False),
         )
     )
     listed, omitted = _select(rows)
@@ -670,6 +685,7 @@ def graph_rdc_keys(
     name_of: Callable[[str], str],
     static_nets: Iterable[str] | Mapping[str, str] | None = None,
     same_clock_nets: list[list[clocks.SameClockNet]] | None = None,
+    async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
 ) -> dict[str, Any]:
     """The RDC payload keys over a materialised graph (the NetworkX oracle);
     *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_values`),
@@ -732,6 +748,7 @@ def graph_rdc_keys(
         tops_of=tops_of,
         static_nets=static_nets or (),
         same_clock_nets=same_clock_nets or [],
+        async_groups=async_groups,
     )
 
 
@@ -748,6 +765,7 @@ def finish_rdc(
     static_nets: Iterable[str] | Mapping[str, str] = (),
     names_prefetch: Callable[[list[RdcCrossing]], None] = lambda _c: None,
     same_clock_nets: list[list[clocks.SameClockNet]] | None = None,
+    async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
 ) -> dict[str, Any]:
     """The RDC payload keys from the analysed facts; shared by both builders.
 
@@ -770,10 +788,10 @@ def finish_rdc(
     def run(ties: Iterable[str] | Mapping[str, str]) -> list[RdcCrossing]:
         return rdc_crossings(index, async_resets, view, facts, prefetch, tops_of, ties, sync_resets)
 
-    found, suppressed = declared_safe(run(static_nets), safe)
+    found, suppressed = declared_safe(run(static_nets), safe, async_groups)
     hidden = 0
     if static_nets:
-        hidden = static_hidden(found, declared_safe(run(()), safe)[0])
+        hidden = static_hidden(found, declared_safe(run(()), safe, async_groups)[0])
     same_hidden = 0
     if same_clock_nets:
         classes, _per_group = clocks.same_clock_classes(same_clock_nets, view, name_of)

@@ -93,6 +93,11 @@ static = ["u_dft_ctrl/scan_mode_o"]   # get_nets patterns (see analyses.md)
 same_clock = [["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]]
 # a static or same_clock name (or an SDC set_case_analysis object) that
 # matches no net is a build warning, never silently ignored (#254)
+# what SDC set_clock_groups and clock-to-clock set_false_path suppress (#276):
+# "synchronized" (default) only the crossings with a recognized synchronizer,
+# the unsynchronized ones stay listed with declared_async: true; "all" every
+# one, as before #276. A set_false_path on a net or pin suppresses either way
+async_groups = "synchronized"
 
 [[lint.waivers]]         # acknowledge a known lint finding (see analyses.md)
 check  = "open-port"

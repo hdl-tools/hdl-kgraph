@@ -30,13 +30,20 @@ def _build(tmp_path: Path, fixtures_dir: Path, sdc: str | None, text: str | None
 
 
 def _verdicts(db: Path) -> dict[tuple[str, str | None], bool]:
-    """``(signal, reader instance) -> declared_safe`` of every NetworkX suspect,
-    after checking the SQL clock summary lists the same split."""
+    """``(signal, reader instance) -> covered by an SDC declaration`` of every
+    NetworkX suspect (``declared_safe``, or ``declared_async``: a domain-level
+    declaration over an unsynchronized crossing, #276), after checking the
+    SQL clock summary lists the same split."""
     g, _f, _m = SqliteStore(db).load()
-    out = {(s.signal_name, s.reader_instance): s.declared_safe for s in clocks.cdc_suspects(g)}
+    suspects = clocks.cdc_suspects(g)
+    out = {
+        (s.signal_name, s.reader_instance): s.declared_safe or s.declared_async for s in suspects
+    }
     payload = json.loads(SqliteStore(db).load_summary("clock_domains") or "{}")
     listed = {e["signal_name"] for e in payload.get("cdc_suspects", [])}
-    assert listed == {sig for (sig, _i), safe in out.items() if not safe}
+    assert listed == {s.signal_name for s in suspects if not s.declared_safe}
+    flagged = {e["signal_name"] for e in payload.get("cdc_suspects", []) if e.get("declared_async")}
+    assert flagged == {s.signal_name for s in suspects if s.declared_async}
     return out
 
 

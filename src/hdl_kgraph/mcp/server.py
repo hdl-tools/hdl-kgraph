@@ -460,7 +460,10 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         per group (`"a -> b: logic_in_chain": 12`). Keys holding their
         default are left out: absent `scope` / `conditional` mean `null`,
         `declared_safe` / `collapsed` `false`, `instance_count` / `instances`
-        `0` / `[]`, `aliases` `[clock]`.
+        `0` / `[]`, `aliases` `[clock]`. `declared_async: true` (#276) marks a
+        listed crossing between clocks SDC declares asynchronous
+        (`set_clock_groups`, clock-to-clock `set_false_path`) that has no
+        recognized synchronizer: only synchronized ones are suppressed.
         A summary from an older build has no `synchronizer` keys: treat every
         suspect as unsynchronized until `hdl-kgraph update` refreshes it."""
         return ctx.run(lambda q: q.clock_domains())
