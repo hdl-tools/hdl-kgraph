@@ -2101,8 +2101,65 @@ def graph_case_decls(g: nx.MultiDiGraph) -> list[CaseDecl]:
     )
 
 
-#: The order :func:`unmatched_names` lists its sources in (#254).
-UNMATCHED_SOURCES = ("static", "same_clock", "set_case_analysis", "sdc_same_clock")
+#: One object an SDC clock is defined on (#264): ``(clock name, pattern,
+#: file, line)``, whether or not pass 2 resolved it.
+ClockDecl = tuple[str, str, str, int]
+
+
+def clock_decls(clocks: Iterable[tuple[str, Mapping[str, Any], str, int]]) -> list[ClockDecl]:
+    """The :data:`ClockDecl` of each ``(CLOCK name, attrs, file, line)``: one
+    per net object of its own (the ``objects`` attr the SDC pass 1 records,
+    #264) — every ``create_clock`` and ``create_generated_clock``, whatever
+    its ratio. Shared by both builders."""
+    out: list[ClockDecl] = []
+    for name, attrs, file, line in clocks:
+        out.extend((name, str(p), file, line) for p in attrs.get("objects") or () if p)
+    return sorted(set(out))
+
+
+def graph_clock_decls(g: nx.MultiDiGraph) -> list[ClockDecl]:
+    """:func:`clock_decls` over a materialised graph."""
+    return clock_decls(
+        (
+            str(data["name"]),
+            data["attrs"],
+            str(data.get("file") or ""),
+            int(data["line_span"][0]),
+        )
+        for _node, data in g.nodes(data=True)
+        if data["kind"] is NodeKind.CLOCK
+    )
+
+
+def clock_object_misses(
+    decls: Iterable[ClockDecl],
+    checked: Iterable[Iterable[str]],
+    nets_named: Callable[[str, bool], Iterable[str]],
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+) -> list[ClockDecl]:
+    """The SDC clock objects (*decls*) that match no net (#264), resolved
+    like a ``[cdc] same_clock`` member (:func:`same_clock_nets`: the leaf by
+    name or glob, a hierarchical path from the leaf up, an ambiguous bare
+    name only on a top-level unit). Pass 2 resolves a clock's object by its
+    leaf name alone, so a typo in an instance path still lands on some net
+    and the clock would otherwise be taken at its word. An object already
+    a member of a *checked* same-clock group (the #250 generated clocks and
+    the configured groups, named under those sources) is skipped. Shared by
+    both builders."""
+    seen = {static_pattern(m) for group in checked for m in group}
+    todo = [d for d in decls if static_pattern(d[1]) not in seen]
+    if not todo:
+        return []
+    misses: list[tuple[int, str]] = []
+    same_clock_nets([[d[1]] for d in todo], nets_named, hierarchy, name_of, tops, misses)
+    return [todo[i] for i, _text in misses]
+
+
+#: The order :func:`unmatched_names` lists its sources in (#254; ``sdc_clock``
+#: #264).
+UNMATCHED_SOURCES = ("static", "same_clock", "set_case_analysis", "sdc_same_clock", "sdc_clock")
 
 #: Cap on the ``unmatched_names`` the clock payload lists (#254);
 #: ``unmatched_name_count`` stays exact.
@@ -2116,6 +2173,7 @@ def unmatched_names(
     groups: SameClock,
     sdc_groups: SameClock,
     misses: Iterable[tuple[int, str]],
+    clock_misses: Iterable[ClockDecl] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -2126,7 +2184,9 @@ def unmatched_names(
     :func:`same_clock_nets` over ``[*groups, *sdc_groups]``). Each entry is
     ``{source, name}``, plus ``group`` (the declared group) for the
     same-clock sources and ``file`` / ``line`` for ``set_case_analysis``.
-    Shared by both builders."""
+    Each SDC clock object in *clock_misses* (:func:`clock_object_misses`,
+    #264) is a ``sdc_clock`` entry with its ``clock`` and ``file`` /
+    ``line``. Shared by both builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
     def add(source: str, name: str, **extra: Any) -> None:
@@ -2144,6 +2204,8 @@ def unmatched_names(
             add("same_clock", text, group=groups[i])
         else:
             add("sdc_same_clock", text, group=sdc_groups[i - len(groups)])
+    for clock, pattern, file, line in clock_misses:
+        add("sdc_clock", pattern, clock=clock, file=file, line=line)
     return [rows[k] for k in sorted(rows)]
 
 
@@ -2178,9 +2240,12 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             lines.append(
                 f"SDC set_case_analysis target {name!r} ({where}) matches no net; it ties nothing"
             )
-        else:
+        elif source == "sdc_same_clock":
             group = ", ".join(row.get("group", []))
             lines.append(f"SDC generated-clock object {name!r} matches no net (group: {group})")
+        else:
+            where = f"{row.get('file')}:{row.get('line')}"
+            lines.append(f"SDC clock {row.get('clock')!r} object {name!r} ({where}) matches no net")
     more = int(payload.get("unmatched_name_count", len(rows))) - len(rows)
     if more > 0:
         lines.append(
@@ -3534,8 +3599,16 @@ def cdc_report(
         if groups or sdc_groups
         else {}
     )
+    clock_misses = clock_object_misses(
+        graph_clock_decls(g),
+        [*groups, *sdc_groups],
+        graph_nets_named(g),
+        lambda: GraphHierarchy(g),
+        name_of,
+        tops,
+    )
     index.unmatched = unmatched_names(
-        static, graph_case_decls(g), matched, groups, sdc_groups, misses
+        static, graph_case_decls(g), matched, groups, sdc_groups, misses, clock_misses
     )
     suspects: list[CdcSuspect] = []
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):

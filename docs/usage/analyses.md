@@ -513,7 +513,39 @@ graphml|gexf|json`).
   alone (no re-parse) or in the `.sdc`. A #250 generated clock's own
   object that matches nothing makes no group at all (pass 2 keeps no
   edge for it), so only its `-source` objects, and own objects that
-  resolve but are dropped by the path or top rule, are named.
+  resolve but are dropped by the path or top rule, are named there.
+  Since #264 every SDC clock's own objects are checked the same way —
+  each `create_clock` and every `create_generated_clock`, whatever its
+  ratio (`-divide_by 2 [get_pins u_nodiv/clk_o]`, with no `u_nodiv`):
+  pass 2 resolves a clock's object by its leaf name alone, so a typo in an
+  instance path still landed on some net, and a port typo left a clock on
+  nothing, both without a word. Each is a `sdc_clock` entry, last in the
+  source order, with `clock` (the clock's name) and `file` / `line`, and
+  the warning reads `SDC clock 'div_clk' object 'u_nodiv/clk_o'
+  (clocks.sdc:7) matches no net`. An object a same-clock group already
+  names (#250 or `[cdc] same_clock`) is named once, under that group. A
+  clock on a black-box primitive's pin (`[get_pins u_mmcm/CLKOUT0]`) is
+  named too: no net of the graph carries it.
+- **SDC inside Tcl control flow (#264).** Constraint files are Tcl; the
+  SDC pass 1 runs literal `set`, and since #264 also `foreach` over a
+  braced list, a `[list ...]`, or a variable holding one (`set pins [list
+  u_dft/scan_mode_o]; foreach x $pins { set_case_analysis 0 [get_pins $x]
+  }` ties the net exactly like the plain command), `lappend` of literals,
+  and `if` / `elseif` / `else` whose condition compares literals,
+  variables and `[llength ...]` of such a list (`== != < > <= >= eq ne`,
+  `!`, `&&`, `||`). Nothing else is evaluated: an object query
+  (`get_cells -hierarchical -quiet -filter ...`) has no value here, so a
+  condition on one, a loop over one, and the bodies of `while`, `for`,
+  `proc`, `switch`, `catch` or `eval` are not run — and not guessed. Their
+  constraint commands (`create_clock`, `create_generated_clock`,
+  `set_false_path`, `set_case_analysis`, ...) are counted instead, and the
+  build prints one warning per file, with the preprocessor warnings
+  (`build -v`, `status --errors`): `c.sdc: 1 SDC constraint command(s)
+  inside Tcl control flow not evaluated (line 8); they constrain nothing`.
+  A variable such a body sets is forgotten, so a later use of it is not
+  guessed either. Before #264, a one-line body was skipped silently and
+  the lines of a multi-line body were read as top-level commands, with
+  their loop variable unset and both `if` branches at once.
 - **Worked example: a PLL stub and its reference clock (#251).** The
   validation SoC's PLL subsystem, cut down (the fixture
   `tests/fixtures/same_clock_pll/pll_stub_soc.sv` has this shape, and a
