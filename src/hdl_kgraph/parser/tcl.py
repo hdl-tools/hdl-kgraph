@@ -459,6 +459,26 @@ def _as_word(item: str) -> str:
     return item if _is_query(item) else _brace(item)
 
 
+#: ``set_false_path`` flag pairs that each restrict it to one half of what a
+#: plain one covers (#280): ``-setup`` / ``-hold`` (one timing check) and
+#: ``-rise`` / ``-fall`` (one data transition). With exactly one flag of a
+#: pair the other half is still timed, so the command is no waiver; with
+#: both (or neither) it is a full false path.
+_FALSE_PATH_HALVES = (("check", "-setup", "-hold"), ("transition", "-rise", "-fall"))
+
+
+def _false_path_halves(words: list[str]) -> dict[str, str]:
+    """The half a ``set_false_path`` covers (#280), per flag pair of
+    :data:`_FALSE_PATH_HALVES`: ``{"check": "hold"}`` for ``-hold`` alone.
+    Empty for a full false path."""
+    out: dict[str, str] = {}
+    for key, *flags in _FALSE_PATH_HALVES:
+        given = [flag for flag in flags if flag in words[1:]]
+        if len(given) == 1:
+            out[key] = given[0][1:]
+    return out
+
+
 def _strip_word(word: str) -> str:
     """A Tcl word without its one level of ``{}`` or ``""`` grouping."""
     if len(word) >= 2 and word[0] + word[-1] in ("{}", '""'):
@@ -1123,9 +1143,12 @@ class SdcParser(_TclConstraintParser):
         """Walk the file's commands, dispatching clocks/constraints and tracking
         ``set`` vars; simple ``foreach`` / ``if`` are evaluated (#264)."""
         used_ids: set[str] = set()
+        half_false_paths: set[int] = set()
 
         def emit(line: int, words: list[str]) -> None:
             command = words[0]
+            if command == "set_false_path" and _false_path_halves(words):
+                half_false_paths.add(line)
             if command in ("create_clock", "create_generated_clock"):
                 self._clock(ir, relpath, file_id, used_ids, command, words, line)
             else:
@@ -1152,6 +1175,12 @@ class SdcParser(_TclConstraintParser):
                 f"{relpath}: {len(script.unevaluated)} SDC constraint command(s) with an "
                 f"argument not evaluated ({{*}}, [list ...] or an unknown variable; line "
                 f"{_lines(script.unevaluated)}); they constrain nothing"
+            )
+        if half_false_paths:
+            ir.warnings.append(
+                f"{relpath}: {len(half_false_paths)} set_false_path command(s) with only "
+                f"one of -setup/-hold or -rise/-fall (line {_lines(half_false_paths)}); "
+                "the other check is still timed, so they waive no crossing"
             )
         for line, dropped in sorted(script.partial.items()):
             ir.warnings.append(
@@ -1244,6 +1273,10 @@ class SdcParser(_TclConstraintParser):
         """Emit a TIMING_CONSTRAINT node for a ``set_*`` exception/delay and its -from/-to refs."""
         set_type = command[len("set_") :]
         attrs: dict[str, object] = {"set_type": set_type}
+        if command == "set_false_path":
+            # ``-hold`` / ``-setup`` / ``-rise`` / ``-fall`` alone (#280):
+            # present only then, so a full false path stores what it did.
+            attrs.update(_false_path_halves(words))
         node = self._new_node(
             ir,
             relpath,

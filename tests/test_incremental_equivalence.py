@@ -2790,3 +2790,47 @@ def test_incremental_matches_full_async_groups(
     assert {s["signal_name"] for s in payload["cdc_suspects"] if s.get("declared_async")} == (
         flagged
     )
+
+
+# -- #280: set_false_path -setup / -hold alone waives nothing -----------------
+
+
+def _edit_half_to_full(p: Path) -> None:
+    # The hold-only through false path gains -setup: a_q is waived now.
+    _replace(p, "c.sdc", "-hold -through", "-hold -setup -through")
+
+
+def _edit_full_to_half(p: Path) -> None:
+    # The full clock false path loses -setup: c_q is no longer declared async.
+    _replace(p, "c.sdc", "-hold -setup -from", "-hold -from")
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit", "listed"),
+    [
+        ("half.sdc", _edit_half_to_full, {"b_q": False, "c_q": False}),
+        ("full.sdc", _edit_full_to_half, {"c_q": False}),
+        ("half.sdc", _edit_unrelated, {"a_q": False, "b_q": False, "c_q": False}),
+    ],
+    ids=["half-to-full", "full-to-half", "unrelated"],
+)
+def test_incremental_matches_full_half_false_path(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sdc: str,
+    edit: Callable[[Path], None],
+    listed: dict[str, bool],
+) -> None:
+    src = fixtures_dir / "sdc_half_false_path"
+    shutil.copy(src / "hfp.sv", tmp_path / "hfp.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {s["signal_name"]: s.get("declared_async", False) for s in payload["cdc_suspects"]} == (
+        listed
+    )
