@@ -1197,6 +1197,36 @@ def _clock_port_refs(conn: sqlite3.Connection) -> list[clocks.PortRef]:
     )
 
 
+def _constraint_objects(
+    conn: sqlite3.Connection,
+) -> tuple[list[clocks.ConstraintRow], list[clocks.ConstraintEdge]]:
+    """The checked timing constraints (#281) and their CONSTRAINS edges,
+    mirroring :func:`hdl_kgraph.graph.clocks.graph_constraint_objects`."""
+    rows: list[clocks.ConstraintRow] = []
+    for tc_id, attrs_json, file, line in conn.execute(
+        "SELECT id, attrs, file, line_start FROM nodes WHERE kind = ? "
+        "AND json_extract(attrs, '$.set_type') IN ('case_analysis', 'false_path')",
+        (NodeKind.TIMING_CONSTRAINT.value,),
+    ).fetchall():
+        attrs = json.loads(attrs_json) if attrs_json else {}
+        if clocks.constraint_command(attrs):
+            rows.append((str(tc_id), attrs, str(file or ""), int(line)))
+    if not rows:
+        return [], []
+    ids = {r[0] for r in rows}
+    edges: list[clocks.ConstraintEdge] = [
+        (str(src), str(query or ""), str(pattern or ""), str(dst), NodeKind(dkind))
+        for src, query, pattern, dst, dkind in conn.execute(
+            "SELECT e.src, json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern'), "
+            "e.dst, dn.kind FROM edges e JOIN nodes sn ON sn.id = e.src "
+            "JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND sn.kind = ?",
+            (EdgeKind.CONSTRAINS.value, NodeKind.TIMING_CONSTRAINT.value),
+        )
+        if src in ids
+    ]
+    return rows, edges
+
+
 def _cdc_suspects(
     conn: sqlite3.Connection,
     view: clocks.AliasView,
@@ -1290,17 +1320,35 @@ def _cdc_suspects(
         black_box,
         clock_ambiguous,
     )
+    objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
     port_notes = clocks.port_object_notes(
         _clock_port_refs(conn),
-        clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name),
+        objects,
         lambda: _SqlHierarchy(conn),
         names.name,
         tops,
         set(clock_misses),
     )
+    case_decls = _case_decls(conn)
+    constraints, constraint_edges = _constraint_objects(conn)
+    constraint_notes = clocks.port_object_notes(
+        clocks.constraint_port_refs(constraints, constraint_edges),
+        objects,
+        lambda: _SqlHierarchy(conn),
+        names.name,
+        tops,
+        clocks.case_misses(case_decls, matched),
+    )
+    path_misses = clocks.false_path_misses(
+        constraints,
+        constraint_edges,
+        objects,
+        _sql_black_box_constraint_objects(conn, black_box),
+        set(constraint_notes),
+    )
     index.unmatched = clocks.unmatched_names(
         static or [],
-        _case_decls(conn),
+        case_decls,
         matched,
         groups,
         sdc_groups,
@@ -1310,6 +1358,8 @@ def _cdc_suspects(
         group_ambiguous,
         clock_ambiguous,
         port_notes,
+        constraint_notes,
+        path_misses,
     )
 
     # A crossing between two domains of one `[cdc] same_clock` group (#248) is

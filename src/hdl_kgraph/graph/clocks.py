@@ -2665,8 +2665,120 @@ def port_object_notes(
     return out
 
 
+def constraint_command(attrs: Mapping[str, Any]) -> str:
+    """The SDC command of a TIMING_CONSTRAINT whose objects #281 checks:
+    ``"set_false_path"``, ``"set_case_analysis"`` for one that ties a net
+    (:func:`ties_net`), else ``""``."""
+    if attrs.get("set_type") == "false_path":
+        return "set_false_path"
+    return "set_case_analysis" if ties_net(attrs) else ""
+
+
+#: One checked timing constraint (#281): ``(constraint id, attrs, file,
+#: line)`` of a ``set_false_path`` or a net-tying ``set_case_analysis``.
+ConstraintRow = tuple[str, Mapping[str, Any], str, int]
+
+#: One CONSTRAINS edge of a :data:`ConstraintRow` (#281): ``(constraint id,
+#: query, pattern, target id, target kind)``.
+ConstraintEdge = tuple[str, str, str, str, NodeKind]
+
+
+def constraint_port_refs(
+    constraints: Iterable[ConstraintRow], edges: Iterable[ConstraintEdge]
+) -> list[PortRef]:
+    """The :data:`PortRef` of each ``get_ports`` object of a
+    ``set_false_path`` / ``set_case_analysis`` (#281) that pass 2 resolved to
+    a PORT, for :func:`port_object_notes`: its decl is ``(command, pattern,
+    file, line)``, shaped like a :data:`ClockDecl`. Shared by both
+    builders."""
+    rows = {
+        tc_id: (constraint_command(attrs), file, line) for tc_id, attrs, file, line in constraints
+    }
+    out: set[PortRef] = set()
+    for tc_id, query, pattern, target, kind in edges:
+        if tc_id in rows and query == "ports" and kind is NodeKind.PORT:
+            command, file, line = rows[tc_id]
+            out.add(((command, pattern, file, line), target))
+    return sorted(out)
+
+
+def false_path_misses(
+    constraints: Iterable[ConstraintRow],
+    edges: Iterable[ConstraintEdge],
+    objects: SdcObjects,
+    black_box: Iterable[tuple[str, str, str]] = (),
+    skip: Container[ClockDecl] = (),
+) -> list[ClockDecl]:
+    """The ``set_false_path`` objects that waive nothing (#281): a
+    ``-from`` / ``-to`` / ``-through`` pattern with no clock or cell match
+    whose PORT / SIGNAL matches name no net copy (:meth:`SdcObjects.roots`,
+    as :func:`_declared_safe_crossings` applies them), and that is not a
+    black-box pin bound to a net (#282, *black_box* as
+    :func:`black_box_constraint_objects` gives it). Each is ``("set_false_path",
+    pattern, file, line)``; those in *skip* (already said as a ``sdc_port``
+    entry) are left out. Shared by both builders."""
+    named: set[tuple[str, str]] = set()
+    for tc_id, query, pattern, target, kind in edges:
+        if kind in (NodeKind.PORT, NodeKind.SIGNAL):
+            if objects.roots(target, query, pattern):
+                named.add((tc_id, pattern))
+        else:  # a clock or a cell: not a net object, not checked here
+            named.add((tc_id, pattern))
+    for tc_id, pattern, net in black_box:
+        if objects.roots(net, BLACK_BOX_QUERY, pattern):
+            named.add((tc_id, pattern))
+    out: set[ClockDecl] = set()
+    for tc_id, attrs, file, line in constraints:
+        if attrs.get("set_type") != "false_path":
+            continue
+        for role in BLACK_BOX_CONSTRAINT_ROLES["false_path"]:
+            for pattern in attrs.get(role) or ():
+                decl = ("set_false_path", str(pattern), file, line)
+                if (tc_id, str(pattern)) not in named and decl not in skip:
+                    out.add(decl)
+    return sorted(out)
+
+
+def case_misses(decls: Iterable[CaseDecl], matched: Container[tuple[str, str]]) -> set[ClockDecl]:
+    """The ``set_case_analysis`` objects (*decls*) that kept no net in
+    :func:`case_analysis_ties` (*matched*), shaped like the decls of
+    :func:`constraint_port_refs`: already said as ``set_case_analysis``
+    entries, so :func:`port_object_notes` skips them (#281)."""
+    return {
+        ("set_case_analysis", pattern, file, line)
+        for tc_id, pattern, file, line in decls
+        if (tc_id, pattern) not in matched
+    }
+
+
+def graph_constraint_objects(
+    g: nx.MultiDiGraph,
+) -> tuple[list[ConstraintRow], list[ConstraintEdge]]:
+    """The checked timing constraints of *g* (:data:`ConstraintRow`, #281)
+    and their CONSTRAINS edges."""
+    rows: list[ConstraintRow] = []
+    edges: list[ConstraintEdge] = []
+    for node, data in g.nodes(data=True):
+        if data["kind"] is not NodeKind.TIMING_CONSTRAINT or not constraint_command(data["attrs"]):
+            continue
+        rows.append((node, data["attrs"], str(data.get("file") or ""), int(data["line_span"][0])))
+        for _, target, d in g.out_edges(node, data=True):
+            if d["kind"] is EdgeKind.CONSTRAINS:
+                attrs = d["attrs"]
+                edges.append(
+                    (
+                        node,
+                        str(attrs.get("query", "")),
+                        str(attrs.get("pattern", "")),
+                        target,
+                        g.nodes[target]["kind"],
+                    )
+                )
+    return rows, edges
+
+
 #: The order :func:`unmatched_names` lists its sources in (#254; ``sdc_clock``
-#: #264; ``sdc_port`` #271).
+#: #264; ``sdc_port`` #271; ``set_false_path`` #281).
 UNMATCHED_SOURCES = (
     "static",
     "same_clock",
@@ -2674,6 +2786,7 @@ UNMATCHED_SOURCES = (
     "sdc_same_clock",
     "sdc_clock",
     "sdc_port",
+    "set_false_path",
 )
 
 #: Cap on the units an ``unmatched_names`` entry lists in ``declared_in``
@@ -2697,6 +2810,8 @@ def unmatched_names(
     group_ambiguous: Mapping[tuple[int, str], list[str]] | None = None,
     clock_ambiguous: Mapping[ClockDecl, list[str]] | None = None,
     port_notes: Mapping[ClockDecl, PortNote] | None = None,
+    constraint_port_notes: Mapping[ClockDecl, PortNote] | None = None,
+    path_misses: Iterable[ClockDecl] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -2716,12 +2831,27 @@ def unmatched_names(
     :data:`MAX_DECLARED_IN`, plus ``declared_in_count`` past that), last.
     Each *port_notes* entry (:func:`port_object_notes`, #271) is a
     ``sdc_port`` entry with ``clock``, ``file`` / ``line`` and
-    ``declared_in``, plus ``ambiguous: true`` when it names no net. Shared by
-    both builders."""
+    ``declared_in``, plus ``ambiguous: true`` when it names no net. Each
+    *constraint_port_notes* entry (a ``set_false_path`` / ``set_case_analysis``
+    ``get_ports`` object, #281) is the same ``sdc_port`` entry without
+    ``clock``, with ``command`` (the SDC command) last. Each *path_misses*
+    entry (:func:`false_path_misses`, #281) is a ``set_false_path`` entry
+    with ``file`` / ``line``. Shared by both builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
-    def add(source: str, name: str, units: list[str] | None = None, **extra: Any) -> dict[str, Any]:
-        key = (UNMATCHED_SOURCES.index(source), name, *(repr(v) for v in extra.values()))
+    def add(
+        source: str,
+        name: str,
+        units: list[str] | None = None,
+        key_tail: tuple[str, ...] = (),
+        **extra: Any,
+    ) -> dict[str, Any]:
+        key = (
+            UNMATCHED_SOURCES.index(source),
+            name,
+            *(repr(v) for v in extra.values()),
+            *key_tail,
+        )
         row = {"source": source, "name": name, **extra}
         if units:
             row["declared_in"] = units[:MAX_DECLARED_IN]
@@ -2758,6 +2888,15 @@ def unmatched_names(
         row = add("sdc_port", pattern, units, clock=clock, file=file, line=line)
         if not named:
             row["ambiguous"] = True
+    for (command, pattern, file, line), (units, named) in sorted(
+        (constraint_port_notes or {}).items()
+    ):
+        row = add("sdc_port", pattern, units, (command,), file=file, line=line)
+        if not named:
+            row["ambiguous"] = True
+        row["command"] = command
+    for _command, pattern, file, line in path_misses:
+        add("set_false_path", pattern, file=file, line=line)
     return [rows[k] for k in sorted(rows)]
 
 
@@ -2828,10 +2967,17 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         elif source == "sdc_clock":
             where = f"{row.get('file')}:{row.get('line')}"
             lines.append(f"SDC clock {row.get('clock')!r} object {name!r} ({where}) {miss}{hint}")
+        elif source == "set_false_path":
+            where = f"{row.get('file')}:{row.get('line')}"
+            lines.append(f"SDC set_false_path object {name!r} ({where}) {miss}; it waives nothing")
         else:
             where = f"{row.get('file')}:{row.get('line')}"
+            # A false path's or case analysis's get_ports object (#281), else
+            # a clock's (#271).
+            command = row.get("command")
+            owner = f"SDC {command}" if command else f"SDC clock {row.get('clock')!r}"
             head = (
-                f"SDC clock {row.get('clock')!r} object {name!r} ({where}): get_ports matches "
+                f"{owner} object {name!r} ({where}): get_ports matches "
                 f"no top-level port, only {_port_owners(row)}"
             )
             if row.get("ambiguous"):
@@ -2840,7 +2986,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
                     f"(name one with get_pins <instance>/{name})"
                 )
             else:
-                lines.append(f"{head}; the clock is applied to it")
+                what = {"set_false_path": "false path", "set_case_analysis": "case analysis"}
+                lines.append(f"{head}; the {what.get(str(command), 'clock')} is applied to it")
     more = int(payload.get("unmatched_name_count", len(rows))) - len(rows)
     if more > 0:
         lines.append(
@@ -4266,17 +4413,35 @@ def cdc_report(
         black_box,
         clock_ambiguous,
     )
+    objects = SdcObjects(view, lambda: GraphHierarchy(g), name_of)
     port_notes = port_object_notes(
         graph_clock_port_refs(g),
-        SdcObjects(view, lambda: GraphHierarchy(g), name_of),
+        objects,
         lambda: GraphHierarchy(g),
         name_of,
         tops,
         set(clock_misses),
     )
+    case_decls_ = graph_case_decls(g)
+    constraints, constraint_edges = graph_constraint_objects(g)
+    constraint_notes = port_object_notes(
+        constraint_port_refs(constraints, constraint_edges),
+        objects,
+        lambda: GraphHierarchy(g),
+        name_of,
+        tops,
+        case_misses(case_decls_, matched),
+    )
+    path_misses = false_path_misses(
+        constraints,
+        constraint_edges,
+        objects,
+        graph_black_box_constraint_objects(g, black_box),
+        set(constraint_notes),
+    )
     index.unmatched = unmatched_names(
         static,
-        graph_case_decls(g),
+        case_decls_,
         matched,
         groups,
         sdc_groups,
@@ -4286,6 +4451,8 @@ def cdc_report(
         group_ambiguous,
         clock_ambiguous,
         port_notes,
+        constraint_notes,
+        path_misses,
     )
     suspects: list[CdcSuspect] = []
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):
