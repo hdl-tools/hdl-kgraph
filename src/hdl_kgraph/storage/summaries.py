@@ -955,6 +955,32 @@ def _case_analysis_refs(conn: sqlite3.Connection) -> list[clocks.CaseRef]:
     return refs
 
 
+def _sdc_same_clock(conn: sqlite3.Connection) -> clocks.SameClock:
+    """The groups SDC generated clocks declare (#250), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_sdc_same_clock`."""
+    items: list[tuple[dict[str, Any], list[str]]] = []
+    for clock_id, attrs_json in conn.execute(
+        "SELECT id, attrs FROM nodes WHERE kind = ? "
+        "AND COALESCE(json_extract(attrs, '$.generated'), 0)",
+        (NodeKind.CLOCK.value,),
+    ).fetchall():
+        attrs = json.loads(attrs_json) if attrs_json else {}
+        if not clocks.is_sdc_same_clock(attrs):
+            continue
+        targets = sorted(
+            {
+                str(pattern or "")
+                for (pattern,) in conn.execute(
+                    "SELECT json_extract(attrs, '$.pattern') FROM edges "
+                    "WHERE kind = ? AND src = ? AND json_extract(attrs, '$.role') = 'clock_source'",
+                    (EdgeKind.CONSTRAINS.value, clock_id),
+                )
+            }
+        )
+        items.append((attrs, targets))
+    return clocks.sdc_same_clock_groups(items)
+
+
 def _sql_nets_named(conn: sqlite3.Connection) -> Callable[[str, bool], list[str]]:
     """The ``nets_named`` lookup of :func:`hdl_kgraph.graph.clocks.config_case_refs`,
     mirroring :func:`hdl_kgraph.graph.clocks.graph_nets_named` (#237): an exact
@@ -1033,16 +1059,22 @@ def _cdc_suspects(
 
     sites = clocks.CrossingSites(view, names.qual, names.name, tops)
     groups = clocks.same_clock_groups(same_clock or [])
+    sdc_groups = clocks.merge_sdc_same_clock(groups, _sdc_same_clock(conn))
+    index.sdc_same_clock = sdc_groups
     classes = (
         clocks.apply_same_clock(
             index,
             clocks.same_clock_nets(
-                groups, _sql_nets_named(conn), lambda: _SqlHierarchy(conn), names.name, tops
+                [*groups, *sdc_groups],
+                _sql_nets_named(conn),
+                lambda: _SqlHierarchy(conn),
+                names.name,
+                tops,
             ),
             view,
             names.name,
         )
-        if groups
+        if groups or sdc_groups
         else {}
     )
 

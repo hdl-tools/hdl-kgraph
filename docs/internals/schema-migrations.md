@@ -248,6 +248,21 @@ what it was built with; `update` compares the row with the config and
 recomputes the summaries when they differ (not part of `options_hash`).
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
+### SDC generated-clock options need no bump (#250)
+
+#250 makes the SDC pass 1 keep more of a `create_generated_clock` on its
+CLOCK node: `sources` (the `-source` object patterns) and, only when given,
+`invert`, `edges`, `edge_shift`, `duty_cycle` and `combinational`. A
+clock's own object is no longer taken from an option's braced or bracketed
+value. No table, column, node or edge kind, or IR encoding changed: the new
+keys are optional attrs. An older IR blob of an `.sdc` file lacks
+`sources`, and its generated clocks then declare no group — the pre-#250
+behaviour, which can only list a crossing, never hide one. The groups are
+read from the graph when the summaries are computed, not stored, so they
+follow every `.sdc` edit `update` re-parses. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put; one full `build` picks the facts up for the
+constraint files `update` does not touch.
+
 ### Reset-domain crossings need no bump (#225)
 
 #225 adds optional keys to the stored `clock_domains` summary, appended

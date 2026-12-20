@@ -1542,6 +1542,44 @@ Per task, median of 4 repetitions:
   re-parse (7.3 s, the summaries recomputed out of core) and gives the
   full build's payload byte for byte.
 
+  **SDC generated clocks read as `same_clock` (#250).** Same build and
+  benchmark; "main" is bd3cab3 (#248 merged). The constraints in use have
+  no `create_generated_clock` (the stale `pnr/constraints/phase5_soc.sdc`
+  has one, under the excluded `pnr/**`), so the branch's stored payload is
+  byte-for-byte main's with no defines and with `-D SYNTHESIS`, and so is
+  the clock-domains row (19 496 · 18 649 graph tokens against grep's
+  22 160). Two scratch copies of the corpus show the effect (the clone is
+  untouched): **stale** adds that `phase5_soc.sdc` outside the excludes, as
+  it is; **demo** adds one line, `create_generated_clock -name core_clk
+  -source [get_ports clk_i] -divide_by 1 [get_nets u_pll_sub/core_clk]`.
+
+  | no defines · `-D SYNTHESIS` | main | branch | stale (main = branch) | demo, main | demo, branch |
+  |---|---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same | 1 175 / 296 · 763 / 204 | 1 191 / 312 · 771 / 212 | 1 160 / 293 · 756 / 201 |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same | 251 / 113 · 192 / 88 | 253 / 115 · 193 / 89 | 232 / 103 · 180 / 80 |
+  | `same_clock_suppressed_count` | – | – | – | – | 31 · 15 |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same | 4 / 22 · 4 / 22 | 15 / 141 · 15 / 143 | 16 / 141 · 16 / 143 |
+  | `rdc_same_clock_suppressed_count` | – | – | – | – | 7 · 7 |
+  | clock-domains row, graph tokens (grep 22 160) | 19 496 · 18 649 | same | 18 138 · 17 048 | 19 496 · 18 649 | 19 682 · 18 892 |
+
+  The stale file changes the counts through its other constraints (its
+  clocks and exceptions), identically on main and the branch: its
+  generated clock's target is a Tcl variable (`[lindex $_pll_buf_pin 0]`
+  inside an `if`), which the parser does not evaluate, so it declares no
+  group. In the demo the group `clk_i = u_pll_sub/core_clk` matches
+  `clk_i` and `u_soc.core_clk` (plus `clk0`, a clock-mux input standing
+  for a top's `clk_i`, with `-D SYNTHESIS`), like #248's configured group
+  without `clk_sys`, and `cdc_suspect_count + same_clock_suppressed_count`
+  is main's count in both modes. The RDC view regroups as under #248 (one
+  entry more, the same flops). Written on the PLL macro's pin instead
+  (`[get_pins u_pll/out_clk_o]`), the group matches only `clk_i` (and
+  `clk0` with `-D SYNTHESIS`) and hides nothing: the CDC view keeps `core_clk`, past the generate
+  `assign`, as the domain root, not the PLL output. `ext_irq`,
+  `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are among the
+  50 listed entries in every branch and demo run, and `soft_rst_q` stays
+  in the RDC list. The SQL fallback is byte-identical on the branch and
+  demo databases.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

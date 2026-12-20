@@ -2331,6 +2331,11 @@ class CdcIndex:
     #: crossings between two domains of one group, that would otherwise be
     #: listed (not SDC-declared safe), refined and classified like them.
     same_clock: list[Crossing] = field(default_factory=list)
+    #: The groups SDC generated clocks declare one clock with their source
+    #: (#250, :func:`sdc_same_clock_groups`), not already a configured group:
+    #: they follow the configured groups in :attr:`same_clock_nets` and
+    #: :attr:`same_clock_roots`.
+    sdc_same_clock: list[list[str]] = field(default_factory=list)
 
 
 def tied_values(view: AliasView, static_values: Mapping[str, str]) -> dict[str, str]:
@@ -3072,6 +3077,73 @@ def same_clock_groups(groups: Iterable[Iterable[str]]) -> SameClock:
 SameClockNet = tuple[str, tuple[str, ...]]
 
 
+#: ``create_generated_clock`` attrs (the SDC pass 1, ``parser.tcl``) that
+#: change a generated clock's waveform beyond a ratio (#250).
+SDC_WAVEFORM_ATTRS = ("invert", "edges", "edge_shift", "duty_cycle")
+
+
+def _ratio_is_one(value: object) -> bool:
+    try:
+        return float(str(value)) == 1.0
+    except ValueError:
+        return False
+
+
+def is_sdc_same_clock(attrs: Mapping[str, Any]) -> bool:
+    """Whether a CLOCK node's *attrs* are a ``create_generated_clock`` that is
+    its source's own clock (#250): ``-combinational``, or ``-divide_by 1`` /
+    ``-multiply_by 1``, with every ratio given 1 and no ``-invert``,
+    ``-edges``, ``-edge_shift`` or ``-duty_cycle``."""
+    if not attrs.get("generated") or any(k in attrs for k in SDC_WAVEFORM_ATTRS):
+        return False
+    ratios = [attrs[k] for k in ("divide_by", "multiply_by") if k in attrs]
+    if not all(map(_ratio_is_one, ratios)):
+        return False
+    return bool(ratios) or bool(attrs.get("combinational"))
+
+
+def sdc_same_clock_groups(clocks: Iterable[tuple[Mapping[str, Any], Iterable[str]]]) -> SameClock:
+    """The ``[cdc] same_clock`` groups SDC declares (#250), canonical
+    (:func:`same_clock_groups`), from each CLOCK node's ``(attrs, the
+    patterns of its own objects)``: a generated clock that is its source's
+    own clock (:func:`is_sdc_same_clock`) makes one group of its ``-source``
+    objects and its own, resolved like configured patterns. A clock with no
+    source or no object of its own makes none. Shared by both builders."""
+    groups: list[list[str]] = []
+    for attrs, targets in clocks:
+        if not is_sdc_same_clock(attrs):
+            continue
+        sources = [str(p) for p in attrs.get("sources") or ()]
+        own = [str(p) for p in targets if p]
+        if sources and own:
+            groups.append([*sources, *own])
+    return same_clock_groups(groups)
+
+
+def graph_sdc_same_clock(g: nx.MultiDiGraph) -> SameClock:
+    """:func:`sdc_same_clock_groups` over a materialised graph: a CLOCK
+    node's own objects are the patterns of its ``clock_source`` CONSTRAINS
+    edges."""
+    items: list[tuple[Mapping[str, Any], list[str]]] = []
+    for node, data in g.nodes(data=True):
+        if data["kind"] is not NodeKind.CLOCK or not is_sdc_same_clock(data["attrs"]):
+            continue
+        targets = sorted(
+            {
+                str(d["attrs"].get("pattern", ""))
+                for _s, _t, d in g.out_edges(node, data=True)
+                if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"].get("role") == "clock_source"
+            }
+        )
+        items.append((data["attrs"], targets))
+    return sdc_same_clock_groups(items)
+
+
+def merge_sdc_same_clock(groups: SameClock, sdc: SameClock) -> SameClock:
+    """The SDC-declared groups (#250) not already configured in *groups*."""
+    return [group for group in sdc if group not in groups]
+
+
 def same_clock_nets(
     groups: SameClock,
     nets_named: Callable[[str, bool], Iterable[str]],
@@ -3183,21 +3255,26 @@ def shape_same_clock(
     most :data:`MAX_SAME_CLOCK_GROUPS`), each ``{clocks, domain_count,
     domains}``: its patterns, how many clock domains (per instance path)
     they matched, and those domains as the CDC list names them (the first
-    :data:`MAX_SAME_CLOCK_DOMAINS`; absent when none). Shared by both
-    builders."""
+    :data:`MAX_SAME_CLOCK_DOMAINS`; absent when none). The configured
+    groups come first, then the ones SDC generated clocks declare
+    (:attr:`CdcIndex.sdc_same_clock`, #250), which alone carry
+    ``"source": "sdc"``. Shared by both builders."""
     out: dict[str, Any] = {}
     if index.same_clock:
         out["same_clock_suppressed_count"] = len(index.same_clock)
     if rdc_hidden:
         out["rdc_same_clock_suppressed_count"] = rdc_hidden
-    if groups:
+    every = [*groups, *index.sdc_same_clock]
+    if every:
         rows: list[dict[str, Any]] = []
-        for i, group in enumerate(groups):
+        for i, group in enumerate(every):
             roots = index.same_clock_roots[i] if i < len(index.same_clock_roots) else []
             names = sorted({display_name(r, name_of) for r in roots})
             row: dict[str, Any] = {"clocks": group, "domain_count": len(names)}
             if names:
                 row["domains"] = names[:MAX_SAME_CLOCK_DOMAINS]
+            if i >= len(groups):
+                row["source"] = "sdc"
             rows.append(row)
         out["same_clock_group_count"] = len(rows)
         out["same_clock"] = rows[:MAX_SAME_CLOCK_GROUPS]
@@ -3247,11 +3324,14 @@ def cdc_report(
     the ``[cdc] same_clock`` list (#248): a crossing between two domains of
     one group is not returned, unless declared safe; it is kept in
     :attr:`CdcIndex.same_clock` after the classification, so every other
-    crossing reads exactly as without the declaration.
+    crossing reads exactly as without the declaration. A generated clock SDC
+    declares its source's own clock (#250, :func:`graph_sdc_same_clock`) is
+    one more group (:attr:`CdcIndex.sdc_same_clock`).
     """
     tops = list(tops)
     static = list(static)
     groups = same_clock_groups(same_clock)
+    sdc_groups = merge_sdc_same_clock(groups, graph_sdc_same_clock(g))
     view = view or clock_view(g)
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(g, view.roots_of)
 
@@ -3305,14 +3385,21 @@ def cdc_report(
     syncs, unsyncs = synchronizers.classify_with_reasons(index, crossings, facts, base_id)
     branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     sites = CrossingSites(view, qual_of, name_of, tops)
+    index.sdc_same_clock = sdc_groups
     classes = (
         apply_same_clock(
             index,
-            same_clock_nets(groups, graph_nets_named(g), lambda: GraphHierarchy(g), name_of, tops),
+            same_clock_nets(
+                [*groups, *sdc_groups],
+                graph_nets_named(g),
+                lambda: GraphHierarchy(g),
+                name_of,
+                tops,
+            ),
             view,
             name_of,
         )
-        if groups
+        if groups or sdc_groups
         else {}
     )
     suspects: list[CdcSuspect] = []
@@ -3328,7 +3415,7 @@ def cdc_report(
             or sig in false_path_roots
         )
         if not declared_safe and one_clock(classes, root, reader_root):
-            index.same_clock.append(crossing)  # one declared clock (#248)
+            index.same_clock.append(crossing)  # one declared clock (#248, #250)
             continue
         suspects.append(
             CdcSuspect(
