@@ -2509,6 +2509,49 @@ def test_incremental_matches_full_sdc_object_ports(
     assert before != incremental
 
 
+def _edit_class_port_renamed(p: Path) -> None:
+    f = p / "design.sv"
+    f.write_text(f.read_text().replace("xa", "xc"))  # no longer matches x[ab]
+
+
+def _edit_clock_defined(p: Path) -> None:
+    _replace(
+        p,
+        "c.sdc",
+        "create_clock -name cb",
+        "create_clock -name nosuch -period 5\ncreate_clock -name cb",
+    )
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit"),
+    [("class.sdc", _edit_class_port_renamed), ("clock.sdc", _edit_clock_defined)],
+    ids=["class-rename", "clock-defined"],
+)
+def test_incremental_matches_full_sdc_object_names(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sdc: str,
+    edit: Callable[[Path], None],
+) -> None:
+    """#298: a get_ports character class, and a get_clocks false-path miss."""
+    shutil.copy(fixtures_dir / "sdc_object_names" / "names.sv", tmp_path / "design.sv")
+    shutil.copy(fixtures_dir / "sdc_object_names" / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    before = _clock_summary(tmp_path)
+    edit(tmp_path)
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert not report.up_to_date and report.build is not None
+    incremental = _clock_summary(tmp_path)
+    incremental_graph = _signature(_graph(tmp_path))
+    incremental_warnings = report.build.warnings + report.build.preproc_warnings
+    full = run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert incremental_graph == _signature(_graph(tmp_path))
+    assert incremental_warnings == full.warnings + full.preproc_warnings
+    assert before != incremental
+
+
 # -- #239: gate primitives, task outputs and subroutine bodies, on update ------
 
 
