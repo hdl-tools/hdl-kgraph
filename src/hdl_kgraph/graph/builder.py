@@ -86,7 +86,7 @@ from typing import Any
 
 import networkx as nx
 
-from hdl_kgraph.graph.clocks import apply_sdc_clock_evidence
+from hdl_kgraph.graph.clocks import apply_sdc_clock_evidence, drop_bit_select
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef, within_root
@@ -236,20 +236,18 @@ _CONSTRAINS_DEFAULT_KINDS = (NodeKind.PORT, NodeKind.SIGNAL, NodeKind.CLOCK, Nod
 
 def _pin_leaf(pattern: str) -> str:
     """Leaf signal/port name of a hierarchical pin path (``u_counter/count[0]``
-    → ``count``); a non-hierarchical name is returned unchanged."""
-    leaf = pattern.rsplit("/", 1)[-1]
-    return leaf.split("[", 1)[0]
+    → ``count``); a non-hierarchical name is its own leaf. A trailing bus
+    bit select is dropped, a glob character class (``u/x[ab]``) kept (#298)."""
+    return drop_bit_select(pattern.rsplit("/", 1)[-1])
 
 
 def _port_name(pattern: str) -> str:
     """The port name of a ``get_ports`` pattern: a trailing bus bit select
-    (``sw[*]``, ``led[3]``, as a Vivado XDC names the bits of a bus port) is
-    dropped, as :func:`_pin_leaf` drops it from a pin (#281); a pattern
-    without one is returned unchanged."""
-    head, bracket, _rest = pattern.partition("[")
-    if bracket and head and pattern.endswith("]") and pattern.count("[") == 1:
-        return head
-    return pattern
+    (``sw[*]``, ``led[3]``, ``bus[7:0]``, as a Vivado XDC names the bits of a
+    bus port) is dropped (#281); a glob character class (``x[ab]``, matching
+    ``xa`` / ``xb``) is kept (#298), and a pattern without either is
+    returned unchanged."""
+    return drop_bit_select(pattern)
 
 
 def _is_glob(pattern: str) -> bool:

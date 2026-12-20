@@ -337,6 +337,14 @@ _FIXTURE_SETS = [
     ["sdc_object_ports/sub_port.sv", "sdc_object_ports/fp_typo.sdc"],
     ["sdc_object_ports/sub_port_two.sv", "sdc_object_ports/fp_sub.sdc"],
     ["sdc_object_ports/bus.sv", "sdc_object_ports/bus.sdc"],
+    # #298: a bracket character class (get_ports / get_pins) is a glob, bit
+    # selects still name the bus, and get_clocks false-path objects that
+    # name no clock.
+    ["sdc_object_names/names.sv", "sdc_object_names/class.sdc"],
+    ["sdc_object_names/names.sv", "sdc_object_names/pins.sdc"],
+    ["sdc_object_names/names.sv", "sdc_object_names/nomatch.sdc"],
+    ["sdc_object_names/names.sv", "sdc_object_names/bits.sdc"],
+    ["sdc_object_names/names.sv", "sdc_object_names/clock.sdc"],
     # #252: reset synchronizers renamed by a plain assign (and the negatives:
     # a second driver, a renamed input port, a single stage), alone and next
     # to the #225 synchronizers and the #238 synchronous resets.

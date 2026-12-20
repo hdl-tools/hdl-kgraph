@@ -489,3 +489,16 @@ for every file. `update` keeps `build`'s result: it reads the stored
 `inline_source` and `task_calls` attrs, and when a re-parsed file changes
 the text (or the ambiguity) of a package task that a clean file's process
 looked up, it re-parses that file too, with its include dependents.
+
+### SDC object names need no bump (#298)
+
+#298 adds one optional attr in pass 1: `clock_objects` on a
+`set_false_path` `TIMING_CONSTRAINT`, the patterns of its `get_clocks`
+objects, present only when some are given. No table, column or IR
+encoding changes. It only words a false-path object that names nothing:
+an older IR blob lacks it, so a `get_clocks` miss stays a
+`set_false_path` entry without `query` and keeps the "matches no net"
+warning until the SDC file is re-parsed. The bit-select rule (#298) is
+pass 2's, applied on every link, so `update` picks it up for every
+CONSTRAINS ref it re-links; run one `build` to re-link the rest.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

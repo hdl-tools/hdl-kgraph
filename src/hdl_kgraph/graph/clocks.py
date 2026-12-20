@@ -131,6 +131,7 @@ Everything here is name-level and evidence-scored — no elaboration:
 from __future__ import annotations
 
 import fnmatch
+import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -1839,6 +1840,24 @@ BlackBoxConnection = tuple[str, str, str, str]
 BlackBoxPin = tuple[str, str, str]
 
 
+#: One or more trailing bus bit selects of an SDC object name (#298): a bit
+#: (``[3]``), every bit (``[*]``) or a range (``[7:0]``, spaces allowed).
+#: Any other bracket (``x[ab]``) is a glob character class, kept.
+_BIT_SELECT_RE = re.compile(r"(?:\[\s*(?:\d+\s*:\s*\d+|\d+|\*)\s*\])+$")
+
+
+def drop_bit_select(name: str) -> str:
+    """*name* less its trailing bus bit selects (``led[3]``, ``sw[*]``,
+    ``bus[7:0]``, ``mem[1][2]`` -> the bus name, #281/#298); a name that is
+    only a bit select, or ends in a glob character class (``x[ab]``), is
+    returned unchanged. What pass 2 resolves a ``get_ports`` pattern and a
+    ``get_pins`` / ``get_nets`` leaf by."""
+    match = _BIT_SELECT_RE.search(name)
+    if match is None or match.start() == 0:
+        return name
+    return name[: match.start()]
+
+
 def object_path(query: str, pattern: str) -> list[str]:
     """The instance path of an SDC object, as the unit declaring its net sees
     it: a ``get_pins`` / ``get_nets`` path less its leaf (``u0/src_q`` ->
@@ -1924,7 +1943,7 @@ class BlackBoxNets:
             return []
         if not self._cached:
             self._cached.append(self._pins())
-        cell, leaf = parts[-2], parts[-1].split("[", 1)[0]
+        cell, leaf = parts[-2], drop_bit_select(parts[-1])
         return sorted(
             {
                 net
@@ -3318,8 +3337,10 @@ def false_path_misses(
     as :func:`_declared_safe_crossings` applies them), and that is not a
     black-box pin bound to a net (#282, *black_box* as
     :func:`black_box_constraint_objects` gives it). Each is ``("set_false_path",
-    pattern, file, line)``; those in *skip* (already said as a ``sdc_port``
-    entry) are left out. Shared by both builders."""
+    pattern, file, line)``, or ``("get_clocks", ...)`` for a ``get_clocks``
+    object (the constraint's ``clock_objects``), which names no clock (#298);
+    those in *skip* (already said as a ``sdc_port`` entry) are left out.
+    Shared by both builders."""
     named: set[tuple[str, str]] = set()
     for tc_id, query, pattern, target, kind in edges:
         if kind in (NodeKind.PORT, NodeKind.SIGNAL):
@@ -3334,11 +3355,15 @@ def false_path_misses(
     for tc_id, attrs, file, line in constraints:
         if attrs.get("set_type") != "false_path":
             continue
+        clock_objects = {str(p) for p in attrs.get("clock_objects") or ()}
         for role in BLACK_BOX_CONSTRAINT_ROLES["false_path"]:
             for pattern in attrs.get(role) or ():
                 decl = ("set_false_path", str(pattern), file, line)
-                if (tc_id, str(pattern)) not in named and decl not in skip:
-                    out.add(decl)
+                if (tc_id, str(pattern)) in named or decl in skip:
+                    continue
+                if str(pattern) in clock_objects:
+                    decl = ("get_clocks", *decl[1:])
+                out.add(decl)
     return sorted(out)
 
 
@@ -3441,10 +3466,12 @@ def unmatched_names(
     ``get_ports`` object, #281) is the same ``sdc_port`` entry without
     ``clock``, with ``command`` (the SDC command) last. Each *path_misses*
     entry (:func:`false_path_misses`, #281) is a ``set_false_path`` entry
-    with ``file`` / ``line``. Each object an SDC guard needs that does not exist (*guard_misses*,
-    :attr:`SdcInactive.misses`, #283) is a ``sdc_guard`` entry with its
-    ``query`` (``ports`` / ``cells``) and the ``file`` / ``line`` of the
-    ``if``: the commands under it are not read. Shared by both builders."""
+    with ``file`` / ``line``, plus ``query: "clocks"`` for a ``get_clocks``
+    object that names no clock (#298). Each object an SDC guard needs that
+    does not exist (*guard_misses*, :attr:`SdcInactive.misses`, #283) is a
+    ``sdc_guard`` entry with its ``query`` (``ports`` / ``cells``) and the
+    ``file`` / ``line`` of the ``if``: the commands under it are not read.
+    Shared by both builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
     def add(
@@ -3503,8 +3530,11 @@ def unmatched_names(
         if not named:
             row["ambiguous"] = True
         row["command"] = command
-    for _command, pattern, file, line in path_misses:
-        add("set_false_path", pattern, file=file, line=line)
+    for command, pattern, file, line in path_misses:
+        if command == "get_clocks":
+            add("set_false_path", pattern, file=file, line=line, query="clocks")
+        else:
+            add("set_false_path", pattern, file=file, line=line)
     for query, name, file, line, negate in guard_misses:
         if negate:
             add("sdc_guard", name, query=query, file=file, line=line, negate=True)
@@ -3598,6 +3628,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
                 lines.append(f"{head} matches no {needed}; the SDC commands under it are not read")
         elif source == "set_false_path":
             where = f"{row.get('file')}:{row.get('line')}"
+            if row.get("query") == "clocks":
+                miss = "names no clock"  # a get_clocks object (#298)
             lines.append(f"SDC set_false_path object {name!r} ({where}) {miss}; it waives nothing")
         else:
             where = f"{row.get('file')}:{row.get('line')}"
@@ -4583,7 +4615,7 @@ def static_leaf(pattern: str) -> tuple[str, bool]:
     pass 2 resolves an SDC ``get_pins`` / ``get_nets`` object by (the last
     path element without its bit select, as ``builder._pin_leaf``), and
     whether it carries a glob metacharacter (``builder._is_glob``)."""
-    leaf = pattern.rsplit("/", 1)[-1].split("[", 1)[0]
+    leaf = drop_bit_select(pattern.rsplit("/", 1)[-1])
     return leaf, any(ch in leaf for ch in "*?[")
 
 

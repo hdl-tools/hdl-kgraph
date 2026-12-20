@@ -11,6 +11,38 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **SDC existence guards: absence, `else`, `||`, nets and pins (#295).**
+  #283 read the commands under `if {[llength [get_ports -quiet NAME]] >
+  0}`; these forms were still skipped with the "inside Tcl control flow
+  not evaluated" warning, and are now read the same way, decided at
+  analysis time:
+  - an absence test (`== 0`, `< 1`, `<= 0`, `![llength ...]`): the guard
+    object carries `negate: true`;
+  - the `else` / `elseif` branches of a guarded `if`, under the negation
+    of the conditions before them (`!(a && b)` is `{any: [[!a], [!b]]}`);
+  - `get_nets -quiet PATH` / `get_pins -quiet PATH`: the net or pin by its
+    leaf in a unit its instance path reaches from a top-level unit, or a
+    black-box cell's bound port (#271);
+  - `||` of existence tests: an `{any: [...]}` guard item;
+  - `[llength $g] > N` where only `g`'s guarded `lappend` chunks decide
+    it (at most 4 distinct guards): the combinations where it holds.
+
+  A clock created in both branches of an `if` / `else` exists when either
+  guard holds. A failed guard's `sdc_guard` entry names each object that
+  fails it, with `query` `nets` / `pins` too and `negate: true` (last)
+  for one that must be absent and exists: `SDC guard get_ports -quiet
+  'jtck' (c.sdc:5) matches a top-level port; the SDC commands that need
+  it absent are not read`. `-filter`, globs, unknown sides and guards of
+  more than 16 objects stay unknown and keep the warning. The CLOCKED_BY
+  `sdc_create_clock` promotion (#223) now decides the guards with the
+  configured tops (`[build].top`), as the clock payload does; before, a
+  clock guarded by a port of a configured top that a testbench
+  instantiates promoted nothing. NetworkX and SQL, `update` equals
+  `build`; no schema change, no bump. On the validation SoC every
+  payload and CLOCKED_BY edge is unchanged: the sky130 SDC's 11 skipped
+  commands are on `foreach [get_ports -quiet ...]` lists, not existence
+  tests.
+
 - **SDC objects expanding a module: guards, case analysis, clock evidence
   (#296).** Three follow-ups of #279's per-instance expansion:
   - An object under a failed #283 guard (`if {[llength [get_ports -quiet
@@ -624,6 +656,22 @@ the major version, and schema changes ship with a migration.
   rebuild to reclassify.
 
 ### Fixed
+
+- **SDC object names: character classes and undefined clocks (#298).** A
+  `get_ports` pattern drops a trailing bracket only when it is a bus bit
+  select (`[3]`, `[*]`, `[7:0]`, repeated); any other bracket is a glob
+  character class, so `[get_ports {x[ab]}]` matches `xa` / `xb` instead
+  of being read as the port `x` (#281 dropped every trailing bracket).
+  `get_pins` / `get_nets` leaves, black-box pin leaves and `[cdc] static`
+  patterns follow the same rule (they used to cut at the first `[`). A
+  `set_false_path` `get_clocks` object that names no clock is still a
+  `set_false_path` entry of `unmatched_names`, now with `query: "clocks"`
+  (last, present only then), and its warning says it `names no clock`
+  instead of `matches no net`. Pass 1 records a false path's `get_clocks`
+  patterns in a new `clock_objects` attr, present only when given; an
+  older IR blob lacks it and words the miss as before. Both builders; no
+  schema or IR-codec bump. On the validation SoC every payload and every
+  CONSTRAINS edge is main's.
 
 - **SDC: a one-edge `set_false_path` object waives nothing alone (#297).**
   `-rise_to` / `-fall_to` / `-rise_from` / `-fall_from` objects were read
