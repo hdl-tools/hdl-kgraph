@@ -11,6 +11,32 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **SDC commands under a port-existence guard are read (#283).** An SDC
+  command inside `if {[llength [get_ports -quiet NAME]] > 0} { ... }` (or
+  `get_cells -quiet`, `sizeof_collection`, `!= 0`, `>= 1`, `&&` of those,
+  with a literal NAME) was skipped with the "inside Tcl control flow not
+  evaluated" warning, since the SDC pass 1 does not know the design's
+  ports. The condition is now kept symbolic: the commands under it are
+  read with a `guard` attr (`[{query, name, line}]`), a clock created
+  under it carries the guard to `[llength [get_clocks -quiet CLK]]` of
+  that clock, and a `lappend` body keeps its `set_clock_groups` group
+  with the guard (`group_guards`). The CDC / RDC analysis decides the
+  guard once the top-level ports are known (a port of a configured top
+  or of a unit nothing instantiates, as for #271's `sdc_port` note), so
+  `update` equals `build` when only the HDL ports change. When it fails,
+  nothing under it is read and a new `sdc_guard` entry of
+  `unmatched_names` (`query`, `name`, `file`, `line` of the `if`) says
+  so. Globs, non-literal names, absence tests, `||`, the `else` branch
+  and other object queries stay unknown and keep the warning. On the
+  validation SoC without an SDC every payload is byte-identical to
+  main's; with the in-use sky130 SDC, its `tck` clock (on `tck_i`), its
+  `async_domains` group and its guarded `set_case_analysis` /
+  `set_false_path -to scan_out_o` are now read: 263 (no defines) and 163
+  (`-D SYNTHESIS`) crossings between `tck` and `core_clk` / `cpu_clk`
+  are now declared asynchronous (the synchronized ones suppressed, the
+  unsynchronized ones listed `declared_async`). No schema bump (additive
+  node attrs and payload entries): rebuild to read the guarded commands.
+
 - **An SDC path naming one instance expands its module (#279).** When an
   SDC clock or `set_false_path` endpoint object names a net of a module by
   an instance path (`create_clock [get_pins u0/u_mmcm/CLKOUT0]`,

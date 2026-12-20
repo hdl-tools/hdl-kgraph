@@ -2805,6 +2805,65 @@ def test_incremental_matches_full_sdc_empty_expansion(
     assert _listed_pairs(tmp_path) == listed
 
 
+# -- #283: SDC commands under a port-existence guard ----------------------------
+
+
+def _guard_drop_port(p: Path) -> None:
+    # The top-level `tck` port is renamed: the guard fails.
+    _replace(p, "top.sv", "tck", "jtck")
+
+
+def _guard_sub_port(p: Path) -> None:
+    # `tck` is now only a sub-module's port (#271): the guard fails too.
+    _replace(
+        p, "top.sv", "always_ff @(posedge tck) qt <= dq;", "jsub u_j(.tck(jtck), .d(dq), .qt(qt));"
+    )
+    _replace(p, "top.sv", "always_ff @(posedge tck) begin s1 <= dq; st <= s1; end", "")
+    _replace(p, "top.sv", "ca, cb, tck, d", "ca, cb, jtck, d")
+    with (p / "top.sv").open("a") as f:
+        f.write(
+            "module jsub(input logic tck, d, output logic qt);\n"
+            "  always_ff @(posedge tck) qt <= d;\n"
+            "endmodule\n"
+        )
+
+
+def _guard_none(p: Path) -> None:
+    pass
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "listed"),
+    [
+        (_guard_none, _guard_drop_port, ["ca -> jtck", "ca -> jtck"]),
+        (_guard_none, _guard_sub_port, ["ca -> jtck"]),
+        (_guard_none, _edit_unrelated, []),
+        (_guard_drop_port, lambda p: _replace(p, "top.sv", "jtck", "tck"), []),
+    ],
+    ids=["drop-port", "sub-port", "unrelated", "add-port"],
+)
+def test_incremental_matches_full_sdc_port_guards(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None],
+    edit: Callable[[Path], None],
+    listed: list[str],
+) -> None:
+    """#283: update == build when only the HDL ports change: the guard is
+    decided at analysis time, not in pass 2."""
+    src = fixtures_dir / "sdc_port_guards"
+    shutil.copy(src / "gtop.sv", tmp_path / "top.sv")
+    shutil.copy(src / "groups.sdc", tmp_path / "c.sdc")
+    start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, "port-guard")
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert _listed_pairs(tmp_path) == listed
+
+
 # -- #276: unsynchronized crossings between asynchronous clock groups ---------
 
 

@@ -187,6 +187,10 @@ _FIXTURE_SETS = [
     ["sdc_empty_expansion/gtop.sv", "sdc_empty_expansion/append.sdc"],
     ["sdc_empty_expansion/gtop.sv", "sdc_empty_expansion/stale.sdc"],
     ["sdc_empty_expansion/gtop.sv", "sdc_empty_expansion/literal.sdc"],
+    # #283: a clock created under a port guard, and the SoC's group of it
+    # spliced in with {*}: read once the top-level port is known.
+    ["sdc_port_guards/gtop.sv", "sdc_port_guards/guard.sdc"],
+    ["sdc_port_guards/gtop.sv", "sdc_port_guards/groups.sdc"],
     # #276: unsynchronized crossings between asynchronous clock groups stay
     # listed (`declared_async`), CDC and RDC.
     ["async_groups/async_groups.sv", "async_groups/async_groups.sdc"],

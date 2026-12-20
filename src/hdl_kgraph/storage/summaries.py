@@ -34,7 +34,7 @@ import fnmatch
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from typing import Any
 
 import networkx as nx
@@ -123,7 +123,13 @@ def clock_summary_sql(
     )
     ambiguous = clocks.shape_ambiguous(index, names.qual, names.name)
     rdc_keys = _rdc_keys(
-        conn, clocked, names, index.static_values, index.same_clock_nets, async_groups
+        conn,
+        clocked,
+        names,
+        index.static_values,
+        index.same_clock_nets,
+        async_groups,
+        index.sdc_inactive,
     )
     names.prefetch({clocks.base_id(n) for roots in index.same_clock_roots for n in roots})
     return summary.assemble_clock_payload(
@@ -403,10 +409,13 @@ def sdc_backed_clocks_sql(
     """SQL twin of :func:`hdl_kgraph.graph.clocks.sdc_backed_clocks` over the
     stored design: the CLOCKED_BY ``(src, clock)`` pairs an SDC clock backs.
     *clocked* defaults to every stored CLOCKED_BY pair."""
+    # A clock whose guard fails (#283) backs nothing; as for the NetworkX
+    # twin, a unit nothing instantiates is top-level here.
+    skip = _sql_sdc_inactive(conn).nodes
     targets = [
         dst
-        for (dst,) in conn.execute(
-            "SELECT DISTINCT e.dst FROM edges e "
+        for src, dst in conn.execute(
+            "SELECT DISTINCT e.src, e.dst FROM edges e "
             "JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
             "WHERE e.kind = ? AND sn.kind = ? AND dn.kind IN (?, ?)",
             (
@@ -416,8 +425,11 @@ def sdc_backed_clocks_sql(
                 NodeKind.SIGNAL.value,
             ),
         )
+        if src not in skip
     ]
-    targets = sorted(set(targets) | {net for _c, _p, net in _sql_black_box_objects(conn)})
+    targets = sorted(
+        set(targets) | {net for _c, _p, net in _sql_black_box_objects(conn, skip=skip)}
+    )
     if not targets:
         return set()
     if clocked is None:
@@ -797,9 +809,11 @@ def _rdc_keys(
     static_nets: Mapping[str, str],
     same_clock_nets: list[list[clocks.SameClockNet]] | None = None,
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
+    sdc_inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
 ) -> dict[str, Any]:
     """The reset-domain-crossing keys (#225), mirroring
-    :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite."""
+    :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite;
+    *sdc_inactive* are the SDC facts whose guard fails (#283)."""
     resets = conn.execute(
         "SELECT e.src, e.dst, e.confidence, json_extract(e.attrs, '$.is_async'), n.kind "
         "FROM edges e JOIN nodes n ON n.id = e.src WHERE e.kind = ?",
@@ -845,7 +859,7 @@ def _rdc_keys(
         view,
         facts,
         process_resets,
-        _declared_safe_crossings(conn, view, names),
+        _declared_safe_crossings(conn, view, names, sdc_inactive),
         names.qual,
         names.name,
         facts.prefetch,
@@ -920,10 +934,11 @@ def clock_view_sql(conn: sqlite3.Connection) -> clocks.AliasView:
 # cdc_suspects (the combinational-bridge logic, mirroring clocks.cdc_suspects)
 # --------------------------------------------------------------------------- #
 def _sdc_clock_roots(
-    conn: sqlite3.Connection, objects: clocks.SdcObjects
+    conn: sqlite3.Connection, objects: clocks.SdcObjects, skip: Container[str] = ()
 ) -> tuple[dict[str, set[str]], dict[str, str]]:
     """``(clock_id -> net alias-roots, clock_id -> name)`` from CLOCK CONSTRAINS edges
-    (M10), mirroring :func:`hdl_kgraph.graph.clocks._clock_net_roots`."""
+    (M10), mirroring :func:`hdl_kgraph.graph.clocks._clock_net_roots`; the
+    clocks in *skip* (guard fails, #283) are not read."""
     id_roots: dict[str, set[str]] = defaultdict(set)
     id_name: dict[str, str] = {}
     for cid, name, dst, dkind, query, pattern in conn.execute(
@@ -933,10 +948,10 @@ def _sdc_clock_roots(
         "WHERE e.kind = ? AND sn.kind = ?",
         (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
     ):
-        if dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
+        if dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value) and cid not in skip:
             id_roots[cid] |= objects.roots(dst, str(query or ""), str(pattern or ""))
             id_name[cid] = name
-    bb = _sql_black_box_objects(conn)
+    bb = _sql_black_box_objects(conn, skip=skip)
     if bb:
         clock_names = dict(
             conn.execute("SELECT id, name FROM nodes WHERE kind = ?", (NodeKind.CLOCK.value,))
@@ -948,16 +963,21 @@ def _sdc_clock_roots(
 
 
 def _declared_safe_crossings(
-    conn: sqlite3.Connection, view: clocks.AliasView, names: _Names
+    conn: sqlite3.Connection,
+    view: clocks.AliasView,
+    names: _Names,
+    inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
     """SDC-declared safe crossings from SQLite (M10), mirroring
     :func:`hdl_kgraph.graph.clocks._declared_safe_crossings`: ``(async clock-root
     pairs, directional false-path clock pairs, false-path net roots)``. Clock
     groups suppress both directions; a clock-to-clock ``set_false_path`` is
     directional (``-from A -to B`` declares only A→B safe); a ``-setup`` /
-    ``-hold`` only one counts for nothing (#280)."""
+    ``-hold`` only one counts for nothing (#280). The SDC facts whose guard
+    fails (*inactive*, #283) are not read."""
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
-    id_roots, id_name = _sdc_clock_roots(conn, objects)
+    skip = inactive.nodes
+    id_roots, id_name = _sdc_clock_roots(conn, objects, skip)
     name_roots: dict[str, set[str]] = defaultdict(set)
     for cid, roots in id_roots.items():
         name_roots[id_name[cid]] |= roots
@@ -969,12 +989,17 @@ def _declared_safe_crossings(
     for tc_id, attrs_json in conn.execute(
         "SELECT id, attrs FROM nodes WHERE kind = ?", (NodeKind.TIMING_CONSTRAINT.value,)
     ).fetchall():
+        if tc_id in skip:
+            continue
         attrs = json.loads(attrs_json) if attrs_json else {}
         set_type = attrs.get("set_type")
         if set_type == "clock_groups" and (attrs.get("asynchronous") or attrs.get("exclusive")):
+            declared = clocks.active_groups(tc_id, attrs, inactive)
+            if declared is None:
+                continue  # every group guarded off (#283)
             groups = [
                 set().union(*(name_roots.get(name, set()) for name in grp)) if grp else set()
-                for grp in (attrs.get("groups") or [])
+                for grp in declared
             ]
             if not groups:
                 # Bare ``-asynchronous`` (no -group): all clocks mutually async.
@@ -996,10 +1021,56 @@ def _declared_safe_crossings(
                 elif dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
                     false_path_roots |= objects.roots(dst, str(query or ""), str(pattern or ""))
             false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
-    for tc_id, pattern, net in _sql_black_box_constraint_objects(conn):
+    for tc_id, pattern, net in _sql_black_box_constraint_objects(conn, skip=skip):
         if clocks.waiving_false_path(_constraint_attrs(conn, tc_id)):
             false_path_roots |= objects.roots(net, clocks.BLACK_BOX_QUERY, pattern)
     return async_pairs, false_path_pairs, false_path_roots
+
+
+def _sql_named(conn: sqlite3.Connection) -> Callable[[str, str], list[str]]:
+    """The *named* lookup of :func:`hdl_kgraph.graph.clocks.sdc_inactive`
+    (#283), mirroring :func:`hdl_kgraph.graph.clocks.graph_named`."""
+
+    def named(query: str, name: str) -> list[str]:
+        if query == "ports":
+            return sorted(
+                n
+                for (n,) in conn.execute(
+                    "SELECT id FROM nodes WHERE kind = ? AND name = ? "
+                    "AND COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
+                    "AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'",
+                    (NodeKind.PORT.value, name),
+                )
+            )
+        return sorted(
+            n
+            for (n,) in conn.execute(
+                "SELECT id FROM nodes WHERE kind = ? AND name = ?",
+                (NodeKind.INSTANCE.value, name),
+            )
+        )
+
+    return named
+
+
+def _sql_sdc_inactive(conn: sqlite3.Connection, tops: Iterable[str] = ()) -> clocks.SdcInactive:
+    """The SDC facts whose guard fails (#283), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_sdc_inactive`."""
+    guarded = [
+        (str(node), json.loads(attrs_json), str(file or ""))
+        for node, attrs_json, file in conn.execute(
+            "SELECT id, attrs, file FROM nodes WHERE kind IN (?, ?) "
+            "AND (json_extract(attrs, '$.guard') IS NOT NULL "
+            "OR json_extract(attrs, '$.group_guards') IS NOT NULL)",
+            (NodeKind.CLOCK.value, NodeKind.TIMING_CONSTRAINT.value),
+        )
+    ]
+    if not guarded:
+        return clocks.NO_INACTIVE
+    names = _Names(conn)
+    return clocks.sdc_inactive(
+        guarded, _sql_named(conn), lambda: _SqlHierarchy(conn), names.name, tops
+    )
 
 
 def _constraint_attrs(conn: sqlite3.Connection, tc_id: str) -> dict[str, Any]:
@@ -1009,7 +1080,9 @@ def _constraint_attrs(conn: sqlite3.Connection, tc_id: str) -> dict[str, Any]:
 
 
 def _sql_black_box_constraint_objects(
-    conn: sqlite3.Connection, black_box: clocks.BlackBoxNets | None = None
+    conn: sqlite3.Connection,
+    black_box: clocks.BlackBoxNets | None = None,
+    skip: Container[str] = (),
 ) -> list[tuple[str, str, str]]:
     """The ``set_case_analysis`` / ``set_false_path`` objects on black-box
     pins (#282), mirroring
@@ -1021,7 +1094,7 @@ def _sql_black_box_constraint_objects(
         (NodeKind.TIMING_CONSTRAINT.value,),
     ):
         attrs = json.loads(attrs_json) if attrs_json else {}
-        if clocks.has_black_box_candidate(attrs):
+        if clocks.has_black_box_candidate(attrs) and tc_id not in skip:
             items.append((str(tc_id), attrs))
     if not items:
         return []
@@ -1029,7 +1102,9 @@ def _sql_black_box_constraint_objects(
 
 
 def _case_analysis_refs(
-    conn: sqlite3.Connection, black_box: clocks.BlackBoxNets | None = None
+    conn: sqlite3.Connection,
+    black_box: clocks.BlackBoxNets | None = None,
+    skip: Container[str] = (),
 ) -> list[clocks.CaseRef]:
     """The net-tying ``set_case_analysis`` objects (#222), a black-box
     cell's pin naming the net bound to it (#282), mirroring
@@ -1041,7 +1116,7 @@ def _case_analysis_refs(
         (NodeKind.TIMING_CONSTRAINT.value,),
     ).fetchall():
         attrs = json.loads(attrs_json) if attrs_json else {}
-        if not clocks.ties_net(attrs):
+        if not clocks.ties_net(attrs) or tc_id in skip:
             continue
         value = attrs.get("value", "")
         for dst, query, pattern in conn.execute(
@@ -1054,11 +1129,12 @@ def _case_analysis_refs(
                 (tc_id, str(query or ""), str(pattern or ""), dst, clocks.case_value(value))
             )
     return refs + clocks.black_box_case_refs(
-        _sql_black_box_constraint_objects(conn, black_box), lambda n: _constraint_attrs(conn, n)
+        _sql_black_box_constraint_objects(conn, black_box, skip),
+        lambda n: _constraint_attrs(conn, n),
     )
 
 
-def _case_decls(conn: sqlite3.Connection) -> list[clocks.CaseDecl]:
+def _case_decls(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[clocks.CaseDecl]:
     """The objects net-tying ``set_case_analysis`` constraints name (#254),
     mirroring :func:`hdl_kgraph.graph.clocks.graph_case_decls`."""
     return clocks.case_decls(
@@ -1068,30 +1144,34 @@ def _case_decls(conn: sqlite3.Connection) -> list[clocks.CaseDecl]:
             "AND json_extract(attrs, '$.set_type') = 'case_analysis'",
             (NodeKind.TIMING_CONSTRAINT.value,),
         ).fetchall()
+        if tc_id not in skip
     )
 
 
-def _clock_decls(conn: sqlite3.Connection) -> list[clocks.ClockDecl]:
+def _clock_decls(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[clocks.ClockDecl]:
     """The net objects SDC clocks are defined on (#264), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_clock_decls`."""
     return clocks.clock_decls(
         (str(name), json.loads(attrs_json) if attrs_json else {}, str(file or ""), int(line))
-        for name, attrs_json, file, line in conn.execute(
-            "SELECT name, attrs, file, line_start FROM nodes WHERE kind = ? "
+        for cid, name, attrs_json, file, line in conn.execute(
+            "SELECT id, name, attrs, file, line_start FROM nodes WHERE kind = ? "
             "AND json_extract(attrs, '$.objects') IS NOT NULL",
             (NodeKind.CLOCK.value,),
         ).fetchall()
+        if cid not in skip
     )
 
 
 def _sdc_same_clock(
-    conn: sqlite3.Connection, black_box: clocks.BlackBoxNets | None = None
+    conn: sqlite3.Connection,
+    black_box: clocks.BlackBoxNets | None = None,
+    skip: Container[str] = (),
 ) -> clocks.SameClock:
     """The groups SDC generated clocks declare (#250), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_sdc_same_clock`."""
     items: list[tuple[dict[str, Any], list[str]]] = []
     pins: dict[str, set[str]] = defaultdict(set)
-    for cid, pattern, _net in _sql_black_box_objects(conn, black_box):
+    for cid, pattern, _net in _sql_black_box_objects(conn, black_box, skip):
         pins[cid].add(pattern)
     for clock_id, attrs_json in conn.execute(
         "SELECT id, attrs FROM nodes WHERE kind = ? "
@@ -1099,7 +1179,7 @@ def _sdc_same_clock(
         (NodeKind.CLOCK.value,),
     ).fetchall():
         attrs = json.loads(attrs_json) if attrs_json else {}
-        if not clocks.is_sdc_same_clock(attrs):
+        if not clocks.is_sdc_same_clock(attrs) or clock_id in skip:
             continue
         targets = sorted(
             {
@@ -1168,7 +1248,9 @@ def _sql_black_box_nets(conn: sqlite3.Connection) -> clocks.BlackBoxNets:
 
 
 def _sql_black_box_objects(
-    conn: sqlite3.Connection, black_box: clocks.BlackBoxNets | None = None
+    conn: sqlite3.Connection,
+    black_box: clocks.BlackBoxNets | None = None,
+    skip: Container[str] = (),
 ) -> list[tuple[str, str, str]]:
     """The SDC clock objects on black-box pins (#271), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_black_box_objects`."""
@@ -1179,7 +1261,7 @@ def _sql_black_box_objects(
         (NodeKind.CLOCK.value,),
     ):
         attrs = json.loads(attrs_json)
-        if any("/" in str(p) for p in attrs.get("objects") or ()):
+        if any("/" in str(p) for p in attrs.get("objects") or ()) and cid not in skip:
             items.append((str(cid), attrs))
     if not items:
         return []
@@ -1217,26 +1299,29 @@ def _sql_sdc_paths(conn: sqlite3.Connection) -> clocks.SdcPaths | None:
     return clocks.sdc_paths(objects, _Names(conn).name)
 
 
-def _clock_port_refs(conn: sqlite3.Connection) -> list[clocks.PortRef]:
+def _clock_port_refs(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[clocks.PortRef]:
     """The SDC clocks' resolved ``get_ports`` objects (#271), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_clock_port_refs`."""
     return sorted(
         ((str(name), str(pattern or ""), str(file or ""), int(line)), str(port))
-        for name, file, line, pattern, port in conn.execute(
-            "SELECT sn.name, sn.file, sn.line_start, json_extract(e.attrs, '$.pattern'), e.dst "
+        for cid, name, file, line, pattern, port in conn.execute(
+            "SELECT e.src, sn.name, sn.file, sn.line_start, json_extract(e.attrs, '$.pattern'), "
+            "e.dst "
             "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
             "WHERE e.kind = ? AND sn.kind = ? AND dn.kind = ? "
             "AND json_extract(e.attrs, '$.query') = 'ports'",
             (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value, NodeKind.PORT.value),
         )
+        if cid not in skip
     )
 
 
 def _constraint_objects(
-    conn: sqlite3.Connection,
+    conn: sqlite3.Connection, skip: Container[str] = ()
 ) -> tuple[list[clocks.ConstraintRow], list[clocks.ConstraintEdge]]:
     """The checked timing constraints (#281) and their CONSTRAINS edges,
-    mirroring :func:`hdl_kgraph.graph.clocks.graph_constraint_objects`."""
+    mirroring :func:`hdl_kgraph.graph.clocks.graph_constraint_objects`;
+    the SDC nodes in *skip* (guard fails, #283) are not read."""
     rows: list[clocks.ConstraintRow] = []
     for tc_id, attrs_json, file, line in conn.execute(
         "SELECT id, attrs, file, line_start FROM nodes WHERE kind = ? "
@@ -1244,7 +1329,7 @@ def _constraint_objects(
         (NodeKind.TIMING_CONSTRAINT.value,),
     ).fetchall():
         attrs = json.loads(attrs_json) if attrs_json else {}
-        if clocks.constraint_command(attrs):
+        if clocks.constraint_command(attrs) and tc_id not in skip:
             rows.append((str(tc_id), attrs, str(file or ""), int(line)))
     if not rows:
         return [], []
@@ -1257,7 +1342,7 @@ def _constraint_objects(
             "JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND sn.kind = ?",
             (EdgeKind.CONSTRAINS.value, NodeKind.TIMING_CONSTRAINT.value),
         )
-        if src in ids
+        if src in ids and dst not in skip
     ]
     return rows, edges
 
@@ -1277,8 +1362,11 @@ def _cdc_suspects(
     shaped and sorted like ``clocks.cdc_suspects``. Each suspect carries
     ``declared_safe`` (SDC-suppressed crossing, M10) and ``declared_async``
     (#276, :func:`hdl_kgraph.graph.clocks.sdc_verdict`)."""
-    safe = _declared_safe_crossings(conn, view, names)
     tops = list(tops)
+    # The SDC facts whose guard fails (#283) are not read.
+    inactive = _sql_sdc_inactive(conn, tops)
+    skip = inactive.nodes
+    safe = _declared_safe_crossings(conn, view, names, inactive)
     facts = _SqlSyncFacts(conn)
     black_box = _sql_black_box_nets(conn)
     matched: set[tuple[str, str]] = set()
@@ -1290,7 +1378,7 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.DRIVES)),
         list(_process_edges(conn, EdgeKind.RESETS)),
         clocks.case_analysis_ties(
-            _case_analysis_refs(conn, black_box)
+            _case_analysis_refs(conn, black_box, skip)
             + (
                 clocks.config_case_refs(static, _sql_nets_named(conn), black_box=black_box)
                 if static
@@ -1321,7 +1409,7 @@ def _cdc_suspects(
 
     sites = clocks.CrossingSites(view, names.qual, names.name, tops)
     groups = clocks.same_clock_groups(same_clock or [])
-    sdc_groups = clocks.merge_sdc_same_clock(groups, _sdc_same_clock(conn, black_box))
+    sdc_groups = clocks.merge_sdc_same_clock(groups, _sdc_same_clock(conn, black_box, skip))
     index.sdc_same_clock = sdc_groups
     misses: list[tuple[int, str]] = []
     group_ambiguous: dict[tuple[int, str], list[str]] = {}
@@ -1346,7 +1434,7 @@ def _cdc_suspects(
     )
     clock_ambiguous: dict[clocks.ClockDecl, list[str]] = {}
     clock_misses = clocks.clock_object_misses(
-        _clock_decls(conn),
+        _clock_decls(conn, skip),
         [*groups, *sdc_groups],
         _sql_nets_named(conn),
         lambda: _SqlHierarchy(conn),
@@ -1357,15 +1445,15 @@ def _cdc_suspects(
     )
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
     port_notes = clocks.port_object_notes(
-        _clock_port_refs(conn),
+        _clock_port_refs(conn, skip),
         objects,
         lambda: _SqlHierarchy(conn),
         names.name,
         tops,
         set(clock_misses),
     )
-    case_decls = _case_decls(conn)
-    constraints, constraint_edges = _constraint_objects(conn)
+    case_decls = _case_decls(conn, skip)
+    constraints, constraint_edges = _constraint_objects(conn, skip)
     constraint_notes = clocks.port_object_notes(
         clocks.constraint_port_refs(constraints, constraint_edges),
         objects,
@@ -1378,7 +1466,7 @@ def _cdc_suspects(
         constraints,
         constraint_edges,
         objects,
-        _sql_black_box_constraint_objects(conn, black_box),
+        _sql_black_box_constraint_objects(conn, black_box, skip),
         set(constraint_notes),
     )
     index.unmatched = clocks.unmatched_names(
@@ -1395,7 +1483,9 @@ def _cdc_suspects(
         port_notes,
         constraint_notes,
         path_misses,
+        inactive.misses,
     )
+    index.sdc_inactive = inactive
 
     # A crossing between two domains of one `[cdc] same_clock` group (#248) is
     # not listed, unless declared safe: kept in the index, after the

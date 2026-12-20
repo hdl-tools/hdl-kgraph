@@ -486,6 +486,35 @@ def _strip_word(word: str) -> str:
     return word
 
 
+class _Guard(frozenset[tuple[str, str, int]]):
+    """An ``if`` condition on object existence the SDC pass 1 keeps symbolic
+    (#283): it holds when every ``(query, name, line)`` object exists, the
+    ``line`` being that of the ``if``. ``get_ports -quiet NAME`` names a
+    top-level port, ``get_cells -quiet PATH`` a cell; which exist is only
+    known at analysis time, so the commands under it are read, each
+    carrying the guard (:func:`guard_attr`)."""
+
+    def joined(self, other: frozenset[tuple[str, str, int]]) -> _Guard:
+        """The guard of a body under both *self* and *other*."""
+        return _Guard(self.union(other))
+
+
+#: The empty guard: what is read unconditionally (#283).
+_NO_GUARD = _Guard()
+
+#: ``[llength ...]`` comparisons that test a collection is not empty (#283).
+_NOT_EMPTY = frozenset({(">", "0"), ("!=", "0"), (">=", "1")})
+
+#: Object queries whose existence a guard keeps symbolic (#283).
+_GUARD_QUERIES = {"get_ports": "ports", "get_cells": "cells"}
+
+
+def guard_attr(guard: frozenset[tuple[str, str, int]]) -> list[dict[str, object]] | None:
+    """A guard as a node attr (#283): ``[{query, name, line}]``, sorted;
+    ``None`` for the empty guard."""
+    return [{"query": q, "name": n, "line": ln} for q, n, ln in sorted(guard)] or None
+
+
 class _SdcScript:
     """The Tcl subset the SDC pass 1 evaluates (#264).
 
@@ -513,6 +542,15 @@ class _SdcScript:
     never read as the bare form (it is recorded in :attr:`unevaluated`),
     and a variable that a command this does not follow may write is
     forgotten (:meth:`_forget_mentioned`, :meth:`_forget_substituted`).
+
+    Since #283 an ``if`` on ``[llength [get_ports -quiet NAME]] > 0`` (or
+    ``get_cells``, ``sizeof_collection``, ``!= 0``, ``>= 1``, and ``&&`` of
+    those) with a literal NAME is a :class:`_Guard`: its body is run, the
+    commands it emits carry the guard (:attr:`guard`), and so does a clock
+    it creates, so ``[llength [get_clocks -quiet CLK]]`` of that clock is
+    the same guard. A variable the body changes is forgotten after it; a
+    pure ``lappend`` body keeps its chunk with the guard, which a
+    ``set_clock_groups`` splices as a guarded group (:attr:`group_guards`).
     """
 
     def __init__(self, emit: Callable[[int, list[str]], None]) -> None:
@@ -526,10 +564,19 @@ class _SdcScript:
         #: not evaluated may have added them (#270).
         self.partial: dict[int, int] = {}
         #: Items a list variable may hold after its known value: one chunk
-        #: per ``lappend`` under a condition not evaluated (#270).
-        self.optional: dict[str, list[list[str]]] = {}
-        #: Clocks this file's evaluated commands created (#270).
-        self.clocks: set[str] = set()
+        #: per ``lappend`` under a condition not evaluated (#270), with the
+        #: guard it holds under (#283; ``None``: not known).
+        self.optional: dict[str, list[tuple[list[str], _Guard | None]]] = {}
+        #: Clocks this file's evaluated commands created (#270), with the
+        #: guard each exists under (#283; ``None``: under several).
+        self.clocks: dict[str, _Guard | None] = {}
+        #: The guard of the commands being run (#283), read by *emit*.
+        self.guard: _Guard = _NO_GUARD
+        #: The guards of the emitted command's ``-group`` words, by word
+        #: index (#283), read by *emit*.
+        self.group_guards: dict[int, _Guard] = {}
+        #: The line of the ``if`` whose condition is being read (#283).
+        self._cond_line = 0
 
     def _forget(self, name: str) -> None:
         """Forget a variable (and what a condition may have appended to it);
@@ -600,7 +647,7 @@ class _SdcScript:
             self._skip(line, command, spans)
         else:
             head = _substitute([head], self.variables)[0]
-            args, dropped = self._args(head, [w for _o, w in spans[1:]])
+            args, dropped, guards = self._args(head, [w for _o, w in spans[1:]])
             if args is None:
                 # A ``{*}`` or ``[list ...]`` not evaluated (#270): the command's
                 # arguments are not known, so it is not run at all.
@@ -632,7 +679,10 @@ class _SdcScript:
                 if dropped:
                     self.partial[line] = self.partial.get(line, 0) + dropped
                 self._record_clock(words)
+                # Word i of *args* is word i + 1 of *words*.
+                self.group_guards = {i + 1: g for i, g in guards.items()}
                 self.emit(line, words)
+                self.group_guards = {}
             else:
                 # Some other command (``namespace eval``, a proc call...) whose
                 # braced words may hold commands this does not run. Any
@@ -640,38 +690,47 @@ class _SdcScript:
                 self._forget_mentioned(command)
                 self._skip(line, command, spans[1:])
 
-    def _args(self, head: str, raw: list[str]) -> tuple[list[str] | None, int]:
+    def _args(self, head: str, raw: list[str]) -> tuple[list[str] | None, int, dict[int, _Guard]]:
         """A command's argument words, variables substituted and ``{*}``
         expanded (#270); for an SDC fact command, a ``[list ...]`` argument is
         evaluated to a braced list. ``None`` when one of those is not known.
         The int counts the ``-group`` pairs left out of a ``set_clock_groups``
         because a condition not evaluated may have appended them: such a
-        command declares the groups that are sure, a subset of the pairs."""
+        command declares the groups that are sure, a subset of the pairs.
+        A pair appended under a guard (#283) is kept: the dict maps the
+        index of its ``-group`` word to the guard."""
         out: list[str] = []
         dropped = 0
+        guards: dict[int, _Guard] = {}
         for word in raw:
             if word.startswith("{*}") and len(word) > 3:
                 rest = word[3:]
                 match = _VAR_RE.fullmatch(rest)
                 chunks = self.optional.get(match.group(1) or match.group(2)) if match else None
+                guarded: list[tuple[list[str], _Guard]] = []
                 if match and chunks:
-                    if head != "set_clock_groups" or not all(map(_whole_groups, chunks)):
-                        return None, 0
-                    dropped += sum(len(c) // 2 for c in chunks)
+                    if head != "set_clock_groups" or not all(_whole_groups(c) for c, _g in chunks):
+                        return None, 0, {}
+                    dropped += sum(len(c) // 2 for c, g in chunks if g is None)
+                    guarded = [(c, g) for c, g in chunks if g is not None]
                     rest = self.variables[match.group(1) or match.group(2)]
                 items = self._list(rest)
                 if items is None:
-                    return None, 0
+                    return None, 0, {}
                 out.extend(_as_word(item) for item in items)
+                for chunk, guard in guarded:
+                    for k in range(0, len(chunk), 2):
+                        guards[len(out) + k] = guard
+                    out.extend(_as_word(item) for item in chunk)
                 continue
             value = _substitute([word], self.variables)[0]
             if head in _SDC_FACT_COMMANDS and _unevaluated(value) and value.startswith("[list"):
                 items = self._list(word)
                 if items is None:
-                    return None, 0
+                    return None, 0, {}
                 value = "{" + " ".join(_as_word(item) for item in items) + "}"
             out.append(value)
-        return out, dropped
+        return out, dropped, guards
 
     def _query(self, word: str) -> str | None:
         """*word*, variables substituted, when it is an object query whose
@@ -684,11 +743,18 @@ class _SdcScript:
         return value
 
     def _record_clock(self, words: list[str]) -> None:
-        """Remember the name of a clock this file creates (#270)."""
+        """Remember the name of a clock this file creates (#270), with the
+        guard it is created under (#283): created unguarded once, it exists;
+        under two different guards, which is not known (``None``)."""
         if words[0] not in ("create_clock", "create_generated_clock"):
             return
         if "-name" in words[:-1]:
-            self.clocks.add(_strip_word(words[words.index("-name") + 1]))
+            name = _strip_word(words[words.index("-name") + 1])
+            held = self.clocks.get(name, self.guard)
+            if held == _NO_GUARD or self.guard == _NO_GUARD:
+                self.clocks[name] = _NO_GUARD
+            else:
+                self.clocks[name] = held if held == self.guard else None
 
     def _body(self, line: int, command: str, span: tuple[int, str]) -> tuple[str, int]:
         """The script of a braced body word, and the line it starts on."""
@@ -786,11 +852,22 @@ class _SdcScript:
         while i < len(spans):
             # Tcl substitutes a braced condition too: ``[catch {...}]`` (#278).
             self._forget_substituted(spans[i][1])
+            self._cond_line = line + command.count("\n", 0, spans[i][0])
             cond = self._cond(spans[i][1])
             i += 1
             if i < len(spans) and spans[i][1] == "then":
                 i += 1
             if i >= len(spans):
+                return
+            if isinstance(cond, _Guard):
+                # An object-existence guard (#283): the body is read under it;
+                # an ``else`` / ``elseif`` runs only when it fails, which is not
+                # evaluated.
+                guard = self.guard.joined(cond)
+                if i + 1 < len(spans) or not self._maybe_lappend(line, command, spans[i], guard):
+                    self._guarded(line, command, spans[i], guard)
+                if i + 1 < len(spans):
+                    self._skip(line, command, spans[i + 1 :])
                 return
             if cond is _UNKNOWN:
                 if len(spans) - i != 1 or not self._maybe_lappend(line, command, spans[i]):
@@ -812,6 +889,55 @@ class _SdcScript:
                 body, body_line = self._body(line, command, spans[i])
                 self.run(body, body_line)
             return
+
+    def _guarded(self, line: int, command: str, span: tuple[int, str], guard: _Guard) -> None:
+        """Run a body under *guard* (#283): what it emits carries the guard,
+        and the variables it changes are forgotten after it, since whether
+        it ran is only known at analysis time."""
+        variables = dict(self.variables)
+        optional = {name: list(chunks) for name, chunks in self.optional.items()}
+        outer, self.guard = self.guard, guard
+        try:
+            body, body_line = self._body(line, command, span)
+            self.run(body, body_line)
+        finally:
+            self.guard = outer
+        for name in variables.keys() | self.variables.keys():
+            if variables.get(name) != self.variables.get(name):
+                self._forget(name)
+        for name in optional.keys() | self.optional.keys():
+            if optional.get(name) != self.optional.get(name):
+                self._forget(name)
+
+    def _existence(self, tokens: list[str]) -> _Guard | None:
+        """The guard a condition comparison is (#283), ``None`` when it is
+        not an existence test kept symbolic: ``[llength Q]`` or
+        ``[sizeof_collection Q]``, alone or ``> 0`` / ``!= 0`` / ``>= 1``,
+        where Q is ``get_ports`` / ``get_cells`` (``-quiet`` or not) of one
+        literal name, or ``get_clocks`` of a clock this file created under
+        a guard."""
+        if len(tokens) == 3 and (tokens[1], tokens[2]) in _NOT_EMPTY:
+            tokens = tokens[:1]
+        if len(tokens) != 1 or not (tokens[0].startswith("[") and tokens[0].endswith("]")):
+            return None
+        inner = _split_words(tokens[0][1:-1])
+        if len(inner) != 2 or inner[0] not in ("llength", "sizeof_collection"):
+            return None
+        query = self._query(inner[1])
+        if query is None:
+            return None
+        words = [w for w in _split_words(query[1:-1]) if w != "-quiet"]
+        if len(words) != 2:
+            return None
+        name = _strip_word(words[1])
+        if not name or is_glob(name) or any(c.isspace() or c in "{}$" for c in name):
+            return None
+        if words[0] in _GUARD_QUERIES:
+            return _Guard({(_GUARD_QUERIES[words[0]], name, self._cond_line)})
+        if words[0] == "get_clocks":
+            held = self.clocks.get(name)
+            return held if held else None
+        return None
 
     def _operand(self, token: str) -> object:
         """The value of one condition operand: a float, a string, or unknown."""
@@ -876,21 +1002,32 @@ class _SdcScript:
         results: list[object] = []
         for disjunct in _split_tokens(tokens, "||"):
             conj = [self._compare(c) for c in _split_tokens(disjunct, "&&")]
-            if False in conj:
+            if any(c is False for c in conj):
                 results.append(False)
-            elif _UNKNOWN in conj:
+            elif any(c is _UNKNOWN for c in conj):
                 results.append(_UNKNOWN)
             else:
-                results.append(True)
-        if True in results:
+                # ``&&`` of guards (#283) is the guard of all their objects.
+                guards = [c for c in conj if isinstance(c, _Guard)]
+                results.append(_Guard(frozenset().union(*guards)) if guards else True)
+        if any(r is True for r in results):
             return True
-        return _UNKNOWN if _UNKNOWN in results else False
+        possible = [r for r in results if r is not False]
+        if not possible:
+            return False
+        if len(possible) == 1 and isinstance(possible[0], _Guard):
+            return possible[0]
+        return _UNKNOWN
 
     def _compare(self, tokens: list[str]) -> object:
         negate = False
         while tokens and tokens[0] == "!":
             negate = not negate
             tokens = tokens[1:]
+        guard = self._existence(tokens)
+        if guard is not None:
+            # Only an object that exists is kept symbolic (#283).
+            return _UNKNOWN if negate else guard
         if len(tokens) not in (1, 3):
             return _UNKNOWN
         operands = [self._operand(t) for t in tokens[:: len(tokens) - 1 or 1]]
@@ -915,28 +1052,33 @@ class _SdcScript:
             if items is None:
                 return None
             lengths = {len(items)}
-            for chunk in self.optional[name]:
+            for chunk, _guard in self.optional[name]:
                 lengths |= {n + len(chunk) for n in lengths}
             return lengths
         query = self._query(word)
         if query is not None:
-            # A clock this file created exists: ``get_clocks -quiet NAME``.
+            # A clock this file created exists: ``get_clocks -quiet NAME``
+            # (one created under a guard, #283, is that guard instead).
             inner = [w for w in _split_words(query[1:-1]) if w != "-quiet"]
             if (
                 inner[0] == "get_clocks"
                 and len(inner) == 2
                 and not is_glob(inner[1])
-                and _strip_word(inner[1]) in self.clocks
+                and self.clocks.get(_strip_word(inner[1]), None) == _NO_GUARD
             ):
                 return {1}
             return None
         items = self._list(word)
         return None if items is None else {len(items)}
 
-    def _maybe_lappend(self, line: int, command: str, span: tuple[int, str]) -> bool:
+    def _maybe_lappend(
+        self, line: int, command: str, span: tuple[int, str], guard: _Guard | None = None
+    ) -> bool:
         """A body run under a condition not evaluated that only ``lappend``s
         known items to known lists (#270): each append is kept as an optional
-        chunk of its list. ``False`` (nothing changed) for any other body."""
+        chunk of its list, with the *guard* it holds under (#283; ``None``
+        when the condition is not known). ``False`` (nothing changed) for
+        any other body."""
         text, body_line = self._body(line, command, span)
         chunks: list[tuple[str, list[str]]] = []
         commands = _split_script(text, body_line)
@@ -954,7 +1096,7 @@ class _SdcScript:
                 return False  # reads the list it appends to
             if self._list(self.variables[name]) is None and name not in self.optional:
                 return False
-            args, dropped = self._args("lappend", raw)
+            args, dropped, _g = self._args("lappend", raw)
             items = None if args is None or dropped else self._elements(args)
             if items is None:
                 return False
@@ -963,7 +1105,7 @@ class _SdcScript:
             if len(self.optional.setdefault(name, [])) >= MAX_OPTIONAL_CHUNKS:
                 self._forget(name)
             else:
-                self.optional[name].append(items)
+                self.optional[name].append((items, guard))
         return bool(chunks)
 
     def _lappend(self, words: list[str]) -> None:
@@ -1155,6 +1297,16 @@ class SdcParser(_TclConstraintParser):
                 self._constraint(
                     ir, relpath, file_id, used_ids, script.steps - 1, command, words, line
                 )
+                if command == "set_clock_groups" and script.group_guards:
+                    # Each group with the guard it holds under (#283).
+                    ir.nodes[-1].attrs["group_guards"] = [
+                        guard_attr(script.group_guards[i]) if i in script.group_guards else None
+                        for i, word in enumerate(words)
+                        if word == "-group" and i + 1 < len(words)
+                    ]
+            if script.guard:
+                # Read only when the objects the guard names exist (#283).
+                ir.nodes[-1].attrs["guard"] = guard_attr(script.guard)
 
         text = text.replace("\r\n", "\n")
         script = _SdcScript(emit)
