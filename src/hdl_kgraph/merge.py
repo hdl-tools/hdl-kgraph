@@ -19,6 +19,11 @@ at build time); they are recovered directly from each source graph and unioned
 back in as synthetic adapter IRs, so VHDL-library and filelist designs merge
 faithfully too. See ``docs/usage/merge-design.md``.
 
+The ``[build] top``, ``[cdc] static`` and ``[cdc] same_clock`` settings each
+source was built with (its ``top`` / ``cdc_static`` / ``cdc_same_clock`` meta)
+are combined, fed to the summaries and written to the merged meta, so
+the merged CDC/RDC view keeps them (#263): see :func:`combine_cdc_settings`.
+
 Out of scope: enrichment (whole-design; enriched sources are refused) and
 ``update`` on a merged database (it falls back to a full rebuild).
 """
@@ -34,8 +39,10 @@ from enum import Enum
 from pathlib import Path
 
 from hdl_kgraph.graph.builder import link_graph
+from hdl_kgraph.graph.clocks import same_clock_groups
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.parser.base import FileIR
+from hdl_kgraph.pipeline import unmatched_warnings
 from hdl_kgraph.schema import Edge, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
 from hdl_kgraph.storage.ir_codec import IR_CODEC_VERSION
@@ -67,6 +74,74 @@ class OnConflict(str, Enum):
 
 class MergeError(Exception):
     """A merge could not proceed (gating failure or an unresolved conflict)."""
+
+
+@dataclass
+class CdcSettings:
+    """The summary settings a database records besides its graph (#263): the
+    ``[build] top`` modules, the ``[cdc] static`` patterns and the canonical
+    ``[cdc] same_clock`` groups (``clocks.same_clock_groups``)."""
+
+    top: list[str] = field(default_factory=list)
+    static: list[str] = field(default_factory=list)
+    same_clock: list[list[str]] = field(default_factory=list)
+
+
+def _meta_json(meta: dict[str, str], key: str, src: Path, warnings: list[str]) -> list:
+    """The JSON list stored under meta *key* (``[]`` when absent: a database
+    built before the key existed, or without the setting)."""
+    raw = meta.get(key)
+    if raw is None:
+        return []
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        value = None
+    if not isinstance(value, list):
+        warnings.append(f"{src}: unreadable {key!r} meta {raw!r}; ignored")
+        return []
+    return value
+
+
+def source_cdc_settings(meta: dict[str, str], src: Path, warnings: list[str]) -> CdcSettings:
+    """The :class:`CdcSettings` a source database was built with, from its
+    ``top``, ``cdc_static`` and ``cdc_same_clock`` meta (what ``build`` writes).
+    A malformed value is ignored with a warning appended to *warnings*."""
+    top = [t for t in _meta_json(meta, "top", src, warnings) if isinstance(t, str)]
+    static = [s for s in _meta_json(meta, "cdc_static", src, warnings) if isinstance(s, str)]
+    groups = [
+        [m for m in group if isinstance(m, str)]
+        for group in _meta_json(meta, "cdc_same_clock", src, warnings)
+        if isinstance(group, list)
+    ]
+    return CdcSettings(top=top, static=static, same_clock=same_clock_groups(groups))
+
+
+def combine_cdc_settings(
+    per_source: list[tuple[Path, CdcSettings]], warnings: list[str]
+) -> CdcSettings:
+    """Combine the sources' :class:`CdcSettings` for the merged database (#263).
+
+    ``static`` is the union of the patterns (a tie in any block holds in the
+    assembled design) and ``same_clock`` the canonical union of the groups
+    (groups sharing a member are one domain, as within one config). ``top``
+    is the union too, but a top is a whole-design choice: when the sources
+    name different tops, the union may list a block's top as a design top,
+    so a warning appended to *warnings* says so (``merge --config`` sets it).
+    """
+    tops = {tuple(sorted(set(s.top))) for _, s in per_source}
+    combined = CdcSettings(
+        top=sorted({t for _, s in per_source for t in s.top}),
+        static=sorted({p for _, s in per_source for p in s.static}),
+        same_clock=same_clock_groups(g for _, s in per_source for g in s.same_clock),
+    )
+    if len(tops) > 1:
+        named = "; ".join(f"{src}: {sorted(set(s.top))}" for src, s in per_source)
+        warnings.append(
+            f"sources were built with different [build] top ({named}); the merged "
+            f"summaries use their union {combined.top}. Pass `merge --config` to set it."
+        )
+    return combined
 
 
 @dataclass
@@ -254,8 +329,12 @@ def run_merge(
     db_path: Path,
     on_conflict: OnConflict = OnConflict.ERROR,
     progress: ProgressFn | None = None,
+    cdc: CdcSettings | None = None,
 ) -> MergeReport:
-    """Merge per-block databases *sources* into one graph at *db_path*."""
+    """Merge per-block databases *sources* into one graph at *db_path*.
+
+    *cdc* overrides the ``top`` / ``[cdc]`` settings combined from the sources
+    (:func:`combine_cdc_settings`); ``None`` combines them."""
     if not sources:
         raise MergeError("merge needs at least one source database")
 
@@ -271,6 +350,8 @@ def run_merge(
     source_option_hashes: list[str] = []
     adapters = _AdapterUnion()
     merged_root: str | None = None
+    warnings: list[str] = []
+    per_source_cdc: list[tuple[Path, CdcSettings]] = []
 
     for src in sources:
         emit(f"opening {src}")
@@ -285,6 +366,8 @@ def run_merge(
                 "Merge requires all sources to share the same --root (Mode A)."
             )
         source_option_hashes.append(meta.get("options_hash", ""))
+        if cdc is None:
+            per_source_cdc.append((src, source_cdc_settings(meta, src, warnings)))
 
         graph, files, _ = store.load()
         if any(str(nid).startswith("elab:") for nid in graph.nodes):
@@ -336,7 +419,6 @@ def run_merge(
     parser_node_ids = {node.id for rec in kept.values() for node in rec.ir.nodes}
     combined_irs = [rec.ir for rec in kept.values()] + [adapters.to_ir(parser_node_ids)]
     emit(f"linking {len(combined_irs)} unit(s) into the graph")
-    warnings: list[str] = []
     _t_link = time.perf_counter()
     # The shared build root (consistent across sources, asserted above) lets the
     # linker canonicalize in-tree absolute file-refs onto the relpath keyspace (#164).
@@ -345,7 +427,20 @@ def run_merge(
     )
     report.link_s = time.perf_counter() - _t_link
 
-    summaries = {name: json.dumps(payload) for name, payload in build_summaries(graph).items()}
+    if cdc is None:
+        settings = combine_cdc_settings(per_source_cdc, warnings)
+    else:  # canonical like the combined settings, whatever the caller passed
+        settings = CdcSettings(
+            top=sorted(set(cdc.top)),
+            static=sorted(set(cdc.static)),
+            same_clock=same_clock_groups(cdc.same_clock),
+        )
+    summaries = {
+        name: json.dumps(payload)
+        for name, payload in build_summaries(
+            graph, settings.top, settings.static, settings.same_clock
+        ).items()
+    }
 
     # A path kept as a compilation unit owns its files-table row; drop any
     # non-unit record for the same path (parsed in one source, skipped in
@@ -361,7 +456,8 @@ def run_merge(
     root_path = Path(merged_root) if merged_root else db_path.parent
 
     emit(f"writing {db_path}")
-    SqliteStore(db_path).save(
+    store = SqliteStore(db_path)
+    store.save(
         graph,
         files_out,
         root=root_path,
@@ -370,6 +466,13 @@ def run_merge(
         ref_records=ref_records,
         summaries=summaries,
     )
+    # The settings the summaries used, in the meta keys `build` writes, so the
+    # SQL fallback recomputes the same payload from this database (#263).
+    store.set_meta("top", json.dumps(settings.top))
+    store.set_meta("cdc_static", json.dumps(settings.static))
+    store.set_meta("cdc_same_clock", json.dumps(settings.same_clock))
+    # A tie or same-clock name that matches no net does nothing (#254).
+    warnings.extend(unmatched_warnings(store))
 
     report.root = root_path
     report.units_merged = len(units_out)
