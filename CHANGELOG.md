@@ -11,6 +11,24 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **SDC `foreach` loops over one object are existence guards (#304).**
+  `foreach VAR [get_ports -quiet NAME] { BODY }` (also `get_cells`,
+  `get_nets`, `get_pins` and guarded `get_clocks`; one literal name) was
+  skipped with the "inside Tcl control flow not evaluated" warning. It
+  is now read as the #283/#295 guard on that object, with `$VAR` bound to
+  it. A list built by `lappend` in such loops, in an outer `foreach` over
+  a literal list too, keeps one guarded chunk per loop: `[llength $list]
+  > 0` (or `== 0`) is read over any number of chunks, and a timing
+  exception's `-from` / `-through` / `-to` list, or the trailing object
+  of a delay or `set_case_analysis`, over such a list is read once per
+  chunk under its guard. Other uses of the list are now warned about as
+  "argument not evaluated" rather than read as the list's known items.
+  The guard attr format is #295's: no schema change, no bump. On the
+  validation SoC's sky130 SDC, lines 100 and 129 (and 308, and the tck
+  delays 115/116/125/126) are now read; `-from [get_ports scan_mode_i]`
+  suppresses the four `dft_scan_mode` crossings, only through the
+  `scan_mode_i` ports of `rv32i_cpu_top` and `soc_mbist`, which the #294
+  `sdc_port_waiver` entry says.
 - **A `get_ports` false path that waives only through a sub-module port
   is said (#294).** `set_false_path -to [get_ports x]` matching the
   top-level port `x` and a sub-module's port `x` still applies to both,
