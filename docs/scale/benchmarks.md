@@ -2043,6 +2043,36 @@ Per task, median of 4 repetitions:
   builds. `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and
   `dft_scan_mode` appear as on main.
 
+  **An SDC path naming one instance expands its module (#279).** Same
+  build and benchmark, without and with `sky130_soc.sdc` at the root;
+  "main" is 570b4ea. The expansion is only considered for a clock or
+  `set_false_path` endpoint object with an instance path above its net.
+  The sky130 SDC names its clocks and waivers with `get_ports` and
+  Tcl-filtered collections (`get_nets -hierarchical -filter`, not
+  modelled), and the Nexys Video XDCs name `u_mmcm/CLKOUT0` /
+  `CLKOUT1` with no instance above the cell (the net lives in the top
+  that instantiates `u_mmcm`), so no object qualifies and no module is
+  expanded: every stored summary payload and every edge (confidences
+  included) is byte-identical to main's in all four runs, so the table
+  is #281's:
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC · sky130 SDC | 1 191 / 312 · 771 / 212 ; 559 / 292 · 339 / 200 | same |
+  | `cdc_group_count` / unsynchronized, no SDC · sky130 SDC | 253 / 115 · 193 / 89 ; 132 / 109 · 98 / 84 | same |
+  | `rdc_count` / `rdc_flop_count`, no SDC · sky130 SDC | 15 / 141 · 15 / 143 ; 12 / 39 · 12 / 38 | same |
+  | `instance_contexts` modules | 20 · 20 ; 20 · 20 | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC · sky130 SDC | 19 496 · 18 649 ; 29 622 · 28 560 | same |
+
+  Build time with the sky130 SDC (no defines) is within run-to-run noise
+  (main 6.9-9.4 s, branch 7.2-9.6 s over seven alternating runs on a
+  shared machine); collecting the SDC objects costs about 20 ms per
+  clock or RDC view, and the hierarchy is never read when no object has
+  an instance path. `ext_irq`, `timer_irq`, `soft_rst_q` (also in the
+  RDC list) and `dft_scan_mode` are listed in all four runs; `sw_rst_n`
+  is listed without the SDC and suppressed by its endpoint waiver with
+  it, as on main.
+
   **SDC commands under a port-existence guard (#283).** Same build and
   benchmark, without and with the in-use
   `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a
