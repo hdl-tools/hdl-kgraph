@@ -136,7 +136,7 @@ from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import chain, product
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, NamedTuple, Protocol, TypeVar
 
 import networkx as nx
 
@@ -2836,6 +2836,12 @@ class EdgeCover(Generic[_CoverKey]):
             for key in keys:
                 self._partial[key].add(pattern)
 
+    def patterns(self, key: _CoverKey) -> set[EdgePattern]:
+        """The patterns recorded for *key* (#314)."""
+        if key in self._full:
+            return {FULL_EDGES}
+        return set(self._partial.get(key, ()))
+
     def covered(self) -> set[_CoverKey]:
         """The keys the recorded false paths waive."""
         return self._full | {
@@ -2866,14 +2872,260 @@ def add_false_path_pairs(
             cover.add(((a, b) for a in f_roots for b in t_roots), pattern)
 
 
-def add_black_box_false_path(
-    cover: EdgeCover[str], attrs: Mapping[str, Any], pattern: str, roots: set[str]
-) -> None:
-    """Record in *cover* the *roots* of a false path's black-box pin object
-    *pattern* (#282), for each role that names it (#297)."""
+def black_box_false_path_objects(
+    attrs: Mapping[str, Any], pattern: str, roots: frozenset[str]
+) -> list[FalsePathObject]:
+    """The objects of a false path's black-box pin *pattern* (#282) with
+    *roots*: one per role that names it (#297)."""
+    return [
+        (role, pattern, roots, False)
+        for role in FALSE_PATH_ROLES
+        if pattern in (attrs.get(role) or ())
+    ]
+
+
+#: One resolved object of a ``set_false_path`` (#314): ``(role, pattern,
+#: roots, is a clock)``; the roots are clock-net roots for a clock, net roots
+#: (per instance path, #262) for a port, signal or black-box pin (#282).
+FalsePathObject = tuple[str, str, frozenset[str], bool]
+
+#: How one option of a false path, or the whole command, meets a crossing
+#: (#314): it matches, it cannot be decided on the graph, or it does not.
+MATCH, UNDECIDED, NO_MATCH = 2, 1, 0
+
+
+def false_path_options(attrs: Mapping[str, Any]) -> list[tuple[str, frozenset[str]]]:
+    """The options of a ``set_false_path`` with *attrs* (#314), each ``(role,
+    patterns)``: its ``-from`` objects, each ``-through`` option (pass 1's
+    ``through_groups`` when there are several, else one with all of them)
+    and its ``-to`` objects, the one-edge forms (#297) included. A crossing
+    must match every option; the objects of one option are alternatives."""
+    out: list[tuple[str, frozenset[str]]] = []
     for role in FALSE_PATH_ROLES:
-        if pattern in (attrs.get(role) or ()):
-            cover.add(roots, edge_pattern(attrs, (role, pattern)))
+        named = [str(p) for p in attrs.get(role) or ()]
+        if not named:
+            continue
+        groups = attrs.get("through_groups") if role == "through" else None
+        if groups:
+            out.extend((role, frozenset(str(p) for p in grp)) for grp in groups)
+        else:
+            out.append((role, frozenset(named)))
+    return out
+
+
+@dataclass(frozen=True)
+class CrossingEnds:
+    """What a false path's options are matched against for one crossing
+    (#314). *net* is the crossing net's root; *launch_root* / *capture_root*
+    the clock roots of its launching and capturing registers; *launch_nets*
+    the roots of the net the launching register drives into it (the net
+    itself when the register drives it, else every net it drives: the path
+    leaves through one of them); *capture_nets* the roots of what the
+    capturing registers drive."""
+
+    net: str
+    launch_root: str
+    capture_root: str
+    launch_nets: frozenset[str]
+    capture_nets: frozenset[str]
+
+
+def crossing_ends(
+    index: CdcIndex,
+    net: str,
+    launch_root: str,
+    capture_root: str,
+    launcher: str,
+    capturers: Iterable[str],
+) -> CrossingEnds:
+    """The :class:`CrossingEnds` of a crossing on *net* from the register
+    process *launcher* to the processes *capturers*, from *index*'s drives
+    (#314). Shared by the CDC and RDC builders."""
+    launched = frozenset(r for r, _c, _s in index.drives.get(launcher, ()))
+    captured = frozenset(r for p in capturers for r, _c, _s in index.drives.get(p, ()))
+    launch_nets = frozenset({net}) if net in launched or not launched else launched
+    return CrossingEnds(net, launch_root, capture_root, launch_nets, captured)
+
+
+def _within(candidates: frozenset[str], roots: frozenset[str]) -> int:
+    """Whether a crossing end with *candidates* (the nets it may be) is one
+    of *roots*: :data:`MATCH` when every candidate is, :data:`NO_MATCH`
+    when none is, :data:`UNDECIDED` when only some are."""
+    hit = candidates & roots
+    if not hit:
+        return NO_MATCH
+    return MATCH if hit == candidates else UNDECIDED
+
+
+def _clock_end(role: str, ends: CrossingEnds) -> str:
+    """The clock root a clock object in *role* is matched against (#314): a
+    ``-from`` clock is the crossing's launch clock, any other its capture
+    clock (as :func:`add_false_path_pairs` reads them)."""
+    return ends.launch_root if role == "from" else ends.capture_root
+
+
+def _net_ends(role: str, ends: CrossingEnds) -> frozenset[str]:
+    """The nets a net object in *role* may name for a crossing (#314): a
+    ``-from`` net is the net its launching register drives into it, a
+    ``-to`` net one its capturing register drives, a ``-through`` net the
+    crossing net or the launching register's net."""
+    if role == "from":
+        return ends.launch_nets
+    if role == "to":
+        return ends.capture_nets
+    return ends.launch_nets | {ends.net}
+
+
+def _net_state(role: str, roots: frozenset[str], ends: CrossingEnds) -> int:
+    """How the net objects of one option, with the union of their *roots*,
+    meet a crossing's *ends* (#314)."""
+    if role == "from":
+        return _within(ends.launch_nets, roots)
+    if role == "to":
+        return _within(ends.capture_nets, roots)
+    if ends.net in roots:
+        return MATCH
+    return _within(ends.launch_nets, roots)
+
+
+@dataclass(frozen=True)
+class JointFalsePath:
+    """A ``set_false_path`` whose objects span several options and include a
+    net (#314): it waives only the crossings that match all of its options
+    together (:func:`false_path_options`), through the edges of the
+    objects that match (:func:`edge_pattern`, #297, #305)."""
+
+    tc_id: str
+    attrs: Mapping[str, Any]
+    #: One ``(role, objects)`` per option; each object ``(pattern, roots,
+    #: is a clock)``.
+    options: tuple[tuple[str, tuple[tuple[str, frozenset[str], bool], ...]], ...]
+
+    def named_roots(self) -> set[str]:
+        """Every root its objects name: a crossing it matches has one of
+        them as an end."""
+        return {r for _role, objs in self.options for _p, roots, _c in objs for r in roots}
+
+    def match(self, ends: CrossingEnds) -> tuple[int, EdgePattern | None]:
+        """``(state, pattern)``: :data:`MATCH` / :data:`UNDECIDED` /
+        :data:`NO_MATCH` for the crossing with *ends*, and (unless no match)
+        the :data:`EdgePattern` of the objects that match or may."""
+        state = MATCH
+        hits: list[tuple[str, str]] = []
+        for role, objs in self.options:
+            clock = _clock_end(role, ends)
+            clocks_hit = [p for p, roots, is_clock in objs if is_clock and clock in roots]
+            if clocks_hit:
+                hits.extend((role, p) for p in clocks_hit)
+                continue
+            nets = [(p, roots) for p, roots, is_clock in objs if not is_clock]
+            union = frozenset().union(*(roots for _p, roots in nets))
+            best = _net_state(role, union, ends) if nets else NO_MATCH
+            if best == NO_MATCH:
+                return NO_MATCH, None
+            near = _net_ends(role, ends)
+            hits.extend((role, p) for p, roots in nets if roots & near)
+            state = min(state, best)
+        return state, edge_pattern(self.attrs, *hits)
+
+
+class FalsePaths:
+    """The object ``set_false_path`` s of a design, read the way both
+    builders share (#314). A command naming only clocks is a clock-level
+    declaration (:func:`add_false_path_pairs`, #276). One with a net in a
+    single option (``-to`` alone, one ``-through``) waives every crossing on
+    that net, as before; others on the same net add up per edge, check and
+    transition (:class:`EdgeCover`, #297, #305). One whose objects span
+    several options waives a crossing only when its launch matches the
+    ``-from``, its net every ``-through`` and its capture the ``-to``
+    (:class:`JointFalsePath`); when the graph cannot tell (a register
+    process that drives several nets, only some named), the crossing stays
+    listed and the command is noted (``undecided``)."""
+
+    def __init__(self) -> None:
+        self.pair_cover: EdgeCover[tuple[str, str]] = EdgeCover()
+        self.root_cover: EdgeCover[str] = EdgeCover()
+        self.joint: list[JointFalsePath] = []
+        self._by_key: dict[str, list[JointFalsePath]] = defaultdict(list)
+
+    def add(self, tc_id: str, attrs: Mapping[str, Any], objects: Iterable[FalsePathObject]) -> None:
+        """Record the ``set_false_path`` *tc_id* with *attrs* and its resolved
+        *objects*."""
+        objs = list(objects)
+        clock_objects = [(role, pat, set(roots)) for role, pat, roots, clock in objs if clock]
+        nets = [(role, pat, roots) for role, pat, roots, clock in objs if not clock]
+        options = false_path_options(attrs)
+        if not nets or len(options) < 2:
+            # Clock-to-clock (#276), or a net in one option (#297, #305).
+            for role, pat, roots in nets:
+                self.root_cover.add(roots, edge_pattern(attrs, (role, pat)))
+            add_false_path_pairs(self.pair_cover, attrs, clock_objects)
+            return
+        joint = JointFalsePath(
+            tc_id,
+            attrs,
+            tuple(
+                (
+                    role,
+                    tuple(
+                        (pat, frozenset(roots), clock)
+                        for o_role, pat, roots, clock in objs
+                        if o_role == role and pat in patterns
+                    ),
+                )
+                for role, patterns in options
+            ),
+        )
+        self.joint.append(joint)
+        for key in joint.named_roots():
+            self._by_key[key].append(joint)
+
+    def waives(
+        self, ends: CrossingEnds, covered: Container[str], undecided: set[str] | None = None
+    ) -> bool:
+        """True when the false paths waive the crossing with *ends*: its net is
+        in *covered* (:meth:`EdgeCover.covered` of :attr:`root_cover`), or the
+        joint ones matching it, with the single-option ones on its net, cover
+        every edge, check and transition. *undecided*, when given, collects
+        the joint ones that would have, had the graph told whether they
+        match."""
+        if ends.net in covered:
+            return True
+        ends_keys = {ends.net, ends.launch_root, ends.capture_root}
+        ends_keys |= ends.launch_nets | ends.capture_nets
+        candidates = {j.tc_id: j for k in sorted(ends_keys) for j in self._by_key.get(k, ())}
+        if not candidates:
+            return False
+        sure = self.root_cover.patterns(ends.net)
+        maybe: set[EdgePattern] = set()
+        pending: list[str] = []
+        for tc_id in sorted(candidates):
+            state, pattern = candidates[tc_id].match(ends)
+            if pattern is None:
+                continue
+            if state == MATCH:
+                sure.add(pattern)
+            else:
+                maybe.add(pattern)
+                pending.append(tc_id)
+        if sure and covers_both_edges(sure):
+            return True
+        if undecided is not None and pending and covers_both_edges(sure | maybe):
+            undecided.update(pending)
+        return False
+
+
+class DeclaredSafe(NamedTuple):
+    """SDC-declared safe crossings (:func:`_declared_safe_crossings`)."""
+
+    #: Clock-root pairs ``set_clock_groups`` declares asynchronous, both ways.
+    async_pairs: set[frozenset[str]]
+    #: Directional clock-root pairs of clock-to-clock false paths.
+    pairs: set[tuple[str, str]]
+    #: Net roots single-option false paths waive.
+    roots: set[str]
+    #: The object false paths, for the joint ones (#314).
+    paths: FalsePaths
 
 
 def _declared_safe_crossings(
@@ -2881,9 +3133,10 @@ def _declared_safe_crossings(
     view: AliasView,
     inactive: SdcInactive = NO_INACTIVE,
     drop: Container[tuple[str, str, str]] = (),
-) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
+) -> DeclaredSafe:
     """SDC-declared safe crossings (M10): ``(async clock-root pairs, directional
-    false-path clock pairs, false-path net roots)``.
+    false-path clock pairs, false-path net roots, the object false paths)``
+    (:class:`DeclaredSafe`).
 
     ``set_clock_groups -asynchronous`` (or ``-logically_exclusive`` /
     ``-physically_exclusive``, #238) makes every cross-group clock-root pair
@@ -2897,7 +3150,10 @@ def _declared_safe_crossings(
     (:func:`waiving_false_path`, #280), nor does one naming an object only
     by ``-rise_*`` or only by ``-fall_*`` options, unless other false paths
     on the same objects (net roots or clock pair) cover the other check,
-    transition or edge (:class:`EdgeCover`, #297, #305). A net of a module expanded per
+    transition or edge (:class:`EdgeCover`, #297, #305). A false path whose
+    objects span several options (``-from`` / each ``-through`` / ``-to``)
+    and include a net waives only the crossings matching all of them
+    together (:class:`FalsePaths`, #314). A net of a module expanded per
     instance path (#180) stands for one copy per path: a clock or endpoint
     reaches only the copies its SDC object's path names (:class:`SdcObjects`,
     #262). The SDC facts whose guard fails (*inactive*, #283) are not read,
@@ -2914,8 +3170,11 @@ def _declared_safe_crossings(
     all_clock_roots: set[str] = set().union(*clock_roots.values()) if clock_roots else set()
 
     async_pairs: set[frozenset[str]] = set()
-    pair_cover: EdgeCover[tuple[str, str]] = EdgeCover()
-    root_cover: EdgeCover[str] = EdgeCover()
+    paths = FalsePaths()
+    # The black-box pin objects of each false path (#282), read with its others.
+    box_objects: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box):
+        box_objects[tc_id].append((pattern, net))
     for tc_id, attrs in (
         (n, d["attrs"]) for n, d in g.nodes(data=True) if d["kind"] is NodeKind.TIMING_CONSTRAINT
     ):
@@ -2935,36 +3194,36 @@ def _declared_safe_crossings(
                 for j in range(i + 1, len(groups)):
                     async_pairs.update(frozenset((a, b)) for a in groups[i] for b in groups[j])
         elif set_type == "false_path":
-            clock_objects: list[tuple[str, str, set[str]]] = []
+            found: list[FalsePathObject] = []
             for _, tgt, data in g.out_edges(tc_id, data=True):
                 if data["kind"] is not EdgeKind.CONSTRAINS:
                     continue
                 role = str(data["attrs"].get("role"))
                 pattern = str(data["attrs"].get("pattern", ""))
                 if g.nodes[tgt]["kind"] is NodeKind.CLOCK:
-                    clock_objects.append((role, pattern, clock_roots.get(tgt, set())))
+                    found.append((role, pattern, frozenset(clock_roots.get(tgt, ())), True))
                 elif g.nodes[tgt]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL):
                     query = str(data["attrs"].get("query", ""))
                     if query == "ports" and (tc_id, pattern, tgt) in drop:
                         continue  # a sub-module match left out (#294)
-                    roots = objects.roots(tgt, query, pattern)
-                    root_cover.add(roots, edge_pattern(attrs, (role, pattern)))
-            add_false_path_pairs(pair_cover, attrs, clock_objects)
-    for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box):
-        tc_attrs = g.nodes[tc_id]["attrs"]
-        if tc_attrs.get("set_type") == "false_path":
-            roots = objects.roots(net, BLACK_BOX_QUERY, pattern)
-            add_black_box_false_path(root_cover, tc_attrs, pattern, roots)
-    return async_pairs, pair_cover.covered(), root_cover.covered()
+                    roots = frozenset(objects.roots(tgt, query, pattern))
+                    found.append((role, pattern, roots, False))
+            for pattern, net in box_objects.get(tc_id, ()):
+                roots = frozenset(objects.roots(net, BLACK_BOX_QUERY, pattern))
+                found.extend(black_box_false_path_objects(attrs, pattern, roots))
+            paths.add(tc_id, attrs, found)
+    return DeclaredSafe(async_pairs, paths.pair_cover.covered(), paths.root_cover.covered(), paths)
 
 
 def sdc_verdict(
-    safe: tuple[set[frozenset[str]], set[tuple[str, str]], set[str]],
+    safe: DeclaredSafe,
     net: str,
     launch_root: str,
     capture_root: str,
     unsynchronized: bool,
     async_groups: str = DEFAULT_ASYNC_GROUPS,
+    ends: CrossingEnds | None = None,
+    undecided: set[str] | None = None,
 ) -> tuple[bool, bool]:
     """``(declared_safe, declared_async)`` of one crossing on *net* from
     *launch_root* to *capture_root*, given the SDC-declared safe crossings
@@ -2972,8 +3231,12 @@ def sdc_verdict(
     builders (#276).
 
     A ``set_false_path`` on the net (an object or endpoint waiver) declares it
-    safe whatever else. A domain-level declaration — ``set_clock_groups``
-    between the two clocks (either way) or a clock-to-clock
+    safe whatever else, as does one whose objects span several options and
+    match the crossing together (#314): its *ends* (:func:`crossing_ends`;
+    without them, only the net and clocks are known), with *undecided*
+    collecting those the graph cannot match (:meth:`FalsePaths.waives`). A
+    domain-level declaration — ``set_clock_groups`` between the two clocks
+    (either way) or a clock-to-clock
     ``set_false_path -from launch -to capture`` — says the clocks are
     asynchronous, which a CDC review reads as "every crossing needs a
     synchronizer": it declares the crossing safe only when it is synchronized
@@ -2984,8 +3247,14 @@ def sdc_verdict(
     recognized synchronizer or the unsafe ``multi_bit_n_flop``, but not an
     `` `ifdef `` alternative whose selected branch synchronizes the crossing.
     """
-    async_pairs, false_path_pairs, false_path_roots = safe
+    async_pairs, false_path_pairs, false_path_roots, paths = safe
     if net in false_path_roots:
+        return True, False
+    if paths.joint and paths.waives(
+        ends or CrossingEnds(net, launch_root, capture_root, frozenset({net}), frozenset()),
+        false_path_roots,
+        undecided,
+    ):
         return True, False
     domain = (
         frozenset((launch_root, capture_root)) in async_pairs
@@ -3594,7 +3863,43 @@ UNMATCHED_SOURCES = (
     "set_false_path",
     "sdc_guard",
     "sdc_port_waiver",
+    "sdc_undecided_false_path",
 )
+
+
+def false_path_notes(constraints: Iterable[ConstraintRow]) -> dict[str, tuple[str, str, int]]:
+    """Each ``set_false_path`` of *constraints*, ``tc id -> (objects, file,
+    line)``: *objects* its object patterns in role order (``from``,
+    ``through``, ``to``), space-separated (#314). Shared by both builders."""
+    out: dict[str, tuple[str, str, int]] = {}
+    for tc_id, attrs, file, line in constraints:
+        if attrs.get("set_type") == "false_path":
+            named = [str(p) for role in FALSE_PATH_ROLES for p in attrs.get(role) or ()]
+            out[tc_id] = (" ".join(dict.fromkeys(named)), file, line)
+    return out
+
+
+def note_undecided(index: CdcIndex, undecided: Iterable[str]) -> None:
+    """Add to *index*'s ``unmatched_names`` (:attr:`CdcIndex.unmatched`) a
+    ``sdc_undecided_false_path`` entry for each false path of *undecided*
+    (#314): one whose options the graph cannot match together to a crossing
+    it would otherwise waive (:meth:`FalsePaths.waives`), so the crossing
+    stays listed. Each entry's ``name`` is the command's objects, with
+    ``file`` / ``line``; the entries come last, sorted. Called by the CDC
+    report and again with the RDC view's; shared by both builders."""
+    fresh = set(undecided) - index.sdc_undecided
+    if not fresh:
+        return
+    index.sdc_undecided |= fresh
+    notes = sorted(
+        index.false_path_notes[tc] for tc in index.sdc_undecided if tc in index.false_path_notes
+    )
+    source = "sdc_undecided_false_path"
+    index.unmatched = [r for r in index.unmatched if r["source"] != source] + [
+        {"source": source, "name": name, "file": file, "line": line}
+        for name, file, line in dict.fromkeys(notes)
+    ]
+
 
 #: Cap on the units an ``unmatched_names`` entry lists in ``declared_in``
 #: (#269, #271); ``declared_in_count`` gives the rest.
@@ -3776,9 +4081,14 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
     when every name matched."""
     rows = payload.get("unmatched_names") or []
     lines: list[str] = []
+    # The false paths the graph cannot match, one line per SDC file (#314).
+    undecided: dict[str, list[int]] = defaultdict(list)
     for row in rows:
         name = row["name"]
         source = row["source"]
+        if source == "sdc_undecided_false_path":
+            undecided[str(row.get("file"))].append(int(row.get("line", 0)))
+            continue
         units = _declared_in(row)
         # A bare name declared only outside the top-level units (#269) is
         # said as such: the name is right, its scope is not.
@@ -3856,6 +4166,13 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             else:
                 what = {"set_false_path": "false path", "set_case_analysis": "case analysis"}
                 lines.append(f"{head}; the {what.get(str(command), 'clock')} is applied to it")
+    for file, numbers in undecided.items():
+        lines.append(
+            f"{file}: {len(numbers)} set_false_path command(s) with several -from/-through/-to "
+            f"options the graph cannot match together (line {', '.join(map(str, sorted(numbers)))})"
+            ": a -from or -to net is one of several nets its register process drives, so the "
+            "crossings they may waive stay listed"
+        )
     more = int(payload.get("unmatched_name_count", len(rows))) - len(rows)
     if more > 0:
         lines.append(
@@ -4158,6 +4475,11 @@ class CdcIndex:
     #: The SDC facts whose guard fails (#283, :func:`sdc_inactive`): the RDC
     #: report does not read them either.
     sdc_inactive: SdcInactive = NO_INACTIVE
+    #: Each ``set_false_path``'s objects, file and line (#314,
+    #: :func:`false_path_notes`), for :func:`note_undecided`.
+    false_path_notes: dict[str, tuple[str, str, int]] = field(default_factory=dict)
+    #: The false paths noted as undecided so far (:func:`note_undecided`).
+    sdc_undecided: set[str] = field(default_factory=set)
 
 
 def tied_values(view: AliasView, static_values: Mapping[str, str]) -> dict[str, str]:
@@ -5333,6 +5655,10 @@ def cdc_report(
     )
     sub_waived: list[tuple[str, str]] = []
     index.sdc_inactive = inactive
+    # The joint false paths (#314) read each crossing's ends; those they
+    # cannot match are noted.
+    joint = bool(safe.paths.joint)
+    undecided: set[str] = set()
     suspects: list[CdcSuspect] = []
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):
         sig, driver, root, proc, reader_root, conf = crossing
@@ -5342,8 +5668,9 @@ def cdc_report(
         # reader) order; clock groups suppress both ways (#276: a synchronized
         # crossing only, unless `[cdc] async_groups = "all"`).
         unsynchronized = synchronizers.counts_unsynchronized(sync, branch)
+        ends = crossing_ends(index, sig, root, reader_root, driver, (proc,)) if joint else None
         declared_safe, declared_async = sdc_verdict(
-            safe, sig, root, reader_root, unsynchronized, async_groups
+            safe, sig, root, reader_root, unsynchronized, async_groups, ends, undecided
         )
         if not declared_safe and one_clock(classes, root, reader_root):
             index.same_clock.append(crossing)  # one declared clock (#248, #250)
@@ -5352,7 +5679,9 @@ def cdc_report(
         if (
             declared_safe
             and mixed
-            and not sdc_verdict(sub_safe, sig, root, reader_root, unsynchronized, async_groups)[0]
+            and not sdc_verdict(
+                sub_safe, sig, root, reader_root, unsynchronized, async_groups, ends
+            )[0]
         ):
             sub_waived.append((sig, str(node["name"])))
         suspects.append(
@@ -5394,6 +5723,8 @@ def cdc_report(
         inactive.misses,
         port_waivers(mixed, objects, sub_waived),
     )
+    index.false_path_notes = false_path_notes(constraints)
+    note_undecided(index, undecided)
     ordered = sorted(
         suspects,
         key=lambda s: suspect_sort_key(

@@ -79,11 +79,13 @@ def _edge(tmp_path: Path, fixtures_dir: Path, sdc: str) -> dict[str, Any]:
             {"x": False},
         ),
         # A one-edge object of another role restricts the whole command:
-        # x is covered only for paths launched on a_q's rising edge.
-        ("set_false_path -rise_from [get_nets a_q] -to [get_ports x]\n", {"x": False}),
+        # x is covered only for paths launched on a_q's rising edge. (Through
+        # x, the crossing net: since #314 a -to object is where the path is
+        # captured, which x is not.)
+        ("set_false_path -rise_from [get_nets a_q] -through [get_ports x]\n", {"x": False}),
         (
-            "set_false_path -rise_from [get_nets a_q] -to [get_ports x]\n"
-            "set_false_path -fall_from [get_nets a_q] -to [get_ports x]\n",
+            "set_false_path -rise_from [get_nets a_q] -through [get_ports x]\n"
+            "set_false_path -fall_from [get_nets a_q] -through [get_ports x]\n",
             {},
         ),
         ("set_false_path -rise_through [get_ports x]\n", {"x": False}),
