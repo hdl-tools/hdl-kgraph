@@ -26,6 +26,7 @@ import networkx as nx
 from hdl_kgraph.graph import analysis, metrics, summary
 from hdl_kgraph.schema import Language
 from hdl_kgraph.storage.sqlite_store import FileMeta
+from hdl_kgraph.storage.summaries import clock_settings_from_meta
 
 #: digest schema identifier (bump on breaking field changes).
 REVIEW_SCHEMA = "hdl-kgraph.review/1"
@@ -115,10 +116,17 @@ def _analyses(
     clock_payload: str | None,
     uvm_payload: str | None,
     power_payload: str | None = None,
+    meta: dict[str, str] | None = None,
 ) -> dict:
     """Clock/CDC/UVM/power analysis counts. Prefers the persisted summaries (bounded
-    read); falls back to computing them from the loaded graph. Either way: counts only."""
-    clock = json.loads(clock_payload) if clock_payload else summary.clock_summary(graph)
+    read); falls back to computing them from the loaded graph. Either way: counts only.
+
+    The clock fallback uses the ``[build].top`` and ``[cdc]`` settings the build
+    stored in *meta* (#285), as the stored summary and ``clock_summary_sql`` do."""
+    if clock_payload:
+        clock = json.loads(clock_payload)
+    else:
+        clock = summary.clock_summary(graph, *clock_settings_from_meta(meta or {}))
     uvm = json.loads(uvm_payload) if uvm_payload else summary.uvm_summary(graph)
     power = json.loads(power_payload) if power_payload else summary.power_summary(graph)
     return {**_clock_counts(clock), **_uvm_counts(uvm), **_power_counts(power)}
@@ -183,7 +191,7 @@ def build_review_digest(
             "edge_confidence_distribution": dict(sorted(edge_conf.items(), reverse=True)),
         },
         "analyses": _analyses(
-            graph, clock_summary_payload, uvm_summary_payload, power_summary_payload
+            graph, clock_summary_payload, uvm_summary_payload, power_summary_payload, meta
         ),
         "timings_s": (
             {k: build_stats[k] for k in build_stats if k.endswith("_s")} if build_stats else None
