@@ -11,6 +11,20 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Docs: a worked `[cdc] same_clock` example for a PLL stub (#251).**
+  `docs/usage/analyses.md` walks through a PLL subsystem whose reference
+  goes through a scan clock mux and whose stub passes it through, and
+  groups the reference port, the scan-muxed reference (`ref_clk_o`) and the
+  PLL output: `same_clock = [["clk_i", "u_pll_sub/ref_clk_o",
+  "u_pll_sub/core_clk"]]`. It states that the declaration holds only for a
+  stub build in functional mode, not for a real-PLL build or scan mode
+  (tie the scan select with `[cdc] static` instead of grouping the scan
+  clock). A test builds a fixture of that shape with the documented config
+  as written. On the validation SoC, adding the reference hides 49 more
+  crossings (1 146 to 1 097 suspects, 279 to 278 unsynchronized; 742 to
+  709 and 187 to 186 with `-D SYNTHESIS`), all between
+  `u_soc.pll_ref_clk` and `u_soc.core_clk` / `clk_i`, and 3 more
+  reset-domain crossings (`rdc_count` 14 to 11). No code change.
 - **`[cdc] same_clock`: declare clock nets one domain (#248).** A clock mux,
   a PLL output or a generate branch that passes a clock through stays a
   domain of its own, so in a build where it is the same net (the validation

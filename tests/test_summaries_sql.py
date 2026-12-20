@@ -224,6 +224,9 @@ _FIXTURE_SETS = [
     # #248: clock muxes the tool keeps apart (with no `[cdc] same_clock`
     # declared; _SAME_CLOCK_SETS declares them), one per instance path.
     ["same_clock/same_clock.sv", "same_clock/same_clock_two_mux.sv"],
+    # #251: the documented PLL-stub example (reference through a scan mux, a
+    # pass-through stub, a generate-picked core clock), undeclared.
+    ["same_clock_pll/pll_stub_soc.sv"],
 ]
 
 
@@ -320,6 +323,11 @@ _SAME_CLOCK_SETS = [
     (
         ["rdc/rdc_scan.sv", "rdc/rdc_scan.sdc", "rdc/rdc_sync.sv", "multi_instance_clock.sv"],
         [["clk_a", "clk_b"], ["clk*"]],
+    ),
+    # #251: the documented PLL-stub group, next to the #248 mux fixture.
+    (
+        ["same_clock_pll/pll_stub_soc.sv", "same_clock/same_clock.sv"],
+        [["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]],
     ),
 ]
 

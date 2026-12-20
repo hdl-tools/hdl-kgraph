@@ -1542,6 +1542,50 @@ Per task, median of 4 repetitions:
   re-parse (7.3 s, the summaries recomputed out of core) and gives the
   full build's payload byte for byte.
 
+  **The PLL's reference clock in the group (#251).** Same build and
+  benchmark, at bd3cab3 (#249 merged; the change is docs and a test, so
+  the tool is the same). **#248 group** is the declared run above,
+  rebuilt (every number reproduced); **with reference** adds
+  `u_pll_sub/ref_clk_o` to it, as the worked example in
+  [analyses](../usage/analyses.md) does:
+  `same_clock = [["clk_i", "clk_sys", "u_pll_sub/core_clk", "u_pll_sub/ref_clk_o"]]`.
+  The group matches `u_soc.pll_ref_clk` too (4 domains with no defines, 5
+  with `-D SYNTHESIS`).
+
+  | no defines · `-D SYNTHESIS` | #248 group | with reference |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 146 / 279 · 742 / 187 | 1 097 / 278 · 709 / 186 |
+  | `cdc_group_count` / unsynchronized | 218 / 89 · 166 / 66 | 217 / 88 · 165 / 65 |
+  | `cdc_site_count` | 173 · 132 | same |
+  | `conditional_excluded_count` | 236 · 0 | 220 · 0 |
+  | `same_clock_suppressed_count` | 45 · 29 | 94 · 62 |
+  | `rdc_count` / `rdc_flop_count` | 14 / 141 · 14 / 143 | 11 / 141 · 11 / 143 |
+  | `rdc_same_clock_suppressed_count` | 11 · 11 | 29 · 29 |
+  | clock-domains row, graph tokens (grep 22 160) | 20 002 · 19 058 | 19 521 · 18 564 |
+
+  Comparing the per-occurrence suspect lists of one database under the
+  two groups shows that only crossings to and from the reference go, and
+  that every remaining entry is unchanged: with no defines
+  `u_soc.core_clk -> u_soc.pll_ref_clk` 28, `u_soc.pll_ref_clk ->
+  u_soc.core_clk` 20 and `u_soc.pll_ref_clk -> clk_i` 1; with
+  `-D SYNTHESIS` 20, 12 and 1. The first two are synchronized (24
+  handshake, 8 n-flop entries: the `apb_cdc_bridge` in front of the PLL
+  registers, which run on the reference) or `` `ifdef `` alternatives (16,
+  hence `conditional_excluded_count`); the one counted unsynchronized is
+  the ECP5 harness sampling the stub's lock counter in `clk_i`
+  (`soc_out`), which is the same clock in a stub build. In the RDC view, 9
+  entries lose their crossings between declared clocks and regroup into 6,
+  which keep their `u_soc.cpu_pll_ref_clk` / `u_soc.cpu_core_clk` flops
+  (`u_cpu_pll_sub`'s copy is not declared); the 3 entries still naming
+  `u_soc.pll_ref_clk` are launched in `tck_i`, which stays apart.
+  `rdc_flop_count` does not move. The listed 50 refill from omitted groups,
+  and the token row shrinks (−2.4% · −2.6%). `ext_irq`, `timer_irq`,
+  `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are among the 50 listed
+  entries in all four runs, and `soft_rst_q` stays in the RDC list. The
+  SQL fallback is byte-identical on both new databases. The group is right
+  only for the stub build in functional mode (see the caveats in
+  analyses.md).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
