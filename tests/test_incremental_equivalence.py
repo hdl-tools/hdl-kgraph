@@ -1908,6 +1908,100 @@ def test_incremental_matches_full_blocking_stages(
     assert payload.get("rdc_count", 0) == rdc
 
 
+# -- #272: a synchronizer written inside a task, on update ---------------------
+
+
+def _task_module(fixtures_dir: Path, module: str) -> str:
+    text = (fixtures_dir / "task_sync" / "task_sync.sv").read_text()
+    start = text.index(f"module {module}(")
+    return text[start : text.index("endmodule", start) + len("endmodule\n")]
+
+
+def _edit_task_to_blocking(p: Path) -> None:
+    _replace(
+        p,
+        "top.sv",
+        "task sync2(); m1 <= a; m2 <= m1; endtask",
+        "task sync2(); m1 = a; m2 = m1; endtask",
+    )
+
+
+def _edit_task_reverse(p: Path) -> None:
+    _replace(
+        p,
+        "top.sv",
+        "task sync2(); m1 = a; m2 = m1; endtask",
+        "task sync2(); m2 = m1; m1 = a; endtask",
+    )
+
+
+def _edit_call_after_read(p: Path) -> None:
+    _replace(p, "top.sv", "begin cp(); m2 <= m1; end", "begin m2 <= m1; cp(); end")
+
+
+def _edit_header_to_blocking(p: Path) -> None:
+    _replace(p, "sync.svh", "m1 <= a; m2 <= m1;", "m1 = a; m2 = m1;")
+
+
+def _edit_header_reverse(p: Path) -> None:
+    _replace(p, "sync.svh", "m1 = a; m2 = m1;", "m2 = m1; m1 = a;")
+
+
+_TASK_HEADER_TOP = """\
+module t(input logic clk_a, clk_b, d, output logic q);
+  logic a, m1, m2;
+  `include "sync.svh"
+  always_ff @(posedge clk_a) a <= d;
+  always @(posedge clk_b) sync2();
+  always @(posedge clk_b) if (m2) q <= 1; else q <= 0;
+endmodule
+"""
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "verdict"),
+    [
+        ("ts_nb", _edit_task_to_blocking, "logic_in_chain"),
+        ("ts_bb", _edit_task_reverse, "n_flop"),
+        ("ts_cp", _edit_call_after_read, "n_flop"),
+        ("ts_nb", _edit_unrelated, "n_flop"),
+        ("m1 <= a; m2 <= m1;", _edit_header_to_blocking, "logic_in_chain"),
+        ("m1 = a; m2 = m1;", _edit_header_reverse, "n_flop"),
+    ],
+    ids=[
+        "task-to-blocking",
+        "task-reverse",
+        "call-after-read",
+        "unrelated",
+        "header-to-blocking",
+        "header-reverse",
+    ],
+)
+def test_incremental_matches_full_task_synchronizers(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: str,
+    edit: Callable[[Path], None],
+    verdict: str,
+) -> None:
+    """The task body is edited away from its call: in the same file, or in an
+    included header only the calling file reads."""
+    if start.startswith("ts_"):
+        (tmp_path / "top.sv").write_text(_task_module(fixtures_dir, start))
+    else:
+        (tmp_path / "top.sv").write_text(_TASK_HEADER_TOP)
+        (tmp_path / "sync.svh").write_text(f"task sync2(); {start} endtask\n")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    (entry,) = payload["cdc_suspects"]
+    assert ((entry.get("synchronizer") or {}).get("kind") or entry.get("why")) == verdict
+
+
 # -- #237: the `[cdc] static` config list -------------------------------------
 
 

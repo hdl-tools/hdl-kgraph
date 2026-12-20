@@ -167,6 +167,26 @@ _BlockingDef = tuple[str, tuple[str, ...], tuple[str, ...]]
 #: name -> (their values, whether the register's value may still reach).
 _BlockingState = dict[str, tuple[frozenset[_BlockingDef], bool]]
 
+#: Task-body nodes a clocked process does not inline a call through (#272):
+#: timing controls, ``wait``, jumps, ``disable``, event triggers, procedural
+#: ``assign``/``force``, and calls (which could recurse or have effects).
+_NO_INLINE_TYPES = frozenset(
+    {
+        "procedural_timing_control_statement",
+        "event_control",
+        "delay_control",
+        "delay_or_event_control",
+        "cycle_delay",
+        "wait_statement",
+        "jump_statement",
+        "disable_statement",
+        "event_trigger",
+        "procedural_continuous_assignment",
+        "tf_call",
+        "method_call",
+    }
+)
+
 #: Design-unit declarations: the upward climb for a generate ancestor stops here.
 _UNIT_DECL_TYPES = frozenset(
     {"module_declaration", "interface_declaration", "program_declaration", "source_file"}
@@ -244,6 +264,22 @@ class _Subroutine:
     decl: TSNode | None
     effects: tuple[frozenset[str], frozenset[str]] | None = None
     busy: bool = False
+    #: The declaration wherever it is (this unit, a package or ``$unit`` of
+    #: the same file): what a clocked process may inline (#272).
+    source: TSNode | None = None
+
+
+@dataclass
+class _Inline:
+    """A task call a clocked process walks as if written in place (#272).
+
+    ``rename`` maps each formal argument to the caller's net bound to it;
+    ``locals_`` are the task's own declarations.
+    """
+
+    body: TSNode
+    rename: dict[str, str]
+    locals_: frozenset[str]
 
 
 # Anchored to whole `_`-delimited tokens (optionally with an `_n`/`_b` polarity
@@ -306,6 +342,11 @@ class _Walker(_WalkerBase[_Scope]):
         self._file_subs: dict[str, _Subroutine] | None = None
         #: Port and net/variable names the current design unit declares (#239).
         self._unit_names: frozenset[str] = frozenset()
+        #: Task calls the clocked process being walked inlines, by call node
+        #: id, and the one whose body is being walked (#272).
+        self._inlines: dict[int, _Inline] = {}
+        self._inline_frame: _Inline | None = None
+        self._inline_blocking: set[str] = set()
 
     # -- small helpers -------------------------------------------------------
 
@@ -691,7 +732,7 @@ class _Walker(_WalkerBase[_Scope]):
                 names = self._child(item, "list_of_tf_variable_identifiers")
                 for ident in self._children(names, *_IDENTIFIER_TYPES) if names else ():
                     ports.append((self._text(ident), direction))
-        return _Subroutine(name=name, ports=ports, decl=decl if local else None)
+        return _Subroutine(name=name, ports=ports, decl=decl if local else None, source=decl)
 
     def _unit_subroutines(self, unit: TSNode) -> dict[str, _Subroutine]:
         decls: list[TSNode] = []
@@ -861,6 +902,144 @@ class _Walker(_WalkerBase[_Scope]):
         for _call, sub in self._known_calls(region):
             out |= self._sub_effects(sub)[0]
         return out
+
+    def _call_actuals(self, call: TSNode, sub: _Subroutine) -> dict[str, TSNode] | None:
+        """Each formal of *sub* -> the actual expression *call* binds to it,
+        or ``None`` unless every formal is bound exactly once (a default
+        argument, an empty or unknown slot is not followed)."""
+        args = self._child(call, "list_of_arguments")
+        names = [name for name, _d in sub.ports]
+        out: dict[str, TSNode] = {}
+        if args is not None:
+            position = 0
+            named: str | None = None
+            for child in args.children:
+                if child.type == ".":
+                    named = ""
+                elif child.type in _IDENTIFIER_TYPES and named == "":
+                    named = self._text(child)
+                elif child.type == "expression":
+                    if named:
+                        formal = named
+                    elif named is None and position < len(names):
+                        formal = names[position]
+                    else:
+                        return None
+                    if formal not in names or formal in out:
+                        return None
+                    out[formal] = child
+                elif child.type == ",":
+                    position += 1
+                    named = None
+        return out if len(out) == len(names) else None
+
+    def _inline_call(self, call: TSNode, sub: _Subroutine, locals_: set[str]) -> _Inline | None:
+        """How a clocked process inlines a call to task *sub* (#272), or
+        ``None`` to keep the call's conservative ``logic`` facts.
+
+        Inlined: a task statement whose declaration this file holds (this
+        unit, a package or ``$unit``), every argument a bare net, and a body
+        of plain assignments and ``if``/``case``/loops — no timing control,
+        ``wait``, ``return``/``disable``, event trigger or call of its own
+        (so no recursion). Input formals must not be assigned, output ones
+        only with ``=`` and not read, ``inout``/``ref`` ones only with
+        ``=``; a net bound to a formal the body writes must not also be
+        named another way, and the task's own locals must not carry a value
+        (their flow is not tracked). Then copy-in/copy-out is the same as
+        renaming each formal to its actual. A package or ``$unit`` task may
+        only touch its formals."""
+        decl = sub.source
+        parent = call.parent
+        if (
+            decl is None
+            or decl.type != "task_declaration"
+            or parent is None
+            or parent.type != "subroutine_call"
+            or parent.parent is None
+            or parent.parent.type != "subroutine_call_statement"
+        ):
+            return None
+        body = self._child(decl, "task_body_declaration")
+        if body is None:
+            return None
+        blocked: list[TSNode] = []
+        self._find_all(body, _NO_INLINE_TYPES, blocked)
+        if blocked:
+            return None
+        actuals = self._call_actuals(call, sub)
+        if actuals is None:
+            return None
+        rename = {formal: self._bare_name(expr) for formal, expr in actuals.items()}
+        if not all(rename.values()):
+            return None
+        assignments: list[TSNode] = []
+        self._find_all(body, _ASSIGNMENT_TYPES, assignments)
+        roots: list[TSNode] = []
+        nonblocking: set[str] = set()
+        for assignment in assignments:
+            lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+            if lvalue is None:
+                return None
+            these: list[TSNode] = []
+            self._lvalue_roots(lvalue, these)
+            roots.extend(these)
+            if assignment.type != "operator_assignment":
+                nonblocking.update(self._root_name(n) for n in these)
+        root_ids = {n.id for n in roots}
+        writes = {self._root_name(n) for n in roots}
+        idents: list[TSNode] = []
+        self._collect_signal_idents(body, idents)
+        reads = {self._hier_root(n) for n in idents if n.id not in root_ids}
+        task_locals = frozenset(self._local_decl_names(body))
+        directions = dict(sub.ports)
+        free = (writes | reads) - set(directions) - task_locals
+        if (
+            "" in writes | reads
+            or reads & task_locals
+            or (sub.decl is None and free)  # a package task sees no unit net
+            or free & locals_
+        ):
+            return None
+        written_actuals: list[str] = []
+        for formal, direction in directions.items():
+            if formal in nonblocking or (direction == "input" and formal in writes):
+                return None
+            if direction == "output" and formal in reads:
+                return None
+            if direction != "input" and formal in writes | reads:
+                written_actuals.append(rename[formal])
+        # A net the body writes through a formal is named no other way.
+        for formal, direction in directions.items():
+            if direction != "input":
+                others = [rename[f] for f in directions if f != formal]
+                if rename[formal] in others or rename[formal] in free:
+                    return None
+            elif rename[formal] in {rename.get(w, w) for w in writes}:
+                return None
+        if len(set(written_actuals)) != len(written_actuals):
+            return None
+        return _Inline(body=body, rename=rename, locals_=task_locals)
+
+    def _root_name(self, node: TSNode) -> str:
+        return self._hier_root(node) if node.type == "hierarchical_identifier" else self._text(node)
+
+    def _inline_cond_reads(self, inline: _Inline) -> set[str]:
+        """Names an inlined task body reads outside its assignments (its
+        conditions, case selectors), as the caller's nets."""
+        assignments: list[TSNode] = []
+        self._find_all(inline.body, _ASSIGNMENT_TYPES, assignments)
+        in_assign: set[int] = set()
+        for assignment in assignments:
+            inner: list[TSNode] = []
+            self._collect_signal_idents(assignment, inner)
+            in_assign.update(n.id for n in inner)
+        idents: list[TSNode] = []
+        self._collect_signal_idents(inline.body, idents)
+        return {
+            inline.rename.get(name, name)
+            for name in (self._hier_root(n) for n in idents if n.id not in in_assign)
+            if name not in inline.locals_
+        }
 
     # -- DPI-C foreign bindings (M8) --------------------------------------------------
 
@@ -1239,15 +1418,26 @@ class _Walker(_WalkerBase[_Scope]):
                 emit(EdgeKind.READS, name, call, "call", callee=True)
         reads = {name for kind, name in emitted if kind is EdgeKind.READS}
         facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
-        if clocked and any(a.type == "operator_assignment" for a in assignments):
+        # #272: a clocked process walks a task it calls as if written in place.
+        inlines: dict[int, _Inline] = {}
+        if clocked:
+            for call, sub in self._known_calls(body):
+                inline = self._inline_call(call, sub, locals_)
+                if inline is not None:
+                    inlines[call.id] = inline
+        if clocked and (inlines or any(a.type == "operator_assignment" for a in assignments)):
             # #261: a read after a blocking assignment sees its value, not a register.
-            self._blocking_walk(body, {}, locals_, facts)
+            self._inlines, self._inline_blocking = inlines, set()
+            try:
+                self._blocking_walk(body, {}, locals_, facts)
+            finally:
+                self._inlines = {}
             blocking = {
                 lhs
                 for a in assignments
                 if a.type == "operator_assignment"
                 for lhs, *_rest in self._assign_facts(a, locals_)
-            }
+            } | self._inline_blocking
             if blocking:
                 proc.attrs["blocking"] = sorted(blocking)
         else:
@@ -1257,6 +1447,8 @@ class _Walker(_WalkerBase[_Scope]):
         # on what the callee reads (#239): ``logic``, conservatively all of them.
         call_ids: set[int] = set()
         for call, driven, data, index, c_reads, c_writes in calls:
+            if call.id in inlines:
+                continue  # its body's facts are in place (#272)
             lhs = {
                 self._hier_root(n) if n.type == "hierarchical_identifier" else self._text(n)
                 for n in driven
@@ -1277,13 +1469,20 @@ class _Walker(_WalkerBase[_Scope]):
         ]
         # Names read outside every assignment: conditions, case selectors.
         in_assign: set[int] = set()
-        for region in [*assignments, *(c[0] for c in calls if c[0].id in call_ids)]:
+        for region in [
+            *assignments,
+            *(c[0] for c in calls if c[0].id in call_ids or c[0].id in inlines),
+        ]:
             inner: list[TSNode] = []
             self._collect_signal_idents(region, inner)
             in_assign.update(n.id for n in inner)
         cond = {self._hier_root(n) for n in idents if n.id not in in_assign} - locals_
+        for inline in inlines.values():
+            cond |= self._inline_cond_reads(inline) - locals_
         # What a callee reads in a condition (``if (f())``) is a condition read.
         for call, sub in self._known_calls(body):
+            if call.id in inlines:
+                continue
             if call.id not in call_ids and not self._inside(call, assignments):
                 cond |= self._sub_effects(sub)[0]
         proc.attrs["cond_reads"] = sorted(cond - {""})
@@ -1327,6 +1526,15 @@ class _Walker(_WalkerBase[_Scope]):
         kind = node.type
         if kind in _ASSIGNMENT_TYPES:
             return self._blocking_assign(node, state, locals_, facts)
+        inline = self._inlines.get(node.id) if kind == "tf_call" else None
+        if inline is not None:  # #272: the task's body, in place of the call
+            self._inline_frame = inline
+            try:
+                for child in self._children(inline.body, "statement_or_null"):
+                    state = self._blocking_walk(child, state, locals_, facts)
+            finally:
+                self._inline_frame = None
+            return state
         if kind in _ALTERNATIVE_TYPES:
             if kind == "conditional_statement":
                 branches = self._children(node, "statement_or_null")
@@ -1370,17 +1578,32 @@ class _Walker(_WalkerBase[_Scope]):
     ) -> _BlockingState:
         """One assignment's facts with the blocking values that reach it
         substituted; a blocking one then sets its targets in *state*."""
+        frame = self._inline_frame
+        if frame is None:
+            raw = self._assign_facts(assignment, locals_)
+        else:  # an inlined task's assignment, in the caller's nets (#272)
+            raw = []
+            for lhs, op, data, index in self._assign_facts(assignment, set(frame.locals_)):
+                lhs = frame.rename.get(lhs, lhs)
+                if lhs in locals_:
+                    continue
+                data = tuple(sorted({frame.rename.get(n, n) for n in data} - locals_))
+                index = tuple(sorted({frame.rename.get(n, n) for n in index} - locals_))
+                raw.append((lhs, op, data, index))
         resolved = [
-            (lhs, *_resolve_blocking(op, data, index, state))
-            for lhs, op, data, index in self._assign_facts(assignment, locals_)
+            (lhs, *_resolve_blocking(op, data, index, state)) for lhs, op, data, index in raw
         ]
         facts.update(resolved)
         if assignment.type != "operator_assignment" or not resolved:
             return state
+        if frame is not None:
+            self._inline_blocking.update(lhs for lhs, *_rest in resolved)
         lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
         op_node = self._child(assignment, "assignment_operator")
         plain = op_node is None or self._text(op_node).strip() == "="
         whole = self._whole_targets(lvalue) if lvalue is not None and plain else set()
+        if frame is not None:
+            whole = {frame.rename.get(n, n) for n in whole}
         for lhs, op, data, index in resolved:
             value = (op, data, index)
             if lhs in whole:
