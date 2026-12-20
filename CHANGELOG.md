@@ -463,6 +463,22 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **CDC: named synchronizer flops in one `always_ff` with logic on the
+  second stage (#253).** `m1 <= req_q; m2 <= m1; m3 <= m2;` in one process,
+  with the capture enable an edge detect of the second stage (`en = m2 &
+  ~m3`, `m2 ^ m3`, `m2` alone, or a register loaded from one), reported the
+  request as `logic_in_chain` and the data captured under the enable as
+  `no_synchronizer`: the stage walk required every register before the
+  last in the process to feed only the next one. Only a register before
+  the second stage must now; a later register that feeds logic or another
+  process ends a complete synchronizer there, as it already did when the
+  next stage had a process of its own or the stages were a shift vector.
+  The request is `n_flop/2` (`n_flop/3` with the edge detect on the third
+  stage) and the data a `handshake`. Logic on the first stage, or an
+  enable read from the raw request, is still unsynchronized. Shared by the
+  NetworkX and SQL builders. On the validation SoC every crossing keeps its
+  verdict (1 191 suspects, 312 unsynchronized; 771 and 212 with `-D
+  SYNTHESIS`), and the payload is byte-identical to main's.
 - **RDC: a reset synchronizer renamed by a plain `assign` (#252).** With
   `assign rst_n = s2;` after the last stage (or `assign rst_no = s2;` onto
   a synchronizer module's output port), both names are one net whose

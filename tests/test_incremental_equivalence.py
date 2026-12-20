@@ -1718,6 +1718,79 @@ def test_incremental_matches_full_handshake_bridge(
     assert got == handshakes
 
 
+# -- #253: named synchronizer flops in one always_ff, on update ---------------
+
+
+def _module_from(fixtures_dir: Path, name: str, module: str) -> str:
+    text = (fixtures_dir / "edge_detect" / name).read_text()
+    start = text.index(f"module {module}(")
+    return text[start : text.index("endmodule", start) + len("endmodule\n")]
+
+
+def _edit_ed_enable_first_stage(p: Path) -> None:
+    _replace(p, "top.sv", "assign en = m2 & ~m3;", "assign en = m1 & ~m2;")
+
+
+def _edit_ed_enable_second_stage(p: Path) -> None:
+    _replace(p, "top.sv", "assign en = m1 & ~m2;", "assign en = m2 & ~m3;")
+
+
+def _edit_ed_own_block(p: Path) -> None:
+    _replace(
+        p,
+        "top.sv",
+        "begin m1 <= req_q; m2 <= m1; m3 <= m2; end",
+        "begin m1 <= req_q; m2 <= m1; end\n  always_ff @(posedge clk_b) m3 <= m2;",
+    )
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "verdicts"),
+    [
+        (
+            ("edge_single_block.sv", "ed_and"),
+            _edit_ed_enable_first_stage,
+            {"req_q": "logic_in_chain", "dat_q": "no_synchronizer"},
+        ),
+        (
+            ("edge_single_block_neg.sv", "en_first"),
+            _edit_ed_enable_second_stage,
+            {"req_q": "n_flop", "dat_q": "handshake"},
+        ),
+        (
+            ("edge_single_block.sv", "ed_and"),
+            _edit_ed_own_block,
+            {"req_q": "n_flop", "dat_q": "handshake"},
+        ),
+        (
+            ("edge_single_block.sv", "ed_and"),
+            _edit_unrelated,
+            {"req_q": "n_flop", "dat_q": "handshake"},
+        ),
+    ],
+    ids=["enable-first-stage", "enable-second-stage", "own-block", "unrelated"],
+)
+def test_incremental_matches_full_single_block_edge_detect(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: tuple[str, str],
+    edit: Callable[[Path], None],
+    verdicts: dict[str, str],
+) -> None:
+    (tmp_path / "top.sv").write_text(_module_from(fixtures_dir, *start))
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    got = {
+        e["signal_name"]: (e.get("synchronizer") or {}).get("kind") or e.get("why")
+        for e in json.loads(incremental or "{}")["cdc_suspects"]
+    }
+    assert got == verdicts
+
+
 # -- #237: the `[cdc] static` config list -------------------------------------
 
 

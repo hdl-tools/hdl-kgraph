@@ -19,9 +19,11 @@ CLOCKED_BY / READS / DRIVES edges the chain rests on):
 
 * **N-flop** (``n_flop``): the reader process copies the crossing net into a
   register (no operator, no non-constant select), that register is copied into
-  another register in the same domain, and so on. Each register before the last
-  must feed **only** the next stage: read by no other process and by no logic or
-  condition in its own process. A register that shifts into itself (an array or
+  another register in the same domain, and so on. Each register before the
+  second stage must feed **only** the next stage: read by no other process and
+  by no logic or condition in its own process. From the second stage on, a
+  register that feeds anything else ends the chain there, complete (#253). A
+  register that shifts into itself (an array or
   vector shift register, ``sync_q[i] <= sync_q[i-1]``) counts as two stages; its
   element-level fan-out cannot be seen at root granularity (documented limit).
   Stages are chained through processes and through plain continuous-assign
@@ -612,10 +614,19 @@ class _Classifier:
                 return k, ("ok" if k >= 2 else "unknown"), conf
             stages, status, vconf = self._continue(reg, proc, reg in shape.logic, domain, k, hops)
             return stages, status, min(conf, vconf)
-        # An intermediate stage must feed only the next one.
-        if reg in shape.logic:
-            return k, "logic", conf
-        if not self_loop and any(r != proc for r in self._ix.readers.get(reg, [])):
+        # A stage before the second must feed only the next one.
+        fans = reg in shape.logic or (
+            not self_loop and any(r != proc for r in self._ix.readers.get(reg, []))
+        )
+        if fans and acc >= 1:
+            # #253: *reg* (its first element, for a shift vector) is the second
+            # stage or later, so the synchronizer is complete here and the
+            # logic comes after it, as when the next stage has a process of
+            # its own (:meth:`_continue`): ``m1 <= req; m2 <= m1; m3 <= m2;``
+            # with ``en = m2 & ~m3`` is a 2-flop.
+            self._add_final(reg, proc)
+            return k, "ok", conf
+        if fans:
             return k, "logic", conf
         verdicts = [self._walk(y, proc, shape, domain, k, seen | {reg}, hops) for y in succ]
         stages, status, vconf = _weakest(verdicts)
