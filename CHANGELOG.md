@@ -34,6 +34,34 @@ the major version, and schema changes ship with a migration.
   "registers"`; no schema bump, rebuild (or touch the SDC) to read it.
   CDC and RDC, NetworkX and SQL, `update` equals `build`. No change on
   the validation SoC, whose SDC and Nexys XDCs name no register this way.
+- **`get_clocks -include_generated_clocks` adds the generated clocks
+  (#311).** `set_clock_groups -asynchronous -group [get_clocks
+  -include_generated_clocks clk_a] -group [get_clocks clk_b]`, the usual
+  Vivado XDC idiom, read only `clk_a`: a crossing from a clock generated
+  from it (`create_generated_clock -name cdiv -source [get_ports clk_a]
+  ... [get_nets div_clk]`) to `clk_b` was not `declared_async`, and a
+  synchronized one was not suppressed. Such an object now also names
+  every clock whose generated-clock chain leads back to a named clock:
+  the master is the clock `-master_clock` names, else every other clock
+  on a net the `-source` objects resolve to, through chains and across
+  SDC files, cycle-safe. This applies to clock groups, clock-to-clock
+  `set_false_path` objects, the clock objects of a joint false path
+  (#314) and of a one-sided clock false path (#315), and the CDC and RDC
+  views alike. Pass 1
+  records the flagged patterns (`include_generated_clocks`: per group
+  of a `set_clock_groups`, `[role, pattern]` pairs of a `set_false_path`)
+  and a generated clock's `master_clock`. Both are present only when
+  given. While some object carries the flag, a generated clock whose
+  master is not known (an unknown source or `-master_clock`, or a loop)
+  adds nothing and is a `sdc_generated_clock` entry of `unmatched_names`
+  (`file`, `line`, `reason`: `source` / `master_clock` / `chain`). Its
+  warning reads `SDC generated clock 'cdiv4' (c.sdc:5): its -master_clock
+  names no clock; get_clocks -include_generated_clocks does not add it`.
+  The validation SoC and its Nexys Video XDCs use neither the flag nor a
+  generated clock, so no payload changes there. NetworkX and SQL,
+  `update` equals `build`; no schema change, no bump (rebuild to re-read
+  SDC files).
+
 - **SDC `foreach` loops over one object are existence guards (#304).**
   `foreach VAR [get_ports -quiet NAME] { BODY }` (also `get_cells`,
   `get_nets`, `get_pins` and guarded `get_clocks`; one literal name) was
@@ -715,6 +743,24 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A clock `set_false_path` with only `-from` or only `-to` clocks is
+  read (#315).** `set_false_path -from [get_clocks a]` (every path `a`
+  launches) and `set_false_path -to [get_clocks b]` (every path `b`
+  captures) paired no clocks and were silently ignored: their crossings
+  stayed listed with no `declared_async` and no warning. They are now
+  clock-level declarations like `-from [get_clocks a] -to [get_clocks *]`
+  (#276), in their direction only: the missing side is every active SDC
+  clock, a synchronized crossing they cover is suppressed and an
+  unsynchronized one stays listed with `declared_async: true`, in the CDC
+  and RDC lists alike. A clock beside a port in the one option (`-from
+  [list [get_clocks a] [get_ports p]]`) is no longer dropped either. The
+  setup/hold, rise/fall and one-edge rules (#280, #297, #305) and the
+  #307 half warning apply as to the two-sided form, so `-from
+  [get_clocks a] -setup` alone is now said (`sdc_half_false_path`). A
+  command that names the other side with anything else (a `-through`, a
+  `-to` cell) is not one-sided and reads as before. NetworkX and SQL,
+  `update` equals `build`; no schema or payload change. No change on the
+  validation SoC, whose SDC has no one-sided clock false path.
 - **A `set_false_path` with several endpoint options waives only what
   matches them all (#314).** `-from A -through N -to B` was read as "any
   object matches": a net named in any option was waived for every
@@ -767,8 +813,7 @@ the major version, and schema changes ship with a migration.
   it waives nothing` (an unnamed `create_clock [get_ports -quiet clk]`
   was even named `-quiet`). The query's `-quiet`, `-verbose`,
   `-hierarchical` / `-hier`, `-nocase` and `-include_generated_clocks`
-  (the XDC `-group [get_clocks -include_generated_clocks clk]` idiom reads
-  the named clock only, not those generated from it) are now dropped where it is
+  (modelled since #311) are now dropped where it is
   parsed, so clock objects and sources, false-path, case-analysis,
   delay, multicycle and clock-group objects, `clock_objects` and the
   one-edge `rise_*` / `fall_*` lists all see the plain names. Any other

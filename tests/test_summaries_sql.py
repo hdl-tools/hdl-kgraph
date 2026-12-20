@@ -239,6 +239,11 @@ _FIXTURE_SETS = [
     ["sdc_joint_false_path/rdc.sv", "sdc_joint_false_path/rdc.sdc"],
     ["sdc_joint_false_path/perinst.sv", "sdc_joint_false_path/perinst.sdc"],
     ["sdc_joint_false_path/undecided.sv", "sdc_joint_false_path/undecided.sdc"],
+    # #315: a clock false path with only -from or only -to clocks covers
+    # every clock on the other side, in its direction only. CDC and RDC.
+    ["sdc_one_sided_clock_false_path/os.sv", "sdc_one_sided_clock_false_path/from.sdc"],
+    ["sdc_one_sided_clock_false_path/os.sv", "sdc_one_sided_clock_false_path/to.sdc"],
+    ["sdc_one_sided_clock_false_path/rdc.sv", "sdc_one_sided_clock_false_path/to.sdc"],
     # #316: synthesized register names (get_cells a_q_reg, get_pins
     # a_q_reg/D) at the flop's end of a crossing, per instance path, a data
     # pin not covering a reset, and a non-flop said. CDC and RDC.
@@ -255,6 +260,38 @@ _FIXTURE_SETS = [
     # the command not read (-filter, -of_objects).
     ["sdc_query_flags/qtop.sv", "sdc_query_flags/quiet.sdc"],
     ["sdc_query_flags/qtop.sv", "sdc_query_flags/unknown.sdc"],
+    # #311: get_clocks -include_generated_clocks adds the generated clocks
+    # (a chain across SDC files) to a group or a clock-to-clock false path;
+    # -master_clock, an unknown source and a loop.
+    ["sdc_include_generated/gtop.sv", "sdc_include_generated/group.sdc"],
+    [
+        "sdc_include_generated/chain.sv",
+        "sdc_include_generated/clocks.sdc",
+        "sdc_include_generated/groups.sdc",
+    ],
+    [
+        "sdc_include_generated/chain.sv",
+        "sdc_include_generated/clocks.sdc",
+        "sdc_include_generated/fp.sdc",
+    ],
+    ["sdc_include_generated/chain.sv", "sdc_include_generated/master.sdc"],
+    ["sdc_include_generated/chain.sv", "sdc_include_generated/loop.sdc"],
+    [
+        "sdc_include_generated/chain.sv",
+        "sdc_include_generated/clocks.sdc",
+        "sdc_include_generated/joint.sdc",
+    ],
+    [
+        "sdc_include_generated/chain.sv",
+        "sdc_include_generated/clocks.sdc",
+        "sdc_include_generated/from_only.sdc",
+    ],
+    [
+        "sdc_include_generated/chain.sv",
+        "sdc_include_generated/clocks.sdc",
+        "sdc_include_generated/to_only.sdc",
+    ],
+    ["rdc_sync/sdc_top.sv", "sdc_include_generated/rdc.sdc"],
     # #227: crossings into a gate enable and an AND-OR mux select at depth,
     # and a `?:` mux select the cap still cuts (`clock_capped_count`), next to
     # the #216 gated clocks and the #213 depth fixture.

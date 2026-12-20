@@ -3550,3 +3550,124 @@ def test_incremental_matches_full_joint_false_path(
     } == listed
     names = payload.get("unmatched_names", [])
     assert sum(r["source"] == "sdc_undecided_false_path" for r in names) == undecided
+
+
+# -- #315: a clock false path naming only -from or only -to clocks ---------------
+
+
+def _edit_one_sided_new_clock(p: Path) -> None:
+    # A third clock c captures a_q: -from a now covers a -> c too.
+    _replace(p, "os.sv", "input logic ca, cb,", "input logic ca, cb, cc,")
+    _replace(p, "os.sv", "output logic q,", "output logic qc, q,")
+    _replace(p, "os.sv", "endmodule", "  always_ff @(posedge cc) qc <= a_q;\nendmodule")
+    _replace(
+        p,
+        "c.sdc",
+        "set_false_path",
+        "create_clock -name c -period 5 [get_ports cc]\nset_false_path",
+    )
+
+
+def _edit_one_sided_other_clock(p: Path) -> None:
+    # -from a becomes -from b: a -> b is listed plainly, b -> a declared.
+    _replace(p, "c.sdc", "-from [get_clocks a]", "-from [get_clocks b]")
+
+
+def _edit_one_sided_to_two_sided(p: Path) -> None:
+    # -from a becomes a -setup half to b: a -> b no longer declared (#280).
+    _replace(p, "c.sdc", "-from [get_clocks a]", "-from [get_clocks a] -to [get_clocks b] -setup")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed"),
+    [
+        (
+            _edit_one_sided_new_clock,
+            {("a_q", "cb", True), ("a_q", "cc", True), ("b_q", "ca", False)},
+        ),
+        (
+            _edit_one_sided_other_clock,
+            {("a_q", "cb", False), ("b_q", "ca", True)},
+        ),
+        (_edit_one_sided_to_two_sided, {("a_q", "cb", False), ("b_q", "ca", False)}),
+    ],
+    ids=["new-clock", "other-clock", "two-sided-half"],
+)
+def test_incremental_matches_full_one_sided_clock_false_path(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[tuple[str, str, bool]],
+) -> None:
+    src = fixtures_dir / "sdc_one_sided_clock_false_path"
+    shutil.copy(src / "os.sv", tmp_path / "os.sv")
+    shutil.copy(src / "from.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        (s["signal_name"], s["reader_domain"], bool(s.get("declared_async")))
+        for s in payload["cdc_suspects"]
+        if not s.get("declared_safe")
+    } == listed
+
+
+# -- #311: get_clocks -include_generated_clocks -----------------------------------
+
+
+def _generated_dropped(p: Path) -> None:
+    _replace(p, "groups.sdc", "-include_generated_clocks ", "")
+
+
+def _generated_added(p: Path) -> None:
+    _replace(p, "groups.sdc", "[get_clocks ca]", "[get_clocks -include_generated_clocks ca]")
+
+
+def _generated_source_lost(p: Path) -> None:
+    # cdiv4's chain is cut in the other SDC file: it is no longer added.
+    _replace(p, "clocks.sdc", "-source [get_nets div_clk]", "-source [get_nets nosuch]")
+
+
+def _generated_net_renamed(p: Path) -> None:
+    # The net cdiv4's source names is gone from the design.
+    _replace(p, "chain.sv", "div_clk", "half_clk")
+
+
+@pytest.mark.parametrize(
+    ("groups", "edit", "listed", "unmatched"),
+    [
+        ("groups.sdc", _generated_dropped, 2, 0),
+        ("named.sdc", _generated_added, 1, 0),
+        ("groups.sdc", _generated_source_lost, 2, 1),
+        ("groups.sdc", _generated_net_renamed, 2, 2),
+        ("groups.sdc", _edit_unrelated, 1, 0),
+    ],
+    ids=["dropped", "added", "source-lost", "net-renamed", "unrelated"],
+)
+def test_incremental_matches_full_include_generated_clocks(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    groups: str,
+    edit: Callable[[Path], None],
+    listed: int,
+    unmatched: int,
+) -> None:
+    """#311: update == build when the -include_generated_clocks flag, a
+    generated clock's source in another SDC file, or the source net change."""
+    src = fixtures_dir / "sdc_include_generated"
+    shutil.copy(src / "chain.sv", tmp_path / "chain.sv")
+    shutil.copy(src / "clocks.sdc", tmp_path / "clocks.sdc")
+    shutil.copy(src / groups, tmp_path / "groups.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, f"include-generated-{groups}")
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert payload["cdc_suspect_count"] == listed
+    assert payload.get("unmatched_name_count", 0) == unmatched

@@ -2404,9 +2404,71 @@ Per task, median of 4 repetitions:
   listed in all four runs; `sw_rst_n` and `dft_scan_mode` are listed
   without the SDC and suppressed with it, as on main.
 
+  **One-sided clock false paths (#315).** Same build and benchmark,
+  without and with `sky130_soc.sdc` at the root of a scratch copy;
+  "main" is 9127adc (#314 merged). The sky130 SDC has no `set_false_path`
+  naming clocks on one side only, so every `clock_domains` payload is
+  byte-identical to main's in all four builds.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC · sky130 SDC | 1 191 / 312 · 771 / 212 ; 463 / 288 · 295 / 196 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 728 · 476 | same |
+  | `cdc_group_count` / unsynchronized, no SDC · sky130 SDC | 253 / 115 · 193 / 89 ; 133 / 111 · 97 / 84 | same |
+  | `rdc_count` / `rdc_suppressed_count`, no SDC ; sky130 SDC | 15 · 15 ; 15 / 34 · 15 / 34 | same |
+  | `unmatched_name_count`, sky130 SDC | 3 · 3 (`rst_n_i`, `scan_mode_i`, `clk_i`) | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 563 · 29 501 | same |
+
+  To exercise the change on the real design, a second scratch copy has
+  the SDC's `set_clock_groups -asynchronous` (line 139) commented out
+  and one line appended (no defines). On main the one-sided lines change
+  nothing; on the branch each gives a payload byte-identical to its
+  two-sided `[get_clocks *]` form. `unsynchronized_count` does not move:
+  the unsynchronized crossings stay listed, `declared_async`; the group
+  and RDC counts grow because an entry is split by `declared_async`, as
+  with the two-sided form.
+
+  | line appended | main | branch | branch, `[get_clocks *]` form |
+  |---|---|---|---|
+  | none | 1 159 / 288, 32 suppressed, groups 238 / 108, `rdc_count` 11, 22 030 tokens | same | – |
+  | `-from [get_clocks tck]` | as none | 1 107 / 288, 84 suppressed, groups 238 / 108, `rdc_count` 14, 23 681 tokens | `-to [get_clocks *]`: identical |
+  | `-to [get_clocks tck]` | as none | 1 119 / 288, 72 suppressed, groups 240 / 111, `rdc_count` 11, 23 155 tokens | `-from [get_clocks *]`: identical |
+
+  `ext_irq`, `timer_irq` and `soft_rst_q` (also in the RDC list) are
+  listed in all four runs; `sw_rst_n` and `dft_scan_mode` are listed
+  without the SDC and suppressed with it, as on main.
+
+  **`get_clocks -include_generated_clocks` (#311).** Same build and
+  benchmark, without and with the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a
+  scratch copy; "main" is 4d4f062 (#304 merged), the branch also carries
+  #309 (#313, #314 and #315, merged since, change no SoC payload either). Neither the sky130 SDC nor the Nexys Video XDCs
+  (`fpga/nexys_video/`) use `-include_generated_clocks` or
+  `create_generated_clock` (the other SDCs mention them only in
+  comments, and `pnr/**` is not indexed), so no generated clock is added
+  to any group and no `sdc_generated_clock` entry is listed: every
+  payload is identical to main's in all four runs. The 2 nodes / 2 edges
+  fewer are #309's two Nexys Video `set_max_delay -from/-to [get_clocks
+  -of_objects ...]` bounds, no longer read.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC ; sky130 SDC | 1 191 / 312 · 771 / 212 ; 463 / 288 · 295 / 196 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 728 · 476 | same |
+  | `cdc_group_count` / unsynchronized, no SDC ; sky130 SDC | 253 / 115 · 193 / 89 ; 133 / 111 · 97 / 84 | same |
+  | `rdc_count` / `rdc_suppressed_count`, no SDC ; sky130 SDC | 15 / – · 15 / – ; 15 / 34 · 15 / 34 | same |
+  | `unmatched_name_count`, sky130 SDC | 2 · 2 (`rst_n_i`, `scan_mode_i`) | same |
+  | nodes / edges, no SDC ; sky130 SDC | 12 052 / 31 433 · 11 902 / 30 313 ; 12 101 / 31 906 · 11 951 / 30 786 | 12 050 / 31 431 · 11 900 / 30 311 ; 12 099 / 31 904 · 11 949 / 30 784 |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 532 · 29 469 | same |
+
+  `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four runs;
+  `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on main.
+
   **False paths naming synthesized registers (#316).** Same build and
   benchmark, without and with the sky130 SDC at the root of a scratch
-  copy; "main" is 9127adc (#314 merged). Neither the sky130 SDC nor the
+  copy; "main" is 9127adc (#314 merged), re-checked after merging
+  14631a9 (#311, #315). Neither the sky130 SDC nor the
   board XDCs name a flop as `get_cells <signal>_reg` or `get_pins
   <signal>_reg/<pin>` in a false path: the sky130 SDC's register
   waivers go through `all_registers` inside `proc` bodies (not read),

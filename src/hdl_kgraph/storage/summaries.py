@@ -138,6 +138,7 @@ def clock_summary_sql(
         async_groups,
         index.sdc_inactive,
         rdc_undecided,
+        index.generated_sources,
     )
     clocks.note_undecided(index, rdc_undecided)  # #314
     names.prefetch({clocks.base_id(n) for roots in index.same_clock_roots for n in roots})
@@ -826,11 +827,13 @@ def _rdc_keys(
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
     sdc_inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
     undecided: set[str] | None = None,
+    generated_sources: clocks.GeneratedSources | None = None,
 ) -> dict[str, Any]:
     """The reset-domain-crossing keys (#225), mirroring
     :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite;
     *sdc_inactive* are the SDC facts whose guard fails (#283); *undecided*
-    collects the false paths it cannot match (#314)."""
+    collects the false paths it cannot match (#314); *generated_sources*
+    are the generated clocks' source nets (#311)."""
     resets = conn.execute(
         "SELECT e.src, e.dst, e.confidence, json_extract(e.attrs, '$.is_async'), n.kind "
         "FROM edges e JOIN nodes n ON n.id = e.src WHERE e.kind = ?",
@@ -876,7 +879,7 @@ def _rdc_keys(
         view,
         facts,
         process_resets,
-        _declared_safe_crossings(conn, view, names, sdc_inactive),
+        _declared_safe_crossings(conn, view, names, sdc_inactive, sources=generated_sources or {}),
         names.qual,
         names.name,
         facts.prefetch,
@@ -1010,6 +1013,7 @@ def _declared_safe_crossings(
     names: _Names,
     inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
     drop: Container[tuple[str, str, str]] = (),
+    sources: clocks.GeneratedSources | None = None,
     uncovered: set[str] | None = None,
 ) -> clocks.DeclaredSafe:
     """SDC-declared safe crossings from SQLite (M10), mirroring
@@ -1023,18 +1027,21 @@ def _declared_safe_crossings(
     objects (#297) count only when false paths on the same objects cover
     both checks, transitions and edges (#305). The SDC facts whose
     guard fails (*inactive*, #283) are not read, nor the ``get_ports``
-    matches in *drop* (#294). *uncovered*, when given, collects the half
-    false paths no other completes (#307)."""
+    matches in *drop* (#294). A ``get_clocks -include_generated_clocks``
+    object also names the clocks generated from its clocks (#311).
+    *uncovered*, when given, collects the half false paths no other
+    completes (#307)."""
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
     skip = inactive.nodes
     id_roots, id_name = _sdc_clock_roots(conn, objects, skip)
+    generated = _sql_generated(conn, view, names, id_roots, skip, sources)
     name_roots: dict[str, set[str]] = defaultdict(set)
     for cid, roots in id_roots.items():
         name_roots[id_name[cid]] |= roots
     all_clock_roots: set[str] = set().union(*id_roots.values()) if id_roots else set()
 
     async_pairs: set[frozenset[str]] = set()
-    paths = clocks.FalsePaths()
+    paths = clocks.FalsePaths(all_clock_roots)
     # The black-box pin objects of each false path (#282), read with its others.
     box_objects: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for tc_id, pattern, net in _sql_black_box_constraint_objects(conn, skip=skip):
@@ -1054,6 +1061,10 @@ def _declared_safe_crossings(
                 set().union(*(name_roots.get(name, set()) for name in grp)) if grp else set()
                 for grp in declared
             ]
+            for grp_roots, generated_names in zip(
+                groups, clocks.group_generated(attrs, tc_id, inactive), strict=True
+            ):
+                grp_roots |= generated.roots_named(generated_names)  # #311
             if not groups:
                 # Bare ``-asynchronous`` (no -group): all clocks mutually async.
                 groups = [{root} for root in sorted(all_clock_roots)]
@@ -1062,6 +1073,7 @@ def _declared_safe_crossings(
                     async_pairs.update(frozenset((a, b)) for a in groups[i] for b in groups[j])
         elif set_type == "false_path":
             found: list[clocks.FalsePathObject] = []
+            flagged = clocks.false_path_generated(attrs)
             registers: set[tuple[str, str]] = set()
             for dst, dkind, role, query, pattern in conn.execute(
                 "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
@@ -1071,7 +1083,10 @@ def _declared_safe_crossings(
             ):
                 obj = (str(role), str(pattern or ""))
                 if dkind == NodeKind.CLOCK.value:
-                    found.append((*obj, frozenset(id_roots.get(dst, ())), True))
+                    clock_set = frozenset(id_roots.get(dst, ()))
+                    if obj in flagged:
+                        clock_set |= generated.roots_from([dst])  # #311
+                    found.append((*obj, clock_set, True))
                 elif dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
                     if query == "ports" and (tc_id, obj[1], dst) in drop:
                         continue  # a sub-module match left out (#294)
@@ -1084,6 +1099,89 @@ def _declared_safe_crossings(
                 found.extend(clocks.black_box_false_path_objects(attrs, box_pattern, box_roots))
             paths.add(tc_id, attrs, found, registers)
     return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
+
+
+def _includes_generated(conn: sqlite3.Connection, skip: Container[str] = ()) -> bool:
+    """Whether an active constraint names ``-include_generated_clocks`` (#311)."""
+    return any(
+        tc_id not in skip
+        for (tc_id,) in conn.execute(
+            "SELECT id FROM nodes WHERE kind = ? "
+            "AND json_extract(attrs, '$.include_generated_clocks') IS NOT NULL",
+            (NodeKind.TIMING_CONSTRAINT.value,),
+        )
+    )
+
+
+def _sql_clock_rows(
+    conn: sqlite3.Connection, skip: Container[str] = ()
+) -> list[tuple[str, str, dict[str, Any], str, int]]:
+    """``(id, name, attrs, file, line)`` of each active CLOCK node (#311)."""
+    return [
+        (str(cid), str(name), json.loads(attrs_json) if attrs_json else {}, str(file or ""), line)
+        for cid, name, attrs_json, file, line in conn.execute(
+            "SELECT id, name, attrs, file, line_start FROM nodes WHERE kind = ?",
+            (NodeKind.CLOCK.value,),
+        ).fetchall()
+        if cid not in skip
+    ]
+
+
+def _sql_generated_sources(
+    conn: sqlite3.Connection, skip: Container[str] = (), tops: Iterable[str] = ()
+) -> clocks.GeneratedSources:
+    """The generated clocks' source nets (#311), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_generated_sources`."""
+    if not _includes_generated(conn, skip):
+        return {}
+    names = _Names(conn)
+    return clocks.generated_source_nets(
+        ((cid, attrs) for cid, _n, attrs, _f, _l in _sql_clock_rows(conn, skip)),
+        _sql_nets_named(conn),
+        lambda: _SqlHierarchy(conn),
+        names.name,
+        tops,
+        _sql_black_box_nets(conn),
+    )
+
+
+def _sql_generated(
+    conn: sqlite3.Connection,
+    view: clocks.AliasView,
+    names: _Names,
+    id_roots: Mapping[str, set[str]],
+    skip: Container[str] = (),
+    sources: clocks.GeneratedSources | None = None,
+) -> clocks.GeneratedClocks:
+    """The generated-clock chains (#311), mirroring
+    :func:`hdl_kgraph.graph.clocks._graph_generated`."""
+    if not _includes_generated(conn, skip):
+        return clocks.NO_GENERATED
+    if sources is None:
+        sources = _sql_generated_sources(conn, skip)
+    return clocks.generated_clocks(
+        [(cid, name, attrs) for cid, name, attrs, _f, _l in _sql_clock_rows(conn, skip)],
+        id_roots,
+        clocks.generated_source_roots(sources, view, names.name),
+    )
+
+
+def _sql_generated_misses(
+    conn: sqlite3.Connection,
+    view: clocks.AliasView,
+    names: _Names,
+    skip: Container[str],
+    sources: clocks.GeneratedSources,
+) -> list[clocks.GeneratedMiss]:
+    """The generated clocks whose master is not known (#311), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_generated_misses`."""
+    if not _includes_generated(conn, skip):
+        return []
+    objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
+    id_roots, _id_name = _sdc_clock_roots(conn, objects, skip)
+    gen = _sql_generated(conn, view, names, id_roots, skip, sources)
+    decl = {cid: (name, file, int(line)) for cid, name, _a, file, line in _sql_clock_rows(conn)}
+    return clocks.generated_misses(gen, decl.__getitem__)
 
 
 def _sql_named(conn: sqlite3.Connection) -> Callable[[str, str], list[str]]:
@@ -1447,8 +1545,12 @@ def _cdc_suspects(
     if inactive is None:
         inactive = _sql_sdc_inactive(conn, tops)
     skip = inactive.nodes
+    # The generated clocks' source nets, for -include_generated_clocks (#311).
+    sources = _sql_generated_sources(conn, skip, tops)
     half_ids: set[str] = set()
-    safe = _declared_safe_crossings(conn, view, names, inactive, uncovered=half_ids)
+    safe = _declared_safe_crossings(
+        conn, view, names, inactive, sources=sources, uncovered=half_ids
+    )
     facts = _SqlSyncFacts(conn)
     black_box = _sql_black_box_nets(conn)
     matched: set[tuple[str, str]] = set()
@@ -1564,12 +1666,15 @@ def _cdc_suspects(
         _sql_port_bindings(conn),
     )
     sub_safe = (
-        _declared_safe_crossings(conn, view, names, inactive, clocks.mixed_port_drops(mixed))
+        _declared_safe_crossings(
+            conn, view, names, inactive, clocks.mixed_port_drops(mixed), sources
+        )
         if mixed
         else safe
     )
     sub_waived: list[tuple[str, str]] = []
     index.sdc_inactive = inactive
+    index.generated_sources = sources
 
     # A crossing between two domains of one `[cdc] same_clock` group (#248) is
     # not listed, unless declared safe: kept in the index, after the
@@ -1623,6 +1728,7 @@ def _cdc_suspects(
         inactive.misses,
         clocks.port_waivers(mixed, objects, sub_waived),
         clocks.half_false_path_notes(constraints, safe.paths.settle(half_ids)),
+        _sql_generated_misses(conn, view, names, skip, sources),
     )
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)

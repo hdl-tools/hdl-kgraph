@@ -366,3 +366,44 @@ def test_register_net(query: str, pattern: str, role: str, net: str | None) -> N
 )
 def test_register_object_path(pattern: str, path: list[str]) -> None:
     assert clocks.object_path(clocks.REGISTER_QUERY, pattern) == path
+
+
+def _async(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """The listed suspects flagged ``declared_async`` (#276), sorted."""
+    return sorted(
+        (e["signal_name"], e["driver_domain"], e["reader_domain"])
+        for e in payload["cdc_suspects"]
+        if not e.get("declared_safe") and e.get("declared_async")
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "listed", "declared_async", "said"),
+    [
+        # Control: one-sided clocks cover every clock on the other side (#315).
+        ("-from [get_clocks a]", _ALL, [_AB, _AC, _ZC], []),
+        ("-to [get_clocks b]", _ALL, [_AB], []),
+        # A register on the other side is something named: not widened.
+        ("-from [get_clocks a] -to [get_cells qb_reg]", [_AC, _ZC, _QA], [], []),
+        ("-from [get_cells a_q_reg] -to [get_clocks c]", [_AB, _ZC, _QA], [], []),
+        ("-from [get_clocks a] -to [get_pins qc_reg/D]", [_AB, _QA], [], []),
+        # Nor when the register name matches nothing: it is said instead.
+        ("-from [get_clocks a] -to [get_cells nope_reg]", _ALL, [], ["nope_reg"]),
+    ],
+    ids=["from-clock", "to-clock", "to-cell", "from-cell", "to-pin", "to-nothing"],
+)
+def test_one_sided_clock_with_a_register_is_not_widened(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    options: str,
+    listed: list[tuple[str, str, str]],
+    declared_async: list[tuple[str, str, str]],
+    said: list[str],
+) -> None:
+    """``-from clk -to [get_cells r_reg]`` names its capture, so the #315
+    widening of a one-sided clock command (every clock on the missing
+    side) does not apply: only the crossings into r are waived."""
+    payload, _w = _built(tmp_path, fixtures_dir, "regs.sv", f"set_false_path {options}\n")
+    assert _listed(payload) == sorted(listed)
+    assert _async(payload) == sorted(declared_async)
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said

@@ -896,6 +896,7 @@ def clock_summary(
         async_groups,
         index.sdc_inactive,
         rdc_undecided,
+        index.generated_sources,
     )
     clocks.note_undecided(index, rdc_undecided)  # #314
     return assemble_clock_payload(

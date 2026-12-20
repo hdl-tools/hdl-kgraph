@@ -239,10 +239,9 @@ def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
 #: objects whose names differ from the pattern by letter case, so reading
 #: the pattern case-sensitively reads a subset of them. Vivado's
 #: ``get_clocks -include_generated_clocks`` adds the clocks generated from
-#: the named ones; only the named clocks are read, a subset of what a timing
-#: tool groups (``set_clock_groups -group [get_clocks
-#: -include_generated_clocks clk]`` is the usual XDC idiom), so at worst a
-#: crossing of a generated clock stays listed.
+#: the named ones: the named clocks are the query's objects, and the
+#: patterns that carry the flag are recorded (:func:`_generated_patterns`,
+#: #311) so the analysis adds the clocks generated from them.
 _QUERY_FLAGS = frozenset(
     {"-quiet", "-verbose", "-hierarchical", "-hier", "-nocase", "-include_generated_clocks"}
 )
@@ -287,6 +286,26 @@ def _unknown_query_flags(words: list[str]) -> set[str]:
         if i and i not in clock_values
         for flag in _query_flags(word)
     }
+
+
+#: The ``get_clocks`` flag that adds the clocks generated from the named ones (#311).
+INCLUDE_GENERATED = "-include_generated_clocks"
+
+
+def _generated_patterns(word: str) -> list[str]:
+    """The clock patterns of the ``get_clocks -include_generated_clocks``
+    queries in an object word (#311), a brace list's elements included:
+    the analysis adds every clock generated from them
+    (``clocks.GeneratedClocks``). ``[]`` without one."""
+    word = word.strip()
+    if _is_query(word):
+        inner = _split_words(word[1:-1].strip())
+        if inner and inner[0] == "get_clocks" and INCLUDE_GENERATED in inner[1:]:
+            return [pat for _kind, pat in _object_patterns(word, "clocks")]
+        return []
+    if word.startswith("{") and word.endswith("}") and "[" in word:
+        return [p for element in _split_words(word[1:-1]) for p in _generated_patterns(element)]
+    return []
 
 
 def _is_query(word: str) -> bool:
@@ -1859,6 +1878,12 @@ class SdcParser(_TclConstraintParser):
                 if flag in words:
                     attrs[flag[1:]] = opts.get(flag) or True
             attrs["combinational"] = "-combinational" in words or None
+            # The master named among the source's clocks (#311): present
+            # only when given, so a clock without it stores what it did.
+            if "-master_clock" in words[:-1]:
+                master = _object_patterns(words[words.index("-master_clock") + 1], "clocks")
+                if master:
+                    attrs["master_clock"] = master[0][1]
         node = self._new_node(ir, relpath, file_id, used_ids, NodeKind.CLOCK, name, line, attrs)
         for query_kind, pattern in _object_patterns(target, "ports"):
             self._constrains(ir, node.id, query_kind, pattern, line, role="clock_source")
@@ -1899,6 +1924,8 @@ class SdcParser(_TclConstraintParser):
         # A false path's get_clocks objects, so one that names no clock is
         # said as such (#298); present only when some are given.
         clock_objects: list[str] = []
+        # The get_clocks objects that also add their generated clocks (#311).
+        generated: set[tuple[str, str]] = set()
         # A false path's -through options, kept apart (#314): each must be
         # passed, while the objects of one option are alternatives.
         through_groups: list[list[str]] = []
@@ -1908,6 +1935,8 @@ class SdcParser(_TclConstraintParser):
             if word in _ENDPOINT_OPTIONS:
                 role, edge = _ENDPOINT_OPTIONS[word]  # -rise_from -> ("from", "rise")
                 if i + 1 < len(words):
+                    if command == "set_false_path":
+                        generated.update((role, p) for p in _generated_patterns(words[i + 1]))
                     if role == "through":
                         through_groups.append([])
                     for query_kind, pattern in _object_patterns(words[i + 1], "ports"):
@@ -1943,6 +1972,8 @@ class SdcParser(_TclConstraintParser):
             node.attrs[role] = names
         if clock_objects:
             node.attrs["clock_objects"] = sorted(set(clock_objects))
+        if generated:
+            node.attrs["include_generated_clocks"] = [list(item) for item in sorted(generated)]
         if command == "set_false_path" and len(through_groups) > 1:
             # Present only with several -through options (#314), so a
             # command with one keeps its IR.
@@ -1955,17 +1986,22 @@ class SdcParser(_TclConstraintParser):
             # Exclusive clocks never time against each other either (#238).
             node.attrs["exclusive"] = True
         groups: list[list[str]] = []
+        # Per group, the clocks that also add their generated clocks (#311).
+        generated: list[list[str]] = []
         i = 1
         while i < len(words):
             if words[i] == "-group" and i + 1 < len(words):
                 members = [pat for _kind, pat in _object_patterns(words[i + 1], "clocks")]
                 groups.append(members)
+                generated.append(sorted(set(_generated_patterns(words[i + 1]))))
                 for query_kind, pattern in _object_patterns(words[i + 1], "clocks"):
                     self._constrains(ir, node.id, query_kind, pattern, line, role="group")
                 i += 2
                 continue
             i += 1
         node.attrs["groups"] = groups
+        if any(generated):
+            node.attrs["include_generated_clocks"] = generated
 
 
 #: UPF strategy command → the strategy ``kind`` recorded on its power domain.
