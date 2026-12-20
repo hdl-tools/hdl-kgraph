@@ -10,6 +10,7 @@ reuses the prior graph.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import random
 import shutil
@@ -2118,6 +2119,65 @@ def test_incremental_matches_full_warning_gaps(
     incremental_graph = _signature(_graph(tmp_path))
     incremental_warnings = report.build.warnings + report.build.preproc_warnings
     full = run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert incremental_graph == _signature(_graph(tmp_path))
+    assert incremental_warnings == full.warnings + full.preproc_warnings
+    assert before != incremental
+
+
+# -- #271 / #269: SDC objects on black-box pins and sub-module ports ----------
+
+
+def _edit_black_box_rebind(p: Path) -> None:
+    _replace(p, "design.sv", ".CLKOUT1(clk_out1)", ".CLKOUT1(clk_out0)")
+
+
+def _edit_black_box_rename(p: Path) -> None:
+    _replace(p, "design.sv", "MMCME2_BASE u_mmcm(", "MMCME2_BASE u_pll(")
+
+
+def _edit_black_box_sdc(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_pins u_mmcm/CLKOUT1]", "[get_pins u_nope/CLKOUT1]")
+
+
+def _edit_sub_port_top(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_ports clk_b]", "[get_ports cb]")
+
+
+def _edit_board_typo(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_ports clk]", "[get_ports clkk]")
+
+
+@pytest.mark.parametrize(
+    ("sv", "sdc", "edit"),
+    [
+        ("black_box.sv", "black_box.sdc", _edit_black_box_rebind),
+        ("black_box.sv", "black_box.sdc", _edit_black_box_rename),
+        ("black_box.sv", "black_box.sdc", _edit_black_box_sdc),
+        ("sub_port.sv", "sub_port.sdc", _edit_sub_port_top),
+        ("board.sv", "board.xdc", _edit_board_typo),
+    ],
+    ids=["bb-rebind", "bb-rename", "bb-sdc", "port-top", "board-typo"],
+)
+def test_incremental_matches_full_sdc_objects(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sv: str,
+    sdc: str,
+    edit: Callable[[Path], None],
+) -> None:
+    shutil.copy(fixtures_dir / "sdc_objects" / sv, tmp_path / "design.sv")
+    shutil.copy(fixtures_dir / "sdc_objects" / sdc, tmp_path / "c.sdc")
+    options = BuildOptions(top=["soc"]) if sv == "board.sv" else BuildOptions()
+    run_build(tmp_path, options=options)
+    before = _clock_summary(tmp_path)
+    edit(tmp_path)
+    report = run_update(tmp_path, options=dataclasses.replace(options, bounded_link=_BOUNDED_LINK))
+    assert not report.up_to_date and report.build is not None
+    incremental = _clock_summary(tmp_path)
+    incremental_graph = _signature(_graph(tmp_path))
+    incremental_warnings = report.build.warnings + report.build.preproc_warnings
+    full = run_build(tmp_path, options=options)
     assert incremental == _clock_summary(tmp_path)
     assert incremental_graph == _signature(_graph(tmp_path))
     assert incremental_warnings == full.warnings + full.preproc_warnings

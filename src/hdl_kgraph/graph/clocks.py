@@ -1747,6 +1747,125 @@ def _formal_ports(g: nx.MultiDiGraph, inst_id: str, port_name: str) -> list[str]
     return formals
 
 
+#: The internal query kind of an SDC pin object resolved through a black-box
+#: cell (#271): ``get_pins u_mmcm/CLKOUT0`` names the net bound to that port.
+#: Never stored; only :func:`object_path` reads it.
+BLACK_BOX_QUERY = "black_box"
+
+#: ``(instance id, instance name, port name, connection text)`` of one named
+#: port binding of an instance whose module is not parsed (#271): a CONNECTS
+#: edge to a port of an unresolved stub module.
+BlackBoxConnection = tuple[str, str, str, str]
+
+#: ``(instance name, port name, net id)``: the parsed net one black-box port
+#: binding names (#271).
+BlackBoxPin = tuple[str, str, str]
+
+
+def object_path(query: str, pattern: str) -> list[str]:
+    """The instance path of an SDC object, as the unit declaring its net sees
+    it: a ``get_pins`` / ``get_nets`` path less its leaf (``u0/src_q`` ->
+    ``[u0]``), a black-box pin (#271) less its cell too (``a/u_mmcm/CLKOUT0``
+    -> ``[a]``: the net lives in the unit instantiating ``u_mmcm``), and no
+    path for any other query."""
+    if query in ("pins", "nets"):
+        return pattern.split("/")[:-1]
+    if query == BLACK_BOX_QUERY:
+        return pattern.split("/")[:-2]
+    return []
+
+
+def black_box_pins(
+    connections: Iterable[BlackBoxConnection],
+    nets_named: Callable[[str, bool], Iterable[str]],
+    hierarchy: Hierarchy,
+) -> list[BlackBoxPin]:
+    """The nets black-box port bindings name (#271), sorted.
+
+    A vendor primitive or any other module the corpus does not parse is a
+    stub, so its ports declare no net and pass 2 cannot resolve ``get_pins
+    u_mmcm/CLKOUT0`` by its leaf. The instance's connection list still says
+    which net the port is bound to: a binding to a plain identifier names the
+    PORT/SIGNAL of that name declared in the nearest scope enclosing the
+    instance (a generate block, then its module). An expression or a select
+    names no whole net and is skipped. Shared by both builders, which only
+    differ in how they list *connections*."""
+    out: set[BlackBoxPin] = set()
+    for inst, inst_name, port, expr in connections:
+        name = expr.strip()
+        if not name.isidentifier():
+            continue
+        nets = sorted(set(nets_named(name, False)))
+        if not nets:
+            continue
+        owner = {n: (hierarchy.declarers([n]).get(n) or [""])[0] for n in nets}
+        scope = inst
+        for _ in range(MAX_CONTEXT_DEPTH):
+            parents = hierarchy.declarers([scope]).get(scope, [])
+            if not parents:
+                break
+            scope = parents[0]
+            here = [n for n in nets if owner[n] == scope]
+            if here:
+                out.update((inst_name, port, n) for n in here)
+                break
+    return sorted(out)
+
+
+def graph_black_box_connections(g: nx.MultiDiGraph) -> list[BlackBoxConnection]:
+    """:data:`BlackBoxConnection` rows of *g* (#271)."""
+    rows: list[BlackBoxConnection] = []
+    for inst, port, data in _edges(g, EdgeKind.CONNECTS):
+        src, dst = g.nodes[inst], g.nodes[port]
+        if (
+            src["kind"] is NodeKind.INSTANCE
+            and dst["kind"] is NodeKind.PORT
+            and (dst.get("attrs") or {}).get("unresolved")
+        ):
+            rows.append(
+                (inst, str(src["name"]), str(dst["name"]), str(data["attrs"].get("expr_text", "")))
+            )
+    return rows
+
+
+class BlackBoxNets:
+    """``pattern -> nets`` for SDC pin objects on black-box cells (#271).
+
+    A pattern with an instance path (``a/u_mmcm/CLKOUT0``) names the nets
+    bound to the ports matching its leaf (bit select dropped) of the
+    instances matching its last instance name (globs). The rest of the path
+    is checked by the caller (:func:`object_path`). *pins* is called once,
+    on the first pattern that has a path."""
+
+    def __init__(self, pins: Callable[[], list[BlackBoxPin]]) -> None:
+        self._pins = pins
+        self._cached: list[list[BlackBoxPin]] = []
+
+    def __call__(self, pattern: str) -> list[str]:
+        parts = pattern.split("/")
+        if len(parts) < 2 or not parts[-2]:
+            return []
+        if not self._cached:
+            self._cached.append(self._pins())
+        cell, leaf = parts[-2], parts[-1].split("[", 1)[0]
+        return sorted(
+            {
+                net
+                for inst, port, net in self._cached[0]
+                if fnmatch.fnmatchcase(inst, cell) and fnmatch.fnmatchcase(port, leaf)
+            }
+        )
+
+
+def graph_black_box_nets(g: nx.MultiDiGraph) -> BlackBoxNets:
+    """:class:`BlackBoxNets` over a materialised graph."""
+    return BlackBoxNets(
+        lambda: black_box_pins(
+            graph_black_box_connections(g), graph_nets_named(g), GraphHierarchy(g)
+        )
+    )
+
+
 #: Cap on the instance chains :class:`SdcObjects` enumerates for one SDC
 #: object (#262); past it the object names nothing (suppresses nothing).
 MAX_SDC_CHAINS = 4096
@@ -1842,7 +1961,7 @@ class SdcObjects:
         ctx = view.contexts
         expanded = ctx is not None and target in ctx.owner
         copies = ctx.copies(target) if ctx is not None and expanded else [target]
-        path = pattern.split("/")[:-1] if query in ("pins", "nets") else []
+        path = object_path(query, pattern)
         if not path and len(copies) <= 1:
             return {view.find(c) for c in copies}
         h, tops = self._lookup()
@@ -1876,13 +1995,46 @@ class SdcObjects:
         return {view.find(copy) for copy, _held in kept}
 
 
-def _clock_net_roots(g: nx.MultiDiGraph, objects: SdcObjects) -> dict[str, set[str]]:
+def black_box_objects(
+    clocks: Iterable[tuple[str, Mapping[str, Any]]], black_box: Callable[[str], Iterable[str]]
+) -> list[tuple[str, str, str]]:
+    """``(clock id, pattern, net id)`` of each SDC clock object, from each
+    ``(CLOCK id, attrs)``, that names a black-box cell's pin (#271,
+    :class:`BlackBoxNets`): pass 2 resolves none of them (the pin declares
+    no net), so they carry no CONSTRAINS edge. Shared by both builders."""
+    out: set[tuple[str, str, str]] = set()
+    for clock_id, attrs in clocks:
+        for pattern in attrs.get("objects") or ():
+            if "/" in str(pattern):
+                out.update((clock_id, str(pattern), net) for net in black_box(str(pattern)))
+    return sorted(out)
+
+
+def graph_black_box_objects(
+    g: nx.MultiDiGraph, black_box: BlackBoxNets | None = None
+) -> list[tuple[str, str, str]]:
+    """:func:`black_box_objects` over a materialised graph."""
+    clocks = [
+        (node, data["attrs"])
+        for node, data in g.nodes(data=True)
+        if data["kind"] is NodeKind.CLOCK
+        and any("/" in str(p) for p in data["attrs"].get("objects") or ())
+    ]
+    if not clocks:
+        return []
+    return black_box_objects(clocks, black_box or graph_black_box_nets(g))
+
+
+def _clock_net_roots(
+    g: nx.MultiDiGraph, objects: SdcObjects, black_box: BlackBoxNets | None = None
+) -> dict[str, set[str]]:
     """CLOCK node id → alias-roots of the PORT/SIGNAL nets it constrains (M10).
 
     A non-virtual ``create_clock``/``create_generated_clock`` carries a
     CONSTRAINS edge to the net it is defined on; the net's alias-root is the
     domain that clock authoritatively names — only in the instances its
-    object names (:class:`SdcObjects`, #262).
+    object names (:class:`SdcObjects`, #262). A clock on a black-box cell's
+    pin names the net bound to it (#271, :func:`black_box_objects`).
     """
     roots: dict[str, set[str]] = defaultdict(set)
     for clock_id, target, data in _edges(g, EdgeKind.CONSTRAINS):
@@ -1893,11 +2045,14 @@ def _clock_net_roots(g: nx.MultiDiGraph, objects: SdcObjects) -> dict[str, set[s
             roots[clock_id] |= objects.roots(
                 target, str(attrs.get("query", "")), str(attrs.get("pattern", ""))
             )
+    for clock_id, pattern, net in graph_black_box_objects(g, black_box):
+        roots[clock_id] |= objects.roots(net, BLACK_BOX_QUERY, pattern)
     return roots
 
 
 def _clock_targets(g: nx.MultiDiGraph) -> list[str]:
-    """The PORT/SIGNAL nets a non-virtual SDC clock is defined on (M10)."""
+    """The PORT/SIGNAL nets a non-virtual SDC clock is defined on (M10), a
+    black-box cell's pin naming the net bound to it (#271)."""
     return sorted(
         {
             target
@@ -1905,6 +2060,7 @@ def _clock_targets(g: nx.MultiDiGraph) -> list[str]:
             if g.nodes[clock_id]["kind"] is NodeKind.CLOCK
             and g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL)
         }
+        | {net for _c, _p, net in graph_black_box_objects(g)}
     )
 
 
@@ -2040,7 +2196,7 @@ def _declared_safe_crossings(
     #262).
     """
     objects = SdcObjects(view, lambda: GraphHierarchy(g), lambda n: str(g.nodes[n]["name"]))
-    clock_roots = _clock_net_roots(g, objects)
+    clock_roots = _clock_net_roots(g, objects, graph_black_box_nets(g))
     name_roots: dict[str, set[str]] = defaultdict(set)
     for clock_id, nets in clock_roots.items():
         name_roots[g.nodes[clock_id]["name"]] |= nets
@@ -2129,6 +2285,8 @@ def case_analysis_ties(
     name_of: Callable[[str], str],
     tops: Iterable[str] = (),
     matched: set[tuple[str, str]] | None = None,
+    ambiguous: dict[tuple[str, str], list[str]] | None = None,
+    roots: bool = False,
 ) -> dict[str, str]:
     """The nets SDC ``set_case_analysis`` ties (#222), real ids, sorted, each
     with the value it is tied to (``"0"`` / ``"1"``, #236; ``""`` when two
@@ -2153,8 +2311,13 @@ def case_analysis_ties(
 
     *hierarchy* is only called when some pattern needs it. *matched*, when
     given, collects the ``(constraint id, pattern)`` of every object that
-    kept a net, so the caller can name those that kept none (#254). Shared
-    by the NetworkX and SQL paths.
+    kept a net, so the caller can name those that kept none (#254).
+    *ambiguous*, when given, maps each bare name that matched nets but kept
+    none (none of their units top-level) to the sorted names of those units,
+    so the warning can say so rather than "matches no net" (#269). With
+    *roots*, a unit nothing instantiates is top-level even when *tops* names
+    others (an SDC clock of a board wrapper next to the configured SoC top,
+    #269). Shared by the NetworkX and SQL paths.
     """
     groups: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     value_of: dict[str, str] = {}
@@ -2192,17 +2355,22 @@ def case_analysis_ties(
         )
 
     def is_top(unit: str) -> bool:
-        return name_of(unit) in top_names if top_names else not instances(unit)
+        if top_names and name_of(unit) in top_names:
+            return True
+        return (roots or not top_names) and not instances(unit)
 
     tied: dict[str, str] = {}
     for (tc, query, pattern), targets in groups.items():
-        path = pattern.split("/")[:-1] if query in ("pins", "nets") else []
+        path = object_path(query, pattern)
         if path:
             kept = {t for t in targets if reaches(unit_of(t), path)}
         elif len(targets) == 1:
             kept = targets
         else:
             kept = {t for t in targets if is_top(unit_of(t))}
+            if not kept and ambiguous is not None:
+                units = {name_of(unit_of(t)) for t in targets}
+                ambiguous.setdefault((tc, pattern), sorted(units))
         if kept and matched is not None:
             matched.add((tc, pattern))
         for t in kept:
@@ -2275,6 +2443,8 @@ def clock_object_misses(
     hierarchy: Callable[[], Hierarchy],
     name_of: Callable[[str], str],
     tops: Iterable[str] = (),
+    black_box: Callable[[str], Iterable[str]] | None = None,
+    ambiguous: dict[ClockDecl, list[str]] | None = None,
 ) -> list[ClockDecl]:
     """The SDC clock objects (*decls*) that match no net (#264), resolved
     like a ``[cdc] same_clock`` member (:func:`same_clock_nets`: the leaf by
@@ -2283,20 +2453,124 @@ def clock_object_misses(
     leaf name alone, so a typo in an instance path still lands on some net
     and the clock would otherwise be taken at its word. An object already
     a member of a *checked* same-clock group (the #250 generated clocks and
-    the configured groups, named under those sources) is skipped. Shared by
-    both builders."""
+    the configured groups, named under those sources) is skipped.
+
+    A constraint file may belong to another top than the configured one (a
+    board wrapper's XDC next to the SoC top, #269), so a bare name also
+    counts on a unit nothing instantiates. A pin of a black-box cell
+    resolves through *black_box* (#271). *ambiguous*, when given, maps each
+    miss that only named nets outside a top-level unit to their units.
+    Shared by both builders."""
     seen = {static_pattern(m) for group in checked for m in group}
     todo = [d for d in decls if static_pattern(d[1]) not in seen]
     if not todo:
         return []
     misses: list[tuple[int, str]] = []
-    same_clock_nets([[d[1]] for d in todo], nets_named, hierarchy, name_of, tops, misses)
+    held: dict[tuple[int, str], list[str]] = {}
+    same_clock_nets(
+        [[d[1]] for d in todo],
+        nets_named,
+        hierarchy,
+        name_of,
+        tops,
+        misses,
+        black_box,
+        held,
+        roots=True,
+    )
+    if ambiguous is not None:
+        ambiguous.update({todo[i]: held[(i, text)] for i, text in misses if (i, text) in held})
     return [todo[i] for i, _text in misses]
 
 
+#: One ``get_ports`` object of an SDC clock that pass 2 resolved (#271):
+#: ``(the clock's ClockDecl, the PORT id it resolved to)``.
+PortRef = tuple[ClockDecl, str]
+
+#: What :func:`port_object_notes` says of one ``get_ports`` clock object:
+#: ``(the sorted names of the units declaring the ports it matched, whether
+#: it names some net)``.
+PortNote = tuple[list[str], bool]
+
+
+def graph_clock_port_refs(g: nx.MultiDiGraph) -> list[PortRef]:
+    """The :data:`PortRef` of every SDC clock's resolved ``get_ports`` object."""
+    refs: list[PortRef] = []
+    for clock, port, data in _edges(g, EdgeKind.CONSTRAINS):
+        node = g.nodes[clock]
+        attrs = data["attrs"]
+        if (
+            node["kind"] is NodeKind.CLOCK
+            and attrs.get("query") == "ports"
+            and g.nodes[port]["kind"] is NodeKind.PORT
+        ):
+            decl = (
+                str(node["name"]),
+                str(attrs.get("pattern", "")),
+                str(node.get("file") or ""),
+                int(node["line_span"][0]),
+            )
+            refs.append((decl, port))
+    return sorted(refs)
+
+
+def port_object_notes(
+    refs: Iterable[PortRef],
+    objects: SdcObjects,
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+    skip: Container[ClockDecl] = (),
+) -> dict[ClockDecl, PortNote]:
+    """The SDC clocks' ``get_ports`` objects that match no top-level port (#271).
+
+    ``get_ports`` names ports of the design a timing tool runs on, but pass 2
+    resolves it by name to the ports of every module. A clock whose port is
+    a top-level unit's (a configured top or a unit nothing instantiates, as
+    an SDC file may belong to either, #269) is as written. One whose ports
+    are all sub-module ports is kept on them (a block-level constraint file
+    names its block's ports), but said: with the units, and whether it names
+    any net at all (one instance's port does; a port of a module analysed
+    per instance, #262, names none, since the object cannot say which).
+    Objects in *skip* (already named as matching no net) are left out.
+    Shared by both builders."""
+    by_decl: dict[ClockDecl, list[str]] = defaultdict(list)
+    for decl, port in refs:
+        if decl not in skip:
+            by_decl[decl].append(port)
+    if not by_decl:
+        return {}
+    top_names = frozenset(tops)
+    h = hierarchy()
+    found = _Tops(h)
+
+    def is_top(unit: str) -> bool:
+        return name_of(unit) in top_names or not h.instances_of([unit]).get(unit, [])
+
+    out: dict[ClockDecl, PortNote] = {}
+    for decl, ports in sorted(by_decl.items()):
+        units = {found.unit_of_instance(p) for p in ports}
+        if any(map(is_top, units)):
+            continue
+        named = any(objects.roots(p, "ports", decl[1]) for p in ports)
+        out[decl] = (sorted({name_of(u) for u in units}), named)
+    return out
+
+
 #: The order :func:`unmatched_names` lists its sources in (#254; ``sdc_clock``
-#: #264).
-UNMATCHED_SOURCES = ("static", "same_clock", "set_case_analysis", "sdc_same_clock", "sdc_clock")
+#: #264; ``sdc_port`` #271).
+UNMATCHED_SOURCES = (
+    "static",
+    "same_clock",
+    "set_case_analysis",
+    "sdc_same_clock",
+    "sdc_clock",
+    "sdc_port",
+)
+
+#: Cap on the units an ``unmatched_names`` entry lists in ``declared_in``
+#: (#269, #271); ``declared_in_count`` gives the rest.
+MAX_DECLARED_IN = 5
 
 #: Cap on the ``unmatched_names`` the clock payload lists (#254);
 #: ``unmatched_name_count`` stays exact.
@@ -2311,6 +2585,10 @@ def unmatched_names(
     sdc_groups: SameClock,
     misses: Iterable[tuple[int, str]],
     clock_misses: Iterable[ClockDecl] = (),
+    case_ambiguous: Mapping[tuple[str, str], list[str]] | None = None,
+    group_ambiguous: Mapping[tuple[int, str], list[str]] | None = None,
+    clock_ambiguous: Mapping[ClockDecl, list[str]] | None = None,
+    port_notes: Mapping[ClockDecl, PortNote] | None = None,
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -2323,26 +2601,55 @@ def unmatched_names(
     same-clock sources and ``file`` / ``line`` for ``set_case_analysis``.
     Each SDC clock object in *clock_misses* (:func:`clock_object_misses`,
     #264) is a ``sdc_clock`` entry with its ``clock`` and ``file`` /
-    ``line``. Shared by both builders."""
+    ``line``.
+
+    A bare name that matched nets, none of them in a top-level unit (the
+    *_ambiguous* maps, #269), adds ``declared_in`` (the units, at most
+    :data:`MAX_DECLARED_IN`, plus ``declared_in_count`` past that), last.
+    Each *port_notes* entry (:func:`port_object_notes`, #271) is a
+    ``sdc_port`` entry with ``clock``, ``file`` / ``line`` and
+    ``declared_in``, plus ``ambiguous: true`` when it names no net. Shared by
+    both builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
-    def add(source: str, name: str, **extra: Any) -> None:
+    def add(source: str, name: str, units: list[str] | None = None, **extra: Any) -> dict[str, Any]:
         key = (UNMATCHED_SOURCES.index(source), name, *(repr(v) for v in extra.values()))
-        rows.setdefault(key, {"source": source, "name": name, **extra})
+        row = {"source": source, "name": name, **extra}
+        if units:
+            row["declared_in"] = units[:MAX_DECLARED_IN]
+            if len(units) > MAX_DECLARED_IN:
+                row["declared_in_count"] = len(units)
+        return rows.setdefault(key, row)
 
+    case_ambiguous = case_ambiguous or {}
+    group_ambiguous = group_ambiguous or {}
+    clock_ambiguous = clock_ambiguous or {}
     for i, text in enumerate(static):
-        if (CONFIG_STATIC_ID.format(i), static_pattern(text)) not in matched:
-            add("static", text.strip())
+        key = (CONFIG_STATIC_ID.format(i), static_pattern(text))
+        if key not in matched:
+            add("static", text.strip(), case_ambiguous.get(key))
     for tc_id, pattern, file, line in decls:
         if (tc_id, pattern) not in matched:
-            add("set_case_analysis", pattern, file=file, line=line)
+            add(
+                "set_case_analysis",
+                pattern,
+                case_ambiguous.get((tc_id, pattern)),
+                file=file,
+                line=line,
+            )
     for i, text in misses:
+        units = group_ambiguous.get((i, text))
         if i < len(groups):
-            add("same_clock", text, group=groups[i])
+            add("same_clock", text, units, group=groups[i])
         else:
-            add("sdc_same_clock", text, group=sdc_groups[i - len(groups)])
-    for clock, pattern, file, line in clock_misses:
-        add("sdc_clock", pattern, clock=clock, file=file, line=line)
+            add("sdc_same_clock", text, units, group=sdc_groups[i - len(groups)])
+    for decl in clock_misses:
+        clock, pattern, file, line = decl
+        add("sdc_clock", pattern, clock_ambiguous.get(decl), clock=clock, file=file, line=line)
+    for (clock, pattern, file, line), (units, named) in sorted((port_notes or {}).items()):
+        row = add("sdc_port", pattern, units, clock=clock, file=file, line=line)
+        if not named:
+            row["ambiguous"] = True
     return [rows[k] for k in sorted(rows)]
 
 
@@ -2358,6 +2665,27 @@ def shape_unmatched(index: CdcIndex) -> dict[str, Any]:
     }
 
 
+def _declared_in(row: Mapping[str, Any]) -> str:
+    """``"2 modules (board, leaf)"`` from an ``unmatched_names`` entry's
+    ``declared_in`` (#269), ``""`` without one."""
+    units = list(row.get("declared_in") or [])
+    if not units:
+        return ""
+    count = int(row.get("declared_in_count", len(units)))
+    more = f", +{count - len(units)} more" if count > len(units) else ""
+    noun = "module" if count == 1 else "modules"
+    return f"{count} {noun} ({', '.join(units)}{more})"
+
+
+def _port_owners(row: Mapping[str, Any]) -> str:
+    """``"a port of psub"`` / ``"ports of psub, xsub"`` from a ``sdc_port``
+    entry's ``declared_in`` (#271)."""
+    units = list(row.get("declared_in") or [])
+    count = int(row.get("declared_in_count", len(units)))
+    more = f", +{count - len(units)} more" if count > len(units) else ""
+    return ("a port of " if count == 1 else "ports of ") + ", ".join(units) + more
+
+
 def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
     """One line per listed ``unmatched_names`` entry of a clock payload
     (#254), and one for those beyond the cap: the build warning text. ``[]``
@@ -2367,22 +2695,44 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
     for row in rows:
         name = row["name"]
         source = row["source"]
+        units = _declared_in(row)
+        # A bare name declared only outside the top-level units (#269) is
+        # said as such: the name is right, its scope is not.
+        miss = (
+            f"is declared in {units}, none of them top-level"
+            if units and source != "sdc_port"
+            else "matches no net"
+        )
+        hint = "; name one by its instance path" if units and source != "sdc_port" else ""
         if source == "static":
-            lines.append(f"[cdc] static pattern {name!r} matches no net; it ties nothing")
+            lines.append(f"[cdc] static pattern {name!r} {miss}; it ties nothing{hint}")
         elif source == "same_clock":
             group = ", ".join(row.get("group", []))
-            lines.append(f"[cdc] same_clock member {name!r} matches no net (group: {group})")
+            lines.append(f"[cdc] same_clock member {name!r} {miss} (group: {group}){hint}")
         elif source == "set_case_analysis":
             where = f"{row.get('file')}:{row.get('line')}"
             lines.append(
-                f"SDC set_case_analysis target {name!r} ({where}) matches no net; it ties nothing"
+                f"SDC set_case_analysis target {name!r} ({where}) {miss}; it ties nothing{hint}"
             )
         elif source == "sdc_same_clock":
             group = ", ".join(row.get("group", []))
-            lines.append(f"SDC generated-clock object {name!r} matches no net (group: {group})")
+            lines.append(f"SDC generated-clock object {name!r} {miss} (group: {group}){hint}")
+        elif source == "sdc_clock":
+            where = f"{row.get('file')}:{row.get('line')}"
+            lines.append(f"SDC clock {row.get('clock')!r} object {name!r} ({where}) {miss}{hint}")
         else:
             where = f"{row.get('file')}:{row.get('line')}"
-            lines.append(f"SDC clock {row.get('clock')!r} object {name!r} ({where}) matches no net")
+            head = (
+                f"SDC clock {row.get('clock')!r} object {name!r} ({where}): get_ports matches "
+                f"no top-level port, only {_port_owners(row)}"
+            )
+            if row.get("ambiguous"):
+                lines.append(
+                    f"{head} in several instances; it names none of them "
+                    f"(name one with get_pins <instance>/{name})"
+                )
+            else:
+                lines.append(f"{head}; the clock is applied to it")
     more = int(payload.get("unmatched_name_count", len(rows))) - len(rows)
     if more > 0:
         lines.append(
@@ -3331,6 +3681,7 @@ def config_case_refs(
     patterns: Iterable[str],
     nets_named: Callable[[str, bool], Iterable[str]],
     tc_format: str = CONFIG_STATIC_ID,
+    black_box: Callable[[str], Iterable[str]] | None = None,
 ) -> list[CaseRef]:
     """The :data:`CaseRef` of the ``[cdc] static`` config list (#237).
 
@@ -3338,8 +3689,10 @@ def config_case_refs(
     its candidates are the nets pass 2 would resolve that SDC object to —
     ``nets_named(leaf, is_glob)``, every parsed PORT/SIGNAL whose name is
     the leaf (or matches it as a glob) — and :func:`case_analysis_targets`
-    then applies the same path / bare-name / top rules to both. Shared by
-    the NetworkX and SQL paths.
+    then applies the same path / bare-name / top rules to both. A pattern
+    with an instance path also names the nets *black_box* (:class:`BlackBoxNets`,
+    #271) binds to a black-box cell's pin, under :data:`BLACK_BOX_QUERY`.
+    Shared by the NetworkX and SQL paths.
     """
     refs: list[CaseRef] = []
     for i, text in enumerate(patterns):
@@ -3351,6 +3704,8 @@ def config_case_refs(
         refs.extend(
             (tc_id, "nets", pattern, net, "0") for net in sorted(set(nets_named(leaf, glob)))
         )
+        if black_box is not None and "/" in pattern:
+            refs.extend((tc_id, BLACK_BOX_QUERY, pattern, net, "0") for net in black_box(pattern))
     return refs
 
 
@@ -3446,11 +3801,14 @@ def sdc_same_clock_groups(clocks: Iterable[tuple[Mapping[str, Any], Iterable[str
     return same_clock_groups(groups)
 
 
-def graph_sdc_same_clock(g: nx.MultiDiGraph) -> SameClock:
+def graph_sdc_same_clock(g: nx.MultiDiGraph, black_box: BlackBoxNets | None = None) -> SameClock:
     """:func:`sdc_same_clock_groups` over a materialised graph: a CLOCK
     node's own objects are the patterns of its ``clock_source`` CONSTRAINS
-    edges."""
+    edges, and those naming a black-box cell's pin (#271)."""
     items: list[tuple[Mapping[str, Any], list[str]]] = []
+    pins: dict[str, set[str]] = defaultdict(set)
+    for clock_id, pattern, _net in graph_black_box_objects(g, black_box):
+        pins[clock_id].add(pattern)
     for node, data in g.nodes(data=True):
         if data["kind"] is not NodeKind.CLOCK or not is_sdc_same_clock(data["attrs"]):
             continue
@@ -3460,6 +3818,7 @@ def graph_sdc_same_clock(g: nx.MultiDiGraph) -> SameClock:
                 for _s, _t, d in g.out_edges(node, data=True)
                 if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"].get("role") == "clock_source"
             }
+            | pins.get(node, set())
         )
         items.append((data["attrs"], targets))
     return sdc_same_clock_groups(items)
@@ -3477,6 +3836,9 @@ def same_clock_nets(
     name_of: Callable[[str], str],
     tops: Iterable[str] = (),
     unmatched: list[tuple[int, str]] | None = None,
+    black_box: Callable[[str], Iterable[str]] | None = None,
+    ambiguous: dict[tuple[int, str], list[str]] | None = None,
+    roots: bool = False,
 ) -> list[list[SameClockNet]]:
     """The nets each ``[cdc] same_clock`` group resolves to (#248), one sorted
     list per group of *groups* (:func:`same_clock_groups`), each net with the
@@ -3487,8 +3849,11 @@ def same_clock_nets(
     name or glob, a hierarchical path from the leaf up, an ambiguous bare
     name only on a top-level unit. *hierarchy* is called once at most.
     *unmatched*, when given, collects ``(group index, pattern)`` of every
-    pattern that resolved to no net (#254). Shared by the NetworkX and SQL
-    paths."""
+    pattern that resolved to no net (#254), and *ambiguous* the units of
+    those that only named nets outside a top-level unit (#269,
+    :func:`case_analysis_ties`, which also reads *roots*). A pin of a
+    black-box cell resolves through *black_box* (#271); its net's path is
+    the pattern's less the cell. Shared by the NetworkX and SQL paths."""
     tops = list(tops)
     cached: list[Hierarchy] = []
 
@@ -3502,12 +3867,26 @@ def same_clock_nets(
         nets: set[SameClockNet] = set()
         for j, text in enumerate(group):
             pattern = static_pattern(text)
-            path = tuple(pattern.split("/")[:-1])
-            refs = config_case_refs([pattern], nets_named, CONFIG_SAME_CLOCK_ID.format(i, j))
-            found = case_analysis_targets(refs, hierarchy_once, name_of, tops)
+            tc_id = CONFIG_SAME_CLOCK_ID.format(i, j)
+            refs = config_case_refs([pattern], nets_named, tc_id, black_box)
+            held: dict[tuple[str, str], list[str]] = {}
+            found = 0
+            for query in ("nets", BLACK_BOX_QUERY):
+                path = tuple(object_path(query, pattern))
+                hits = case_analysis_ties(
+                    [r for r in refs if r[1] == query],
+                    hierarchy_once,
+                    name_of,
+                    tops,
+                    ambiguous=held,
+                    roots=roots,
+                )
+                found += len(hits)
+                nets.update((net, path) for net in hits)
             if not found and unmatched is not None:
                 unmatched.append((i, text))
-            nets.update((net, path) for net in found)
+                if ambiguous is not None and (tc_id, pattern) in held:
+                    ambiguous[(i, text)] = held[(tc_id, pattern)]
         out.append(sorted(nets))
     return out
 
@@ -3661,7 +4040,8 @@ def cdc_report(
     tops = list(tops)
     static = list(static)
     groups = same_clock_groups(same_clock)
-    sdc_groups = merge_sdc_same_clock(groups, graph_sdc_same_clock(g))
+    black_box = graph_black_box_nets(g)
+    sdc_groups = merge_sdc_same_clock(groups, graph_sdc_same_clock(g, black_box))
     view = view or clock_view(g)
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(g, view)
 
@@ -3696,6 +4076,7 @@ def cdc_report(
         lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
     )
     matched: set[tuple[str, str]] = set()
+    case_ambiguous: dict[tuple[str, str], list[str]] = {}
     crossings, index = cdc_analysis(
         view,
         process_edges(EdgeKind.CLOCKED_BY),
@@ -3704,11 +4085,14 @@ def cdc_report(
         process_edges(EdgeKind.RESETS),
         case_analysis_ties(
             graph_case_analysis_refs(g)
-            + (config_case_refs(static, graph_nets_named(g)) if static else []),
+            + (
+                config_case_refs(static, graph_nets_named(g), black_box=black_box) if static else []
+            ),
             lambda: GraphHierarchy(g),
             name_of,
             tops,
             matched,
+            case_ambiguous,
         ),
         facts,
     )
@@ -3719,6 +4103,7 @@ def cdc_report(
     sites = CrossingSites(view, qual_of, name_of, tops)
     index.sdc_same_clock = sdc_groups
     misses: list[tuple[int, str]] = []
+    group_ambiguous: dict[tuple[int, str], list[str]] = {}
     classes = (
         apply_same_clock(
             index,
@@ -3729,6 +4114,8 @@ def cdc_report(
                 name_of,
                 tops,
                 misses,
+                black_box,
+                group_ambiguous,
             ),
             view,
             name_of,
@@ -3736,6 +4123,7 @@ def cdc_report(
         if groups or sdc_groups
         else {}
     )
+    clock_ambiguous: dict[ClockDecl, list[str]] = {}
     clock_misses = clock_object_misses(
         graph_clock_decls(g),
         [*groups, *sdc_groups],
@@ -3743,9 +4131,29 @@ def cdc_report(
         lambda: GraphHierarchy(g),
         name_of,
         tops,
+        black_box,
+        clock_ambiguous,
+    )
+    port_notes = port_object_notes(
+        graph_clock_port_refs(g),
+        SdcObjects(view, lambda: GraphHierarchy(g), name_of),
+        lambda: GraphHierarchy(g),
+        name_of,
+        tops,
+        set(clock_misses),
     )
     index.unmatched = unmatched_names(
-        static, graph_case_decls(g), matched, groups, sdc_groups, misses, clock_misses
+        static,
+        graph_case_decls(g),
+        matched,
+        groups,
+        sdc_groups,
+        misses,
+        clock_misses,
+        case_ambiguous,
+        group_ambiguous,
+        clock_ambiguous,
+        port_notes,
     )
     suspects: list[CdcSuspect] = []
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):

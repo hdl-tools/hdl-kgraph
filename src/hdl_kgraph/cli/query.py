@@ -187,10 +187,29 @@ def _cdc_same_clock_note(payload: dict) -> str:
 def _cdc_unmatched_note(payload: dict) -> str:
     """One line naming the ``[cdc] static`` / ``same_clock`` names and SDC
     case-analysis / generated-clock (#254) and clock (#264) objects that
-    match no net, else ``""``."""
-    rows = payload.get("unmatched_names", [])
+    match no net, else ``""``; a second one naming the SDC clocks'
+    ``get_ports`` objects that match only sub-module ports (#271)."""
+    every = payload.get("unmatched_names", [])
+    ports = [r for r in every if r["source"] == "sdc_port"]
+    port_note = (
+        "note: get_ports matches no top-level port: "
+        + ", ".join(
+            f"{r['name']} (SDC clock {r.get('clock')}, {r.get('file')}:{r.get('line')}; "
+            + (
+                "names no net"
+                if r.get("ambiguous")
+                else "applied to " + ", ".join(r.get("declared_in", []))
+            )
+            + ")"
+            for r in ports
+        )
+        + "."
+        if ports
+        else ""
+    )
+    rows = [r for r in every if r["source"] != "sdc_port"]
     if not rows:
-        return ""
+        return port_note
     label = {
         "static": "[cdc] static",
         "same_clock": "[cdc] same_clock",
@@ -205,12 +224,14 @@ def _cdc_unmatched_note(payload: dict) -> str:
             else label.get(r["source"], r["source"])
         )
         + (f", {r['file']}:{r['line']}" if r.get("file") else "")
+        + (", declared only outside the top-level units" if r.get("declared_in") else "")
         + ")"
         for r in rows
     )
-    more = payload.get("unmatched_name_count", len(rows)) - len(rows)
+    more = payload.get("unmatched_name_count", len(every)) - len(every)
     named += f", +{more} more" if more > 0 else ""
-    return f"note: matches no net, so it ties or merges nothing: {named}."
+    note = f"note: matches no net, so it ties or merges nothing: {named}."
+    return f"{note}\n{port_note}" if port_note else note
 
 
 @query.command("clock-domains")

@@ -11,6 +11,25 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **SDC objects resolved like a timing tool (#271, #269).** A pin of a
+  black-box cell (`[get_pins u_mmcm/CLKOUT0]` on a vendor primitive the
+  corpus does not parse) names the net bound to that port in the
+  instance's connection list, so a clock defined there no longer "matches
+  no net" and its `set_clock_groups` declares the crossing between the
+  MMCM outputs safe; the #250 same-clock groups, CLOCKED_BY evidence and
+  `[cdc] static` / `same_clock` patterns resolve it the same way. An SDC
+  clock whose `get_ports` object matches only sub-module ports is said: a
+  `sdc_port` entry of `unmatched_names` (`clock`, `file`, `line`,
+  `declared_in`, `ambiguous: true` when it names no net) and a warning;
+  it is still applied to a port of a module analysed once. An SDC clock's
+  bare object also counts on a unit nothing instantiates, so a board
+  wrapper's XDC next to a configured SoC `top` gets no false "matches no
+  net"; a static / same-clock / SDC name that matches nets only outside
+  the top-level units says where it is declared (`declared_in`, last)
+  instead. A `set_false_path -from [get_ports d]` is documented as not
+  reaching the crossing launched by the first flop. No schema bump. On
+  the validation SoC every payload is main's, except that `top =
+  ["soc_top"]` no longer warns about `nexys_video.xdc:13`.
 - **Warnings that never reached the user (#264).** `watch` now prints the
   build warnings `update` prints (config warnings, names that match no
   net), each once while it stays the same. Every SDC clock's own objects

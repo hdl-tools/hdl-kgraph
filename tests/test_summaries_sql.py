@@ -259,6 +259,14 @@ _FIXTURE_SETS = [
     ["sdc_same_clock/sdc_same_clock.sv", "warning_gaps/clock_typo.sdc"],
     ["case_analysis/case_scan.sv", "warning_gaps/case_loop.sdc"],
     ["case_analysis/case_scan.sv", "warning_gaps/case_query.sdc"],
+    # #271: clocks on black-box pins (and a wrong cell path next to a
+    # black-box -source pin); get_ports on a sub-module port, once and per
+    # instance. #269: a board wrapper's XDC next to the SoC.
+    ["sdc_objects/black_box.sv", "sdc_objects/black_box.sdc"],
+    ["sdc_objects/black_box.sv", "sdc_objects/black_box_typo.sdc"],
+    ["sdc_objects/sub_port.sv", "sdc_objects/sub_port.sdc"],
+    ["sdc_objects/sub_port_two.sv", "sdc_objects/sub_port.sdc"],
+    ["sdc_objects/board.sv", "sdc_objects/board.xdc", "sdc_objects/input_false_path.sv"],
     # #252: reset synchronizers renamed by a plain assign (and the negatives:
     # a second driver, a renamed input port, a single stage), alone and next
     # to the #225 synchronizers and the #238 synchronous resets.
