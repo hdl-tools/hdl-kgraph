@@ -2902,21 +2902,37 @@ def add_false_path_pairs(
     attrs: Mapping[str, Any],
     clock_objects: Iterable[tuple[str, str, set[str]]],
     owner: str = "",
+    every_clock: Iterable[str] = (),
 ) -> None:
     """Record in *cover* the directional clock-root pairs of a clock-to-clock
     false path with *attrs*, from its clock objects ``(role, pattern,
     roots)``: a ``from`` clock launches, any other captures; each pair
     covers the edges of :func:`edge_pattern` (#297). Shared by both
-    builders."""
+    builders.
+
+    A one-sided command (#315) — ``-from`` clocks and no ``-through`` /
+    ``-to`` option, or ``-to`` clocks and no ``-from`` / ``-through`` —
+    covers every path its clocks launch (or capture): its missing side is
+    *every_clock* (the roots of every active SDC clock, as
+    ``[get_clocks *]`` reads), in its direction only."""
     objs = list(clock_objects)
-    for f_role, f_pat, f_roots in objs:
-        if f_role != "from":
-            continue
-        for t_role, t_pat, t_roots in objs:
-            if t_role == "from":
-                continue
+    launch = [o for o in objs if o[0] == "from"]
+    capture = [o for o in objs if o[0] != "from"]
+    every = sorted(set(every_clock))
+    for f_role, f_pat, f_roots in launch:
+        for t_role, t_pat, t_roots in capture:
             pattern = edge_pattern(attrs, (f_role, f_pat), (t_role, t_pat))
             cover.add(((a, b) for a in f_roots for b in t_roots), pattern, owner)
+    if not every or attrs.get("through"):
+        return
+    if launch and not attrs.get("to"):
+        for f_role, f_pat, f_roots in launch:
+            pattern = edge_pattern(attrs, (f_role, f_pat))
+            cover.add(((a, b) for a in f_roots for b in every), pattern, owner)
+    elif not attrs.get("from"):
+        for t_role, t_pat, t_roots in capture:
+            pattern = edge_pattern(attrs, (t_role, t_pat))
+            cover.add(((a, b) for a in every for b in t_roots), pattern, owner)
 
 
 def black_box_false_path_objects(
@@ -3079,7 +3095,8 @@ class JointFalsePath:
 class FalsePaths:
     """The object ``set_false_path`` s of a design, read the way both
     builders share (#314). A command naming only clocks is a clock-level
-    declaration (:func:`add_false_path_pairs`, #276). One with a net in a
+    declaration (:func:`add_false_path_pairs`, #276); with clocks on one
+    side only, the other is every clock (*every_clock*, #315). One with a net in a
     single option (``-to`` alone, one ``-through``) waives every crossing on
     that net, as before; others on the same net add up per edge, check and
     transition (:class:`EdgeCover`, #297, #305). One whose objects span
@@ -3094,7 +3111,10 @@ class FalsePaths:
     a joint one by the crossings it matches: it stays timed when one of them
     is not waived (:attr:`open_halves`)."""
 
-    def __init__(self) -> None:
+    def __init__(self, every_clock: Iterable[str] = ()) -> None:
+        #: The roots of every active SDC clock: the missing side of a
+        #: one-sided clock false path (:func:`add_false_path_pairs`, #315).
+        self.every_clock = frozenset(every_clock)
         self.pair_cover: EdgeCover[tuple[str, str]] = EdgeCover()
         self.root_cover: EdgeCover[str] = EdgeCover()
         self.joint: list[JointFalsePath] = []
@@ -3137,7 +3157,7 @@ class FalsePaths:
             # Clock-to-clock (#276), or a net in one option (#297, #305).
             for role, pat, roots in nets:
                 self.root_cover.add(roots, edge_pattern(attrs, (role, pat)), tc_id)
-            add_false_path_pairs(self.pair_cover, attrs, clock_objects, tc_id)
+            add_false_path_pairs(self.pair_cover, attrs, clock_objects, tc_id, self.every_clock)
             if half:
                 self.halves.append(tc_id)
             return
@@ -3288,7 +3308,7 @@ def _declared_safe_crossings(
     all_clock_roots: set[str] = set().union(*clock_roots.values()) if clock_roots else set()
 
     async_pairs: set[frozenset[str]] = set()
-    paths = FalsePaths()
+    paths = FalsePaths(all_clock_roots)
     # The black-box pin objects of each false path (#282), read with its others.
     box_objects: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box):
