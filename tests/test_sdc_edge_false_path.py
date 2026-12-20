@@ -33,6 +33,7 @@ _CLOCKS = (
 _B = clocks.BOTH_EDGES
 _R = frozenset({"rise"})
 _F = frozenset({"fall"})
+_C = clocks.BOTH_CHECKS
 
 
 def _built(tmp_path: Path, files: dict[str, str]) -> dict[str, Any]:
@@ -239,12 +240,13 @@ def test_parser_stores_one_edge_objects_and_warns() -> None:
         r.target_name for r in ir.unresolved_refs if (r.attrs or {}).get("role") == "through"
     ]
     assert through == ["n"]
-    # Only the multicycle path is no false path: lines 1 and 3 warn.
+    # Only the multicycle path is no false path; line 1 is covered by the
+    # plain -to of line 4 (#305), so only line 3 warns.
     assert ir.warnings == [
-        "c.sdc: 2 set_false_path command(s) with only one of -setup/-hold or -rise/-fall, "
-        "or with an object named only by -rise_* or only by -fall_* options (line 1, 3); "
-        "the other check or edge is still timed, so they waive no crossing (a -rise_* and a "
-        "-fall_* false path on the same object together do)"
+        "c.sdc: 1 set_false_path command(s) with only one of -setup/-hold or -rise/-fall, "
+        "or with an object named only by -rise_* or only by -fall_* options (line 3); "
+        "the other check, transition or edge is still timed, so they waive no crossing "
+        "(false paths on the same objects that together cover both do)"
     ]
 
 
@@ -253,17 +255,17 @@ def test_object_edges_and_cover() -> None:
     assert clocks.object_edges(attrs, "to", "x") == _R
     assert clocks.object_edges(attrs, "to", "y") == _B  # also named by -to
     assert clocks.object_edges(attrs, "from", "x") == _B
-    assert clocks.edge_pattern(attrs, ("to", "x")) == (_B, _B, _R)
+    assert clocks.edge_pattern(attrs, ("to", "x")) == (_B, _B, _R, _C, _B)
     # Another role's one-edge objects restrict the command.
     fp = {"set_type": "false_path", "from": ["a"], "fall_from": ["a"], "to": ["x"]}
-    assert clocks.edge_pattern(fp, ("to", "x")) == (_F, _B, _B)
+    assert clocks.edge_pattern(fp, ("to", "x")) == (_F, _B, _B, _C, _B)
     assert clocks.covers_both_edges([clocks.FULL_EDGES])
-    assert not clocks.covers_both_edges([(_B, _B, _R)])
-    assert clocks.covers_both_edges([(_B, _B, _R), (_B, _B, _F)])
-    assert not clocks.covers_both_edges([(_R, _B, _R), (_F, _B, _F)])
+    assert not clocks.covers_both_edges([(_B, _B, _R, _C, _B)])
+    assert clocks.covers_both_edges([(_B, _B, _R, _C, _B), (_B, _B, _F, _C, _B)])
+    assert not clocks.covers_both_edges([(_R, _B, _R, _C, _B), (_F, _B, _F, _C, _B)])
     cover: clocks.EdgeCover[str] = clocks.EdgeCover()
-    cover.add(["n1", "n2"], (_B, _R, _B))
-    cover.add(["n1"], (_B, _F, _B))
+    cover.add(["n1", "n2"], (_B, _R, _B, _C, _B))
+    cover.add(["n1"], (_B, _F, _B, _C, _B))
     cover.add(["n3"], clocks.FULL_EDGES)
     assert cover.covered() == {"n1", "n3"}
 

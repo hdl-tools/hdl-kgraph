@@ -2260,6 +2260,30 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` is listed without the SDC and suppressed with
   it, as on main, now with the warning above.
 
+  **A false path split per check or transition (#305).** Same build and
+  benchmark, without and with `sky130_soc.sdc` at the root of a scratch
+  copy; "main" is fb13233 (#294-#298 and #303 merged). The sky130 SDC
+  splits no false path: its `-hold` commands (line 316, and lines 194
+  and 244 inside `proc` bodies, which are not read) have no `-setup`
+  counterpart on the same objects, and it uses no `-rise` / `-fall`. So every
+  `clock_domains` payload is byte-identical to main's in all four builds;
+  the only visible change is the wording of the warning on line 316
+  (`... the other check, transition or edge is still timed, so they waive
+  no crossing (false paths on the same objects that together cover both
+  do)`).
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC · sky130 SDC | 1 191 / 312 · 771 / 212 ; 467 / 292 · 299 / 200 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 724 · 472 | same |
+  | `cdc_group_count` / unsynchronized, no SDC · sky130 SDC | 253 / 115 · 193 / 89 ; 134 / 112 · 98 / 85 | same |
+  | `rdc_count` / `rdc_suppressed_count`, no SDC ; sky130 SDC | 15 · 15 ; 15 / 34 · 15 / 34 | same |
+  | `unmatched_name_count`, sky130 SDC | 1 · 1 | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 431 · 29 386 | same |
+
+  `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode`
+  appear as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

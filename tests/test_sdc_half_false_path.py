@@ -142,8 +142,8 @@ def test_parser_stores_the_half_and_warns_once() -> None:
     assert ir.warnings == [
         "c.sdc: 3 set_false_path command(s) with only one of -setup/-hold or -rise/-fall, "
         "or with an object named only by -rise_* or only by -fall_* options (line 1, 2, 4); "
-        "the other check or edge is still timed, so they waive no crossing (a -rise_* and a "
-        "-fall_* false path on the same object together do)"
+        "the other check, transition or edge is still timed, so they waive no crossing "
+        "(false paths on the same objects that together cover both do)"
     ]
 
 

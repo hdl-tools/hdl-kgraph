@@ -67,7 +67,17 @@ graphml|gexf|json`).
   plain option: a `-rise_to` and a `-fall_to` on the same object, in one
   command or two. A one-edge object of another role restricts the whole
   command (`-rise_from [get_clocks a] -to [get_ports x]` covers `x` only
-  for paths launched on `a`'s rising edge). Reset-domain
+  for paths launched on `a`'s rising edge). Checks and transitions
+  combine the same way (#305): a `-setup` and a `-hold` false path (or a
+  `-rise` and a `-fall` one) on the same objects, or on the same clock
+  pair (`-from [get_clocks a] -to [get_clocks b]`, a clock-level
+  declaration: unsynchronized crossings stay listed `declared_async`),
+  waive like one plain command, and combine with
+  one-edge objects too (`-hold -through n` with `-setup -rise_through n`
+  and `-setup -fall_through n`). `-setup -rise` with `-hold -fall` leaves
+  setup on falling data and hold on rising data timed, so it waives
+  nothing. The warning names only the commands that the file's false
+  paths leave uncovered. Reset-domain
   crossings follow the same rule: each is
   unsynchronized in its reset domain by construction, so clock groups no
   longer suppress any; an `rdc_crossings` entry between declared-asynchronous

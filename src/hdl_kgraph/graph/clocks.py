@@ -2716,10 +2716,12 @@ def sdc_active(g: nx.MultiDiGraph, inactive: SdcInactive) -> nx.MultiDiGraph:
 
 def waiving_false_path(attrs: Mapping[str, Any]) -> bool:
     """True for TIMING_CONSTRAINT *attrs* of a ``set_false_path`` that waives
-    what it covers (#280): not one with only ``-setup`` or ``-hold`` (the
-    other check is still timed), nor only ``-rise`` or ``-fall``. Such a
-    half false path neither suppresses a crossing nor declares its clocks
-    asynchronous. Shared by both builders."""
+    what it covers on its own (#280): not one with only ``-setup`` or
+    ``-hold`` (the other check is still timed), nor only ``-rise`` or
+    ``-fall``. Such a half false path neither suppresses a crossing nor
+    declares its clocks asynchronous alone, but it does together with
+    false paths on the same objects that cover the other half
+    (:class:`EdgeCover`, #305)."""
     return (
         attrs.get("set_type") == "false_path"
         and not attrs.get("check")
@@ -2728,19 +2730,27 @@ def waiving_false_path(attrs: Mapping[str, Any]) -> bool:
 
 
 #: The two edges of an endpoint object; a plain ``-from`` / ``-through`` /
-#: ``-to`` object has both (#297).
+#: ``-to`` object has both (#297). Also the two data transitions a
+#: ``set_false_path`` covers without ``-rise`` / ``-fall`` (#305).
 BOTH_EDGES = frozenset({"rise", "fall"})
+
+#: The two timing checks a ``set_false_path`` covers without ``-setup`` /
+#: ``-hold`` (#305).
+BOTH_CHECKS = frozenset({"setup", "hold"})
 
 #: The endpoint roles of a false path, in :data:`EdgePattern` order.
 FALSE_PATH_ROLES = ("from", "through", "to")
 
-#: The edges a false path covers through one of its objects (#297), per role
-#: of :data:`FALSE_PATH_ROLES`: the paths it waives launch on a ``from``
-#: edge, pass a ``through`` edge and capture on a ``to`` edge of these.
-EdgePattern = tuple[frozenset[str], frozenset[str], frozenset[str]]
+#: What a false path covers through one of its objects (#297, #305): the
+#: edges per role of :data:`FALSE_PATH_ROLES` (the paths it waives launch
+#: on a ``from`` edge, pass a ``through`` edge and capture on a ``to``
+#: edge of these), then the timing checks (``-setup`` / ``-hold``) and the
+#: data transitions (``-rise`` / ``-fall``) it covers.
+EdgePattern = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str], frozenset[str]]
 
-#: The pattern of a false path with no one-edge option: every path.
-FULL_EDGES: EdgePattern = (BOTH_EDGES, BOTH_EDGES, BOTH_EDGES)
+#: The pattern of a false path with no one-edge option and no half flag:
+#: every path.
+FULL_EDGES: EdgePattern = (BOTH_EDGES, BOTH_EDGES, BOTH_EDGES, BOTH_CHECKS, BOTH_EDGES)
 
 _CoverKey = TypeVar("_CoverKey")
 
@@ -2758,11 +2768,24 @@ def object_edges(attrs: Mapping[str, Any], role: str, pattern: str) -> frozenset
     return frozenset(e for e, n in one.items() if n)
 
 
+def false_path_halves(attrs: Mapping[str, Any]) -> tuple[frozenset[str], frozenset[str]]:
+    """``(checks, transitions)`` a ``set_false_path`` with *attrs* covers
+    (#305): one check with only ``-setup`` or ``-hold`` (pass 1's ``check``,
+    #280), one transition with only ``-rise`` or ``-fall`` (``transition``);
+    both otherwise."""
+    check, transition = attrs.get("check"), attrs.get("transition")
+    return (
+        frozenset({str(check)}) if check else BOTH_CHECKS,
+        frozenset({str(transition)}) if transition else BOTH_EDGES,
+    )
+
+
 def edge_pattern(attrs: Mapping[str, Any], *objects: tuple[str, str]) -> EdgePattern:
     """The :data:`EdgePattern` a false path with *attrs* covers through its
     *objects* (``(role, pattern)`` pairs, #297): each object's own edges
     (:func:`object_edges`) for its role; for another role, the edges of
-    any of its objects (both when it names none)."""
+    any of its objects (both when it names none); then its checks and
+    transitions (:func:`false_path_halves`, #305)."""
     own: dict[str, set[str]] = defaultdict(set)
     for role, pattern in objects:
         own[role] |= object_edges(attrs, role, pattern)
@@ -2776,17 +2799,19 @@ def edge_pattern(attrs: Mapping[str, Any], *objects: tuple[str, str]) -> EdgePat
             )
         else:
             dims.append(BOTH_EDGES)
-    return dims[0], dims[1], dims[2]
+    checks, transitions = false_path_halves(attrs)
+    return dims[0], dims[1], dims[2], checks, transitions
 
 
 def covers_both_edges(patterns: Iterable[EdgePattern]) -> bool:
     """True when the false paths of *patterns* together cover every edge of
-    every role (#297): e.g. a ``-rise_to`` and a ``-fall_to`` on one
-    object, or one plain ``-to``."""
+    every role, both checks and both transitions (#297, #305): e.g. a
+    ``-rise_to`` and a ``-fall_to`` on one object, a ``-setup`` and a
+    ``-hold`` one, or one plain ``-to``."""
     pats = list(patterns)
     return all(
-        any(f in p[0] and t in p[1] and o in p[2] for p in pats)
-        for f, t, o in product(sorted(BOTH_EDGES), repeat=3)
+        any(all(v in dim for v, dim in zip(point, p, strict=True)) for p in pats)
+        for point in product(*(sorted(dim) for dim in FULL_EDGES))
     )
 
 
@@ -2794,8 +2819,10 @@ class EdgeCover(Generic[_CoverKey]):
     """The keys (net roots, clock-root pairs) that false paths waive (#297):
     those the :data:`EdgePattern` s added for them together cover
     (:func:`covers_both_edges`). A plain false path covers its keys alone;
-    one named only by ``-rise_*`` or only by ``-fall_*`` options does not.
-    Shared by both builders."""
+    one named only by ``-rise_*`` or only by ``-fall_*`` options does not,
+    nor one with only ``-setup`` / ``-hold`` or only ``-rise`` / ``-fall``
+    (#305), unless others on the same keys cover the rest. Shared by both
+    builders and the pass-1 warning."""
 
     def __init__(self) -> None:
         self._full: set[_CoverKey] = set()
@@ -2866,10 +2893,11 @@ def _declared_safe_crossings(
     B→A — so its pairs are kept ordered and matched against the crossing's
     (driver, reader) direction at the call site. A port/signal ``set_false_path``
     endpoint marks that net's root safe directly. A false path with only one
-    of ``-setup`` / ``-hold`` (or ``-rise`` / ``-fall``) does neither
+    of ``-setup`` / ``-hold`` (or ``-rise`` / ``-fall``) does neither alone
     (:func:`waiving_false_path`, #280), nor does one naming an object only
     by ``-rise_*`` or only by ``-fall_*`` options, unless other false paths
-    cover the other edge (:class:`EdgeCover`, #297). A net of a module expanded per
+    on the same objects (net roots or clock pair) cover the other check,
+    transition or edge (:class:`EdgeCover`, #297, #305). A net of a module expanded per
     instance path (#180) stands for one copy per path: a clock or endpoint
     reaches only the copies its SDC object's path names (:class:`SdcObjects`,
     #262). The SDC facts whose guard fails (*inactive*, #283) are not read,
@@ -2906,7 +2934,7 @@ def _declared_safe_crossings(
             for i in range(len(groups)):
                 for j in range(i + 1, len(groups)):
                     async_pairs.update(frozenset((a, b)) for a in groups[i] for b in groups[j])
-        elif waiving_false_path(attrs):
+        elif set_type == "false_path":
             clock_objects: list[tuple[str, str, set[str]]] = []
             for _, tgt, data in g.out_edges(tc_id, data=True):
                 if data["kind"] is not EdgeKind.CONSTRAINS:
@@ -2924,7 +2952,7 @@ def _declared_safe_crossings(
             add_false_path_pairs(pair_cover, attrs, clock_objects)
     for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box):
         tc_attrs = g.nodes[tc_id]["attrs"]
-        if waiving_false_path(tc_attrs):
+        if tc_attrs.get("set_type") == "false_path":
             roots = objects.roots(net, BLACK_BOX_QUERY, pattern)
             add_black_box_false_path(root_cover, tc_attrs, pattern, roots)
     return async_pairs, pair_cover.covered(), root_cover.covered()
