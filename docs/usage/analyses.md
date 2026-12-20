@@ -178,10 +178,28 @@ graphml|gexf|json`).
   (`u_dft_ctrl.scan_mode_o`). The list is stored with the build (the
   `cdc_static` meta key), so the SQL fallback ties the same nets, and a
   change to it is applied by `update` like an SDC edit: nothing is
-  re-parsed, the whole-design summaries are recomputed. Not modelled:
-  evaluating the logic with the constant (a `?:` mux whose select is tied
-  still passes both inputs' domains on), so tie each control a flow ties (on
-  the validation SoC, the scan-side TAP outputs as well as `scan_mode_o`).
+  re-parsed, the whole-design summaries are recomputed.
+
+  A mux whose select is tied passes only the operand the tied value picks
+  (#236). The parser records, per process, what a select tied to 0 or to 1
+  does not pick (the `select_drops` fact): the other operand of a `?:`; in
+  an `always` block, the `if`/`else if` arms it skips or does not reach and
+  the `case` items it does not match (`default` when none does, on a `case`
+  of the select with 1-bit labels); the other operands of an `&` / `&&`
+  chain it makes 0 and of an `||` chain it makes 1, and of an
+  `and`/`nand`/`or`/`nor` primitive. A select test is the bare net, `!s`,
+  `~s` (in a condition), or a comparison with a 1-bit literal; a select is
+  taken as one bit wide. Under the ties a process no longer reads a net only
+  those parts read, so with `set_case_analysis 0` on `scan_mode`,
+  `assign y = scan_mode ? scan_d : func_d;` passes `func_d`'s domain only,
+  and a flop sampling `scan_mode ? scan_d : q` no longer captures `scan_d`.
+  The crossings that hides are counted in `static_suppressed_count` like the
+  others, and the counts still add up. A net tied to 0 by one constraint and
+  to 1 by another stays tied, but its muxes are not evaluated. Not folded:
+  a bitwise `|` (a 1-bit `1` sets only bit 0 of a wider result) and an `&`
+  operand `~s` (sized to the other operand before it is inverted), constants
+  carried through logic (a net an AND makes 0 is not itself a tie), a
+  `casez`/`casex`, and a select that is a bit of a bus.
 - **Reset-domain crossings are a separate view (#225), not CDC suspects.**
   `query rdc` (and the `rdc_*` keys of the `clock_domains` payload) walks
   each **asynchronous** reset back through combinational logic of any depth
@@ -214,7 +232,12 @@ graphml|gexf|json`).
   net an SDC `set_case_analysis` or the `[cdc] static` config ties (#222,
   #237) stops the walk — a scan-mode
   select tied to 0 launches nothing through the DFT reset muxes it drives —
-  and `rdc_static_suppressed_count` counts the (reset, launcher, domain
+  and the walk does not follow the operand a tied select does not pick
+  (#236): the mux's scan reset launches nothing either. That holds for
+  synchronous resets (#238) too, and their "already listed by the CDC
+  report" check drops the same reads as the CDC bridge, so a reset the tie
+  takes out of the report's one-process reach is listed in the RDC view.
+  `rdc_static_suppressed_count` counts the (reset, launcher, domain
   pair) crossings that hides. On the validation SoC the list has 11 entries
   (43 flops): the PLL models' lock registers deasserting `core_rst_n` /
   `cpu_core_rst_n` into the PLL output clocks, the board's reset

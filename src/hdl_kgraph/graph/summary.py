@@ -884,7 +884,7 @@ def clock_summary(
         ambiguous,
         clocks.capped_count(index),
         clocks.shape_static(index, qual_of),
-        rdc.graph_rdc_keys(graph, qual_of, name_of, index.static_nets),
+        rdc.graph_rdc_keys(graph, qual_of, name_of, index.static_values),
     )
 
 

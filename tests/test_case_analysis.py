@@ -88,12 +88,18 @@ def test_tying_the_register_net_hides_the_direct_read_too(
 ) -> None:
     """Tied one process earlier (the TCK register's own net), the scan-mode
     output takes no domain from it, so its direct read is no crossing either.
-    The ambiguous bare ``get_ports d`` ties only the top-level port."""
+    The ambiguous bare ``get_ports d`` ties only the top-level port — and
+    ``dbg_mode & d`` with ``d`` tied to 0 is constant (#236), so the decoy's
+    crossing is hidden and counted too."""
     payload = _build(tmp_path, fixtures_dir, _SV, _NET_SDC)
-    assert _crossings(payload) == {"dbg_eff"}
+    assert _crossings(payload) == set()
     assert payload["static_nets"] == ["ca_dft.tap_scan", "ca_top.d"]
-    assert payload["static_suppressed_count"] == 2
-    assert payload["static_suppressed"] == ["ca_core.key_eff", "ca_core.scan_mode_i"]
+    assert payload["static_suppressed_count"] == 3
+    assert payload["static_suppressed"] == [
+        "ca_core.key_eff",
+        "ca_core.scan_mode_i",
+        "ca_top.dbg_eff",
+    ]
 
 
 def test_counts_add_up_to_the_unconstrained_run(tmp_path: Path, fixtures_dir: Path) -> None:

@@ -51,6 +51,14 @@ Implementation notes:
     a unit-local callee's body reads or writes of the unit's own ports and
     nets (through its own calls too) is read or written by the calling
     process (``role: "call"``).
+  - A process whose reads depend on a select records ``attrs["select_drops"]``
+    (``[[select, value, [names]], ...]``, #236, present only when non-empty):
+    the names it no longer reads when the net *select* is tied to *value*
+    (``"0"``/``"1"``) — read only in the other operand of a ``?:``, the
+    ``if``/``else if`` arms or ``case`` items that value does not take, or
+    the rest of an ``&``/``&&`` chain it makes 0 / ``||`` chain it makes 1
+    (and of an ``and``/``nand``/``or``/``nor`` primitive). The CDC bridge
+    and the RDC walk drop those reads when SDC case analysis ties the select.
   - A port connection inside a generate ``for`` loop records, on its CONNECTS
     ref, ``attrs["genvars"]``: the loop variables of the enclosing generate
     loops that its actual mentions (``.q_o(x[s])`` → ``["s"]``, #224). The
@@ -184,9 +192,25 @@ _GATE_INPUT_TERMINALS = frozenset(
 )
 #: Gate types whose bare-identifier form is an AND/OR/NOT gate (#216 facts).
 _GATE_TERM_TYPES = frozenset({"and", "or", "nand", "nor", "not"})
+#: Single-bit literal spellings a select is compared with (#236), by value.
+_BIT_LITERALS = {
+    text: value
+    for value in ("0", "1")
+    for text in (value, f"1'b{value}", f"1'h{value}", f"1'd{value}", f"'{value}", f"'b{value}")
+}
+#: Equality operators a select test may use (#236): ``True`` for the negated ones.
+_EQ_OPS = {"==": False, "===": False, "!=": True, "!==": True}
+#: AND-like / OR-like operators a tied operand folds (#236). Bitwise ``|`` is
+#: not folded: a 1-bit operand of 1 sets only bit 0 of a wider result.
+_AND_OPS = frozenset({"&", "&&"})
+_OR_OPS = frozenset({"||"})
 #: Subroutine argument directions that drive the actual (#239); ``ref`` too.
 _OUT_DIRECTIONS = frozenset({"output", "inout", "ref"})
 _IN_DIRECTIONS = frozenset({"input", "inout", "ref"})
+
+
+def _flip_bit(value: str) -> str:
+    return "1" if value == "0" else "0"
 
 
 @dataclass
@@ -1233,6 +1257,12 @@ class _Walker(_WalkerBase[_Scope]):
             if call.id not in call_ids and not self._inside(call, assignments):
                 cond |= self._sub_effects(sub)[0]
         proc.attrs["cond_reads"] = sorted(cond - {""})
+        picks: dict[tuple[str, str], list[TSNode]] = {}
+        self._pick_points(body, picks)
+        keep = set(locals_)
+        for c in calls:
+            keep |= c[4]
+        self._record_select_drops(proc, picks, idents, drive_ids, keep)
         return reads
 
     @staticmethod
@@ -1439,6 +1469,9 @@ class _Walker(_WalkerBase[_Scope]):
         op, data, index = self._rhs_facts(expr)
         proc.attrs["assigns"] = [[name, op, list(data), list(index)]]
         proc.attrs["cond_reads"] = []
+        picks: dict[tuple[str, str], list[TSNode]] = {}
+        self._pick_points(expr, picks)
+        self._record_select_drops(proc, picks, idents, set(), self._call_reads(expr))
         pair = self._alias_pair(name, expr)
         self._alias_facts(proc, decl, [pair] if pair is not None else [])
         if pair is None and (gate := self._gate_fact(name, expr)) is not None:
@@ -1611,6 +1644,17 @@ class _Walker(_WalkerBase[_Scope]):
                 )
         proc.attrs["assigns"] = [[lhs, op, list(d), list(i)] for lhs, op, d, i in sorted(facts)]
         proc.attrs["cond_reads"] = []
+        picks: dict[tuple[str, str], list[TSNode]] = {}
+        for expr in inputs:
+            self._pick_points(expr, picks)
+        if gate in ("and", "nand", "or", "nor"):
+            # A primitive's terminals are scalar: ``~s`` is a 1-bit test too.
+            self._pick_operands(inputs, gate in ("or", "nor"), True, picks)
+        in_idents: list[TSNode] = []
+        for expr in inputs:
+            self._collect_signal_idents(expr, in_idents)
+        keep = out_index | genvars | {n for lv in sides for n in roots(lv)}
+        self._record_select_drops(proc, picks, in_idents, set(), keep)
         # Bare-name forms are the #198 / #216 facts of the equivalent assign.
         bare_outs = [self._bare_lvalue(lv) for lv in outs]
         bare_ins = [self._bare_name(expr) for expr in inputs]
@@ -1624,6 +1668,189 @@ class _Walker(_WalkerBase[_Scope]):
             gates = [[o, terms] for o in bare_outs if o not in terms]
             if gates:
                 proc.attrs["gate_terms"] = gates
+
+    # -- tied selects (#236) ------------------------------------------------- #
+
+    def _record_select_drops(
+        self,
+        proc: Node,
+        picks: dict[tuple[str, str], list[TSNode]],
+        idents: list[TSNode],
+        skip_ids: set[int],
+        keep: set[str],
+    ) -> None:
+        """Record ``attrs["select_drops"]`` (#236): ``[[select, value, [names]],
+        ...]``, the names the process no longer reads when the net *select*
+        is tied to *value* (``"0"``/``"1"``) — those read only in the operands,
+        branches and case items that value does not pick (*picks*,
+        :meth:`_pick_points`). Present only when non-empty. *idents* are the
+        process's read sites (*skip_ids* the driven ones among them); *keep*
+        names are never dropped (locals, a callee's own reads)."""
+        if not picks:
+            return
+        read = [n for n in idents if n.id not in skip_ids]
+        every = {self._hier_root(n) for n in read}
+        out: list[list[Any]] = []
+        for (sel, value), nodes in sorted(picks.items()):
+            spans = [(n.start_byte, n.end_byte) for n in nodes]
+            kept = {
+                self._hier_root(n)
+                for n in read
+                if not any(lo <= n.start_byte and n.end_byte <= hi for lo, hi in spans)
+            }
+            drops = every - kept - keep - {sel, ""}
+            if drops:
+                out.append([sel, value, sorted(drops)])
+        if out:
+            proc.attrs["select_drops"] = out
+
+    def _bit_literal(self, node: TSNode) -> str | None:
+        node = self._strip_parens(node)
+        return _BIT_LITERALS.get(re.sub(r"\s+", "", self._text(node)).lower())
+
+    def _select_test(self, node: TSNode, tilde: bool = True) -> tuple[str, str] | None:
+        """``(name, value)`` when *node* is true exactly when the net *name*
+        equals *value* (#236): ``s``, ``!s``, ``~s`` (when *tilde*: a
+        self-determined context), ``s == 1'b0``, ``s != 1``, parentheses
+        transparent. A select is taken as one bit wide."""
+        if node.type == "cond_predicate":
+            inner = [c for c in node.children if c.type != "comment"]
+            return self._select_test(inner[0], tilde) if len(inner) == 1 else None
+        node = self._strip_parens(node)
+        name = self._bare_name(node)
+        if name:
+            return name, "1"
+        if node.type != "expression":
+            return None
+        kids = [c for c in node.children if c.type != "comment"]
+        if len(kids) == 2 and kids[0].type == "unary_operator":
+            op = self._text(kids[0]).strip()
+            if op == "!" or (op == "~" and tilde):
+                found = self._select_test(kids[1], op == "!" or tilde)
+                return None if found is None else (found[0], _flip_bit(found[1]))
+            return None
+        if len(kids) == 3 and (op := self._text(kids[1]).strip()) in _EQ_OPS:
+            for named, lit in ((kids[0], kids[2]), (kids[2], kids[0])):
+                name, value = self._bare_name(named), self._bit_literal(lit)
+                if name and value is not None:
+                    return name, _flip_bit(value) if _EQ_OPS[op] else value
+        return None
+
+    def _pick_points(self, region: TSNode, out: dict[tuple[str, str], list[TSNode]]) -> None:
+        """Collect, per ``(select, value)``, the subtrees of *region* a select
+        tied to that value does not pick (#236): the other operand of a
+        ``?:``; the arms of an ``if``/``else if`` chain after the one it takes,
+        and the ones it skips; the items of a ``case`` on the select other
+        than the one it matches (``default`` when none does); and the other
+        operands of an ``&``/``&&`` chain with an operand it makes false, or
+        of an ``||`` chain with one it makes true."""
+        stack = [region]
+        while stack:
+            node = stack.pop()
+            stack.extend(node.children)
+            if node.type == "conditional_expression":
+                kids = [c for c in node.children if c.type != "comment"]
+                if len(kids) == 5 and kids[1].type == "?" and kids[3].type == ":":
+                    test = self._select_test(kids[0])
+                    if test is not None:
+                        sel, when = test
+                        out.setdefault((sel, when), []).append(kids[4])
+                        out.setdefault((sel, _flip_bit(when)), []).append(kids[2])
+            elif node.type == "conditional_statement":
+                self._pick_if(node, out)
+            elif node.type == "case_statement":
+                self._pick_case(node, out)
+            elif node.type == "expression":
+                kids = [c for c in node.children if c.type != "comment"]
+                if len(kids) != 3:
+                    continue
+                op = self._text(kids[1]).strip()
+                if op not in _AND_OPS and op not in _OR_OPS:
+                    continue
+                parent = node.parent
+                if parent is not None and parent.type == "expression":
+                    pk = [c for c in parent.children if c.type != "comment"]
+                    if len(pk) == 3 and self._text(pk[1]).strip() == op:
+                        continue  # folded with the chain it belongs to
+                self._pick_operands(self._chain(node, op), op in _OR_OPS, op != "&", out)
+
+    def _chain(self, node: TSNode, op: str) -> list[TSNode]:
+        """The operands of the maximal *op* chain rooted at *node*."""
+        kids = [c for c in node.children if c.type != "comment"]
+        if node.type == "expression" and len(kids) == 3 and self._text(kids[1]).strip() == op:
+            return [*self._chain(kids[0], op), *self._chain(kids[2], op)]
+        return [node]
+
+    def _pick_operands(
+        self,
+        operands: list[TSNode],
+        is_or: bool,
+        tilde: bool,
+        out: dict[tuple[str, str], list[TSNode]],
+    ) -> None:
+        """An AND (OR) of *operands*: an operand a tied select makes false
+        (true) decides it, so the others are not picked (#236)."""
+        for k, operand in enumerate(operands):
+            test = self._select_test(operand, tilde)
+            if test is None:
+                continue
+            sel, when = test
+            value = when if is_or else _flip_bit(when)
+            out.setdefault((sel, value), []).extend(o for j, o in enumerate(operands) if j != k)
+
+    def _pick_if(self, node: TSNode, out: dict[tuple[str, str], list[TSNode]]) -> None:
+        arms: list[tuple[TSNode | None, TSNode]] = []
+        cond: TSNode | None = None
+        for child in node.children:
+            if child.type == "cond_predicate":
+                cond = child
+            elif child.type in ("statement_or_null", "statement"):
+                arms.append((cond, child))
+                cond = None
+        tests = [None if c is None else self._select_test(c) for c, _s in arms]
+        for sel in sorted({t[0] for t in tests if t is not None}):
+            for value in ("0", "1"):
+                pruned: list[TSNode] = []
+                for k, ((cond_node, stmt), test) in enumerate(zip(arms, tests, strict=True)):
+                    if cond_node is None or test is None or test[0] != sel:
+                        break
+                    if test[1] == value:
+                        for later, later_stmt in arms[k + 1 :]:
+                            pruned.extend(n for n in (later, later_stmt) if n is not None)
+                        break
+                    pruned.append(stmt)
+                if pruned:
+                    out.setdefault((sel, value), []).extend(pruned)
+
+    def _pick_case(self, node: TSNode, out: dict[tuple[str, str], list[TSNode]]) -> None:
+        keyword = self._child(node, "case_keyword")
+        selector = self._child(node, "case_expression")
+        if keyword is None or selector is None or self._text(keyword).strip() != "case":
+            return
+        inner = [c for c in selector.children if c.type != "comment"]
+        sel = self._bare_name(inner[0]) if len(inner) == 1 else ""
+        if not sel:
+            return
+        items: list[tuple[set[str] | None, TSNode]] = []  # None: default
+        for item in self._children(node, "case_item"):
+            body = self._child(item, "statement_or_null", "statement")
+            if body is None:
+                return
+            labels = self._children(item, "case_item_expression")
+            if not labels:
+                items.append((None, body))
+                continue
+            values = {self._bit_literal(label) for label in labels}
+            if None in values:
+                return  # not a plain 1-bit case on the select
+            items.append(({v for v in values if v is not None}, body))
+        for value in ("0", "1"):
+            taken = next((b for vals, b in items if vals is not None and value in vals), None)
+            if taken is None:
+                taken = next((b for vals, b in items if vals is None), None)
+            pruned = [b for _vals, b in items if b is not taken]
+            if pruned:
+                out.setdefault((sel, value), []).extend(pruned)
 
     def _bare_lvalue(self, lvalue: TSNode) -> str:
         kids = [c for c in lvalue.children if c.type != "comment"]

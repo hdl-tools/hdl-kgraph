@@ -309,3 +309,17 @@ a capture. Both are derived from the pass-1 transfer facts #190 already
 records; no table, column or IR encoding changed. A summary from an older
 build only lacks the key: `query cdc` prints the verdict without `(via ...)`.
 `SCHEMA_VERSION` stays put; rebuild once for the key.
+
+### Tied-select facts need no bump (#236)
+
+#236 adds `select_drops` to SV `PROCESS` attrs in pass 1 (present only when
+non-empty): per select net and value, the names the process reads only in
+the operands, branches or case items that value does not pick. The CDC
+bridge and the RDC walk read it only when SDC case analysis or `[cdc]
+static` ties the select. No table, column or IR encoding changed. An older
+IR blob lacks it, and every operand is then followed as before #236, so a
+stale blob can only report a crossing the tie would hide (counted as a
+listed suspect rather than in `static_suppressed_count`), never hide one.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; `update` re-parses the
+files that changed, and one full `build` picks up the rest. The fact is
+computed from one process's parse, so `update` and `build` agree.

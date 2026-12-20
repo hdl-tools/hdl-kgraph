@@ -1413,6 +1413,80 @@ Per task, median of 4 repetitions:
   `cdc_suspects_omitted`. With `-D SYNTHESIS` 5 entries of the same wide
   launchers give way to five board-top crossings; no group loses its entry.
 
+  **Muxes with a tied select (#236).** Same build and benchmark; "main" is
+  2ac0f26 (#235, #237, #238, #239 merged). **scan mode** and **five ties** are
+  #222's scratch copies: `set_case_analysis 0 [get_pins
+  u_dft_ctrl/scan_mode_o]` alone, and with the four other scan-side TAP
+  outputs tied too.
+
+  | no defines | main, no tie | #236, no tie | main, scan mode | #236, scan mode | main, five ties | #236, five ties |
+  |---|---|---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 | 1 191 / 312 | 1 175 / 296 | 1 035 / 156 | 1 063 / 184 | 1 011 / 132 |
+  | `cdc_group_count` / unsynchronized | 253 / 115 | 253 / 115 | 249 / 111 | 211 / 73 | 218 / 80 | 208 / 70 |
+  | `cdc_site_count` | 207 | 207 | 203 | 183 | 190 | 180 |
+  | `static_suppressed_count` | – | – | 16 | 156 | 128 | 180 |
+  | `clock_capped_count` | 42 | 42 | 33 | 1 | 33 | 1 |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 | 15 / 141 | 15 / 141 | 13 / 133 | 14 / 141 | 13 / 133 |
+  | `rdc_static_suppressed_count` | – | – | – | 109 | 98 | 109 |
+  | `jtag_tap.always@380` occurrences | 157 | 157 | 141 | 29 | 5 | 5 |
+  | clock-domains row, graph tokens (grep 22 160) | 19 578 | 19 578 | 19 659 | 19 001 | 19 368 | 18 875 |
+
+  | `-D SYNTHESIS` | main, no tie | #236, no tie | main, scan mode | #236, scan mode | main, five ties | #236, five ties |
+  |---|---|---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 771 / 212 | 771 / 212 | 755 / 196 | 645 / 86 | 667 / 108 | 637 / 78 |
+  | `cdc_group_count` / unsynchronized | 193 / 89 | 193 / 89 | 189 / 85 | 158 / 54 | 166 / 62 | 157 / 53 |
+  | `cdc_site_count` | 159 | 159 | 155 | 137 | 145 | 136 |
+  | `static_suppressed_count` | – | – | 16 | 126 | 104 | 134 |
+  | `clock_capped_count` | 42 | 42 | 33 | 1 | 33 | 1 |
+  | `rdc_count` / `rdc_flop_count` | 15 / 143 | 15 / 143 | 15 / 143 | 13 / 135 | 14 / 143 | 13 / 135 |
+  | `rdc_static_suppressed_count` | – | – | – | 109 | 98 | 109 |
+  | `jtag_tap.always@380` occurrences | 117 | 117 | 101 | 13 | 5 | 5 |
+  | clock-domains row, graph tokens (grep 22 160) | 18 828 | 18 828 | 18 806 | 17 602 | 17 984 | 17 493 |
+
+  Without a tie the payload is byte-for-byte main's (580 of the 1 994
+  processes carry the new `select_drops` fact; the database grows by 0.6%).
+  In every tied run `cdc_suspect_count + static_suppressed_count` is the
+  untied count (1 191 / 771), and the RDC view adds up in crossings: 55
+  listed plus 109 hidden (reset, launcher, domain pair) crossings are the
+  164 of the untied walk, the #238 synchronous resets included (the four
+  `sync_reset_no_synchronizer` entries stay; no crossing moves between the
+  views here, and none is declared safe). The synchronous-reset walk skips
+  the same reads, and `_cdc_launch_domains` mirrors the bridge with them:
+  a reset the tie takes out of the CDC report's one-process reach is the
+  RDC view's (`tests/fixtures/tied_mux/tied_sync.sv`), so each crossing is
+  listed in one view. The scan-mode tie alone now evaluates the DFT
+  muxes the issue names: `dft_rst_mux.assign@17` and both
+  `cdc_reset_sync` output muxes (`assign@39`, `assign@74`) no longer read
+  `dft_scan_rst_n`, and `dft_clk_mux.assign@25` (with the sky130 `mux2`
+  model under it) no longer reads `dft_test_clk`. Against main's scan-mode
+  run that hides 140 (no defines) / 110 (`-D SYNTHESIS`) more crossings and
+  adds none: the CPU AXI FIFOs' pointer logic, `m_alive_fast_s`,
+  `cdc_sync.stage0_d` and `cpu_iso_clamp` launched by the TAP register's
+  `rst_assert_o` (through `dft_scan_rst_n`) or by the harness's scan-reset
+  pin. The `jtag_tap` share falls from 141 to 29 (101 to 13), against 5 with
+  five ties: the direct `dft_scan_mode` crossing (4) and `soc_out` (1) as
+  before, plus the clock switch's handshake — `dft_clk_switch.en_a_q` into
+  its `u_sync_b` synchronizer (16 / 8) and the `` `ifdef `` alternative's
+  `cdc_sync.stage0_d` (8 / 0). Those are launched through the switch's
+  `sel_a_i`, the TAP's `serial_o`: a separate output of the same register
+  process, not selected by `scan_mode_o`, so only a tie on it hides them
+  (they are the whole difference between the scan-mode and five-tie
+  runs). The five-tie run hides a further 52 / 30 crossings over main's:
+  with `sel_a_i` tied 0 the switch's `en_a_d` is an AND made 0, so its
+  handshake is hidden whoever launches it (24 / 8), and the harness's
+  scan-reset pin no longer reaches through the reset synchronizers' muxes
+  (28 / 22).
+  `clock_capped_count` is measured with the ties in place, as since #222:
+  with `dft_clk_mux` evaluated, the PLL reference clock no longer takes the
+  TCK and scan-clock domains, so the 32 `pll_clk_w` crossings into the RNM
+  PLL model leave it (they were never listed); the one left is
+  `dft_scan_mode` from `clk_i`, which main's tied run also found before
+  the #224 refinement dropped it. `ext_irq`, `soft_rst_q` and
+  `dft_scan_mode` are in the 50 listed entries in every run, `timer_irq`
+  in every run but the untied and main scan-mode ones with no defines, and
+  `sw_rst_n` with `-D SYNTHESIS` and in the five-tie runs. The SQL fallback
+  is byte-identical on all twelve databases.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

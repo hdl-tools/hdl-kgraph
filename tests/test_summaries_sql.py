@@ -186,6 +186,19 @@ _FIXTURE_SETS = [
     ["rdc/rdc_sync.sv", "multi_instance_reset.sv", "multi_instance_clock.sv"],
     # ... and a scan reset mux whose select an SDC case analysis ties (#222).
     ["rdc/rdc_scan.sv", "rdc/rdc_scan.sdc", "rdc/rdc_sync.sv"],
+    # #236: muxes, if/case and gates with a select tied by case analysis,
+    # next to the #222 ties, the #225 scan reset mux and an expansion.
+    ["tied_mux/tied_mux.sv", "tied_mux/tied_mux.sdc"],
+    ["tied_mux/tied_sync.sv", "tied_mux/tied_mux.sdc", "rdc_sync/sync_reset.sv"],
+    [
+        "tied_mux/tied_mux.sv",
+        "tied_mux/tied_mux.sdc",
+        "case_analysis/case_scan.sv",
+        "case_analysis/case_scan_net.sdc",
+        "rdc/rdc_scan.sv",
+        "rdc/rdc_scan.sdc",
+        "multi_instance_clock.sv",
+    ],
     # #239: gate primitives, task outputs and subroutine bodies as drivers and
     # readers (and their same-domain negatives), resets through them, next to
     # the #224 select links, the #216 gated clocks and the #213 depths.
@@ -260,6 +273,7 @@ _STATIC_SETS = [
         ["u_dft.tap_scan", "multi_instance_clock_missing"],
     ),
     (["rdc/rdc_scan.sv", "rdc/rdc_sync.sv"], ["u_tap/scan_mode_o"]),
+    (["tied_mux/tied_mux.sv", "rdc/rdc_sync.sv"], ["u_dft/scan_mode_o", "scan_mode"]),
     (
         ["rdc/rdc_scan.sv", "case_analysis/case_scan.sv", "multi_instance_clock.sv"],
         ["scan_mode_o", "u_*/scan_mode_o"],

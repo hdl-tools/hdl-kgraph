@@ -255,7 +255,7 @@ def test_config_case_refs_groups_per_pattern() -> None:
         ["a/x", "y*", "", "a/"], lambda leaf, glob: {"x": ["n1"], "y*": ["n2", "n3"]}[leaf]
     )
     assert refs == [
-        ("config:cdc.static:0", "nets", "a/x", "n1"),
-        ("config:cdc.static:1", "nets", "y*", "n2"),
-        ("config:cdc.static:1", "nets", "y*", "n3"),
+        ("config:cdc.static:0", "nets", "a/x", "n1", "0"),
+        ("config:cdc.static:1", "nets", "y*", "n2", "0"),
+        ("config:cdc.static:1", "nets", "y*", "n3", "0"),
     ]
