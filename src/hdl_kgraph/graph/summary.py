@@ -886,7 +886,13 @@ def clock_summary(
     suspect_objs, index = clocks.cdc_report(graph, view, tops, static, groups, async_groups)
     ambiguous = clocks.shape_ambiguous(index, qual_of, name_of)
     rdc_keys = rdc.graph_rdc_keys(
-        graph, qual_of, name_of, index.static_values, index.same_clock_nets, async_groups
+        graph,
+        qual_of,
+        name_of,
+        index.static_values,
+        index.same_clock_nets,
+        async_groups,
+        index.sdc_inactive,
     )
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing

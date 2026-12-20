@@ -156,6 +156,18 @@ A summary from an older build reads as before (no key, the crossings in
 `[cdc]` change, so rebuild once for the new split. `SCHEMA_VERSION` stays
 put.
 
+### SDC port-existence guards need no bump (#283)
+
+#283 reads the SDC commands under `if {[llength [get_ports -quiet NAME]] >
+0}` with two optional node attrs, `guard` on a CLOCK / TIMING_CONSTRAINT and
+`group_guards` on a `set_clock_groups` (absent: unguarded, as every node of
+an older build), and adds a `sdc_guard` source to the clock payload's
+`unmatched_names` entries. The guard is decided by the analysis, from the
+stored nodes, so nothing is resolved in pass 2. No table, column or IR
+encoding changed: an older build reads as before (the guarded commands are
+simply absent, as they were skipped). `SCHEMA_VERSION` stays put; rebuild
+once to read the guarded commands.
+
 ### Folded domain entries need no bump (#210)
 
 #210 folds the per-top copies of one clock into one `domains` entry, whose

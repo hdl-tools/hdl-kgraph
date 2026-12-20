@@ -2232,7 +2232,11 @@ def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
     """
     upgraded: set[str] = set()
     edges = _edges(g, EdgeKind.CLOCKED_BY)
-    backed = graph_sdc_backed_clocks(g, [(src, clock) for src, clock, _d in edges])
+    # A clock whose guard fails (#283) backs nothing; this runs before the
+    # configuration is read, so a unit nothing instantiates is top-level.
+    backed = graph_sdc_backed_clocks(
+        sdc_active(g, graph_sdc_inactive(g)), [(src, clock) for src, clock, _d in edges]
+    )
     for src, clock, data in edges:
         if (src, clock) in backed and data["confidence"] < CONFIDENCE_RESOLVED:
             data["confidence"] = CONFIDENCE_RESOLVED
@@ -2241,8 +2245,183 @@ def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
     return upgraded
 
 
+#: One object an SDC guard needs (#283): ``(query, name, file, line)``, the
+#: query ``"ports"`` or ``"cells"``, the line that of the guarding ``if``.
+GuardObject = tuple[str, str, str, int]
+
+
+@dataclass(frozen=True)
+class SdcInactive:
+    """The SDC facts whose guard does not hold (#283): the pass 1 reads the
+    commands under ``if {[llength [get_ports -quiet NAME]] > 0}`` with a
+    ``guard`` attr, decided here, at analysis time, once the top-level
+    ports are known."""
+
+    #: CLOCK / TIMING_CONSTRAINT ids not read: as if the SDC had none.
+    nodes: frozenset[str] = frozenset()
+    #: ``set_clock_groups`` id -> the indices of its ``groups`` not read.
+    groups: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    #: The objects whose guard fails, sorted: reported in ``unmatched_names``.
+    misses: tuple[GuardObject, ...] = ()
+
+
+#: No SDC fact is guarded off (#283).
+NO_INACTIVE = SdcInactive()
+
+#: The SDC node kinds a guard (#283) can be on.
+GUARDED_KINDS = (NodeKind.CLOCK, NodeKind.TIMING_CONSTRAINT)
+
+
+def is_guarded(attrs: Mapping[str, Any]) -> bool:
+    """True for SDC node *attrs* with a guard (#283), on the node or a group."""
+    return bool(attrs.get("guard") or attrs.get("group_guards"))
+
+
+def sdc_inactive(
+    guarded: Iterable[tuple[str, Mapping[str, Any], str]],
+    named: Callable[[str, str], Iterable[str]],
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+) -> SdcInactive:
+    """Decide the guards of the SDC nodes *guarded*, ``(id, attrs, file)``
+    (#283). A ``ports`` object exists when a port of that name is a
+    top-level unit's, as for :func:`port_object_notes` (#271): a configured
+    top (*tops*) or a unit nothing instantiates. A ``cells`` object exists
+    when its instance path, from the leaf up, starts in a top-level unit.
+    *named* ``(kind, name)`` gives the parsed PORT (``"ports"``) or
+    INSTANCE (``"cells"``) nodes of that name. Shared by both builders."""
+    items = [(n, a, f) for n, a, f in guarded if is_guarded(a)]
+    if not items:
+        return NO_INACTIVE
+    top_names = frozenset(tops)
+    cached: list[tuple[Hierarchy, _Tops]] = []
+
+    def lookup() -> tuple[Hierarchy, _Tops]:
+        if not cached:
+            h = hierarchy()
+            cached.append((h, _Tops(h)))
+        return cached[0]
+
+    def instances(unit: str) -> list[str]:
+        return lookup()[0].instances_of([unit]).get(unit, [])
+
+    def unit_of(node: str) -> str:
+        return lookup()[1].unit_of_instance(node)
+
+    def is_top(unit: str) -> bool:
+        return name_of(unit) in top_names or not instances(unit)
+
+    def from_top(unit: str, path: list[str], depth: int = 0) -> bool:
+        """*unit* is a top-level unit, or an instance named ``path[-1]`` of
+        it is in a unit the rest of *path* reaches from one."""
+        if not path:
+            return is_top(unit)
+        if depth > MAX_CONTEXT_DEPTH:
+            return False
+        return any(
+            name_of(inst) == path[-1] and from_top(unit_of(inst), path[:-1], depth + 1)
+            for inst in instances(unit)
+        )
+
+    held: dict[tuple[str, str], bool] = {}
+
+    def holds(query: str, name: str) -> bool:
+        if (query, name) not in held:
+            if query == "ports":
+                ok = any(is_top(unit_of(p)) for p in named("ports", name))
+            else:
+                path = name.split("/")
+                ok = any(from_top(unit_of(inst), path[:-1]) for inst in named("cells", path[-1]))
+            held[(query, name)] = ok
+        return held[(query, name)]
+
+    nodes: set[str] = set()
+    groups: dict[str, frozenset[int]] = {}
+    misses: set[GuardObject] = set()
+
+    def fails(guard: Any, file: str) -> bool:
+        failed = [
+            (str(o["query"]), str(o["name"]), file, int(o["line"]))
+            for o in guard or ()
+            if not holds(str(o["query"]), str(o["name"]))
+        ]
+        misses.update(failed)
+        return bool(failed)
+
+    for node, attrs, file in items:
+        if fails(attrs.get("guard"), file):
+            nodes.add(node)
+            continue
+        off = frozenset(
+            i for i, guard in enumerate(attrs.get("group_guards") or ()) if fails(guard, file)
+        )
+        if off:
+            groups[node] = off
+    if not nodes and not groups:
+        return NO_INACTIVE
+    return SdcInactive(frozenset(nodes), groups, tuple(sorted(misses)))
+
+
+def active_groups(
+    tc_id: str, attrs: Mapping[str, Any], inactive: SdcInactive
+) -> list[list[str]] | None:
+    """The ``groups`` of a ``set_clock_groups`` whose guard holds (#283);
+    ``None`` when it had groups and none is left: it declares nothing
+    (never the bare form). Shared by both builders."""
+    groups = list(attrs.get("groups") or [])
+    off = inactive.groups.get(tc_id)
+    if not off:
+        return groups
+    return [grp for i, grp in enumerate(groups) if i not in off] or None
+
+
+def graph_named(g: nx.MultiDiGraph) -> Callable[[str, str], list[str]]:
+    """The *named* lookup of :func:`sdc_inactive` over *g*: parsed PORT nodes
+    (``"ports"``, as :func:`graph_nets_named` keeps them) and INSTANCE nodes
+    (``"cells"``) by name."""
+    by_name: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for node_id, data in g.nodes(data=True):
+        kind = data["kind"]
+        attrs = data.get("attrs") or {}
+        if kind is NodeKind.PORT:
+            if attrs.get("unresolved") or attrs.get("source") == "elaborated":
+                continue
+            by_name[("ports", str(data["name"]))].append(node_id)
+        elif kind is NodeKind.INSTANCE:
+            by_name[("cells", str(data["name"]))].append(node_id)
+    return lambda query, name: sorted(by_name.get((query, name), ()))
+
+
+def graph_sdc_inactive(g: nx.MultiDiGraph, tops: Iterable[str] = ()) -> SdcInactive:
+    """:func:`sdc_inactive` over a materialised graph."""
+    guarded = [
+        (node, data["attrs"], str(data.get("file") or ""))
+        for node, data in g.nodes(data=True)
+        if data["kind"] in GUARDED_KINDS and is_guarded(data["attrs"])
+    ]
+    if not guarded:
+        return NO_INACTIVE
+    return sdc_inactive(
+        guarded,
+        graph_named(g),
+        lambda: GraphHierarchy(g),
+        lambda n: str(g.nodes[n]["name"]),
+        tops,
+    )
+
+
+def sdc_active(g: nx.MultiDiGraph, inactive: SdcInactive) -> nx.MultiDiGraph:
+    """*g* without the SDC nodes whose guard fails (#283), a read-only view;
+    *g* itself when there are none."""
+    if not inactive.nodes:
+        return g
+    view: nx.MultiDiGraph = nx.restricted_view(g, inactive.nodes, [])
+    return view
+
+
 def _declared_safe_crossings(
-    g: nx.MultiDiGraph, view: AliasView
+    g: nx.MultiDiGraph, view: AliasView, inactive: SdcInactive = NO_INACTIVE
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
     """SDC-declared safe crossings (M10): ``(async clock-root pairs, directional
     false-path clock pairs, false-path net roots)``.
@@ -2257,8 +2436,9 @@ def _declared_safe_crossings(
     endpoint marks that net's root safe directly. A net of a module expanded per
     instance path (#180) stands for one copy per path: a clock or endpoint
     reaches only the copies its SDC object's path names (:class:`SdcObjects`,
-    #262).
+    #262). The SDC facts whose guard fails (*inactive*, #283) are not read.
     """
+    g = sdc_active(g, inactive)
     objects = SdcObjects(view, lambda: GraphHierarchy(g), lambda n: str(g.nodes[n]["name"]))
     black_box = graph_black_box_nets(g)
     clock_roots = _clock_net_roots(g, objects, black_box)
@@ -2275,9 +2455,12 @@ def _declared_safe_crossings(
     ):
         set_type = attrs.get("set_type")
         if set_type == "clock_groups" and (attrs.get("asynchronous") or attrs.get("exclusive")):
+            declared = active_groups(tc_id, attrs, inactive)
+            if declared is None:
+                continue  # every group guarded off (#283)
             groups = [
                 set().union(*(name_roots.get(name, set()) for name in grp)) if grp else set()
-                for grp in (attrs.get("groups") or [])
+                for grp in declared
             ]
             if not groups:
                 # Bare ``-asynchronous`` (no -group): all clocks mutually async.
@@ -2666,7 +2849,7 @@ def port_object_notes(
 
 
 #: The order :func:`unmatched_names` lists its sources in (#254; ``sdc_clock``
-#: #264; ``sdc_port`` #271).
+#: #264; ``sdc_port`` #271; ``sdc_guard`` #283).
 UNMATCHED_SOURCES = (
     "static",
     "same_clock",
@@ -2674,6 +2857,7 @@ UNMATCHED_SOURCES = (
     "sdc_same_clock",
     "sdc_clock",
     "sdc_port",
+    "sdc_guard",
 )
 
 #: Cap on the units an ``unmatched_names`` entry lists in ``declared_in``
@@ -2697,6 +2881,7 @@ def unmatched_names(
     group_ambiguous: Mapping[tuple[int, str], list[str]] | None = None,
     clock_ambiguous: Mapping[ClockDecl, list[str]] | None = None,
     port_notes: Mapping[ClockDecl, PortNote] | None = None,
+    guard_misses: Iterable[GuardObject] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -2716,8 +2901,11 @@ def unmatched_names(
     :data:`MAX_DECLARED_IN`, plus ``declared_in_count`` past that), last.
     Each *port_notes* entry (:func:`port_object_notes`, #271) is a
     ``sdc_port`` entry with ``clock``, ``file`` / ``line`` and
-    ``declared_in``, plus ``ambiguous: true`` when it names no net. Shared by
-    both builders."""
+    ``declared_in``, plus ``ambiguous: true`` when it names no net. Each
+    object an SDC guard needs that does not exist (*guard_misses*,
+    :attr:`SdcInactive.misses`, #283) is a ``sdc_guard`` entry with its
+    ``query`` (``ports`` / ``cells``) and the ``file`` / ``line`` of the
+    ``if``: the commands under it are not read. Shared by both builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
     def add(source: str, name: str, units: list[str] | None = None, **extra: Any) -> dict[str, Any]:
@@ -2758,6 +2946,8 @@ def unmatched_names(
         row = add("sdc_port", pattern, units, clock=clock, file=file, line=line)
         if not named:
             row["ambiguous"] = True
+    for query, name, file, line in guard_misses:
+        add("sdc_guard", name, query=query, file=file, line=line)
     return [rows[k] for k in sorted(rows)]
 
 
@@ -2828,6 +3018,13 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         elif source == "sdc_clock":
             where = f"{row.get('file')}:{row.get('line')}"
             lines.append(f"SDC clock {row.get('clock')!r} object {name!r} ({where}) {miss}{hint}")
+        elif source == "sdc_guard":
+            where = f"{row.get('file')}:{row.get('line')}"
+            what = "top-level port" if row.get("query") == "ports" else "cell from a top-level unit"
+            lines.append(
+                f"SDC guard get_{row.get('query')} -quiet {name!r} ({where}) matches no {what}; "
+                "the SDC commands under it are not read"
+            )
         else:
             where = f"{row.get('file')}:{row.get('line')}"
             head = (
@@ -3140,6 +3337,9 @@ class CdcIndex:
     #: ``set_case_analysis`` / generated-clock objects that match no net
     #: (#254), as :func:`unmatched_names` shapes them.
     unmatched: list[dict[str, Any]] = field(default_factory=list)
+    #: The SDC facts whose guard fails (#283, :func:`sdc_inactive`): the RDC
+    #: report does not read them either.
+    sdc_inactive: SdcInactive = NO_INACTIVE
 
 
 def tied_values(view: AliasView, static_values: Mapping[str, str]) -> dict[str, str]:
@@ -4172,10 +4372,13 @@ def cdc_report(
     tops = list(tops)
     static = list(static)
     groups = same_clock_groups(same_clock)
-    black_box = graph_black_box_nets(g)
-    sdc_groups = merge_sdc_same_clock(groups, graph_sdc_same_clock(g, black_box))
     view = view or clock_view(g)
-    safe = _declared_safe_crossings(g, view)
+    # The SDC facts whose guard fails (#283) are not read: *g* without them.
+    inactive = graph_sdc_inactive(g, tops)
+    safe = _declared_safe_crossings(g, view, inactive)
+    sdc = sdc_active(g, inactive)
+    black_box = graph_black_box_nets(g)
+    sdc_groups = merge_sdc_same_clock(groups, graph_sdc_same_clock(sdc, black_box))
 
     def process_edges(kind: EdgeKind) -> list[tuple[str, str, float]]:
         return [
@@ -4216,7 +4419,7 @@ def cdc_report(
         process_edges(EdgeKind.DRIVES),
         process_edges(EdgeKind.RESETS),
         case_analysis_ties(
-            graph_case_analysis_refs(g, black_box)
+            graph_case_analysis_refs(sdc, black_box)
             + (
                 config_case_refs(static, graph_nets_named(g), black_box=black_box) if static else []
             ),
@@ -4257,7 +4460,7 @@ def cdc_report(
     )
     clock_ambiguous: dict[ClockDecl, list[str]] = {}
     clock_misses = clock_object_misses(
-        graph_clock_decls(g),
+        graph_clock_decls(sdc),
         [*groups, *sdc_groups],
         graph_nets_named(g),
         lambda: GraphHierarchy(g),
@@ -4267,7 +4470,7 @@ def cdc_report(
         clock_ambiguous,
     )
     port_notes = port_object_notes(
-        graph_clock_port_refs(g),
+        graph_clock_port_refs(sdc),
         SdcObjects(view, lambda: GraphHierarchy(g), name_of),
         lambda: GraphHierarchy(g),
         name_of,
@@ -4276,7 +4479,7 @@ def cdc_report(
     )
     index.unmatched = unmatched_names(
         static,
-        graph_case_decls(g),
+        graph_case_decls(sdc),
         matched,
         groups,
         sdc_groups,
@@ -4286,7 +4489,9 @@ def cdc_report(
         group_ambiguous,
         clock_ambiguous,
         port_notes,
+        inactive.misses,
     )
+    index.sdc_inactive = inactive
     suspects: list[CdcSuspect] = []
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):
         sig, driver, root, proc, reader_root, conf = crossing

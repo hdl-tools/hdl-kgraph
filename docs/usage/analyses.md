@@ -718,7 +718,8 @@ graphml|gexf|json`).
 
   `[llength [get_clocks -quiet NAME]]` is 1 for a clock the same file
   created with `create_clock -name NAME` earlier in the evaluated code,
-  and unknown otherwise. An `if` with an unknown condition whose body
+  the guard it was created under for one created under a port guard
+  (#283, below), and unknown otherwise. An `if` with an unknown condition whose body
   only `lappend`s known items to a known list records them as an
   optional part of the list. `[llength ...]` of such a list has several
   possible values, and a condition is known when it holds, or fails,
@@ -729,6 +730,50 @@ graphml|gexf|json`).
   not evaluated may add; their clocks are not declared`. With fewer
   than two sure groups, or anywhere other than `set_clock_groups`, such
   a list is unknown.
+- **SDC commands under a port-existence guard (#283).** An SDC file
+  guards an optional port so that one file serves several netlists:
+
+  ```tcl
+  if {[llength [get_ports -quiet tck_i]] > 0} {
+      create_clock -name tck -period 100 [get_ports tck_i]
+  }
+  ```
+
+  Pass 1 does not know the design's ports, so before #283 the body was
+  skipped with the "inside Tcl control flow not evaluated" warning, and
+  the validation SoC's `tck` clock and its clock group stayed unread.
+  The condition is now kept symbolic: the commands under it are read,
+  each with a `guard` attr naming the objects it needs
+  (`[{query, name, line}]`, the line that of the `if`), and the analysis
+  decides it once the top-level ports are known. A `ports` object exists
+  when a port of that name belongs to a top-level unit, as for the
+  `sdc_port` note (#271): a configured top (`[build].top`) or a unit
+  nothing instantiates. A `cells` object (`get_cells -quiet u_a/u_b`)
+  exists when its instance path, from the leaf up, starts in a top-level
+  unit. When the guard holds, the commands read as if unguarded; when it
+  fails, none of them is read (no clock, no constraint, no clock-group
+  member), and a `sdc_guard` entry of `unmatched_names` says so (`query`,
+  `name`, and the `file` / `line` of the `if`): `SDC guard get_ports
+  -quiet 'tck_i' (c.sdc:103) matches no top-level port; the SDC commands
+  under it are not read`. Since the guard is decided at analysis time,
+  `update` after an HDL change that adds or removes the port gives what
+  a fresh `build` gives.
+
+  The condition is `[llength Q]` or `[sizeof_collection Q]`, alone or
+  `> 0`, `!= 0` or `>= 1`, and `&&` of those, where Q is `get_ports` or
+  `get_cells` (`-quiet` or not) of one literal name (a known `$var`
+  counts), or `get_clocks -quiet` of a clock this file created under a
+  guard. A `lappend` body under such a condition keeps its chunk with the
+  guard, so the SoC's `foreach _c {core_clk cpu_clk tck} {...}` shape
+  above declares `tck`'s group whenever its guard holds (the group alone
+  is left out when it fails; with fewer than two groups left the command
+  declares nothing, never the bare form). A variable the body changes is
+  forgotten after it. A glob or a non-literal name, a test of absence
+  (`== 0`, `!`), an `||`, the `else` branch and other object queries
+  (`get_nets`, `get_pins`, `all_*`, `-filter`) stay unknown and keep the
+  warning. The CLOCKED_BY confidence upgrade (#223), which runs before the
+  configuration is read, counts only a unit nothing instantiates as
+  top-level.
 - **Worked example: a PLL stub and its reference clock (#251).** The
   validation SoC's PLL subsystem, cut down (the fixture
   `tests/fixtures/same_clock_pll/pll_stub_soc.sv` has this shape, and a

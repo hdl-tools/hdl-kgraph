@@ -115,10 +115,22 @@ def test_an_unknown_argument_suppresses_nothing_and_warns(
     assert warnings == [_UNEVALUATED]
 
 
-def test_a_conditional_group_is_left_out(fixtures_dir: Path, tmp_path: Path) -> None:
-    """The in-use SoC SDC's shape: the groups that are sure are declared."""
+def test_a_port_guarded_group_is_declared(fixtures_dir: Path, tmp_path: Path) -> None:
+    """The in-use SoC SDC's shape: since #283 the port guard is decided at
+    analysis time; ``cc`` is a top-level port, so ``c`` is declared too."""
     listed, warnings = _listed(
         tmp_path, fixtures_dir, (fixtures_dir / _DIR / "optional.sdc").read_text()
+    )
+    assert listed == []
+    assert warnings == []
+
+
+def test_a_conditional_group_is_left_out(fixtures_dir: Path, tmp_path: Path) -> None:
+    """The in-use SoC SDC's shape with a condition still not evaluated (a
+    glob, #283): the groups that are sure are declared."""
+    sdc = (fixtures_dir / _DIR / "optional.sdc").read_text()
+    listed, warnings = _listed(
+        tmp_path, fixtures_dir, sdc.replace("get_ports -quiet cc]", "get_ports -quiet cc*]")
     )
     assert listed == ["ca -> cc"]
     assert warnings == [

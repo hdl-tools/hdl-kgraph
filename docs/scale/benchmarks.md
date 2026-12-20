@@ -1959,6 +1959,52 @@ Per task, median of 4 repetitions:
   without the SDC and suppressed by its endpoint waiver with it, as on
   main.
 
+  **SDC commands under a port-existence guard (#283).** Same build and
+  benchmark, without and with the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a
+  scratch copy; "main" is 4ef650c (#278 merged). The SDC creates `tck`
+  only under `if {[llength [get_ports -quiet tck_i]] > 0}`, appends its
+  group under `[llength [get_clocks -quiet tck]]`, and guards three
+  `set_case_analysis` (`scan_mode_i`, `scan_en_i`, `scan_rst_ni`) and a
+  `set_false_path -to [get_ports scan_out_o]` the same way. Pass 1 now
+  reads all of them with a guard (the parsed SDC's "control flow"
+  warning goes from 14 commands to 11, and the "leaves out 1 group(s)"
+  warning goes), and every guard holds: `tck_i` and the scan ports are
+  ports of top-level units (the cocotb testbench wrappers, the ECP5
+  timing harness), so no `sdc_guard` entry is listed. `async_domains`
+  is now read with three groups, `core_clk`, `cpu_clk` and `tck`.
+
+  | no defines · `-D SYNTHESIS` | main | branch | main + sky130 SDC | branch + sky130 SDC |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same | 559 / 292 · 339 / 200 | 467 / 292 · 299 / 200 |
+  | `cdc_suppressed_count` | 0 · 0 | same | 632 · 432 | 724 · 472 |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same | 132 / 109 · 98 / 84 | 134 / 112 · 98 / 85 |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same | 12 / 39 · 12 / 38 | 15 / 39 · 15 / 38 |
+  | `rdc_suppressed_count` | – | – | 34 · 34 | 34 · 34 |
+  | `static_net_count` | – | – | – | 11 · 11 |
+  | clock-domains row, graph tokens (grep 22 160) | 19 496 · 18 649 | same | 29 622 · 28 560 | 30 346 · 29 301 |
+
+  Without the SDC every payload is byte-identical to main's. With it,
+  both builds find the same 1 191 · 771 crossings; 263 · 163 change
+  their verdict, all between the `tck` domain (`tck_i` of each top) and
+  `core_clk` / `cpu_clk` (and the testbench clocks driving them), which
+  the SDC now declares asynchronous: 171 · 123 unsynchronized ones stay
+  listed, now `declared_async`; 40 · 40 synchronized ones (the MBIST
+  `mbist_xing` holding registers, `rd_data_w`, among them) are
+  suppressed, and 52 · 0 `` `ifdef `` alternatives whose selected branch
+  synchronizes (`cdc_sync` `stage0_d`, `cdc_gray_fifo` gray pointers) go
+  to `cdc_suppressed` with them. The 11 tied nets are the testbenches'
+  `scan_mode_i` / `scan_en_i` / `scan_rst_ni` (the case analysis hides
+  no crossing here). `rdc_count` rises from 12 to 15 with the same 39 ·
+  38 flops: two JTAG-launched entries split by `declared_async` (the
+  `apb_cdc_bridge` resets, `logic_after_sync`, and the `dft_rst_mux`
+  resets, `no_synchronizer`, whose ECP5-harness launcher becomes its own
+  entry). `ext_irq` and `timer_irq` are listed (`declared_async`) in the
+  SDC builds as on main; `soft_rst_q` (also in the RDC list) is listed in
+  all four; `dft_scan_mode` is listed in all four, `declared_async`
+  (`tck_i -> u_soc.core_clk`) with the SDC; `sw_rst_n` is listed without
+  the SDC and suppressed by its endpoint waiver with it, as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
