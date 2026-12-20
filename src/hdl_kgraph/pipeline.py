@@ -528,6 +528,115 @@ class _PendingUnit:
         return self.future.result()  # type: ignore[union-attr]
 
 
+class _PackageTasksChanged(Exception):
+    """An ``update`` changed a package task that a clean unit's clocked
+    process looked up (#284): that unit must be re-parsed too. *files* are
+    the files declaring those processes."""
+
+    def __init__(self, files: dict[str, str]) -> None:
+        super().__init__(sorted(files))
+        self.files = files
+
+
+#: ``pkg.task`` -> the distinct ``inline_source`` texts declaring it.
+_TaskIndex = dict[str, frozenset[str]]
+
+
+def _task_index(entries: Iterable[tuple[str, str]]) -> _TaskIndex:
+    found: dict[str, set[str]] = {}
+    for key, text in entries:
+        found.setdefault(key, set()).add(text)
+    return {key: frozenset(texts) for key, texts in found.items()}
+
+
+def _ir_tasks(ir: FileIR) -> list[tuple[str, str, str]]:
+    """``(id, pkg.task, inline_source)`` of the package tasks *ir* keeps a body for."""
+    return [
+        (n.id, n.qualified_name, n.attrs["inline_source"])
+        for n in ir.nodes
+        if n.kind is NodeKind.TASK and isinstance(n.attrs.get("inline_source"), str)
+    ]
+
+
+def _ir_task_calls(ir: FileIR) -> set[str]:
+    """The other files' package tasks *ir*'s clocked processes looked up."""
+    return {
+        str(key)
+        for n in ir.nodes
+        if n.kind is NodeKind.PROCESS
+        for key in n.attrs.get("task_calls") or ()
+    }
+
+
+def _resolve_package_tasks(
+    irs: list[FileIR],
+    units: dict[str, StoredUnit],
+    callers: list[tuple[int, str, PreprocessedFile]],
+    store: SqliteStore | None,
+    dirty_files: set[str] | None,
+) -> None:
+    """Re-parse the units whose clocked processes call a package task of
+    another file, with those tasks' bodies (#284).
+
+    Pass 1 parses each unit alone, so such a call is first left unresolved,
+    and the process records the ``pkg.task`` names it looked up
+    (``task_calls``). Once every unit is parsed, the index of package task
+    bodies (``inline_source``) is known: a caller whose names it holds is
+    parsed again with them. A name two declarations with different text
+    claim is not resolved.
+
+    On ``update`` (*store* given) the index also holds the clean units'
+    tasks, read from the database. If a task a clean unit looked up changed,
+    that unit's facts are stale: :class:`_PackageTasksChanged` names it so
+    ``run_update`` re-parses it too, which keeps ``update`` equal to ``build``.
+    """
+    entries = [(key, text) for ir in irs for _id, key, text in _ir_tasks(ir)]
+    if store is not None:
+        dirty = dirty_files or set()
+        # The re-parsed units' nodes (a reused clean unit's IR is in *irs* too).
+        fresh_ids = {n.id for ir in irs if ir.path in dirty for n in ir.nodes}
+        stored_tasks, stored_callers = store.load_package_task_facts()
+        old = _task_index((key, text) for _id, _file, key, text in stored_tasks)
+        entries += [
+            (key, text)
+            for node_id, file, key, text in stored_tasks
+            if file not in dirty and node_id not in fresh_ids
+        ]
+        index = _task_index(entries)
+        changed = {key for key in old.keys() | index.keys() if old.get(key) != index.get(key)}
+        stale = {
+            file: f"calls package task {sorted(changed & set(keys))[0]}"
+            for node_id, file, keys in stored_callers
+            if changed & set(keys) and file not in dirty and node_id not in fresh_ids
+        }
+        if stale:
+            raise _PackageTasksChanged(stale)
+    else:
+        index = _task_index(entries)
+    if not index:
+        return
+    parser: SystemVerilogParser | None = None
+    for position, relpath, pp in callers:
+        ir = irs[position]
+        extern = {
+            key: next(iter(index[key]))
+            for key in sorted(_ir_task_calls(ir))
+            if len(index.get(key, ())) == 1
+        }
+        if not extern:
+            continue
+        parser = parser or SystemVerilogParser()
+        fresh = parser.parse(Path(relpath), pp.text, line_map=pp.line_map, extern_tasks=extern)
+        PreprocEmitter().emit(pp, fresh)
+        irs[position] = fresh
+        stored = units[relpath]
+        units[relpath] = StoredUnit(
+            ir=ir_codec.ir_to_json(fresh),
+            macro_events=stored.macro_events,
+            included=stored.included,
+        )
+
+
 def _link_pass2(
     irs: list[FileIR],
     db_path: Path,
@@ -561,7 +670,13 @@ def _link_pass2(
             # loading the whole prior graph. changed_target_names is computed
             # from the DB (not a materialised graph) to keep the path bounded.
             changed = changed_target_names_bounded(db_path, irs, dirty_files)
-            affected = {src for _, src, _ in affected_clean_refs(prior_ref_index, changed)}
+            # A re-parsed unit's srcs are re-spliced whole: as an affected src
+            # its pass-1 edges would be hydrated from the DB a second time.
+            affected = {
+                src
+                for file, src, _ in affected_clean_refs(prior_ref_index, changed)
+                if file not in dirty_files
+            }
             affected |= _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)[0]
             report.incremental_link = True
             report.bounded_link = True
@@ -706,7 +821,8 @@ def _selective_link(
     changed = changed_target_names_bounded(db_path, irs, dirty_files)
     affected_keys = affected_clean_refs(prior_ref_index, changed)
     live_srcs, live_files = _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)
-    affected = {src for _, src, _ in affected_keys} | live_srcs
+    # A re-parsed unit's srcs are re-spliced whole, never hydrated as affected.
+    affected = {src for file, src, _ in affected_keys if file not in dirty_files} | live_srcs
     affected_files = ({file for file, _, _ in affected_keys} | live_files) & clean_set
 
     # Decode just the affected clean units (the rest stay undecoded), then merge
@@ -880,6 +996,8 @@ def _execute(
     processed: set[str] = set()  # units preprocessed standalone so far
     consumed: set[str] = set()  # spliced into an earlier unit -> skip standalone
     vhdl_file_libs: dict[str, str] = {}  # relpath -> library name
+    # SV units a package task of another file may resolve in (#284).
+    task_callers: list[tuple[int, str, PreprocessedFile]] = []
 
     def finalize(entry: _PendingUnit) -> None:
         """Per-unit accounting, called strictly in discovery order."""
@@ -950,6 +1068,8 @@ def _execute(
             report.includes_resolved += sum(1 for ev in pp.includes if ev.resolved is not None)
             report.includes_unresolved += sum(1 for ev in pp.includes if ev.resolved is None)
             file_warnings = list(pp.warnings)
+            if _ir_task_calls(ir):
+                task_callers.append((len(irs), found.relpath, pp))
             macro_keys.update((d.file, d.name, d.line) for d in pp.macro_defs)
             units[found.relpath] = StoredUnit(
                 ir=ir_codec.ir_to_json(ir),
@@ -1196,6 +1316,14 @@ def _execute(
             progress(f"pass 1: waiting for {len(pending)} parse result(s)")
             while pending:
                 finalize(pending.popleft())
+    # #284: package task calls across files, once every unit is parsed.
+    _resolve_package_tasks(
+        irs,
+        units,
+        task_callers,
+        SqliteStore(db_path) if incremental and db_path is not None else None,
+        dirty_files,
+    )
     report.parse_s = time.perf_counter() - _t_parse
     report.macros_defined = len(macro_keys)
 
@@ -1554,69 +1682,87 @@ def run_update(
     dirty.update(newly_resolvable_includes(dependencies, changes.added))
     dirty.update({path: "added" for path in changes.added})
     discovered_relpaths = {found.relpath for found in discovered}
-    report.reparsed = {path: why for path, why in dirty.items() if path in discovered_relpaths}
-    report.removed = changes.removed
-    # Files reparsed this run (dirty closure ∩ discovered) plus removed ones —
-    # the set whose pass-2 refs the incremental linker re-resolves.
-    dirty_files = set(report.reparsed) | set(report.removed)
 
-    prior_file_warnings = store.load_file_warnings()
-    prior_file_errors = store.load_file_errors()
-    # The database exists and its schema/root/options matched above, so the delta
-    # write applies; save_incremental still self-checks and falls back to a full
-    # rewrite if the database changed underneath us.
+    def attempt() -> UpdateReport:
+        report.reparsed = {path: why for path, why in dirty.items() if path in discovered_relpaths}
+        report.removed = changes.removed
+        # Files reparsed this run (dirty closure ∩ discovered) plus removed ones —
+        # the set whose pass-2 refs the incremental linker re-resolves.
+        dirty_files = set(report.reparsed) | set(report.removed)
 
-    # Selective IR decode (#119): on the bounded path (the default, SV-only, no
-    # enrich) clean units are macro-replayed from the small `macro_events` column
-    # and only the dirty/affected units' full IRs are decoded — the prior build's
-    # entire IR set never needs to be resident. Bind/config directives still need a
-    # full re-link, so the path raises and we retry with the legacy full decode.
-    has_vhdl = any(f.language is Language.VHDL for f in discovered)
-    if options.bounded_link and not options.enrich and not has_vhdl:
-        macro_all = store.load_macro_events()
-        if not macro_all:
+        prior_file_warnings = store.load_file_warnings()
+        prior_file_errors = store.load_file_errors()
+        # The database exists and its schema/root/options matched above, so the delta
+        # write applies; save_incremental still self-checks and falls back to a full
+        # rewrite if the database changed underneath us.
+
+        # Selective IR decode (#119): on the bounded path (the default, SV-only, no
+        # enrich) clean units are macro-replayed from the small `macro_events` column
+        # and only the dirty/affected units' full IRs are decoded — the prior build's
+        # entire IR set never needs to be resident. Bind/config directives still need a
+        # full re-link, so the path raises and we retry with the legacy full decode.
+        has_vhdl = any(f.language is Language.VHDL for f in discovered)
+        if options.bounded_link and not options.enrich and not has_vhdl:
+            macro_all = store.load_macro_events()
+            if not macro_all:
+                return full_rebuild("no stored parse results")
+            macro_lite = {p: ev for p, ev in macro_all.items() if p not in dirty}
+            try:
+                report.build = _execute(
+                    root,
+                    db_path,
+                    options,
+                    inputs=inputs,
+                    reuse={},
+                    discovered=discovered,
+                    prior_warnings=prior_file_warnings,
+                    progress=progress,
+                    tick=tick,
+                    incremental=True,
+                    dirty_files=dirty_files,
+                    macro_lite=macro_lite,
+                    prior_errors=prior_file_errors,
+                )
+                report.elapsed_s = time.perf_counter() - started
+                return report
+            except _SelectiveLinkUnavailable:
+                pass  # fall through to the full-decode path below
+
+        stored_units = store.load_units()
+        if not stored_units:
             return full_rebuild("no stored parse results")
-        macro_lite = {p: ev for p, ev in macro_all.items() if p not in dirty}
-        try:
-            report.build = _execute(
-                root,
-                db_path,
-                options,
-                inputs=inputs,
-                reuse={},
-                discovered=discovered,
-                prior_warnings=prior_file_warnings,
-                progress=progress,
-                tick=tick,
-                incremental=True,
-                dirty_files=dirty_files,
-                macro_lite=macro_lite,
-                prior_errors=prior_file_errors,
-            )
-            report.elapsed_s = time.perf_counter() - started
-            return report
-        except _SelectiveLinkUnavailable:
-            pass  # fall through to the full-decode path below
+        reuse = {path: unit for path, unit in stored_units.items() if path not in dirty}
+        report.build = _execute(
+            root,
+            db_path,
+            options,
+            inputs=inputs,
+            reuse=reuse,
+            discovered=discovered,
+            prior_warnings=prior_file_warnings,
+            progress=progress,
+            tick=tick,
+            incremental=True,
+            dirty_files=dirty_files,
+        )
+        report.elapsed_s = time.perf_counter() - started
+        return report
 
-    stored_units = store.load_units()
-    if not stored_units:
-        return full_rebuild("no stored parse results")
-    reuse = {path: unit for path, unit in stored_units.items() if path not in dirty}
-    report.build = _execute(
-        root,
-        db_path,
-        options,
-        inputs=inputs,
-        reuse=reuse,
-        discovered=discovered,
-        prior_warnings=prior_file_warnings,
-        progress=progress,
-        tick=tick,
-        incremental=True,
-        dirty_files=dirty_files,
-    )
-    report.elapsed_s = time.perf_counter() - started
-    return report
+    # #284: a clean unit whose clocked process inlines a package task that
+    # changed is re-parsed too (with its include dependents), then the update
+    # runs again; if that adds nothing to re-parse, rebuild instead.
+    while True:
+        try:
+            return attempt()
+        except _PackageTasksChanged as exc:
+            grown = {
+                path: why
+                for path, why in dirty_closure(dependencies, exc.files).items()
+                if path not in dirty
+            }
+            if not set(grown) & discovered_relpaths:
+                return full_rebuild("a package task changed under a clean caller")
+            dirty.update(grown)
 
 
 def scan_changes(root: Path, db_path: Path, options: BuildOptions | None = None) -> ChangeSet:

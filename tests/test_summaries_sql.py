@@ -314,6 +314,16 @@ _FIXTURE_SETS = [
     # #261 blocking-assignment rows they mirror.
     ["task_sync/task_sync.sv", "task_sync/task_sync_reset.sv"],
     ["task_sync/task_sync.sv", "blocking_sync/blocking_data.sv"],
+    # #284: package tasks of another file (qualified, wildcard and explicit
+    # imports, the refusals) and of the caller's own file.
+    [
+        "package_task_sync/sync_pkg.sv",
+        "package_task_sync/qualified.sv",
+        "package_task_sync/wildcard.sv",
+        "package_task_sync/explicit.sv",
+        "package_task_sync/refused.sv",
+    ],
+    ["package_task_sync/same_file.sv", "task_sync/task_sync.sv"],
 ]
 
 
