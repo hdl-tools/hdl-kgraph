@@ -192,7 +192,8 @@ def _cdc_unmatched_note(payload: dict) -> str:
     match only sub-module ports (#271, #281); a third one naming the false
     paths' ``get_ports`` objects that also match a top-level port but waive
     crossings only through sub-module ports (#294); a fourth one naming the
-    half false paths no other completes (#307)."""
+    half false paths no other completes (#307); one naming the false paths
+    with several options the graph cannot match to a crossing (#314)."""
     every = payload.get("unmatched_names", [])
     halves = [r for r in every if r["source"] == "sdc_half_false_path"]
     half_note = (
@@ -201,6 +202,15 @@ def _cdc_unmatched_note(payload: dict) -> str:
         + ", ".join(f"{r['name'] or '-'} ({r.get('file')}:{r.get('line')})" for r in halves)
         + "."
         if halves
+        else ""
+    )
+    undecided = [r for r in every if r["source"] == "sdc_undecided_false_path"]
+    undecided_note = (
+        "note: set_false_path with several -from/-through/-to options the graph cannot "
+        "match together, so the crossings it may waive stay listed: "
+        + ", ".join(f"{r['name']} ({r.get('file')}:{r.get('line')})" for r in undecided)
+        + "."
+        if undecided
         else ""
     )
     waivers = [r for r in every if r["source"] == "sdc_port_waiver"]
@@ -238,11 +248,12 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if ports
         else ""
     )
-    port_note = "\n".join(n for n in (port_note, waiver_note, half_note) if n)
+    port_note = "\n".join(n for n in (port_note, waiver_note, half_note, undecided_note) if n)
     rows = [
         r
         for r in every
-        if r["source"] not in ("sdc_port", "sdc_port_waiver", "sdc_half_false_path")
+        if r["source"]
+        not in ("sdc_port", "sdc_port_waiver", "sdc_half_false_path", "sdc_undecided_false_path")
     ]
     if not rows:
         return port_note

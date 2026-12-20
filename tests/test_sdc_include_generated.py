@@ -201,14 +201,14 @@ def test_sources_default_to_no_configured_top(tmp_path: Path, fixtures_dir: Path
     view = clocks.clock_view(g)
     sources = clocks.graph_generated_sources(g)
     assert sources
-    expected = clocks._declared_safe_crossings(g, view, sources=sources)
-    assert clocks._declared_safe_crossings(g, view) == expected
+    expected = clocks._declared_safe_crossings(g, view, sources=sources)[:3]
+    assert clocks._declared_safe_crossings(g, view)[:3] == expected
     assert expected[0]
     with SqliteStore(db)._connect() as conn:
         assert summaries._sql_generated_sources(conn) == sources
         names = summaries._Names(conn)
         sql_view = summaries.clock_view_sql(conn)
-        assert summaries._declared_safe_crossings(conn, sql_view, names) == expected
+        assert summaries._declared_safe_crossings(conn, sql_view, names)[:3] == expected
 
 
 def test_edges_of_the_pass_one_and_the_source_nets() -> None:
@@ -228,3 +228,28 @@ def test_edges_of_the_pass_one_and_the_source_nets() -> None:
         )
         == {}
     )
+
+
+def test_a_joint_false_path_matches_the_generated_clocks(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    # #314's joint false path (-from clock -through net -to clock): a flagged
+    # -from clock matches a crossing launched by a clock generated from it.
+    chain = [f"{_DIR}/chain.sv", f"{_DIR}/clocks.sdc"]
+    flagged, _ = _payload(tmp_path / "on", fixtures_dir, *chain, f"{_DIR}/joint.sdc")
+    # g_q is launched by cdiv (div_clk), generated from ca: waived.
+    assert _listed(flagged) == {"h_q": False}
+    assert _suppressed(flagged) == ["g_q"]
+    assert "unmatched_names" not in flagged
+    root = tmp_path / "off"
+    root.mkdir()
+    for name in chain:
+        (root / Path(name).name).write_text((fixtures_dir / name).read_text())
+    (root / "joint.sdc").write_text(
+        (fixtures_dir / _DIR / "joint.sdc").read_text().replace("-include_generated_clocks ", "")
+    )
+    run_build(root)
+    plain = json.loads(SqliteStore(default_db_path(root)).load_summary("clock_domains") or "{}")
+    # Without the flag the launch clock cdiv is not ca: nothing is waived.
+    assert _listed(plain) == {"g_q": False, "h_q": False}
+    assert _suppressed(plain) == []

@@ -1926,6 +1926,9 @@ class SdcParser(_TclConstraintParser):
         clock_objects: list[str] = []
         # The get_clocks objects that also add their generated clocks (#311).
         generated: set[tuple[str, str]] = set()
+        # A false path's -through options, kept apart (#314): each must be
+        # passed, while the objects of one option are alternatives.
+        through_groups: list[list[str]] = []
         i = 1
         while i < len(words):
             word = words[i]
@@ -1934,8 +1937,12 @@ class SdcParser(_TclConstraintParser):
                 if i + 1 < len(words):
                     if command == "set_false_path":
                         generated.update((role, p) for p in _generated_patterns(words[i + 1]))
+                    if role == "through":
+                        through_groups.append([])
                     for query_kind, pattern in _object_patterns(words[i + 1], "ports"):
                         endpoints.setdefault(role, []).append(pattern)
+                        if role == "through":
+                            through_groups[-1].append(pattern)
                         if query_kind == "clocks" and command == "set_false_path":
                             clock_objects.append(pattern)
                         if edge:
@@ -1967,6 +1974,10 @@ class SdcParser(_TclConstraintParser):
             node.attrs["clock_objects"] = sorted(set(clock_objects))
         if generated:
             node.attrs["include_generated_clocks"] = [list(item) for item in sorted(generated)]
+        if command == "set_false_path" and len(through_groups) > 1:
+            # Present only with several -through options (#314), so a
+            # command with one keeps its IR.
+            node.attrs["through_groups"] = through_groups
 
     def _clock_groups(self, ir: FileIR, node: Node, words: list[str], line: int) -> None:
         """Record ``set_clock_groups`` -group membership, async flag, and per-group clock refs."""

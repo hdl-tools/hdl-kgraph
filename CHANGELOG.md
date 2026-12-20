@@ -22,7 +22,8 @@ the major version, and schema changes ship with a migration.
   the master is the clock `-master_clock` names, else every other clock
   on a net the `-source` objects resolve to, through chains and across
   SDC files, cycle-safe. This applies to clock groups, clock-to-clock
-  `set_false_path` objects, and the CDC and RDC views alike. Pass 1
+  `set_false_path` objects, the clock objects of a joint false path
+  (#314), and the CDC and RDC views alike. Pass 1
   records the flagged patterns (`include_generated_clocks`: per group
   of a `set_clock_groups`, `[role, pattern]` pairs of a `set_false_path`)
   and a generated clock's `master_clock`. Both are present only when
@@ -718,6 +719,27 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `set_false_path` with several endpoint options waives only what
+  matches them all (#314).** `-from A -through N -to B` was read as "any
+  object matches": a net named in any option was waived for every
+  crossing on it, whatever the other options said, hiding real crossings
+  with no warning. Now a crossing is waived when its launch (clock, or
+  the net its launching register drives) matches `-from`, its net every
+  `-through` option (objects of one option are alternatives; repeated
+  `-through` options must all match, kept apart by pass 1 in a new
+  `through_groups` attr) and its capture (clock, or a net its capturing
+  register drives) matches `-to`; absent options match anything. A false
+  path naming a net in one option only, or only clocks, is read as
+  before; one mixing clocks and a net is no longer also a clock-level
+  declaration. Setup/hold, rise/fall and one-edge halves (#280, #297,
+  #305) combine per crossing. A combination the graph cannot decide (a
+  `-to` net that is one of several nets the capturing process drives)
+  leaves the crossing listed and adds a `sdc_undecided_false_path`
+  `unmatched_names` entry and a build warning. CDC and RDC alike;
+  NetworkX and SQL, `update` equals `build`; no schema bump. No change
+  on the validation SoC, whose multi-option false paths are `-hold` only.
+  The #307 half warning judges such a half by the crossings it matches,
+  so one completed in another SDC file is not said.
 - **SDC: the split false path warning sees covers completed in another
   SDC file or by another name for the same net (#307).** Since #305 the
   builders combine `-setup`/`-hold`, `-rise`/`-fall` and one-edge false

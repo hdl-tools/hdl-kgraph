@@ -472,14 +472,17 @@ def static_hidden(tied: list[RdcCrossing], untied: list[RdcCrossing]) -> int:
 
 #: SDC-declared safe crossings, as :func:`hdl_kgraph.graph.clocks._declared_safe_crossings`
 #: returns them: ``(async clock-root pairs, directional false-path clock
-#: pairs, false-path net roots)``, in the RDC view's roots.
-DeclaredSafe = tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]
+#: pairs, false-path net roots, the object false paths)``, in the RDC view's
+#: roots.
+DeclaredSafe = clocks.DeclaredSafe
 
 
 def declared_safe(
     crossings: list[RdcCrossing],
     safe: DeclaredSafe,
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
+    index: clocks.CdcIndex | None = None,
+    undecided: set[str] | None = None,
 ) -> tuple[list[RdcCrossing], int]:
     """*crossings* without those an SDC constraint declares safe (#238), and
     how many (reset, launcher, domain pair) crossings that drops, by real ids.
@@ -491,11 +494,23 @@ def declared_safe(
     ``set_false_path -from A -to B`` (only from A to B) declare the clocks
     asynchronous: every reset-domain crossing is unsynchronized in its reset
     domain by construction, so it is kept, marked ``declared_async`` (#276),
-    unless *async_groups* is ``"all"``, which suppresses it as before."""
+    unless *async_groups* is ``"all"``, which suppresses it as before.
+
+    A false path whose objects span several options (#314) matches the
+    reset as the crossing net, its launcher's clock and net as the launch
+    and the reset flops' clock and nets as the capture (*index*'s drives,
+    :func:`hdl_kgraph.graph.clocks.crossing_ends`); *undecided* collects
+    those the graph cannot match."""
     kept: list[RdcCrossing] = []
+    joint = index is not None and bool(safe.paths.joint)
     for c in crossings:
+        ends = (
+            clocks.crossing_ends(index, c.reset, c.launch_root, c.domain_root, c.launcher, c.flops)
+            if joint and index is not None
+            else None
+        )
         is_safe, is_async = clocks.sdc_verdict(
-            safe, c.reset, c.launch_root, c.domain_root, True, async_groups
+            safe, c.reset, c.launch_root, c.domain_root, True, async_groups, ends, undecided
         )
         if not is_safe:
             kept.append(replace(c, declared_async=True) if is_async else c)
@@ -690,14 +705,16 @@ def graph_rdc_keys(
     same_clock_nets: list[list[clocks.SameClockNet]] | None = None,
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
     sdc_inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
+    undecided: set[str] | None = None,
     generated_sources: clocks.GeneratedSources | None = None,
 ) -> dict[str, Any]:
     """The RDC payload keys over a materialised graph (the NetworkX oracle);
     *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_values`),
     *same_clock_nets* the ``[cdc] same_clock`` groups' nets
     (:attr:`clocks.CdcIndex.same_clock_nets`), *sdc_inactive* the SDC facts
-    whose guard fails (:attr:`clocks.CdcIndex.sdc_inactive`, #283),
-    *generated_sources* the generated clocks' source nets
+    whose guard fails (:attr:`clocks.CdcIndex.sdc_inactive`, #283);
+    *undecided* collects the false paths it cannot match (#314);
+    *generated_sources* are the generated clocks' source nets
     (:attr:`clocks.CdcIndex.generated_sources`, #311)."""
     from hdl_kgraph.schema import EdgeKind, NodeKind
 
@@ -758,6 +775,7 @@ def graph_rdc_keys(
         static_nets=static_nets or (),
         same_clock_nets=same_clock_nets or [],
         async_groups=async_groups,
+        undecided=undecided,
     )
 
 
@@ -775,8 +793,11 @@ def finish_rdc(
     names_prefetch: Callable[[list[RdcCrossing]], None] = lambda _c: None,
     same_clock_nets: list[list[clocks.SameClockNet]] | None = None,
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
+    undecided: set[str] | None = None,
 ) -> dict[str, Any]:
     """The RDC payload keys from the analysed facts; shared by both builders.
+    *undecided* collects the false paths the graph cannot match to a
+    crossing (#314, :func:`declared_safe`).
 
     *resets* are the RESETS edges of processes ``(process, net, confidence,
     is_async)``; *safe* the SDC-declared safe crossings in *view*'s roots.
@@ -797,10 +818,10 @@ def finish_rdc(
     def run(ties: Iterable[str] | Mapping[str, str]) -> list[RdcCrossing]:
         return rdc_crossings(index, async_resets, view, facts, prefetch, tops_of, ties, sync_resets)
 
-    found, suppressed = declared_safe(run(static_nets), safe, async_groups)
+    found, suppressed = declared_safe(run(static_nets), safe, async_groups, index, undecided)
     hidden = 0
     if static_nets:
-        hidden = static_hidden(found, declared_safe(run(()), safe, async_groups)[0])
+        hidden = static_hidden(found, declared_safe(run(()), safe, async_groups, index)[0])
     same_hidden = 0
     if same_clock_nets:
         classes, _per_group = clocks.same_clock_classes(same_clock_nets, view, name_of)
