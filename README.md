@@ -127,7 +127,11 @@ can plug in as an [enrichment backend](docs/internals/enrichment.md).
   → [extraction](docs/internals/extraction.md)
 - **Analyses** — clock domains, reset trees, CDC suspects, signal
   drivers/readers, UVM topology, lint checks, metrics, and a self-contained
-  interactive HTML visualization. → [analyses](docs/usage/analyses.md)
+  interactive HTML visualization. CDC and RDC are SDC/XDC-aware: clock
+  groups, false paths (joint `-from`/`-through`/`-to`, one-sided clocks),
+  generated clocks, register names and case analysis; what a constraint
+  cannot apply is listed in `unmatched_names`.
+  → [analyses](docs/usage/analyses.md#sdcxdc-support-at-a-glance)
 - **AI assistants over MCP** — `hdl-kgraph setup` configures installed
   assistants and seeds their instruction files; `serve` exposes thirteen read-only,
   paginated tools, starting with `mental_model`: a one-call design overview with

@@ -57,6 +57,92 @@ warnings, names that match no net), each once: an update whose warning is
 unchanged does not repeat it, and a warning that goes away and comes back
 is printed again.
 
+### What an update re-evaluates for SDC/XDC
+
+The invariant is **`update` == `build`**: after any edit, an incremental
+`update` stores exactly the graph, the summaries and the `unmatched_names`
+a fresh `build` of the same tree stores. `tests/test_incremental_equivalence.py`
+enforces it, with a case per SDC behaviour below that includes an edit
+flipping the result. An SDC/XDC result can depend on HDL files the
+constraint file never names, so an `update` does not stop at the files
+you edited:
+
+- **Every SDC/XDC reference is re-resolved.** Constraint files are
+  always-live scripts (see above): their `get_ports` / `get_pins` /
+  `get_nets` / `get_cells` / `get_clocks` objects are linked again on every
+  `update`, even when only an HDL file changed.
+- **The CDC/RDC summary is recomputed whole.** The `clock_domains`
+  payload is rebuilt once per `update` from the updated graph (from the
+  database through the SQL twins on the default bounded path), never
+  patched. All the SDC decisions below are made there, at analysis time,
+  not in pass 1.
+- **Attributes derived design-wide are rebuilt once per update.** The SDC
+  `create_clock` upgrade of CLOCKED_BY edges (confidence 1.0, `evidence:
+  "sdc_create_clock"`) is applied again after the link, to the whole
+  design, and every edge it upgraded before is re-resolved first. A clock
+  that no longer backs an edge (its guard now fails, its net was renamed,
+  or it now names only one instance of a module, #296) loses the upgrade.
+- **SDC `if` / `foreach` guards flip on HDL edits (#283, #295, #304).**
+  Pass 1 keeps a guard such as `if {[llength [get_ports -quiet tck_i]] >
+  0}`, its absence tests and `else` branches, and a `foreach` over one
+  `get_* -quiet NAME` object as a `guard` attr. The analysis decides it
+  against the current design. Adding, removing or renaming the port, cell,
+  net or pin it tests in an HDL file turns the guarded commands on or off,
+  and adds or clears the `sdc_guard` entry, with no edit to the SDC file.
+- **Configured tops decide what is top-level (#295).** A guard's `ports`
+  object, a `get_ports` check (`sdc_port`, `sdc_port_waiver`) and the
+  CLOCKED_BY upgrade count a port as top-level when it belongs to a
+  configured `[build].top` or to a unit nothing instantiates. The
+  configured tops are part of the build options, so changing `[build].top`
+  makes `update` fall back to a full rebuild. An HDL edit that instantiates
+  a unit nothing instantiated before (a testbench wrapping the design), or
+  removes the last instance of one, changes which units are top-level, and
+  the next `update` decides the guards and port checks with that.
+- **Per-instance expansion of SDC objects (#279, #296).** Whether an SDC
+  clock, `set_false_path` or net-tying `set_case_analysis` object with an
+  instance path (`[get_pins u0/u_mmcm/CLKOUT0]`) expands its module per
+  instance is decided from the current hierarchy. Adding a third instance,
+  or instantiating the module elsewhere, changes which copies are
+  constrained and which stay listed. An object under a failed guard expands
+  nothing.
+- **Package tasks (#284).** A synchronizer written as a package task in
+  another file is inlined into its callers in pass 1. When `update` sees
+  that a package task's body (`inline_source`) changed, it re-parses the
+  clean files whose clocked processes call it too (reported as `calls
+  package task <pkg.task>`). If that adds nothing to re-parse, it falls
+  back to a full rebuild.
+- **Generated-clock chains across SDC files (#311).** The clocks
+  `get_clocks -include_generated_clocks` adds are found by following
+  `create_generated_clock` chains through every SDC file of the build.
+  Editing one file (a `-source` or `-master_clock` in `clocks.sdc`), or the
+  HDL net a `-source` names, changes what a `-group` in another file covers,
+  and can add or clear `sdc_generated_clock` entries.
+- **Register-name objects re-resolve on HDL edits (#316).** A
+  `set_false_path` `-from` / `-to` `get_cells a_q_reg` or `get_pins
+  a_q_reg/D` names the net `a_q` only when no instance is called `a_q_reg`
+  (checked when the reference is re-resolved) and a clocked process drives
+  `a_q` (checked by the analysis). Turning `a_q` into a flop, renaming it or
+  adding an instance `a_q_reg` in an HDL file flips the waiver, and the
+  object's `set_false_path` entry, on the next `update`.
+- **The half false path warning is said after linking (#307).** A
+  `set_false_path` with only `-setup` / `-hold`, `-rise` / `-fall` or a
+  one-edge object is checked against the false paths of every SDC file of
+  the build, by any name of the same net. Removing the matching half in
+  `b.sdc`, or naming it by another name, adds or clears the
+  `sdc_half_false_path` entry and the build warning for a command in
+  `a.sdc`, which was not edited.
+- **Undecided joint false paths (#314).** Whether `-from` / `-through` /
+  `-to` options can be matched together depends on the RTL: a crossing
+  stays listed with a `sdc_undecided_false_path` entry while the `-to` (or
+  `-from`) net is one of several nets its register process drives. An HDL
+  edit that gives the process a single net makes the command decided (the
+  crossing is waived and the entry goes away), and the reverse edit brings
+  the entry back.
+
+A `[cdc] static`, `same_clock` or `async_groups` change with no file edit
+re-runs only the summaries, from the database (see
+[analyses](analyses.md)).
+
 ## `detect-changes`
 
 ```bash

@@ -26,6 +26,67 @@ The `query`, `lint`, and `metrics` reporting commands take `--json` for
 scripting. `visualize` and `export` write files instead (`export --format
 graphml|gexf|json`).
 
+## SDC/XDC support at a glance
+
+The CDC report and the RDC view read the build's `.sdc` / `.xdc` files. A
+constraint has one of four effects on a crossing:
+
+- **suppress**: the crossing is `declared_safe`, moves to `cdc_suppressed`
+  and is counted in `cdc_suppressed_count` (an RDC entry in
+  `rdc_suppressed_count`);
+- **declared_async**: a synchronized crossing is suppressed, and an
+  unsynchronized one stays listed and counted, with `declared_async: true`.
+  An RDC entry is never suppressed this way, only marked;
+- **tie**: the net hands no domain on (`static_suppressed_count`,
+  `rdc_static_suppressed_count`);
+- **same clock**: the two clocks are one domain (`same_clock_suppressed_count`,
+  `rdc_same_clock_suppressed_count`).
+
+| SDC command or form | Effect on CDC / RDC | Details |
+|---|---|---|
+| `create_clock` on `get_ports` / `get_pins` / `get_nets`, a black-box pin, or an instance path | Names an SDC clock for the commands below and upgrades CLOCKED_BY evidence; suppresses nothing itself | [objects](#sdc-objects), [instance paths](#sdc-instance-paths), [expansion](#sdc-instance-expansion) |
+| `create_generated_clock` with `-divide_by 1` / `-multiply_by 1` or `-combinational` | same clock as its `-source` | [same clock](#same-clock) |
+| `create_generated_clock`, any other ratio | Its own domain; a master for `get_clocks -include_generated_clocks` (`-master_clock`, else `-source`, chained across SDC files) | [generated clocks](#sdc-generated-clocks) |
+| `set_clock_groups -asynchronous` / `-logically_exclusive` / `-physically_exclusive` (also the bare form: every clock) | declared_async; `[cdc] async_groups = "all"` makes it suppress | [clock groups](#sdc-async-groups) |
+| `set_false_path` naming only clocks: `-from` and `-to`, or one side only (the other side is every SDC clock) | declared_async, as clock groups | [clock groups](#sdc-async-groups) |
+| `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `get_pins a_q_reg/D`) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
+| `set_false_path` with several options including a net | suppress only the crossings that match every option together | [false paths](#sdc-async-groups) |
+| `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
+| `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
+| `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
+| Tcl `set`, `lappend`, `foreach` / `if` over known values, `{*}` and `[list ...]` | Evaluated; a command with an argument that cannot be evaluated is not read, with a warning | [control flow](#sdc-control-flow), [lists](#sdc-tcl-lists) |
+| `if {[llength [get_ports -quiet p]] > 0}`, absence tests, `else`, `\|\|`, `get_nets` / `get_pins` / `get_cells`, `foreach v [get_ports -quiet p]` | The guarded commands are read under a guard that the analysis decides from the design | [guards](#sdc-guards), [wider](#sdc-wider-guards), [foreach](#sdc-foreach-guards) |
+| Query flags `-quiet`, `-verbose`, `-hierarchical` / `-hier`, `-nocase`; `-include_generated_clocks` | Not object names: the first four are dropped, and `-include_generated_clocks` adds the generated clocks. Any other flag (`-filter`, `-regexp`, `-of_objects`, ...): the command is not read, with a warning | [query flags](#sdc-query-flags) |
+
+What the analysis cannot apply is never dropped silently. Each name or
+command that does nothing, or does less than it seems to, is a build
+`warning:`, a `query cdc` / `query rdc` note and an entry of the
+`clock_domains` payload's `unmatched_names` (at most 10 listed,
+`unmatched_name_count` exact), sorted by `source` in this order, then by
+name, except that the `sdc_undecided_false_path` entries, found while the
+crossings are matched, are appended after all the others:
+
+| `source` | What it is | Keys |
+|---|---|---|
+| `static` | A `[cdc] static` pattern that ties no net | — |
+| `same_clock` | A `[cdc] same_clock` member that matches no net | `group` |
+| `set_case_analysis` | An SDC case-analysis object that ties no net | `file`, `line` |
+| `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net | `group` |
+| `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net | `clock`, `file`, `line` |
+| `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
+| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock | `file`, `line` |
+| `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
+| `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
+| `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
+| `sdc_undecided_false_path` | A false path with several options that the graph cannot match to a crossing, which stays listed | `name`, `file`, `line` |
+| `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
+
+A bare name that matches nets only outside the top-level units also
+carries `declared_in`. See [names that match no net](#unmatched-names) and
+the sections linked above. Every one of these decisions is made when the
+summaries are computed, so `update` gives what `build` gives after an HDL
+or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc)).
+
 ## Caveats — reports, not gates
 
 - **CDC findings are *suspects*, not violations** — an SDC `set_false_path`
@@ -39,7 +100,7 @@ graphml|gexf|json`).
   source, is not listed (#248, #250, counted in
   `same_clock_suppressed_count`, see below); everything else is worth
   reviewing.
-- **Asynchronous clock groups keep unsynchronized crossings listed (#276).**
+- <a id="sdc-async-groups"></a>**Asynchronous clock groups keep unsynchronized crossings listed (#276).**
   To a timing tool, `set_clock_groups -asynchronous` (or
   `-logically_exclusive` / `-physically_exclusive`) and a clock-to-clock
   `set_false_path -from [get_clocks a] -to [get_clocks b]` mean "do not time
@@ -158,7 +219,7 @@ graphml|gexf|json`).
   `update` recomputes the summaries when only it changes, the SQL fallback
   reads it, and `merge` carries it (the sources' mode when they agree, else
   `"synchronized"` with a warning; `merge --config` sets it).
-- **SDC objects reach only the instances their path names (#262).** A
+- <a id="sdc-instance-paths"></a>**SDC objects reach only the instances their path names (#262).** A
   module instantiated on several clocks is analysed once per instance path
   (#180), so one of its nets stands for several copies. A `set_false_path`
   endpoint (`-from [get_pins u0/src_q]`), or a clock defined on a pin
@@ -172,7 +233,7 @@ graphml|gexf|json`).
   to a sub-module's port by name), declares nothing. A glob path
   (`u*/src_q`) covers every copy it matches; a net with a single copy (a
   top-level port, a module instantiated once) keeps its verdict.
-- **An SDC path naming one instance expands its module (#279).** A module
+- <a id="sdc-instance-expansion"></a>**An SDC path naming one instance expands its module (#279).** A module
   that makes its own clocks (an MMCM black box, a PLL or divider model, a
   generated clock net) and is instantiated twice has no clock port bound to
   different actuals, so #180 alone analyses it once for both instances. An
@@ -295,7 +356,7 @@ graphml|gexf|json`).
   else is listed). On the validation SoC it is 32 in both modes, all
   `pll_clk_w` read by the RNM PLL model: the false crossings the cap exists
   for.
-- **Quasi-static controls tied by SDC case analysis hand no domain on
+- <a id="sdc-case-analysis"></a>**Quasi-static controls tied by SDC case analysis hand no domain on
   (#222).** A DFT scan-mode bit launched by a TCK register and fanned out
   into functional logic makes every net that logic feeds a crossing, though
   the control never toggles in mission mode. An SDC
@@ -375,7 +436,7 @@ graphml|gexf|json`).
   operand `~s` (sized to the other operand before it is inverted), constants
   carried through logic (a net an AND makes 0 is not itself a tie), a
   `casez`/`casex`, and a select that is a bit of a bus.
-- **Reset-domain crossings are a separate view (#225), not CDC suspects.**
+- <a id="reset-domain-crossings"></a>**Reset-domain crossings are a separate view (#225), not CDC suspects.**
   `query rdc` (and the `rdc_*` keys of the `clock_domains` payload) walks
   each **asynchronous** reset back through combinational logic of any depth
   — a PLL lock ANDed in, a scan reset mux, synchronized resets ANDed
@@ -628,7 +689,7 @@ graphml|gexf|json`).
     gated clock is named in `domains`. `query clock-domains` prints a
     `gated:` line per member. An IR built before #216 has no gate facts, so the
     gated clock stays its own domain (crossings reported) until a rebuild.
-- **Clocks declared one domain (#248).** A clock mux, a PLL output or a
+- <a id="same-clock"></a>**Clocks declared one domain (#248).** A clock mux, a PLL output or a
   generate branch that passes a clock through is its own domain (see above),
   even in a build where it is the very same net: on the validation SoC, in
   the default `PLL_IMPL = "STUB"` build, `core_clk` is `clk_i` through the
@@ -701,7 +762,7 @@ graphml|gexf|json`).
   edit reaches `update` like any other, and a payload with configured
   groups only is as before.
 
-  **A name that matches no net is reported (#254).** A `[cdc] static`
+  <a id="unmatched-names"></a>**A name that matches no net is reported (#254).** A `[cdc] static`
   pattern, a `[cdc] same_clock` member, an SDC `set_case_analysis 0|1`
   object or an object of a #250 generated clock (`-source`, or its own
   object) that resolves to no net does nothing, which looked the same as a
@@ -737,7 +798,7 @@ graphml|gexf|json`).
   the warning reads `SDC clock 'div_clk' object 'u_nodiv/clk_o'
   (clocks.sdc:7) matches no net`. An object a same-clock group already
   names (#250 or `[cdc] same_clock`) is named once, under that group.
-- **SDC objects on black boxes, sub-module ports and other tops (#271,
+- <a id="sdc-objects"></a>**SDC objects on black boxes, sub-module ports and other tops (#271,
   #269).** A pin of a cell whose module the corpus does not parse (a
   vendor primitive such as `MMCME2_BASE`, or any black box) declares no
   net, but the instance's connection list says which net it is bound to:
@@ -832,7 +893,7 @@ graphml|gexf|json`).
   launched by `dq`'s own clock, a path a timing tool still times; so the
   crossing stays listed; clock groups or a clock-to-clock false path
   declare it.
-- **SDC inside Tcl control flow (#264).** Constraint files are Tcl; the
+- <a id="sdc-control-flow"></a>**SDC inside Tcl control flow (#264).** Constraint files are Tcl; the
   SDC pass 1 runs literal `set`, and since #264 also `foreach` over a
   braced list, a `[list ...]`, or a variable holding one (`set pins [list
   u_dft/scan_mode_o]; foreach x $pins { set_case_analysis 0 [get_pins $x]
@@ -852,7 +913,7 @@ graphml|gexf|json`).
   guessed either. Before #264, a one-line body was skipped silently and
   the lines of a multi-line body were read as top-level commands, with
   their loop variable unset and both `if` branches at once.
-- **Object query flags (#309).** The options of a `get_ports` /
+- <a id="sdc-query-flags"></a>**Object query flags (#309).** The options of a `get_ports` /
   `get_pins` / `get_nets` / `get_cells` / `get_clocks` query are not
   object names. `-quiet`, `-verbose`, `-hierarchical` (`-hier`),
   `-nocase` and `-include_generated_clocks` are dropped, wherever the query appears (a clock's objects
@@ -871,7 +932,7 @@ graphml|gexf|json`).
   `a_q`: `-quiet` was stored, listed in `unmatched_names` and warned as
   a net that matches nothing (and named an unnamed clock), and a
   `-filter` value was read as a name.
-- **`get_clocks -include_generated_clocks` (#311).** `set_clock_groups
+- <a id="sdc-generated-clocks"></a>**`get_clocks -include_generated_clocks` (#311).** `set_clock_groups
   -asynchronous -group [get_clocks -include_generated_clocks clk_a] -group
   [get_clocks clk_b]`, the usual XDC idiom, groups `clk_a` and every clock
   generated from it, directly or through a chain of generated clocks,
@@ -906,7 +967,7 @@ graphml|gexf|json`).
   -include_generated_clocks does not add it`. Before #311 (and under
   #309) only the named clocks were read, so `cdiv` (generated from
   `clk_a`) → `clk_b` crossings were not declared.
-- **`{*}` and `[list ...]` in SDC arguments (#270).** `set g {}; foreach
+- <a id="sdc-tcl-lists"></a>**`{*}` and `[list ...]` in SDC arguments (#270).** `set g {}; foreach
   c {a b} { lappend g -group [get_clocks $c] }; set_clock_groups
   -asynchronous {*}$g` splices the list into the command, as Tcl does, so
   it declares `a` and `b` asynchronous. Before #270 it read as the bare
@@ -969,7 +1030,7 @@ graphml|gexf|json`).
   not evaluated may add; their clocks are not declared`. With fewer
   than two sure groups, or anywhere other than `set_clock_groups`, such
   a list is unknown.
-- **SDC commands under a port-existence guard (#283).** An SDC file
+- <a id="sdc-guards"></a>**SDC commands under a port-existence guard (#283).** An SDC file
   guards an optional port so that one file serves several netlists:
 
   ```tcl
@@ -1009,7 +1070,7 @@ graphml|gexf|json`).
   declares nothing, never the bare form). A variable the body changes is
   forgotten after it. A glob or a non-literal name, `all_*`, `-filter`
   and any other object query stay unknown and keep the warning.
-- **Wider existence guards (#295).** These forms are read the same way,
+- <a id="sdc-wider-guards"></a>**Wider existence guards (#295).** These forms are read the same way,
   each guarded command carrying its guard, decided at analysis time:
 
   | Form | Guard |
@@ -1031,7 +1092,7 @@ graphml|gexf|json`).
   confidence upgrade (#223) decides the guards with the configured tops
   (`[build].top`), as the payload does; before #295 it counted only a
   unit nothing instantiates as top-level.
-- **`foreach` loops over one object as existence guards (#304).**
+- <a id="sdc-foreach-guards"></a>**`foreach` loops over one object as existence guards (#304).**
   `foreach VAR [get_ports -quiet NAME] { BODY }` (or `get_cells` /
   `get_nets` / `get_pins`, `-quiet` or not, one literal name or a known
   `$var`; or `get_clocks` of a clock this file created under a guard)
