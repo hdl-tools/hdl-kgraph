@@ -52,7 +52,10 @@ hdl-kgraph watch ./rtl             # debounced update on every save burst
 
 `watch` needs the `watchdog` extra (`pip install 'hdl-kgraph[watch]'`) and
 survives failing updates (a file deleted mid-update is reported, watching
-continues).
+continues). It prints the `warning:` lines `update` prints (#264: config
+warnings, names that match no net), each once: an update whose warning is
+unchanged does not repeat it, and a warning that goes away and comes back
+is printed again.
 
 ## `detect-changes`
 

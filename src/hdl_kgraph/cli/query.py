@@ -186,8 +186,8 @@ def _cdc_same_clock_note(payload: dict) -> str:
 
 def _cdc_unmatched_note(payload: dict) -> str:
     """One line naming the ``[cdc] static`` / ``same_clock`` names and SDC
-    case-analysis / generated-clock objects that match no net (#254), else
-    ``""``."""
+    case-analysis / generated-clock (#254) and clock (#264) objects that
+    match no net, else ``""``."""
     rows = payload.get("unmatched_names", [])
     if not rows:
         return ""
@@ -198,7 +198,12 @@ def _cdc_unmatched_note(payload: dict) -> str:
         "sdc_same_clock": "SDC generated clock",
     }
     named = ", ".join(
-        f"{r['name']} ({label.get(r['source'], r['source'])}"
+        f"{r['name']} ("
+        + (
+            f"SDC clock {r.get('clock')}"
+            if r["source"] == "sdc_clock"
+            else label.get(r["source"], r["source"])
+        )
         + (f", {r['file']}:{r['line']}" if r.get("file") else "")
         + ")"
         for r in rows

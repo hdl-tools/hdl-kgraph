@@ -972,6 +972,19 @@ def _case_decls(conn: sqlite3.Connection) -> list[clocks.CaseDecl]:
     )
 
 
+def _clock_decls(conn: sqlite3.Connection) -> list[clocks.ClockDecl]:
+    """The net objects SDC clocks are defined on (#264), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_clock_decls`."""
+    return clocks.clock_decls(
+        (str(name), json.loads(attrs_json) if attrs_json else {}, str(file or ""), int(line))
+        for name, attrs_json, file, line in conn.execute(
+            "SELECT name, attrs, file, line_start FROM nodes WHERE kind = ? "
+            "AND json_extract(attrs, '$.objects') IS NOT NULL",
+            (NodeKind.CLOCK.value,),
+        ).fetchall()
+    )
+
+
 def _sdc_same_clock(conn: sqlite3.Connection) -> clocks.SameClock:
     """The groups SDC generated clocks declare (#250), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_sdc_same_clock`."""
@@ -1098,8 +1111,16 @@ def _cdc_suspects(
         if groups or sdc_groups
         else {}
     )
+    clock_misses = clocks.clock_object_misses(
+        _clock_decls(conn),
+        [*groups, *sdc_groups],
+        _sql_nets_named(conn),
+        lambda: _SqlHierarchy(conn),
+        names.name,
+        tops,
+    )
     index.unmatched = clocks.unmatched_names(
-        static or [], _case_decls(conn), matched, groups, sdc_groups, misses
+        static or [], _case_decls(conn), matched, groups, sdc_groups, misses, clock_misses
     )
 
     def declared_safe(sig: str, root: str, reader_root: str) -> bool:

@@ -113,12 +113,14 @@ def test_the_parser_keeps_the_source_and_the_waveform_options() -> None:
         "generated": True,
         "divide_by": "1",
         "sources": ["clk_i"],
+        "objects": ["u_mux/clk_o"],
     }
     assert attrs["b"] == {
         "generated": True,
         "master_source": "u_b/clk0_i",  # a bare name, as before #250
         "sources": ["u_b/clk0_i"],
         "combinational": True,
+        "objects": ["u_b/clk_o"],
     }
     assert attrs["c"] == {
         "generated": True,
@@ -128,9 +130,10 @@ def test_the_parser_keeps_the_source_and_the_waveform_options() -> None:
         "edges": "{1 3 5}",
         "edge_shift": "{0 0 0}",
         "duty_cycle": "50",
+        "objects": ["u_c/clk_o"],
     }
-    # A plain clock stores what it did before.
-    assert attrs["d"] == {"period": "10"}
+    # A plain clock adds only its own objects (#264).
+    assert attrs["d"] == {"period": "10", "objects": ["clk_i"]}
 
 
 def test_an_option_value_is_never_the_clock_object() -> None:

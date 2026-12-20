@@ -248,6 +248,12 @@ _FIXTURE_SETS = [
     # and the same file with the names fixed.
     ["cdc_unmatched/unmatched.sv", "cdc_unmatched/unmatched_typo.sdc"],
     ["cdc_unmatched/unmatched.sv", "cdc_unmatched/unmatched_ok.sdc"],
+    # #264: SDC clocks whose own objects match no net (a port typo, a
+    # dividing generated clock on a missing instance); set_case_analysis in
+    # a Tcl loop, and behind a condition on an object query.
+    ["sdc_same_clock/sdc_same_clock.sv", "warning_gaps/clock_typo.sdc"],
+    ["case_analysis/case_scan.sv", "warning_gaps/case_loop.sdc"],
+    ["case_analysis/case_scan.sv", "warning_gaps/case_query.sdc"],
     # #252: reset synchronizers renamed by a plain assign (and the negatives:
     # a second driver, a renamed input port, a single stage), alone and next
     # to the #225 synchronizers and the #238 synchronous resets.
