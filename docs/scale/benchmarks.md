@@ -2505,6 +2505,23 @@ Per task, median of 4 repetitions:
   graph tokens (grep 22 160). The run without the SDC was not re-measured:
   it has no `unmatched_names` source this change touches.
 
+  **A joint false path's `-to` port is not the flop behind it (#324).**
+  Same build and benchmark, without and with the sky130 SDC at the root of
+  a scratch copy, no defines and `-D SYNTHESIS`; "main" is 7849f04. The
+  sky130 SDC's three false paths with several options are `-hold` only:
+  two in `proc` bodies (not read) and `-from [get_ports clk_i] -to
+  [all_outputs]` (`all_outputs` is not read, so it has no `-to` port), and
+  its `-to [get_ports ...]` waivers are single-option, so no command takes
+  the changed branch: all four `clock_domains` payloads are byte-identical
+  to main's (`cmp`). 1 191 / 312 · 771 / 212 suspects / unsynchronized
+  without the SDC, 463 / 288 · 295 / 196 with it; `rdc_count` 15 · 15
+  (34 suppressed with the SDC); `unmatched_name_count` 3 · 3 with the SDC
+  (`rst_n_i`, `scan_mode_i` waivers, `clk_i` half); clock-domains row
+  19 496 · 18 649 graph tokens without the SDC, 30 563 · 29 501 with it
+  (grep 22 160). `ext_irq`, `timer_irq` and `soft_rst_q` (also in the RDC
+  list) are listed in all four runs; `sw_rst_n` and `dft_scan_mode` are
+  listed without the SDC and suppressed with it, as on main.
+
   **`merge` links with the configured tops (#331).** The SoC built
   without the SDC, with the sky130 SDC at the root of a scratch copy, and
   with that SDC plus `[build] top = ["soc_top"]` (no defines), then each
