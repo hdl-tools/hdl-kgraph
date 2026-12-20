@@ -11,6 +11,23 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Warnings that never reached the user (#264).** `watch` now prints the
+  build warnings `update` prints (config warnings, names that match no
+  net), each once while it stays the same. Every SDC clock's own objects
+  are checked like the #250 ones: a `create_clock` on a port typo, or a
+  `-divide_by 2` generated clock on a missing instance, is a `sdc_clock`
+  entry of `unmatched_names` (with `clock`, `file`, `line`) and a
+  `warning:` line, where it was silent. The SDC pass 1 evaluates simple
+  Tcl `foreach` (over a braced list, a `[list ...]` or a variable) and
+  `if` (literals, variables, `[llength ...]`), so `foreach x $pins {
+  set_case_analysis 0 [get_pins $x] }` ties the net; constraint commands
+  in control flow it cannot evaluate (a condition on an object query, a
+  `while`, a `proc`) are counted and warned about once per file, with
+  the preprocessor warnings. Multi-line braced commands are read whole.
+  No schema bump. On the validation SoC every summary payload is
+  byte-identical to main's in both modes; the one new warning is
+  `fpga/nexys_video/nexys_video_cdc.xdc: 3 SDC constraint command(s)
+  inside Tcl control flow not evaluated (line 46, 58, 85)`.
 - **Names that match no net are reported (#254).** A `[cdc] static`
   pattern, a `[cdc] same_clock` member, an SDC `set_case_analysis` object
   or a `-source` / own object of a same-clock SDC generated clock (#250)

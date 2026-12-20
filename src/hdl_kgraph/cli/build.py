@@ -27,6 +27,22 @@ from hdl_kgraph.pipeline import (
 )
 
 
+class WatchWarnings:
+    """The build warnings ``watch`` prints (#264): those of each update, as
+    ``update`` prints them, except that a warning the previous update already
+    printed is not repeated. A warning that goes away and comes back is
+    printed again."""
+
+    def __init__(self) -> None:
+        self._shown: set[str] = set()
+
+    def fresh(self, warnings: list[str]) -> list[str]:
+        """The *warnings* of one update not printed by the update before it."""
+        out = [w for w in dict.fromkeys(warnings) if w not in self._shown]
+        self._shown = set(warnings)
+        return out
+
+
 def _echo_build_report(report: BuildReport, verbose: bool = False) -> None:
     for warning in report.warnings:
         click.echo(f"warning: {warning}", err=True)
@@ -364,12 +380,15 @@ def watch(
     options.allow_outside_root = allow_outside_root
 
     renderer = _ProgressRenderer()
+    warnings = WatchWarnings()
 
     def on_report(report: UpdateReport) -> None:
         renderer.finish()
         if report.up_to_date or report.build is None:
             click.echo(f"up to date ({report.elapsed_s:.2f}s)")
             return
+        for warning in warnings.fresh(report.build.warnings):
+            click.echo(f"warning: {warning}", err=True)
         if report.full_rebuild_reason is not None:
             click.echo(
                 f"full rebuild ({report.full_rebuild_reason}): "

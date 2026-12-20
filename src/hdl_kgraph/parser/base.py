@@ -294,6 +294,11 @@ class FileIR:
     # MAX_PARSE_ERRORS errors (so `build -v`/`status --errors` can point at
     # the offending source, not just count it).
     parse_errors: list[str] = field(default_factory=list)
+    # Pass-1 warnings of a file with no preprocessor (an SDC/XDC file whose
+    # constraint commands inside Tcl control flow were not evaluated, #264).
+    # Reported like preprocessor warnings and stored on the file's row, not
+    # in the IR encoding (a reused unit carries its row's warnings forward).
+    warnings: list[str] = field(default_factory=list, compare=False)
 
     def record_parse_error(self, message: str) -> None:
         """Count one parse error, keeping the first MAX_PARSE_ERRORS details."""

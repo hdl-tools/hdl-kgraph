@@ -263,6 +263,22 @@ follow every `.sdc` edit `update` re-parses. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put; one full `build` picks the facts up for the
 constraint files `update` does not touch.
 
+### SDC clock objects and Tcl control flow need no bump (#264)
+
+#264 makes the SDC pass 1 keep a clock's own net objects on its CLOCK node
+(`objects`, present only when it has some), evaluate simple `foreach` /
+`if`, and count the constraint commands inside other control flow. No
+table, column, node or edge kind, or IR encoding changed: `objects` is an
+optional attr, and the control-flow warning is a `FileIR.warnings` entry
+(not encoded) stored in the `files` row's `warnings`, like a preprocessor
+warning, so a reused unit carries it forward. An older IR blob lacks
+`objects`, and its clocks are then not checked — the pre-#264 behaviour,
+which names nothing. Constraint node ids can change for an `.sdc` file
+with a multi-line braced command or a `;` in a comment (the command index
+in the id counts commands as Tcl does now); `update` re-parses what
+changed and a one-off `build` refreshes the rest. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
 ### Reset-domain crossings need no bump (#225)
 
 #225 adds optional keys to the stored `clock_domains` summary, appended
