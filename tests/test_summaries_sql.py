@@ -271,6 +271,13 @@ _FIXTURE_SETS = [
     ["sdc_objects/sub_port.sv", "sdc_objects/sub_port.sdc"],
     ["sdc_objects/sub_port_two.sv", "sdc_objects/sub_port.sdc"],
     ["sdc_objects/board.sv", "sdc_objects/board.xdc", "sdc_objects/input_false_path.sv"],
+    # #282: set_case_analysis / set_false_path objects on black-box pins
+    # (plain identifier actuals resolve, expression actuals do not), CDC and RDC.
+    ["sdc_black_box_objects/mux.sv", "sdc_black_box_objects/case_pin.sdc"],
+    ["sdc_black_box_objects/expr.sv", "sdc_black_box_objects/case_pin.sdc"],
+    ["sdc_black_box_objects/through.sv", "sdc_black_box_objects/through.sdc"],
+    ["sdc_black_box_objects/through_expr.sv", "sdc_black_box_objects/through.sdc"],
+    ["sdc_black_box_objects/rdc.sv", "sdc_black_box_objects/rdc.sdc"],
     # #252: reset synchronizers renamed by a plain assign (and the negatives:
     # a second driver, a renamed input port, a single stage), alone and next
     # to the #225 synchronizers and the #238 synchronous resets.
