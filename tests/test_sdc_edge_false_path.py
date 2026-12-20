@@ -217,7 +217,7 @@ def test_rdc_one_edge_reset_false_path(tmp_path: Path) -> None:
     assert both["rdc_suppressed_count"] == 1
 
 
-def test_parser_stores_one_edge_objects_and_warns() -> None:
+def test_parser_stores_one_edge_objects() -> None:
     ir = SdcParser().parse(
         Path("c.sdc"),
         "set_false_path -rise_to [get_ports x]\n"
@@ -242,14 +242,8 @@ def test_parser_stores_one_edge_objects_and_warns() -> None:
         r.target_name for r in ir.unresolved_refs if (r.attrs or {}).get("role") == "through"
     ]
     assert through == ["n"]
-    # Only the multicycle path is no false path; line 1 is covered by the
-    # plain -to of line 4 (#305), so only line 3 warns.
-    assert ir.warnings == [
-        "c.sdc: 1 set_false_path command(s) with only one of -setup/-hold or -rise/-fall, "
-        "or with an object named only by -rise_* or only by -fall_* options (line 3); "
-        "the other check, transition or edge is still timed, so they waive no crossing "
-        "(false paths on the same objects that together cover both do)"
-    ]
+    # Half and one-edge false paths are said after linking (#307).
+    assert ir.warnings == []
 
 
 def test_object_edges_and_cover() -> None:

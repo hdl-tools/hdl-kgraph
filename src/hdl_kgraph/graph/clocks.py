@@ -2822,19 +2822,28 @@ class EdgeCover(Generic[_CoverKey]):
     one named only by ``-rise_*`` or only by ``-fall_*`` options does not,
     nor one with only ``-setup`` / ``-hold`` or only ``-rise`` / ``-fall``
     (#305), unless others on the same keys cover the rest. Shared by both
-    builders and the pass-1 warning."""
+    builders. Each key is also recorded under the false path that named it
+    (*owner*, its constraint id), for :func:`uncovered_false_paths` (#307)."""
 
     def __init__(self) -> None:
         self._full: set[_CoverKey] = set()
         self._partial: dict[_CoverKey, set[EdgePattern]] = defaultdict(set)
+        self._owned: dict[str, set[_CoverKey]] = defaultdict(set)
 
-    def add(self, keys: Iterable[_CoverKey], pattern: EdgePattern) -> None:
-        """Record that a false path covering *pattern* names *keys*."""
+    def add(self, keys: Iterable[_CoverKey], pattern: EdgePattern, owner: str = "") -> None:
+        """Record that a false path (*owner*) covering *pattern* names *keys*."""
+        keys = set(keys)
+        if owner:
+            self._owned[owner] |= keys
         if pattern == FULL_EDGES:
             self._full.update(keys)
         else:
             for key in keys:
                 self._partial[key].add(pattern)
+
+    def owned(self, owner: str) -> set[_CoverKey]:
+        """The keys the false path *owner* named."""
+        return self._owned.get(owner, set())
 
     def patterns(self, key: _CoverKey) -> set[EdgePattern]:
         """The patterns recorded for *key* (#314)."""
@@ -2851,10 +2860,48 @@ class EdgeCover(Generic[_CoverKey]):
         }
 
 
+def half_false_path(attrs: Mapping[str, Any]) -> bool:
+    """True for TIMING_CONSTRAINT *attrs* of a ``set_false_path`` that alone
+    covers only part of what a plain one does (#280, #297, #305): only
+    ``-setup`` or ``-hold``, only ``-rise`` or ``-fall``, or an object named
+    for a role only by ``-rise_*`` or only by ``-fall_*`` options."""
+    if attrs.get("set_type") != "false_path":
+        return False
+    if attrs.get("check") or attrs.get("transition"):
+        return True
+    return any(
+        object_edges(attrs, role, str(pattern)) != BOTH_EDGES
+        for role in FALSE_PATH_ROLES
+        for pattern in attrs.get(role) or ()
+    )
+
+
+def uncovered_false_paths(
+    halves: Iterable[str],
+    covers: Iterable[tuple[EdgeCover[Any], set[Any]]],
+) -> set[str]:
+    """The false paths of *halves* (:func:`half_false_path` constraint ids)
+    that some key they name stays timed for (#307): per ``(cover,
+    covered)`` of *covers*, a net root or clock-root pair a half names that
+    the false paths of all SDC files, by any name of the same net, do not
+    together cover (:meth:`EdgeCover.covered`). A half that names no key
+    (every object matches nothing, or only cells) is not one: a plain false
+    path on it would waive nothing either, and an object that matches no
+    net is said on its own (#281)."""
+    pairs = list(covers)
+    out: set[str] = set()
+    for tc_id in halves:
+        owned = [(cover.owned(tc_id), covered) for cover, covered in pairs]
+        if any(keys for keys, _c in owned) and any(not keys <= cov for keys, cov in owned):
+            out.add(tc_id)
+    return out
+
+
 def add_false_path_pairs(
     cover: EdgeCover[tuple[str, str]],
     attrs: Mapping[str, Any],
     clock_objects: Iterable[tuple[str, str, set[str]]],
+    owner: str = "",
 ) -> None:
     """Record in *cover* the directional clock-root pairs of a clock-to-clock
     false path with *attrs*, from its clock objects ``(role, pattern,
@@ -2869,7 +2916,7 @@ def add_false_path_pairs(
             if t_role == "from":
                 continue
             pattern = edge_pattern(attrs, (f_role, f_pat), (t_role, t_pat))
-            cover.add(((a, b) for a in f_roots for b in t_roots), pattern)
+            cover.add(((a, b) for a in f_roots for b in t_roots), pattern, owner)
 
 
 def black_box_false_path_objects(
@@ -3040,13 +3087,43 @@ class FalsePaths:
     ``-from``, its net every ``-through`` and its capture the ``-to``
     (:class:`JointFalsePath`); when the graph cannot tell (a register
     process that drives several nets, only some named), the crossing stays
-    listed and the command is noted (``undecided``)."""
+    listed and the command is noted (``undecided``).
+
+    A half false path (:func:`half_false_path`, #307) of the first two kinds
+    is judged by its keys (:func:`uncovered_false_paths`, :meth:`covered`);
+    a joint one by the crossings it matches: it stays timed when one of them
+    is not waived (:attr:`open_halves`)."""
 
     def __init__(self) -> None:
         self.pair_cover: EdgeCover[tuple[str, str]] = EdgeCover()
         self.root_cover: EdgeCover[str] = EdgeCover()
         self.joint: list[JointFalsePath] = []
         self._by_key: dict[str, list[JointFalsePath]] = defaultdict(list)
+        #: The half false paths that are not joint (#307).
+        self.halves: list[str] = []
+        #: The joint half false paths (#307, #314).
+        self.joint_halves: set[str] = set()
+        #: The joint half false paths that match a crossing :meth:`waives`
+        #: found not waived: they stay timed for it (#307, #314).
+        self.open_halves: set[str] = set()
+        #: The crossing nets :meth:`waives` judged past the single-option
+        #: cover, and those of them some crossing on which it did not waive.
+        self._seen: set[str] = set()
+        self._open: set[str] = set()
+        self._covered: tuple[set[tuple[str, str]], set[str]] = (set(), set())
+
+    def covered(self, uncovered: set[str] | None = None) -> tuple[set[tuple[str, str]], set[str]]:
+        """``(clock-root pairs, net roots)`` the clock-level and single-option
+        false paths waive (:meth:`EdgeCover.covered`); *uncovered*, when
+        given, collects their halves no other completes
+        (:func:`uncovered_false_paths`, #307)."""
+        pairs, roots = self.pair_cover.covered(), self.root_cover.covered()
+        self._covered = (pairs, roots)
+        if uncovered is not None:
+            uncovered |= uncovered_false_paths(
+                self.halves, [(self.pair_cover, pairs), (self.root_cover, roots)]
+            )
+        return pairs, roots
 
     def add(self, tc_id: str, attrs: Mapping[str, Any], objects: Iterable[FalsePathObject]) -> None:
         """Record the ``set_false_path`` *tc_id* with *attrs* and its resolved
@@ -3055,12 +3132,17 @@ class FalsePaths:
         clock_objects = [(role, pat, set(roots)) for role, pat, roots, clock in objs if clock]
         nets = [(role, pat, roots) for role, pat, roots, clock in objs if not clock]
         options = false_path_options(attrs)
+        half = half_false_path(attrs)
         if not nets or len(options) < 2:
             # Clock-to-clock (#276), or a net in one option (#297, #305).
             for role, pat, roots in nets:
-                self.root_cover.add(roots, edge_pattern(attrs, (role, pat)))
-            add_false_path_pairs(self.pair_cover, attrs, clock_objects)
+                self.root_cover.add(roots, edge_pattern(attrs, (role, pat)), tc_id)
+            add_false_path_pairs(self.pair_cover, attrs, clock_objects, tc_id)
+            if half:
+                self.halves.append(tc_id)
             return
+        if half:
+            self.joint_halves.add(tc_id)
         joint = JointFalsePath(
             tc_id,
             attrs,
@@ -3091,6 +3173,14 @@ class FalsePaths:
         match."""
         if ends.net in covered:
             return True
+        self._seen.add(ends.net)
+        if self._waives(ends, undecided):
+            return True
+        self._open.add(ends.net)
+        return False
+
+    def _waives(self, ends: CrossingEnds, undecided: set[str] | None) -> bool:
+        """:meth:`waives` past the single-option cover."""
         ends_keys = {ends.net, ends.launch_root, ends.capture_root}
         ends_keys |= ends.launch_nets | ends.capture_nets
         candidates = {j.tc_id: j for k in sorted(ends_keys) for j in self._by_key.get(k, ())}
@@ -3099,20 +3189,44 @@ class FalsePaths:
         sure = self.root_cover.patterns(ends.net)
         maybe: set[EdgePattern] = set()
         pending: list[str] = []
+        matched: list[str] = []
         for tc_id in sorted(candidates):
             state, pattern = candidates[tc_id].match(ends)
             if pattern is None:
                 continue
             if state == MATCH:
                 sure.add(pattern)
+                matched.append(tc_id)
             else:
                 maybe.add(pattern)
                 pending.append(tc_id)
         if sure and covers_both_edges(sure):
             return True
+        self.open_halves.update(t for t in matched if t in self.joint_halves)
         if undecided is not None and pending and covers_both_edges(sure | maybe):
             undecided.update(pending)
         return False
+
+    def settle(self, uncovered: Iterable[str]) -> set[str]:
+        """The half false paths that stay timed (#307), from those the
+        single-option and clock-level cover leaves open (*uncovered*,
+        :meth:`covered`), once :meth:`waives` has judged every crossing: a
+        single-option half whose open net roots had crossings, all waived
+        with the joint false paths (#314), is completed after all; a joint
+        half is open when a crossing it matches is not waived
+        (:attr:`open_halves`)."""
+        pairs, roots = self._covered
+        out = set(self.open_halves)
+        for tc_id in uncovered:
+            open_roots = self.root_cover.owned(tc_id) - roots
+            settled = (
+                bool(open_roots)
+                and self.pair_cover.owned(tc_id) <= pairs
+                and open_roots <= self._seen - self._open
+            )
+            if not settled:
+                out.add(tc_id)
+        return out
 
 
 class DeclaredSafe(NamedTuple):
@@ -3133,10 +3247,14 @@ def _declared_safe_crossings(
     view: AliasView,
     inactive: SdcInactive = NO_INACTIVE,
     drop: Container[tuple[str, str, str]] = (),
+    uncovered: set[str] | None = None,
 ) -> DeclaredSafe:
     """SDC-declared safe crossings (M10): ``(async clock-root pairs, directional
     false-path clock pairs, false-path net roots, the object false paths)``
-    (:class:`DeclaredSafe`).
+    (:class:`DeclaredSafe`). *uncovered*, when given, collects the half
+    false paths no other completes (:func:`uncovered_false_paths`, #307);
+    a joint one (#314) is judged per crossing instead
+    (:attr:`FalsePaths.open_halves`).
 
     ``set_clock_groups -asynchronous`` (or ``-logically_exclusive`` /
     ``-physically_exclusive``, #238) makes every cross-group clock-root pair
@@ -3212,7 +3330,7 @@ def _declared_safe_crossings(
                 roots = frozenset(objects.roots(net, BLACK_BOX_QUERY, pattern))
                 found.extend(black_box_false_path_objects(attrs, pattern, roots))
             paths.add(tc_id, attrs, found)
-    return DeclaredSafe(async_pairs, paths.pair_cover.covered(), paths.root_cover.covered(), paths)
+    return DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
 
 def sdc_verdict(
@@ -3813,6 +3931,21 @@ def false_path_misses(
     return sorted(out)
 
 
+def half_false_path_notes(
+    constraints: Iterable[ConstraintRow], uncovered: Container[str]
+) -> list[tuple[str, str, int]]:
+    """The half false paths of *constraints* that stay timed (*uncovered*,
+    :func:`uncovered_false_paths`, #307), each ``(objects, file, line)``:
+    *objects* its object patterns in role order (``from``, ``through``,
+    ``to``), space-separated. Shared by both builders."""
+    out: list[tuple[str, str, int]] = []
+    for tc_id, attrs, file, line in constraints:
+        if tc_id in uncovered:
+            named = [str(p) for role in FALSE_PATH_ROLES for p in attrs.get(role) or ()]
+            out.append((" ".join(dict.fromkeys(named)), file, line))
+    return sorted(out)
+
+
 def case_misses(decls: Iterable[CaseDecl], matched: Container[tuple[str, str]]) -> set[ClockDecl]:
     """The ``set_case_analysis`` objects (*decls*) that kept no net in
     :func:`case_analysis_ties` (*matched*), shaped like the decls of
@@ -3863,6 +3996,7 @@ UNMATCHED_SOURCES = (
     "set_false_path",
     "sdc_guard",
     "sdc_port_waiver",
+    "sdc_half_false_path",
     "sdc_undecided_false_path",
 )
 
@@ -3926,6 +4060,7 @@ def unmatched_names(
     path_misses: Iterable[ClockDecl] = (),
     guard_misses: Iterable[GuardObject] = (),
     port_waivers: Mapping[ClockDecl, PortWaiver] | None = None,
+    half_paths: Iterable[tuple[str, str, int]] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -3961,7 +4096,11 @@ def unmatched_names(
     entry with ``file`` / ``line``, ``declared_in`` (the sub-modules),
     ``command``, ``waived`` (the signals, at most :data:`MAX_DECLARED_IN`,
     plus ``waived_signal_count`` past that) and ``waived_count`` (the
-    crossings), last. Shared by both builders."""
+    crossings), last. Each *half_paths* entry (:func:`half_false_path_notes`,
+    #307: a ``set_false_path`` with only one of ``-setup`` / ``-hold`` or
+    ``-rise`` / ``-fall``, or a one-edge object, that no other false path
+    completes) is a ``sdc_half_false_path`` entry, its ``name`` the
+    command's objects, with ``file`` / ``line``. Shared by both builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
     def add(
@@ -4039,6 +4178,8 @@ def unmatched_names(
         if len(signals) > MAX_DECLARED_IN:
             row["waived_signal_count"] = len(signals)
         row["waived_count"] = count
+    for objects, file, line in half_paths:
+        add("sdc_half_false_path", objects, file=file, line=line)
     return [rows[k] for k in sorted(rows)]
 
 
@@ -4081,11 +4222,16 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
     when every name matched."""
     rows = payload.get("unmatched_names") or []
     lines: list[str] = []
-    # The false paths the graph cannot match, one line per SDC file (#314).
+    # The half false paths that stay timed (#307) and the false paths the
+    # graph cannot match (#314), one line per SDC file each.
+    halves: dict[str, list[int]] = defaultdict(list)
     undecided: dict[str, list[int]] = defaultdict(list)
     for row in rows:
         name = row["name"]
         source = row["source"]
+        if source == "sdc_half_false_path":
+            halves[str(row.get("file"))].append(int(row.get("line", 0)))
+            continue
         if source == "sdc_undecided_false_path":
             undecided[str(row.get("file"))].append(int(row.get("line", 0)))
             continue
@@ -4166,6 +4312,14 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             else:
                 what = {"set_false_path": "false path", "set_case_analysis": "case analysis"}
                 lines.append(f"{head}; the {what.get(str(command), 'clock')} is applied to it")
+    for file, numbers in halves.items():
+        lines.append(
+            f"{file}: {len(numbers)} set_false_path command(s) with only one of -setup/-hold "
+            "or -rise/-fall, or with an object named only by -rise_* or only by -fall_* "
+            f"options (line {', '.join(map(str, sorted(numbers)))}); the other check, "
+            "transition or edge is still timed, so they waive no crossing (false paths on "
+            "the same objects that together cover both do)"
+        )
     for file, numbers in undecided.items():
         lines.append(
             f"{file}: {len(numbers)} set_false_path command(s) with several -from/-through/-to "
@@ -5519,7 +5673,8 @@ def cdc_report(
     # Nor do their objects expand a module per instance (#296).
     inactive = graph_sdc_inactive(g, tops)
     view = view or clock_view(g, inactive)
-    safe = _declared_safe_crossings(g, view, inactive)
+    half_ids: set[str] = set()
+    safe = _declared_safe_crossings(g, view, inactive, uncovered=half_ids)
     sdc = sdc_active(g, inactive)
     black_box = graph_black_box_nets(g)
     sdc_groups = merge_sdc_same_clock(groups, graph_sdc_same_clock(sdc, black_box))
@@ -5722,6 +5877,7 @@ def cdc_report(
         path_misses,
         inactive.misses,
         port_waivers(mixed, objects, sub_waived),
+        half_false_path_notes(constraints, safe.paths.settle(half_ids)),
     )
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)

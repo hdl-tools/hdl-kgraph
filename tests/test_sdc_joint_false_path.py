@@ -394,3 +394,95 @@ def test_within() -> None:
     assert clocks._within(frozenset({"q1", "q3"}), roots) == clocks.UNDECIDED
     assert clocks._within(frozenset({"q3"}), roots) == clocks.NO_MATCH
     assert clocks._within(frozenset(), roots) == clocks.NO_MATCH
+
+
+def _two_files(root: Path, fixtures_dir: Path, a: str, b: str) -> tuple[dict[str, Any], list[str]]:
+    """joint.sv with ``clocks.sdc`` plus *a* in ``a.sdc`` and *b* in
+    ``b.sdc``: the clock payload (NetworkX == stored == SQL) and the build
+    warnings about false paths."""
+    root.mkdir(parents=True, exist_ok=True)
+    shutil.copy(fixtures_dir / _DIR / "joint.sv", root / "joint.sv")
+    shutil.copy(fixtures_dir / _DIR / "clocks.sdc", root / "clocks.sdc")
+    (root / "a.sdc").write_text(a)
+    (root / "b.sdc").write_text(b)
+    report = run_build(root, options=BuildOptions())
+    db = default_db_path(root)
+    graph, _f, _m = SqliteStore(db).load()
+    payload = summary.clock_summary(graph)
+    assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == payload
+    with SqliteStore(db)._connect() as conn:
+        assert clock_summary_sql(conn) == payload
+    return payload, [w for w in report.warnings if "set_false_path" in w]
+
+
+def _halves(payload: dict[str, Any]) -> list[tuple[str, str, int]]:
+    return [
+        (r["name"], r["file"], r["line"])
+        for r in payload.get("unmatched_names", [])
+        if r["source"] == "sdc_half_false_path"
+    ]
+
+
+_SETUP_AB = "set_false_path -setup -from [get_nets a_q] -to [get_clocks b]\n"
+
+
+@pytest.mark.parametrize(
+    ("b", "listed", "halves"),
+    [
+        # Completed in another file by a joint half on the same crossing ...
+        ("set_false_path -hold -from [get_clocks a] -to [get_nets qb]\n", [_AC, _ZC], []),
+        # ... or by a single-option one on its net, which also covers hold
+        # on a_q -> cc, where setup is still timed: that one is said.
+        ("set_false_path -hold -through [get_nets a_q]\n", [_AC, _ZC], [("a_q", "b.sdc", 1)]),
+        # With setup covered on a_q -> cc too, every crossing on a_q is
+        # waived: neither is said, though no single-option false path
+        # completes the -hold on its own (#314).
+        (
+            "set_false_path -hold -through [get_nets a_q]\n"
+            "set_false_path -setup -through [get_nets a_q] -to [get_clocks c]\n",
+            [_ZC],
+            [],
+        ),
+        # The other half on another crossing: a_q -> cb stays timed for hold,
+        # and both halves are said.
+        (
+            "set_false_path -hold -from [get_nets a_q] -to [get_clocks c]\n",
+            [_AB, _AC, _ZC],
+            [("a_q b", "a.sdc", 1), ("a_q c", "b.sdc", 1)],
+        ),
+        # Alone: said, as a single-option half is.
+        ("", [_AB, _AC, _ZC], [("a_q b", "a.sdc", 1)]),
+    ],
+    ids=[
+        "joint-other-file",
+        "single-option-other-file",
+        "single-option-settled",
+        "other-crossing",
+        "alone",
+    ],
+)
+def test_joint_half_and_the_split_warning(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    b: str,
+    listed: list[tuple[str, str, str]],
+    halves: list[tuple[str, str, int]],
+) -> None:
+    """A joint half false path (#314) is judged by the crossings it matches
+    for the #307 warning: completed in another SDC file, it is not said."""
+    payload, warnings = _two_files(tmp_path, fixtures_dir, _SETUP_AB, b)
+    assert _listed(payload) == dict.fromkeys(listed, False)
+    assert _halves(payload) == halves
+    assert bool(halves) == any("only one of -setup/-hold" in w for w in warnings)
+
+
+def test_joint_half_matching_no_crossing_is_not_said(tmp_path: Path, fixtures_dir: Path) -> None:
+    """A joint half that matches no crossing (a_q is launched on a, not b)
+    is not said: a plain false path there would waive nothing either."""
+    payload, _w = _two_files(
+        tmp_path,
+        fixtures_dir,
+        "set_false_path -setup -from [get_clocks b] -through [get_nets a_q]\n",
+        "",
+    )
+    assert _halves(payload) == []

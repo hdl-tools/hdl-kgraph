@@ -1010,6 +1010,7 @@ def _declared_safe_crossings(
     names: _Names,
     inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
     drop: Container[tuple[str, str, str]] = (),
+    uncovered: set[str] | None = None,
 ) -> clocks.DeclaredSafe:
     """SDC-declared safe crossings from SQLite (M10), mirroring
     :func:`hdl_kgraph.graph.clocks._declared_safe_crossings`: ``(async clock-root
@@ -1022,7 +1023,8 @@ def _declared_safe_crossings(
     objects (#297) count only when false paths on the same objects cover
     both checks, transitions and edges (#305). The SDC facts whose
     guard fails (*inactive*, #283) are not read, nor the ``get_ports``
-    matches in *drop* (#294)."""
+    matches in *drop* (#294). *uncovered*, when given, collects the half
+    false paths no other completes (#307)."""
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
     skip = inactive.nodes
     id_roots, id_name = _sdc_clock_roots(conn, objects, skip)
@@ -1078,9 +1080,7 @@ def _declared_safe_crossings(
                 box_roots = frozenset(objects.roots(net, clocks.BLACK_BOX_QUERY, box_pattern))
                 found.extend(clocks.black_box_false_path_objects(attrs, box_pattern, box_roots))
             paths.add(tc_id, attrs, found)
-    return clocks.DeclaredSafe(
-        async_pairs, paths.pair_cover.covered(), paths.root_cover.covered(), paths
-    )
+    return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
 
 def _sql_named(conn: sqlite3.Connection) -> Callable[[str, str], list[str]]:
@@ -1444,7 +1444,8 @@ def _cdc_suspects(
     if inactive is None:
         inactive = _sql_sdc_inactive(conn, tops)
     skip = inactive.nodes
-    safe = _declared_safe_crossings(conn, view, names, inactive)
+    half_ids: set[str] = set()
+    safe = _declared_safe_crossings(conn, view, names, inactive, uncovered=half_ids)
     facts = _SqlSyncFacts(conn)
     black_box = _sql_black_box_nets(conn)
     matched: set[tuple[str, str]] = set()
@@ -1612,6 +1613,7 @@ def _cdc_suspects(
         path_misses,
         inactive.misses,
         clocks.port_waivers(mixed, objects, sub_waived),
+        clocks.half_false_path_notes(constraints, safe.paths.settle(half_ids)),
     )
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)
