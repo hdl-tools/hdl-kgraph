@@ -1989,7 +1989,8 @@ Per task, median of 4 repetitions:
   **SDC commands under a port-existence guard (#283).** Same build and
   benchmark, without and with the in-use
   `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a
-  scratch copy; "main" is 4ef650c (#278 merged). The SDC creates `tck`
+  scratch copy; "main" is 570b4ea (#281 merged; every payload as at
+  4ef650c). The SDC creates `tck`
   only under `if {[llength [get_ports -quiet tck_i]] > 0}`, appends its
   group under `[llength [get_clocks -quiet tck]]`, and guards three
   `set_case_analysis` (`scan_mode_i`, `scan_en_i`, `scan_rst_ni`) and a

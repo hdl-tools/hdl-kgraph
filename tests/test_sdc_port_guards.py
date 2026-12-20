@@ -313,3 +313,19 @@ def test_an_unguarded_clock_of_the_same_name_exists() -> None:
     assert nodes[-1][0] == 3 and nodes[-1][1].startswith("false_path@")
     assert nodes[-1][2] is None
     assert warnings == []
+
+
+def test_a_false_path_whose_guard_fails_is_not_checked(fixtures_dir: Path, tmp_path: Path) -> None:
+    """A guarded command that is not read is said once, by its guard: the
+    #281 "waives nothing" check does not see it."""
+    sdc = _fixture(fixtures_dir, "guard.sdc") + (
+        "if {[llength [get_ports -quiet scan_out]] > 0} {\n"
+        "  set_false_path -to [get_ports scan_out]\n"
+        "  set_case_analysis 0 [get_ports scan_out]\n"
+        "}\n"
+    )
+    _crossings, warnings, payload = _build(tmp_path, _fixture(fixtures_dir, "gtop.sv"), sdc)
+    assert payload["unmatched_names"] == [
+        {"source": "sdc_guard", "name": "scan_out", "query": "ports", "file": "c.sdc", "line": 7}
+    ]
+    assert not [w for w in warnings if "waives nothing" in w or "ties nothing" in w]
