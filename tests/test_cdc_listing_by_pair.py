@@ -5,6 +5,9 @@ one busy clock pair could fill the list and push every crossing of another
 pair out. A cut list is now picked round-robin over (clock pair, reason)
 groups inside each listing tier (#207), configured-top groups first (#204),
 and says per group how many entries it left out (``cdc_suspects_omitted``).
+Since #234 launch processes come before groups; every entry here has one
+launch process, so these pin the group round-robin itself
+(``test_cdc_listing_order.py`` covers several).
 An uncut list is exactly what it was.
 """
 

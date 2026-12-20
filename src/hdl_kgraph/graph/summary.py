@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import heapq
 import json
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -611,17 +612,20 @@ def select_listed(
     in that order, with no counts. A cut list fills the listing tiers in
     order (:func:`_listing_tier`, #207: unsynchronized, synchronized, then
     not-counted `` `ifdef`` alternatives). Within the tier where the cap
-    falls, entries are picked round-robin over their (clock pair, reason)
-    groups (:func:`_listing_group`): the first entry of every group, then the
-    second, and so on, so one busy clock pair cannot fill the list and push
-    another pair's crossings out by the alphabet. Groups with an occurrence
-    under a configured top go first in each round (#204), then by pair and
-    reason; inside a group entries keep the listing order. The picked
-    entries are returned in the listing order, so the list reads as before.
+    falls, each next entry is the one whose launch process (``driver_id``)
+    has been listed least (#234), then whose (clock pair, reason) group
+    (:func:`_listing_group`) has been listed least (#217), so one wide
+    fan-out cannot fill the list: neither a launching register seen under
+    many tops (each its own clock pair) nor many crossings of one busy pair.
+    Ties go to groups with an occurrence under a configured top (#204), then
+    by pair and reason, then by the listing order. With one launch process
+    this is a round-robin over the groups. The picked entries are returned in
+    the listing order, so the list reads as before.
 
     The counts cover the entries that count as unsynchronized (the ones to
-    review): each of their groups with entries left out, in the order above,
-    maps to how many — ``"<clock pair>: <reason>": n``, the reason being the
+    review): each of their groups with entries left out, configured-top
+    groups first, then by pair and reason, maps to how many —
+    ``"<clock pair>: <reason>": n``, the reason being the
     ``why`` or the unsafe synchronizer kind (no ``: <reason>`` when unknown):
     ``{"soc_top.core_clk -> soc_top.cpu_clk: no_synchronizer": 12}``. A flat
     map like ``clock_pairs``, because the summary is read whole into an
@@ -633,6 +637,8 @@ def select_listed(
     if len(ranked) <= cap:
         return [entry for entry, _ in ranked], {}
     groups: dict[tuple[int, str], tuple[tuple[Any, ...], list[int]]] = {}
+    # Per entry: its tier, launch-process key and group key.
+    keys: list[tuple[int, tuple[int, str], tuple[int, str]]] = []
     for index, (entry, configured) in enumerate(ranked):
         tier = _listing_tier(entry)
         pair, reason = _listing_group(entry)
@@ -641,14 +647,37 @@ def select_listed(
         rank = (tier, not configured, label)
         held = groups.get(key)
         groups[key] = (rank, [index]) if held is None else (min(held[0], rank), [*held[1], index])
-    ordered = sorted(groups.items(), key=lambda g: g[1][0])
+        keys.append((tier, (tier, entry["driver_id"]), key))
+    # Picks so far per launch process and per group. Both only grow, so a
+    # heap of possibly stale priorities is re-checked on pop (lazy update).
+    by_launcher: dict[tuple[int, str], int] = {}
+    by_group: dict[tuple[int, str], int] = {}
+
+    def priority(index: int) -> tuple[Any, ...]:
+        tier, launcher, group = keys[index]
+        return (
+            tier,
+            by_launcher.get(launcher, 0),
+            by_group.get(group, 0),
+            groups[group][0],
+            index,
+        )
+
+    heap = [priority(i) for i in range(len(ranked))]
+    heapq.heapify(heap)
     picked: set[int] = set()
-    for tier in sorted({rank[0] for _, (rank, _) in ordered}):
-        members = [indices for _, (rank, indices) in ordered if rank[0] == tier]
-        for depth in range(max(len(m) for m in members)):
-            for indices in members:
-                if depth < len(indices) and len(picked) < cap:
-                    picked.add(indices[depth])
+    while heap and len(picked) < cap:
+        held_priority = heapq.heappop(heap)
+        index = held_priority[-1]
+        current = priority(index)
+        if current != held_priority:
+            heapq.heappush(heap, current)
+            continue
+        picked.add(index)
+        _, launcher, group = keys[index]
+        by_launcher[launcher] = by_launcher.get(launcher, 0) + 1
+        by_group[group] = by_group.get(group, 0) + 1
+    ordered = sorted(groups.items(), key=lambda g: g[1][0])
     omitted = {
         label: left
         for (tier, label), (_, indices) in ordered

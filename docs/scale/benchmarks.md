@@ -1376,6 +1376,43 @@ Per task, median of 4 repetitions:
   synchronous resets reuse the RDC view and its walk. Not done: sharing
   the RDC alias view with the reset tree's (the ~1.5 s of #225).
 
+  **One wide launch process cannot crowd the CDC list (#234).** Same build
+  and benchmark; "main" is 2ac0f26 (#238 merged). Only which 50 entries are
+  listed changes: every count is unchanged in both modes (1 191 / 312
+  occurrences, 253 / 115 groups with no defines; 771 / 212, 193 / 89 with
+  `-D SYNTHESIS`), and the SQL fallback is byte-identical to the stored
+  payload. "Launchers" and "pair groups" count the distinct `driver_id`s and
+  (clock pair, `why`) groups among the listed unsynchronized entries (16
+  launchers and 35 / 31 groups exist).
+
+  | | main, no defines | branch, no defines | main, `-D SYNTHESIS` | branch, `-D SYNTHESIS` |
+  |---|---|---|---|---|
+  | listed of `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n`, `dft_scan_mode` | 3 (not `timer_irq`, `sw_rst_n`) | **all 5** | all 5 | all 5 |
+  | launchers / pair groups with a listed entry | 13 / 35 | **16** / 33 | 16 / 31 | 16 / 31 |
+  | `cdc_suspects_omitted` groups / entries | 19 / 65 | 16 / 65 | 13 / 39 | 11 / 39 |
+  | clock-domains row, graph vs grep tokens | 19 578 (+11.7%) | 19 496 (+12.0%) | 18 828 (+15.0%) | 18 649 (+15.8%) |
+
+  With no defines, 14 entries make room for `timer_irq` (both reasons, and
+  the `stage0_d` entry of the same `timer.always@193` launch), `sw_rst_n`
+  (both readers of `cdc_reset_sync.always@52`), and the `u_soc.core_clk ↔
+  clk_sys_i` crossings of the Nexys board top (`axil_to_apb`,
+  `spi_controller`, `apb_cdc_bridge`; 7 entries), launchers that had no
+  entry or one, and two more `stage0_d` entries (the `ext_irq`
+  synchronizer's, and `tb_dft_clk_switch`'s).
+  The 14 that left are second-to-fifth entries of the three widest
+  launchers: 7 of `mbist_ctrl.always@361` (the status `d_i` / `stage0_d`
+  into the testbench and SoC synchronizers, `addr1_m` into the testbench
+  SRAM model; it keeps 7 listed), 4 of `ecp5_timing_harness.always@37` (the
+  harness's shift register: `apb_psel_i`, `apb_pwdata_i`, `rd_bin_d`,
+  `stage0_d`; keeps 6) and 3 of `jtag_tap.always@380` (`en_a_q`,
+  `hw_wdata_i`, `rd_bin_d`; keeps 6). Two pair groups lose their only entry,
+  `soc_top.cpu_core_clk -> ecp5_timing_harness.tck_i` (`logic_before_sync`,
+  `logic_in_chain`): the same MBIST status register into the same
+  `cdc_sync` processes as the listed `soc_top.core_clk -> soc_top.tck_i`
+  entries, on the CPU-side copy; both stay counted in
+  `cdc_suspects_omitted`. With `-D SYNTHESIS` 5 entries of the same wide
+  launchers give way to five board-top crossings; no group loses its entry.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
