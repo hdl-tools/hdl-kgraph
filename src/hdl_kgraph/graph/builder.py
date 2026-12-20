@@ -241,6 +241,17 @@ def _pin_leaf(pattern: str) -> str:
     return leaf.split("[", 1)[0]
 
 
+def _port_name(pattern: str) -> str:
+    """The port name of a ``get_ports`` pattern: a trailing bus bit select
+    (``sw[*]``, ``led[3]``, as a Vivado XDC names the bits of a bus port) is
+    dropped, as :func:`_pin_leaf` drops it from a pin (#281); a pattern
+    without one is returned unchanged."""
+    head, bracket, _rest = pattern.partition("[")
+    if bracket and head and pattern.endswith("]") and pattern.count("[") == 1:
+        return head
+    return pattern
+
+
 def _is_glob(pattern: str) -> bool:
     """True if *pattern* carries an SDC/shell glob metacharacter."""
     return any(ch in pattern for ch in "*?[")
@@ -950,7 +961,12 @@ class _Linker:
         """
         query = str(ref.attrs.get("query", ""))
         kinds = _CONSTRAINS_QUERY_KINDS.get(query, _CONSTRAINS_DEFAULT_KINDS)
-        name = _pin_leaf(ref.target_name) if query in ("pins", "nets") else ref.target_name
+        if query in ("pins", "nets"):
+            name = _pin_leaf(ref.target_name)
+        elif query == "ports":
+            name = _port_name(ref.target_name)
+        else:
+            name = ref.target_name
         if _is_glob(name):
             matches = self._glob_targets(kinds, name)
             if not matches:
