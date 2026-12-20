@@ -3552,6 +3552,68 @@ def test_incremental_matches_full_joint_false_path(
     assert sum(r["source"] == "sdc_undecided_false_path" for r in names) == undecided
 
 
+# -- #324: a joint false path's -to port is not the flop behind it -------------
+
+
+def _edit_port_to_pin(p: Path) -> None:
+    # -to the port qb becomes -to qb_reg's D pin: a_q -> cb is waived.
+    _replace(
+        p,
+        "c.sdc",
+        "-from [get_clocks a] -to [get_ports qb]",
+        "-from [get_clocks a] -to [get_pins qb_reg/D]",
+    )
+
+
+def _edit_pin_to_port(p: Path) -> None:
+    # -from qb_reg's Q pin becomes -from the net qb: still the flop's net
+    # (as #314 reads a -from net), so qb -> y stays waived.
+    _replace(p, "c.sdc", "-from [get_pins qb_reg/Q]", "-from [get_nets qb]")
+
+
+def _edit_port_renamed(p: Path) -> None:
+    # The port qb is renamed: get_ports qb names nothing.
+    _replace(p, "ports.sv", "output logic qb, po, y", "output logic qo, po, y")
+    _replace(
+        p, "ports.sv", "  assign po = a_q;", "  logic qb;\n  assign qo = qb;\n  assign po = a_q;"
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "said"),
+    [
+        (_edit_port_to_pin, set(), []),
+        (_edit_pin_to_port, {("a_q", "cb")}, []),
+        (_edit_port_renamed, {("a_q", "cb")}, ["qb", "qb"]),
+        (_edit_unrelated, {("a_q", "cb")}, []),
+    ],
+    ids=["port-to-pin", "pin-to-net", "port-renamed", "unrelated"],
+)
+def test_incremental_matches_full_port_endpoint(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[tuple[str, str]],
+    said: list[str],
+) -> None:
+    src = fixtures_dir / "sdc_port_endpoint"
+    shutil.copy(src / "ports.sv", tmp_path / "ports.sv")
+    shutil.copy(src / "ports.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        (s["signal_name"], s["reader_domain"])
+        for s in payload["cdc_suspects"]
+        if not s.get("declared_safe")
+    } == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #322: unmatched_names source order with undecided false paths -------------
 
 

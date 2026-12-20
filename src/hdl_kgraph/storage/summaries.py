@@ -1075,6 +1075,7 @@ def _declared_safe_crossings(
             found: list[clocks.FalsePathObject] = []
             flagged = clocks.false_path_generated(attrs)
             registers: set[tuple[str, str]] = set()
+            ports: set[tuple[str, str]] = set()
             for dst, dkind, role, query, pattern in conn.execute(
                 "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
                 "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern') "
@@ -1094,10 +1095,12 @@ def _declared_safe_crossings(
                     found.append((*obj, obj_roots, False))
                     if query == clocks.REGISTER_QUERY:
                         registers.add(obj)  # #316
+                    elif query == "ports":
+                        ports.add(obj)  # #324
             for box_pattern, net in box_objects.get(tc_id, ()):
                 box_roots = frozenset(objects.roots(net, clocks.BLACK_BOX_QUERY, box_pattern))
                 found.extend(clocks.black_box_false_path_objects(attrs, box_pattern, box_roots))
-            paths.add(tc_id, attrs, found, registers)
+            paths.add(tc_id, attrs, found, registers, ports)
     return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
 

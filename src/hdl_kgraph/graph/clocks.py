@@ -3218,13 +3218,17 @@ class FalsePaths:
         attrs: Mapping[str, Any],
         objects: Iterable[FalsePathObject],
         registers: Container[tuple[str, str]] = (),
+        ports: Container[tuple[str, str]] = (),
     ) -> None:
         """Record the ``set_false_path`` *tc_id* with *attrs* and its resolved
         *objects*. The ``(role, pattern)`` objects in *registers* name a flop
         by its synthesized register name (:data:`REGISTER_QUERY`, #316): in
         a single option too, they are matched at the flop's end of a crossing
         (``-to``: the crossings into it), not as a net to waive every
-        crossing on."""
+        crossing on. Those in *ports* are ``get_ports`` objects (#324): a
+        port is a path endpoint of its own, so with other options a ``-to``
+        port covers no flop-to-flop crossing (not the one into the flop that
+        drives it); alone it waives the crossings on its net, as before."""
         objs = list(objects)
         clock_objects = [(role, pat, set(roots)) for role, pat, roots, clock in objs if clock]
         nets = [(role, pat, roots) for role, pat, roots, clock in objs if not clock]
@@ -3254,7 +3258,9 @@ class FalsePaths:
                     tuple(
                         (pat, frozenset(roots), clock)
                         for o_role, pat, roots, clock in objs
-                        if o_role == role and pat in patterns
+                        if o_role == role
+                        and pat in patterns
+                        and not (role == "to" and (role, pat) in ports)  # #324
                     ),
                 )
                 for role, patterns in options
@@ -3433,6 +3439,7 @@ def _declared_safe_crossings(
             found: list[FalsePathObject] = []
             flagged = false_path_generated(attrs)
             registers: set[tuple[str, str]] = set()
+            ports: set[tuple[str, str]] = set()
             for _, tgt, data in g.out_edges(tc_id, data=True):
                 if data["kind"] is not EdgeKind.CONSTRAINS:
                     continue
@@ -3451,10 +3458,12 @@ def _declared_safe_crossings(
                     found.append((role, pattern, roots, False))
                     if query == REGISTER_QUERY:
                         registers.add((role, pattern))  # #316
+                    elif query == "ports":
+                        ports.add((role, pattern))  # #324
             for pattern, net in box_objects.get(tc_id, ()):
                 roots = frozenset(objects.roots(net, BLACK_BOX_QUERY, pattern))
                 found.extend(black_box_false_path_objects(attrs, pattern, roots))
-            paths.add(tc_id, attrs, found, registers)
+            paths.add(tc_id, attrs, found, registers, ports)
     return DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
 
