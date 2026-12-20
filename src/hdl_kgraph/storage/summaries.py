@@ -1010,8 +1010,9 @@ def _declared_safe_crossings(
     pairs, directional false-path clock pairs, false-path net roots)``. Clock
     groups suppress both directions; a clock-to-clock ``set_false_path`` is
     directional (``-from A -to B`` declares only A→B safe); a ``-setup`` /
-    ``-hold`` only one counts for nothing (#280), and one-edge objects
-    count only when false paths cover both edges (#297). The SDC facts whose
+    ``-hold`` (or ``-rise`` / ``-fall``) only one (#280) and one-edge
+    objects (#297) count only when false paths on the same objects cover
+    both checks, transitions and edges (#305). The SDC facts whose
     guard fails (*inactive*, #283) are not read, nor the ``get_ports``
     matches in *drop* (#294)."""
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
@@ -1046,7 +1047,7 @@ def _declared_safe_crossings(
             for i in range(len(groups)):
                 for j in range(i + 1, len(groups)):
                     async_pairs.update(frozenset((a, b)) for a in groups[i] for b in groups[j])
-        elif clocks.waiving_false_path(attrs):
+        elif set_type == "false_path":
             clock_objects: list[tuple[str, str, set[str]]] = []
             for dst, dkind, role, query, pattern in conn.execute(
                 "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
@@ -1065,7 +1066,7 @@ def _declared_safe_crossings(
             clocks.add_false_path_pairs(pair_cover, attrs, clock_objects)
     for tc_id, pattern, net in _sql_black_box_constraint_objects(conn, skip=skip):
         tc_attrs = _constraint_attrs(conn, tc_id)
-        if clocks.waiving_false_path(tc_attrs):
+        if tc_attrs.get("set_type") == "false_path":
             roots = objects.roots(net, clocks.BLACK_BOX_QUERY, pattern)
             clocks.add_black_box_false_path(root_cover, tc_attrs, pattern, roots)
     return async_pairs, pair_cover.covered(), root_cover.covered()
