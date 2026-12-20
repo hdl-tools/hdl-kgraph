@@ -233,7 +233,10 @@ graphml|gexf|json`).
   #237) stops the walk — a scan-mode
   select tied to 0 launches nothing through the DFT reset muxes it drives —
   and the walk does not follow the operand a tied select does not pick
-  (#236): the mux's scan reset launches nothing either.
+  (#236): the mux's scan reset launches nothing either. That holds for
+  synchronous resets (#238) too, and their "already listed by the CDC
+  report" check drops the same reads as the CDC bridge, so a reset the tie
+  takes out of the report's one-process reach is listed in the RDC view.
   `rdc_static_suppressed_count` counts the (reset, launcher, domain
   pair) crossings that hides. On the validation SoC the list has 11 entries
   (43 flops): the PLL models' lock registers deasserting `core_rst_n` /

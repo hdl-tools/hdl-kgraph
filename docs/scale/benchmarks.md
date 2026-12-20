@@ -1377,7 +1377,7 @@ Per task, median of 4 repetitions:
   the RDC alias view with the reset tree's (the ~1.5 s of #225).
 
   **Muxes with a tied select (#236).** Same build and benchmark; "main" is
-  fa6265f (#235, #237, #239 merged). **scan mode** and **five ties** are
+  2ac0f26 (#235, #237, #238, #239 merged). **scan mode** and **five ties** are
   #222's scratch copies: `set_case_analysis 0 [get_pins
   u_dft_ctrl/scan_mode_o]` alone, and with the four other scan-side TAP
   outputs tied too.
@@ -1389,9 +1389,10 @@ Per task, median of 4 repetitions:
   | `cdc_site_count` | 207 | 207 | 203 | 183 | 190 | 180 |
   | `static_suppressed_count` | – | – | 16 | 156 | 128 | 180 |
   | `clock_capped_count` | 42 | 42 | 33 | 1 | 33 | 1 |
-  | `rdc_count` / `rdc_static_suppressed_count` | 11 / – | 11 / – | 11 / – | 9 / 101 | 10 / 90 | 9 / 101 |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 | 15 / 141 | 15 / 141 | 13 / 133 | 14 / 141 | 13 / 133 |
+  | `rdc_static_suppressed_count` | – | – | – | 109 | 98 | 109 |
   | `jtag_tap.always@380` occurrences | 157 | 157 | 141 | 29 | 5 | 5 |
-  | clock-domains row, graph tokens (grep 22 160) | 18 607 | 18 607 | 18 687 | 18 214 | 18 581 | 18 088 |
+  | clock-domains row, graph tokens (grep 22 160) | 19 578 | 19 578 | 19 659 | 19 001 | 19 368 | 18 875 |
 
   | `-D SYNTHESIS` | main, no tie | #236, no tie | main, scan mode | #236, scan mode | main, five ties | #236, five ties |
   |---|---|---|---|---|---|---|
@@ -1400,16 +1401,23 @@ Per task, median of 4 repetitions:
   | `cdc_site_count` | 159 | 159 | 155 | 137 | 145 | 136 |
   | `static_suppressed_count` | – | – | 16 | 126 | 104 | 134 |
   | `clock_capped_count` | 42 | 42 | 33 | 1 | 33 | 1 |
-  | `rdc_count` / `rdc_static_suppressed_count` | 11 / – | 11 / – | 11 / – | 9 / 101 | 10 / 90 | 9 / 101 |
+  | `rdc_count` / `rdc_flop_count` | 15 / 143 | 15 / 143 | 15 / 143 | 13 / 135 | 14 / 143 | 13 / 135 |
+  | `rdc_static_suppressed_count` | – | – | – | 109 | 98 | 109 |
   | `jtag_tap.always@380` occurrences | 117 | 117 | 101 | 13 | 5 | 5 |
-  | clock-domains row, graph tokens (grep 22 160) | 17 856 | 17 856 | 17 834 | 16 814 | 17 196 | 16 705 |
+  | clock-domains row, graph tokens (grep 22 160) | 18 828 | 18 828 | 18 806 | 17 602 | 17 984 | 17 493 |
 
   Without a tie the payload is byte-for-byte main's (580 of the 1 994
   processes carry the new `select_drops` fact; the database grows by 0.6%).
   In every tied run `cdc_suspect_count + static_suppressed_count` is the
-  untied count (1 191 / 771), and the RDC view adds up in crossings: 51
-  listed plus 101 hidden (reset, launcher, domain pair) crossings are the
-  152 of the untied walk. The scan-mode tie alone now evaluates the DFT
+  untied count (1 191 / 771), and the RDC view adds up in crossings: 55
+  listed plus 109 hidden (reset, launcher, domain pair) crossings are the
+  164 of the untied walk, the #238 synchronous resets included (the four
+  `sync_reset_no_synchronizer` entries stay; no crossing moves between the
+  views here, and none is declared safe). The synchronous-reset walk skips
+  the same reads, and `_cdc_launch_domains` mirrors the bridge with them:
+  a reset the tie takes out of the CDC report's one-process reach is the
+  RDC view's (`tests/fixtures/tied_mux/tied_sync.sv`), so each crossing is
+  listed in one view. The scan-mode tie alone now evaluates the DFT
   muxes the issue names: `dft_rst_mux.assign@17` and both
   `cdc_reset_sync` output muxes (`assign@39`, `assign@74`) no longer read
   `dft_scan_rst_n`, and `dft_clk_mux.assign@25` (with the sky130 `mux2`

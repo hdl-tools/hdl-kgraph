@@ -25,9 +25,11 @@ the major version, and schema changes ship with a migration.
   still add up to the untied run. On the validation SoC the scan-mode tie
   alone now evaluates the DFT reset and clock muxes: 1 035 suspects instead
   of 1 175 (645 instead of 755 with `-D SYNTHESIS`), the `jtag_tap` share
-  29 instead of 141 (13 instead of 101), and the RDC list 9 entries with
-  101 hidden crossings. Without a tie the payload is unchanged. No schema
-  or IR-codec bump.
+  29 instead of 141 (13 instead of 101), and the RDC list 13 entries with
+  109 hidden crossings. The synchronous-reset walk (#238) skips the same
+  reads, and its "already in the CDC report" check mirrors the bridge with
+  them, so each crossing is listed in one view. Without a tie the payload
+  is unchanged. No schema or IR-codec bump.
 - **RDC view: synchronous resets, multi-clock processes, SDC exceptions,
   instance paths (#238).** A synchronous reset (reset-named, read in a
   clocked process's condition) behind two or more combinational processes
