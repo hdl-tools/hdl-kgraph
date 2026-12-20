@@ -968,8 +968,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   records the flagged patterns in an `include_generated_clocks` attr (per
   group of a `set_clock_groups`, `[role, pattern]` pairs of a
   `set_false_path`) and a generated clock's `-master_clock` in
-  `master_clock`, both present only when given. While some object carries
-  the flag, a generated clock whose master is not known adds nothing and
+  `master_clock`, both present only when given. While some object that is
+  read carries the flag (not one in a group or command a failed guard
+  turns off, #325), a generated clock whose master is not known adds nothing and
   is a `sdc_generated_clock` entry of `unmatched_names`, last in the source
   order, with `file` / `line` and `reason`: `source` (its `-source`
   objects carry no clock, or it has none), `master_clock` (it names no

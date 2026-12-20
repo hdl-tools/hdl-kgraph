@@ -3778,3 +3778,52 @@ def test_incremental_matches_full_include_generated_clocks(
     payload = json.loads(incremental or "{}")
     assert payload["cdc_suspect_count"] == listed
     assert payload.get("unmatched_name_count", 0) == unmatched
+
+
+# -- #325: a flagged clock group turned off by a failed guard -------------------
+
+
+def _guarded_port_added(p: Path) -> None:
+    # The top gains the port the guard checks: the flagged group is read.
+    _replace(p, "top.sv", "input logic clk_c", "input logic nope")
+
+
+def _guarded_port_dropped(p: Path) -> None:
+    _replace(p, "top.sv", "input logic nope", "input logic clk_c")
+
+
+def _guarded_none(p: Path) -> None:
+    pass
+
+
+@pytest.mark.parametrize(
+    ("before", "edit", "sources"),
+    [
+        (_guarded_none, _guarded_port_added, ["sdc_generated_clock"]),
+        (_guarded_port_added, _guarded_port_dropped, ["sdc_guard"]),
+        (_guarded_none, _edit_unrelated, ["sdc_guard"]),
+    ],
+    ids=["guard-holds", "guard-fails", "unrelated"],
+)
+def test_incremental_matches_full_guarded_generated_group(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    before: Callable[[Path], None],
+    edit: Callable[[Path], None],
+    sources: list[str],
+) -> None:
+    """#325: update == build when an HDL edit flips the guard of the only
+    group with a -include_generated_clocks object: the generated-clock
+    chains are read (and an unknown one said) only while it holds."""
+    src = fixtures_dir / "sdc_guarded_generated"
+    shutil.copy(src / "top.sv", tmp_path / "top.sv")
+    shutil.copy(src / "off.sdc", tmp_path / "c.sdc")
+    before(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, "guarded-generated")
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert [u["source"] for u in payload["unmatched_names"]] == sources

@@ -298,6 +298,12 @@ _FIXTURE_SETS = [
         "sdc_include_generated/to_only.sdc",
     ],
     ["rdc_sync/sdc_top.sv", "sdc_include_generated/rdc.sdc"],
+    # #325: a flagged group a failed guard turns off does not count as the
+    # flag present; one whose guard holds does; an active flagged group
+    # beside one turned off still expands.
+    ["sdc_guarded_generated/top.sv", "sdc_guarded_generated/off.sdc"],
+    ["sdc_guarded_generated/top.sv", "sdc_guarded_generated/on.sdc"],
+    ["sdc_guarded_generated/top.sv", "sdc_guarded_generated/mixed.sdc"],
     # #322: undecided false paths and an untraceable generated clock, in
     # UNMATCHED_SOURCES order. CDC and RDC.
     ["sdc_unmatched_order/undecided.sv", "sdc_unmatched_order/c.sdc"],
