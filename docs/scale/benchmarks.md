@@ -1741,6 +1741,32 @@ Per task, median of 4 repetitions:
   among the 50 listed entries in both modes, and `soft_rst_q` stays in the
   RDC list.
 
+  **Package tasks of another file (#284).** Same build and benchmark;
+  "main" is e475537 (#277 merged), and the SDC runs add
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` at the root of a copy, as
+  for #275/#277. A clocked process now inlines a package task called as
+  `pkg::t()` or through an `import`, wherever the package is declared.
+  None of the corpus's six packages declares a task, so no `TASK` node
+  keeps an `inline_source` and no process records `task_calls` (no
+  clocked process calls a `pkg::` subroutine as a statement): the graph
+  (nodes, edges and attrs) and the stored payload are byte-for-byte
+  main's in all four runs:
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same |
+  | clock-domains row, graph tokens (grep 22 160) | 19 496 · 18 649 | same |
+  | with the SDC: suspects / unsynchronized | 559 / 292 · 339 / 200 | same |
+  | with the SDC: groups / unsynchronized | 132 / 109 · 98 / 84 | same |
+  | with the SDC: `rdc_count` / `rdc_flop_count` | 12 / 39 · 12 / 38 | same |
+  | with the SDC: clock-domains row | 29 622 · 28 560 | same |
+
+  `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are
+  listed in both modes without the SDC; with it, all but `sw_rst_n` (as
+  on main).
+
   **Warnings that never reached the user (#264).** Same build and
   benchmark; "main" is c0fc20e. The build's constraints are the Nexys
   Video XDCs: `nexys_video.xdc` (one `create_clock` on `[get_ports clk]`,

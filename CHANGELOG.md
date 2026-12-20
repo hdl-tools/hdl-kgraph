@@ -11,6 +11,25 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **CDC/RDC: a synchronizer in a package task of another file is
+  recognized (#284).** #272 inlined only a task declared in the caller's
+  file; `sync_pkg::sync2(a_q, s1, s2);`, or `sync2(...)` after `import
+  sync_pkg::*` / `import sync_pkg::sync2`, with `sync_pkg` in its own file,
+  stayed `logic_in_chain` (and the call's `ref` actuals were not even
+  driven). Pass 1 now keeps the text of each package task whose body could
+  be inlined (no timing control or call, only its formals touched, at most
+  4 KiB) on its `TASK` node (`inline_source`), and a clocked process that
+  looks up another file's package task records the names (`task_calls`).
+  Once every file is parsed, the build parses those callers again with the
+  tasks, and #272's rules apply unchanged: the fixture is `n_flop/2`, logic
+  between the stages stays `logic_in_chain`, and a name two wildcard
+  imports declare is not followed. `pkg::t()` with the package in the
+  caller's own file is inlined too; `obj.t()` stays out. `update` re-parses
+  the callers of a package task whose text changed (`calls package task
+  <pkg.task>`), so it gives `build`'s result. No schema or IR-codec bump
+  (run one `build` to pick it up everywhere). On the SoC corpus no package
+  declares a task, so nothing changes there.
+
 - **SDC objects resolved like a timing tool (#271, #269).** A pin of a
   black-box cell (`[get_pins u_mmcm/CLKOUT0]` on a vendor primitive the
   corpus does not parse) names the net bound to that port in the
@@ -514,6 +533,13 @@ the major version, and schema changes ship with a migration.
   rebuild to reclassify.
 
 ### Fixed
+
+- **Bounded `update`: a package and a unit importing it edited together
+  (#284).** The unit's IMPORTS ref was taken as an affected *clean* ref of
+  the changed package, so the bounded re-link added the unit's DECLARES
+  edges from the database on top of its fresh ones: the database then held
+  each of them twice, unlike `build`. Refs of re-parsed units are no longer
+  counted as affected.
 
 - **SDC: `{*}` and `[list ...]` arguments are evaluated (#270).**
   `set_clock_groups -asynchronous {*}$groups` read as the bare form ("all

@@ -712,6 +712,36 @@ class SqliteStore:
                     graph.add_edge(src, dst, kind=EdgeKind(kind))
             return graph
 
+    def load_package_task_facts(
+        self,
+    ) -> tuple[list[tuple[str, str, str, str]], list[tuple[str, str, list[str]]]]:
+        """The stored package-task inlining facts (#284): ``(tasks, callers)``.
+
+        *tasks* are ``(id, file, qualified name, inline_source)`` of the TASK
+        nodes pass 1 kept a body for; *callers* ``(id, file, task_calls)`` of
+        the PROCESS nodes that looked up another file's package task."""
+        tasks: list[tuple[str, str, str, str]] = []
+        callers: list[tuple[str, str, list[str]]] = []
+        with self._connect() as conn:
+            self._check_version(conn)
+            for node_id, file, qualified, attrs in conn.execute(
+                "SELECT id, file, qualified_name, attrs FROM nodes "
+                "WHERE kind = ? AND attrs LIKE '%\"inline_source\"%'",
+                (NodeKind.TASK.value,),
+            ):
+                text = json.loads(attrs).get("inline_source")
+                if isinstance(text, str):
+                    tasks.append((node_id, file, qualified, text))
+            for node_id, file, attrs in conn.execute(
+                "SELECT id, file, attrs FROM nodes "
+                "WHERE kind = ? AND attrs LIKE '%\"task_calls\"%'",
+                (NodeKind.PROCESS.value,),
+            ):
+                keys = json.loads(attrs).get("task_calls")
+                if isinstance(keys, list):
+                    callers.append((node_id, file, [str(k) for k in keys]))
+        return tasks, callers
+
     def load_units(self) -> dict[str, StoredUnit]:
         """Load the per-unit pass-1 IRs persisted for incremental updates."""
         with self._connect() as conn:
