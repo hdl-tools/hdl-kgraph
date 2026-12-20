@@ -122,10 +122,14 @@ def changed_target_names_bounded(
     from hdl_kgraph.graph.builder import DEFINITION_KINDS
 
     changed: set[tuple[NodeKind, str]] = set()
+    if not dirty_files:
+        # No dirty file, no prior definition to drop (#243); `file IN ('')`
+        # would pick up fileless stubs as "changed" definitions.
+        return changed
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         kind_ph = ", ".join("?" for _ in DEFINITION_KINDS)
-        file_ph = ", ".join("?" for _ in dirty_files) or "''"
+        file_ph = ", ".join("?" for _ in dirty_files)
         rows = conn.execute(
             f"SELECT kind, name FROM nodes WHERE file IN ({file_ph}) AND kind IN ({kind_ph})",
             (*dirty_files, *(k.value for k in DEFINITION_KINDS)),
@@ -265,7 +269,12 @@ def _ensure_node(conn: sqlite3.Connection, graph: nx.MultiDiGraph, nid: str) -> 
 
 
 def _dirty_node_sql(dirty: set[str]) -> str:
-    placeholders = ", ".join("?" for _ in dirty) or "''"
+    if not dirty:
+        # An empty dirty set selects no node (#243). `file IN ('')` would match
+        # every fileless node, i.e. every unresolved stub, and the stub merge
+        # would drop them all while clean files' edges still point at them.
+        return "SELECT id FROM nodes WHERE 0"
+    placeholders = ", ".join("?" for _ in dirty)
     return f"SELECT id FROM nodes WHERE file IN ({placeholders})"
 
 

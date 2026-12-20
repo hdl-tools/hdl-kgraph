@@ -1813,3 +1813,48 @@ def test_incremental_matches_full_crowded_cdc_listing(
     assert payload["cdc_suspects_truncated"] is True
     listed = {e["signal_name"] for e in payload["cdc_suspects"]}
     assert {n for n in listed if n.startswith("key")} == keys
+
+
+# -- #243: an update with an empty dirty set ----------------------------------
+
+
+class _ForcedEmptyChanges:
+    """A change set with nothing in it that still reads as "changed", so
+    ``run_update`` goes past its up-to-date check into the incremental link
+    with an empty dirty set — the shape of a future refresh with no file edit."""
+
+    changed: list[str] = []
+    added: list[str] = []
+    removed: list[str] = []
+
+    def __bool__(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("fixture", ["clocks", "sdc", "resets", "case_analysis", "gate_task"])
+def test_update_with_empty_dirty_set_matches_full(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, fixture: str
+) -> None:
+    # These fixtures leave fileless unresolved stubs that only clean files point
+    # at. The bounded path used to select every fileless node as "dirty" for an
+    # empty set (`file IN ('')`) and drop the stubs under live edges.
+    root = tmp_path / fixture
+    shutil.copytree(fixtures_dir / fixture, root)
+    run_build(root)
+    full_sig = _signature(_graph(root))
+    full_summaries = _summaries(root)
+    monkeypatch.setattr(
+        "hdl_kgraph.pipeline.diff_hashes", lambda _stored, _current: _ForcedEmptyChanges()
+    )
+    report = run_update(root, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert report.build is not None and report.reparsed == {}
+    assert report.build.bounded_link is _BOUNDED_LINK
+    assert _signature(_graph(root)) == full_sig
+    assert _summaries(root) == full_summaries
+
+
+def _summaries(root: Path) -> list[tuple[str, str]]:
+    import sqlite3
+
+    with sqlite3.connect(default_db_path(root)) as conn:
+        return sorted(conn.execute("SELECT * FROM summaries").fetchall())
