@@ -976,11 +976,34 @@ def _sdc_clock_roots(
     return id_roots, id_name
 
 
+def _sql_port_bindings(
+    conn: sqlite3.Connection,
+) -> Callable[[Iterable[str]], list[clocks.PortBinding]]:
+    """The *bindings* of :func:`hdl_kgraph.graph.clocks.mixed_port_objects`
+    (#294) from SQLite, mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_port_bindings`."""
+
+    def bindings(ports: Iterable[str]) -> list[clocks.PortBinding]:
+        out: list[clocks.PortBinding] = []
+        for chunk in _chunks(set(ports)):
+            placeholders = ", ".join("?" for _ in chunk)
+            for src, dst, attrs_json in conn.execute(
+                f"SELECT src, dst, attrs FROM edges WHERE kind = ? AND dst IN ({placeholders})",
+                (EdgeKind.CONNECTS.value, *chunk),
+            ):
+                attrs = json.loads(attrs_json) if attrs_json else {}
+                out.append((str(src), str(dst), clocks.binding_expr(attrs)))
+        return sorted(out)
+
+    return bindings
+
+
 def _declared_safe_crossings(
     conn: sqlite3.Connection,
     view: clocks.AliasView,
     names: _Names,
     inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
+    drop: Container[tuple[str, str, str]] = (),
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
     """SDC-declared safe crossings from SQLite (M10), mirroring
     :func:`hdl_kgraph.graph.clocks._declared_safe_crossings`: ``(async clock-root
@@ -989,7 +1012,8 @@ def _declared_safe_crossings(
     directional (``-from A -to B`` declares only A→B safe); a ``-setup`` /
     ``-hold`` only one counts for nothing (#280), and one-edge objects
     count only when false paths cover both edges (#297). The SDC facts whose
-    guard fails (*inactive*, #283) are not read."""
+    guard fails (*inactive*, #283) are not read, nor the ``get_ports``
+    matches in *drop* (#294)."""
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
     skip = inactive.nodes
     id_roots, id_name = _sdc_clock_roots(conn, objects, skip)
@@ -1034,6 +1058,8 @@ def _declared_safe_crossings(
                 if dkind == NodeKind.CLOCK.value:
                     clock_objects.append((*obj, id_roots.get(dst, set())))
                 elif dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
+                    if query == "ports" and (tc_id, obj[1], dst) in drop:
+                        continue  # a sub-module match left out (#294)
                     roots = objects.roots(dst, str(query or ""), obj[1])
                     root_cover.add(roots, clocks.edge_pattern(attrs, obj))
             clocks.add_false_path_pairs(pair_cover, attrs, clock_objects)
@@ -1510,6 +1536,45 @@ def _cdc_suspects(
         _sql_black_box_constraint_objects(conn, black_box, skip),
         set(constraint_notes),
     )
+    # The crossings waived only through the sub-module matches of a get_ports
+    # object that also matches a top-level port (#294).
+    mixed = clocks.mixed_port_objects(
+        constraints,
+        constraint_edges,
+        lambda: _SqlHierarchy(conn),
+        names.name,
+        tops,
+        _sql_port_bindings(conn),
+    )
+    sub_safe = (
+        _declared_safe_crossings(conn, view, names, inactive, clocks.mixed_port_drops(mixed))
+        if mixed
+        else safe
+    )
+    sub_waived: list[tuple[str, str]] = []
+    index.sdc_inactive = inactive
+
+    # A crossing between two domains of one `[cdc] same_clock` group (#248) is
+    # not listed, unless declared safe: kept in the index, after the
+    # classification above, so the others read as without the declaration.
+    rows = []
+    for row in zip(raw, syncs, unsyncs, branches, strict=True):
+        sig, _driver, root, _proc, reader_root, _conf = row[0]
+        unsynchronized = synchronizers.counts_unsynchronized(row[1], row[3])
+        verdict = clocks.sdc_verdict(safe, sig, root, reader_root, unsynchronized, async_groups)
+        if not verdict[0] and clocks.one_clock(classes, root, reader_root):
+            index.same_clock.append(row[0])
+            continue
+        rows.append((*row, verdict))
+        # Waived, but not without the sub-module get_ports matches (#294).
+        if (
+            verdict[0]
+            and mixed
+            and not clocks.sdc_verdict(
+                sub_safe, sig, root, reader_root, unsynchronized, async_groups
+            )[0]
+        ):
+            sub_waived.append((sig, attrs[base(sig)][0]))
     index.unmatched = clocks.unmatched_names(
         static or [],
         case_decls,
@@ -1525,27 +1590,8 @@ def _cdc_suspects(
         constraint_notes,
         path_misses,
         inactive.misses,
+        clocks.port_waivers(mixed, objects, sub_waived),
     )
-    index.sdc_inactive = inactive
-
-    # A crossing between two domains of one `[cdc] same_clock` group (#248) is
-    # not listed, unless declared safe: kept in the index, after the
-    # classification above, so the others read as without the declaration.
-    rows = []
-    for row in zip(raw, syncs, unsyncs, branches, strict=True):
-        sig, _driver, root, _proc, reader_root, _conf = row[0]
-        verdict = clocks.sdc_verdict(
-            safe,
-            sig,
-            root,
-            reader_root,
-            synchronizers.counts_unsynchronized(row[1], row[3]),
-            async_groups,
-        )
-        if not verdict[0] and clocks.one_clock(classes, root, reader_root):
-            index.same_clock.append(row[0])
-        else:
-            rows.append((*row, verdict))
     suspects: list[dict[str, Any]] = [
         {
             "signal_id": base(sig),
