@@ -843,11 +843,8 @@ graphml|gexf|json`).
   `-fall_*` forms, `set_case_analysis`, `-group`, delay and multicycle
   objects): `-hierarchical` is how objects are matched already (from the
   leaf up), and `-nocase` could only add objects whose names differ by
-  letter case. `set_clock_groups -group [get_clocks
-  -include_generated_clocks clk]`, the usual XDC idiom, groups the named
-  clock only, not the clocks generated from it: a subset of what a timing
-  tool groups, so a crossing of a generated clock may stay listed, never
-  the reverse (name the generated clock in the group to declare it). Any
+  letter case. `-include_generated_clocks` is recorded and modelled since
+  #311 (next item). Any
   other flag (`-filter`, `-regexp`, `-of_objects`, ...) changes what the query matches in a
   way not modelled, so the command is not read at all, and the file
   warns once: `c.sdc: 1 SDC command(s) with an object query option not
@@ -857,6 +854,41 @@ graphml|gexf|json`).
   `a_q`: `-quiet` was stored, listed in `unmatched_names` and warned as
   a net that matches nothing (and named an unnamed clock), and a
   `-filter` value was read as a name.
+- **`get_clocks -include_generated_clocks` (#311).** `set_clock_groups
+  -asynchronous -group [get_clocks -include_generated_clocks clk_a] -group
+  [get_clocks clk_b]`, the usual XDC idiom, groups `clk_a` and every clock
+  generated from it, directly or through a chain of generated clocks,
+  across SDC files. A generated clock's master is the clock its
+  `-master_clock` names when given, else every other clock defined on a
+  net its `-source` objects resolve to (resolved like an SDC clock object:
+  the leaf by name, a hierarchical path from the leaf up, a black-box pin
+  through its binding). The same applies to a clock-to-clock
+  `set_false_path` object (`-from [get_clocks -include_generated_clocks
+  clk_a] -to [get_clocks clk_b]`) and to a clock object of a joint false
+  path (#314: `-from [get_clocks -include_generated_clocks clk_a]
+  -through [get_nets x] -to [get_clocks clk_b]` matches a crossing on `x`
+  launched by a clock generated from `clk_a`) and of a one-sided clock
+  false path (#315: `-from [get_clocks -include_generated_clocks clk_a]`
+  alone covers what `clk_a` and its generated clocks launch to every
+  clock; the generated clocks are among "every clock" too), in the CDC
+  and the RDC views, so a
+  synchronized crossing from a generated clock is suppressed and an
+  unsynchronized one is listed with `declared_async`. A `get_clocks`
+  object that names no clock (#298) still does, whatever its flags. Pass 1
+  records the flagged patterns in an `include_generated_clocks` attr (per
+  group of a `set_clock_groups`, `[role, pattern]` pairs of a
+  `set_false_path`) and a generated clock's `-master_clock` in
+  `master_clock`, both present only when given. While some object carries
+  the flag, a generated clock whose master is not known adds nothing and
+  is a `sdc_generated_clock` entry of `unmatched_names`, last in the source
+  order, with `file` / `line` and `reason`: `source` (its `-source`
+  objects carry no clock, or it has none), `master_clock` (it names no
+  clock) or `chain` (its masters are generated clocks whose chain never
+  reaches a `create_clock`, a loop); the warning reads `SDC generated
+  clock 'cdiv4' (c.sdc:5): its -master_clock names no clock; get_clocks
+  -include_generated_clocks does not add it`. Before #311 (and under
+  #309) only the named clocks were read, so `cdiv` (generated from
+  `clk_a`) → `clk_b` crossings were not declared.
 - **`{*}` and `[list ...]` in SDC arguments (#270).** `set g {}; foreach
   c {a b} { lappend g -group [get_clocks $c] }; set_clock_groups
   -asynchronous {*}$g` splices the list into the command, as Tcl does, so

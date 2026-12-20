@@ -4,8 +4,8 @@
 ``-quiet`` was stored on the constraint, warned as a missing net and listed
 in ``unmatched_names`` (and named an unnamed clock). Value-less flags that
 change nothing the analysis models (``-quiet``, ``-verbose``,
-``-hierarchical`` / ``-hier``, ``-nocase``, ``-include_generated_clocks``:
-the named clocks only) are now dropped where the query is
+``-hierarchical`` / ``-hier``, ``-nocase``, ``-include_generated_clocks``,
+recorded for #311) are now dropped where the query is
 parsed, so every consumer sees the same patterns. A flag that changes what
 matches in a way not modelled (``-filter``, ``-regexp``,
 ``-of_objects``...) makes the command not known: it is not
@@ -114,8 +114,8 @@ def test_unknown_flags_are_named_once_per_file() -> None:
 
 
 def test_vivado_generated_clock_groups_read_the_named_clocks() -> None:
-    # The usual XDC idiom: the named clocks are grouped (the clocks generated
-    # from them are not added), as on main before #309.
+    # The usual XDC idiom: the named clocks are the group's objects; the
+    # flag is recorded so the analysis adds their generated clocks (#311).
     nodes, refs, warnings = _sdc(
         "create_clock -name clk_a -period 10 [get_ports clk_a]\n"
         "create_clock -name clk_b -period 7 [get_ports clk_b]\n"
@@ -126,6 +126,7 @@ def test_vivado_generated_clock_groups_read_the_named_clocks() -> None:
     assert warnings == []
     (groups,) = [attrs for name, attrs in nodes.items() if name.startswith("clock_groups@")]
     assert groups["groups"] == [["clk_a"], ["clk_b"]]
+    assert groups["include_generated_clocks"] == [["clk_a"], ["clk_b"]]
     assert groups["asynchronous"] is True
     assert [ref for ref in refs if ref[0] == "group"] == [
         ("group", "clocks", "clk_a"),

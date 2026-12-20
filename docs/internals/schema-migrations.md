@@ -515,3 +515,18 @@ warning until the SDC file is re-parsed. The bit-select rule (#298) is
 pass 2's, applied on every link, so `update` picks it up for every
 CONSTRAINS ref it re-links; run one `build` to re-link the rest.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Generated clocks of a `get_clocks` query need no bump (#311)
+
+#311 adds two optional attrs in pass 1. One is `include_generated_clocks`
+on a TIMING_CONSTRAINT: per group of a `set_clock_groups`, and `[role,
+pattern]` pairs of a `set_false_path`, holding the `get_clocks` patterns
+named with `-include_generated_clocks`. The other is `master_clock` on a
+generated CLOCK. Each is present only when given. The clock payload's
+`unmatched_names` gets one more source, `sdc_generated_clock` (`file`,
+`line`, `reason`), last in the source order. The generated-clock chains
+are resolved by the analysis from the stored nodes, so nothing is
+resolved in pass 2. No table, column or IR encoding changes. An older IR
+blob lacks the attrs, so it reads only the named clocks (#309) until the
+SDC file is re-parsed: touch it or rebuild once. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.

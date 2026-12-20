@@ -3267,6 +3267,7 @@ def _declared_safe_crossings(
     view: AliasView,
     inactive: SdcInactive = NO_INACTIVE,
     drop: Container[tuple[str, str, str]] = (),
+    sources: GeneratedSources | None = None,
     uncovered: set[str] | None = None,
 ) -> DeclaredSafe:
     """SDC-declared safe crossings (M10): ``(async clock-root pairs, directional
@@ -3296,12 +3297,16 @@ def _declared_safe_crossings(
     reaches only the copies its SDC object's path names (:class:`SdcObjects`,
     #262). The SDC facts whose guard fails (*inactive*, #283) are not read,
     nor the ``get_ports`` matches in *drop* (``(constraint id, pattern, port
-    id)``, :func:`mixed_port_drops`, #294).
+    id)``, :func:`mixed_port_drops`, #294). A ``get_clocks
+    -include_generated_clocks`` object also names every clock generated
+    from its clocks (#311, :class:`GeneratedClocks`; *sources* are the
+    generated clocks' source nets, :func:`generated_source_nets`).
     """
     g = sdc_active(g, inactive)
     objects = SdcObjects(view, lambda: GraphHierarchy(g), lambda n: str(g.nodes[n]["name"]))
     black_box = graph_black_box_nets(g)
     clock_roots = _clock_net_roots(g, objects, black_box)
+    generated = _graph_generated(g, view, clock_roots, sources)
     name_roots: dict[str, set[str]] = defaultdict(set)
     for clock_id, nets in clock_roots.items():
         name_roots[g.nodes[clock_id]["name"]] |= nets
@@ -3325,6 +3330,10 @@ def _declared_safe_crossings(
                 set().union(*(name_roots.get(name, set()) for name in grp)) if grp else set()
                 for grp in declared
             ]
+            for grp_roots, names in zip(
+                groups, group_generated(attrs, tc_id, inactive), strict=True
+            ):
+                grp_roots |= generated.roots_named(names)  # #311
             if not groups:
                 # Bare ``-asynchronous`` (no -group): all clocks mutually async.
                 groups = [{root} for root in sorted(all_clock_roots)]
@@ -3333,13 +3342,17 @@ def _declared_safe_crossings(
                     async_pairs.update(frozenset((a, b)) for a in groups[i] for b in groups[j])
         elif set_type == "false_path":
             found: list[FalsePathObject] = []
+            flagged = false_path_generated(attrs)
             for _, tgt, data in g.out_edges(tc_id, data=True):
                 if data["kind"] is not EdgeKind.CONSTRAINS:
                     continue
                 role = str(data["attrs"].get("role"))
                 pattern = str(data["attrs"].get("pattern", ""))
                 if g.nodes[tgt]["kind"] is NodeKind.CLOCK:
-                    found.append((role, pattern, frozenset(clock_roots.get(tgt, ())), True))
+                    roots = frozenset(clock_roots.get(tgt, ()))
+                    if (role, pattern) in flagged:
+                        roots |= generated.roots_from([tgt])  # #311
+                    found.append((role, pattern, roots, True))
                 elif g.nodes[tgt]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL):
                     query = str(data["attrs"].get("query", ""))
                     if query == "ports" and (tc_id, pattern, tgt) in drop:
@@ -3351,6 +3364,70 @@ def _declared_safe_crossings(
                 found.extend(black_box_false_path_objects(attrs, pattern, roots))
             paths.add(tc_id, attrs, found)
     return DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
+
+
+def _graph_generated(
+    g: nx.MultiDiGraph,
+    view: AliasView,
+    clock_roots: Mapping[str, set[str]],
+    sources: GeneratedSources | None,
+) -> GeneratedClocks:
+    """The :class:`GeneratedClocks` of the active SDC *g* in *view* (#311);
+    :data:`NO_GENERATED` when no constraint names ``-include_generated_clocks``.
+    *sources* default to those resolved with no configured top."""
+    if not any(
+        data["kind"] is NodeKind.TIMING_CONSTRAINT and includes_generated(data["attrs"])
+        for _n, data in g.nodes(data=True)
+    ):
+        return NO_GENERATED
+    rows = [
+        (node, str(data["name"]), data["attrs"])
+        for node, data in g.nodes(data=True)
+        if data["kind"] is NodeKind.CLOCK
+    ]
+    if sources is None:
+        sources = graph_generated_sources(g)
+    name_of: Callable[[str], str] = lambda n: str(g.nodes[n]["name"])  # noqa: E731
+    return generated_clocks(rows, clock_roots, generated_source_roots(sources, view, name_of))
+
+
+def graph_generated_sources(g: nx.MultiDiGraph, tops: Iterable[str] = ()) -> GeneratedSources:
+    """:func:`generated_source_nets` over a materialised graph (its active
+    SDC); ``{}`` when no constraint names ``-include_generated_clocks`` (#311)."""
+    if not any(
+        data["kind"] is NodeKind.TIMING_CONSTRAINT and includes_generated(data["attrs"])
+        for _n, data in g.nodes(data=True)
+    ):
+        return {}
+    return generated_source_nets(
+        (
+            (node, data["attrs"])
+            for node, data in g.nodes(data=True)
+            if data["kind"] is NodeKind.CLOCK
+        ),
+        graph_nets_named(g),
+        lambda: GraphHierarchy(g),
+        lambda n: str(g.nodes[n]["name"]),
+        tops,
+        graph_black_box_nets(g),
+    )
+
+
+def graph_generated_misses(
+    g: nx.MultiDiGraph, view: AliasView, sources: GeneratedSources
+) -> list[GeneratedMiss]:
+    """The generated clocks of the active SDC *g* whose master is not known
+    (#311), when some constraint names ``-include_generated_clocks``."""
+    objects = SdcObjects(view, lambda: GraphHierarchy(g), lambda n: str(g.nodes[n]["name"]))
+    gen = _graph_generated(g, view, _clock_net_roots(g, objects), sources)
+    return generated_misses(
+        gen,
+        lambda n: (
+            str(g.nodes[n]["name"]),
+            str(g.nodes[n].get("file") or ""),
+            int(g.nodes[n]["line_span"][0]),
+        ),
+    )
 
 
 def sdc_verdict(
@@ -4018,6 +4095,7 @@ UNMATCHED_SOURCES = (
     "sdc_port_waiver",
     "sdc_half_false_path",
     "sdc_undecided_false_path",
+    "sdc_generated_clock",
 )
 
 
@@ -4081,6 +4159,7 @@ def unmatched_names(
     guard_misses: Iterable[GuardObject] = (),
     port_waivers: Mapping[ClockDecl, PortWaiver] | None = None,
     half_paths: Iterable[tuple[str, str, int]] = (),
+    generated: Iterable[GeneratedMiss] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -4120,7 +4199,12 @@ def unmatched_names(
     #307: a ``set_false_path`` with only one of ``-setup`` / ``-hold`` or
     ``-rise`` / ``-fall``, or a one-edge object, that no other false path
     completes) is a ``sdc_half_false_path`` entry, its ``name`` the
-    command's objects, with ``file`` / ``line``. Shared by both builders."""
+    command's objects, with ``file`` / ``line``. Each *generated* entry (:func:`generated_misses`,
+    #311: a generated clock whose master is not known, while some
+    ``get_clocks -include_generated_clocks`` object is read) is a
+    ``sdc_generated_clock`` entry named by the clock, with ``file`` /
+    ``line`` and ``reason`` (:data:`GENERATED_REASONS`). Shared by both
+    builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
     def add(
@@ -4200,6 +4284,8 @@ def unmatched_names(
         row["waived_count"] = count
     for objects, file, line in half_paths:
         add("sdc_half_false_path", objects, file=file, line=line)
+    for name, file, line, reason in generated:
+        add("sdc_generated_clock", name, file=file, line=line, reason=reason)
     return [rows[k] for k in sorted(rows)]
 
 
@@ -4308,6 +4394,13 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
                 f"top-level port and also {_port_owners(row)}; only the sub-module match "
                 f"waives {crossings} ({listed}), not the top-level port "
                 f"(if intended, name it with get_pins <instance>/{name})"
+            )
+        elif source == "sdc_generated_clock":
+            where = f"{row.get('file')}:{row.get('line')}"
+            why = GENERATED_REASONS.get(str(row.get("reason")), "its master is not known")
+            lines.append(
+                f"SDC generated clock {name!r} ({where}): {why}; "
+                "get_clocks -include_generated_clocks does not add it"
             )
         elif source == "set_false_path":
             where = f"{row.get('file')}:{row.get('line')}"
@@ -4654,6 +4747,11 @@ class CdcIndex:
     false_path_notes: dict[str, tuple[str, str, int]] = field(default_factory=dict)
     #: The false paths noted as undecided so far (:func:`note_undecided`).
     sdc_undecided: set[str] = field(default_factory=set)
+    #: The source nets of the generated clocks (#311,
+    #: :func:`generated_source_nets`), resolved with the configured tops
+    #: when some ``-include_generated_clocks`` object is read, so the RDC
+    #: view can match its own roots.
+    generated_sources: GeneratedSources = field(default_factory=dict)
 
 
 def tied_values(view: AliasView, static_values: Mapping[str, str]) -> dict[str, str]:
@@ -5557,6 +5655,207 @@ def same_clock_roots(view: AliasView, net: SameClockNet, name_of: Callable[[str]
     return out
 
 
+#: The ``create_generated_clock`` source nets of each generated clock
+#: (#311): CLOCK id -> the nets its ``-source`` objects resolve to
+#: (:func:`same_clock_nets`), each with its pattern's instance path.
+GeneratedSources = dict[str, list[SameClockNet]]
+
+#: Why a generated clock's master is not known (#311), by ``reason``: its
+#: ``-source`` objects carry no clock (or it has none), its
+#: ``-master_clock`` names no clock, or its masters are generated clocks
+#: whose own chain never reaches a ``create_clock`` (a loop).
+GENERATED_REASONS = {
+    "source": "its -source objects carry no clock",
+    "master_clock": "its -master_clock names no clock",
+    "chain": "its master chain never reaches a create_clock",
+}
+
+#: One generated clock whose master is not known (#311): ``(name, file,
+#: line, reason)`` (:data:`GENERATED_REASONS`).
+GeneratedMiss = tuple[str, str, int, str]
+
+
+def includes_generated(attrs: Mapping[str, Any]) -> bool:
+    """True for TIMING_CONSTRAINT *attrs* with a ``get_clocks
+    -include_generated_clocks`` object (#311)."""
+    return bool(attrs.get("include_generated_clocks"))
+
+
+def group_generated(attrs: Mapping[str, Any], tc_id: str, inactive: SdcInactive) -> list[list[str]]:
+    """Per active group of a ``set_clock_groups`` (:func:`active_groups`),
+    the clocks named with ``-include_generated_clocks`` (#311)."""
+    flagged = [list(map(str, p)) for p in attrs.get("include_generated_clocks") or ()]
+    n = len(attrs.get("groups") or ())
+    flagged = (flagged + [[] for _ in range(n)])[:n]
+    off = inactive.groups.get(tc_id) or frozenset()
+    return [pats for i, pats in enumerate(flagged) if i not in off]
+
+
+def false_path_generated(attrs: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """The ``(role, pattern)`` clock objects of a ``set_false_path`` named
+    with ``-include_generated_clocks`` (#311)."""
+    return {(str(r), str(p)) for r, p in attrs.get("include_generated_clocks") or ()}
+
+
+def generated_source_nets(
+    clocks: Iterable[tuple[str, Mapping[str, Any]]],
+    nets_named: Callable[[str, bool], Iterable[str]],
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+    black_box: Callable[[str], Iterable[str]] | None = None,
+) -> GeneratedSources:
+    """The source nets of each generated clock of *clocks* ``(id, attrs)``
+    (#311), resolved like an SDC clock object (:func:`clock_object_misses`):
+    the leaf by name or glob, a hierarchical path from the leaf up, an
+    ambiguous bare name only on a top-level unit, a black-box pin through
+    *black_box*. Shared by both builders."""
+    gens = sorted(
+        (cid, [str(p) for p in attrs.get("sources") or ()])
+        for cid, attrs in clocks
+        if attrs.get("generated") and attrs.get("sources")
+    )
+    if not gens:
+        return {}
+    nets = same_clock_nets(
+        [pats for _c, pats in gens],
+        nets_named,
+        hierarchy,
+        name_of,
+        list(tops),
+        black_box=black_box,
+        roots=True,
+    )
+    return {cid: found for (cid, _p), found in zip(gens, nets, strict=True) if found}
+
+
+@dataclass(frozen=True)
+class GeneratedClocks:
+    """The generated-clock chains of an SDC (#311): which clocks each clock
+    is the master of, resolved in one alias view. ``get_clocks
+    -include_generated_clocks NAME`` matches NAME and every clock generated
+    from it, directly or through a chain of generated clocks. Shared by
+    both builders."""
+
+    #: CLOCK id -> the generated clock ids it is a master of.
+    children: Mapping[str, frozenset[str]]
+    #: The generated clock ids whose chain reaches a ``create_clock``.
+    resolved: frozenset[str]
+    #: CLOCK name -> ids.
+    by_name: Mapping[str, frozenset[str]]
+    #: CLOCK id -> the alias roots of its own nets.
+    roots: Mapping[str, frozenset[str]]
+    #: ``(generated clock id, reason)`` of those whose master is not known.
+    unresolved: tuple[tuple[str, str], ...] = ()
+
+    def generated_from(self, ids: Iterable[str]) -> set[str]:
+        """The resolved generated clocks reached from *ids* (not *ids*
+        themselves unless a chain loops back), cycle-safe."""
+        seen: set[str] = set()
+        todo = list(ids)
+        while todo:
+            for child in self.children.get(todo.pop(), ()):
+                if child not in seen:
+                    seen.add(child)
+                    todo.append(child)
+        return seen & self.resolved
+
+    def roots_from(self, ids: Iterable[str]) -> set[str]:
+        """The alias roots of the clocks generated from *ids*."""
+        return set().union(*(self.roots.get(c, frozenset()) for c in self.generated_from(ids)))
+
+    def roots_named(self, names: Iterable[str]) -> set[str]:
+        """The alias roots of the clocks generated from the clocks named *names*."""
+        return self.roots_from(i for n in names for i in self.by_name.get(n, ()))
+
+
+#: No ``-include_generated_clocks`` object (#311).
+NO_GENERATED = GeneratedClocks({}, frozenset(), {}, {})
+
+
+def generated_clocks(
+    clocks: Iterable[tuple[str, str, Mapping[str, Any]]],
+    own_roots: Mapping[str, set[str]],
+    source_roots: Mapping[str, set[str]],
+) -> GeneratedClocks:
+    """The :class:`GeneratedClocks` of *clocks* ``(id, name, attrs)`` (#311).
+
+    A generated clock's masters are the clocks its ``-master_clock`` names
+    when given, else every other clock defined on a net its ``-source``
+    objects resolve to (*source_roots*, alias roots in the view of
+    *own_roots*), across SDC files. It is resolved when a chain of masters
+    reaches a ``create_clock``; one that is not (an unknown source, an
+    unknown ``-master_clock``, or a loop) is never added and is listed in
+    :attr:`GeneratedClocks.unresolved`. Shared by both builders."""
+    rows = sorted((str(i), str(n), a) for i, n, a in clocks)
+    by_name: dict[str, set[str]] = defaultdict(set)
+    on_root: dict[str, set[str]] = defaultdict(set)
+    for cid, name, _attrs in rows:
+        by_name[name].add(cid)
+        for root in own_roots.get(cid, ()):
+            on_root[root].add(cid)
+    masters: dict[str, set[str]] = {}
+    unresolved: dict[str, str] = {}
+    resolved: set[str] = set()
+    for cid, _name, attrs in rows:
+        if not attrs.get("generated"):
+            resolved.add(cid)
+            continue
+        master = attrs.get("master_clock")
+        if master:
+            found = set(by_name.get(str(master), ())) - {cid}
+            reason = "master_clock"
+        else:
+            found = set().union(*(on_root.get(r, set()) for r in source_roots.get(cid, ())))
+            found.discard(cid)
+            reason = "source"
+        if found:
+            masters[cid] = found
+        else:
+            unresolved[cid] = reason
+    roots_ = {cid: frozenset(own_roots.get(cid, ())) for cid, _n, _a in rows}
+    changed = True
+    while changed:
+        changed = False
+        for cid, found in masters.items():
+            if cid not in resolved and found & resolved:
+                resolved.add(cid)
+                changed = True
+    for cid in masters:
+        if cid not in resolved:
+            unresolved[cid] = "chain"
+    children: dict[str, set[str]] = defaultdict(set)
+    for cid, found in masters.items():
+        for m in found:
+            children[m].add(cid)
+    return GeneratedClocks(
+        {m: frozenset(c) for m, c in children.items()},
+        frozenset(c for c in resolved if c in masters),
+        {n: frozenset(i) for n, i in by_name.items()},
+        roots_,
+        tuple(sorted(unresolved.items())),
+    )
+
+
+def generated_source_roots(
+    sources: GeneratedSources, view: AliasView, name_of: Callable[[str], str]
+) -> dict[str, set[str]]:
+    """The alias roots in *view* of each generated clock's source nets (#311)."""
+    return {
+        cid: set().union(*(same_clock_roots(view, net, name_of) for net in nets))
+        for cid, nets in sources.items()
+    }
+
+
+def generated_misses(
+    gen: GeneratedClocks, decl_of: Callable[[str], tuple[str, str, int]]
+) -> list[GeneratedMiss]:
+    """The :data:`GeneratedMiss` of each generated clock of *gen* whose
+    master is not known (#311); *decl_of* gives a clock id's ``(name, file,
+    line)``."""
+    return sorted({(*decl_of(cid), reason) for cid, reason in gen.unresolved})
+
+
 def same_clock_classes(
     group_nets: Iterable[Iterable[SameClockNet]],
     view: AliasView,
@@ -5693,9 +5992,11 @@ def cdc_report(
     # Nor do their objects expand a module per instance (#296).
     inactive = graph_sdc_inactive(g, tops)
     view = view or clock_view(g, inactive)
-    half_ids: set[str] = set()
-    safe = _declared_safe_crossings(g, view, inactive, uncovered=half_ids)
     sdc = sdc_active(g, inactive)
+    # The generated clocks' source nets, for -include_generated_clocks (#311).
+    sources = graph_generated_sources(sdc, tops)
+    half_ids: set[str] = set()
+    safe = _declared_safe_crossings(g, view, inactive, sources=sources, uncovered=half_ids)
     black_box = graph_black_box_nets(g)
     sdc_groups = merge_sdc_same_clock(groups, graph_sdc_same_clock(sdc, black_box))
 
@@ -5826,10 +6127,13 @@ def cdc_report(
         graph_port_bindings(g),
     )
     sub_safe = (
-        _declared_safe_crossings(g, view, inactive, mixed_port_drops(mixed)) if mixed else safe
+        _declared_safe_crossings(g, view, inactive, mixed_port_drops(mixed), sources)
+        if mixed
+        else safe
     )
     sub_waived: list[tuple[str, str]] = []
     index.sdc_inactive = inactive
+    index.generated_sources = sources
     # The joint false paths (#314) read each crossing's ends; those they
     # cannot match are noted.
     joint = bool(safe.paths.joint)
@@ -5898,6 +6202,7 @@ def cdc_report(
         inactive.misses,
         port_waivers(mixed, objects, sub_waived),
         half_false_path_notes(constraints, safe.paths.settle(half_ids)),
+        graph_generated_misses(sdc, view, sources),
     )
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)
