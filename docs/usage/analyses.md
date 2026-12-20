@@ -522,8 +522,9 @@ graphml|gexf|json`).
     `driver_domain -> reader_domain`), the reason its `why` (its synchronizer
     kind when it has one). Groups that occur under a configured `[build].top`
     go first in each round (as for `clock_pairs`, #204), then by pair and
-    reason; inside a group, by signal name. So whenever there are at most 50
-    groups, each has an entry listed. The picked entries are listed in the
+    reason; inside a group, by signal name. With one launch process per
+    group, whenever there are at most 50 groups, each has an entry listed
+    (but see #234 below). The picked entries are listed in the
     order above, and a list that is not cut is exactly what it was. A cut
     list also gets `cdc_suspects_omitted` (`cdc_suppressed_omitted`) when
     unsynchronized entries were left out: how many per group,
@@ -531,6 +532,22 @@ graphml|gexf|json`).
     groups; `query cdc` prints it under the count. Synchronized entries and
     not-counted alternatives left out are not broken down
     (`cdc_group_count` / `unsynchronized_group_count` count them).
+  - **One wide launch process cannot crowd the list (#234).** A group is
+    a clock pair as the tops name it, so one launching register seen under
+    many tops (an MBIST controller under three testbenches and the SoC, a
+    harness shift register) is many groups, and inside one pair its
+    crossings could sort ahead of another launcher's by name: on the
+    validation SoC `timer_irq` and `sw_rst_n` fell out that way. So in the
+    tier where the cap falls, each next entry is the one whose launch
+    process (`driver_id`) has been listed least, then whose (clock pair,
+    reason) group has been listed least; ties go as above (configured-top
+    groups, pair and reason, signal name). Every launch process gets an
+    entry before any gets a second, and a launcher's further entries go to
+    its pairs listed least, so a launcher that crosses into several pairs
+    still spreads over them. With a single launch process this is exactly
+    the round-robin above. A group can now go unlisted while there are
+    fewer than 50 groups, when its only launcher already fills its share
+    with other groups; `cdc_suspects_omitted` still counts it.
   - **Default-valued keys are left out (#207).** The payload is read whole
     into an assistant's context, so an entry omits a key that holds its
     default: in `cdc_suspects` / `cdc_suppressed`, absent `scope` and

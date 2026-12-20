@@ -217,6 +217,10 @@ _FIXTURE_SETS = [
     ["rdc_sync/sdc_top.sv", "rdc_sync/sdc_top.sdc", "rdc_sync/sync_reset.sv"],
     ["rdc_sync/sync_reset.sv", "rdc/rdc_scan.sv", "rdc/rdc_scan.sdc", "rdc/rdc_sync.sv"],
     ["rdc_sync/multi_clock.sv", "two_clock_process.sv", "cdc_comb_depth.sv"],
+    # #234: a cut list where one wide launch process competes with another
+    # launcher in the same clock pair, alone and next to a scoped crossing.
+    ["listing/crowding.sv"],
+    ["listing/crowding.sv", "cdc_multi_top.sv", "two_clock_cdc.sv"],
 ]
 
 

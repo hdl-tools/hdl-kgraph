@@ -1769,3 +1769,47 @@ def test_incremental_matches_full_gate_and_call_drivers(
     assert incremental == _clock_summary(tmp_path)
     entries = json.loads(incremental or "{}")["cdc_suspects"]
     assert {e["signal_id"].rsplit(":", 1)[-1].split(".")[0] for e in entries} == modules
+
+
+# -- #234: a cut CDC list picked per launch process survives update ------------
+
+
+def _edit_crowd_second_key(p: Path) -> None:
+    # A third launch process into the crowded pair: it takes a listed slot.
+    _replace(
+        p,
+        "crowding.sv",
+        "  // Captured unsynchronized in clk_b.",
+        "  logic key2_q;\n  always_ff @(posedge clk_a) key2_q <= ~k;\n"
+        "  always_ff @(posedge clk_b) c_q2 <= key2_q;\n  // Captured unsynchronized in clk_b.",
+    )
+    _replace(p, "crowding.sv", "output logic c_q);", "output logic c_q, output logic c_q2);")
+
+
+def _edit_crowd_drop_key(p: Path) -> None:
+    _replace(p, "crowding.sv", "    z <= key_q;\n", "")
+
+
+@pytest.mark.parametrize(
+    ("edit", "keys"),
+    [
+        (_edit_crowd_second_key, {"key_q", "key2_q"}),
+        (_edit_crowd_drop_key, set()),
+        (_edit_unrelated, {"key_q"}),
+    ],
+    ids=["second-key", "drop-key", "unrelated"],
+)
+def test_incremental_matches_full_crowded_cdc_listing(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], keys: set[str]
+) -> None:
+    shutil.copy(fixtures_dir / "listing" / "crowding.sv", tmp_path / "crowding.sv")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert payload["cdc_suspects_truncated"] is True
+    listed = {e["signal_name"] for e in payload["cdc_suspects"]}
+    assert {n for n in listed if n.startswith("key")} == keys

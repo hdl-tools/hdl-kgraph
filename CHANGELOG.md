@@ -181,6 +181,19 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A cut CDC list spreads over launch processes (#234).** The #217
+  round-robin over (clock pair, `why`) groups let one wide launch process
+  fill the 50 listed entries: a register seen under many tops is many clock
+  pairs, and within one pair its crossings sort ahead of another
+  launcher's by name. On the validation SoC with no defines `timer_irq`
+  and `sw_rst_n` were counted but not listed. In the tier where the cap
+  falls, each next entry is now the one whose launch process has been
+  listed least, then whose (clock pair, `why`) group has been listed least,
+  configured-top groups first on a tie; with one launch process this is the
+  #217 order. Counts, the 50-entry cap, an uncut list and
+  `cdc_suspects_omitted`'s format are unchanged. No schema bump; rebuild to
+  refresh a stored summary.
+
 - **Gate primitives, task outputs and subroutine bodies drive and read
   (#239).** A gate or switch primitive (`and u(x, a, b);`, `not`/`buf`,
   tri-state, MOS and pass switches; inside a generate loop or not) is now a

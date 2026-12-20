@@ -375,7 +375,8 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
         )
     if payload.get("cdc_suspects_truncated"):
         # The list is capped (#207); unsynchronized crossings are listed
-        # first, chosen across (clock pair, reason) groups (#217).
+        # first, chosen across launch processes (#234) and (clock pair,
+        # reason) groups (#217).
         omitted = payload.get("cdc_suspects_omitted", {})
         click.echo(
             f"listing {len(suspects)} crossing(s), spread over clock pairs"
