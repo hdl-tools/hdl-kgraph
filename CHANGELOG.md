@@ -540,6 +540,15 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`review` recomputes the clock report with the build's settings (#285).**
+  On a database without the stored `clock_domains` summary (older or
+  hand-edited), `review` recomputed the clock/CDC counts from the graph with
+  default settings, so it could count crossings the `[cdc]` config hides
+  (`static`, `same_clock`, `async_groups = "all"`). It now reads `[build].top` and the `[cdc]` settings from the
+  database's meta, as the SQL fallback the MCP `clock_domains` tool uses
+  already did, and its counts equal those of the stored summary. The unused
+  graph-side MCP helper `_clock_domains_impl` is removed. No schema bump.
+
 - **SDC: `{*}` and `[list ...]` arguments are evaluated (#270).**
   `set_clock_groups -asynchronous {*}$groups` read as the bare form ("all
   clocks asynchronous") and hid every crossing, with no warning; `-group

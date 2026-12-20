@@ -142,16 +142,43 @@ def clock_summary_sql(
     )
 
 
-def _meta_str_list(conn: sqlite3.Connection, key: str) -> list[str]:
-    """The JSON string list stored under meta *key*, else ``[]``."""
+def _meta_value(conn: sqlite3.Connection, key: str) -> str | None:
+    """The raw value stored under meta *key*, else ``None`` (also without a meta table)."""
     try:
         row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     except sqlite3.OperationalError:
+        return None
+    return None if row is None else str(row[0])
+
+
+def _parse_str_list(raw: str | None) -> list[str]:
+    """A JSON string list meta value, else ``[]``."""
+    if raw is None:
         return []
-    if row is None:
-        return []
-    value = json.loads(row[0])
+    value = json.loads(raw)
     return [str(t) for t in value] if isinstance(value, list) else []
+
+
+def _parse_same_clock(raw: str | None) -> list[list[str]]:
+    """A JSON list-of-string-lists meta value (``cdc_same_clock``), else ``[]``."""
+    if raw is None:
+        return []
+    value = json.loads(raw)
+    if not isinstance(value, list):
+        return []
+    return [[str(p) for p in group] for group in value if isinstance(group, list)]
+
+
+def _parse_async_groups(raw: str | None) -> str:
+    """A JSON string meta value (``cdc_async_groups``); a missing or unknown one
+    is the default, ``"synchronized"``."""
+    if raw is None:
+        return clocks.DEFAULT_ASYNC_GROUPS
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return clocks.DEFAULT_ASYNC_GROUPS
+    return value if value in clocks.ASYNC_GROUPS_MODES else clocks.DEFAULT_ASYNC_GROUPS
 
 
 def configured_tops(conn: sqlite3.Connection) -> list[str]:
@@ -159,7 +186,7 @@ def configured_tops(conn: sqlite3.Connection) -> list[str]:
 
     Stored in the ``top`` meta key since #197; a database without it (older,
     or merged) has none."""
-    return _meta_str_list(conn, "top")
+    return _parse_str_list(_meta_value(conn, "top"))
 
 
 def configured_same_clock(conn: sqlite3.Connection) -> list[list[str]]:
@@ -167,16 +194,7 @@ def configured_same_clock(conn: sqlite3.Connection) -> list[list[str]]:
 
     Stored in the ``cdc_same_clock`` meta key (a JSON list of string lists,
     canonical); a database without it (older, or merged) has none."""
-    try:
-        row = conn.execute("SELECT value FROM meta WHERE key = 'cdc_same_clock'").fetchone()
-    except sqlite3.OperationalError:
-        return []
-    if row is None:
-        return []
-    value = json.loads(row[0])
-    if not isinstance(value, list):
-        return []
-    return [[str(p) for p in group] for group in value if isinstance(group, list)]
+    return _parse_same_clock(_meta_value(conn, "cdc_same_clock"))
 
 
 def configured_async_groups(conn: sqlite3.Connection) -> str:
@@ -185,17 +203,7 @@ def configured_async_groups(conn: sqlite3.Connection) -> str:
     Stored in the ``cdc_async_groups`` meta key (a JSON string); a database
     without it (older, or a value this version does not know) uses the
     default, ``"synchronized"``."""
-    try:
-        row = conn.execute("SELECT value FROM meta WHERE key = 'cdc_async_groups'").fetchone()
-    except sqlite3.OperationalError:
-        return clocks.DEFAULT_ASYNC_GROUPS
-    if row is None:
-        return clocks.DEFAULT_ASYNC_GROUPS
-    try:
-        value = json.loads(row[0])
-    except ValueError:
-        return clocks.DEFAULT_ASYNC_GROUPS
-    return value if value in clocks.ASYNC_GROUPS_MODES else clocks.DEFAULT_ASYNC_GROUPS
+    return _parse_async_groups(_meta_value(conn, "cdc_async_groups"))
 
 
 def configured_static(conn: sqlite3.Connection) -> list[str]:
@@ -203,7 +211,23 @@ def configured_static(conn: sqlite3.Connection) -> list[str]:
 
     Stored in the ``cdc_static`` meta key; a database without it (older, or
     merged) has none."""
-    return _meta_str_list(conn, "cdc_static")
+    return _parse_str_list(_meta_value(conn, "cdc_static"))
+
+
+def clock_settings_from_meta(
+    meta: Mapping[str, str],
+) -> tuple[list[str], list[str], list[list[str]], str]:
+    """``(tops, static, same_clock, async_groups)`` from an already-loaded meta
+    mapping — the settings the ``configured_*`` readers return, for callers
+    that hold the meta table rather than a connection (#285). Pass them to
+    :func:`hdl_kgraph.graph.summary.clock_summary` so a graph-side recompute
+    honours the build's ``[build].top`` and ``[cdc]`` config."""
+    return (
+        _parse_str_list(meta.get("top")),
+        _parse_str_list(meta.get("cdc_static")),
+        _parse_same_clock(meta.get("cdc_same_clock")),
+        _parse_async_groups(meta.get("cdc_async_groups")),
+    )
 
 
 def uvm_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
