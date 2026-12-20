@@ -718,7 +718,7 @@ def graph_rdc_keys(
         clocks.assign_gates(g),
         lambda: process_edges(EdgeKind.DRIVES),
         clocks.select_bindings(g),
-        clocks.graph_sdc_paths(g),
+        clocks.graph_sdc_paths(g, sdc_inactive),
     )
     index = rdc_index(
         view,

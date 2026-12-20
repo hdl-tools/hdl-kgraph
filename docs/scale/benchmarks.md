@@ -2145,6 +2145,28 @@ Per task, median of 4 repetitions:
   (`tck_i -> u_soc.core_clk`) with the SDC; `sw_rst_n` is listed without
   the SDC and suppressed by its endpoint waiver with it, as on main.
 
+  **SDC expansion gaps (#296).** Same build and benchmark, without and
+  with `sky130_soc.sdc` at the root of a scratch copy; "main" is 2d97b74
+  (#278-#285 merged). #296 changes only what an SDC object with an
+  instance path above its net does: one under a failed guard no longer
+  expands its module, a `set_case_analysis` one now does (and ties the
+  copies it names), and a clock one promotes a CLOCKED_BY edge only when
+  every instance in its elaboration is constrained. The SoC has none:
+  every guard of the sky130 SDC holds, its three `set_case_analysis`
+  name top-level ports (`get_ports scan_mode_i`, ...), and its clocks and
+  the XDCs' `u_mmcm/CLKOUT0` have no instance above the net. So every
+  stored summary payload and every edge (confidences included) is
+  byte-identical to main's in all four runs:
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC ; sky130 SDC | 1 191 / 312 · 771 / 212 ; 467 / 292 · 299 / 200 | same |
+  | `cdc_group_count` / unsynchronized, no SDC ; sky130 SDC | 253 / 115 · 193 / 89 ; 134 / 112 · 98 / 85 | same |
+  | `rdc_count` / `rdc_flop_count`, no SDC ; sky130 SDC | 15 / 141 · 15 / 143 ; 15 / 39 · 15 / 38 | same |
+  | `static_net_count`, sky130 SDC | 11 · 11 | same |
+  | `instance_contexts` modules | 20 in every run | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 346 · 29 301 | same |
+
   **SDC object names: character classes and undefined clocks (#298).**
   Same build and benchmark, without and with the in-use
   `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a

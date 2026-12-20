@@ -848,7 +848,8 @@ def clock_summary(
     invisible and ``cdc_suspect_count`` is a lower bound, not a clean bill of
     health. ``"complete"`` means every collapse site was resolved.
     """
-    view = clocks.clock_view(graph)
+    # An SDC object under a failed guard (#283) expands nothing (#296).
+    view = clocks.clock_view(graph, clocks.graph_sdc_inactive(graph, tops))
     domain_objs = clocks.clock_domains(graph, view)
 
     def name_of(node_id: str) -> str:
@@ -907,7 +908,7 @@ def clock_summary(
         clocks.shape_instance_contexts(view, qual_of, name_of),
         ambiguous,
         clocks.capped_count(index),
-        clocks.shape_static(index, qual_of),
+        clocks.shape_static(index, qual_of, name_of),
         rdc_keys,
         clocks.shape_same_clock(
             index, groups, name_of, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
