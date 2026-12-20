@@ -2286,14 +2286,15 @@ Per task, median of 4 repetitions:
 
   **SDC object query flags (#309).** Same build and benchmark, without
   and with the in-use `pnr/sky130/soc/constraints/sky130_soc.sdc` added
-  at the root of a scratch copy; "main" is fb13233 (#294-#298 merged).
+  at the root of a scratch copy; "main" is 7ec4c71 (#305 merged; fb13233
+  gave the same figures).
   The SoC's `-quiet` queries are all inside existence guards, which
   already dropped `-quiet`, so no payload changes: every count, list and
   `unmatched_names` entry is identical to main's in all four runs, and
   no CONSTRAINS edge changes. The two Nexys Video bounds
   `set_max_delay -datapath_only ... -from $nv_cpu -to $nv_sys` (and the
-  reverse; `fpga/nexys_video/nexys_video_cdc.xdc` lines 37-38, `$nv_sys` being `[get_clocks
-  -of_objects [get_pins u_mmcm/CLKOUT0]]`) were stored with the objects
+  reverse; `fpga/nexys_video/nexys_video_cdc.xdc` lines 37-38,
+  `$nv_sys` being `[get_clocks -of_objects [get_pins u_mmcm/CLKOUT0]]`) were stored with the objects
   `-of_objects` and `[get_pins u_mmcm/CLKOUT1]`; they are now not read
   (2 TIMING_CONSTRAINT nodes and their DECLARES edges fewer) and the file
   warns `2 SDC command(s) with an object query option not modelled
@@ -2307,7 +2308,7 @@ Per task, median of 4 repetitions:
   | `cdc_group_count` / unsynchronized, no SDC · sky130 SDC | 253 / 115 · 193 / 89 ; 134 / 112 · 98 / 85 | same |
   | `rdc_count` / `rdc_suppressed_count`, sky130 SDC | 15 / – · 15 / – ; 15 / 34 · 15 / 34 | same |
   | `unmatched_name_count`, no SDC ; sky130 SDC | – ; 1 · 1 (`rst_n_i`) | same |
-  | nodes / edges, no SDC | 12 052 / 31 433 · 11 902 / 30 313 | 12 050 / 31 431 · 11 900 / 30 311 |
+  | nodes / edges, no SDC ; sky130 SDC | 12 052 / 31 433 · 11 902 / 30 313 ; 12 086 / 31 746 · 11 936 / 30 626 | 12 050 / 31 431 · 11 900 / 30 311 ; 12 084 / 31 744 · 11 934 / 30 624 |
   | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 431 · 29 386 | same |
 
   `ext_irq`, `timer_irq`, `soft_rst_q` and `dft_scan_mode` are listed in
