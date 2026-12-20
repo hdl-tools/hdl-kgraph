@@ -388,6 +388,14 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         `launcher_instances` / `launcher_instance_count` name the instance
         paths of per-instance launchers; `rdc_suppressed_count` counts the
         crossings SDC `set_false_path` / `set_clock_groups` declare safe.
+        The `[cdc] same_clock` config declares groups of clocks one domain
+        (a PLL stub or a clock mux that passes its input through): a
+        crossing between two of them is NOT listed, counted in
+        `same_clock_suppressed_count` (per instance path, like
+        `cdc_suspect_count`) and, for reset-domain crossings,
+        `rdc_same_clock_suppressed_count`; `same_clock` lists the declared
+        groups (`clocks`, `domain_count`, `domains`), first 5
+        (`same_clock_group_count`). All present only when non-empty.
 
         Entries are grouped. A `domains` entry is one clock net
         declaration; the copies of it inside a per-instance module are counted

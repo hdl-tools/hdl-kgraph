@@ -821,7 +821,10 @@ def _node_name(graph: nx.MultiDiGraph, node_id: str) -> str:
 
 
 def clock_summary(
-    graph: nx.MultiDiGraph, tops: Iterable[str] = (), static: Iterable[str] = ()
+    graph: nx.MultiDiGraph,
+    tops: Iterable[str] = (),
+    static: Iterable[str] = (),
+    same_clock: Iterable[Iterable[str]] = (),
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload: domains plus CDC suspects.
 
@@ -868,8 +871,12 @@ def clock_summary(
         for site in d.collapse_sites
         for node_id in (site.formal_id, *site.net_ids)
     }
-    suspect_objs, index = clocks.cdc_report(graph, view, tops, static)
+    groups = clocks.same_clock_groups(same_clock)
+    suspect_objs, index = clocks.cdc_report(graph, view, tops, static, groups)
     ambiguous = clocks.shape_ambiguous(index, qual_of, name_of)
+    rdc_keys = rdc.graph_rdc_keys(
+        graph, qual_of, name_of, index.static_values, index.same_clock_nets
+    )
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing
         # list is incomplete by construction, not empty because the design is
@@ -884,7 +891,10 @@ def clock_summary(
         ambiguous,
         clocks.capped_count(index),
         clocks.shape_static(index, qual_of),
-        rdc.graph_rdc_keys(graph, qual_of, name_of, index.static_values),
+        rdc_keys,
+        clocks.shape_same_clock(
+            index, groups, name_of, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
+        ),
     )
 
 
@@ -950,6 +960,7 @@ def assemble_clock_payload(
     clock_capped: int = 0,
     static: dict[str, Any] | None = None,
     rdc_keys: dict[str, Any] | None = None,
+    same_clock: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` payload, in its key order — shared by the NetworkX
     and SQL builders, which supply per-occurrence suspect dicts. Keys added
@@ -1012,6 +1023,12 @@ def assemble_clock_payload(
     # resetting flops of another without a reset synchronizer there. Counted
     # apart from `cdc_suspect_count` (:func:`rdc.shape_rdc`).
     payload.update(rdc_keys or {})
+    # Present only when the `[cdc] same_clock` config declares clocks one
+    # domain (#248): the crossings between two of them that are not listed
+    # (`same_clock_suppressed_count`, `rdc_same_clock_suppressed_count`) and
+    # the declared groups with the domains they matched
+    # (:func:`clocks.shape_same_clock`).
+    payload.update(same_clock or {})
     return payload
 
 
@@ -1074,13 +1091,17 @@ BUILDERS = {
 
 
 def build_summaries(
-    graph: nx.MultiDiGraph, tops: Iterable[str] = (), static: Iterable[str] = ()
+    graph: nx.MultiDiGraph,
+    tops: Iterable[str] = (),
+    static: Iterable[str] = (),
+    same_clock: Iterable[Iterable[str]] = (),
 ) -> dict[str, dict[str, Any]]:
     """Compute every persisted whole-design summary from *graph*.
 
     *tops* are the configured top modules (``[build].top``), which the clock
     summary prefers when listing instance paths (#197); *static* is the
-    ``[cdc] static`` list (#237), tied like SDC ``set_case_analysis``.
+    ``[cdc] static`` list (#237), tied like SDC ``set_case_analysis``;
+    *same_clock* the ``[cdc] same_clock`` groups (#248), each one clock.
 
     The result is passed straight to ``json.dumps`` by the pipeline, so run it
     through :func:`jsonable` here — one place — rather than trusting every
@@ -1088,9 +1109,12 @@ def build_summaries(
     """
     tops = tuple(tops)
     static = tuple(static)
+    groups = clocks.same_clock_groups(same_clock)
     return {
         name: jsonable(
-            clock_summary(graph, tops, static) if name == "clock_domains" else builder(graph)
+            clock_summary(graph, tops, static, groups)
+            if name == "clock_domains"
+            else builder(graph)
         )
         for name, builder in BUILDERS.items()
     }

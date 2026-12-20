@@ -24,6 +24,8 @@ Schema::
     [cdc]                            # nets tied like SDC set_case_analysis (#237)
     static = ["u_dft/scan_mode_o"]   # get_nets patterns: a/b/leaf (or a.b.leaf),
                                      # globs; an ambiguous bare name only on a top
+    same_clock = [["clk_i", "u_pll/core_clk"]]  # clock nets of one domain (#248):
+                                     # groups of the same patterns
 
     [[lint.waivers]]                 # acknowledge a known lint finding
     check  = "unread-signal"         # required; exact check name
@@ -68,7 +70,7 @@ _BUILD_KEYS = frozenset(
 
 _LINT_KEYS = frozenset({"waivers"})
 
-_CDC_KEYS = frozenset({"static"})
+_CDC_KEYS = frozenset({"static", "same_clock"})
 
 _WAIVER_KEYS = frozenset({"check", "name", "module", "file", "line", "reason"})
 
@@ -120,6 +122,8 @@ class BuildConfig:
     lint_waivers: list[LintWaiver] = field(default_factory=list)
     # ``[cdc] static``: nets tied as if by SDC ``set_case_analysis`` (#237).
     cdc_static: list[str] = field(default_factory=list)
+    # ``[cdc] same_clock``: groups of clock nets that are one domain (#248).
+    cdc_same_clock: list[list[str]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     @classmethod
@@ -181,6 +185,7 @@ class BuildConfig:
         for key in sorted(set(cdc) - _CDC_KEYS):
             config.warnings.append(f"unknown key [cdc].{key} ignored")
         config.cdc_static = _str_list(path, cdc, "static", "cdc")
+        config.cdc_same_clock = _str_groups(path, cdc, "same_clock", "cdc")
 
         for section in sorted(data):
             config.warnings.append(f"unknown section [{section}] ignored")
@@ -191,6 +196,16 @@ def _str_list(path: Path, table: dict[str, object], key: str, section: str = "bu
     value = table.get(key, [])
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ConfigError(f"{path}: [{section}].{key} must be a list of strings")
+    return value
+
+
+def _str_groups(path: Path, table: dict[str, object], key: str, section: str) -> list[list[str]]:
+    value = table.get(key, [])
+    if not isinstance(value, list) or not all(
+        isinstance(group, list) and group and all(isinstance(item, str) for item in group)
+        for group in value
+    ):
+        raise ConfigError(f"{path}: [{section}].{key} must be a list of non-empty lists of strings")
     return value
 
 
@@ -274,6 +289,11 @@ class BuildOptions:
     # ``set_case_analysis``. Stored in the ``cdc_static`` meta key; a change
     # re-runs ``update``'s summaries like an SDC edit (not ``options_hash``).
     static: list[str] = field(default_factory=list)
+    # ``[cdc] same_clock`` (#248): groups of clock nets the CDC/RDC views
+    # treat as one domain, canonical (``clocks.same_clock_groups``). Stored
+    # in the ``cdc_same_clock`` meta key; a change re-runs ``update``'s
+    # summaries like ``static`` (not ``options_hash``).
+    same_clock: list[list[str]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     jobs: int | None = None  # pass-1 parse workers; None = auto, 1 = serial
     # Let filelists reference sources/+incdir+ dirs outside the build root,
@@ -312,6 +332,8 @@ def resolve_build_options(
     cli_no_auto_incdir: bool = False,
 ) -> BuildOptions:
     """Merge config-file values with CLI flags (CLI appended last, so it wins)."""
+    from hdl_kgraph.graph.clocks import same_clock_groups  # networkx: only when building
+
     defines = dict(config.defines)
     defines.update(parse_define(d) for d in cli_defines)
     vhdl_libraries = {name.lower(): path for name, path in config.vhdl_libraries.items()}
@@ -329,6 +351,7 @@ def resolve_build_options(
         top=list(config.top),
         vhdl_libraries=vhdl_libraries,
         static=list(config.cdc_static),
+        same_clock=same_clock_groups(config.cdc_same_clock),
         warnings=list(config.warnings),
         enrich=config.enrich,
     )

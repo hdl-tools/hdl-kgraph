@@ -33,7 +33,9 @@ graphml|gexf|json`).
   `declared_safe`, and the report partitions it out of the active list (a
   `cdc_suppressed_count` keeps it visible); a net an SDC `set_case_analysis`
   ties hands no domain on (#222, counted in `static_suppressed_count`, see
-  below); everything else is worth reviewing.
+  below); a crossing between clocks the `[cdc] same_clock` config declares
+  one domain is not listed (#248, counted in `same_clock_suppressed_count`,
+  see below); everything else is worth reviewing.
 - **Each suspect is classified by its synchronizer (#190), never dropped.**
   `synchronizer` is `null` or `{kind, stages, confidence, evidence}`, and
   `unsynchronized_count` (next to `cdc_suspect_count`) counts the `null` ones
@@ -409,6 +411,52 @@ graphml|gexf|json`).
     gated clock is named in `domains`. `query clock-domains` prints a
     `gated:` line per member. An IR built before #216 has no gate facts, so the
     gated clock stays its own domain (crossings reported) until a rebuild.
+- **Clocks declared one domain (#248).** A clock mux, a PLL output or a
+  generate branch that passes a clock through is its own domain (see above),
+  even in a build where it is the very same net: on the validation SoC, in
+  the default `PLL_IMPL = "STUB"` build, `core_clk` is `clk_i` through the
+  PLL stub's `assign out_clk_o = ref_clk_i`, the scan clock mux and two
+  generate branches. Telling such a pass-through apart from a real PLL needs
+  parameter evaluation the tool does not do, so the config says it, for the
+  build being checked:
+
+  ```toml
+  [cdc]
+  same_clock = [["clk_i", "clk_sys", "u_pll_sub/core_clk"]]
+  ```
+
+  Each group is a list of clock-net patterns with the `[cdc] static` rules
+  (a hierarchical path from the leaf up, `.` or `/`, globs; a bare name
+  matching several nets only on a top-level unit), and its domains are one
+  clock — the alias roots of the nets it names, per instance path (#180):
+  a pattern with a path names only the copies of a per-instance net whose
+  instance path ends like it (`u_pll_sub/core_clk` is not `u_cpu_pll_sub`'s
+  copy of the same port), a bare name or a glob every copy. Groups that
+  share a clock are one domain. A crossing between two domains of one
+  group is then treated like one between a gated clock and its source: it
+  is neither listed nor counted in `cdc_suspect_count` /
+  `unsynchronized_count`, but counted in `same_clock_suppressed_count`, per
+  instance path like `cdc_suspect_count`, so the two add up to the count
+  without the declaration. It is taken out last, after the synchronizer
+  classification, so every other entry reads exactly as before; an SDC
+  `set_clock_groups` / `set_false_path` still wins (the crossing stays in
+  `cdc_suppressed`), and the crossings the clock-network cap or a
+  case-analysis tie hide are counted as before. The RDC view honours it
+  too: a reset launched in `clk_i` resetting `core_clk` flops is not a
+  reset-domain crossing when they are one clock, and such (reset, launcher,
+  domain pair) crossings are counted in `rdc_same_clock_suppressed_count`.
+  `same_clock` lists the declared groups (`same_clock_group_count`, at most
+  5) as `{clocks, domain_count, domains}`: the patterns, and the clock
+  domains they matched, named as the CDC list names them (at most 5), so a
+  pattern that matched nothing shows. All four keys are appended last and
+  present only when non-empty; `query cdc` prints a note with the count.
+  The groups are stored with the build (the `cdc_same_clock` meta key, in
+  a canonical order), so the SQL fallback reads the same ones, and a change
+  is applied by `update` without a re-parse or a full rebuild, like
+  `[cdc] static`. Declare only what holds for the build you check: in the
+  SoC's RNM PLL mode `core_clk` is a different clock, and those crossings
+  are real. Reading SDC `create_generated_clock -divide_by 1` /
+  `-combinational` as the same declaration is not done yet.
 - **A module instantiated on more than one clock is analysed per instance.**
   Aliasing is name-level, so a module has one node per formal port shared by
   every instance of it; binding it to different actuals would merge those

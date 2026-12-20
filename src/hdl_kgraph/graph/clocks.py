@@ -2321,6 +2321,16 @@ class CdcIndex:
     #: process -> the net roots it no longer reads under the ties: those only
     #: a tied select's unpicked operands read (:func:`tied_drops`, #236).
     static_drops: dict[str, set[str]] = field(default_factory=dict)
+    #: The nets each ``[cdc] same_clock`` group resolves to (#248), with their
+    #: pattern's instance path, one sorted list per canonical group
+    #: (:func:`same_clock_nets`), so the RDC view can match its own roots.
+    same_clock_nets: list[list[tuple[str, tuple[str, ...]]]] = field(default_factory=list)
+    #: The domain roots each group matched in this view (#248), sorted.
+    same_clock_roots: list[list[str]] = field(default_factory=list)
+    #: The crossings the groups hide (#248): whole :data:`Crossing` tuples of
+    #: crossings between two domains of one group, that would otherwise be
+    #: listed (not SDC-declared safe), refined and classified like them.
+    same_clock: list[Crossing] = field(default_factory=list)
 
 
 def tied_values(view: AliasView, static_values: Mapping[str, str]) -> dict[str, str]:
@@ -2987,7 +2997,9 @@ def static_leaf(pattern: str) -> tuple[str, bool]:
 
 
 def config_case_refs(
-    patterns: Iterable[str], nets_named: Callable[[str, bool], Iterable[str]]
+    patterns: Iterable[str],
+    nets_named: Callable[[str, bool], Iterable[str]],
+    tc_format: str = CONFIG_STATIC_ID,
 ) -> list[CaseRef]:
     """The :data:`CaseRef` of the ``[cdc] static`` config list (#237).
 
@@ -3004,7 +3016,7 @@ def config_case_refs(
         leaf, glob = static_leaf(pattern)
         if not leaf:
             continue
-        tc_id = CONFIG_STATIC_ID.format(i)
+        tc_id = tc_format.format(i)
         refs.extend(
             (tc_id, "nets", pattern, net, "0") for net in sorted(set(nets_named(leaf, glob)))
         )
@@ -3032,6 +3044,181 @@ def graph_nets_named(g: nx.MultiDiGraph) -> Callable[[str, bool], list[str]]:
     return nets_named
 
 
+#: The constraint id of pattern ``j`` of ``[cdc] same_clock`` group ``i``
+#: (#248), as :data:`CONFIG_STATIC_ID`: it only keys the grouping of
+#: :func:`case_analysis_targets`.
+CONFIG_SAME_CLOCK_ID = "config:cdc.same_clock:{}:{}"
+
+#: Cap on the ``same_clock`` groups the clock payload names, and on the
+#: domains one group names (#248); ``same_clock_group_count`` and each
+#: group's ``domain_count`` stay exact.
+MAX_SAME_CLOCK_GROUPS = 5
+MAX_SAME_CLOCK_DOMAINS = 5
+
+SameClock = list[list[str]]
+
+
+def same_clock_groups(groups: Iterable[Iterable[str]]) -> SameClock:
+    """The canonical form of a ``[cdc] same_clock`` list (#248): each group
+    stripped, deduplicated and sorted, empty ones dropped, the groups
+    deduplicated and sorted. What the build stores and every builder reads,
+    so order in the config never changes the payload. Idempotent."""
+    canon = {tuple(sorted({p.strip() for p in group if p.strip()})) for group in groups}
+    return [list(group) for group in sorted(canon) if group]
+
+
+#: One net a ``[cdc] same_clock`` pattern resolves to (#248): ``(real net
+#: id, the instance names of the pattern's path)``.
+SameClockNet = tuple[str, tuple[str, ...]]
+
+
+def same_clock_nets(
+    groups: SameClock,
+    nets_named: Callable[[str, bool], Iterable[str]],
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+) -> list[list[SameClockNet]]:
+    """The nets each ``[cdc] same_clock`` group resolves to (#248), one sorted
+    list per group of *groups* (:func:`same_clock_groups`), each net with the
+    instance path of the pattern that named it.
+
+    A pattern resolves exactly like a ``[cdc] static`` entry
+    (:func:`config_case_refs`, :func:`case_analysis_targets`): the leaf by
+    name or glob, a hierarchical path from the leaf up, an ambiguous bare
+    name only on a top-level unit. *hierarchy* is called once at most.
+    Shared by the NetworkX and SQL paths."""
+    tops = list(tops)
+    cached: list[Hierarchy] = []
+
+    def hierarchy_once() -> Hierarchy:
+        if not cached:
+            cached.append(hierarchy())
+        return cached[0]
+
+    out: list[list[SameClockNet]] = []
+    for i, group in enumerate(groups):
+        nets: set[SameClockNet] = set()
+        for j, text in enumerate(group):
+            pattern = static_pattern(text)
+            path = tuple(pattern.split("/")[:-1])
+            refs = config_case_refs([pattern], nets_named, CONFIG_SAME_CLOCK_ID.format(i, j))
+            nets.update(
+                (net, path) for net in case_analysis_targets(refs, hierarchy_once, name_of, tops)
+            )
+        out.append(sorted(nets))
+    return out
+
+
+def same_clock_roots(view: AliasView, net: SameClockNet, name_of: Callable[[str], str]) -> set[str]:
+    """The alias roots in *view* of the per-instance copies (#180) of a
+    ``[cdc] same_clock`` net (#248) that its pattern's path names: a copy
+    whose instance path does not end like the pattern's path (instance
+    name globs, compared from the leaf up as far as both go) is another
+    instance of the module (``u_cpu_pll_sub`` for ``u_pll_sub/core_clk``)."""
+    node, path = net
+    if view.contexts is None:
+        return {view.find(node)}
+    out: set[str] = set()
+    for copy in view.contexts.copies(node):
+        ctx = ctx_path(copy)
+        if ctx is not None and path:
+            n = min(len(ctx), len(path))
+            names = [name_of(inst) for inst in ctx[len(ctx) - n :]]
+            if not all(map(fnmatch.fnmatchcase, names, path[len(path) - n :])):
+                continue
+        out.add(view.find(copy))
+    return out
+
+
+def same_clock_classes(
+    group_nets: Iterable[Iterable[SameClockNet]],
+    view: AliasView,
+    name_of: Callable[[str], str],
+) -> tuple[dict[str, str], list[set[str]]]:
+    """``(root -> class, roots per group)`` of the ``[cdc] same_clock``
+    groups (#248) in *view*: the alias roots of a group's nets
+    (:func:`same_clock_roots`) are one class; groups sharing a root are one
+    class too. Two domains are one clock when both have a class and it is
+    the same."""
+    uf = _UnionFind()
+    per_group: list[set[str]] = []
+    for nets in group_nets:
+        roots: set[str] = set()
+        for net in nets:
+            roots |= same_clock_roots(view, net, name_of)
+        per_group.append(roots)
+        ordered = sorted(roots)
+        for root in ordered[1:]:
+            uf.union(ordered[0], root)
+    return {r: uf.find(r) for roots in per_group for r in roots}, per_group
+
+
+def one_clock(classes: Mapping[str, str], a: str, b: str) -> bool:
+    """Whether domain roots *a* and *b* are one declared clock (#248)."""
+    held = classes.get(a)
+    return held is not None and held == classes.get(b)
+
+
+def domain_roots(index: CdcIndex) -> set[str]:
+    """Every clock-domain root a process of *index* is clocked by."""
+    roots = {root for root, _conf in index.proc_domain.values()}
+    return roots.union(*index.ambiguous_roots.values())
+
+
+def shape_same_clock(
+    index: CdcIndex,
+    groups: SameClock,
+    name_of: Callable[[str], str],
+    rdc_hidden: int = 0,
+) -> dict[str, Any]:
+    """The ``[cdc] same_clock`` keys of the clock payload (#248), each present
+    only when non-empty, appended last: ``same_clock_suppressed_count``, the
+    crossings between two domains of one group that are not listed
+    (:attr:`CdcIndex.same_clock`), counted per instance path like
+    ``cdc_suspect_count``, so the two add up to the count without the
+    declaration; ``rdc_same_clock_suppressed_count``, likewise the (reset,
+    launcher, domain pair) reset-domain crossings (*rdc_hidden*);
+    ``same_clock_group_count`` and ``same_clock``, the declared groups (at
+    most :data:`MAX_SAME_CLOCK_GROUPS`), each ``{clocks, domain_count,
+    domains}``: its patterns, how many clock domains (per instance path)
+    they matched, and those domains as the CDC list names them (the first
+    :data:`MAX_SAME_CLOCK_DOMAINS`; absent when none). Shared by both
+    builders."""
+    out: dict[str, Any] = {}
+    if index.same_clock:
+        out["same_clock_suppressed_count"] = len(index.same_clock)
+    if rdc_hidden:
+        out["rdc_same_clock_suppressed_count"] = rdc_hidden
+    if groups:
+        rows: list[dict[str, Any]] = []
+        for i, group in enumerate(groups):
+            roots = index.same_clock_roots[i] if i < len(index.same_clock_roots) else []
+            names = sorted({display_name(r, name_of) for r in roots})
+            row: dict[str, Any] = {"clocks": group, "domain_count": len(names)}
+            if names:
+                row["domains"] = names[:MAX_SAME_CLOCK_DOMAINS]
+            rows.append(row)
+        out["same_clock_group_count"] = len(rows)
+        out["same_clock"] = rows[:MAX_SAME_CLOCK_GROUPS]
+    return out
+
+
+def apply_same_clock(
+    index: CdcIndex,
+    group_nets: list[list[SameClockNet]],
+    view: AliasView,
+    name_of: Callable[[str], str],
+) -> dict[str, str]:
+    """Record the ``[cdc] same_clock`` groups' nets and matched domain roots
+    in *index* (#248); the root -> class map for :func:`one_clock`."""
+    classes, per_group = same_clock_classes(group_nets, view, name_of)
+    domains = domain_roots(index)
+    index.same_clock_nets = [list(nets) for nets in group_nets]
+    index.same_clock_roots = [sorted(roots & domains) for roots in per_group]
+    return classes
+
+
 def cdc_suspects(
     g: nx.MultiDiGraph, view: AliasView | None = None, tops: Iterable[str] = ()
 ) -> list[CdcSuspect]:
@@ -3045,6 +3232,7 @@ def cdc_report(
     view: AliasView | None = None,
     tops: Iterable[str] = (),
     static: Iterable[str] = (),
+    same_clock: Iterable[Iterable[str]] = (),
 ) -> tuple[list[CdcSuspect], CdcIndex]:
     """Signals driven in one domain and read by a process in another, plus the
     :class:`CdcIndex` they came from (its ``ambiguous`` processes were skipped).
@@ -3055,10 +3243,15 @@ def cdc_report(
     A crossing inside a per-instance copy (#180) names its instance path.
     The nets an SDC ``set_case_analysis`` ties hand no domain on (#222); the
     crossings that hides are counted in :attr:`CdcIndex.static`. *static* is
-    the ``[cdc] static`` config list (#237), tied like those.
+    the ``[cdc] static`` config list (#237), tied like those. *same_clock* is
+    the ``[cdc] same_clock`` list (#248): a crossing between two domains of
+    one group is not returned, unless declared safe; it is kept in
+    :attr:`CdcIndex.same_clock` after the classification, so every other
+    crossing reads exactly as without the declaration.
     """
     tops = list(tops)
     static = list(static)
+    groups = same_clock_groups(same_clock)
     view = view or clock_view(g)
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(g, view.roots_of)
 
@@ -3112,14 +3305,31 @@ def cdc_report(
     syncs, unsyncs = synchronizers.classify_with_reasons(index, crossings, facts, base_id)
     branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     sites = CrossingSites(view, qual_of, name_of, tops)
+    classes = (
+        apply_same_clock(
+            index,
+            same_clock_nets(groups, graph_nets_named(g), lambda: GraphHierarchy(g), name_of, tops),
+            view,
+            name_of,
+        )
+        if groups
+        else {}
+    )
     suspects: list[CdcSuspect] = []
-    for (sig, driver, root, proc, reader_root, conf), sync, unsync, branch in zip(
-        crossings, syncs, unsyncs, branches, strict=True
-    ):
+    for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):
+        sig, driver, root, proc, reader_root, conf = crossing
         node = g.nodes[base_id(sig)]
         # ``root`` is the driver (launch) domain, ``reader_root`` the reader
         # (capture) domain: a directional false path must match the (driver,
         # reader) order; clock groups suppress both ways.
+        declared_safe = (
+            frozenset((root, reader_root)) in async_pairs
+            or (root, reader_root) in false_path_pairs
+            or sig in false_path_roots
+        )
+        if not declared_safe and one_clock(classes, root, reader_root):
+            index.same_clock.append(crossing)  # one declared clock (#248)
+            continue
         suspects.append(
             CdcSuspect(
                 signal_id=base_id(sig),
@@ -3131,11 +3341,7 @@ def cdc_report(
                 reader_id=base_id(proc),
                 reader_domain=display_name(reader_root, name_of),
                 confidence=conf,
-                declared_safe=(
-                    frozenset((root, reader_root)) in async_pairs
-                    or (root, reader_root) in false_path_pairs
-                    or sig in false_path_roots
-                ),
+                declared_safe=declared_safe,
                 driver_instance=instance(driver),
                 reader_instance=instance(proc),
                 synchronizer=None if sync is None else sync.labelled(qual_of),

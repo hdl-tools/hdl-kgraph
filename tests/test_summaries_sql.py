@@ -221,6 +221,9 @@ _FIXTURE_SETS = [
     # launcher in the same clock pair, alone and next to a scoped crossing.
     ["listing/crowding.sv"],
     ["listing/crowding.sv", "cdc_multi_top.sv", "two_clock_cdc.sv"],
+    # #248: clock muxes the tool keeps apart (with no `[cdc] same_clock`
+    # declared; _SAME_CLOCK_SETS declares them), one per instance path.
+    ["same_clock/same_clock.sv", "same_clock/same_clock_two_mux.sv"],
 ]
 
 
@@ -300,6 +303,48 @@ def test_sql_clock_summary_matches_oracle_with_cdc_static(
     with SqliteStore(db)._connect() as conn:
         assert clock_summary_sql(conn) == oracle
         assert clock_summary_sql(conn, static=static) == oracle
+    assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == oracle
+
+
+#: #248: fixture sets built with ``[cdc] same_clock`` groups — bare names,
+#: a path naming one instance's copy, a glob, overlapping groups, a group
+#: matching nothing — next to the RDC scan mux, an SDC tie and an expansion.
+_SAME_CLOCK_SETS = [
+    (["same_clock/same_clock.sv"], [["clk_i", "core_clk"]]),
+    (["same_clock/same_clock.sv"], [["clk_i", "core_clk"], ["aux_clk_i", "core_clk"]]),
+    (["same_clock/same_clock_two_mux.sv"], [["clk_a_i", "u_mux_a/clk_o"], ["nothing"]]),
+    (
+        ["same_clock/same_clock_two_mux.sv", "same_clock/same_clock.sv"],
+        [["clk_a_i", "clk_b_i", "u_mux_*.clk_o"], ["clk_i", "u_mux/clk_o"]],
+    ),
+    (
+        ["rdc/rdc_scan.sv", "rdc/rdc_scan.sdc", "rdc/rdc_sync.sv", "multi_instance_clock.sv"],
+        [["clk_a", "clk_b"], ["clk*"]],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("names", "same_clock"),
+    _SAME_CLOCK_SETS,
+    ids=lambda v: "+".join(v) if isinstance(v, list) and isinstance(v[0], str) else repr(v),
+)
+def test_sql_clock_summary_matches_oracle_with_cdc_same_clock(
+    tmp_path: Path, fixtures_dir: Path, names: list[str], same_clock: list[list[str]]
+) -> None:
+    """#248: the groups reach both builders; the SQL path reads them from the
+    database's ``cdc_same_clock`` meta key when not given."""
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text((fixtures_dir / name).read_text())
+    run_build(tmp_path, options=BuildOptions(same_clock=same_clock))
+    db = default_db_path(tmp_path)
+    graph, _f, _m = SqliteStore(db).load()
+    oracle = summary.clock_summary(graph, (), (), same_clock)
+    assert "same_clock" in oracle  # the groups change the payload
+    with SqliteStore(db)._connect() as conn:
+        assert clock_summary_sql(conn) == oracle
+        assert clock_summary_sql(conn, same_clock=same_clock) == oracle
     assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == oracle
 
 

@@ -1487,6 +1487,61 @@ Per task, median of 4 repetitions:
   `sw_rst_n` with `-D SYNTHESIS` and in the five-tie runs. The SQL fallback
   is byte-identical on all twelve databases.
 
+  **Clocks declared one domain: `[cdc] same_clock` (#248).** Same build and
+  benchmark; "main" is 0e23f8d (#243 merged). **declared** passes
+  `--config` a scratch `hdl-kgraph.toml` with the four excludes and
+  `same_clock = [["clk_i", "clk_sys", "u_pll_sub/core_clk"]]` (the corpus is
+  untouched): bare `clk_i` names the top-level `clk_i` ports (the ECP5
+  harness, the cocotb and GLS benches), `clk_sys` the Nexys Video top's
+  board clock (which also feeds `nexys_video_dbg.clk_sys_i`), and
+  `u_pll_sub/core_clk` the STUB PLL's output in every `soc_top` instance
+  path, but not `u_cpu_pll_sub`'s copy of the same port (`cpu_core_clk`).
+  The group matched 3 domains with no defines (`clk_i`, `clk_sys_i`,
+  `u_soc.core_clk`), 4 with `-D SYNTHESIS` (plus `clk0`, a clock-mux input
+  standing for a top's `clk_i` there).
+
+  | no defines · `-D SYNTHESIS` | main | branch, no config | branch, declared |
+  |---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same | 1 146 / 279 · 742 / 187 |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same | 218 / 89 · 166 / 66 |
+  | `cdc_site_count` | 207 · 159 | same | 173 · 132 |
+  | `conditional_excluded_count` | 244 · 0 | same | 236 · 0 |
+  | `same_clock_suppressed_count` | – | – | 45 · 29 |
+  | `clock_capped_count` | 42 · 42 | same | 42 · 42 |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same | 14 / 141 · 14 / 143 |
+  | `rdc_same_clock_suppressed_count` | – | – | 11 · 11 |
+  | clock-domains row, graph tokens (grep 22 160) | 19 496 · 18 649 | same | 20 002 · 19 058 |
+
+  Without the config the stored payload is byte-for-byte main's. With it,
+  `cdc_suspect_count + same_clock_suppressed_count` is main's count in both
+  modes, and comparing the per-occurrence suspect lists of one database
+  with and without the groups shows that only crossings between the
+  declared clocks go, and that every remaining entry is unchanged
+  (synchronizer, reason, sites): with no defines `clk_i -> u_soc.core_clk`
+  30 (18 counted unsynchronized), `u_soc.core_clk -> clk_sys_i` 8 (8),
+  `clk_sys_i -> u_soc.core_clk` 6 (6), `u_soc.core_clk -> clk_i` 1 (1);
+  with `-D SYNTHESIS` 14 (10), 8, 6 and 1. Those are the ECP5 harness
+  driving the `apb_*` debug inputs and the Nexys Video `axil_to_apb` ↔
+  `apb_cdc_bridge` in both directions (#235); the other 12 / 4 are
+  synchronized or `` `ifdef `` alternatives not counted
+  (`conditional_excluded_count` 244 to 236). The listed 50 entries
+  refill from the groups the cut had omitted, which is why the token row
+  grows (+2.6% · +2.2%) while the counts shrink; `clk_i -> u_soc.core_clk`
+  leaves `cdc_suspects_omitted`. In the RDC view, 8 entries launched in
+  `clk_i` / `clk_sys_i` lose their `u_soc.core_clk` flops and regroup into
+  7 (11 (reset, launcher, domain pair) crossings hidden): the entries keep
+  the `u_soc.pll_ref_clk` / `cpu_core_clk` / `cpu_pll_ref_clk` flops, and
+  `rdc_flop_count` does not move. `pll_ref_clk` is `u_pll_sub`'s
+  `ref_clk_o`, `clk_i` through a scan mux in every `PLL_IMPL`, so adding
+  `u_pll_sub/ref_clk_o` to the group would hide those too; the run above
+  keeps to the three clocks #248 names. `ext_irq`, `timer_irq`,
+  `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are among the 50 listed
+  entries in all four runs, and `soft_rst_q` stays in the RDC list. The SQL
+  fallback is byte-identical on both declared databases. Building with no
+  config and then running `update` with it applies the groups without a
+  re-parse (7.3 s, the summaries recomputed out of core) and gives the
+  full build's payload byte for byte.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
