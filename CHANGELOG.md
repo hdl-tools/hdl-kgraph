@@ -601,6 +601,29 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **SDC: a one-edge `set_false_path` object waives nothing alone (#297).**
+  `-rise_to` / `-fall_to` / `-rise_from` / `-fall_from` objects were read
+  as full endpoint false paths, though each covers one edge, and
+  `-rise_through` / `-fall_through` objects were not read at all. An
+  object named only by the `-rise_*` options of one role (or only by the
+  `-fall_*` ones) now covers one edge: a crossing is waived only when the
+  false paths covering it together cover both edges (a plain option, or
+  a `-rise_to` and a `-fall_to` on the same object, in one command or
+  two; a one-edge object of another role restricts the whole command).
+  A clock named that way is no clock-level declaration, so it marks no
+  crossing `declared_async` unless both edges are declared. CDC and RDC
+  alike (`clocks.EdgeCover`, shared by both builders), black-box pin
+  objects (#282) included. Pass 1 lists one-edge objects under
+  `rise_<role>` / `fall_<role>` attrs (present only then), and the #280
+  warning now also names such commands: `N set_false_path command(s)
+  with only one of -setup/-hold or -rise/-fall, or with an object named
+  only by -rise_* or only by -fall_* options (line L); the other check or
+  edge is still timed, so they waive no crossing (a -rise_* and a -fall_*
+  false path on the same object together do)`. Additive attrs, no
+  payload change, no bump: rebuild once (or touch the SDC). Neither the
+  sky130 SDC nor the Nexys Video XDCs of the validation SoC use these
+  options: every payload is unchanged.
+
 - **SDC: `set_false_path -hold` / `-setup` alone waives nothing (#280).**
   A false path with only one of `-setup` / `-hold` still has the other
   check timed, so it is no waiver; it was read as a full false path. It
