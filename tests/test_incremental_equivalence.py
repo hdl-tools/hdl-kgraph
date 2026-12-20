@@ -2474,3 +2474,49 @@ def test_incremental_matches_full_unmatched_names(
     payload = json.loads(incremental or "{}")
     assert ("unmatched_names" in payload) == bool(full.warnings)
     assert bool(full.warnings) == (edit is _edit_sdc_add_typo or "scan_mod" in after[0])
+
+
+# -- #270: clock groups spliced in with {*}, on update as on build -------------
+
+
+def _listed_pairs(root: Path) -> list[str]:
+    entries = json.loads(_clock_summary(root) or "{}").get("cdc_suspects", [])
+    return sorted(f"{e['driver_domain']} -> {e['reader_domain']}" for e in entries)
+
+
+def _edit_expand_unknown(p: Path) -> None:
+    _replace(p, "c.sdc", "{*}$_groups", "{*}$_typo")
+
+
+def _edit_expand_three(p: Path) -> None:
+    _replace(p, "c.sdc", "foreach _c {a b}", "foreach _c {a b c}")
+
+
+def _edit_expand_literal(p: Path) -> None:
+    _replace(p, "c.sdc", "{*}$_groups", "-group a -group c")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed"),
+    [
+        (_edit_expand_unknown, ["ca -> cb", "ca -> cc"]),
+        (_edit_expand_three, []),
+        (_edit_expand_literal, ["ca -> cb"]),
+    ],
+    ids=["unknown", "three-groups", "literal"],
+)
+def test_incremental_matches_full_sdc_tcl_expansion(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], listed: list[str]
+) -> None:
+    """#270: update == build while edits change what {*} splices in."""
+    src = fixtures_dir / "sdc_tcl_expansion"
+    shutil.copy(src / "gtop.sv", tmp_path / "top.sv")
+    shutil.copy(src / "expand.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == ["ca -> cc"]
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert _listed_pairs(tmp_path) == listed

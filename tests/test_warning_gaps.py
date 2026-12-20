@@ -260,11 +260,14 @@ def test_what_is_not_evaluated_is_counted_and_forgotten() -> None:
         "proc f {} { create_clock -name c [get_ports c] }\n"
         "set_false_path -to [get_pins $p/d]\n"
     )
-    # `p` may have been set by the loop: its use is not guessed either way.
-    assert [attrs["to"] for _n, attrs in nodes] == [["$p/d"]]
+    # `p` may have been set by the loop: its use is not guessed either way,
+    # and the command is not read at all (#270).
+    assert nodes == []
     assert warnings == [
         "c.sdc: 3 SDC constraint command(s) inside Tcl control flow not evaluated "
-        "(line 4, 6, 7); they constrain nothing"
+        "(line 4, 6, 7); they constrain nothing",
+        "c.sdc: 1 SDC constraint command(s) with an argument not evaluated ({*}, "
+        "[list ...] or an unknown variable; line 8); they constrain nothing",
     ]
 
 
