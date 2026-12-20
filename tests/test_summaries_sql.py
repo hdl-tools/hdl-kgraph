@@ -242,6 +242,11 @@ _FIXTURE_SETS = [
     # and the same file with the names fixed.
     ["cdc_unmatched/unmatched.sv", "cdc_unmatched/unmatched_typo.sdc"],
     ["cdc_unmatched/unmatched.sv", "cdc_unmatched/unmatched_ok.sdc"],
+    # #252: reset synchronizers renamed by a plain assign (and the negatives:
+    # a second driver, a renamed input port, a single stage), alone and next
+    # to the #225 synchronizers and the #238 synchronous resets.
+    ["rdc_alias/rdc_alias.sv", "rdc_alias/rdc_alias_neg.sv"],
+    ["rdc_alias/rdc_alias.sv", "rdc/rdc_sync.sv", "rdc_sync/sync_reset.sv"],
 ]
 
 
