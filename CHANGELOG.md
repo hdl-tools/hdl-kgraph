@@ -680,12 +680,13 @@ the major version, and schema changes ship with a migration.
   warned `SDC set_false_path object '-quiet' (c.sdc:3) matches no net;
   it waives nothing` (an unnamed `create_clock [get_ports -quiet clk]`
   was even named `-quiet`). The query's `-quiet`, `-verbose`,
-  `-hierarchical` / `-hier` and `-nocase` are now dropped where it is
+  `-hierarchical` / `-hier`, `-nocase` and `-include_generated_clocks`
+  (the XDC `-group [get_clocks -include_generated_clocks clk]` idiom reads
+  the named clock only, not those generated from it) are now dropped where it is
   parsed, so clock objects and sources, false-path, case-analysis,
   delay, multicycle and clock-group objects, `clock_objects` and the
   one-edge `rise_*` / `fall_*` lists all see the plain names. Any other
-  flag (`-filter`, `-regexp`, `-of_objects`,
-  `-include_generated_clocks`, ...) changes what matches in a way not
+  flag (`-filter`, `-regexp`, `-of_objects`, ...) changes what matches in a way not
   modelled: the command is not read, with one warning per file (`c.sdc:
   2 SDC command(s) with an object query option not modelled (-filter,
   -of_objects; line 5, 6); they constrain nothing`), instead of reading

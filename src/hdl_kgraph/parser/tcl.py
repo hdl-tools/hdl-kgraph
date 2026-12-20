@@ -239,8 +239,15 @@ def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
 #: ``-hierarchical`` (Vivado's ``-hier``) searches every level, as pass 2
 #: already matches a name or path from the leaf up; ``-nocase`` can only add
 #: objects whose names differ from the pattern by letter case, so reading
-#: the pattern case-sensitively reads a subset of them.
-_QUERY_FLAGS = frozenset({"-quiet", "-verbose", "-hierarchical", "-hier", "-nocase"})
+#: the pattern case-sensitively reads a subset of them. Vivado's
+#: ``get_clocks -include_generated_clocks`` adds the clocks generated from
+#: the named ones; only the named clocks are read, a subset of what a timing
+#: tool groups (``set_clock_groups -group [get_clocks
+#: -include_generated_clocks clk]`` is the usual XDC idiom), so at worst a
+#: crossing of a generated clock stays listed.
+_QUERY_FLAGS = frozenset(
+    {"-quiet", "-verbose", "-hierarchical", "-hier", "-nocase", "-include_generated_clocks"}
+)
 
 
 def _query_args(args: list[str]) -> list[str] | None:

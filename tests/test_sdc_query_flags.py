@@ -4,10 +4,11 @@
 ``-quiet`` was stored on the constraint, warned as a missing net and listed
 in ``unmatched_names`` (and named an unnamed clock). Value-less flags that
 change nothing the analysis models (``-quiet``, ``-verbose``,
-``-hierarchical`` / ``-hier``, ``-nocase``) are now dropped where the query is
+``-hierarchical`` / ``-hier``, ``-nocase``, ``-include_generated_clocks``:
+the named clocks only) are now dropped where the query is
 parsed, so every consumer sees the same patterns. A flag that changes what
-matches in a way not modelled (``-filter``, ``-regexp``, ``-of_objects``,
-``-include_generated_clocks``...) makes the command not known: it is not
+matches in a way not modelled (``-filter``, ``-regexp``,
+``-of_objects``...) makes the command not known: it is not
 read, and the build warns, as for an argument not evaluated (#270).
 """
 
@@ -96,8 +97,7 @@ def test_a_flag_not_modelled_makes_the_command_not_read(query: str) -> None:
 def test_unknown_flags_are_named_once_per_file() -> None:
     nodes, _refs, warnings = _sdc(
         "create_clock -name ca -period 10 [get_ports -of_objects [get_nets c]]\n"
-        "set_clock_groups -asynchronous -group [get_clocks -include_generated_clocks ca] "
-        "-group cb\n"
+        "set_clock_groups -asynchronous -group [get_clocks -regexp {c.}] -group cb\n"
         "set_case_analysis 0 [get_pins -filter {REF_PIN_NAME == D} u/*]\n"
         "if {[llength [get_clocks -quiet ca]] > 0} { set_false_path -to [get_ports o] }\n"
     )
@@ -108,8 +108,28 @@ def test_unknown_flags_are_named_once_per_file() -> None:
         "c.sdc: 1 SDC constraint command(s) inside Tcl control flow not evaluated "
         "(line 4); they constrain nothing",
         "c.sdc: 3 SDC command(s) with an object query option not modelled "
-        "(-filter, -include_generated_clocks, -of_objects; line 1, 2, 3); "
+        "(-filter, -of_objects, -regexp; line 1, 2, 3); "
         "they constrain nothing",
+    ]
+
+
+def test_vivado_generated_clock_groups_read_the_named_clocks() -> None:
+    # The usual XDC idiom: the named clocks are grouped (the clocks generated
+    # from them are not added), as on main before #309.
+    nodes, refs, warnings = _sdc(
+        "create_clock -name clk_a -period 10 [get_ports clk_a]\n"
+        "create_clock -name clk_b -period 7 [get_ports clk_b]\n"
+        "set_clock_groups -asynchronous "
+        "-group [get_clocks -include_generated_clocks clk_a] "
+        "-group [get_clocks -include_generated_clocks -quiet clk_b]\n"
+    )
+    assert warnings == []
+    (groups,) = [attrs for name, attrs in nodes.items() if name.startswith("clock_groups@")]
+    assert groups["groups"] == [["clk_a"], ["clk_b"]]
+    assert groups["asynchronous"] is True
+    assert [ref for ref in refs if ref[0] == "group"] == [
+        ("group", "clocks", "clk_a"),
+        ("group", "clocks", "clk_b"),
     ]
 
 
