@@ -692,6 +692,26 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `set_false_path` with several endpoint options waives only what
+  matches them all (#314).** `-from A -through N -to B` was read as "any
+  object matches": a net named in any option was waived for every
+  crossing on it, whatever the other options said, hiding real crossings
+  with no warning. Now a crossing is waived when its launch (clock, or
+  the net its launching register drives) matches `-from`, its net every
+  `-through` option (objects of one option are alternatives; repeated
+  `-through` options must all match, kept apart by pass 1 in a new
+  `through_groups` attr) and its capture (clock, or a net its capturing
+  register drives) matches `-to`; absent options match anything. A false
+  path naming a net in one option only, or only clocks, is read as
+  before; one mixing clocks and a net is no longer also a clock-level
+  declaration. Setup/hold, rise/fall and one-edge halves (#280, #297,
+  #305) combine per crossing. A combination the graph cannot decide (a
+  `-to` net that is one of several nets the capturing process drives)
+  leaves the crossing listed and adds a `sdc_undecided_false_path`
+  `unmatched_names` entry and a build warning. CDC and RDC alike;
+  NetworkX and SQL, `update` equals `build`; no schema bump. No change
+  on the validation SoC, whose multi-option false paths are `-hold` only.
+
 - **SDC object query flags are not object names (#309).** `[get_nets
   -quiet a_q]` gave the objects `-quiet` and `a_q`, so each such query
   stored `-quiet` on its constraint, listed it in `unmatched_names` and

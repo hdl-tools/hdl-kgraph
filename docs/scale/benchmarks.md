@@ -2359,6 +2359,34 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` is listed without the SDC and suppressed with
   it, as on main.
 
+  **A false path's options matched together (#314).** Same build and
+  benchmark, without and with the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a
+  scratch copy; "main" is 9cdc9c3 (#310 merged). Every readable full
+  `set_false_path` of the sky130 SDC names objects in one option only
+  (`-from [get_ports ...]` or `-to [get_ports ...]`, line 100's five
+  `-from` scan ports included), so they are read as before; the two
+  multi-option ones (lines 194 and 244, inside `proc` bodies, not read)
+  and line 316 (`-hold -from [get_ports clk_i] -to [all_outputs]`) are
+  `-hold` only and waive nothing since #280. Every `clock_domains`
+  payload is byte-identical to main's in all four builds; no
+  `sdc_undecided_false_path` entry. `dft_scan_mode` stays suppressed with
+  the SDC by line 100's `-from [get_ports scan_mode_i]` through the
+  sub-module port matches (the #294 entry), a single-option waiver.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC · sky130 SDC | 1 191 / 312 · 771 / 212 ; 463 / 288 · 295 / 196 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 728 · 476 | same |
+  | `cdc_group_count` / unsynchronized, no SDC · sky130 SDC | 253 / 115 · 193 / 89 ; 133 / 111 · 97 / 84 | same |
+  | `rdc_count` / `rdc_suppressed_count`, no SDC ; sky130 SDC | 15 · 15 ; 15 / 34 · 15 / 34 | same |
+  | `unmatched_name_count`, sky130 SDC | 2 · 2 (`rst_n_i`, `scan_mode_i`) | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 532 · 29 469 | same |
+
+  `ext_irq`, `timer_irq` and `soft_rst_q` (also in the RDC list) are
+  listed in all four runs; `sw_rst_n` and `dft_scan_mode` are listed
+  without the SDC and suppressed with it, as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

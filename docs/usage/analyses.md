@@ -77,7 +77,32 @@ graphml|gexf|json`).
   and `-setup -fall_through n`). `-setup -rise` with `-hold -fall` leaves
   setup on falling data and hold on rising data timed, so it waives
   nothing. The warning names only the commands that the file's false
-  paths leave uncovered. Reset-domain
+  paths leave uncovered. A false path whose objects span several options
+  and include a net reads them together (#314): `-from A -through N -to B`
+  waives a crossing only when its launch matches `-from` (the launch
+  clock, or the net its launching register drives), its net matches every
+  `-through` option (the crossing net or the launching register's net; the
+  objects of one option are alternatives, and repeated `-through` options
+  must all match) and its capture matches `-to` (the capture clock, or a
+  net its capturing register drives); an absent option matches anything.
+  So `-from [get_clocks b] -through [get_nets a_q]` waives no crossing of
+  `a_q` launched on clock `a`, `-through [get_nets a_q] -to [get_clocks
+  b]` only its crossing into `b`, and `-from [get_ports d] -to [get_nets
+  a_q]` (the path into `a_q`) none out of `a_q`. A false path naming a net
+  in one option only (`-to [get_nets x]`, `-through {x y}`) still waives
+  every crossing on it, and one naming only clocks is a clock-level
+  declaration as above; one mixing clocks and a net is not. Halves and
+  one-edge objects combine per crossing, across commands of either kind.
+  When the graph cannot tell whether a crossing matches (its capturing
+  register process drives several nets and `-to` names only some of
+  them; likewise a `-from` net of a launching process), the crossing stays
+  listed and the command is a `sdc_undecided_false_path` entry of
+  `unmatched_names` (`name` the command's objects, `file`, `line`; last in
+  the source order), with the warning `c.sdc: 1 set_false_path
+  command(s) with several -from/-through/-to options the graph cannot
+  match together (line 3): a -from or -to net is one of several nets its
+  register process drives, so the crossings they may waive stay listed`.
+  Reset-domain
   crossings follow the same rule: each is
   unsynchronized in its reset domain by construction, so clock groups no
   longer suppress any; an `rdc_crossings` entry between declared-asynchronous

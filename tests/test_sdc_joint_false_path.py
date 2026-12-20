@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from hdl_kgraph.cli.query import _cdc_unmatched_note
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import clocks, summary
 from hdl_kgraph.parser.tcl import SdcParser
@@ -287,6 +288,10 @@ def test_undecided_capture_stays_listed_and_is_said(tmp_path: Path, fixtures_dir
     assert payload["unmatched_name_count"] == 1
     assert warnings == [_UNDECIDED_LINE]
     assert clocks.unmatched_lines(payload) == [_UNDECIDED_LINE]
+    assert _cdc_unmatched_note(payload) == (
+        "note: set_false_path with several -from/-through/-to options the graph cannot "
+        "match together, so the crossings it may waive stay listed: a qb (c.sdc:3)."
+    )
 
 
 @pytest.mark.parametrize(
