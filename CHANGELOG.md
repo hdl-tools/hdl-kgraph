@@ -11,6 +11,30 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **SDC objects expanding a module: guards, case analysis, clock evidence
+  (#296).** Three follow-ups of #279's per-instance expansion:
+  - An object under a failed #283 guard (`if {[llength [get_ports -quiet
+    nosuch]] > 0} { create_clock ... [get_pins u0/u_mmcm/CLKOUT0] }`) no
+    longer expands its module: the payload is the no-SDC one, plus the
+    `sdc_guard` entry. Before, `btop` was listed in `instance_contexts`
+    and the crossing counted twice.
+  - A net-tying `set_case_analysis` object with an instance path now
+    expands the module too, and ties only the copy it names:
+    `set_case_analysis 0 [get_nets u0/sel]` on a module instantiated twice
+    hides `u0`'s crossing and keeps `u1`'s listed (`instances`
+    `["ctop.u1"]`). `static_nets` then names the copy (`ctop.u0.sel`).
+    Before, the tie applied to the module net, so both were hidden. A tie
+    on a module already expanded (#180) with an instance path also ties
+    only the copies it names now. A glob naming every instance, a bare
+    name and `[cdc] static` keep #222's rules.
+  - The #223 CLOCKED_BY promotion (`sdc_create_clock`) reads the same
+    expansion: a clock on `u0`'s net alone no longer promotes the
+    module-level edge when `u1` is in the same elaboration; a clock on
+    every instance still does.
+
+  NetworkX and SQL, `update` equals `build`; no schema change, no bump.
+  On the validation SoC every payload and edge is unchanged.
+
 - **SDC commands under a port-existence guard are read (#283).** An SDC
   command inside `if {[llength [get_ports -quiet NAME]] > 0} { ... }` (or
   `get_cells -quiet`, `sizeof_collection`, `!= 0`, `>= 1`, `&&` of those,

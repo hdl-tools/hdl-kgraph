@@ -1485,6 +1485,126 @@ def test_incremental_matches_full_sdc_instance_clocks(
     assert _dq_entries(tmp_path) == listed
 
 
+# -- #296: which SDC objects expand a module, on update as on build ----------
+
+
+def _edit_add_guard_port(p: Path) -> None:
+    # The guard now holds: the clock is read and btop expanded.
+    _replace(
+        p, "top.sv", "module t2(input logic ca, cb, d,", "module t2(input logic ca, cb, d, nosuch,"
+    )
+
+
+def _contexts_of(root: Path) -> list[str]:
+    payload = json.loads(_clock_summary(root) or "{}")
+    return [row["module"] for row in payload.get("instance_contexts", [])]
+
+
+@pytest.mark.parametrize(
+    ("edit", "contexts"),
+    [(_edit_add_guard_port, ["btop"]), (_edit_unrelated, [])],
+    ids=["guard-holds", "unrelated"],
+)
+def test_incremental_matches_full_guarded_expansion(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], contexts: list[str]
+) -> None:
+    """#296: an object under a failed guard expands nothing, until it holds."""
+    src = fixtures_dir / "sdc_expansion_gaps"
+    shutil.copy(src / "inst_clk.sv", tmp_path / "top.sv")
+    shutil.copy(src / "guard.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _contexts_of(tmp_path) == []
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert _contexts_of(tmp_path) == contexts
+
+
+def _edit_case_glob(p: Path) -> None:
+    _replace(p, "c.sdc", "u0/sel", "u*/sel")
+
+
+def _edit_case_u1(p: Path) -> None:
+    _replace(p, "c.sdc", "u0/sel", "u1/sel")
+
+
+def _edit_third_cmux(p: Path) -> None:
+    _replace(
+        p,
+        "top.sv",
+        "  cmux u1(",
+        "  cmux u2(.ca(ca), .cb(cb), .cfg(cfg), .d(d), .q());\n  cmux u1(",
+    )
+
+
+def _m_entries(root: Path) -> list[tuple[str, ...]]:
+    entries = json.loads(_clock_summary(root) or "{}").get("cdc_suspects", [])
+    return sorted(tuple(e.get("instances") or ()) for e in entries if e["signal_name"] == "m")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed"),
+    [
+        (_edit_case_glob, []),
+        (_edit_case_u1, [("ctop.u0",)]),
+        (_edit_drop_inst_sdc, [()]),
+        (_edit_third_cmux, [("ctop.u1", "ctop.u2")]),
+    ],
+    ids=["glob", "u1", "drop-sdc", "third-instance"],
+)
+def test_incremental_matches_full_instance_case_analysis(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], listed: list
+) -> None:
+    """#296: update == build while edits move a case analysis on one instance."""
+    src = fixtures_dir / "sdc_expansion_gaps"
+    shutil.copy(src / "case_mux.sv", tmp_path / "top.sv")
+    shutil.copy(src / "case_u0.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _m_entries(tmp_path) == [("ctop.u1",)]
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert _m_entries(tmp_path) == listed
+
+
+def _edit_constrain_ev_u1(p: Path) -> None:
+    (p / "c.sdc").write_text(
+        (p / "c.sdc").read_text() + "create_clock -name b0 -period 7 [get_nets u1/clk_out0]\n"
+    )
+
+
+def _clk_out0_confidence(root: Path) -> list[float]:
+    g = _graph(root)
+    return [
+        d["confidence"]
+        for _u, v, d in g.edges(data=True)
+        if d["kind"] is EdgeKind.CLOCKED_BY and g.nodes[v]["name"] == "clk_out0"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("edit", "confidence"),
+    [(_edit_constrain_ev_u1, [1.0]), (_edit_drop_inst_sdc, [0.4]), (_edit_unrelated, [0.4])],
+    ids=["constrain-u1", "drop-sdc", "unrelated"],
+)
+def test_incremental_matches_full_instance_clock_evidence(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], confidence: list[float]
+) -> None:
+    """#296: the #223 promotion per instance, on update as on build."""
+    src = fixtures_dir / "sdc_expansion_gaps"
+    shutil.copy(src / "ev_clk.sv", tmp_path / "top.sv")
+    shutil.copy(src / "ev_u0.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _clk_out0_confidence(tmp_path) == [0.4]
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    assert _clk_out0_confidence(tmp_path) == confidence
+
+
 # -- #222: nets tied by SDC set_case_analysis, on update as on build -----------
 
 

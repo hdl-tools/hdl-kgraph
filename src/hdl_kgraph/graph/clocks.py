@@ -1071,18 +1071,39 @@ class AliasView:
         return dst if self.contexts is None else self.contexts.localize(src_copy, dst)
 
     def roots_of(self, node_id: str) -> set[str]:
-        """Alias-roots of every copy of a real node (SDC targets, #180)."""
-        if self.contexts is None:
+        """Alias-roots of every copy of a real node (SDC targets, #180).
+
+        A copied id (a ``set_case_analysis`` on one instance, #296) is its
+        own copy's root. A copy this view does not have (one view expanded
+        the module from a deeper parent than the other) stands for the
+        copies whose instance path ends like its own, and for every copy
+        when none does."""
+        path = ctx_path(node_id)
+        ctx = self.contexts
+        if path is not None:
+            base = base_id(node_id)
+            module = ctx.owner.get(base) if ctx is not None else None
+            if ctx is not None and module is not None and path in ctx.paths.get(module, ()):
+                return {self.uf.find(node_id)}
+            copies = ctx.copies(base) if ctx is not None else [base]
+            ends = [
+                c
+                for c in copies
+                if (cp := ctx_path(c)) is not None and cp[len(cp) - len(path) :] == path
+            ]
+            return {self.uf.find(c) for c in ends or copies}
+        if ctx is None:
             return {self.uf.find(node_id)}
-        return {self.uf.find(c) for c in self.contexts.copies(node_id)}
+        return {self.uf.find(c) for c in ctx.copies(node_id)}
 
 
 @dataclass(frozen=True)
 class SdcPaths:
     """The SDC objects that may need a per-instance expansion (#279): ``(net
-    id, query, pattern)`` of every clock and ``set_false_path`` endpoint
-    object with an instance path (:func:`object_path`), and how to name an
-    instance. Read by :func:`sdc_expansion_roots`."""
+    id, query, pattern)`` of every clock, ``set_false_path`` endpoint and
+    net-tying ``set_case_analysis`` (#296) object with an instance path
+    (:func:`object_path`), and how to name an instance. Objects under a
+    failed guard (#283) are left out. Read by :func:`sdc_expansion_roots`."""
 
     objects: tuple[tuple[str, str, str], ...]
     name_of: Callable[[str], str]
@@ -1335,8 +1356,9 @@ def _copy_conf(
     return conf
 
 
-def clock_view(g: nx.MultiDiGraph) -> AliasView:
-    """:func:`alias_view` over a materialised graph."""
+def clock_view(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> AliasView:
+    """:func:`alias_view` over a materialised graph; *inactive* are the SDC
+    facts whose guard fails (#283, :func:`graph_sdc_paths`)."""
     return alias_view(
         alias_bindings(g),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
@@ -1350,7 +1372,7 @@ def clock_view(g: nx.MultiDiGraph) -> AliasView:
         ],
         select_bindings(g),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
-        graph_sdc_paths(g),
+        graph_sdc_paths(g, inactive),
     )
 
 
@@ -2065,12 +2087,47 @@ class SdcObjects(_SdcChains):
         """The alias-roots of the copies of *target* the object ``query
         pattern`` names."""
         view = self._view
-        ctx = view.contexts
-        expanded = ctx is not None and target in ctx.owner
-        copies = ctx.copies(target) if ctx is not None and expanded else [target]
         path = object_path(query, pattern)
+        kept = self._kept(target, path)
+        if kept is None:
+            return {view.find(c) for c in self._copies(target)}
+        if not any(ch in "".join(path) for ch in "*?["):
+            seen: set[str] = set()
+            for _copy, held in kept:
+                if seen & held:
+                    return set()  # two copies in one elaboration: which one?
+                seen |= held
+        return {view.find(copy) for copy, _held in kept}
+
+    def tied(self, target: str, query: str, pattern: str) -> list[str]:
+        """The ids a ``set_case_analysis`` object ties (#296): the copies of
+        the expanded net *target* its instance path names, each its own
+        tie. A net not expanded, an object with no path, or one whose path
+        keeps no copy (over :data:`MAX_SDC_CHAINS`, or naming a copy that
+        also stands for an instance it does not name) ties *target*, every
+        copy, as #222 does. Unlike :meth:`roots`, two named copies in one
+        elaboration are both tied, as :func:`case_analysis_ties` reads a
+        path that matches under several parents."""
+        ctx = self._view.contexts
+        path = object_path(query, pattern)
+        if not path or ctx is None or target not in ctx.owner:
+            return [target]
+        kept = self._kept(target, path) or []
+        return sorted(copy for copy, _held in kept) or [target]
+
+    def _copies(self, target: str) -> list[str]:
+        ctx = self._view.contexts
+        return ctx.copies(target) if ctx is not None and target in ctx.owner else [target]
+
+    def _kept(self, target: str, path: list[str]) -> list[tuple[str, frozenset[str]]] | None:
+        """The copies of *target* that *path* names, each with the tops of
+        the chains it names; ``None`` for a net with no path and one copy
+        (that copy, with no hierarchy lookup)."""
+        ctx = self._view.contexts
+        expanded = ctx is not None and target in ctx.owner
+        copies = self._copies(target)
         if not path and len(copies) <= 1:
-            return {view.find(c) for c in copies}
+            return None
         h, tops = self._lookup()
         unit = ctx.owner[target] if ctx is not None and expanded else tops.unit_of_instance(target)
         outside: list[InstancePath] = [
@@ -2093,13 +2150,7 @@ class SdcObjects(_SdcChains):
                     miss |= self._tops_of(insts, unit)
             if hit and not hit & miss:
                 kept.append((copy, hit))
-        if not any(ch in "".join(path) for ch in "*?["):
-            seen: set[str] = set()
-            for _copy, held in kept:
-                if seen & held:
-                    return set()  # two copies in one elaboration: which one?
-                seen |= held
-        return {view.find(copy) for copy, _held in kept}
+        return kept
 
 
 def black_box_objects(
@@ -2212,19 +2263,21 @@ def _clock_net_roots(
     return roots
 
 
-def graph_sdc_paths(g: nx.MultiDiGraph) -> SdcPaths | None:
-    """:class:`SdcPaths` over a materialised graph (#279): the clock and
-    ``set_false_path`` endpoint objects with an instance path, black-box
-    pins (#271) included; ``None`` when there are none."""
+def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> SdcPaths | None:
+    """:class:`SdcPaths` over a materialised graph (#279): the clock,
+    ``set_false_path`` endpoint and net-tying ``set_case_analysis`` (#296)
+    objects with an instance path, black-box pins (#271, #282) included;
+    ``None`` when there are none. The objects of an SDC command whose guard
+    fails (*inactive*, #283; decided here with no configured top when not
+    given) are not read, so they expand nothing (#296)."""
+    if inactive is None:
+        inactive = graph_sdc_inactive(g)
+    g = sdc_active(g, inactive)
     objects: list[tuple[str, str, str]] = []
     for src, target, data in _edges(g, EdgeKind.CONSTRAINS):
-        kind = g.nodes[src]["kind"]
         if g.nodes[target]["kind"] not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
-        if kind is NodeKind.CLOCK or (
-            kind is NodeKind.TIMING_CONSTRAINT
-            and g.nodes[src]["attrs"].get("set_type") == "false_path"
-        ):
+        if expands_for(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
             attrs = data["attrs"]
             objects.append((target, str(attrs.get("query", "")), str(attrs.get("pattern", ""))))
     black_box = graph_black_box_nets(g)
@@ -2232,12 +2285,24 @@ def graph_sdc_paths(g: nx.MultiDiGraph) -> SdcPaths | None:
         (net, BLACK_BOX_QUERY, pattern)
         for _c, pattern, net in graph_black_box_objects(g, black_box)
     )
+    # Every black-box constraint object is a false-path endpoint or a
+    # net-tying case analysis (:func:`has_black_box_candidate`).
     objects.extend(
         (net, BLACK_BOX_QUERY, pattern)
-        for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box)
-        if g.nodes[tc_id]["attrs"].get("set_type") == "false_path"
+        for _tc, pattern, net in graph_black_box_constraint_objects(g, black_box)
     )
     return sdc_paths(objects, lambda n: str(g.nodes[n]["name"]))
+
+
+def expands_for(kind: NodeKind, attrs: Mapping[str, Any]) -> bool:
+    """True for the SDC nodes whose objects can expand a module per instance
+    (:class:`SdcPaths`): a clock (#279), a ``set_false_path`` (#279) and a
+    ``set_case_analysis`` that ties a net (#296). Shared by both builders."""
+    if kind is NodeKind.CLOCK:
+        return True
+    if kind is not NodeKind.TIMING_CONSTRAINT:
+        return False
+    return attrs.get("set_type") == "false_path" or ties_net(attrs)
 
 
 def sdc_paths(
@@ -2248,18 +2313,18 @@ def sdc_paths(
     return SdcPaths(kept, name_of) if kept else None
 
 
-def _clock_targets(g: nx.MultiDiGraph) -> list[str]:
-    """The PORT/SIGNAL nets a non-virtual SDC clock is defined on (M10), a
-    black-box cell's pin naming the net bound to it (#271)."""
-    return sorted(
-        {
-            target
-            for clock_id, target, _d in _edges(g, EdgeKind.CONSTRAINS)
-            if g.nodes[clock_id]["kind"] is NodeKind.CLOCK
-            and g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL)
-        }
-        | {net for _c, _p, net in graph_black_box_objects(g)}
-    )
+def _clock_objects(g: nx.MultiDiGraph) -> list[tuple[str, str, str]]:
+    """``(net, query, pattern)`` of each object a non-virtual SDC clock is
+    defined on (M10): a PORT/SIGNAL, or a black-box cell's pin naming the
+    net bound to it (#271)."""
+    objects = {
+        (target, str(d["attrs"].get("query", "")), str(d["attrs"].get("pattern", "")))
+        for clock_id, target, d in _edges(g, EdgeKind.CONSTRAINS)
+        if g.nodes[clock_id]["kind"] is NodeKind.CLOCK
+        and g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL)
+    }
+    objects |= {(net, BLACK_BOX_QUERY, p) for _c, p, net in graph_black_box_objects(g)}
+    return sorted(objects)
 
 
 def sdc_backed_clocks(
@@ -2268,6 +2333,7 @@ def sdc_backed_clocks(
     hierarchy: Callable[[], Hierarchy],
     copies: Iterable[Copy],
     targets: Iterable[str],
+    sdc: SdcPaths | None = None,
 ) -> set[tuple[str, str]]:
     """The CLOCKED_BY ``(src, clock)`` pairs an SDC clock on *targets* backs (#223).
 
@@ -2290,8 +2356,18 @@ def sdc_backed_clocks(
     could not resolve (``cdc_analysis: "degraded"``) backs nothing, since its
     nets are only known to share a name-level formal. Shared by the NetworkX
     and SQL paths.
+
+    *sdc* are the clock objects with an instance path (#296, :func:`sdc_paths`
+    of the clock objects; *targets* are the nets of those with none). A
+    module analysed once for several instances, one named, is expanded per
+    instance as for the clock view (:func:`sdc_expansion_roots`, #279), and
+    such an object backs only the copy it names (:meth:`SdcObjects.roots`):
+    with ``u0`` constrained and ``u1`` not, the module-level edge is no
+    longer promoted. On a net not expanded it backs every copy, as before.
     """
-    targets = sorted(set(targets))
+    plain = sorted(set(targets))
+    named = sorted(set(sdc.objects)) if sdc is not None else []
+    targets = sorted({*plain, *(t for t, _q, _p in named)})
     if not targets:
         return set()
     clocked = sorted(set(clocked))
@@ -2302,8 +2378,17 @@ def sdc_backed_clocks(
             cached.append(hierarchy())
         return cached[0]
 
-    view = _resolve_aliases(bindings, clocked, hierarchy_once, copies)
-    backed: set[str] = set().union(*(view.roots_of(t) for t in targets))
+    view = _resolve_aliases(bindings, clocked, hierarchy_once, copies, sdc)
+    backed: set[str] = set().union(*(view.roots_of(t) for t in plain))
+    if named:
+        assert sdc is not None
+        objects = SdcObjects(view, hierarchy_once, sdc.name_of)
+        ctx = view.contexts
+        for target, query, pattern in named:
+            if ctx is not None and target in ctx.owner:
+                backed |= objects.roots(target, query, pattern)
+            else:
+                backed |= view.roots_of(target)
     backed -= set(view.collapses)
     out: set[tuple[str, str]] = set()
     if not backed:
@@ -2342,14 +2427,30 @@ def graph_sdc_backed_clocks(
 ) -> set[tuple[str, str]]:
     """:func:`sdc_backed_clocks` over a materialised graph; *clocked* defaults
     to every CLOCKED_BY pair."""
-    targets = _clock_targets(g)
-    if not targets:
+    objects = _clock_objects(g)
+    if not objects:
         return set()
     if clocked is None:
         clocked = [(src, clock) for src, clock, _d in _edges(g, EdgeKind.CLOCKED_BY)]
     return sdc_backed_clocks(
-        alias_bindings(g), clocked, lambda: GraphHierarchy(g), assign_copies(g), targets
+        alias_bindings(g),
+        clocked,
+        lambda: GraphHierarchy(g),
+        assign_copies(g),
+        *clock_object_split(objects, lambda n: str(g.nodes[n]["name"])),
     )
+
+
+def clock_object_split(
+    objects: Iterable[tuple[str, str, str]], name_of: Callable[[str], str]
+) -> tuple[list[str], SdcPaths | None]:
+    """The *targets* and *sdc* of :func:`sdc_backed_clocks` from the clock
+    ``(net, query, pattern)`` objects: the nets of the objects with no
+    instance path, and the :class:`SdcPaths` of the others (#296). Shared
+    by both builders."""
+    objects = list(objects)
+    plain = sorted({t for t, q, p in objects if not object_path(q, p)})
+    return plain, sdc_paths(objects, name_of)
 
 
 def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
@@ -2727,6 +2828,7 @@ def case_analysis_ties(
     matched: set[tuple[str, str]] | None = None,
     ambiguous: dict[tuple[str, str], list[str]] | None = None,
     roots: bool = False,
+    narrow: Callable[[str, str, str], Iterable[str]] | None = None,
 ) -> dict[str, str]:
     """The nets SDC ``set_case_analysis`` ties (#222), real ids, sorted, each
     with the value it is tied to (``"0"`` / ``"1"``, #236; ``""`` when two
@@ -2757,7 +2859,10 @@ def case_analysis_ties(
     so the warning can say so rather than "matches no net" (#269). With
     *roots*, a unit nothing instantiates is top-level even when *tops* names
     others (an SDC clock of a board wrapper next to the configured SoC top,
-    #269). Shared by the NetworkX and SQL paths.
+    #269). *narrow*, when given, maps each kept ``(net, query, pattern)``
+    to the ids it ties (:meth:`SdcObjects.tied`, #296): the copies of an
+    expanded net that the path names, so the keys may be copied ids.
+    Shared by the NetworkX and SQL paths.
     """
     groups: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     value_of: dict[str, str] = {}
@@ -2813,7 +2918,9 @@ def case_analysis_ties(
                 ambiguous.setdefault((tc, pattern), sorted(units))
         if kept and matched is not None:
             matched.add((tc, pattern))
-        for t in kept:
+        if narrow is not None and path:
+            kept = {n for t in kept for n in narrow(t, query, pattern)}
+        for t in sorted(kept):
             held = tied.setdefault(t, value_of[tc])
             if held != value_of[tc]:
                 tied[t] = ""  # tied to 0 and to 1: tied, value unknown
@@ -4201,10 +4308,13 @@ def refine_static(index: CdcIndex, facts: Any) -> None:
 MAX_STATIC_NAMES = 5
 
 
-def shape_static(index: CdcIndex, qual_of: Callable[[str], str]) -> dict[str, Any]:
+def shape_static(
+    index: CdcIndex, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+) -> dict[str, Any]:
     """The case-analysis keys of the clock payload (#222), each present only
     when non-empty: ``static_net_count`` and ``static_nets``, the nets an SDC
-    ``set_case_analysis`` ties (qualified names); ``static_suppressed_count``,
+    ``set_case_analysis`` ties (qualified names; a copy tied on its own,
+    #296, reads ``top.u0.sel``); ``static_suppressed_count``,
     the crossings those ties hide (:attr:`CdcIndex.static`), counted per
     instance path like ``cdc_suspect_count``, so that the two add up to the
     count without the ties (unlike :func:`capped_count`); and
@@ -4212,7 +4322,7 @@ def shape_static(index: CdcIndex, qual_of: Callable[[str], str]) -> dict[str, An
     are on, most crossings first, then by name. Lists are capped at
     :data:`MAX_STATIC_NAMES`. Shared by both builders."""
     out: dict[str, Any] = {}
-    nets = sorted({qual_of(n) for n in index.static_nets})
+    nets = sorted({qualified_label(n, qual_of, name_of) for n in index.static_nets})
     if nets:
         out["static_net_count"] = len(nets)
         out["static_nets"] = nets[:MAX_STATIC_NAMES]
@@ -4670,9 +4780,10 @@ def cdc_report(
     tops = list(tops)
     static = list(static)
     groups = same_clock_groups(same_clock)
-    view = view or clock_view(g)
     # The SDC facts whose guard fails (#283) are not read: *g* without them.
+    # Nor do their objects expand a module per instance (#296).
     inactive = graph_sdc_inactive(g, tops)
+    view = view or clock_view(g, inactive)
     safe = _declared_safe_crossings(g, view, inactive)
     sdc = sdc_active(g, inactive)
     black_box = graph_black_box_nets(g)
@@ -4710,6 +4821,7 @@ def cdc_report(
     )
     matched: set[tuple[str, str]] = set()
     case_ambiguous: dict[tuple[str, str], list[str]] = {}
+    objects = SdcObjects(view, lambda: GraphHierarchy(g), name_of)
     crossings, index = cdc_analysis(
         view,
         process_edges(EdgeKind.CLOCKED_BY),
@@ -4726,6 +4838,7 @@ def cdc_report(
             tops,
             matched,
             case_ambiguous,
+            narrow=objects.tied,
         ),
         facts,
     )
@@ -4767,7 +4880,6 @@ def cdc_report(
         black_box,
         clock_ambiguous,
     )
-    objects = SdcObjects(view, lambda: GraphHierarchy(g), name_of)
     port_notes = port_object_notes(
         graph_clock_port_refs(sdc),
         objects,

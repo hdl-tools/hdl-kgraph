@@ -179,6 +179,17 @@ encoding changed: an older build reads as before (the guarded commands are
 simply absent, as they were skipped). `SCHEMA_VERSION` stays put; rebuild
 once to read the guarded commands.
 
+### SDC expansion gaps need no bump (#296)
+
+#296 changes which SDC objects expand a module per instance (an object
+under a failed guard no longer does; a net-tying `set_case_analysis` with
+an instance path now does), which copies such a case analysis ties, and
+which CLOCKED_BY edges the `sdc_create_clock` evidence promotes. All of it
+is decided at analysis / link time from the stored nodes and edges. No
+table, column, IR encoding or payload key changed (`static_nets` may name
+a per-instance copy, `top.u0.sel`). `SCHEMA_VERSION` stays put; rebuild
+once for the new reading.
+
 ### Folded domain entries need no bump (#210)
 
 #210 folds the per-top copies of one clock into one `domains` entry, whose

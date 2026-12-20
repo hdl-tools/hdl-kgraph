@@ -110,10 +110,19 @@ graphml|gexf|json`).
   listed in `instance_contexts`. Nothing is expanded for an object with no
   path, one that names no instance, one that names every instance (a glob
   such as `u*/clk_out0`), or one whose other instances are only under
-  other tops (testbenches); `case_analysis` objects keep their own rules
-  (#222). The decision is made at analysis time from the stored graph and
-  the SDC, by both builders. If the expansion exceeds the #180 budget, the
-  module stays analysed once and the object declares nothing, as before.
+  other tops (testbenches). The decision is made at analysis time from the
+  stored graph and the SDC, by both builders. If the expansion exceeds the
+  #180 budget, the module stays analysed once and the object declares
+  nothing, as before. Since #296:
+  - an object under an SDC guard that fails (#283) is not read, so it
+    expands nothing either: the payload is the one without it, plus the
+    `sdc_guard` entry;
+  - a net-tying `set_case_analysis` object expands its module the same
+    way, and ties only the copies its path names (below);
+  - the `sdc_create_clock` promotion of CLOCKED_BY edges (#223) reads the
+    same expansion: a clock on one instance's net promotes the
+    module-level edge only when every instance in that elaboration is
+    constrained.
 - **Each suspect is classified by its synchronizer (#190), never dropped.**
   `synchronizer` is `null` or `{kind, stages, confidence, evidence}`, and
   `unsynchronized_count` (next to `cdc_suspect_count`) counts the `null` ones
@@ -217,7 +226,11 @@ graphml|gexf|json`).
   launched in one domain and sampled in another, and it changes when the
   chip enters or leaves test mode; declare that one safe with
   `set_false_path -from` on the net if it is reviewed. Ties apply per module
-  net, in every instance path. The objects are `get_ports`, `get_pins`,
+  net, in every instance path, except that a path naming some instances of
+  a module analysed per instance path ties only those copies (#296):
+  `set_case_analysis 0 [get_nets u0/sel]` on a module instantiated twice
+  expands it (#279) and hides `u0`'s crossing only, and `static_nets`
+  names the copy (`ctop.u0.sel`). The objects are `get_ports`, `get_pins`,
   `get_nets` or a bare name, resolved by name and then narrowed, so one
   pattern does not tie same-named nets all over an index:
   - a hierarchical path (`u_dft_ctrl/scan_mode_o`, globs allowed) keeps the
