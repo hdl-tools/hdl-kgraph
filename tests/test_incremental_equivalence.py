@@ -2586,6 +2586,52 @@ def test_incremental_matches_full_sdc_tcl_expansion(
     assert _listed_pairs(tmp_path) == listed
 
 
+# -- #278: a {*} that expands to nothing is not the bare form -----------------
+
+
+def _edit_empty_literal(p: Path) -> None:
+    _replace(
+        p,
+        "c.sdc",
+        "set_clock_groups -asynchronous {*}$g",
+        "set_clock_groups -asynchronous -group a -group b",
+    )
+
+
+def _edit_empty_bare(p: Path) -> None:
+    _replace(p, "c.sdc", "{*}$g", "")
+
+
+def _edit_empty_known(p: Path) -> None:
+    _replace(p, "c.sdc", 'append g "-group a -group b"', "lappend g -group a -group b")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed"),
+    [
+        (_edit_empty_literal, ["ca -> cc", "ca -> cc"]),
+        (_edit_empty_bare, []),
+        (_edit_empty_known, ["ca -> cc", "ca -> cc"]),
+    ],
+    ids=["literal", "bare", "known"],
+)
+def test_incremental_matches_full_sdc_empty_expansion(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], listed: list[str]
+) -> None:
+    """#278: update == build while edits make the list known, literal or bare."""
+    src = fixtures_dir / "sdc_empty_expansion"
+    shutil.copy(src / "gtop.sv", tmp_path / "top.sv")
+    shutil.copy(src / "append.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == ["ca -> cb", "ca -> cc", "ca -> cc"]
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert _listed_pairs(tmp_path) == listed
+
+
 # -- #276: unsynchronized crossings between asynchronous clock groups ---------
 
 
