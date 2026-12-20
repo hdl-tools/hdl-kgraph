@@ -384,3 +384,17 @@ change fixes, until the file is re-parsed. `SCHEMA_VERSION` and
 re-parse: `migrate()` only consults it on a schema step); `update`
 re-parses the files that changed, and one full `build` refreshes the rest.
 The facts come from one process's parse, so `update` and `build` agree.
+
+### Task calls inlined in clocked processes need no bump (#272)
+
+#272 changes only the values of the pass-1 `assigns`, `cond_reads` and
+`blocking` attrs of an edge-sensitive SV `PROCESS` that calls a task
+declared in the same file: the task body's facts, renamed to the caller's
+nets, replace the call's conservative `logic` facts. No key, table, column
+or IR encoding is added. An older IR blob keeps the call's `logic` facts,
+so a synchronizer written in a task stays `logic_in_chain` (the pre-#272
+verdict, an over-report) until the file is re-parsed. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put; `update` re-parses the files that changed, and
+one full `build` refreshes the rest. The task and its call are parsed
+together (one file, or one file and the headers it includes, which an edit
+to re-parses), so `update` and `build` agree.
