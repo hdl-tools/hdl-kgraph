@@ -1380,8 +1380,11 @@ def reset_sync_stages(
     processes drive it: the 2-flop async-assert / sync-deassert pattern
     (``q1 <= 1'b1; q2 <= q1;``, or ``sync_q[0] <= 1'b1`` and ``sync_q[g] <=
     sync_q[g-1]`` in a generate loop: an index the design declares no net
-    for, a genvar or a parameter, is constant). A process reading anything in a
-    condition (other than its reset, which the facts exclude) has no stages.
+    for, a genvar or a parameter, is constant). A plain rename the aliasing
+    folded into the net (``assign rst_n = s2;``, #252) is no second driver,
+    as long as each name it reads is driven by those processes, directly or
+    through other such renames. A process reading anything in a condition
+    (other than its reset, which the facts exclude) has no stages.
     Stages count the registers from the constant: ``q1`` is 1, ``q2`` 2.
     Only the stages of a chain reaching two or more are returned.
     """
@@ -1400,9 +1403,43 @@ def reset_sync_stages(
             # is no run-time select.
             known = frozenset(i for i in idx if not base_id(i).startswith(_UNRESOLVED))
             into[lhs].append((op, srcs, known))
-    owned = sorted(
-        lhs for lhs in into if lhs not in barred and set(index.drivers.get(lhs, ())) <= group
-    )
+
+    def renames(proc: str, root: str) -> bool:
+        """*proc* only copies *root* onto itself: a plain ``assign rst_n = s2;``
+        whose two names the aliasing joined in *root* (#252)."""
+        shape = classifier.shape(proc)
+        return (
+            shape is not None
+            and not shape.cond
+            and bool(shape.transfers)
+            and all(
+                lhs == root and op == "copy" and srcs == {root} and not idx
+                for lhs, op, srcs, idx in shape.transfers
+            )
+            and {r for r, _c, _s in index.drives.get(proc, ())} == {root}
+            and {r for r, _c, _s in index.reads.get(proc, ())} == {root}
+        )
+
+    def owns(root: str) -> bool:
+        """Only *flops*, and renames of names they drive, drive *root*."""
+        drivers = index.drivers.get(root, ())
+        aliases = [p for p in drivers if p not in group]
+        if not all(renames(p, root) for p in aliases):
+            return False
+        # Each rename must copy a name the flops drive, directly or through
+        # earlier renames: one of a name nothing drives (an input port,
+        # ``assign rst_n = s2; assign rst_n = scan_rst_n;``) is a second source.
+        sourced = {s for p in drivers if p in group for _r, _c, s in index.drives.get(p, ())}
+        pending = list(aliases)
+        while pending:
+            ready = [p for p in pending if all(s in sourced for _r, _c, s in index.reads[p])]
+            if not ready:
+                return False
+            sourced.update(s for p in ready for _r, _c, s in index.drives[p])
+            pending = [p for p in pending if p not in ready]
+        return True
+
+    owned = sorted(lhs for lhs in into if lhs not in barred and owns(lhs))
     stages: dict[str, int] = {}
     grew = True
     while grew:

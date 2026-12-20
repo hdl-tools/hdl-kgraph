@@ -216,8 +216,9 @@ graphml|gexf|json`).
   **reset synchronizer**: two or more stages loading a constant,
   asynchronously asserted by the reset (`q1 <= 1'b1; q2 <= q1;`,
   `rst_n_q <= {rst_n_q[0], 1'b1}`, `sync_q[0] <= 1'b1` / `sync_q[g] <=
-  sync_q[g-1]` in a generate loop), only those flops driving the stages and
-  nothing but the reset in their conditions. Each crossing says why:
+  sync_q[g-1]` in a generate loop), only those flops driving the stages
+  (a plain rename of a stage, `assign rst_n = s2;`, is no other driver,
+  #252) and nothing but the reset in their conditions. Each crossing says why:
   `logic_after_sync` (a synchronizer of B drives the reset too, but logic
   after it — an AND of resets, a scan reset mux — mixes in the A register),
   `sync_in_other_domain` (the A register is itself a reset synchronizer: the
