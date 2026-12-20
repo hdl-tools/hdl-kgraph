@@ -20,6 +20,32 @@
   inconsistent-inputs conflict and is refused.
 - **Same-root only (Mode A):** all sources must share `meta["root"]`; node ids
   are root-relative, so the union is a direct one with no path rewriting.
+- **`[build] top`, `[cdc] static` and `[cdc] same_clock` are carried
+  over (#263).** These settings change no node or edge, only the
+  whole-design summaries, and each source records them in its meta (`top`,
+  `cdc_static`, `cdc_same_clock`). `merge` reads them from every source,
+  combines them, computes the summaries with the result and writes it to
+  the merged meta under the same keys, so the merged CDC/RDC payload keeps
+  the ties and same-clock groups the blocks were built with and the SQL
+  fallback recomputes the same payload. The combination rule:
+  - `static`: the union of the patterns (a tie in any block holds in the
+    assembled design);
+  - `same_clock`: the union of the groups, in canonical form; groups from
+    different sources that share a member are one domain, as within one
+    config;
+  - `top`: the union too, but a top is a whole-design choice (a block's own
+    top is usually an instance in the SoC), so when the sources name
+    different tops `merge` prints a `warning:` naming each source's tops
+    and the union it used.
+
+  A source built before a key existed (or without the setting) contributes
+  nothing; a value that is not a JSON list is ignored with a warning.
+  `merge --config FILE` takes `[build] top`, `[cdc] static` and
+  `[cdc] same_clock` from `FILE` instead (a key it omits is empty; its
+  other keys are ignored). Like `build`, `merge` then prints a `warning:`
+  for each name that matches no net in the merged graph (#254) — a
+  block's pattern can match nothing elsewhere, but a bare name can match
+  in more places once the blocks are linked.
 - **Merged DB does not support `update`:** the merged `options_hash` is a
   `merged:` sentinel, and `update` detects it and falls back to a full rebuild.
 - The implementation lives in `src/hdl_kgraph/merge.py` (`run_merge`) and
@@ -71,7 +97,7 @@ and `derive_test_covers` — rejected.
 ## Command
 
 ```text
-hdl-kgraph merge DB1 DB2 ... --db OUT [--on-conflict error|first|last]
+hdl-kgraph merge DB1 DB2 ... --db OUT [--on-conflict error|first|last] [--config FILE]
 ```
 
 All source DBs must share the same build **root** (Mode A — see below) and be at
@@ -99,7 +125,8 @@ queryable graph database.
    `file:` node `attrs["library"]`. **If this cannot be done faithfully, v1 is
    scoped to SV-only / no-filelist and detect-and-refuses otherwise.**
 5. `graph, ref_records = link_graph(combined_irs)`.
-6. `summaries = build_summaries(graph)` (do **not** union source summaries —
+6. `summaries = build_summaries(graph, top, static, same_clock)` with the
+   combined settings (#263, above; do **not** union source summaries —
    they are whole-design). Reuse the kept `StoredUnit`s verbatim. Expect
    `cdc_analysis: "degraded"` (#176) to fire more often on a merged database
    than on any single source: a merge is a union of independently-built graphs,
@@ -190,6 +217,8 @@ block that includes it, so rebuild each of those.
 - `--enrich` is **post-merge / whole-design only**; enriched source DBs are
   refused.
 - A merged DB **does not support `update`** (full rebuild only).
+  That rebuild takes `top` and `[cdc]` from the `update`'s own config, not
+  from the merged meta.
 - v1 targets the **same-root** workflow.
 
 ## Verification
