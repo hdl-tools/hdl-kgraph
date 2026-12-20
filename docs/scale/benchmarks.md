@@ -1934,6 +1934,30 @@ Per task, median of 4 repetitions:
   `soft_rst_q` and `dft_scan_mode` stay listed (`soft_rst_q` in the RDC
   list too), and `sw_rst_n` stays suppressed by its endpoint waiver.
 
+  **A `{*}` that expands to nothing is not the bare form (#278).** Same
+  build and benchmark, with and without the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a
+  scratch copy; "main" is e475537 (#276, #277 merged). The SDC fills
+  `_async_groups` with `foreach` and `lappend`, which pass 1 follows, so
+  its `set_clock_groups` still declares `core_clk` and `cpu_clk` (and
+  warns about `tck` as before); the parsed SDC (29 nodes, its two
+  warnings) is identical to main's.
+
+  | no defines · `-D SYNTHESIS` | main | branch | main + sky130 SDC | branch + sky130 SDC |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same | 559 / 292 · 339 / 200 | same |
+  | `cdc_suppressed_count` | 0 · 0 | same | 632 · 432 | same |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same | 132 / 109 · 98 / 84 | same |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same | 12 / 39 · 12 / 38 | same |
+  | `rdc_suppressed_count` | – | – | 34 · 34 | same |
+  | clock-domains row, graph tokens (grep 22 160) | 19 496 · 18 649 | same | 29 622 · 28 560 | same |
+
+  Every `clock_domains` payload is byte-identical to main's in all four
+  builds. `ext_irq`, `timer_irq`, `soft_rst_q` (also in the RDC list) and
+  `dft_scan_mode` are listed in all four, as on main; `sw_rst_n` is listed
+  without the SDC and suppressed by its endpoint waiver with it, as on
+  main.
+
   **Case-analysis and false-path objects on black-box pins (#282).** Same
   build and benchmark, without and with the in-use
   `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root; "main"

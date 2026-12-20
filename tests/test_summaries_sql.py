@@ -166,6 +166,11 @@ _FIXTURE_SETS = [
     # pass 1 cannot evaluate (left out).
     ["sdc_tcl_expansion/gtop.sv", "sdc_tcl_expansion/expand.sdc"],
     ["sdc_tcl_expansion/gtop.sv", "sdc_tcl_expansion/optional.sdc"],
+    # #278: a list filled by a command pass 1 does not follow (append), and
+    # a stale non-empty one (regexp): set_clock_groups is not read.
+    ["sdc_empty_expansion/gtop.sv", "sdc_empty_expansion/append.sdc"],
+    ["sdc_empty_expansion/gtop.sv", "sdc_empty_expansion/stale.sdc"],
+    ["sdc_empty_expansion/gtop.sv", "sdc_empty_expansion/literal.sdc"],
     # #276: unsynchronized crossings between asynchronous clock groups stay
     # listed (`declared_async`), CDC and RDC.
     ["async_groups/async_groups.sv", "async_groups/async_groups.sdc"],

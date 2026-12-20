@@ -554,6 +554,26 @@ the major version, and schema changes ship with a migration.
   each of them twice, unlike `build`. Refs of re-parsed units are no longer
   counted as affected.
 
+- **SDC: a `{*}` that expands to nothing is never the bare form (#278).**
+  After #270, `set_clock_groups -asynchronous {*}$g` read as the bare form
+  ("all clocks asynchronous") whenever the SDC pass 1 believed `$g` empty,
+  including when a command it does not follow had filled it (`append`,
+  `eval lappend g ...`, `source`, `lassign`, `regexp`, a proc that
+  `upvar`s it, `lappend ::g`, an `lappend` nested in another command or
+  in an `if` condition). Crossings the SDC never declared were marked
+  `[SDC: declared async]` and synchronized ones suppressed, with no
+  warning. A `set_clock_groups` with a `{*}` argument that names no
+  `-group` is now not read, with the `argument not evaluated` warning,
+  even for a list that really is empty: this reverses #270/#275's "`{*}`
+  of a list known to be empty keeps Tcl's meaning" for that command. The
+  literal bare `set_clock_groups -asynchronous` keeps its meaning. A
+  variable that a command pass 1 does not follow may write (one it names
+  as a bare word or as `::name`, one a `[...]` substitution or an `if`
+  condition may write, any after `source`) is forgotten, so a stale
+  non-empty value is not used either. No schema bump. On the validation
+  SoC, with and without the in-use sky130 SDC, every stored
+  `clock_domains` payload is byte-identical to main's in both modes.
+
 - **`review` recomputes the clock report with the build's settings (#285).**
   On a database without the stored `clock_domains` summary (older or
   hand-edited), `review` recomputed the clock/CDC counts from the graph with

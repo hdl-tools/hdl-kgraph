@@ -380,6 +380,39 @@ _OBJECT_OPTIONS = frozenset(
 #: Cap on the conditional ``lappend`` chunks one list variable keeps (#270).
 MAX_OPTIONAL_CHUNKS = 6
 
+#: A name a command pass 1 does not follow may write (#278): a bare word,
+#: ``::`` qualified or not, never a ``$var`` read or an ``-option``.
+_NAME_RE = re.compile(r"(?<![\w$:-])(?:::)?([A-Za-z_]\w*)(?![\w:])")
+
+#: Commands a ``[...]`` substitution may run without writing a variable
+#: (#278), besides the ``get_*`` / ``all_*`` object queries.
+_PURE_COMMANDS = frozenset(
+    {"list", "llength", "lindex", "lrange", "lsearch", "lsort", "concat", "join", "split"}
+    | {"expr", "string", "format"}
+)
+
+
+def _substitutions(text: str) -> list[str]:
+    """The inner text of each outermost ``[...]`` command substitution in
+    *text* (#278); a backslash-escaped bracket is literal."""
+    out: list[str] = []
+    depth = start = 0
+    escaped = False
+    for pos, ch in enumerate(text):
+        if escaped:
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == "[":
+            if depth == 0:
+                start = pos + 1
+            depth += 1
+        elif ch == "]" and depth:
+            depth -= 1
+            if depth == 0:
+                out.append(text[start:pos])
+    return out
+
 
 def _unevaluated(word: str) -> bool:
     """True for an object word holding a Tcl substitution not evaluated (#270)."""
@@ -402,6 +435,18 @@ def _unevaluated_objects(words: list[str]) -> bool:
             w for i, w in enumerate(words) if i and i not in values and not w.startswith("-")
         ]
     return any(_unevaluated(w) for w in objects)
+
+
+def _expanded_to_bare(words: list[str], spans: list[tuple[int, str]]) -> bool:
+    """True for a ``set_clock_groups`` with a ``{*}`` argument that names no
+    ``-group`` (#278). Pass 1 may believe a list empty that a command it does
+    not follow filled, so this is never read as the bare form ("all clocks
+    asynchronous"), even for a list that really is empty."""
+    return (
+        words[0] == "set_clock_groups"
+        and "-group" not in words
+        and any(w.startswith("{*}") and len(w) > 3 for _o, w in spans[1:])
+    )
 
 
 def _whole_groups(chunk: list[str]) -> bool:
@@ -443,6 +488,11 @@ class _SdcScript:
     ``lappend``s known items keeps them as optional chunks of the list
     (:attr:`optional`), which only ``set_clock_groups`` splices (the sure
     groups, a subset of the declared pairs; :attr:`partial`).
+
+    Since #278 a ``set_clock_groups`` whose ``{*}`` names no ``-group`` is
+    never read as the bare form (it is recorded in :attr:`unevaluated`),
+    and a variable that a command this does not follow may write is
+    forgotten (:meth:`_forget_mentioned`, :meth:`_forget_substituted`).
     """
 
     def __init__(self, emit: Callable[[int, list[str]], None]) -> None:
@@ -462,9 +512,44 @@ class _SdcScript:
         self.clocks: set[str] = set()
 
     def _forget(self, name: str) -> None:
-        """Forget a variable (and what a condition may have appended to it)."""
-        self.variables.pop(name, None)
-        self.optional.pop(name, None)
+        """Forget a variable (and what a condition may have appended to it);
+        ``::name`` is the same variable at the top level (#278)."""
+        for key in {name, name.lstrip(":")}:
+            self.variables.pop(key, None)
+            self.optional.pop(key, None)
+
+    def _forget_mentioned(self, text: str) -> None:
+        """Forget every variable a command pass 1 does not follow may write
+        (#278): each one *text* names as a bare word (``append g ...``,
+        ``lassign [f] g``, ``regexp ... g``, ``eval lappend g ...``, a proc
+        call ``add g`` that may ``upvar`` it, ``lappend ::g ...``), or that
+        a known ``$var`` in it names. ``source`` may write any: all are
+        forgotten. A stale value is never used, empty or not."""
+        names = set(_NAME_RE.findall(text))
+        for match in _VAR_RE.finditer(text):
+            value = self.variables.get(match.group(1) or match.group(2))
+            if value is not None:
+                names.update(_NAME_RE.findall(value))
+        if "source" in names:
+            self.variables.clear()
+            self.optional.clear()
+            return
+        for name in names & (self.variables.keys() | self.optional.keys()):
+            self._forget(name)
+
+    def _forget_substituted(self, word: str) -> None:
+        """Forget the variables a ``[...]`` substitution in *word* may write
+        (#278): ``set n [llength [lappend g x]]``. An object query or a pure
+        command (``llength``, ``expr``...) writes none, but its own nested
+        substitutions are looked at too."""
+        for inner in _substitutions(word):
+            words = _split_words(inner)
+            head = words[0] if words else ""
+            if head in _PURE_COMMANDS or head.startswith(("get_", "all_")):
+                for arg in words[1:]:
+                    self._forget_substituted(arg)
+            else:
+                self._forget_mentioned(inner)
 
     def run(self, text: str, first_line: int) -> bool:
         """Evaluate *text*; ``False`` when its braces do not balance."""
@@ -481,6 +566,12 @@ class _SdcScript:
             return
         self.steps += 1
         head = spans[0][1]
+        if head != "if":
+            # A command substitution runs first, and may write a variable (#278).
+            for _o, word in spans[1:]:
+                word = word.removeprefix("{*}")
+                if not word.startswith("{"):
+                    self._forget_substituted(word)
         if head == "foreach" and len(spans) >= 4 and len(spans) % 2 == 0:
             self._foreach(line, command, spans)
         elif head == "if" and len(spans) >= 3:
@@ -498,16 +589,24 @@ class _SdcScript:
                 elif head in ("set", "lappend") and len(spans) >= 2:
                     self._forget(spans[1][1])
                 else:
+                    self._forget_mentioned(command)
                     self._skip(line, command, spans[1:])
                 return
             words = [head, *args]
-            if words[0] == "set" and len(words) >= 3 and not words[1].startswith("-"):
+            if words[0] in ("set", "lappend") and len(words) >= 2 and "::" in words[1]:
+                # A qualified name (#278): not followed, so forgotten.
+                self._forget(words[1])
+            elif words[0] == "set" and len(words) >= 3 and not words[1].startswith("-"):
                 self._forget(words[1])
                 self.variables[words[1]] = words[2]
             elif words[0] == "lappend" and len(words) >= 2:
                 self._lappend(words)
             elif words[0] in _SDC_FACT_COMMANDS:
-                if _unevaluated_objects(words) or (dropped and words.count("-group") < 2):
+                if (
+                    _unevaluated_objects(words)
+                    or (dropped and words.count("-group") < 2)
+                    or _expanded_to_bare(words, spans)
+                ):
                     self.unevaluated.add(line)
                     return
                 if dropped:
@@ -516,7 +615,9 @@ class _SdcScript:
                 self.emit(line, words)
             else:
                 # Some other command (``namespace eval``, a proc call...) whose
-                # braced words may hold commands this does not run.
+                # braced words may hold commands this does not run. Any
+                # variable it names may be written (#278), all by ``source``.
+                self._forget_mentioned(command)
                 self._skip(line, command, spans[1:])
 
     def _args(self, head: str, raw: list[str]) -> tuple[list[str] | None, int]:
@@ -579,8 +680,10 @@ class _SdcScript:
 
     def _skip(self, line: int, command: str, spans: list[tuple[int, str]]) -> None:
         """Record the SDC fact commands of the braced words in *spans* as not
-        evaluated, and forget the variables they set."""
+        evaluated, and forget the variables they set, or that any word of
+        *spans* names (#278)."""
         for span in spans:
+            self._forget_mentioned(span[1])
             if not span[1].startswith("{"):
                 continue
             text, body_line = self._body(line, command, span)
@@ -661,6 +764,8 @@ class _SdcScript:
     def _if(self, line: int, command: str, spans: list[tuple[int, str]]) -> None:
         i = 1
         while i < len(spans):
+            # Tcl substitutes a braced condition too: ``[catch {...}]`` (#278).
+            self._forget_substituted(spans[i][1])
             cond = self._cond(spans[i][1])
             i += 1
             if i < len(spans) and spans[i][1] == "then":

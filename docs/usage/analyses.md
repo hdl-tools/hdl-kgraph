@@ -703,8 +703,23 @@ graphml|gexf|json`).
   constraint command(s) with an argument not evaluated ({*}, [list ...]
   or an unknown variable; line 4); they constrain nothing`. Suppressing
   too little is the safe error. The bare `set_clock_groups -asynchronous`
-  with no `-group` keeps its meaning, and so does `{*}` of a list known
-  to be empty.
+  with no `-group` keeps its meaning. A `set_clock_groups` with a `{*}`
+  argument that names no `-group` does not (#278): it is not read, with
+  the same warning, even when the list is known to be empty (before
+  #278 it read as the bare form, as Tcl runs it). Pass 1 may believe a
+  list empty that a command it does not follow filled, and the bare
+  form hides crossings the SDC never declared.
+
+  Pass 1 follows `set`, `lappend`, `foreach` and `if` only. Since #278 a
+  variable another command may write is forgotten, so neither an empty
+  nor a stale non-empty value of it is used: one the command names as a
+  bare word (`append g ...`, `lassign [f] g`, `regexp {re} $s g`, `eval
+  lappend g ...`, a proc call `add g a` that may `upvar` it), as `::g`
+  (`lappend ::g ...`, `set ::g ...`) or through a known `$var` holding
+  its name; one a `[...]` substitution may write (`set n [llength
+  [lappend g x]]`, `if {[catch {lappend g x}]} {}`; object queries and
+  `list`, `llength`, `lindex`, `expr`, `string`... write none); and
+  every variable after `source`.
 
   One common shape is read in part. A list is built with `lappend` under
   a condition pass 1 cannot evaluate, for example the clock exists only
