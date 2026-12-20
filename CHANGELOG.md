@@ -463,6 +463,29 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **CDC/RDC: blocking assignments in a clocked process are no longer
+  counted as synchronizer stages (#261).** `m1 = a; m2 <= m1;` (or `m2 =
+  m1;`) in one edge-sensitive process is one flop, since `m2` samples `a`
+  directly, but was reported as `n_flop/2`, hiding a real crossing; a reset
+  synchronizer `s1 = 1; s2 = s1;` hid a reset-domain crossing the same way,
+  and a request synchronized like that qualified its data as a
+  `handshake`. The SystemVerilog parser now resolves the reads of an
+  edge-sensitive process in statement order: a read after a blocking
+  assignment to the net uses that assignment's sources (`m2 copy [a]`), a
+  read before it (`m2 = m1; m1 = a;`) still sees the register, and where
+  the order is not certain (only some `if`/`case` branches assign, a part
+  select, a loop) the read takes both, so the stage is not counted. A
+  register a blocking assignment sets and nothing reads (no process, no
+  port) is no branch of the chain, so `m1 = a; m2 = m1;` followed by `q
+  <= m2` is `n_flop/2`. Nonblocking synchronizers and the reverse
+  blocking order keep their verdicts; combinational processes keep their
+  facts. New `PROCESS` attr `blocking` (present only when non-empty); no
+  schema or IR-codec bump (re-parse to pick it up). VHDL processes record
+  no transfer facts, so their variables are unaffected. Shared by the
+  NetworkX and SQL builders. On the validation SoC only one testbench
+  process changes facts and the payload is byte-identical to main's (1 191
+  suspects, 312 unsynchronized, 15 RDC; 771, 212 and 15 with `-D
+  SYNTHESIS`).
 - **CDC: named synchronizer flops in one `always_ff` with logic on the
   second stage (#253).** `m1 <= req_q; m2 <= m1; m3 <= m2;` in one process,
   with the capture enable an edge detect of the second stage (`en = m2 &
