@@ -36,12 +36,10 @@ from __future__ import annotations
 import itertools
 import posixpath
 import re
-from collections import defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from hdl_kgraph.graph import clocks
 from hdl_kgraph.ids import decl_node_id, file_node_id
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef
 from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
@@ -551,61 +549,6 @@ def _false_path_halves(words: list[str]) -> dict[str, str]:
         if len(given) == 1:
             out[key] = given[0][1:]
     return out
-
-
-def _one_edge_objects(words: list[str]) -> bool:
-    """True for a command with an object named, for one role, only through
-    ``-rise_*`` or only through ``-fall_*`` options (#297): it covers one
-    edge of that object, so alone it waives nothing (``clocks.edge_patterns``)."""
-    given: dict[tuple[str, object], set[str]] = defaultdict(set)
-    for i, word in enumerate(words[:-1]):
-        if word in _ENDPOINT_OPTIONS:
-            role, edge = _ENDPOINT_OPTIONS[word]
-            # The same objects whatever the query's flags (#309).
-            objects = tuple(_object_patterns(words[i + 1], "ports")) or words[i + 1]
-            given[(role, objects)].update([edge] if edge else _EDGES)
-    return any(len(edges) < len(_EDGES) for edges in given.values())
-
-
-#: One ``set_false_path`` pass 1 read (#305): ``(line, half, attrs,
-#: objects)``; *half* when it has only one of a flag pair or a one-edge
-#: object (#280, #297), *objects* its ``(role, query, pattern)``.
-_FalsePathRead = tuple[int, bool, dict[str, object], list[tuple[str, str, str]]]
-
-
-def _uncovered_half_false_paths(reads: list[_FalsePathRead]) -> set[int]:
-    """The lines of the half false paths in *reads* (#280, #297) whose
-    objects the file's false paths do not together cover (#305), as the
-    builders combine them (:class:`hdl_kgraph.graph.clocks.EdgeCover`), by
-    object name here: a ``-setup`` and a ``-hold`` (or ``-rise`` and
-    ``-fall``) command on the same objects, or on the same clock pair, are
-    no longer said."""
-    objects: clocks.EdgeCover[tuple[str, str]] = clocks.EdgeCover()
-    pairs: clocks.EdgeCover[tuple[str, str]] = clocks.EdgeCover()
-    keys: list[tuple[set[tuple[str, str]], set[tuple[str, str]]]] = []
-    for _line, _half, attrs, objs in reads:
-        named = {(query, pattern) for _role, query, pattern in objs if query != "clocks"}
-        for role, query, pattern in objs:
-            if query != "clocks":
-                objects.add([(query, pattern)], clocks.edge_pattern(attrs, (role, pattern)))
-        clock_objs = [
-            (role, pattern, {pattern}) for role, query, pattern in objs if query == "clocks"
-        ]
-        clocks.add_false_path_pairs(pairs, attrs, clock_objs)
-        froms = [pattern for role, pattern, _r in clock_objs if role == "from"]
-        tos = [pattern for role, pattern, _r in clock_objs if role != "from"]
-        keys.append((named, {(f, t) for f in froms for t in tos}))
-    covered_objects, covered_pairs = objects.covered(), pairs.covered()
-    return {
-        line
-        for (line, half, _attrs, _objs), (named, clock_pairs) in zip(reads, keys, strict=True)
-        if half
-        and (
-            not (named or clock_pairs)
-            or not named <= covered_objects
-            or not clock_pairs <= covered_pairs
-        )
-    }
 
 
 def _strip_word(word: str) -> str:
@@ -1793,33 +1736,15 @@ class SdcParser(_TclConstraintParser):
         """Walk the file's commands, dispatching clocks/constraints and tracking
         ``set`` vars; simple ``foreach`` / ``if`` are evaluated (#264)."""
         used_ids: set[str] = set()
-        false_paths: list[_FalsePathRead] = []
 
         def emit(line: int, words: list[str]) -> None:
             command = words[0]
             if command in ("create_clock", "create_generated_clock"):
                 self._clock(ir, relpath, file_id, used_ids, command, words, line)
             else:
-                first_ref = len(ir.unresolved_refs)
                 self._constraint(
                     ir, relpath, file_id, used_ids, script.steps - 1, command, words, line
                 )
-                if command == "set_false_path":
-                    false_paths.append(
-                        (
-                            line,
-                            bool(_false_path_halves(words) or _one_edge_objects(words)),
-                            ir.nodes[-1].attrs,
-                            [
-                                (
-                                    str(e.attrs.get("role")),
-                                    str(e.attrs.get("query")),
-                                    str(e.attrs.get("pattern")),
-                                )
-                                for e in ir.unresolved_refs[first_ref:]
-                            ],
-                        )
-                    )
                 if command == "set_clock_groups" and script.group_guards:
                     # Each group with the guard it holds under (#283).
                     ir.nodes[-1].attrs["group_guards"] = [
@@ -1858,15 +1783,9 @@ class SdcParser(_TclConstraintParser):
                 f"query option not modelled ({', '.join(sorted(flags))}; line "
                 f"{_lines(set(script.unknown_queries))}); they constrain nothing"
             )
-        half_false_paths = _uncovered_half_false_paths(false_paths)
-        if half_false_paths:
-            ir.warnings.append(
-                f"{relpath}: {len(half_false_paths)} set_false_path command(s) with only "
-                "one of -setup/-hold or -rise/-fall, or with an object named only by "
-                f"-rise_* or only by -fall_* options (line {_lines(half_false_paths)}); "
-                "the other check, transition or edge is still timed, so they waive no "
-                "crossing (false paths on the same objects that together cover both do)"
-            )
+        # A set_false_path with only one of -setup/-hold or -rise/-fall, or a
+        # one-edge object, is said after linking, where false paths of every
+        # SDC file and every name of the same net complete it (#307).
         for line, dropped in sorted(script.partial.items()):
             ir.warnings.append(
                 f"{relpath}:{line}: set_clock_groups leaves out {dropped} group(s) that a "

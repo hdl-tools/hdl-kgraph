@@ -692,6 +692,30 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **SDC: the split false path warning sees covers completed in another
+  SDC file or by another name for the same net (#307).** Since #305 the
+  builders combine `-setup`/`-hold`, `-rise`/`-fall` and one-edge false
+  paths by resolved net root (or clock-root pair) across every SDC file,
+  but the warning combined them in pass 1, per file and by object name,
+  so a `-rise` in `a.sdc` and a `-fall` in `b.sdc`, or a `-rise -through
+  [get_nets a_q]` and a `-fall -through [get_pins u_sub/x]` on the same
+  net, waived the crossings and were still said to waive none. The
+  warning is now said after linking, from the same `clocks.EdgeCover`
+  both builders waive through (`clocks.half_false_path`,
+  `clocks.uncovered_false_paths`): each half no other false path
+  completes is a `sdc_half_false_path` entry of `unmatched_names`
+  (`name`: its objects, `file`, `line`), appended last in the source
+  order, with the #305 warning text, one line per SDC file, and a `query
+  cdc` note. Pass 1 no longer warns. A half under a failing guard (#283)
+  is not said, nor one whose objects name no net or clock pair. NetworkX
+  and SQL, `update` equals `build` (editing one SDC file can now change
+  another's warning). No schema or IR-codec change, no bump; a database
+  built before keeps the old pass-1 warning in its per-file warnings
+  until the SDC file is parsed again. On the validation SoC with the
+  sky130 SDC the lone `-hold` on line 316 is still said, now as a build
+  warning rather than a per-file one, and counted in
+  `unmatched_name_count`.
+
 - **SDC object query flags are not object names (#309).** `[get_nets
   -quiet a_q]` gave the objects `-quiet` and `a_q`, so each such query
   stored `-quiet` on its constraint, listed it in `unmatched_names` and

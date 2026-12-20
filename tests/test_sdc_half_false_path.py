@@ -115,7 +115,7 @@ def test_fixture_half_and_full(tmp_path: Path, fixtures_dir: Path) -> None:
     assert full["cdc_suppressed_count"] == 2
 
 
-def test_parser_stores_the_half_and_warns_once() -> None:
+def test_parser_stores_the_half() -> None:
     ir = SdcParser().parse(
         Path("c.sdc"),
         "set_false_path -hold -from [get_ports clk_i] -to [all_outputs]\n"
@@ -139,12 +139,8 @@ def test_parser_stores_the_half_and_warns_once() -> None:
     assert "check" not in full.attrs  # a full false path stores what it did
     multicycle = next(n for n in ir.nodes if n.attrs.get("set_type") == "multicycle_path")
     assert "check" not in multicycle.attrs
-    assert ir.warnings == [
-        "c.sdc: 3 set_false_path command(s) with only one of -setup/-hold or -rise/-fall, "
-        "or with an object named only by -rise_* or only by -fall_* options (line 1, 2, 4); "
-        "the other check, transition or edge is still timed, so they waive no crossing "
-        "(false paths on the same objects that together cover both do)"
-    ]
+    # Said after linking, not in pass 1 (#307).
+    assert ir.warnings == []
 
 
 def test_full_false_paths_do_not_warn() -> None:
