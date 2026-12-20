@@ -156,6 +156,17 @@ A summary from an older build reads as before (no key, the crossings in
 `[cdc]` change, so rebuild once for the new split. `SCHEMA_VERSION` stays
 put.
 
+### Half false paths need no bump (#280)
+
+#280 stores a `set_false_path` with only one of `-setup` / `-hold` (or
+`-rise` / `-fall`) with an optional `check` (`"setup"` / `"hold"`) or
+`transition` (`"rise"` / `"fall"`) key on its TIMING_CONSTRAINT attrs,
+present only then, so every other node is encoded as before. The CDC and
+RDC analyses skip such a false path. An older graph has no key and reads
+as before (the false path counts in full); an SDC file is re-parsed on
+change, so touch it or rebuild once for the new reading. No table,
+column or payload key changed. `SCHEMA_VERSION` stays put.
+
 ### Folded domain entries need no bump (#210)
 
 #210 folds the per-top copies of one clock into one `domains` entry, whose
