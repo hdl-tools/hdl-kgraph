@@ -179,6 +179,11 @@ _FIXTURE_SETS = [
     # listed (`declared_async`), CDC and RDC.
     ["async_groups/async_groups.sv", "async_groups/async_groups.sdc"],
     ["rdc_sync/sdc_top.sv", "rdc_sync/sdc_top.sdc"],
+    # #280: false paths with only -setup/-hold (or -rise/-fall) waive
+    # nothing; both flags of a pair make a full false path. CDC and RDC.
+    ["sdc_half_false_path/hfp.sv", "sdc_half_false_path/half.sdc"],
+    ["sdc_half_false_path/hfp.sv", "sdc_half_false_path/full.sdc"],
+    ["rdc_sync/sdc_top.sv", "sdc_half_false_path/rdc_half.sdc"],
     # #227: crossings into a gate enable and an AND-OR mux select at depth,
     # and a `?:` mux select the cap still cuts (`clock_capped_count`), next to
     # the #216 gated clocks and the #213 depth fixture.

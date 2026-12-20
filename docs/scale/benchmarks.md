@@ -2012,6 +2012,37 @@ Per task, median of 4 repetitions:
   their bus ports (9 more CONSTRAINS edges per build) and change no
   crossing.
 
+  **`set_false_path -hold` / `-setup` alone waives nothing (#280).** Same
+  build and benchmark, without and with the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a
+  scratch copy; "main" is 570b4ea (#278, #281 merged). The SDC's only
+  evaluated half false path is line 316, `set_false_path -hold -from
+  [get_ports clk_i] -to [all_outputs]` (lines 194 and 244 sit in Tcl
+  control flow pass 1 does not evaluate). Its `get_ports clk_i` put 22
+  clock-net roots among the false-path roots (each `clk_i` port of a
+  top, `core_clk` / `cpu_core_clk` per `u_soc` copy...); they leave
+  them now, but no CDC or RDC crossing has a clock as its data net, so
+  no crossing returns. The SDC gets one new warning (`1 set_false_path
+  command(s) with only one of -setup/-hold or -rise/-fall (line 316)`).
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC | 1 191 / 312 · 771 / 212 | same |
+  | `cdc_group_count` / unsynchronized, no SDC | 253 / 115 · 193 / 89 | same |
+  | `rdc_count` / `rdc_flop_count`, no SDC | 15 / 141 · 15 / 143 | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC | 19 496 · 18 649 | same |
+  | `cdc_suspect_count` / `unsynchronized_count`, sky130 SDC | 559 / 292 · 339 / 200 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 632 · 432 | same |
+  | `cdc_group_count` / unsynchronized, sky130 SDC | 132 / 109 · 98 / 84 | same |
+  | `rdc_count` / `rdc_flop_count`, sky130 SDC | 12 / 39 · 12 / 38 | same |
+  | `rdc_suppressed_count`, sky130 SDC | 34 · 34 | same |
+  | false-path net roots, sky130 SDC, no defines | 171 | 149 |
+  | clock-domains row, graph tokens (grep 22 160), sky130 SDC | 29 622 · 28 560 | same |
+
+  Every `clock_domains` payload is byte-identical to main's in all four
+  builds. `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and
+  `dft_scan_mode` appear as on main.
+
   **SDC commands under a port-existence guard (#283).** Same build and
   benchmark, without and with the in-use
   `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a

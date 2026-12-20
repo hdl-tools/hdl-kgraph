@@ -329,3 +329,28 @@ def test_a_false_path_whose_guard_fails_is_not_checked(fixtures_dir: Path, tmp_p
         {"source": "sdc_guard", "name": "scan_out", "query": "ports", "file": "c.sdc", "line": 7}
     ]
     assert not [w for w in warnings if "waives nothing" in w or "ties nothing" in w]
+
+
+@pytest.mark.parametrize("check", ["", "-hold ", "-setup "])
+def test_a_guarded_half_false_path_waives_nothing(
+    check: str, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    """A guarded ``set_false_path`` whose guard holds is read as an
+    unguarded one: in full it declares the crossings (the unsynchronized
+    one stays listed, ``declared_async``), with only ``-hold`` / ``-setup``
+    it waives nothing (#280)."""
+    sdc = _fixture(fixtures_dir, "guard.sdc") + (
+        "if {[llength [get_ports -quiet tck]] > 0} {\n"
+        f"  set_false_path {check}-from [get_clocks a] -to [get_clocks jtag]\n"
+        "}\n"
+    )
+    crossings, _warnings, payload = _build(tmp_path, _fixture(fixtures_dir, "gtop.sv"), sdc)
+    assert "unmatched_names" not in payload
+    if check:
+        assert crossings == ["ca -> cb []", "ca -> tck ['synchronized']", "ca -> tck []"]
+    else:
+        assert crossings == [
+            "ca -> cb []",
+            "ca -> tck ['declared_async']",
+            "ca -> tck ['synchronized', 'suppressed']",
+        ]

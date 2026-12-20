@@ -54,7 +54,12 @@ graphml|gexf|json`).
   asynchronous; `query cdc` marks it `[SDC: declared async]`. A
   `set_false_path` on a net, port or pin (`-from` / `-to` / `-through`
   objects) is a deliberate waiver and still suppresses every crossing it
-  covers. Reset-domain crossings follow the same rule: each is
+  covers. A `set_false_path` with only one of `-setup` / `-hold` (or of
+  `-rise` / `-fall`) still has the other check timed, so it is no waiver:
+  it neither suppresses a crossing nor marks one `declared_async`, and
+  the build warns once per SDC file with the lines of such commands
+  (#280); with both flags of a pair it is a full false path. Reset-domain
+  crossings follow the same rule: each is
   unsynchronized in its reset domain by construction, so clock groups no
   longer suppress any; an `rdc_crossings` entry between declared-asynchronous
   clocks ends with `declared_async: true`, and only a `set_false_path` on

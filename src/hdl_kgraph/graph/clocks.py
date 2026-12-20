@@ -2420,6 +2420,19 @@ def sdc_active(g: nx.MultiDiGraph, inactive: SdcInactive) -> nx.MultiDiGraph:
     return view
 
 
+def waiving_false_path(attrs: Mapping[str, Any]) -> bool:
+    """True for TIMING_CONSTRAINT *attrs* of a ``set_false_path`` that waives
+    what it covers (#280): not one with only ``-setup`` or ``-hold`` (the
+    other check is still timed), nor only ``-rise`` or ``-fall``. Such a
+    half false path neither suppresses a crossing nor declares its clocks
+    asynchronous. Shared by both builders."""
+    return (
+        attrs.get("set_type") == "false_path"
+        and not attrs.get("check")
+        and not attrs.get("transition")
+    )
+
+
 def _declared_safe_crossings(
     g: nx.MultiDiGraph, view: AliasView, inactive: SdcInactive = NO_INACTIVE
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
@@ -2433,7 +2446,9 @@ def _declared_safe_crossings(
     *directional* — ``-from A -to B`` declares only the A→B crossing safe, not
     B→A — so its pairs are kept ordered and matched against the crossing's
     (driver, reader) direction at the call site. A port/signal ``set_false_path``
-    endpoint marks that net's root safe directly. A net of a module expanded per
+    endpoint marks that net's root safe directly. A false path with only one
+    of ``-setup`` / ``-hold`` (or ``-rise`` / ``-fall``) does neither
+    (:func:`waiving_false_path`, #280). A net of a module expanded per
     instance path (#180) stands for one copy per path: a clock or endpoint
     reaches only the copies its SDC object's path names (:class:`SdcObjects`,
     #262). The SDC facts whose guard fails (*inactive*, #283) are not read.
@@ -2468,7 +2483,7 @@ def _declared_safe_crossings(
             for i in range(len(groups)):
                 for j in range(i + 1, len(groups)):
                     async_pairs.update(frozenset((a, b)) for a in groups[i] for b in groups[j])
-        elif set_type == "false_path":
+        elif waiving_false_path(attrs):
             from_roots: set[str] = set()
             to_roots: set[str] = set()
             for _, tgt, data in g.out_edges(tc_id, data=True):
@@ -2484,7 +2499,7 @@ def _declared_safe_crossings(
                     )
             false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
     for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box):
-        if g.nodes[tc_id]["attrs"].get("set_type") == "false_path":
+        if waiving_false_path(g.nodes[tc_id]["attrs"]):
             false_path_roots |= objects.roots(net, BLACK_BOX_QUERY, pattern)
     return async_pairs, false_path_pairs, false_path_roots
 
