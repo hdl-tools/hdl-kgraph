@@ -547,6 +547,14 @@ _GUARD_QUERIES = {
     "get_pins": "pins",
 }
 
+#: SDC timing exceptions whose ``-from`` / ``-through`` / ``-to`` list a
+#: ``$list`` with guarded chunks may be split into one command per chunk
+#: (#304), and the commands whose trailing object list may be.
+_SPLIT_EXCEPTIONS = frozenset(
+    {"set_false_path", "set_multicycle_path", "set_max_delay", "set_min_delay"}
+)
+_SPLIT_TRAILING = frozenset({"set_input_delay", "set_output_delay", "set_case_analysis"})
+
 #: Cap on the objects one guard tests (#295): a larger one is not known.
 MAX_GUARD_LITERALS = 16
 
@@ -595,6 +603,17 @@ def _negated(guard: _Guard) -> _Guard | None:
             query, name, line, negate = item
             parts.append(_Guard({(query, name, line, not negate)}))
     return _any_of(parts)
+
+
+def _simplified(guard: _Guard) -> _Guard:
+    """*guard* without each disjunction that one of its other items already
+    implies (#304): ``{a, any(a, b)}`` is ``{a}``, the guard of one part of
+    a list (:meth:`_SdcScript._optional_parts`) under a test of the list."""
+    out = set(guard)
+    for item in sorted(guard, key=_guard_key):
+        if isinstance(item, _AnyOf) and any(t <= out - {item} for t in item.terms):
+            out.discard(item)
+    return _Guard(out)
 
 
 def _guard_key(item: _GuardLiteral | _AnyOf) -> tuple[object, ...]:
@@ -664,6 +683,12 @@ class _SdcScript:
     the same guard. A variable the body changes is forgotten after it; a
     pure ``lappend`` body keeps its chunk with the guard, which a
     ``set_clock_groups`` splices as a guarded group (:attr:`group_guards`).
+
+    Since #304 ``foreach VAR [get_ports -quiet NAME] {...}`` (one literal
+    object) is such a guard too, ``$VAR`` bound to the object in its body
+    (:meth:`_object_loop`); and an SDC command over a ``$list`` that guarded
+    chunks extend is run once per chunk, under its guard
+    (:meth:`_optional_parts`).
     """
 
     def __init__(self, emit: Callable[[int, list[str]], None]) -> None:
@@ -760,48 +785,133 @@ class _SdcScript:
             self._skip(line, command, spans)
         else:
             head = _substitute([head], self.variables)[0]
-            args, dropped, guards = self._args(head, [w for _o, w in spans[1:]])
-            if args is None:
-                # A ``{*}`` or ``[list ...]`` not evaluated (#270): the command's
-                # arguments are not known, so it is not run at all.
-                if head in _SDC_FACT_COMMANDS:
-                    self.unevaluated.add(line)
-                elif head in ("set", "lappend") and len(spans) >= 2:
-                    self._forget(spans[1][1])
-                else:
-                    self._forget_mentioned(command)
-                    self._skip(line, command, spans[1:])
-                return
-            words = [head, *args]
-            if words[0] in ("set", "lappend") and len(words) >= 2 and "::" in words[1]:
-                # A qualified name (#278): not followed, so forgotten.
-                self._forget(words[1])
-            elif words[0] == "set" and len(words) >= 3 and not words[1].startswith("-"):
-                self._forget(words[1])
-                self.variables[words[1]] = words[2]
-            elif words[0] == "lappend" and len(words) >= 2:
-                self._lappend(words)
-            elif words[0] in _SDC_FACT_COMMANDS:
-                if (
-                    _unevaluated_objects(words)
-                    or (dropped and words.count("-group") < 2)
-                    or _expanded_to_bare(words, spans)
-                ):
-                    self.unevaluated.add(line)
+            if head in _SDC_FACT_COMMANDS:
+                parts = self._optional_parts(head, [w for _o, w in spans[1:]])
+                if parts is not None:
+                    self._split(line, command, spans, head, parts)
                     return
-                if dropped:
-                    self.partial[line] = self.partial.get(line, 0) + dropped
-                self._record_clock(words)
-                # Word i of *args* is word i + 1 of *words*.
-                self.group_guards = {i + 1: g for i, g in guards.items()}
-                self.emit(line, words)
-                self.group_guards = {}
+            self._simple(line, command, spans, head)
+
+    def _simple(self, line: int, command: str, spans: list[tuple[int, str]], head: str) -> None:
+        """Run one command that is not control flow, *head* substituted."""
+        args, dropped, guards = self._args(head, [w for _o, w in spans[1:]])
+        if args is None:
+            # A ``{*}`` or ``[list ...]`` not evaluated (#270): the command's
+            # arguments are not known, so it is not run at all.
+            if head in _SDC_FACT_COMMANDS:
+                self.unevaluated.add(line)
+            elif head in ("set", "lappend") and len(spans) >= 2:
+                self._forget(spans[1][1])
             else:
-                # Some other command (``namespace eval``, a proc call...) whose
-                # braced words may hold commands this does not run. Any
-                # variable it names may be written (#278), all by ``source``.
                 self._forget_mentioned(command)
                 self._skip(line, command, spans[1:])
+            return
+        words = [head, *args]
+        if words[0] in ("set", "lappend") and len(words) >= 2 and "::" in words[1]:
+            # A qualified name (#278): not followed, so forgotten.
+            self._forget(words[1])
+        elif words[0] == "set" and len(words) >= 3 and not words[1].startswith("-"):
+            self._forget(words[1])
+            self.variables[words[1]] = words[2]
+        elif words[0] == "lappend" and len(words) >= 2:
+            self._lappend(words)
+        elif words[0] in _SDC_FACT_COMMANDS:
+            if (
+                _unevaluated_objects(words)
+                or (dropped and words.count("-group") < 2)
+                or _expanded_to_bare(words, spans)
+            ):
+                self.unevaluated.add(line)
+                return
+            if dropped:
+                self.partial[line] = self.partial.get(line, 0) + dropped
+            self._record_clock(words)
+            # Word i of *args* is word i + 1 of *words*.
+            self.group_guards = {i + 1: g for i, g in guards.items()}
+            self.emit(line, words)
+            self.group_guards = {}
+        else:
+            # Some other command (``namespace eval``, a proc call...) whose
+            # braced words may hold commands this does not run. Any
+            # variable it names may be written (#278), all by ``source``.
+            self._forget_mentioned(command)
+            self._skip(line, command, spans[1:])
+
+    def _optional_parts(self, head: str, raw: list[str]) -> list[tuple[_Guard, list[str]]] | None:
+        """How an SDC command with a ``$list`` argument that guarded chunks
+        may extend (#304) is read: ``None`` when none of *raw* reads such a
+        list (a ``{*}`` word is :meth:`_args`'s); else one ``(guard,
+        items)`` per part of the list (its known items unguarded, each
+        chunk under its guard), run as one command each, which is what
+        the command over the whole list constrains:
+        an object list of a timing exception (``-from`` / ``-through`` /
+        ``-to``) or the trailing object of a delay or case analysis is a
+        union. Empty (not read) for any other use, an unknown chunk, or a
+        guard too large."""
+        at = [
+            k
+            for k, word in enumerate(raw)
+            if not word.startswith("{*}")
+            and any((m[0] or m[1]) in self.optional for m in _VAR_RE.findall(word))
+        ]
+        if not at:
+            return None
+        k = at[0]
+        match = _VAR_RE.fullmatch(raw[k])
+        name = (match.group(1) or match.group(2)) if match else ""
+        if len(at) != 1 or not match:
+            return []
+        if head in _SPLIT_EXCEPTIONS:
+            if not (k and raw[k - 1] in _ENDPOINT_OPTIONS):
+                return []
+        elif head not in _SPLIT_TRAILING or k != len(raw) - 1 or not k:
+            return []
+        chunks = self.optional[name]
+        items = self._list(self.variables.get(name, ""))
+        if items is None or any(g is None for _c, g in chunks):
+            return []
+        by_guard: dict[_Guard, list[str]] = {}
+        if items:
+            by_guard[_NO_GUARD] = list(items)
+        for chunk, guard in chunks:
+            if guard is not None:
+                by_guard.setdefault(guard, []).extend(chunk)
+        parts: list[tuple[_Guard, list[str]]] = []
+        for guard, part in by_guard.items():
+            joined = _capped(_simplified(self.guard.joined(guard)))
+            if joined is None:
+                return []
+            parts.append((joined, part))
+        return parts
+
+    def _split(
+        self,
+        line: int,
+        command: str,
+        spans: list[tuple[int, str]],
+        head: str,
+        parts: list[tuple[_Guard, list[str]]],
+    ) -> None:
+        """Run an SDC command once per part of its ``$list`` argument
+        (:meth:`_optional_parts`, #304), the list bound to that part and the
+        command under its guard; not read at all when there are no parts."""
+        if not parts:
+            self.unevaluated.add(line)
+            return
+        match = next(
+            m
+            for _o, word in spans[1:]
+            if (m := _VAR_RE.fullmatch(word)) and (m.group(1) or m.group(2)) in self.optional
+        )
+        name = match.group(1) or match.group(2)
+        value, chunks, outer = self.variables[name], self.optional.pop(name), self.guard
+        try:
+            for guard, items in parts:
+                self.variables[name] = "{" + " ".join(_as_word(item) for item in items) + "}"
+                self.guard = guard
+                self._simple(line, command, spans, head)
+        finally:
+            self.variables[name], self.optional[name], self.guard = value, chunks, outer
 
     def _args(self, head: str, raw: list[str]) -> tuple[list[str] | None, int, dict[int, _Guard]]:
         """A command's argument words, variables substituted and ``{*}``
@@ -938,7 +1048,36 @@ class _SdcScript:
             return None
         return text.split()
 
+    def _object_loop(self, line: int, word: str) -> tuple[_Guard, str] | None:
+        """``foreach VAR [get_ports -quiet NAME] {...}`` (#304): a loop over
+        an object query of one literal name (``get_cells`` / ``get_nets`` /
+        ``get_pins`` too, or ``get_clocks`` of a clock this file created
+        under a guard) runs its body once when the object exists. The guard
+        that is (:meth:`_existence`, at the line of the ``foreach``) and the
+        query, without ``-quiet``, that ``$VAR`` holds then; ``None`` for
+        any other list."""
+        query = self._query(word)
+        if query is None:
+            return None
+        self._cond_line = line
+        guard = self._existence([f"[llength {query}]"])
+        if not guard:
+            return None
+        words = [w for w in _split_words(query[1:-1]) if w != "-quiet"]
+        return guard, "[" + " ".join(words) + "]"
+
     def _foreach(self, line: int, command: str, spans: list[tuple[int, str]]) -> None:
+        names = _strip_word(spans[1][1]).split()
+        loop = self._object_loop(line, spans[2][1]) if len(spans) == 4 and len(names) == 1 else None
+        if loop is not None:
+            # An existence guard (#304): the body is read under it, with the
+            # loop variable bound to the object; afterwards it is not known.
+            guard, query = loop
+            self._forget(names[0])
+            self.variables[names[0]] = query
+            self._branch(line, command, spans[-1], guard)
+            self._forget(names[0])
+            return
         pairs: list[tuple[list[str], list[str]]] = []
         for (_o, names_word), (_p, list_word) in zip(spans[1:-1:2], spans[2:-1:2], strict=True):
             items = self._list(list_word)
@@ -1215,7 +1354,7 @@ class _SdcScript:
         sized = [(len(c), g) for c, g in chunks if g is not None]
         guards = sorted({g for _n, g in sized}, key=_term_key)
         if len(guards) > MAX_CHUNK_GUARDS:
-            return None
+            return self._emptiness(tokens, values, at[0], len(items), sized)
         negations: list[_Guard] = []
         for g in guards:
             neg = _negated(g)
@@ -1259,6 +1398,34 @@ class _SdcScript:
         if _NO_GUARD in terms:
             return True
         return _any_of(sorted(terms, key=_term_key))
+
+    def _emptiness(
+        self,
+        tokens: list[str],
+        values: list[object],
+        at: int,
+        known: int,
+        sized: list[tuple[int, _Guard]],
+    ) -> object:
+        """A ``[llength $list]`` comparison over more chunk guards than
+        :data:`MAX_CHUNK_GUARDS` (#304), decided when it only tests whether
+        a chunk was appended: it holds for the known items alone and for no
+        more (the negation of the chunks' disjunction), or the other way
+        round (their disjunction), each chunk adding at least one item.
+        ``None`` otherwise."""
+        truths: list[bool] = []
+        for count in range(known, known + sum(n for n, _g in sized) + 1):
+            values[at] = float(count)
+            truth = _truth(tokens, tuple(values))
+            if truth is _UNKNOWN:
+                return None
+            truths.append(bool(truth))
+        if len(set(truths[1:])) != 1 or truths[0] == truths[1]:
+            return None
+        either = _any_of(sorted({g for _n, g in sized}, key=_term_key))
+        if either is None or not truths[1]:
+            return None if either is None else _negated(either)
+        return either
 
     def _lengths(self, word: str) -> set[int] | None:
         """The lengths a list word may have (#270): a variable that a

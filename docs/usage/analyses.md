@@ -922,6 +922,41 @@ graphml|gexf|json`).
   confidence upgrade (#223) decides the guards with the configured tops
   (`[build].top`), as the payload does; before #295 it counted only a
   unit nothing instantiates as top-level.
+- **`foreach` loops over one object as existence guards (#304).**
+  `foreach VAR [get_ports -quiet NAME] { BODY }` (or `get_cells` /
+  `get_nets` / `get_pins`, `-quiet` or not, one literal name or a known
+  `$var`; or `get_clocks` of a clock this file created under a guard)
+  runs its body once when the object exists, so the body is read under
+  that guard (`line` that of the `foreach`), with `$VAR` bound to the
+  object (`[get_ports NAME]`); after the loop `$VAR` is not known. A
+  `lappend` body keeps its chunk with the guard, also when an outer
+  `foreach` over a literal list runs the loop once per name:
+
+  ```tcl
+  set _dft_in {}
+  foreach _dft_p {scan_mode_i scan_en_i scan_rst_ni scan_clk_i scan_in_i} {
+      foreach _dft_x [get_ports -quiet $_dft_p] { lappend _dft_in $_dft_x }
+  }
+  if {[llength $_dft_in] > 0} { set_false_path -from $_dft_in }
+  ```
+
+  `[llength $_dft_in] > 0` is the `any` of the chunks' guards (a test
+  of whether a chunk was appended, `> 0` or `== 0`, is read with any
+  number of chunks; other comparisons with at most 4 distinct guards, as
+  in #295). A command over such a list is read once per part of it, each
+  part under its guard (the known items unguarded): the `-from` /
+  `-through` / `-to` list of `set_false_path`, `set_multicycle_path`,
+  `set_max_delay` and `set_min_delay`, and the trailing object list of
+  `set_input_delay`, `set_output_delay` and `set_case_analysis`, which
+  constrain each object of the list alike. Above, that is five false
+  paths, each needing its port. A guard item a part already implies is
+  dropped. Any other use of such a list (a `-group`, inside `[get_ports
+  $list]`, twice in one command, a chunk appended under a condition not
+  known) is not read, with the "argument not evaluated" warning; before
+  #304 a list with a chunk under an unknown condition was read as its
+  known items only. A loop over a glob, several names, a `-filter`, an
+  `all_*` query or with several variables keeps the "inside Tcl control
+  flow not evaluated" warning.
 - **Worked example: a PLL stub and its reference clock (#251).** The
   validation SoC's PLL subsystem, cut down (the fixture
   `tests/fixtures/same_clock_pll/pll_stub_soc.sv` has this shape, and a

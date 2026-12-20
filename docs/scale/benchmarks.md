@@ -2284,6 +2284,50 @@ Per task, median of 4 repetitions:
   `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode`
   appear as on main.
 
+  **SDC `foreach` loops over one object (#304).** Same build and
+  benchmark, without and with the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a
+  scratch copy; "main" is fb13233 (#294-#298 and #303 merged). Of the 11
+  SDC commands main skipped as "inside Tcl control flow not evaluated",
+  seven are now read: line 100 (`set_false_path -from $_dft_in`, as five
+  false paths, one per optional scan port, each under its
+  `get_ports -quiet` guard), line 129 (`set_false_path -from` `trst_ni`,
+  under the `tck_i` and `trst_ni` guards), line 308 (`set_false_path -to`
+  `cpu_pll_locked_o`) and the `tck` delays of lines 115, 116, 125 and
+  126 (read per port; the analysis does not use delays). Four stay
+  skipped: lines 74 and 75 (a list built by `foreach _p [all_inputs]`
+  with an `lsearch` test) and 194 and 244 (inside `proc` bodies). Line
+  139's `set_clock_groups {*}$_async_groups` is read as on main.
+
+  Without the SDC nothing changes. With it, one crossing group moves from
+  the suspects to the suppressed list in both runs: `dft_scan_mode`
+  (driven by `jtag_tap` on `tck_i`, read by `crypto_accel` on `core_clk`,
+  4 occurrences, listed on main with `declared_async`). The new
+  `-from [get_ports scan_mode_i]` false path waives it, but only through
+  the `scan_mode_i` ports of `rv32i_cpu_top` and `soc_mbist`, which
+  `dft_scan_mode` drives; the scan port of `soc_top` does not reach it
+  (the flop is in `jtag_tap`). The #294 `sdc_port_waiver` entry says so:
+  `scan_mode_i (set_false_path, sky130_soc.sdc:100; rv32i_cpu_top,
+  soc_mbist: 4 crossing(s), dft_scan_mode)`. The guards all hold (each
+  scan port is a top-level port of some unit, a testbench or the FPGA
+  wrapper, with no configured top), so no `sdc_guard` entry is added.
+  The other new false paths waive nothing that was listed. The RDC list
+  is unchanged.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC · sky130 SDC | 1 191 / 312 · 771 / 212 ; 467 / 292 · 299 / 200 | same ; 463 / 288 · 295 / 196 |
+  | `cdc_suppressed_count`, sky130 SDC | 724 · 472 | 728 · 476 |
+  | `cdc_group_count` / unsynchronized, no SDC · sky130 SDC | 253 / 115 · 193 / 89 ; 134 / 112 · 98 / 85 | same ; 133 / 111 · 97 / 84 |
+  | `rdc_count` / `rdc_suppressed_count`, sky130 SDC | 15 / 34 · 15 / 34 | same |
+  | `unmatched_name_count`, sky130 SDC | 1 · 1 (`rst_n_i`) | 2 · 2 (+ `scan_mode_i`: `dft_scan_mode`, 4 · 4 crossings) |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 431 · 29 386 | same ; 30 532 · 29 469 |
+
+  `ext_irq`, `timer_irq` and `soft_rst_q` (also in the RDC list) are
+  listed in all four runs; `sw_rst_n` is listed without the SDC and
+  suppressed with it, as on main; `dft_scan_mode` is listed without the
+  SDC and, now, suppressed with it.
+
   **The split false path warning after linking (#307).** Same build and
   benchmark, without and with `sky130_soc.sdc` at the root of a scratch
   copy; "main" is 7ec4c71 (#305 merged). Suppression does not change:
