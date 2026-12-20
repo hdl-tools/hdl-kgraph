@@ -12,6 +12,8 @@ payload reads exactly as without the declaration.
 from __future__ import annotations
 
 import json
+import re
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -270,3 +272,73 @@ def test_the_cli_reads_the_config_and_notes_what_it_hides(
     payload = json.loads(SqliteStore(db).load_summary("clock_domains") or "{}")
     assert payload["cdc_suspect_count"] == 5
     assert not any(key in payload for key in _KEYS)
+
+
+# -- #251: the documented PLL-stub example -------------------------------------
+
+_PLL_SV = "same_clock_pll/pll_stub_soc.sv"
+_DOCS = Path(__file__).resolve().parents[1] / "docs" / "usage"
+
+
+def _documented_pll_config() -> str:
+    """The ``toml`` block of analyses.md's PLL-stub example, dedented."""
+    text = (_DOCS / "analyses.md").read_text()
+    blocks = [
+        textwrap.dedent(body)
+        for indent, body in re.findall(r"^( *)```toml\n(.*?)^\1```", text, re.M | re.S)
+    ]
+    found = [b for b in blocks if "u_pll_sub/ref_clk_o" in b]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def test_the_documented_pll_stub_example_holds(tmp_path: Path, fixtures_dir: Path) -> None:
+    """The analyses.md example config, as written, on a fixture in the shape
+    it describes: every crossing between the reference port, the scan-muxed
+    reference and the stub's output goes, the undeclared clock stays."""
+    (tmp_path / "hdl-kgraph.toml").write_text(_documented_pll_config())
+    config = BuildConfig.load(tmp_path / "hdl-kgraph.toml")
+    assert not config.warnings
+    groups = config.cdc_same_clock
+    assert groups == [["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]]
+    # build-inputs.md quotes the same group.
+    assert f"same_clock = {json.dumps(groups)}" in (_DOCS / "build-inputs.md").read_text()
+
+    before = _build(tmp_path / "before", fixtures_dir, _PLL_SV)
+    assert sorted(_pairs(before)) == [
+        ("core_q", "core_clk", "out_clk_o"),
+        ("core_q", "core_clk", "tck_i"),
+        ("core_rst_n", "out_clk_o", "core_clk"),
+        ("in_q", "clk_i", "core_clk"),
+        ("locked_o", "out_clk_o", "clk_i"),
+        ("ref_q", "out_clk_o", "clk_i"),
+    ]
+    assert before["rdc_count"] == 1  # the core reset, released on the reference
+
+    after = _build(tmp_path / "after", fixtures_dir, _PLL_SV, same_clock=groups)
+    assert _pairs(after) == [("core_q", "core_clk", "tck_i")]
+    assert after["same_clock_suppressed_count"] == 5
+    assert after["rdc_same_clock_suppressed_count"] == 1
+    assert "rdc_count" not in after
+    assert after["same_clock"] == [
+        {
+            "clocks": ["clk_i", "u_pll_sub/core_clk", "u_pll_sub/ref_clk_o"],
+            "domain_count": 3,
+            "domains": ["clk_i", "core_clk", "out_clk_o"],
+        }
+    ]
+
+
+def test_without_the_reference_its_crossings_stay(tmp_path: Path, fixtures_dir: Path) -> None:
+    """The #248 group alone (the core clock, not the PLL's reference output)
+    leaves every crossing to and from the scan-muxed reference."""
+    payload = _build(tmp_path, fixtures_dir, _PLL_SV, same_clock=[["clk_i", "u_pll_sub/core_clk"]])
+    assert sorted(_pairs(payload)) == [
+        ("core_q", "core_clk", "out_clk_o"),
+        ("core_q", "core_clk", "tck_i"),
+        ("core_rst_n", "out_clk_o", "core_clk"),
+        ("locked_o", "out_clk_o", "clk_i"),
+        ("ref_q", "out_clk_o", "clk_i"),
+    ]
+    assert payload["same_clock_suppressed_count"] == 1
+    assert payload["rdc_count"] == 1

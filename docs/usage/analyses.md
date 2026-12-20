@@ -512,6 +512,62 @@ graphml|gexf|json`).
   object that matches nothing makes no group at all (pass 2 keeps no
   edge for it), so only its `-source` objects, and own objects that
   resolve but are dropped by the path or top rule, are named.
+- **Worked example: a PLL stub and its reference clock (#251).** The
+  validation SoC's PLL subsystem, cut down (the fixture
+  `tests/fixtures/same_clock_pll/pll_stub_soc.sv` has this shape, and a
+  test builds it with the config below as written here):
+
+  ```systemverilog
+  module pll_subsystem #(parameter string PLL_IMPL = "STUB") (...);
+    dft_clk_mux u_ref_cm (.clk_i(clk_i), .scan_clk_i(scan_clk_i),
+                          .sel_i(scan_mode_i), .clk_o(ref_clk_w));
+    assign ref_clk_o = ref_clk_w;          // the reference, out to the parent
+    pll_clkgen_stub u_pll (.ref_clk_i(ref_clk_w), .out_clk_o(pll_clk_w), ...);
+    if (PLL_IMPL == "STUB") begin : g_core_clk_stub
+      assign core_clk = pll_clk_w;         // the stub: out_clk_o = ref_clk_i
+    end else begin : g_core_clk_pll
+      dft_clk_mux u_core_cm (.clk_i(pll_clk_w), ..., .clk_o(core_clk));
+    end
+  endmodule
+  ```
+
+  The tool sees three domains: the reference port `clk_i`; the scan-muxed
+  reference, which `ref_clk_o` and the stub's output alias (the stub's
+  unconditional assign is followed, #198; `u_soc.pll_ref_clk` in the
+  SoC's reports); and `core_clk`, since neither the
+  mux select nor the generate condition is evaluated. A parent that clocks
+  logic from `ref_clk_o` therefore crosses into and out of both other
+  domains. In a stub build checked in functional mode (scan select 0) the
+  three are one clock, so the group names the reference port, the
+  scan-muxed reference and the PLL output:
+
+  ```toml
+  [cdc]
+  same_clock = [["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]]
+  ```
+
+  Leaving `u_pll_sub/ref_clk_o` out (the #248 example) keeps every
+  crossing to and from the reference. On the SoC (the four excludes, with
+  `clk_sys` added for the Nexys Video top) the reference adds 49 hidden
+  crossings to #248's 45 with no defines (`cdc_suspect_count` 1 146 to
+  1 097, `unsynchronized_count` 279 to 278) and 33 to 29 with
+  `-D SYNTHESIS` (742 to 709, 187 to 186), all between `u_soc.pll_ref_clk`
+  and `u_soc.core_clk` / `clk_i` (mostly the synchronized
+  `apb_cdc_bridge` into the PLL registers, which run on the reference);
+  `rdc_count` goes from 14 to 11 in both modes (see
+  [benchmarks](../scale/benchmarks.md)). The declaration describes one
+  build configuration, so check that it holds for yours:
+  - it is right for a stub (`PLL_IMPL = "STUB"`) checked in functional mode;
+  - it is wrong for an RNM or real-PLL build: `core_clk` is then another
+    clock and its crossings are real (the reference is still `clk_i` in
+    functional mode, so `["clk_i", "u_pll_sub/ref_clk_o"]` alone still
+    holds there);
+  - it is wrong for scan mode, where the mux selects `scan_clk_i`. The
+    scan mux belongs to the scan select, not to a group: do not add
+    `scan_clk_i` to one, tie the select with `[cdc] static` (above) for a
+    functional-mode check, and check scan mode in a build without this
+    declaration (an SDC `set_case_analysis 1` on the select, since a
+    `[cdc] static` entry ties to 0).
 - **A module instantiated on more than one clock is analysed per instance.**
   Aliasing is name-level, so a module has one node per formal port shared by
   every instance of it; binding it to different actuals would merge those

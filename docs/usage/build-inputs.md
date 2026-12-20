@@ -87,8 +87,10 @@ work = "src/vhdl"        # or: hdl-kgraph build --lib work=./src/vhdl
 static = ["u_dft_ctrl/scan_mode_o"]   # get_nets patterns (see analyses.md)
 # clock nets that are one domain in this build (a PLL stub, a tied clock mux);
 # groups of the same patterns (see analyses.md); an SDC divide-by-1 or
-# -combinational create_generated_clock adds its own group (#250)
-same_clock = [["clk_i", "u_pll_sub/core_clk"]]
+# -combinational create_generated_clock adds its own group (#250). This one
+# is right for a PLL stub in functional mode only, not for a real-PLL build
+# or scan mode (analyses.md, #251)
+same_clock = [["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]]
 # a static or same_clock name (or an SDC set_case_analysis object) that
 # matches no net is a build warning, never silently ignored (#254)
 
