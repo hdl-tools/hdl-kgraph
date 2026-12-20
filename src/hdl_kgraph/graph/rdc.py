@@ -726,7 +726,7 @@ def graph_rdc_keys(
         view,
         facts,
         process_resets,
-        clocks._declared_safe_crossings(g, view.roots_of),
+        clocks._declared_safe_crossings(g, view),
         qual_of,
         name_of,
         tops_of=tops_of,

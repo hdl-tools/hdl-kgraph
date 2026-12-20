@@ -1366,6 +1366,65 @@ def test_incremental_matches_full_sdc_per_instance(
     assert incremental == _clock_summary(tmp_path)
 
 
+# -- #262: SDC exceptions reach only the instances their path names -----------
+
+
+def _edit_endpoint_to_u1(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_pins u0/src_q]", "[get_pins u1/src_q]")
+
+
+def _edit_endpoint_glob(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_pins u0/src_q]", "[get_pins u*/src_q]")
+
+
+def _edit_u1_same_clock(p: Path) -> None:
+    # u1 then captures on cb too: no collapse, xsub is analysed once for u0
+    # and u1, and u0's endpoint names only one of them: nothing suppressed.
+    _replace(p, "top.sv", ".clk_b(cc), .d(d), .q(q1)", ".clk_b(cb), .d(d), .q(q1)")
+
+
+def _edit_drop_exc_sdc(p: Path) -> None:
+    (p / "c.sdc").unlink()
+
+
+def _listed_src_q(root: Path) -> list[tuple[str, ...]]:
+    """The reader instances of the listed (not declared safe) src_q suspects."""
+    entries = json.loads(_clock_summary(root) or "{}").get("cdc_suspects", [])
+    return sorted(
+        tuple(e.get("instances") or ([e["reader_instance"]] if e.get("reader_instance") else []))
+        for e in entries
+        if e["signal_name"] == "src_q"
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed"),
+    [
+        (_edit_endpoint_to_u1, [("xtop.u0",)]),
+        (_edit_endpoint_glob, []),
+        (_edit_u1_same_clock, [()]),
+        (_edit_drop_exc_sdc, [("xtop.u0", "xtop.u1")]),
+        (_edit_unrelated, [("xtop.u1",)]),
+    ],
+    ids=["endpoint-to-u1", "endpoint-glob", "u1-same-clock", "drop-sdc", "unrelated"],
+)
+def test_incremental_matches_full_sdc_exceptions(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], listed: list
+) -> None:
+    """#262: update == build while edits move the per-instance exception verdicts."""
+    src = fixtures_dir / "sdc_exceptions"
+    shutil.copy(src / "sdc_exc.sv", tmp_path / "top.sv")
+    shutil.copy(src / "sdc_exc.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _listed_src_q(tmp_path) == [("xtop.u1",)]
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert _listed_src_q(tmp_path) == listed
+
+
 # -- #222: nets tied by SDC set_case_analysis, on update as on build -----------
 
 
