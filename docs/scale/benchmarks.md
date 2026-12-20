@@ -2505,6 +2505,17 @@ Per task, median of 4 repetitions:
   graph tokens (grep 22 160). The run without the SDC was not re-measured:
   it has no `unmatched_names` source this change touches.
 
+  **`merge` links with the configured tops (#331).** The SoC built
+  without the SDC, with the sky130 SDC at the root of a scratch copy, and
+  with that SDC plus `[build] top = ["soc_top"]` (no defines), then each
+  database merged on its own: every merged database equals its build
+  (edges, every summary, the CDC meta), before and after the fix. The
+  SoC's guarded `create_clock` (`tck` on `tck_i`) already held on the
+  hierarchy root `soc_top`, so linking with the tops changes nothing
+  there (CLOCKED_BY 220 edges, 5 from `sdc_create_clock` with the SDC);
+  the change is pinned by the `tests/fixtures/merge_tops/` cases. No
+  payload or bench number changes.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

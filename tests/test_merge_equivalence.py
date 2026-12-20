@@ -526,3 +526,193 @@ def test_merge_config_overrides_the_sources(tmp_path: Path, fixtures_dir: Path) 
     assert result.exit_code == 0, result.output
     assert _cdc_meta(out) == _cdc_meta(grouped)
     assert _clock_payload(out) == _clock_payload(grouped)
+
+
+# -- #331: the link step gets the configured tops ------------------------------
+
+_TOPS_DIR = "merge_tops"
+_TCK_EDGE = ("t.sv::process:top.always@4", "t.sv::port:top.tck")
+
+
+def _tops_root(tmp_path: Path, fixtures_dir: Path, *, other: bool = False) -> Path:
+    """The #331 repro: `top`'s `tck` is clocked by a `create_clock` under a
+    `get_ports -quiet tck` guard, which holds only when `top` is a configured
+    top (the hierarchy root is `tb`, which has no ports). With *other*, an
+    unrelated `other` module adds a second hierarchy root."""
+    root = tmp_path / "tops"
+    root.mkdir()
+    for name in ("t.sv", "c.sdc"):
+        (root / name).write_text((fixtures_dir / _TOPS_DIR / name).read_text())
+    if other:
+        (root / "o.sv").write_text("module other(input logic x);\nendmodule\n")
+    return root
+
+
+def _tck_evidence(db: Path) -> tuple[float, str]:
+    graph = _graph(db)
+    (data,) = [
+        d
+        for u, v, d in graph.edges(data=True)
+        if (u, v) == _TCK_EDGE and d["kind"].value == "clocked_by"
+    ]
+    return data["confidence"], data["attrs"]["evidence"]
+
+
+def _tck_min_confidence(db: Path) -> float:
+    (domain,) = [d for d in _clock_payload(db)["domains"] if d["clock"] == "tck"]
+    return domain["min_confidence"]
+
+
+def _assert_same_db(merged: Path, built: Path) -> None:
+    """The merged database is the build: graph, every summary, the CDC meta
+    and the SQL fallback's clock payload."""
+    assert _signature(_graph(merged)) == _signature(_graph(built))
+    for name in ("clock_domains", "power_domains", "protocols", "subsystems", "uvm_topology"):
+        assert SqliteStore(merged).load_summary(name) == SqliteStore(built).load_summary(name)
+    assert _cdc_meta(merged) == _cdc_meta(built)
+    assert _sql_clock_payload(merged) == _clock_payload(built)
+
+
+def test_merge_links_with_the_configured_tops(tmp_path: Path, fixtures_dir: Path) -> None:
+    """The issue's repro: a merge of a database built with `[build] top`
+    upgrades the guarded `create_clock`'s CLOCKED_BY edge as the build did,
+    so the stored `clock_domains` payload matches too."""
+    root = _tops_root(tmp_path, fixtures_dir)
+    src, out = tmp_path / "single.db", tmp_path / "merged.db"
+    built = run_build(root, db_path=src, options=BuildOptions(top=["top"]))
+    report = run_merge([src], out)
+
+    assert report.warnings == built.warnings == []
+    assert _tck_evidence(src) == (1.0, "sdc_create_clock")
+    assert _tck_min_confidence(src) == 1.0
+    assert _tck_evidence(out) == (1.0, "sdc_create_clock")
+    assert _tck_min_confidence(out) == 1.0
+    _assert_same_db(out, src)
+
+
+def test_merge_without_tops_is_unchanged(tmp_path: Path, fixtures_dir: Path) -> None:
+    """Boundary: with no configured tops the guard fails on the hierarchy
+    root `tb`, in the build and in its merge alike, with the same linker
+    warnings."""
+    root = _tops_root(tmp_path, fixtures_dir)
+    src, out = tmp_path / "single.db", tmp_path / "merged.db"
+    built = run_build(root, db_path=src)
+    report = run_merge([src], out)
+
+    assert (
+        report.warnings
+        == built.warnings
+        == [
+            "SDC clock 'ca' object 'clk_a' (c.sdc:1): get_ports matches no top-level port, "
+            "only a port of top; the clock is applied to it",
+            "SDC guard get_ports -quiet 'tck' (c.sdc:2) matches no top-level port; the SDC "
+            "commands under it are not read",
+        ]
+    )
+    assert _tck_evidence(out) == (0.4, "ambiguous_sensitivity")
+    assert _tck_min_confidence(out) == 0.4
+    _assert_same_db(out, src)
+
+
+def test_merge_of_partitions_links_with_the_configured_tops(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """The merge == build equivalence with a guarded `create_clock`: the
+    design and its SDC built as two partitions with `[build] top` merge into
+    the monolithic build."""
+    root = _tops_root(tmp_path, fixtures_dir)
+    db0, db1, mono, out = (tmp_path / n for n in ("p0.db", "p1.db", "mono.db", "out.db"))
+    top = BuildOptions(top=["top"]).top
+    run_build(root, db_path=db0, options=BuildOptions(sources=["t.sv"], top=top))
+    run_build(root, db_path=db1, options=BuildOptions(sources=["c.sdc"], top=top))
+    run_build(root, db_path=mono, options=BuildOptions(top=top))
+    report = run_merge([db0, db1], out)
+
+    assert not report.warnings
+    assert _tck_evidence(out) == (1.0, "sdc_create_clock")
+    _assert_same_db(out, mono)
+
+
+def test_merge_links_with_the_union_of_differing_tops(tmp_path: Path, fixtures_dir: Path) -> None:
+    """Two blocks with different tops: the merged tops (`other`, `top`) are
+    not the hierarchy roots (`other`, `tb`), and the link uses the tops, as a
+    monolithic build with both tops does. The differing-tops warning comes
+    after the linker's warnings, as before."""
+    root = _tops_root(tmp_path, fixtures_dir, other=True)
+    db0, db1, mono, out = (tmp_path / n for n in ("p0.db", "p1.db", "mono.db", "out.db"))
+    run_build(root, db_path=db0, options=BuildOptions(sources=["t.sv", "c.sdc"], top=["top"]))
+    run_build(root, db_path=db1, options=BuildOptions(sources=["o.sv"], top=["other"]))
+    run_build(root, db_path=mono, options=BuildOptions(top=["top", "other"]))
+    report = run_merge([db0, db1], out)
+
+    assert report.warnings == [
+        f"sources were built with different [build] top ({db0}: ['top']; {db1}: ['other']); "
+        "the merged summaries use their union ['other', 'top']. Pass `merge --config` to set it."
+    ]
+    assert _tck_evidence(out) == (1.0, "sdc_create_clock")
+    _assert_same_db(out, mono)
+
+
+def test_merge_config_tops_reach_the_link(tmp_path: Path, fixtures_dir: Path) -> None:
+    """`merge --config` overriding the tops: a database built without tops,
+    merged with `top = ["top"]`, equals the build with it (and `run_merge`'s
+    *cdc* override does the same)."""
+    from click.testing import CliRunner
+
+    from hdl_kgraph.cli.main import main
+    from hdl_kgraph.merge import CdcSettings
+
+    root = _tops_root(tmp_path, fixtures_dir)
+    plain, topped = tmp_path / "plain.db", tmp_path / "topped.db"
+    run_build(root, db_path=plain)
+    run_build(root, db_path=topped, options=BuildOptions(top=["top"]))
+    config = tmp_path / "merge.toml"
+    config.write_text('[build]\ntop = ["top"]\n')
+
+    out = tmp_path / "out.db"
+    result = CliRunner().invoke(
+        main, ["merge", str(plain), "--db", str(out), "--config", str(config)]
+    )
+    assert result.exit_code == 0, result.output
+    assert _tck_evidence(out) == (1.0, "sdc_create_clock")
+    _assert_same_db(out, topped)
+
+    api = tmp_path / "api.db"
+    run_merge([plain], api, cdc=CdcSettings(top=["top"]))
+    _assert_same_db(api, topped)
+
+
+def test_merge_settings_warnings_follow_the_link_warnings(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The settings are combined before the link now, but the report keeps
+    their order: the linker's warnings, then the differing-tops warning, then
+    the SDC lines read from the stored summary (here: the guard holds for no
+    port of the merged top `other`, as in a build with that top)."""
+    import hdl_kgraph.merge as merge_mod
+
+    link_graph = merge_mod.link_graph
+
+    def noisy_link(irs, warnings=None, root=None, tops=()):  # type: ignore[no-untyped-def]
+        assert list(tops) == ["other"]
+        assert warnings is not None
+        warnings.append("link warning")
+        return link_graph(irs, warnings=warnings, root=root, tops=tops)
+
+    root = _tops_root(tmp_path, fixtures_dir, other=True)
+    db0, db1, mono, out = (tmp_path / n for n in ("p0.db", "p1.db", "mono.db", "out.db"))
+    run_build(root, db_path=db0, options=BuildOptions(sources=["t.sv", "c.sdc"]))
+    run_build(root, db_path=db1, options=BuildOptions(sources=["o.sv"], top=["other"]))
+    built = run_build(root, db_path=mono, options=BuildOptions(top=["other"]))
+    monkeypatch.setattr(merge_mod, "link_graph", noisy_link)
+    report = run_merge([db0, db1], out)
+
+    assert built.warnings
+    assert report.warnings == [
+        "link warning",
+        f"sources were built with different [build] top ({db0}: []; {db1}: ['other']); "
+        "the merged summaries use their union ['other']. Pass `merge --config` to set it.",
+        *built.warnings,
+    ]
+    assert _tck_evidence(out) == (0.4, "ambiguous_sensitivity")
+    _assert_same_db(out, mono)

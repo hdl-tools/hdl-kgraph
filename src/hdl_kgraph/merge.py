@@ -22,8 +22,9 @@ faithfully too. See ``docs/usage/merge-design.md``.
 The ``[build] top``, ``[cdc] static``, ``[cdc] same_clock`` and ``[cdc]
 async_groups`` (#276) settings each source was built with (its ``top`` /
 ``cdc_static`` / ``cdc_same_clock`` / ``cdc_async_groups`` meta) are combined,
-fed to the summaries and written to the merged meta, so the merged CDC/RDC
-view keeps them (#263): see :func:`combine_cdc_settings`.
+fed to the link (the tops decide the SDC guards of the ``create_clock``
+evidence, #331) and the summaries and written to the merged meta, so the merged
+CDC/RDC view keeps them (#263): see :func:`combine_cdc_settings`.
 
 Out of scope: enrichment (whole-design; enriched sources are refused) and
 ``update`` on a merged database (it falls back to a full rebuild).
@@ -446,17 +447,11 @@ def run_merge(
     # same ordering contract as a monolithic build).
     parser_node_ids = {node.id for rec in kept.values() for node in rec.ir.nodes}
     combined_irs = [rec.ir for rec in kept.values()] + [adapters.to_ir(parser_node_ids)]
-    emit(f"linking {len(combined_irs)} unit(s) into the graph")
-    _t_link = time.perf_counter()
-    # The shared build root (consistent across sources, asserted above) lets the
-    # linker canonicalize in-tree absolute file-refs onto the relpath keyspace (#164).
-    graph, ref_records = link_graph(
-        combined_irs, warnings=warnings, root=Path(merged_root) if merged_root else None
-    )
-    report.link_s = time.perf_counter() - _t_link
-
+    # The settings first: the link needs their tops (#331). Their warnings
+    # still follow the linker's in the report.
+    settings_warnings: list[str] = []
     if cdc is None:
-        settings = combine_cdc_settings(per_source_cdc, warnings)
+        settings = combine_cdc_settings(per_source_cdc, settings_warnings)
     else:  # canonical like the combined settings, whatever the caller passed
         settings = CdcSettings(
             top=sorted(set(cdc.top)),
@@ -464,6 +459,21 @@ def run_merge(
             same_clock=same_clock_groups(cdc.same_clock),
             async_groups=cdc.async_groups,
         )
+
+    emit(f"linking {len(combined_irs)} unit(s) into the graph")
+    _t_link = time.perf_counter()
+    # The shared build root (consistent across sources, asserted above) lets the
+    # linker canonicalize in-tree absolute file-refs onto the relpath keyspace (#164).
+    # The configured tops decide the SDC guards of the create_clock evidence
+    # (#295), as in `build` (#331).
+    graph, ref_records = link_graph(
+        combined_irs,
+        warnings=warnings,
+        root=Path(merged_root) if merged_root else None,
+        tops=settings.top,
+    )
+    report.link_s = time.perf_counter() - _t_link
+    warnings.extend(settings_warnings)
     summaries = {
         name: json.dumps(payload)
         for name, payload in build_summaries(
