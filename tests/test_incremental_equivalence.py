@@ -3118,6 +3118,52 @@ def test_incremental_matches_full_sdc_wider_guards(
         assert any(r["source"] == "sdc_guard" for r in after["unmatched_names"])
 
 
+# -- #304: foreach loops over get_* -quiet NAME ---------------------------------
+
+
+def _foreach_add_nosuch(p: Path) -> None:
+    # A top-level `nosuch` port (a net too): the guard on it now holds.
+    _replace(p, "top.sv", "input logic d,", "input logic d, input logic nosuch,")
+
+
+def _foreach_rename_a_q(p: Path) -> None:
+    # No `a_q` net: the loop over it runs nothing.
+    _replace(p, "top.sv", "a_q", "b_q")
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit"),
+    [
+        ("loop.sdc", _foreach_rename_a_q),
+        ("list.sdc", _foreach_rename_a_q),
+        ("list.sdc", _foreach_add_nosuch),
+        ("missing.sdc", _foreach_add_nosuch),
+        ("loop.sdc", _edit_unrelated),
+    ],
+    ids=["loop-fails", "list-fails", "list-both", "missing-holds", "unrelated"],
+)
+def test_incremental_matches_full_sdc_foreach_guards(
+    tmp_path: Path, fixtures_dir: Path, sdc: str, edit: Callable[[Path], None]
+) -> None:
+    """#304: update == build when the objects a foreach guard loops over
+    appear or go."""
+    src = fixtures_dir / "sdc_foreach_guards"
+    shutil.copy(src / "ftop.sv", tmp_path / "top.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    before = json.loads(_clock_summary(tmp_path) or "{}")
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, f"foreach-guard-{sdc}")
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    after = json.loads(incremental or "{}")
+    if edit is _foreach_rename_a_q:
+        assert before["cdc_suspect_count"] == 0 < after["cdc_suspect_count"]
+    elif edit is _foreach_add_nosuch:
+        assert not any(r["source"] == "sdc_guard" for r in after.get("unmatched_names", []))
+
+
 # -- #276: unsynchronized crossings between asynchronous clock groups ---------
 
 
