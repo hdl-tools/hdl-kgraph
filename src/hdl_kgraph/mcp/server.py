@@ -186,12 +186,6 @@ def _impact_impl(
     )
 
 
-def _clock_domains_impl(g: nx.MultiDiGraph) -> dict[str, Any]:
-    from hdl_kgraph.graph import summary
-
-    return summary.clock_summary(g)
-
-
 def _uvm_impl(g: nx.MultiDiGraph) -> dict[str, Any]:
     from hdl_kgraph.graph import summary
 
