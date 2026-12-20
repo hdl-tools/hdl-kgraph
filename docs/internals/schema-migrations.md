@@ -180,6 +180,18 @@ edges, as before; an SDC file is re-parsed on change, so touch it or
 rebuild once for the new reading. No table, column or payload key
 changed. `SCHEMA_VERSION` stays put.
 
+### Register-name false path objects need no bump (#316)
+
+#316 resolves a `set_false_path` `-from` / `-to` `get_cells` / `get_pins`
+object naming a synthesized register (`a_q_reg`, `u0/a_q_reg/D`) to the
+net `a_q`, with a CONSTRAINS edge whose `query` attr is the new value
+`registers` (its `pattern` is the object as written). Such an object had
+no edge before, so every existing edge is stored as before. An older graph
+has none and reads the object as matching no net; an SDC file's refs are
+re-resolved on every `update`, so the next `update` or a rebuild reads it.
+No table, column, payload key or IR encoding changed. `SCHEMA_VERSION`
+stays put.
+
 ### Repeated `-through` options need no bump (#314)
 
 #314 keeps a `set_false_path`'s `-through` options apart in an optional

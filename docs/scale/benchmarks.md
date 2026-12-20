@@ -2465,6 +2465,35 @@ Per task, median of 4 repetitions:
   `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
   suppressed with it, as on main.
 
+  **False paths naming synthesized registers (#316).** Same build and
+  benchmark, without and with the sky130 SDC at the root of a scratch
+  copy; "main" is 9127adc (#314 merged), re-checked after merging
+  14631a9 (#311, #315). Neither the sky130 SDC nor the
+  board XDCs name a flop as `get_cells <signal>_reg` or `get_pins
+  <signal>_reg/<pin>` in a false path: the sky130 SDC's register
+  waivers go through `all_registers` inside `proc` bodies (not read),
+  and `fpga/nexys_video/nexys_video_cdc.xdc` matches `*sync_q_reg*` /
+  `*_rst_q_reg*` only through `get_cells -hierarchical -filter` into Tcl
+  variables (a `-filter` query is not read, #309), so that file yields no
+  timing constraint at all; `nexys_video.xdc`'s two false paths are
+  `get_ports`. No CONSTRAINS edge with `query: "registers"` in any build,
+  and every `clock_domains` payload is byte-identical to main's in all
+  four builds.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC · sky130 SDC | 1 191 / 312 · 771 / 212 ; 463 / 288 · 295 / 196 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 728 · 476 | same |
+  | `cdc_group_count` / unsynchronized, no SDC · sky130 SDC | 253 / 115 · 193 / 89 ; 133 / 111 · 97 / 84 | same |
+  | `rdc_count` / `rdc_suppressed_count`, no SDC ; sky130 SDC | 15 · 15 ; 15 / 34 · 15 / 34 | same |
+  | `unmatched_name_count`, sky130 SDC | 3 · 3 (`rst_n_i`, `scan_mode_i` waivers, `clk_i` half) | same |
+  | nodes / edges, no SDC ; sky130 SDC | 12 050 / 31 431 · 11 900 / 30 311 ; 12 099 / 31 904 · 11 949 / 30 784 | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 563 · 29 501 | same |
+
+  `ext_irq`, `timer_irq` and `soft_rst_q` (also in the RDC list) are
+  listed in all four runs; `sw_rst_n` and `dft_scan_mode` are listed
+  without the SDC and suppressed with it, as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

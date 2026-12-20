@@ -1074,6 +1074,7 @@ def _declared_safe_crossings(
         elif set_type == "false_path":
             found: list[clocks.FalsePathObject] = []
             flagged = clocks.false_path_generated(attrs)
+            registers: set[tuple[str, str]] = set()
             for dst, dkind, role, query, pattern in conn.execute(
                 "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
                 "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern') "
@@ -1091,10 +1092,12 @@ def _declared_safe_crossings(
                         continue  # a sub-module match left out (#294)
                     obj_roots = frozenset(objects.roots(dst, str(query or ""), obj[1]))
                     found.append((*obj, obj_roots, False))
+                    if query == clocks.REGISTER_QUERY:
+                        registers.add(obj)  # #316
             for box_pattern, net in box_objects.get(tc_id, ()):
                 box_roots = frozenset(objects.roots(net, clocks.BLACK_BOX_QUERY, box_pattern))
                 found.extend(clocks.black_box_false_path_objects(attrs, box_pattern, box_roots))
-            paths.add(tc_id, attrs, found)
+            paths.add(tc_id, attrs, found, registers)
     return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
 
@@ -1650,6 +1653,7 @@ def _cdc_suspects(
         objects,
         _sql_black_box_constraint_objects(conn, black_box, skip),
         set(constraint_notes),
+        clocks.register_roots(index),
     )
     # The crossings waived only through the sub-module matches of a get_ports
     # object that also matches a top-level port (#294).
@@ -1678,13 +1682,18 @@ def _cdc_suspects(
     # The joint false paths (#314) read each crossing's ends; those they
     # cannot match are noted.
     joint = bool(safe.paths.joint)
+    resets = clocks.reset_reads(view, _process_edges(conn, EdgeKind.RESETS)) if joint else set()
     undecided: set[str] = set()
     rows = []
     for row in zip(raw, syncs, unsyncs, branches, strict=True):
         sig, driver, root, proc, reader_root, _conf = row[0]
         unsynchronized = synchronizers.counts_unsynchronized(row[1], row[3])
         ends = (
-            clocks.crossing_ends(index, sig, root, reader_root, driver, (proc,)) if joint else None
+            clocks.crossing_ends(
+                index, sig, root, reader_root, driver, (proc,), (proc, view.find(sig)) in resets
+            )
+            if joint
+            else None
         )
         verdict = clocks.sdc_verdict(
             safe, sig, root, reader_root, unsynchronized, async_groups, ends, undecided

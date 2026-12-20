@@ -3432,6 +3432,65 @@ def test_incremental_matches_full_split_warning(
     assert [u["file"] for u in rows] == said
 
 
+# -- #316: false paths naming synthesized registers ------------------------------
+
+
+def _edit_register_comb_to_flop(p: Path) -> None:
+    # comb becomes a flop capturing a_q on cb: -to comb_reg now names it
+    # (no longer said) and waives that new crossing.
+    _replace(p, "regs.sv", "always_comb comb = d;", "always_ff @(posedge cb) comb <= a_q[1];")
+
+
+def _edit_register_rename_y(p: Path) -> None:
+    # y is renamed: -to y_reg/D matches no net, qb -> y is listed again.
+    _replace(p, "regs.sv", "output logic qb, qc, y, comb", "output logic qb, qc, y2, comb")
+    _replace(p, "regs.sv", "y <= qb;", "y2 <= qb;")
+
+
+def _edit_register_sdc_capture(p: Path) -> None:
+    # -to qb_reg becomes -to qc_reg: a_q -> cb listed again, a_q -> cc waived.
+    _replace(p, "c.sdc", "-to [get_cells qb_reg]", "-to [get_cells qc_reg]")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "said"),
+    [
+        (_edit_register_comb_to_flop, {("a_q", "cc"), ("z_q", "cc")}, []),
+        (
+            _edit_register_rename_y,
+            {("a_q", "cc"), ("z_q", "cc"), ("qb", "ca")},
+            ["comb_reg", "y_reg/D"],
+        ),
+        (_edit_register_sdc_capture, {("a_q", "cb"), ("z_q", "cc")}, ["comb_reg"]),
+        (_edit_unrelated, {("a_q", "cc"), ("z_q", "cc")}, ["comb_reg"]),
+    ],
+    ids=["comb-to-flop", "rename-capture", "sdc-capture", "unrelated"],
+)
+def test_incremental_matches_full_register_names(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[tuple[str, str]],
+    said: list[str],
+) -> None:
+    src = fixtures_dir / "sdc_register_names"
+    shutil.copy(src / "regs.sv", tmp_path / "regs.sv")
+    shutil.copy(src / "regs.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        (s["signal_name"], s["reader_domain"])
+        for s in payload["cdc_suspects"]
+        if not s.get("declared_safe")
+    } == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #314: a false path's options matched together ------------------------------
 
 

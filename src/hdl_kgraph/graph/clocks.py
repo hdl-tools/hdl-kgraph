@@ -1858,16 +1858,63 @@ def drop_bit_select(name: str) -> str:
     return name[: match.start()]
 
 
+#: The query kind pass 2 stores on the CONSTRAINS edge of a ``set_false_path``
+#: ``get_cells`` / ``get_pins`` object it resolved through a synthesized
+#: register name (#316, :func:`register_net`): ``get_cells u0/a_q_reg`` ->
+#: the net ``a_q`` of ``u0``.
+REGISTER_QUERY = "registers"
+
+#: A synthesized register's cell name (#316): ``<signal>_reg``, as Vivado and
+#: Design Compiler name an inferred flop, with optional bit selects
+#: (``a_q_reg[3]``, ``mem_reg[1][2]``, every bit ``[*]``).
+_REGISTER_CELL_RE = re.compile(r"^(?P<stem>[A-Za-z_][A-Za-z0-9_$]*?)_reg(?:\[\s*(?:\d+|\*)\s*\])*$")
+
+#: The register pins a ``set_false_path`` option may name (#316): a path is
+#: launched at a flop's clock pin or output (``-from``) and captured at its
+#: data input (``-to``).
+REGISTER_PINS: dict[str, frozenset[str]] = {
+    "from": frozenset({"C", "CK", "CP", "CLK", "Q", "QN"}),
+    "to": frozenset({"D"}),
+}
+
+
+def register_net(query: str, pattern: str, role: str) -> str | None:
+    """The net path a ``set_false_path`` object names through a synthesized
+    register (#316), or ``None``: a ``get_cells`` cell or ``get_pins`` pin
+    (one of :data:`REGISTER_PINS` for *role*: ``-from`` / ``-to`` only)
+    whose cell leaf is ``<signal>_reg`` with optional bit selects, as
+    ``<path>/<signal>`` (``u0/a_q_reg[3]/D`` -> ``u0/a_q``). The bits of a
+    bus register name the whole net, as a ``get_nets`` bit does (#281)."""
+    pins = REGISTER_PINS.get(role)
+    if pins is None or query not in ("cells", "pins"):
+        return None
+    parts = pattern.split("/")
+    if query == "pins":
+        if len(parts) < 2 or parts[-1] not in pins:
+            return None
+        parts = parts[:-1]
+    match = _REGISTER_CELL_RE.match(parts[-1])
+    if match is None:
+        return None
+    return "/".join([*parts[:-1], match["stem"]])
+
+
 def object_path(query: str, pattern: str) -> list[str]:
     """The instance path of an SDC object, as the unit declaring its net sees
     it: a ``get_pins`` / ``get_nets`` path less its leaf (``u0/src_q`` ->
     ``[u0]``), a black-box pin (#271) less its cell too (``a/u_mmcm/CLKOUT0``
-    -> ``[a]``: the net lives in the unit instantiating ``u_mmcm``), and no
-    path for any other query."""
+    -> ``[a]``: the net lives in the unit instantiating ``u_mmcm``), a
+    register cell or pin (#316, :data:`REGISTER_QUERY`) less its cell and
+    pin (``u0/a_q_reg/D`` -> ``[u0]``), and no path for any other query."""
     if query in ("pins", "nets"):
         return pattern.split("/")[:-1]
     if query == BLACK_BOX_QUERY:
         return pattern.split("/")[:-2]
+    if query == REGISTER_QUERY:
+        parts = pattern.split("/")
+        if _REGISTER_CELL_RE.match(parts[-1]) is None:
+            parts = parts[:-1]  # a pin
+        return parts[:-1]
     return []
 
 
@@ -2984,13 +3031,17 @@ class CrossingEnds:
     the roots of the net the launching register drives into it (the net
     itself when the register drives it, else every net it drives: the path
     leaves through one of them); *capture_nets* the roots of what the
-    capturing registers drive."""
+    capturing registers drive. *reset* is True when the crossing enters the
+    capturing registers through their asynchronous reset (a reset-domain
+    crossing, or a net the capturing process resets on, #316): a ``-to``
+    register data pin (``get_pins a_q_reg/D``) does not cover it."""
 
     net: str
     launch_root: str
     capture_root: str
     launch_nets: frozenset[str]
     capture_nets: frozenset[str]
+    reset: bool = False
 
 
 def crossing_ends(
@@ -3000,14 +3051,23 @@ def crossing_ends(
     capture_root: str,
     launcher: str,
     capturers: Iterable[str],
+    reset: bool = False,
 ) -> CrossingEnds:
     """The :class:`CrossingEnds` of a crossing on *net* from the register
     process *launcher* to the processes *capturers*, from *index*'s drives
-    (#314). Shared by the CDC and RDC builders."""
+    (#314); *reset* when it enters them through their reset (#316). Shared
+    by the CDC and RDC builders."""
     launched = frozenset(r for r, _c, _s in index.drives.get(launcher, ()))
     captured = frozenset(r for p in capturers for r, _c, _s in index.drives.get(p, ()))
     launch_nets = frozenset({net}) if net in launched or not launched else launched
-    return CrossingEnds(net, launch_root, capture_root, launch_nets, captured)
+    return CrossingEnds(net, launch_root, capture_root, launch_nets, captured, reset)
+
+
+def reset_reads(view: AliasView, resets: Iterable[tuple[str, str, float]]) -> set[tuple[str, str]]:
+    """``(process, net root)`` of each RESETS edge (``process, net, conf``)
+    of *view*, per instance copy: the nets a process resets on, for
+    :attr:`CrossingEnds.reset` (#316). Shared by both builders."""
+    return {(proc, view.find(net)) for proc, net, _c in view.expand_edges(resets)}
 
 
 def _within(candidates: frozenset[str], roots: frozenset[str]) -> int:
@@ -3063,6 +3123,9 @@ class JointFalsePath:
     #: One ``(role, objects)`` per option; each object ``(pattern, roots,
     #: is a clock)``.
     options: tuple[tuple[str, tuple[tuple[str, frozenset[str], bool], ...]], ...]
+    #: The ``-to`` register data pins (``a_q_reg/D``, #316): they do not
+    #: cover a crossing into the flop's reset (:attr:`CrossingEnds.reset`).
+    data_pins: frozenset[str] = frozenset()
 
     def named_roots(self) -> set[str]:
         """Every root its objects name: a crossing it matches has one of
@@ -3081,7 +3144,11 @@ class JointFalsePath:
             if clocks_hit:
                 hits.extend((role, p) for p in clocks_hit)
                 continue
-            nets = [(p, roots) for p, roots, is_clock in objs if not is_clock]
+            nets = [
+                (p, roots)
+                for p, roots, is_clock in objs
+                if not is_clock and not (ends.reset and role == "to" and p in self.data_pins)
+            ]
             union = frozenset().union(*(roots for _p, roots in nets))
             best = _net_state(role, union, ends) if nets else NO_MATCH
             if best == NO_MATCH:
@@ -3145,9 +3212,19 @@ class FalsePaths:
             )
         return pairs, roots
 
-    def add(self, tc_id: str, attrs: Mapping[str, Any], objects: Iterable[FalsePathObject]) -> None:
+    def add(
+        self,
+        tc_id: str,
+        attrs: Mapping[str, Any],
+        objects: Iterable[FalsePathObject],
+        registers: Container[tuple[str, str]] = (),
+    ) -> None:
         """Record the ``set_false_path`` *tc_id* with *attrs* and its resolved
-        *objects*."""
+        *objects*. The ``(role, pattern)`` objects in *registers* name a flop
+        by its synthesized register name (:data:`REGISTER_QUERY`, #316): in
+        a single option too, they are matched at the flop's end of a crossing
+        (``-to``: the crossings into it), not as a net to waive every
+        crossing on."""
         objs = list(objects)
         clock_objects = [(role, pat, set(roots)) for role, pat, roots, clock in objs if clock]
         nets = [(role, pat, roots) for role, pat, roots, clock in objs if not clock]
@@ -3156,11 +3233,16 @@ class FalsePaths:
         if not nets or len(options) < 2:
             # Clock-to-clock (#276), or a net in one option (#297, #305).
             for role, pat, roots in nets:
-                self.root_cover.add(roots, edge_pattern(attrs, (role, pat)), tc_id)
+                if (role, pat) not in registers:
+                    self.root_cover.add(roots, edge_pattern(attrs, (role, pat)), tc_id)
             add_false_path_pairs(self.pair_cover, attrs, clock_objects, tc_id, self.every_clock)
             if half:
                 self.halves.append(tc_id)
-            return
+            objs = [
+                (role, pat, roots, False) for role, pat, roots in nets if (role, pat) in registers
+            ]
+            if not objs:
+                return
         if half:
             self.joint_halves.add(tc_id)
         joint = JointFalsePath(
@@ -3176,6 +3258,13 @@ class FalsePaths:
                     ),
                 )
                 for role, patterns in options
+            ),
+            frozenset(
+                pat
+                for role, pat in (o[:2] for o in objs)
+                if role == "to"
+                and (role, pat) in registers
+                and register_net("pins", pat, role) is not None
             ),
         )
         self.joint.append(joint)
@@ -3343,6 +3432,7 @@ def _declared_safe_crossings(
         elif set_type == "false_path":
             found: list[FalsePathObject] = []
             flagged = false_path_generated(attrs)
+            registers: set[tuple[str, str]] = set()
             for _, tgt, data in g.out_edges(tc_id, data=True):
                 if data["kind"] is not EdgeKind.CONSTRAINS:
                     continue
@@ -3359,10 +3449,12 @@ def _declared_safe_crossings(
                         continue  # a sub-module match left out (#294)
                     roots = frozenset(objects.roots(tgt, query, pattern))
                     found.append((role, pattern, roots, False))
+                    if query == REGISTER_QUERY:
+                        registers.add((role, pattern))  # #316
             for pattern, net in box_objects.get(tc_id, ()):
                 roots = frozenset(objects.roots(net, BLACK_BOX_QUERY, pattern))
                 found.extend(black_box_false_path_objects(attrs, pattern, roots))
-            paths.add(tc_id, attrs, found)
+            paths.add(tc_id, attrs, found, registers)
     return DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
 
@@ -3991,6 +4083,7 @@ def false_path_misses(
     objects: SdcObjects,
     black_box: Iterable[tuple[str, str, str]] = (),
     skip: Container[ClockDecl] = (),
+    flops: Container[str] = frozenset(),
 ) -> list[ClockDecl]:
     """The ``set_false_path`` objects that waive nothing (#281): a
     ``-from`` / ``-to`` / ``-through`` pattern with no clock or cell match
@@ -4001,11 +4094,16 @@ def false_path_misses(
     pattern, file, line)``, or ``("get_clocks", ...)`` for a ``get_clocks``
     object (the constraint's ``clock_objects``), which names no clock (#298);
     those in *skip* (already said as a ``sdc_port`` entry) are left out.
-    Shared by both builders."""
+    A synthesized register name (:data:`REGISTER_QUERY`, #316) names a net
+    only when a clocked process drives it (one of *flops*,
+    :func:`register_roots`). Shared by both builders."""
     named: set[tuple[str, str]] = set()
     for tc_id, query, pattern, target, kind in edges:
         if kind in (NodeKind.PORT, NodeKind.SIGNAL):
-            if objects.roots(target, query, pattern):
+            roots = objects.roots(target, query, pattern)
+            if query == REGISTER_QUERY:
+                roots = {r for r in roots if r in flops}
+            if roots:
                 named.add((tc_id, pattern))
         else:  # a clock or a cell: not a net object, not checked here
             named.add((tc_id, pattern))
@@ -4026,6 +4124,13 @@ def false_path_misses(
                     decl = ("get_clocks", *decl[1:])
                 out.add(decl)
     return sorted(out)
+
+
+def register_roots(index: CdcIndex) -> set[str]:
+    """The net roots a clocked process of *index* drives: the flops a
+    synthesized register name (#316) may name."""
+    clocked = [*index.proc_domain, *index.ambiguous]
+    return {root for proc in clocked for root, _c, _s in index.drives.get(proc, ())}
 
 
 def half_false_path_notes(
@@ -6115,6 +6220,7 @@ def cdc_report(
         objects,
         graph_black_box_constraint_objects(sdc, black_box),
         set(constraint_notes),
+        register_roots(index),
     )
     # The crossings waived only through the sub-module matches of a get_ports
     # object that also matches a top-level port (#294).
@@ -6137,6 +6243,7 @@ def cdc_report(
     # The joint false paths (#314) read each crossing's ends; those they
     # cannot match are noted.
     joint = bool(safe.paths.joint)
+    resets = reset_reads(view, process_edges(EdgeKind.RESETS)) if joint else set()
     undecided: set[str] = set()
     suspects: list[CdcSuspect] = []
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):
@@ -6147,7 +6254,13 @@ def cdc_report(
         # reader) order; clock groups suppress both ways (#276: a synchronized
         # crossing only, unless `[cdc] async_groups = "all"`).
         unsynchronized = synchronizers.counts_unsynchronized(sync, branch)
-        ends = crossing_ends(index, sig, root, reader_root, driver, (proc,)) if joint else None
+        ends = (
+            crossing_ends(
+                index, sig, root, reader_root, driver, (proc,), (proc, view.find(sig)) in resets
+            )
+            if joint
+            else None
+        )
         declared_safe, declared_async = sdc_verdict(
             safe, sig, root, reader_root, unsynchronized, async_groups, ends, undecided
         )

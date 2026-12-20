@@ -244,6 +244,12 @@ _FIXTURE_SETS = [
     ["sdc_one_sided_clock_false_path/os.sv", "sdc_one_sided_clock_false_path/from.sdc"],
     ["sdc_one_sided_clock_false_path/os.sv", "sdc_one_sided_clock_false_path/to.sdc"],
     ["sdc_one_sided_clock_false_path/rdc.sv", "sdc_one_sided_clock_false_path/to.sdc"],
+    # #316: synthesized register names (get_cells a_q_reg, get_pins
+    # a_q_reg/D) at the flop's end of a crossing, per instance path, a data
+    # pin not covering a reset, and a non-flop said. CDC and RDC.
+    ["sdc_register_names/regs.sv", "sdc_register_names/regs.sdc"],
+    ["sdc_register_names/hier.sv", "sdc_register_names/hier.sdc"],
+    ["sdc_register_names/rdc.sv", "sdc_register_names/rdc.sdc"],
     # #307: the half false path warning (sdc_half_false_path entries) is
     # said after linking: completed across SDC files, by another name for
     # the same net, or said when left alone.
