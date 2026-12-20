@@ -301,6 +301,29 @@ graphml|gexf|json`).
   several recognized async FIFOs (an AXI bridge's address and data FIFOs
   feeding one crossbar) is `async_fifo` too, once each FIFO has a crossing
   recognized on its own.
+- **Gate primitives, task outputs and subroutine bodies drive and read (#239).**
+  A gate or switch primitive (`and`, `or`, `nand`, `nor`, `xor`, `xnor`,
+  `not`, `buf`, `bufif0/1`, `notif0/1`, `nmos`/`pmos`/`rnmos`/`rpmos`,
+  `cmos`/`rcmos`, `tran`/`rtran`/`tranif*`/`rtranif*`) is a combinational
+  process of its own, named `<type>@<line>`, inside a generate loop or not:
+  it drives its output terminals (every terminal but the last for `not` /
+  `buf`, the first otherwise) and reads the others (inputs, enables, MOS
+  controls); a pass switch drives and reads both sides. Its assignment facts
+  are those of the equivalent `assign` (so #224's refinement keeps its
+  crossings), a bare-name AND/OR/NOT gate is a #216 gate, and a `buf` of a
+  bare name is a #198 whole-net copy. A bit-select terminal (`x[g]` with `g`
+  a genvar) drives or reads the whole net, as an `assign x[g] = ...` does.
+  A call to a task or function the module declares drives its `output` /
+  `inout` / `ref` actuals and reads its `input` / `inout` ones, by position
+  or by name; each output depends on every input. What the callee's body
+  reads (or writes) of the module's own ports, nets and variables — through
+  its own calls too — is read (or written) by the calling process; a read
+  inside a condition (`if (f())`) is a condition read. So `find-signal-drivers`,
+  `--readers`, the CDC and RDC views and the reset tree see them. Not
+  followed: a subroutine declared in another file (a package task in a
+  separate file: its arguments stay reads, as before), a `pkg::f()` or
+  `obj.f()` call, pull gates (`pullup`/`pulldown` drive a constant), and
+  user-defined primitives.
 - **A clock gated from one source clock is in that clock's domain (#216).**
   Logic between a gated clock and its own source runs on the same clock edge,
   so it is not a crossing. The evidence is structural, never a name: a clock

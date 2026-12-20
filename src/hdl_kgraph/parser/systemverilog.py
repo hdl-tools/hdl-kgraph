@@ -40,6 +40,17 @@ Implementation notes:
     is recorded as ``attrs["gate_terms"]`` (``[[lhs, [terms]], ...]``,
     #216): the clock analysis takes one with exactly one clock term as a
     gated clock of that clock's domain.
+  - A gate or switch primitive (``and u(x, a, b);``, ``not``/``buf``,
+    ``bufif*``/``notif*``, MOS, ``cmos`` and pass switches; not pull gates)
+    is a PROCESS of its own per instance, ``<type>@<line>`` with
+    ``attrs["style"] = "gate"`` (#239): DRIVES its output (and inout)
+    terminals, READS the rest, with the same register-transfer facts as the
+    equivalent ``assign``. A call to a task or function the design unit
+    declares drives its ``output``/``inout``/``ref`` actuals; a same-file
+    package or ``$unit`` subroutine's argument directions are used too. What
+    a unit-local callee's body reads or writes of the unit's own ports and
+    nets (through its own calls too) is read or written by the calling
+    process (``role: "call"``).
   - A port connection inside a generate ``for`` loop records, on its CONNECTS
     ref, ``attrs["genvars"]``: the loop variables of the enclosing generate
     loops that its actual mentions (``.q_o(x[s])`` → ``["s"]``, #224). The
@@ -155,6 +166,45 @@ _COPY_RHS_TYPES = frozenset(
     }
 )
 
+#: Gate-primitive instance node types (#239), one per gate/switch flavour.
+_GATE_INSTANCE_TYPES = frozenset(
+    {
+        "n_input_gate_instance",
+        "n_output_gate_instance",
+        "enable_gate_instance",
+        "mos_switch_instance",
+        "cmos_switch_instance",
+        "pass_switch_instance",
+        "pass_enable_switch_instance",
+    }
+)
+#: Gate terminals a primitive reads (data, enable and MOS control terminals).
+_GATE_INPUT_TERMINALS = frozenset(
+    {"input_terminal", "enable_terminal", "ncontrol_terminal", "pcontrol_terminal"}
+)
+#: Gate types whose bare-identifier form is an AND/OR/NOT gate (#216 facts).
+_GATE_TERM_TYPES = frozenset({"and", "or", "nand", "nor", "not"})
+#: Subroutine argument directions that drive the actual (#239); ``ref`` too.
+_OUT_DIRECTIONS = frozenset({"output", "inout", "ref"})
+_IN_DIRECTIONS = frozenset({"input", "inout", "ref"})
+
+
+@dataclass
+class _Subroutine:
+    """A function or task a process may call (#239).
+
+    ``ports`` are ``(name, direction)`` in declaration order. ``decl`` is the
+    declaration when the subroutine is declared in the calling design unit:
+    only then can its body touch the unit's signals (``effects``, memoized).
+    """
+
+    name: str
+    ports: list[tuple[str, str]]
+    decl: TSNode | None
+    effects: tuple[frozenset[str], frozenset[str]] | None = None
+    busy: bool = False
+
+
 # Anchored to whole `_`-delimited tokens (optionally with an `_n`/`_b` polarity
 # suffix) so a control name like ``rst``/``rst_n``/``sys_rst`` matches but a data
 # name that merely contains the substring (``clear_count``, ``reset_value``,
@@ -210,6 +260,11 @@ class _Walker(_WalkerBase[_Scope]):
         self.scopes: list[_Scope] = []
         self._used_ids: set[str] = set()
         self._header_file_ids: set[str] = set()
+        #: Subroutines a call in the current design unit can reach (#239).
+        self._subs: dict[str, _Subroutine] = {}
+        self._file_subs: dict[str, _Subroutine] | None = None
+        #: Port and net/variable names the current design unit declares (#239).
+        self._unit_names: frozenset[str] = frozenset()
 
     # -- small helpers -------------------------------------------------------
 
@@ -341,7 +396,13 @@ class _Walker(_WalkerBase[_Scope]):
         if keyword is not None and self._text(keyword) == "macromodule":
             attrs["is_macromodule"] = True
         unit = self._new_node(kind, name, node, **attrs)
-        self._visit_in_scope(node, unit)
+        saved = self._subs, self._unit_names
+        self._subs = {**self._file_subroutines(node), **self._unit_subroutines(node)}
+        self._unit_names = self._unit_signal_names(node)
+        try:
+            self._visit_in_scope(node, unit)
+        finally:
+            self._subs, self._unit_names = saved
 
     def _on_package(self, node: TSNode) -> None:
         name = self._identifier(node)
@@ -516,6 +577,249 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _on_constructor(self, node: TSNode) -> None:
         self._new_node(NodeKind.FUNCTION, "new", node, is_constructor=True)
+
+    # -- subroutine calls in dataflow (#239) ---------------------------------------
+
+    def _subroutine_decls(self, node: TSNode, out: list[TSNode]) -> None:
+        """Function/task declarations under *node*, not inside a nested design
+        unit, package or class (their own namespaces)."""
+        for child in node.children:
+            if child.type in ("function_declaration", "task_declaration"):
+                out.append(child)
+            elif child.type in _UNIT_DECL_TYPES or child.type in (
+                "class_declaration",
+                "package_declaration",
+            ):
+                continue
+            else:
+                self._subroutine_decls(child, out)
+
+    def _unit_signal_names(self, unit: TSNode) -> frozenset[str]:
+        """The ports and nets/variables *unit* declares, outside its subroutines,
+        classes and nested units: what a subroutine body can mean by a free
+        name that is a signal (a parameter or package constant is not)."""
+        out: set[str] = set()
+
+        def walk(node: TSNode) -> None:
+            for child in node.children:
+                kind = child.type
+                if kind in _UNIT_DECL_TYPES or kind in (
+                    "function_declaration",
+                    "task_declaration",
+                    "class_declaration",
+                ):
+                    continue
+                if kind == "ansi_port_declaration":
+                    idents = self._children(child, *_IDENTIFIER_TYPES)
+                    if idents:
+                        out.add(self._text(idents[-1]))
+                elif kind in ("port", "net_decl_assignment", "variable_decl_assignment"):
+                    name = self._identifier(child)
+                    if name:
+                        out.add(name)
+                elif kind in ("list_of_port_identifiers", "list_of_variable_identifiers"):
+                    out.update(self._text(i) for i in self._children(child, *_IDENTIFIER_TYPES))
+                walk(child)
+
+        walk(unit)
+        return frozenset(out)
+
+    def _subroutine(self, decl: TSNode, local: bool) -> _Subroutine | None:
+        body = self._child(decl, "function_body_declaration", "task_body_declaration")
+        name = self._identifier(body) if body is not None else ""
+        if body is None or not name:
+            return None
+        ports: list[tuple[str, str]] = []
+        direction = "input"  # the LRM default; later items inherit the previous one
+        items: list[TSNode] = []
+        port_list = self._child(body, "tf_port_list")
+        if port_list is not None:
+            items.extend(self._children(port_list, "tf_port_item"))
+        for item in self._children(body, "tf_item_declaration"):
+            items.extend(self._children(item, "tf_port_declaration"))
+        for item in items:
+            dir_node = self._child(item, "tf_port_direction")
+            if dir_node is not None:
+                words = self._text(dir_node).split()
+                direction = words[-1] if words else direction
+            if item.type == "tf_port_item":
+                ident = self._child(item, *_IDENTIFIER_TYPES)
+                if ident is not None:
+                    ports.append((self._text(ident), direction))
+            else:
+                names = self._child(item, "list_of_tf_variable_identifiers")
+                for ident in self._children(names, *_IDENTIFIER_TYPES) if names else ():
+                    ports.append((self._text(ident), direction))
+        return _Subroutine(name=name, ports=ports, decl=decl if local else None)
+
+    def _unit_subroutines(self, unit: TSNode) -> dict[str, _Subroutine]:
+        decls: list[TSNode] = []
+        self._subroutine_decls(unit, decls)
+        out: dict[str, _Subroutine] = {}
+        for decl in decls:
+            sub = self._subroutine(decl, local=True)
+            if sub is not None:
+                out.setdefault(sub.name, sub)
+        return out
+
+    def _file_subroutines(self, unit: TSNode) -> dict[str, _Subroutine]:
+        """Subroutines declared in this file's packages and at file scope (#239):
+        their argument directions are known, but their bodies cannot see a
+        unit's signals. A name two of them declare is left out (ambiguous)."""
+        if self._file_subs is None:
+            root = unit
+            while root.parent is not None:
+                root = root.parent
+            decls: list[TSNode] = []
+            self._subroutine_decls(root, decls)
+            for pkg in self._children(root, "package_declaration"):
+                self._subroutine_decls(pkg, decls)
+            found: dict[str, _Subroutine | None] = {}
+            for decl in decls:
+                sub = self._subroutine(decl, local=False)
+                if sub is not None:
+                    found[sub.name] = None if sub.name in found else sub
+            self._file_subs = {k: v for k, v in found.items() if v is not None}
+        return self._file_subs
+
+    def _known_calls(self, region: TSNode) -> list[tuple[TSNode, _Subroutine]]:
+        """``(tf_call, subroutine)`` for each call under *region* to a subroutine
+        this unit can see, by its bare name (``pkg::f`` / ``obj.f`` calls are
+        method calls and are not followed)."""
+        calls: list[TSNode] = []
+        self._find_all(region, frozenset({"tf_call"}), calls)
+        out: list[tuple[TSNode, _Subroutine]] = []
+        for call in calls:
+            callee = self._child(call, "hierarchical_identifier")
+            if callee is None or callee.named_child_count != 1:
+                continue
+            sub = self._subs.get(self._hier_root(callee))
+            if sub is not None:
+                out.append((call, sub))
+        return out
+
+    def _call_bindings(self, call: TSNode, sub: _Subroutine) -> list[tuple[TSNode, str]]:
+        """``(actual expression, direction)`` for each argument of *call*."""
+        args = self._child(call, "list_of_arguments")
+        if args is None:
+            return []
+        by_name = dict(sub.ports)
+        out: list[tuple[TSNode, str]] = []
+        position = 0
+        named: str | None = None
+        for child in args.children:
+            if child.type == ".":
+                named = ""
+            elif child.type in _IDENTIFIER_TYPES and named == "":
+                named = self._text(child)
+            elif child.type == "expression":
+                if named:
+                    direction = by_name.get(named, "input")
+                elif position < len(sub.ports):
+                    direction = sub.ports[position][1]
+                else:
+                    direction = "input"
+                out.append((child, direction))
+            elif child.type == ",":
+                position += 1
+                named = None
+        return out
+
+    def _expr_lvalue_roots(self, expr: TSNode, out: list[TSNode]) -> None:
+        """Root identifiers an output actual drives: a (selected) name, or the
+        names of a concatenation; anything else drives nothing."""
+        node = self._strip_parens(expr)
+        if node.type == "expression" and node.named_child_count == 1:
+            node = node.named_children[0]
+        if node.type == "primary":
+            hier = self._child(node, "hierarchical_identifier")
+            if hier is not None:
+                out.append(hier)
+                return
+            concat = self._child(node, "concatenation")
+            if concat is not None:
+                for inner in self._children(concat, "expression"):
+                    self._expr_lvalue_roots(inner, out)
+
+    def _call_flow(
+        self, call: TSNode, sub: _Subroutine
+    ) -> tuple[list[TSNode], set[str], set[str], frozenset[str], frozenset[str]]:
+        """What one call moves: ``(driven root nodes, data roots, index roots,
+        callee reads, callee writes)``. Data are the roots of the input (and
+        inout) actuals; index the names inside an output actual's selects."""
+        driven: list[TSNode] = []
+        data: set[str] = set()
+        index: set[str] = set()
+        for actual, direction in self._call_bindings(call, sub):
+            roots: list[TSNode] = []
+            if direction in _OUT_DIRECTIONS:
+                self._expr_lvalue_roots(actual, roots)
+                driven.extend(roots)
+            idents: list[TSNode] = []
+            self._collect_signal_idents(actual, idents)
+            root_ids = {n.id for n in roots}
+            for ident in idents:
+                name = self._hier_root(ident)
+                if direction in _IN_DIRECTIONS:
+                    data.add(name)
+                elif ident.id not in root_ids:
+                    index.add(name)
+        reads, writes = self._sub_effects(sub)
+        data.discard("")
+        index.discard("")
+        return driven, data, index, reads, writes
+
+    def _sub_effects(self, sub: _Subroutine) -> tuple[frozenset[str], frozenset[str]]:
+        """The unit signals *sub*'s body reads and writes, through the calls it
+        makes too (#239): free names the unit declares as a port, net or
+        variable. Its arguments, locals and own name are excluded, as are
+        parameters and package constants; a recursive call contributes
+        nothing more."""
+        if sub.effects is not None:
+            return sub.effects
+        if sub.decl is None or sub.busy:
+            return frozenset(), frozenset()
+        sub.busy = True
+        try:
+            body = self._child(sub.decl, "function_body_declaration", "task_body_declaration")
+            assert body is not None
+            exclude = {name for name, _d in sub.ports} | self._local_decl_names(body)
+            exclude.add(sub.name)
+            assignments: list[TSNode] = []
+            self._find_all(body, _ASSIGNMENT_TYPES, assignments)
+            driven: list[TSNode] = []
+            for assignment in assignments:
+                lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+                if lvalue is not None:
+                    self._lvalue_roots(lvalue, driven)
+            reads: set[str] = set()
+            writes: set[str] = set()
+            for call, callee in self._known_calls(body):
+                out_roots, _d, _i, c_reads, c_writes = self._call_flow(call, callee)
+                driven.extend(out_roots)
+                reads |= c_reads
+                writes |= c_writes
+            driven_ids = {n.id for n in driven}
+            writes.update(
+                self._hier_root(n) if n.type == "hierarchical_identifier" else self._text(n)
+                for n in driven
+            )
+            idents: list[TSNode] = []
+            self._collect_signal_idents(body, idents, skip=frozenset({"event_control"}))
+            reads.update(self._hier_root(n) for n in idents if n.id not in driven_ids)
+            signals = self._unit_names - exclude
+            effects = (frozenset(reads & signals), frozenset(writes & signals))
+        finally:
+            sub.busy = False
+        sub.effects = effects
+        return effects
+
+    def _call_reads(self, region: TSNode) -> set[str]:
+        """Unit signals the known subroutines called under *region* read."""
+        out: set[str] = set()
+        for _call, sub in self._known_calls(region):
+            out |= self._sub_effects(sub)[0]
+        return out
 
     # -- DPI-C foreign bindings (M8) --------------------------------------------------
 
@@ -847,7 +1151,21 @@ class _Walker(_WalkerBase[_Scope]):
             lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
             if lvalue is not None:
                 self._lvalue_roots(lvalue, drive_nodes)
+        # Calls to subroutines this unit declares (#239): an output/inout actual
+        # is driven, and the callee's own reads/writes of unit signals are the
+        # caller's.
+        calls = [(call, *self._call_flow(call, sub)) for call, sub in self._known_calls(body)]
+        call_driven = [n for c in calls for n in c[1]]
+        drive_nodes.extend(call_driven)
         drive_ids = {n.id for n in drive_nodes}
+        # An inout actual is read as well as driven.
+        drive_ids -= {
+            n.id
+            for call, sub in self._known_calls(body)
+            for actual, direction in self._call_bindings(call, sub)
+            if direction in ("inout", "ref")
+            for n in self._lvalue_nodes(actual)
+        }
         idents: list[TSNode] = []
         # Event/delay controls are clock-domain evidence, not data reads.
         self._collect_signal_idents(body, idents, skip=frozenset({"event_control"}))
@@ -855,8 +1173,8 @@ class _Walker(_WalkerBase[_Scope]):
 
         emitted: set[tuple[EdgeKind, str]] = set()
 
-        def emit(kind: EdgeKind, name: str, site: TSNode, role: str) -> None:
-            if not name or name in locals_ or (kind, name) in emitted:
+        def emit(kind: EdgeKind, name: str, site: TSNode, role: str, callee: bool = False) -> None:
+            if not name or (name in locals_ and not callee) or (kind, name) in emitted:
                 return
             emitted.add((kind, name))
             self._dataflow_ref(kind, proc.id, name, site, role=role)
@@ -872,10 +1190,31 @@ class _Walker(_WalkerBase[_Scope]):
             if node.id in drive_ids:
                 continue
             emit(EdgeKind.READS, self._hier_root(node), node, "rhs")
+        for call, _driven, _data, _index, c_reads, c_writes in calls:
+            for name in sorted(c_writes):
+                emit(EdgeKind.DRIVES, name, call, "call", callee=True)
+            for name in sorted(c_reads):
+                emit(EdgeKind.READS, name, call, "call", callee=True)
         reads = {name for kind, name in emitted if kind is EdgeKind.READS}
         facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
         for assignment in assignments:
             facts.update(self._assign_facts(assignment, locals_))
+        # A call's outputs (and the callee's writes) depend on its inputs and
+        # on what the callee reads (#239): ``logic``, conservatively all of them.
+        call_ids: set[int] = set()
+        for call, driven, data, index, c_reads, c_writes in calls:
+            lhs = {
+                self._hier_root(n) if n.type == "hierarchical_identifier" else self._text(n)
+                for n in driven
+            } - locals_
+            lhs |= c_writes
+            lhs.discard("")
+            if not lhs:
+                continue
+            call_ids.add(call.id)
+            src = tuple(sorted((data - locals_) | c_reads))
+            idx = tuple(sorted(index - locals_))
+            facts.update((name, "logic", src, idx) for name in lhs)
         # Register-transfer facts for synchronizer recognition (#190): one
         # ``[lhs, op, data roots, index roots]`` per assigned root, ``op`` being
         # ``copy`` / ``gray`` / ``logic``. Lists, so cached IRs round-trip.
@@ -884,14 +1223,27 @@ class _Walker(_WalkerBase[_Scope]):
         ]
         # Names read outside every assignment: conditions, case selectors.
         in_assign: set[int] = set()
-        for assignment in assignments:
+        for region in [*assignments, *(c[0] for c in calls if c[0].id in call_ids)]:
             inner: list[TSNode] = []
-            self._collect_signal_idents(assignment, inner)
+            self._collect_signal_idents(region, inner)
             in_assign.update(n.id for n in inner)
-        proc.attrs["cond_reads"] = sorted(
-            {self._hier_root(n) for n in idents if n.id not in in_assign} - locals_ - {""}
-        )
+        cond = {self._hier_root(n) for n in idents if n.id not in in_assign} - locals_
+        # What a callee reads in a condition (``if (f())``) is a condition read.
+        for call, sub in self._known_calls(body):
+            if call.id not in call_ids and not self._inside(call, assignments):
+                cond |= self._sub_effects(sub)[0]
+        proc.attrs["cond_reads"] = sorted(cond - {""})
         return reads
+
+    @staticmethod
+    def _inside(node: TSNode, regions: list[TSNode]) -> bool:
+        spans = [(r.start_byte, r.end_byte) for r in regions]
+        return any(lo <= node.start_byte and node.end_byte <= hi for lo, hi in spans)
+
+    def _lvalue_nodes(self, actual: TSNode) -> list[TSNode]:
+        out: list[TSNode] = []
+        self._expr_lvalue_roots(actual, out)
+        return out
 
     def _assign_facts(
         self, assignment: TSNode, locals_: set[str]
@@ -950,6 +1302,7 @@ class _Walker(_WalkerBase[_Scope]):
             self._collect_signal_idents(expr, idents)
             data.update(self._hier_root(n) for n in idents)
             data -= index
+        data |= self._call_reads(expr)  # a called function's own reads (#239)
         data.discard("")
         index.discard("")
         return op, tuple(sorted(data)), tuple(sorted(index))
@@ -1081,6 +1434,8 @@ class _Walker(_WalkerBase[_Scope]):
             if root and root not in seen:
                 seen.add(root)
                 self._dataflow_ref(EdgeKind.READS, proc.id, root, ident, role="rhs")
+        for root in sorted(self._call_reads(expr) - seen):
+            self._dataflow_ref(EdgeKind.READS, proc.id, root, expr, role="call")
         op, data, index = self._rhs_facts(expr)
         proc.attrs["assigns"] = [[name, op, list(data), list(index)]]
         proc.attrs["cond_reads"] = []
@@ -1132,6 +1487,149 @@ class _Walker(_WalkerBase[_Scope]):
         self._alias_facts(proc, node, aliases)
         if gates:
             proc.attrs["gate_terms"] = gates
+
+    def _on_gate(self, node: TSNode) -> None:
+        """A gate or switch primitive: one combinational PROCESS per instance (#239).
+
+        Named ``<type>@<line>`` (``attrs``: ``style="gate"``, ``gate``, and
+        ``instance`` when named). The grammar labels each terminal: outputs
+        (the first, or every one but the last for ``not``/``buf``) are driven,
+        inputs, enables and MOS controls read, and a pass switch's inout
+        terminals both. A pull gate drives a constant and is skipped. The
+        register-transfer facts follow ``assign``: ``buf`` of a bare name is a
+        copy (and a whole-net copy, ``net_aliases``), a bidirectional ``tran``
+        copies each side onto the other, anything else is ``logic``; an
+        AND/OR/NOT gate of bare names records its ``gate_terms`` (#216).
+        """
+        if not self._in_dataflow_scope():
+            return
+        self._count_subtree_errors(node)
+        type_node = node.children[0] if node.children else None
+        gate = self._text(type_node).strip() if type_node is not None else ""
+        if not gate or gate.startswith("pull"):
+            return
+        for inst in node.children:
+            if inst.type not in _GATE_INSTANCE_TYPES:
+                continue
+            self._gate_process(gate, inst)
+
+    def _gate_process(self, gate: str, inst: TSNode) -> None:
+        name_node = self._child(inst, "name_of_instance")
+        inst_name = self._identifier(name_node) if name_node is not None else ""
+        origin = self._origin(inst)
+        proc = self._new_node(
+            NodeKind.PROCESS,
+            f"{gate}@{origin.line}",
+            inst,
+            style="gate",
+            gate=gate,
+            instance=inst_name or None,
+        )
+        outs: list[TSNode] = []
+        sides: list[TSNode] = []  # inout terminals of a pass switch
+        inputs: list[TSNode] = []
+        for term in inst.children:
+            if term.type == "output_terminal":
+                outs.extend(self._children(term, "net_lvalue"))
+            elif term.type == "inout_terminal":
+                sides.extend(self._children(term, "net_lvalue"))
+            elif term.type in _GATE_INPUT_TERMINALS:
+                inputs.extend(self._children(term, "expression"))
+
+        def roots(lvalue: TSNode) -> list[str]:
+            found: list[TSNode] = []
+            self._lvalue_roots(lvalue, found)
+            return [
+                self._hier_root(n) if n.type == "hierarchical_identifier" else self._text(n)
+                for n in found
+            ]
+
+        def lvalue_index(lvalue: TSNode) -> set[str]:
+            found: list[TSNode] = []
+            self._lvalue_roots(lvalue, found)
+            ids = {n.id for n in found}
+            idents: list[TSNode] = []
+            self._collect_signal_idents(lvalue, idents)
+            return {self._hier_root(n) for n in idents if n.id not in ids}
+
+        # A generate loop's genvar in a terminal's select is a constant there.
+        genvars = self._loop_genvars(inst)
+        emitted: set[tuple[EdgeKind, str]] = set()
+
+        def emit(kind: EdgeKind, name: str, site: TSNode, role: str) -> None:
+            if name and name not in genvars and (kind, name) not in emitted:
+                emitted.add((kind, name))
+                self._dataflow_ref(kind, proc.id, name, site, role=role)
+
+        data: set[str] = set()
+        index: set[str] = set()
+        ops: list[str] = []
+        for expr in inputs:
+            op, d, i = self._rhs_facts(expr)
+            ops.append(op)
+            data.update(d)
+            index.update(i)
+            idents: list[TSNode] = []
+            self._collect_signal_idents(expr, idents)
+            for ident in idents:
+                emit(EdgeKind.READS, self._hier_root(ident), ident, "rhs")
+        out_index: set[str] = set()
+        for lvalue in [*outs, *sides]:
+            out_index |= lvalue_index(lvalue)
+            for name in roots(lvalue):
+                emit(EdgeKind.DRIVES, name, lvalue, "lhs")
+        index -= genvars
+        out_index -= genvars
+        for lvalue in sides:
+            for name in roots(lvalue):
+                emit(EdgeKind.READS, name, lvalue, "rhs")
+        for name in sorted(out_index):
+            emit(EdgeKind.READS, name, inst, "rhs")
+        facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
+        copy = gate == "buf" and ops == ["copy"]
+        for lvalue in outs:
+            for name in roots(lvalue):
+                facts.add(
+                    (
+                        name,
+                        "copy" if copy else "logic",
+                        tuple(sorted(data - {name})),
+                        tuple(sorted(index | out_index)),
+                    )
+                )
+        side_names = [roots(lvalue) for lvalue in sides]
+        for k, names in enumerate(side_names):
+            other = {n for j, ns in enumerate(side_names) if j != k for n in ns}
+            for name in names:
+                facts.add(
+                    (
+                        name,
+                        "copy" if not inputs else "logic",
+                        tuple(sorted((other | data) - {name})),
+                        tuple(sorted(index | out_index)),
+                    )
+                )
+        proc.attrs["assigns"] = [[lhs, op, list(d), list(i)] for lhs, op, d, i in sorted(facts)]
+        proc.attrs["cond_reads"] = []
+        # Bare-name forms are the #198 / #216 facts of the equivalent assign.
+        bare_outs = [self._bare_lvalue(lv) for lv in outs]
+        bare_ins = [self._bare_name(expr) for expr in inputs]
+        if not all(bare_outs) or not all(bare_ins) or not bare_ins:
+            return
+        if gate == "buf" and len(bare_ins) == 1:
+            pairs = [[o, bare_ins[0]] for o in bare_outs if o != bare_ins[0]]
+            self._alias_facts(proc, inst, pairs)
+        elif gate in _GATE_TERM_TYPES:
+            terms = list(dict.fromkeys(bare_ins))
+            gates = [[o, terms] for o in bare_outs if o not in terms]
+            if gates:
+                proc.attrs["gate_terms"] = gates
+
+    def _bare_lvalue(self, lvalue: TSNode) -> str:
+        kids = [c for c in lvalue.children if c.type != "comment"]
+        if len(kids) == 1 and kids[0].type in _IDENTIFIER_TYPES:
+            return self._text(kids[0])
+        return ""
 
     def _net_alias(self, lvalue: TSNode | None, expr: TSNode | None) -> list[str] | None:
         """``[lhs, rhs]`` when an assignment is a whole-net copy (#198), else None.
@@ -1601,6 +2099,7 @@ class _Walker(_WalkerBase[_Scope]):
         "net_declaration": _on_net_declaration,
         "data_declaration": _on_data_declaration,
         "continuous_assign": _on_continuous_assign,
+        "gate_instantiation": _on_gate,
         "always_construct": _on_always,
         # M5: verification constructs
         "property_declaration": _on_property_decl,
