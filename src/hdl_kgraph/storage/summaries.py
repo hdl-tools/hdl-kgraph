@@ -100,6 +100,7 @@ def clock_summary_sql(
         lambda: _process_edges(conn, EdgeKind.DRIVES),
         _select_bindings(conn),
         _edge_pairs(conn, EdgeKind.RESETS),
+        _sql_sdc_paths(conn),
     )
     names = _Names(conn)
     names.seed({dst: name for _s, dst, _c, name in clocked})
@@ -813,6 +814,7 @@ def _rdc_keys(
         _assign_gates(conn),
         lambda: _process_edges(conn, EdgeKind.DRIVES),
         _select_bindings(conn),
+        _sql_sdc_paths(conn),
     )
     index = rdc.rdc_index(
         view,
@@ -910,6 +912,7 @@ def clock_view_sql(conn: sqlite3.Connection) -> clocks.AliasView:
         lambda: _process_edges(conn, EdgeKind.DRIVES),
         _select_bindings(conn),
         _edge_pairs(conn, EdgeKind.RESETS),
+        _sql_sdc_paths(conn),
     )
 
 
@@ -1180,6 +1183,37 @@ def _sql_black_box_objects(
     if not items:
         return []
     return clocks.black_box_objects(items, black_box or _sql_black_box_nets(conn))
+
+
+def _sql_sdc_paths(conn: sqlite3.Connection) -> clocks.SdcPaths | None:
+    """SQL twin of :func:`hdl_kgraph.graph.clocks.graph_sdc_paths` (#279)."""
+    objects: list[tuple[str, str, str]] = [
+        (str(dst), str(query or ""), str(pattern or ""))
+        for dst, query, pattern in conn.execute(
+            "SELECT e.dst, json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern') "
+            "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
+            "WHERE e.kind = ? AND dn.kind IN (?, ?) AND (sn.kind = ? OR (sn.kind = ? "
+            "AND json_extract(sn.attrs, '$.set_type') = 'false_path'))",
+            (
+                EdgeKind.CONSTRAINS.value,
+                NodeKind.PORT.value,
+                NodeKind.SIGNAL.value,
+                NodeKind.CLOCK.value,
+                NodeKind.TIMING_CONSTRAINT.value,
+            ),
+        )
+    ]
+    black_box = _sql_black_box_nets(conn)
+    objects.extend(
+        (net, clocks.BLACK_BOX_QUERY, pattern)
+        for _c, pattern, net in _sql_black_box_objects(conn, black_box)
+    )
+    objects.extend(
+        (net, clocks.BLACK_BOX_QUERY, pattern)
+        for tc_id, pattern, net in _sql_black_box_constraint_objects(conn, black_box)
+        if _constraint_attrs(conn, tc_id).get("set_type") == "false_path"
+    )
+    return clocks.sdc_paths(objects, _Names(conn).name)
 
 
 def _clock_port_refs(conn: sqlite3.Connection) -> list[clocks.PortRef]:

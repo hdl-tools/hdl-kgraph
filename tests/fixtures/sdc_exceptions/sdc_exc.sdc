@@ -7,5 +7,5 @@ set_false_path -from [get_pins u0/src_q]
 # A module instantiated once, and a top-level net: suppressed as before.
 set_false_path -from [get_pins u2/once_q]
 set_false_path -from [get_nets top_q]
-# u3 only, but xsame is analysed once for u3 and u4: suppresses nothing.
+# u3 only: xsame is expanded per instance for it (#279), u4 stays listed.
 set_false_path -from [get_pins u3/same_q]

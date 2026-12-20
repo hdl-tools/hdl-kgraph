@@ -83,11 +83,32 @@ graphml|gexf|json`).
   stays listed. The error is on the side of reporting too much: an object
   that names no copy, or one copy of two in one elaboration without saying
   which (a bare `get_nets src_q`, a `get_ports clk_i` that pass 2 matched
-  to a sub-module's port by name), or a module analysed once for an
-  instance it names and one it does not (`u3` of two same-clock
-  instances), declares nothing. A glob path (`u*/src_q`) covers every copy
-  it matches; a net with a single copy (a top-level port, a module
-  instantiated once) keeps its verdict.
+  to a sub-module's port by name), declares nothing. A glob path
+  (`u*/src_q`) covers every copy it matches; a net with a single copy (a
+  top-level port, a module instantiated once) keeps its verdict.
+- **An SDC path naming one instance expands its module (#279).** A module
+  that makes its own clocks (an MMCM black box, a PLL or divider model, a
+  generated clock net) and is instantiated twice has no clock port bound to
+  different actuals, so #180 alone analyses it once for both instances. An
+  SDC clock or `set_false_path` endpoint object that names its net by an
+  instance path (`create_clock [get_pins u0/u_mmcm/CLKOUT0]`,
+  `[get_nets u0/clk_out0]`, `set_false_path -from [get_pins u3/same_q]`)
+  while the same elaboration holds an instance the path does not name now
+  expands that module per instance path, with the #180 machinery: each
+  instance's crossings carry their own clocks and constraints. With every
+  instance constrained, the crossing is declared for each
+  (`occurrence_count: 2`, both instances named); with only `u0`
+  constrained, `u0`'s copy is declared and `u1`'s is listed on its own,
+  without the mark. The module is expanded from the deepest instance whose
+  path is unique (`m0/u0` with two `btop` under one `nmid` expands `btop`;
+  `p0/u0` with `npair` instantiated twice expands `npair`), and it is
+  listed in `instance_contexts`. Nothing is expanded for an object with no
+  path, one that names no instance, one that names every instance (a glob
+  such as `u*/clk_out0`), or one whose other instances are only under
+  other tops (testbenches); `case_analysis` objects keep their own rules
+  (#222). The decision is made at analysis time from the stored graph and
+  the SDC, by both builders. If the expansion exceeds the #180 budget, the
+  module stays analysed once and the object declares nothing, as before.
 - **Each suspect is classified by its synchronizer (#190), never dropped.**
   `synchronizer` is `null` or `{kind, stages, confidence, evidence}`, and
   `unsynchronized_count` (next to `cdc_suspect_count`) counts the `null` ones

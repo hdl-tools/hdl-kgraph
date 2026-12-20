@@ -161,6 +161,22 @@ _FIXTURE_SETS = [
     ["sdc_exceptions/sdc_exc.sv", "sdc_exceptions/sdc_exc.sdc"],
     ["sdc_exceptions/sdc_exc.sv", "sdc_exceptions/sdc_exc_clocks.sdc"],
     ["sdc_exceptions/sdc_exc.sv", "sdc_exceptions/sdc_exc_clock_fp.sdc"],
+    # #279: SDC clocks naming one instance of a module that makes its own
+    # clocks (an MMCM black box or a parsed model): the module is expanded
+    # per instance path; a glob naming every instance expands nothing.
+    ["sdc_instance_clocks/inst_clk.sv", "sdc_instance_clocks/both.sdc"],
+    ["sdc_instance_clocks/inst_clk.sv", "sdc_instance_clocks/u0.sdc"],
+    [
+        "sdc_instance_clocks/inst_clk.sv",
+        "sdc_instance_clocks/mmcm_model.sv",
+        "sdc_instance_clocks/nets.sdc",
+    ],
+    ["sdc_instance_clocks/inst_clk.sv", "sdc_instance_clocks/glob.sdc"],
+    [
+        "sdc_instance_clocks/inst_clk.sv",
+        "sdc_instance_clocks/nest.sv",
+        "sdc_instance_clocks/nest.sdc",
+    ],
     # #270: clock groups spliced in with {*} from a list built by lappend,
     # and the in-use SoC shape where one group is appended under a condition
     # pass 1 cannot evaluate (left out).

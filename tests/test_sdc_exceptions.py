@@ -71,14 +71,16 @@ def test_an_endpoint_in_one_instance_suppresses_only_that_instance(
 ) -> None:
     """The issue's repro: ``u0/src_q`` hides u0's crossing, not u1's (ca -> cc).
     An endpoint in a module instantiated once, or at the top level, keeps its
-    verdict; one in a module analysed once for two instances (``u3`` of
-    ``xsame``, next to ``u4``) suppresses nothing."""
+    verdict; one in a module that would be analysed once for two instances
+    (``u3`` of ``xsame``, next to ``u4``) expands it per instance path (#279)
+    and suppresses u3's crossing only."""
     assert _verdicts(_build(tmp_path, fixtures_dir, "sdc_exc.sdc")) == {
         ("src_q", "xtop.u0"): True,
         ("src_q", "xtop.u1"): False,
         ("once_q", None): True,
         ("top_q", None): True,
-        ("same_q", None): False,
+        ("same_q", "xtop.u3"): True,
+        ("same_q", "xtop.u4"): False,
     }
 
 

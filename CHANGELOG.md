@@ -11,6 +11,20 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **An SDC path naming one instance expands its module (#279).** When an
+  SDC clock or `set_false_path` endpoint object names a net of a module by
+  an instance path (`create_clock [get_pins u0/u_mmcm/CLKOUT0]`,
+  `[get_nets u0/clk_out0]`) and that module would be analysed once for an
+  instance the path names and one it does not (a module making its own
+  clocks, instantiated twice), the module is now expanded per instance path
+  with the #180 machinery. Each instance then gets its own constraint:
+  with every instance constrained, the crossing is declared for both
+  (`occurrence_count: 2`); with only `u0`, `u1`'s copy stays listed without
+  the mark, with its instance named. Before, nothing was applied and
+  nothing warned. The module is listed in `instance_contexts`. Clock and
+  RDC views, both builders; no schema change, no bump. On the validation
+  SoC every payload and edge is main's: no SDC or XDC object there has an
+  instance path above its net.
 - **False-path and case-analysis `get_ports` objects checked (#281).** A
   `set_false_path` (`-from` / `-to` / `-through`) or net-tying
   `set_case_analysis` `get_ports` object that matches only sub-module
