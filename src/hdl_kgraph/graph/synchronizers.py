@@ -27,7 +27,11 @@ CLOCKED_BY / READS / DRIVES edges the chain rests on):
   vector shift register, ``sync_q[i] <= sync_q[i-1]``) counts as two stages; its
   element-level fan-out cannot be seen at root granularity (documented limit).
   Stages are chained through processes and through plain continuous-assign
-  buffers, up to :data:`MAX_SYNC_STAGES`.
+  buffers, up to :data:`MAX_SYNC_STAGES`. The parser resolves blocking
+  assignments of an edge-sensitive process in statement order (#261):
+  ``m1 = a; m2 <= m1;`` is recorded as ``m2 copy [a]``, one stage, and the
+  register ``m1``, which nothing then reads (``attrs["blocking"]`` names it,
+  :meth:`_Classifier._dead`), is no branch of the chain.
 * **Gray** (``gray``): a multi-bit crossing into an n-flop synchronizer whose
   source register is loaded from a binary-to-gray conversion (``b ^ (b >> 1)``,
   in its own process or in the combinational next-state that feeds it). A
@@ -310,6 +314,9 @@ class ProcFacts:
     #: ``(select, value, names)``: the names the process no longer reads when
     #: the net *select* is tied to *value* (``attrs["select_drops"]``, #236).
     select_drops: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    #: The names an edge-sensitive process assigns with a blocking assignment
+    #: (``attrs["blocking"]``, #261); ``assigns`` already resolves its reads.
+    blocking: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -318,6 +325,8 @@ class NetFacts:
     type_text: str
     attr_hints: tuple[str, ...]
     conditional: bool = False  # as :attr:`ProcFacts.conditional`
+    #: A port (it has a direction): a net the design may read from outside.
+    port: bool = False
 
 
 def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
@@ -336,6 +345,7 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
             (str(sel), str(value), tuple(str(n) for n in names))
             for sel, value, names in attrs.get("select_drops") or ()
         ),
+        blocking=frozenset(str(n) for n in attrs.get("blocking") or ()),
     )
 
 
@@ -353,6 +363,7 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
         type_text=str(attrs.get("type_text") or ""),
         attr_hints=hints,
         conditional=bool(attrs.get("conditional")),
+        port=attrs.get("direction") is not None,
     )
 
 
@@ -419,6 +430,8 @@ class _Shape:
     drive_ids: dict[str, list[str]]  # lhs root -> driven net ids
     #: Every assignment in root space: ``(lhs, op, data roots, index roots)``.
     transfers: tuple[tuple[str, str, frozenset[str], frozenset[str]], ...] = ()
+    #: Roots a blocking assignment sets (#261; :meth:`_Classifier._dead`).
+    temps: frozenset[str] = frozenset()
 
 
 #: One process's reads of a cone: its assignments (``_Shape.transfers``) and
@@ -544,6 +557,7 @@ class _Classifier:
             drive_conf,
             drive_ids,
             tuple(transfers),
+            frozenset(r for r in map(drive_root.get, facts.blocking) if r is not None),
         )
 
     def _link_shape(self, proc: str, src: str, dst: str) -> _Shape:
@@ -581,7 +595,7 @@ class _Classifier:
             return acc, "unknown", 1.0
         if src in shape.logic:
             return acc, "logic", 1.0
-        first = sorted(shape.edges.get(src, set()) - {src})
+        first = self._live(sorted(shape.edges.get(src, set()) - {src}), proc, shape)
         if not first:
             return acc, "unknown", 1.0
         conf = min(held[1], shape.read_conf.get(src, 1.0))
@@ -604,7 +618,7 @@ class _Classifier:
         self_loop = reg in shape.edges.get(reg, ())
         k = acc + (2 if self_loop else 1)
         conf = shape.drive_conf.get(reg, 1.0)
-        succ = sorted(shape.edges.get(reg, set()) - {reg})
+        succ = self._live(sorted(shape.edges.get(reg, set()) - {reg}), proc, shape)
         if not succ:
             if self_loop:
                 # A shift register within one net: its elements are not
@@ -631,6 +645,26 @@ class _Classifier:
         verdicts = [self._walk(y, proc, shape, domain, k, seen | {reg}, hops) for y in succ]
         stages, status, vconf = _weakest(verdicts)
         return stages, status, min(conf, vconf)
+
+    def _live(self, regs: list[str], proc: str, shape: _Shape) -> list[str]:
+        """*regs* without the dead blocking temporaries (#261), unless that
+        leaves none: ``m1 = a; m2 <= m1;`` loads ``m2`` from ``a`` and leaves
+        the register ``m1`` unread, so it is no branch of ``a``'s chain."""
+        live = [r for r in regs if not self._dead(r, proc, shape)]
+        return live or regs
+
+    def _dead(self, reg: str, proc: str, shape: _Shape) -> bool:
+        """A register a blocking assignment of *proc* sets that nothing reads:
+        not *proc* (its reads see the assigned value), no other process, no
+        port (a top's output is read outside the design)."""
+        if reg not in shape.temps or shape.edges.get(reg) or reg in shape.logic:
+            return False
+        if any(r != proc for r in self._ix.readers.get(reg, [])):
+            return False
+        return not any(
+            (net := self._facts.net(self._base(i))) is None or net.port
+            for i in shape.drive_ids.get(reg, [])
+        )
 
     def _continue(
         self, reg: str, owner: str, used_in_logic: bool, domain: str, k: int, hops: int
