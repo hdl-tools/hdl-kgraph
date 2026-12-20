@@ -1749,6 +1749,68 @@ Per task, median of 4 repetitions:
   none is read (main read all four, both branches at once, the
   generated ones on no object).
 
+  **`{*}` and `[list ...]` in SDC arguments (#270).** Same build and
+  benchmark; "main" is c2e5cb2 (#262, #264 merged). Without the ASIC
+  SDCs (`pnr/` is excluded) nothing in the build uses `{*}` or `[list
+  ...]` arguments: every stored payload and warning is byte-identical to
+  main's in both modes. The second pair of columns adds the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` at the corpus root of a
+  scratch copy. It builds its groups like this:
+
+  ```tcl
+  foreach _c {core_clk cpu_clk tck} {
+      if {[llength [get_clocks -quiet $_c]] > 0} {
+          lappend _async_groups -group [get_clocks $_c]
+      }
+  }
+  if {[llength $_async_groups] > 2} {
+      set_clock_groups -name async_domains -asynchronous {*}$_async_groups
+  }
+  ```
+
+  Main (since #264) cannot evaluate the `get_clocks -quiet` condition, so
+  it forgets the list and skips the `set_clock_groups`, with a warning.
+  Before #264 the same command read as the bare form, which hid nearly
+  every crossing. The branch knows `core_clk` and `cpu_clk` exist (the
+  file creates them earlier). `tck` is created only inside `if {[llength
+  [get_ports -quiet tck_i]] > 0}`, which pass 1 cannot evaluate, so its
+  group is optional. The `llength > 2` condition holds whether or not
+  `tck` is appended (4 or 6). The command declares `core_clk` and
+  `cpu_clk` asynchronous and warns `sky130_soc_inuse.sdc:139:
+  set_clock_groups leaves out 1 group(s) that a Tcl condition not
+  evaluated may add; their clocks are not declared`.
+
+  | no defines · `-D SYNTHESIS` | main | branch | main + sky130 SDC | branch + sky130 SDC |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same | 1 163 / 292 · 755 / 200 | 515 / 248 · 311 / 172 |
+  | `cdc_suppressed_count` | 0 · 0 | same | 28 · 16 | 676 · 460 |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same | 239 / 109 · 184 / 84 | 117 / 94 · 87 / 73 |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same | 11 / 39 · 11 / 38 | 10 / 39 · 10 / 38 |
+  | `rdc_suppressed_count` | – | – | 34 · 34 | 40 · 40 |
+  | clock-domains row, graph tokens (grep 22 160) | 19 496 · 18 649 | same | 21 561 · 19 612 | 28 990 · 27 979 |
+
+  With the SDC, every crossing is found in both builds (900 · 704
+  suspects, the same keys). The branch lists none that main hid. The 491
+  · 399 crossings it newly declares safe are all between the two clocks,
+  in both directions: `u_soc.cpu_core_clk -> u_soc.core_clk` (308 ·
+  272), `u_soc.core_clk -> u_soc.cpu_core_clk` (168 · 112), `clk_i ->
+  u_soc.cpu_core_clk` (14 · 14) and one `u_soc.cpu_core_clk -> clk_i`.
+  The two groups resolve to the testbench and FPGA drivers of
+  `soc_top`'s `clk_i` and `cpu_clk_i`, as the SDC means. A sample:
+  - the APB debug bridge's handshake (`cmd_pwrite_q`, `cmd_pstrb_q`,
+    `ack_q`);
+  - the AXI CDC FIFOs' gray pointers (`rd_gray_q`);
+  - the cache SRAM controls (`tag_web0_m`, `tag_csb0_m`,
+    `ic_axi_rdata`).
+  `ext_irq` and `timer_irq` (`core_clk -> cpu_core_clk`,
+  `logic_before_sync`) move to `cdc_suppressed`: the SDC declares those
+  clocks asynchronous, and the report reads that as declared safe, as for
+  a literal `-group`. `sw_rst_n` is suppressed on main too.
+  `dft_scan_mode` stays listed, and `soft_rst_q` stays listed and in the
+  RDC list. `tck` crossings stay listed. The graph-token row grows
+  because the `cdc_suppressed` list fills up to its 50 entries and
+  `cdc_suppressed_omitted`; with this SDC it is above the grep baseline.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

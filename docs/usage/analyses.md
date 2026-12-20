@@ -564,6 +564,53 @@ graphml|gexf|json`).
   guessed either. Before #264, a one-line body was skipped silently and
   the lines of a multi-line body were read as top-level commands, with
   their loop variable unset and both `if` branches at once.
+- **`{*}` and `[list ...]` in SDC arguments (#270).** `set g {}; foreach
+  c {a b} { lappend g -group [get_clocks $c] }; set_clock_groups
+  -asynchronous {*}$g` splices the list into the command, as Tcl does, so
+  it declares `a` and `b` asynchronous. Before #270 it read as the bare
+  `set_clock_groups -asynchronous` ("all clocks asynchronous") and hid
+  every crossing. `{*}[list ...]`, `{*}{...}` and an argument `[list
+  $ga]` (or a variable holding one) are evaluated the same way, and
+  `lappend` / `[list ...]` keep an object query (`[get_clocks $c]`) as an
+  element. An argument that cannot be evaluated is never dropped: a
+  `{*}` or `[list ...]` of an unknown variable, or an unknown `$var` in
+  an object argument (`-from`, `-to`, `-through`, `-group`,
+  `set_false_path` / `set_case_analysis` objects), means the whole
+  command is not read, and the file warns once: `c.sdc: 1 SDC
+  constraint command(s) with an argument not evaluated ({*}, [list ...]
+  or an unknown variable; line 4); they constrain nothing`. Suppressing
+  too little is the safe error. The bare `set_clock_groups -asynchronous`
+  with no `-group` keeps its meaning, and so does `{*}` of a list known
+  to be empty.
+
+  One common shape is read in part. A list is built with `lappend` under
+  a condition pass 1 cannot evaluate, for example the clock exists only
+  when its port does:
+
+  ```tcl
+  foreach _c {core_clk cpu_clk tck} {
+      if {[llength [get_clocks -quiet $_c]] > 0} {
+          lappend _async_groups -group [get_clocks $_c]
+      }
+  }
+  if {[llength $_async_groups] > 2} {
+      set_clock_groups -asynchronous {*}$_async_groups
+  }
+  ```
+
+  `[llength [get_clocks -quiet NAME]]` is 1 for a clock the same file
+  created with `create_clock -name NAME` earlier in the evaluated code,
+  and unknown otherwise. An `if` with an unknown condition whose body
+  only `lappend`s known items to a known list records them as an
+  optional part of the list. `[llength ...]` of such a list has several
+  possible values, and a condition is known when it holds, or fails,
+  for every one of them. `set_clock_groups` splicing the list declares
+  only the groups that are sure: the optional ones can only add pairs,
+  so the result is a subset of what the SDC declares. The file warns
+  `c.sdc:18: set_clock_groups leaves out 1 group(s) that a Tcl condition
+  not evaluated may add; their clocks are not declared`. With fewer
+  than two sure groups, or anywhere other than `set_clock_groups`, such
+  a list is unknown.
 - **Worked example: a PLL stub and its reference clock (#251).** The
   validation SoC's PLL subsystem, cut down (the fixture
   `tests/fixtures/same_clock_pll/pll_stub_soc.sv` has this shape, and a

@@ -480,6 +480,30 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **SDC: `{*}` and `[list ...]` arguments are evaluated (#270).**
+  `set_clock_groups -asynchronous {*}$groups` read as the bare form ("all
+  clocks asynchronous") and hid every crossing, with no warning; `-group
+  [list $g]` named no clock. The SDC pass 1 now expands `{*}$var`,
+  `{*}[list ...]` and `{*}{...}`, evaluates a `[list ...]` argument, and
+  keeps an object query (`lappend g -group [get_clocks $c]`) as a list
+  element. A `{*}` or `[list ...]` it cannot evaluate, or an unknown
+  `$var` in an object argument (`-from`, `-to`, `-through`, `-group`,
+  `set_false_path` / `set_case_analysis` objects), means the command is
+  not read at all, and the file warns `N SDC constraint command(s) with
+  an argument not evaluated`. The bare `set_clock_groups -asynchronous`
+  keeps its meaning. `[llength [get_clocks -quiet NAME]]` is known for a
+  clock the same file created, and an `lappend` under a condition pass 1
+  cannot evaluate is kept as an optional part of its list:
+  `set_clock_groups` splicing such a list declares only the groups that
+  are sure (a subset of the SDC's pairs) and warns about the rest. No
+  schema bump. On the validation SoC without the ASIC SDCs every payload
+  is byte-identical to main's. With the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` added, its `core_clk` /
+  `cpu_clk` groups are now read (`tck` is created and grouped only when
+  its port exists, so it is left out and warned about):
+  `cdc_suspect_count` goes from 1 163 to 515 (no defines) and 755 to 311
+  (`-D SYNTHESIS`), every newly hidden crossing between those two clocks.
+
 - **CDC: an SDC exception in one instance no longer hides every
   instance's crossing (#262).** A `set_false_path` endpoint on a net of a
   module analysed per instance path (#180), such as `-from [get_pins
