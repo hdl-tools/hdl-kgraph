@@ -137,6 +137,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import networkx as nx
 
+from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
+from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, NodeKind
 
 if TYPE_CHECKING:
@@ -239,6 +241,11 @@ class CdcSuspect:
     #: Where a per-instance crossing occurs and which clocks it really
     #: connects (#196/#197), or ``None``; see :meth:`CrossingSites.placement`.
     placement: dict[str, Any] | None = None
+    #: True when the crossing is listed although an SDC domain-level
+    #: declaration (``set_clock_groups`` or a clock-to-clock ``set_false_path``)
+    #: covers it, because it has no recognized synchronizer (#276,
+    #: :func:`sdc_verdict`); ``declared_safe`` is then ``False``.
+    declared_async: bool = False
 
 
 class _UnionFind:
@@ -2238,6 +2245,42 @@ def _declared_safe_crossings(
     return async_pairs, false_path_pairs, false_path_roots
 
 
+def sdc_verdict(
+    safe: tuple[set[frozenset[str]], set[tuple[str, str]], set[str]],
+    net: str,
+    launch_root: str,
+    capture_root: str,
+    unsynchronized: bool,
+    async_groups: str = DEFAULT_ASYNC_GROUPS,
+) -> tuple[bool, bool]:
+    """``(declared_safe, declared_async)`` of one crossing on *net* from
+    *launch_root* to *capture_root*, given the SDC-declared safe crossings
+    *safe* (:func:`_declared_safe_crossings`) — shared by the CDC and RDC
+    builders (#276).
+
+    A ``set_false_path`` on the net (an object or endpoint waiver) declares it
+    safe whatever else. A domain-level declaration — ``set_clock_groups``
+    between the two clocks (either way) or a clock-to-clock
+    ``set_false_path -from launch -to capture`` — says the clocks are
+    asynchronous, which a CDC review reads as "every crossing needs a
+    synchronizer": it declares the crossing safe only when it is synchronized
+    (not *unsynchronized*), unless *async_groups* is ``"all"``. An
+    unsynchronized crossing it covers is listed with ``declared_async``.
+    """
+    async_pairs, false_path_pairs, false_path_roots = safe
+    if net in false_path_roots:
+        return True, False
+    domain = (
+        frozenset((launch_root, capture_root)) in async_pairs
+        or (launch_root, capture_root) in false_path_pairs
+    )
+    if not domain:
+        return False, False
+    if async_groups == "all" or not unsynchronized:
+        return True, False
+    return False, True
+
+
 #: ``set_case_analysis`` values that tie a net (#222). ``rise``/``fall`` only
 #: restrict which transitions are timed: the net still toggles.
 CASE_ANALYSIS_VALUES = frozenset({"0", "1", "zero", "one", "1'b0", "1'b1"})
@@ -4019,6 +4062,7 @@ def cdc_report(
     tops: Iterable[str] = (),
     static: Iterable[str] = (),
     same_clock: Iterable[Iterable[str]] = (),
+    async_groups: str = DEFAULT_ASYNC_GROUPS,
 ) -> tuple[list[CdcSuspect], CdcIndex]:
     """Signals driven in one domain and read by a process in another, plus the
     :class:`CdcIndex` they came from (its ``ambiguous`` processes were skipped).
@@ -4035,7 +4079,10 @@ def cdc_report(
     :attr:`CdcIndex.same_clock` after the classification, so every other
     crossing reads exactly as without the declaration. A generated clock SDC
     declares its source's own clock (#250, :func:`graph_sdc_same_clock`) is
-    one more group (:attr:`CdcIndex.sdc_same_clock`).
+    one more group (:attr:`CdcIndex.sdc_same_clock`). *async_groups* is the
+    ``[cdc] async_groups`` mode (#276, :func:`sdc_verdict`): by default an
+    unsynchronized crossing between clocks SDC declares asynchronous is
+    listed, flagged ``declared_async``, not declared safe.
     """
     tops = list(tops)
     static = list(static)
@@ -4043,7 +4090,7 @@ def cdc_report(
     black_box = graph_black_box_nets(g)
     sdc_groups = merge_sdc_same_clock(groups, graph_sdc_same_clock(g, black_box))
     view = view or clock_view(g)
-    async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(g, view)
+    safe = _declared_safe_crossings(g, view)
 
     def process_edges(kind: EdgeKind) -> list[tuple[str, str, float]]:
         return [
@@ -4161,11 +4208,10 @@ def cdc_report(
         node = g.nodes[base_id(sig)]
         # ``root`` is the driver (launch) domain, ``reader_root`` the reader
         # (capture) domain: a directional false path must match the (driver,
-        # reader) order; clock groups suppress both ways.
-        declared_safe = (
-            frozenset((root, reader_root)) in async_pairs
-            or (root, reader_root) in false_path_pairs
-            or sig in false_path_roots
+        # reader) order; clock groups suppress both ways (#276: a synchronized
+        # crossing only, unless `[cdc] async_groups = "all"`).
+        declared_safe, declared_async = sdc_verdict(
+            safe, sig, root, reader_root, synchronizers.is_unsynchronized(sync), async_groups
         )
         if not declared_safe and one_clock(classes, root, reader_root):
             index.same_clock.append(crossing)  # one declared clock (#248, #250)
@@ -4189,6 +4235,7 @@ def cdc_report(
                 conditional=branch,
                 site=sites.site(driver, proc, root, reader_root),
                 placement=sites.placement(driver, proc, root, reader_root),
+                declared_async=declared_async,
             )
         )
     ordered = sorted(

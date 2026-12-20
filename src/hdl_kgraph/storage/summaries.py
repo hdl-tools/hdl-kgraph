@@ -58,6 +58,7 @@ def clock_summary_sql(
     tops: Iterable[str] | None = None,
     static: Iterable[str] | None = None,
     same_clock: Iterable[Iterable[str]] | None = None,
+    async_groups: str | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload (domains + CDC suspects) from SQLite.
 
@@ -73,6 +74,8 @@ def clock_summary_sql(
     ``[cdc] static`` list (#237); ``None`` reads the one the database was
     built with (the ``cdc_static`` meta key). *same_clock* is the ``[cdc]
     same_clock`` list (#248); ``None`` reads the ``cdc_same_clock`` meta key.
+    *async_groups* is the ``[cdc] async_groups`` mode (#276); ``None`` reads
+    the ``cdc_async_groups`` meta key.
     """
     if tops is None:
         tops = configured_tops(conn)
@@ -81,6 +84,8 @@ def clock_summary_sql(
     groups = clocks.same_clock_groups(
         configured_same_clock(conn) if same_clock is None else same_clock
     )
+    if async_groups is None:
+        async_groups = configured_async_groups(conn)
     clocked = conn.execute(
         "SELECT e.src, e.dst, e.confidence, n.name FROM edges e "
         "JOIN nodes n ON n.id = e.dst WHERE e.kind = ?",
@@ -100,7 +105,7 @@ def clock_summary_sql(
     names.seed({dst: name for _s, dst, _c, name in clocked})
     if view.contexts is not None:
         names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
-    suspects, index = _cdc_suspects(conn, view, names, tops, list(static), groups)
+    suspects, index = _cdc_suspects(conn, view, names, tops, list(static), groups, async_groups)
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
     label = _labels_of(
         conn,
@@ -116,7 +121,9 @@ def clock_summary_sql(
         {clocks.base_id(n) for p, roots in index.ambiguous_roots.items() for n in (p, *roots)}
     )
     ambiguous = clocks.shape_ambiguous(index, names.qual, names.name)
-    rdc_keys = _rdc_keys(conn, clocked, names, index.static_values, index.same_clock_nets)
+    rdc_keys = _rdc_keys(
+        conn, clocked, names, index.static_values, index.same_clock_nets, async_groups
+    )
     names.prefetch({clocks.base_id(n) for roots in index.same_clock_roots for n in roots})
     return summary.assemble_clock_payload(
         summary.analysis_status(bool(view.collapses), ambiguous[0]),
@@ -170,6 +177,25 @@ def configured_same_clock(conn: sqlite3.Connection) -> list[list[str]]:
     if not isinstance(value, list):
         return []
     return [[str(p) for p in group] for group in value if isinstance(group, list)]
+
+
+def configured_async_groups(conn: sqlite3.Connection) -> str:
+    """The ``[cdc] async_groups`` mode (#276) a database was built with.
+
+    Stored in the ``cdc_async_groups`` meta key (a JSON string); a database
+    without it (older, or a value this version does not know) uses the
+    default, ``"synchronized"``."""
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'cdc_async_groups'").fetchone()
+    except sqlite3.OperationalError:
+        return clocks.DEFAULT_ASYNC_GROUPS
+    if row is None:
+        return clocks.DEFAULT_ASYNC_GROUPS
+    try:
+        value = json.loads(row[0])
+    except ValueError:
+        return clocks.DEFAULT_ASYNC_GROUPS
+    return value if value in clocks.ASYNC_GROUPS_MODES else clocks.DEFAULT_ASYNC_GROUPS
 
 
 def configured_static(conn: sqlite3.Connection) -> list[str]:
@@ -745,6 +771,7 @@ def _rdc_keys(
     names: _Names,
     static_nets: Mapping[str, str],
     same_clock_nets: list[list[clocks.SameClockNet]] | None = None,
+    async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
 ) -> dict[str, Any]:
     """The reset-domain-crossing keys (#225), mirroring
     :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite."""
@@ -800,6 +827,7 @@ def _rdc_keys(
         static_nets,
         label_prefetch,
         same_clock_nets or [],
+        async_groups,
     )
 
 
@@ -1118,13 +1146,15 @@ def _cdc_suspects(
     tops: Iterable[str],
     static: list[str] | None = None,
     same_clock: clocks.SameClock | None = None,
+    async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
 ) -> tuple[list[dict[str, Any]], clocks.CdcIndex]:
     """CDC suspects through the oracle's own :func:`hdl_kgraph.graph.clocks.cdc_crossings`
     (per-process domains, the combinational bridge to a fixpoint (#213), #180
     contexts),
     shaped and sorted like ``clocks.cdc_suspects``. Each suspect carries
-    ``declared_safe`` (SDC-suppressed crossing, M10)."""
-    async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, view, names)
+    ``declared_safe`` (SDC-suppressed crossing, M10) and ``declared_async``
+    (#276, :func:`hdl_kgraph.graph.clocks.sdc_verdict`)."""
+    safe = _declared_safe_crossings(conn, view, names)
     tops = list(tops)
     facts = _SqlSyncFacts(conn)
     black_box = _sql_black_box_nets(conn)
@@ -1224,25 +1254,19 @@ def _cdc_suspects(
         port_notes,
     )
 
-    def declared_safe(sig: str, root: str, reader_root: str) -> bool:
-        return (
-            frozenset((root, reader_root)) in async_pairs
-            or (root, reader_root) in false_path_pairs
-            or sig in false_path_roots
-        )
-
     # A crossing between two domains of one `[cdc] same_clock` group (#248) is
     # not listed, unless declared safe: kept in the index, after the
     # classification above, so the others read as without the declaration.
     rows = []
     for row in zip(raw, syncs, unsyncs, branches, strict=True):
         sig, _driver, root, _proc, reader_root, _conf = row[0]
-        if not declared_safe(sig, root, reader_root) and clocks.one_clock(
-            classes, root, reader_root
-        ):
+        verdict = clocks.sdc_verdict(
+            safe, sig, root, reader_root, synchronizers.is_unsynchronized(row[1]), async_groups
+        )
+        if not verdict[0] and clocks.one_clock(classes, root, reader_root):
             index.same_clock.append(row[0])
         else:
-            rows.append(row)
+            rows.append((*row, verdict))
     suspects: list[dict[str, Any]] = [
         {
             "signal_id": base(sig),
@@ -1254,7 +1278,7 @@ def _cdc_suspects(
             "reader_id": base(proc),
             "reader_domain": clocks.display_name(reader_root, names.name),
             "confidence": conf,
-            "declared_safe": declared_safe(sig, root, reader_root),
+            "declared_safe": verdict[0],
             "driver_instance": instance(driver),
             "reader_instance": instance(proc),
             "synchronizer": (
@@ -1266,8 +1290,9 @@ def _cdc_suspects(
             "conditional": branch,
             "site": sites.site(driver, proc, root, reader_root),
             "placement": sites.placement(driver, proc, root, reader_root),
+            "declared_async": verdict[1],
         }
-        for (sig, driver, root, proc, reader_root, conf), sync, unsync, branch in rows
+        for (sig, driver, root, proc, reader_root, conf), sync, unsync, branch, verdict in rows
     ]
     suspects.sort(
         key=lambda s: clocks.suspect_sort_key(

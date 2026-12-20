@@ -19,9 +19,9 @@ at build time); they are recovered directly from each source graph and unioned
 back in as synthetic adapter IRs, so VHDL-library and filelist designs merge
 faithfully too. See ``docs/usage/merge-design.md``.
 
-The ``[build] top``, ``[cdc] static`` and ``[cdc] same_clock`` settings each
-source was built with (its ``top`` / ``cdc_static`` / ``cdc_same_clock`` meta)
-are combined, fed to the summaries and written to the merged meta, so
+The ``[build] top``, ``[cdc] static``, ``[cdc] same_clock`` and ``[cdc]
+async_groups`` (#276) settings each source was built with (its ``top`` /
+``cdc_static`` / ``cdc_same_clock`` / ``cdc_async_groups`` meta) are combined, fed to the summaries and written to the merged meta, so
 the merged CDC/RDC view keeps them (#263): see :func:`combine_cdc_settings`.
 
 Out of scope: enrichment (whole-design; enriched sources are refused) and
@@ -39,6 +39,7 @@ from enum import Enum
 from pathlib import Path
 
 from hdl_kgraph.graph.builder import link_graph
+from hdl_kgraph.config import ASYNC_GROUPS_MODES, DEFAULT_ASYNC_GROUPS
 from hdl_kgraph.graph.clocks import same_clock_groups
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.parser.base import FileIR
@@ -85,6 +86,8 @@ class CdcSettings:
     top: list[str] = field(default_factory=list)
     static: list[str] = field(default_factory=list)
     same_clock: list[list[str]] = field(default_factory=list)
+    #: The ``[cdc] async_groups`` mode (#276).
+    async_groups: str = DEFAULT_ASYNC_GROUPS
 
 
 def _meta_json(meta: dict[str, str], key: str, src: Path, warnings: list[str]) -> list:
@@ -105,7 +108,8 @@ def _meta_json(meta: dict[str, str], key: str, src: Path, warnings: list[str]) -
 
 def source_cdc_settings(meta: dict[str, str], src: Path, warnings: list[str]) -> CdcSettings:
     """The :class:`CdcSettings` a source database was built with, from its
-    ``top``, ``cdc_static`` and ``cdc_same_clock`` meta (what ``build`` writes).
+    ``top``, ``cdc_static``, ``cdc_same_clock`` and ``cdc_async_groups`` meta
+    (what ``build`` writes).
     A malformed value is ignored with a warning appended to *warnings*."""
     top = [t for t in _meta_json(meta, "top", src, warnings) if isinstance(t, str)]
     static = [s for s in _meta_json(meta, "cdc_static", src, warnings) if isinstance(s, str)]
@@ -114,7 +118,20 @@ def source_cdc_settings(meta: dict[str, str], src: Path, warnings: list[str]) ->
         for group in _meta_json(meta, "cdc_same_clock", src, warnings)
         if isinstance(group, list)
     ]
-    return CdcSettings(top=top, static=static, same_clock=same_clock_groups(groups))
+    async_groups = DEFAULT_ASYNC_GROUPS
+    raw = meta.get("cdc_async_groups")
+    if raw is not None:
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            value = None
+        if value in ASYNC_GROUPS_MODES:
+            async_groups = str(value)
+        else:
+            warnings.append(f"{src}: unreadable 'cdc_async_groups' meta {raw!r}; ignored")
+    return CdcSettings(
+        top=top, static=static, same_clock=same_clock_groups(groups), async_groups=async_groups
+    )
 
 
 def combine_cdc_settings(
@@ -128,13 +145,23 @@ def combine_cdc_settings(
     is the union too, but a top is a whole-design choice: when the sources
     name different tops, the union may list a block's top as a design top,
     so a warning appended to *warnings* says so (``merge --config`` sets it).
+    ``async_groups`` (#276) is the sources' mode when they agree, else the
+    default (``"synchronized"``, which hides less), with a warning.
     """
     tops = {tuple(sorted(set(s.top))) for _, s in per_source}
+    modes = sorted({s.async_groups for _, s in per_source})
     combined = CdcSettings(
         top=sorted({t for _, s in per_source for t in s.top}),
         static=sorted({p for _, s in per_source for p in s.static}),
         same_clock=same_clock_groups(g for _, s in per_source for g in s.same_clock),
+        async_groups=modes[0] if len(modes) == 1 else DEFAULT_ASYNC_GROUPS,
     )
+    if len(modes) > 1:
+        named = "; ".join(f"{src}: {s.async_groups!r}" for src, s in per_source)
+        warnings.append(
+            f"sources were built with different [cdc] async_groups ({named}); the "
+            f"merged summaries use {combined.async_groups!r}. Pass `merge --config` to set it."
+        )
     if len(tops) > 1:
         named = "; ".join(f"{src}: {sorted(set(s.top))}" for src, s in per_source)
         warnings.append(
@@ -434,11 +461,12 @@ def run_merge(
             top=sorted(set(cdc.top)),
             static=sorted(set(cdc.static)),
             same_clock=same_clock_groups(cdc.same_clock),
+            async_groups=cdc.async_groups,
         )
     summaries = {
         name: json.dumps(payload)
         for name, payload in build_summaries(
-            graph, settings.top, settings.static, settings.same_clock
+            graph, settings.top, settings.static, settings.same_clock, settings.async_groups
         ).items()
     }
 
@@ -471,6 +499,7 @@ def run_merge(
     store.set_meta("top", json.dumps(settings.top))
     store.set_meta("cdc_static", json.dumps(settings.static))
     store.set_meta("cdc_same_clock", json.dumps(settings.same_clock))
+    store.set_meta("cdc_async_groups", json.dumps(settings.async_groups))
     # A tie or same-clock name that matches no net does nothing (#254).
     warnings.extend(unmatched_warnings(store))
 

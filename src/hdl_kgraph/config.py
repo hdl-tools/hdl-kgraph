@@ -26,6 +26,9 @@ Schema::
                                      # globs; an ambiguous bare name only on a top
     same_clock = [["clk_i", "u_pll/core_clk"]]  # clock nets of one domain (#248):
                                      # groups of the same patterns
+    async_groups = "synchronized"    # SDC clock groups / clock-to-clock false
+                                     # paths suppress synchronized crossings
+                                     # only; "all" suppresses every one (#276)
 
     [[lint.waivers]]                 # acknowledge a known lint finding
     check  = "unread-signal"         # required; exact check name
@@ -70,7 +73,15 @@ _BUILD_KEYS = frozenset(
 
 _LINT_KEYS = frozenset({"waivers"})
 
-_CDC_KEYS = frozenset({"static", "same_clock"})
+_CDC_KEYS = frozenset({"static", "same_clock", "async_groups"})
+
+#: ``[cdc] async_groups`` values (#276). ``"synchronized"`` (the default): an
+#: SDC domain-level declaration (``set_clock_groups``, a clock-to-clock
+#: ``set_false_path``) suppresses only the crossings it covers that have a
+#: recognized synchronizer; an unsynchronized one stays listed, flagged
+#: ``declared_async``. ``"all"``: it suppresses every one (before #276).
+ASYNC_GROUPS_MODES = ("synchronized", "all")
+DEFAULT_ASYNC_GROUPS = "synchronized"
 
 _WAIVER_KEYS = frozenset({"check", "name", "module", "file", "line", "reason"})
 
@@ -124,6 +135,8 @@ class BuildConfig:
     cdc_static: list[str] = field(default_factory=list)
     # ``[cdc] same_clock``: groups of clock nets that are one domain (#248).
     cdc_same_clock: list[list[str]] = field(default_factory=list)
+    # ``[cdc] async_groups``: what SDC clock groups suppress (#276).
+    cdc_async_groups: str = DEFAULT_ASYNC_GROUPS
     warnings: list[str] = field(default_factory=list)
 
     @classmethod
@@ -186,6 +199,13 @@ class BuildConfig:
             config.warnings.append(f"unknown key [cdc].{key} ignored")
         config.cdc_static = _str_list(path, cdc, "static", "cdc")
         config.cdc_same_clock = _str_groups(path, cdc, "same_clock", "cdc")
+        async_groups = cdc.get("async_groups", DEFAULT_ASYNC_GROUPS)
+        if async_groups not in ASYNC_GROUPS_MODES:
+            raise ConfigError(
+                f"{path}: [cdc].async_groups must be one of "
+                + ", ".join(f'"{m}"' for m in ASYNC_GROUPS_MODES)
+            )
+        config.cdc_async_groups = str(async_groups)
 
         for section in sorted(data):
             config.warnings.append(f"unknown section [{section}] ignored")
@@ -294,6 +314,10 @@ class BuildOptions:
     # in the ``cdc_same_clock`` meta key; a change re-runs ``update``'s
     # summaries like ``static`` (not ``options_hash``).
     same_clock: list[list[str]] = field(default_factory=list)
+    # ``[cdc] async_groups`` (#276): what SDC clock groups and clock-to-clock
+    # false paths suppress. Stored in the ``cdc_async_groups`` meta key; a
+    # change re-runs ``update``'s summaries like ``static``.
+    async_groups: str = DEFAULT_ASYNC_GROUPS
     warnings: list[str] = field(default_factory=list)
     jobs: int | None = None  # pass-1 parse workers; None = auto, 1 = serial
     # Let filelists reference sources/+incdir+ dirs outside the build root,
@@ -352,6 +376,7 @@ def resolve_build_options(
         vhdl_libraries=vhdl_libraries,
         static=list(config.cdc_static),
         same_clock=same_clock_groups(config.cdc_same_clock),
+        async_groups=config.cdc_async_groups,
         warnings=list(config.warnings),
         enrich=config.enrich,
     )

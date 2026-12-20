@@ -389,6 +389,9 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     reason (:class:`hdl_kgraph.graph.synchronizers.Unsynchronized`) and, for
     ``logic_before_sync``, ``via``: the qualified name of the process
     between the launching register and the crossing (``timer.assign@230``).
+    An entry listed although an SDC domain-level declaration covers it,
+    because it has no recognized synchronizer (#276), ends with
+    ``declared_async: true``.
     """
     return [entry for entry, _ in _grouped(suspects)]
 
@@ -426,6 +429,9 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
                 else [sync["kind"], sync["stages"], sync["evidence"], sync.get("via")],
                 s.get("unsynchronized"),
                 s.get("conditional"),
+                # Appended (#276): an occurrence listed despite an SDC
+                # domain-level declaration is not merged with one without.
+                *([True] if s.get("declared_async") else []),
             ]
         )
         groups.setdefault(key, []).append(s)
@@ -475,6 +481,10 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
             entry["clock_pairs"] = {f"{d} -> {r}": n for d, r, n in pairs[:MAX_CLOCK_PAIRS]}
             if len(pairs) > MAX_CLOCK_PAIRS:
                 entry["clock_pairs_truncated"] = True
+        # Listed although SDC declares its clocks asynchronous (#276): it has
+        # no recognized synchronizer. Present only when true.
+        if first.get("declared_async"):
+            entry["declared_async"] = True
         configured = any((m.get("placement") or {}).get("configured") for m in members)
         out.append((entry, configured))
     return sorted(
@@ -825,6 +835,7 @@ def clock_summary(
     tops: Iterable[str] = (),
     static: Iterable[str] = (),
     same_clock: Iterable[Iterable[str]] = (),
+    async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload: domains plus CDC suspects.
 
@@ -872,10 +883,10 @@ def clock_summary(
         for node_id in (site.formal_id, *site.net_ids)
     }
     groups = clocks.same_clock_groups(same_clock)
-    suspect_objs, index = clocks.cdc_report(graph, view, tops, static, groups)
+    suspect_objs, index = clocks.cdc_report(graph, view, tops, static, groups, async_groups)
     ambiguous = clocks.shape_ambiguous(index, qual_of, name_of)
     rdc_keys = rdc.graph_rdc_keys(
-        graph, qual_of, name_of, index.static_values, index.same_clock_nets
+        graph, qual_of, name_of, index.static_values, index.same_clock_nets, async_groups
     )
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing
@@ -1103,13 +1114,15 @@ def build_summaries(
     tops: Iterable[str] = (),
     static: Iterable[str] = (),
     same_clock: Iterable[Iterable[str]] = (),
+    async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
 ) -> dict[str, dict[str, Any]]:
     """Compute every persisted whole-design summary from *graph*.
 
     *tops* are the configured top modules (``[build].top``), which the clock
     summary prefers when listing instance paths (#197); *static* is the
     ``[cdc] static`` list (#237), tied like SDC ``set_case_analysis``;
-    *same_clock* the ``[cdc] same_clock`` groups (#248), each one clock.
+    *same_clock* the ``[cdc] same_clock`` groups (#248), each one clock;
+    *async_groups* the ``[cdc] async_groups`` mode (#276).
 
     The result is passed straight to ``json.dumps`` by the pipeline, so run it
     through :func:`jsonable` here — one place — rather than trusting every
@@ -1120,7 +1133,7 @@ def build_summaries(
     groups = clocks.same_clock_groups(same_clock)
     return {
         name: jsonable(
-            clock_summary(graph, tops, static, groups)
+            clock_summary(graph, tops, static, groups, async_groups)
             if name == "clock_domains"
             else builder(graph)
         )
