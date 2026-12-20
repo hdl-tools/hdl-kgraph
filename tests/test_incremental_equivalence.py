@@ -2336,6 +2336,60 @@ def test_incremental_matches_full_sdc_black_box_objects(
     assert before != incremental
 
 
+# -- #281: get_ports objects of false paths / case analysis, false-path misses --
+
+
+def _edit_fp_port_to_top(p: Path) -> None:
+    _replace(p, "c.sdc", "-to [get_ports x]", "-to [get_ports d]")
+
+
+def _edit_case_port_on_top(p: Path) -> None:
+    _replace(p, "design.sv", "input logic d,", "input logic d, input logic x,")
+
+
+def _edit_fp_instance_renamed(p: Path) -> None:
+    _replace(p, "design.sv", "sub u_sub(", "sub u_nope(")
+
+
+def _edit_bus_port_renamed(p: Path) -> None:
+    _replace(p, "design.sv", "[1:0] sw,", "[1:0] sw_i,")
+    _replace(p, "design.sv", "q <= sw;", "q <= sw_i;")
+
+
+@pytest.mark.parametrize(
+    ("sv", "sdc", "edit"),
+    [
+        ("sub_port.sv", "fp_sub.sdc", _edit_fp_port_to_top),
+        ("sub_port.sv", "case_sub.sdc", _edit_case_port_on_top),
+        ("sub_port.sv", "fp_typo.sdc", _edit_fp_instance_renamed),
+        ("bus.sv", "bus.sdc", _edit_bus_port_renamed),
+    ],
+    ids=["fp-port-top", "case-port-top", "fp-miss-rename", "bus-rename"],
+)
+def test_incremental_matches_full_sdc_object_ports(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sv: str,
+    sdc: str,
+    edit: Callable[[Path], None],
+) -> None:
+    shutil.copy(fixtures_dir / "sdc_object_ports" / sv, tmp_path / "design.sv")
+    shutil.copy(fixtures_dir / "sdc_object_ports" / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    before = _clock_summary(tmp_path)
+    edit(tmp_path)
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert not report.up_to_date and report.build is not None
+    incremental = _clock_summary(tmp_path)
+    incremental_graph = _signature(_graph(tmp_path))
+    incremental_warnings = report.build.warnings + report.build.preproc_warnings
+    full = run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert incremental_graph == _signature(_graph(tmp_path))
+    assert incremental_warnings == full.warnings + full.preproc_warnings
+    assert before != incremental
+
+
 # -- #239: gate primitives, task outputs and subroutine bodies, on update ------
 
 
