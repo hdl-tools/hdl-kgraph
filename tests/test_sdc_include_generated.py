@@ -187,3 +187,44 @@ def test_the_rdc_view_reads_the_generated_clocks(tmp_path: Path, fixtures_dir: P
     # u_grp's clk_a -> clk_b (gen_b, generated from clk_c) next to u_raw's
     # clk_a -> clk_c.
     assert declared[0]["launcher_instances"] == ["sd_top.u_grp", "sd_top.u_raw"]
+
+
+def test_sources_default_to_no_configured_top(tmp_path: Path, fixtures_dir: Path) -> None:
+    # A caller that passes no source nets reads them itself (no configured
+    # top), in both builders, and gets what the clock payload used.
+    from hdl_kgraph.storage import summaries
+
+    root = tmp_path / "d"
+    _payload(root, fixtures_dir, f"{_DIR}/chain.sv", f"{_DIR}/clocks.sdc", f"{_DIR}/groups.sdc")
+    db = default_db_path(root)
+    g, _f, _m = SqliteStore(db).load()
+    view = clocks.clock_view(g)
+    sources = clocks.graph_generated_sources(g)
+    assert sources
+    expected = clocks._declared_safe_crossings(g, view, sources=sources)
+    assert clocks._declared_safe_crossings(g, view) == expected
+    assert expected[0]
+    with SqliteStore(db)._connect() as conn:
+        assert summaries._sql_generated_sources(conn) == sources
+        names = summaries._Names(conn)
+        sql_view = summaries.clock_view_sql(conn)
+        assert summaries._declared_safe_crossings(conn, sql_view, names) == expected
+
+
+def test_edges_of_the_pass_one_and_the_source_nets() -> None:
+    # A -master_clock value that is no clock query names nothing.
+    nodes, _w = _nodes(
+        "create_generated_clock -name g -source [get_ports a] -master_clock [expr 1] "
+        "-divide_by 2 [get_nets d]\n"
+    )
+    assert "master_clock" not in nodes["g"]
+    # No generated clock with a source: nothing to resolve.
+    assert (
+        clocks.generated_source_nets(
+            [("c", {}), ("g", {"generated": True})],
+            lambda _leaf, _glob: [],
+            lambda: (_ for _ in ()).throw(AssertionError("no hierarchy needed")),
+            str,
+        )
+        == {}
+    )
