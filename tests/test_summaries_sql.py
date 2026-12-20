@@ -227,6 +227,17 @@ _FIXTURE_SETS = [
     # #251: the documented PLL-stub example (reference through a scan mux, a
     # pass-through stub, a generate-picked core clock), undeclared.
     ["same_clock_pll/pll_stub_soc.sv"],
+    # #250: SDC generated clocks that are their source (divide-by-1,
+    # -combinational) next to a divide-by-2 and an inverted one, alone and
+    # next to the #248 muxes and an SDC tie.
+    ["sdc_same_clock/sdc_same_clock.sv", "sdc_same_clock/sdc_same_clock.sdc"],
+    [
+        "sdc_same_clock/sdc_same_clock.sv",
+        "sdc_same_clock/sdc_same_clock.sdc",
+        "same_clock/same_clock_two_mux.sv",
+        "case_analysis/case_scan.sv",
+        "case_analysis/case_scan.sdc",
+    ],
 ]
 
 
@@ -328,6 +339,12 @@ _SAME_CLOCK_SETS = [
     (
         ["same_clock_pll/pll_stub_soc.sv", "same_clock/same_clock.sv"],
         [["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]],
+    ),
+    # #250: configured groups merged with the SDC-declared ones (one shared
+    # with an SDC group, one the same as an SDC group).
+    (
+        ["sdc_same_clock/sdc_same_clock.sv", "sdc_same_clock/sdc_same_clock.sdc"],
+        [["mux_clk", "div_clk"], ["clk_i", "u_mux/clk_o"]],
     ),
 ]
 

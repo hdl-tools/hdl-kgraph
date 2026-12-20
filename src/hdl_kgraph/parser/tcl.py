@@ -69,6 +69,28 @@ _CONSTRAINT_COMMANDS = frozenset(
 
 _VAR_RE = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 
+#: ``create_clock`` / ``create_generated_clock`` options that take a value: a
+#: braced or bracketed one (``-source [get_ports clk]``, ``-waveform {0 5}``)
+#: is never the clock's own object query.
+_CLOCK_VALUE_OPTIONS = frozenset(
+    {
+        "-name",
+        "-period",
+        "-waveform",
+        "-source",
+        "-master_clock",
+        "-divide_by",
+        "-multiply_by",
+        "-duty_cycle",
+        "-edges",
+        "-edge_shift",
+    }
+)
+
+#: ``create_generated_clock`` options that change the waveform beyond a
+#: ratio (#250): such a clock is never read as its source's own clock.
+_GENERATED_WAVEFORM_OPTIONS = ("-invert", "-edges", "-edge_shift", "-duty_cycle")
+
 #: ``set_clock_groups`` flags declaring the groups exclusive (#238).
 _EXCLUSIVE_FLAGS = ("-logically_exclusive", "-physically_exclusive", "-exclusive")
 
@@ -333,11 +355,16 @@ class SdcParser(_TclConstraintParser):
         name = opts.get("-name", "")
         # The clock's own net is the trailing positional object query (the last
         # non-flag word that is an object query) — NOT ``-source`` (that names
-        # the generated clock's master, recorded only in attrs).
+        # the generated clock's master, recorded only in attrs) nor any other
+        # option's value (``-waveform {0 5}``, ``-edges {1 3 5}``).
+        values = {i + 1 for i, w in enumerate(words) if w in _CLOCK_VALUE_OPTIONS}
         positionals = [
             w
-            for w in words[1:]
-            if not w.startswith("-") and (w.startswith("[") or w.startswith("{"))
+            for i, w in enumerate(words)
+            if i > 0
+            and i not in values
+            and not w.startswith("-")
+            and (w.startswith("[") or w.startswith("{"))
         ]
         target = positionals[-1] if positionals else ""
         if not name:
@@ -352,6 +379,21 @@ class SdcParser(_TclConstraintParser):
             "divide_by": opts.get("-divide_by"),
             "multiply_by": opts.get("-multiply_by"),
         }
+        if generated:
+            # What reads a generated clock as its source's own clock (#250):
+            # the ``-source`` objects, and the options that change its
+            # waveform or say it passes the source through. Present only when
+            # given, so a clock without them stores what it did before.
+            source = words[words.index("-source") + 1] if "-source" in words[:-1] else ""
+            attrs["sources"] = [
+                pat
+                for kind, pat in _object_patterns(source, "pins")
+                if kind in ("ports", "pins", "nets")
+            ] or None
+            for flag in _GENERATED_WAVEFORM_OPTIONS:
+                if flag in words:
+                    attrs[flag[1:]] = opts.get(flag) or True
+            attrs["combinational"] = "-combinational" in words or None
         node = self._new_node(ir, relpath, file_id, used_ids, NodeKind.CLOCK, name, line, attrs)
         for query_kind, pattern in _object_patterns(target, "ports"):
             self._constrains(ir, node.id, query_kind, pattern, line, role="clock_source")

@@ -1766,6 +1766,68 @@ def test_incremental_matches_full_cdc_same_clock(
     assert ("same_clock_suppressed_count" in payload) == bool(after)
 
 
+# -- #250: SDC generated clocks that are their source's own clock --------------
+
+_SDC_SAME_CLOCK_LINE = (
+    "create_generated_clock -name mux_clk -source [get_ports clk_i] -divide_by 1 "
+    "[get_pins u_mux/clk_o]\n"
+)
+
+
+def _edit_sdc_add_same_clock(p: Path) -> None:
+    (p / "clocks.sdc").write_text((p / "clocks.sdc").read_text() + _SDC_SAME_CLOCK_LINE)
+
+
+def _edit_sdc_remove_same_clock(p: Path) -> None:
+    _replace(p, "clocks.sdc", "-divide_by 1 [get_pins u_mux", "-divide_by 2 [get_pins u_mux")
+
+
+def _edit_sdc_drop_file(p: Path) -> None:
+    (p / "clocks.sdc").unlink()
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit", "same_clock"),
+    [
+        # An SDC-only edit that adds the generated clock, and one that makes
+        # it divide by 2.
+        ("create_clock -name clk -period 10 [get_ports clk_i]\n", _edit_sdc_add_same_clock, []),
+        (None, _edit_sdc_remove_same_clock, []),
+        # The constraints go away; and with a configured group alongside.
+        (None, _edit_sdc_drop_file, []),
+        (None, _edit_sdc_remove_same_clock, [["mux_clk", "div_clk"]]),
+    ],
+    ids=["add", "divide-by-2", "drop-file", "with-config"],
+)
+def test_incremental_matches_full_sdc_same_clock(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sdc: str | None,
+    edit: Callable[[Path], None],
+    same_clock: list[list[str]],
+) -> None:
+    fixture = fixtures_dir / "sdc_same_clock"
+    shutil.copy(fixture / "sdc_same_clock.sv", tmp_path / "design.sv")
+    (tmp_path / "clocks.sdc").write_text(
+        (fixture / "sdc_same_clock.sdc").read_text() if sdc is None else sdc
+    )
+    run_build(tmp_path, options=BuildOptions(same_clock=same_clock))
+    before = json.loads(_clock_summary(tmp_path) or "{}")
+    edit(tmp_path)
+    report = run_update(
+        tmp_path, options=BuildOptions(same_clock=same_clock, bounded_link=_BOUNDED_LINK)
+    )
+    assert not report.up_to_date
+    incremental = _clock_summary(tmp_path)
+    incremental_graph = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=BuildOptions(same_clock=same_clock))
+    assert incremental == _clock_summary(tmp_path)
+    assert incremental_graph == _signature(_graph(tmp_path))
+    # The edit changes what SDC declares one clock.
+    after = json.loads(incremental or "{}")
+    assert before.get("same_clock") != after.get("same_clock")
+
+
 # -- #239: gate primitives, task outputs and subroutine bodies, on update ------
 
 

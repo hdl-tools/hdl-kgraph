@@ -395,7 +395,11 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         `cdc_suspect_count`) and, for reset-domain crossings,
         `rdc_same_clock_suppressed_count`; `same_clock` lists the declared
         groups (`clocks`, `domain_count`, `domains`), first 5
-        (`same_clock_group_count`). All present only when non-empty.
+        (`same_clock_group_count`). All present only when non-empty. An SDC
+        `create_generated_clock -divide_by 1` / `-multiply_by 1` (no
+        `-invert`, `-edges`, `-edge_shift`, `-duty_cycle`) or
+        `-combinational` is one more group, of its `-source` and its own
+        objects, after the configured ones and marked `"source": "sdc"`.
 
         Entries are grouped. A `domains` entry is one clock net
         declaration; the copies of it inside a per-instance module are counted
