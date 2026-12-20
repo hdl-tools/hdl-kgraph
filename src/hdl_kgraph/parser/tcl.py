@@ -36,6 +36,7 @@ from __future__ import annotations
 import itertools
 import posixpath
 import re
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -370,11 +371,24 @@ _FALSE_WORDS = frozenset({"false", "no", "off"})
 
 _UNKNOWN = object()
 
+#: The data/clock edges of an edge-specific endpoint option (#297).
+_EDGES = ("rise", "fall")
+
+#: The endpoint roles of a timing exception (``-from`` / ``-through`` / ``-to``).
+_ROLES = ("from", "through", "to")
+
+#: Endpoint options: ``-from`` / ``-to`` / ``-through`` and their one-edge
+#: forms ``-rise_from`` ... ``-fall_through`` (#297), each mapped to
+#: ``(role, edge)``; ``edge`` is ``""`` for a plain option.
+_ENDPOINT_OPTIONS: dict[str, tuple[str, str]] = {f"-{r}": (r, "") for r in _ROLES} | {
+    f"-{e}_{r}": (r, e) for e in _EDGES for r in _ROLES
+}
+
 #: Options whose value is an object list (#270): an argument there that is
 #: not evaluated (an unknown ``$var``, a ``[list ...]`` of one) means the
 #: command is not known, so it is not read at all.
 _OBJECT_OPTIONS = frozenset(
-    {"-from", "-to", "-through", "-rise_from", "-fall_from", "-rise_to", "-fall_to", "-group"}
+    {"-from", "-to", "-through", "-group"} | {f"-{e}_{r}" for e in _EDGES for r in _ROLES}
 )
 
 #: Cap on the conditional ``lappend`` chunks one list variable keeps (#270).
@@ -477,6 +491,18 @@ def _false_path_halves(words: list[str]) -> dict[str, str]:
         if len(given) == 1:
             out[key] = given[0][1:]
     return out
+
+
+def _one_edge_objects(words: list[str]) -> bool:
+    """True for a command with an object named, for one role, only through
+    ``-rise_*`` or only through ``-fall_*`` options (#297): it covers one
+    edge of that object, so alone it waives nothing (``clocks.edge_patterns``)."""
+    given: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for i, word in enumerate(words[:-1]):
+        if word in _ENDPOINT_OPTIONS:
+            role, edge = _ENDPOINT_OPTIONS[word]
+            given[(role, words[i + 1])].update([edge] if edge else _EDGES)
+    return any(len(edges) < len(_EDGES) for edges in given.values())
 
 
 def _strip_word(word: str) -> str:
@@ -1289,7 +1315,9 @@ class SdcParser(_TclConstraintParser):
 
         def emit(line: int, words: list[str]) -> None:
             command = words[0]
-            if command == "set_false_path" and _false_path_halves(words):
+            if command == "set_false_path" and (
+                _false_path_halves(words) or _one_edge_objects(words)
+            ):
                 half_false_paths.add(line)
             if command in ("create_clock", "create_generated_clock"):
                 self._clock(ir, relpath, file_id, used_ids, command, words, line)
@@ -1331,8 +1359,10 @@ class SdcParser(_TclConstraintParser):
         if half_false_paths:
             ir.warnings.append(
                 f"{relpath}: {len(half_false_paths)} set_false_path command(s) with only "
-                f"one of -setup/-hold or -rise/-fall (line {_lines(half_false_paths)}); "
-                "the other check is still timed, so they waive no crossing"
+                "one of -setup/-hold or -rise/-fall, or with an object named only by "
+                f"-rise_* or only by -fall_* options (line {_lines(half_false_paths)}); "
+                "the other check or edge is still timed, so they waive no crossing "
+                "(a -rise_* and a -fall_* false path on the same object together do)"
             )
         for line, dropped in sorted(script.partial.items()):
             ir.warnings.append(
@@ -1447,19 +1477,14 @@ class SdcParser(_TclConstraintParser):
         i = 1
         while i < len(words):
             word = words[i]
-            if word in (
-                "-from",
-                "-to",
-                "-through",
-                "-rise_from",
-                "-fall_from",
-                "-rise_to",
-                "-fall_to",
-            ):
-                role = word.lstrip("-").split("_")[-1]  # rise_from -> from
+            if word in _ENDPOINT_OPTIONS:
+                role, edge = _ENDPOINT_OPTIONS[word]  # -rise_from -> ("from", "rise")
                 if i + 1 < len(words):
                     for query_kind, pattern in _object_patterns(words[i + 1], "ports"):
                         endpoints.setdefault(role, []).append(pattern)
+                        if edge:
+                            # The one-edge objects, also listed under the role (#297).
+                            endpoints.setdefault(f"{edge}_{role}", []).append(pattern)
                         self._constrains(ir, node.id, query_kind, pattern, line, role=role)
                     i += 2
                     continue
