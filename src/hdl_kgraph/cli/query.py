@@ -165,17 +165,23 @@ def _cdc_static_note(payload: dict) -> str:
 
 
 def _cdc_same_clock_note(payload: dict) -> str:
-    """The note for crossings ``[cdc] same_clock`` hides (#248), else ``""``."""
+    """The note for crossings ``[cdc] same_clock`` hides (#248), or an SDC
+    generated clock that is its source's own clock (#250), else ``""``."""
     hidden = payload.get("same_clock_suppressed_count", 0)
     if not hidden:
         return ""
-    groups = [" = ".join(g["clocks"]) for g in payload.get("same_clock", [])]
+    rows = payload.get("same_clock", [])
+    groups = [
+        " = ".join(g["clocks"]) + (" (SDC)" if g.get("source") == "sdc" else "") for g in rows
+    ]
     more = payload.get("same_clock_group_count", len(groups)) - len(groups)
     named = "; ".join(groups) + (f"; +{more} more" if more > 0 else "")
-    return (
-        f"note: {hidden} crossing(s) NOT listed: between clocks [cdc] same_clock "
-        f"declares one domain ({named})."
+    who = (
+        "[cdc] same_clock or an SDC generated clock declares"
+        if any(g.get("source") == "sdc" for g in rows)
+        else "[cdc] same_clock declares"
     )
+    return f"note: {hidden} crossing(s) NOT listed: between clocks {who} one domain ({named})."
 
 
 @query.command("clock-domains")

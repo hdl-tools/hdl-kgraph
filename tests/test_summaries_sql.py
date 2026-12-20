@@ -224,6 +224,17 @@ _FIXTURE_SETS = [
     # #248: clock muxes the tool keeps apart (with no `[cdc] same_clock`
     # declared; _SAME_CLOCK_SETS declares them), one per instance path.
     ["same_clock/same_clock.sv", "same_clock/same_clock_two_mux.sv"],
+    # #250: SDC generated clocks that are their source (divide-by-1,
+    # -combinational) next to a divide-by-2 and an inverted one, alone and
+    # next to the #248 muxes and an SDC tie.
+    ["sdc_same_clock/sdc_same_clock.sv", "sdc_same_clock/sdc_same_clock.sdc"],
+    [
+        "sdc_same_clock/sdc_same_clock.sv",
+        "sdc_same_clock/sdc_same_clock.sdc",
+        "same_clock/same_clock_two_mux.sv",
+        "case_analysis/case_scan.sv",
+        "case_analysis/case_scan.sdc",
+    ],
 ]
 
 
@@ -320,6 +331,12 @@ _SAME_CLOCK_SETS = [
     (
         ["rdc/rdc_scan.sv", "rdc/rdc_scan.sdc", "rdc/rdc_sync.sv", "multi_instance_clock.sv"],
         [["clk_a", "clk_b"], ["clk*"]],
+    ),
+    # #250: configured groups merged with the SDC-declared ones (one shared
+    # with an SDC group, one the same as an SDC group).
+    (
+        ["sdc_same_clock/sdc_same_clock.sv", "sdc_same_clock/sdc_same_clock.sdc"],
+        [["mux_clk", "div_clk"], ["clk_i", "u_mux/clk_o"]],
     ),
 ]
 

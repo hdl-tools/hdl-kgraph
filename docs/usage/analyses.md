@@ -34,8 +34,10 @@ graphml|gexf|json`).
   `cdc_suppressed_count` keeps it visible); a net an SDC `set_case_analysis`
   ties hands no domain on (#222, counted in `static_suppressed_count`, see
   below); a crossing between clocks the `[cdc] same_clock` config declares
-  one domain is not listed (#248, counted in `same_clock_suppressed_count`,
-  see below); everything else is worth reviewing.
+  one domain, or an SDC divide-by-1 / combinational generated clock and its
+  source, is not listed (#248, #250, counted in
+  `same_clock_suppressed_count`, see below); everything else is worth
+  reviewing.
 - **Each suspect is classified by its synchronizer (#190), never dropped.**
   `synchronizer` is `null` or `{kind, stages, confidence, evidence}`, and
   `unsynchronized_count` (next to `cdc_suspect_count`) counts the `null` ones
@@ -455,8 +457,34 @@ graphml|gexf|json`).
   is applied by `update` without a re-parse or a full rebuild, like
   `[cdc] static`. Declare only what holds for the build you check: in the
   SoC's RNM PLL mode `core_clk` is a different clock, and those crossings
-  are real. Reading SDC `create_generated_clock -divide_by 1` /
-  `-combinational` as the same declaration is not done yet.
+  are real.
+
+  SDC can say the same (#250): a `create_generated_clock` that is its
+  source's own clock is one more group, of its `-source` objects and its
+  own:
+
+  ```tcl
+  create_generated_clock -name core_clk -source [get_ports clk_i] -divide_by 1 [get_pins u_mux/clk_o]
+  create_generated_clock -name scan_clk -combinational -source [get_pins u_cmux/clk0_i] [get_pins u_cmux/clk_o]
+  ```
+
+  That is `-divide_by 1` or `-multiply_by 1` (every ratio given is 1), or
+  `-combinational`, with no `-invert`, `-edges`, `-edge_shift` or
+  `-duty_cycle`; any other ratio, or a phase or edge change, keeps the
+  generated clock a domain of its own. Both objects are resolved like a
+  configured pattern (`get_ports`, `get_pins` and `get_nets` alike; the
+  path of a pin names one instance's copy, as above), so the group's
+  domains are the alias roots of the generated clock's own net and of its
+  source in the instance paths those name. A target the CDC view does not
+  keep as a domain root (a PLL macro's output pin upstream of a generate
+  `assign`, say) matches nothing new, and the group's `domain_count` shows
+  it. A Tcl variable or `lindex` target is not evaluated, so such a clock
+  declares nothing. The SDC groups merge with the configured ones (groups
+  sharing a clock are one domain), come after them in `same_clock`, and
+  alone carry `"source": "sdc"`; an SDC group the config already lists is
+  named once, as configured. They are read from the graph, so an `.sdc`
+  edit reaches `update` like any other, and a payload with configured
+  groups only is as before.
 - **A module instantiated on more than one clock is analysed per instance.**
   Aliasing is name-level, so a module has one node per formal port shared by
   every instance of it; binding it to different actuals would merge those

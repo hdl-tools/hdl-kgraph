@@ -11,6 +11,27 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **SDC generated clocks that are their source read as `same_clock`
+  (#250).** A `create_generated_clock` with `-divide_by 1` or
+  `-multiply_by 1` (every ratio given 1, no `-invert`, `-edges`,
+  `-edge_shift` or `-duty_cycle`), or with `-combinational`, now declares
+  its own objects and its `-source` objects one clock, like a `[cdc]
+  same_clock` group (#248): a design whose constraints already say so
+  needs no extra config. The groups merge with the configured ones (union
+  by shared clock), are reported after them in `same_clock` with `"source":
+  "sdc"` (present only on those, so a configured-only payload is
+  unchanged), and count in the existing `same_clock_suppressed_count` /
+  `rdc_same_clock_suppressed_count`. Any other ratio, or a phase or edge
+  change, stays its own domain. The SDC pass 1 now keeps a generated
+  clock's `-source` objects (`sources`) and its waveform options
+  (`invert`, `edges`, `edge_shift`, `duty_cycle`, `combinational`) as
+  optional CLOCK attrs (no schema bump), and no longer takes an option's
+  braced or bracketed value (`-source [get_ports clk]`, `-waveform {0 5}`)
+  for the clock's own object when that object is not last. On the
+  validation SoC the constraints in use have no such clock, and the
+  payload is byte-identical to main's; a scratch copy constraining
+  `u_pll_sub/core_clk` as a divide-by-1 clock of `clk_i` hides 31 of
+  1 191 suspects (15 of 771 with `-D SYNTHESIS`).
 - **`[cdc] same_clock`: declare clock nets one domain (#248).** A clock mux,
   a PLL output or a generate branch that passes a clock through stays a
   domain of its own, so in a build where it is the same net (the validation
