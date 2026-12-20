@@ -2359,6 +2359,33 @@ Per task, median of 4 repetitions:
   suppressed with it, as on main; `dft_scan_mode` is listed without the
   SDC and, now, suppressed with it.
 
+  **`get_clocks -include_generated_clocks` (#311).** Same build and
+  benchmark, without and with the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a
+  scratch copy; "main" is 4d4f062 (#304 merged), the branch also carries
+  #309. Neither the sky130 SDC nor the Nexys Video XDCs
+  (`fpga/nexys_video/`) use `-include_generated_clocks` or
+  `create_generated_clock` (the other SDCs mention them only in
+  comments, and `pnr/**` is not indexed), so no generated clock is added
+  to any group and no `sdc_generated_clock` entry is listed: every
+  payload is identical to main's in all four runs. The 2 nodes / 2 edges
+  fewer are #309's two Nexys Video `set_max_delay -from/-to [get_clocks
+  -of_objects ...]` bounds, no longer read.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC ; sky130 SDC | 1 191 / 312 · 771 / 212 ; 463 / 288 · 295 / 196 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 728 · 476 | same |
+  | `cdc_group_count` / unsynchronized, no SDC ; sky130 SDC | 253 / 115 · 193 / 89 ; 133 / 111 · 97 / 84 | same |
+  | `rdc_count` / `rdc_suppressed_count`, no SDC ; sky130 SDC | 15 / – · 15 / – ; 15 / 34 · 15 / 34 | same |
+  | `unmatched_name_count`, sky130 SDC | 2 · 2 (`rst_n_i`, `scan_mode_i`) | same |
+  | nodes / edges, no SDC ; sky130 SDC | 12 052 / 31 433 · 11 902 / 30 313 ; 12 101 / 31 906 · 11 951 / 30 786 | 12 050 / 31 431 · 11 900 / 30 311 ; 12 099 / 31 904 · 11 949 / 30 784 |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 532 · 29 469 | same |
+
+  `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four runs;
+  `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
