@@ -23,3 +23,5 @@
 - [ ] `pytest` passes
 - [ ] Tests added or updated (parser changes should include a minimal HDL
       fixture in `tests/fixtures/`)
+- [ ] For a fix: a regression test that fails without the fix and passes
+      with it (see [AGENTS.md](../AGENTS.md))
