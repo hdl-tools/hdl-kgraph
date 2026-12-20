@@ -692,6 +692,24 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A clock `set_false_path` with only `-from` or only `-to` clocks is
+  read (#315).** `set_false_path -from [get_clocks a]` (every path `a`
+  launches) and `set_false_path -to [get_clocks b]` (every path `b`
+  captures) paired no clocks and were silently ignored: their crossings
+  stayed listed with no `declared_async` and no warning. They are now
+  clock-level declarations like `-from [get_clocks a] -to [get_clocks *]`
+  (#276), in their direction only: the missing side is every active SDC
+  clock, a synchronized crossing they cover is suppressed and an
+  unsynchronized one stays listed with `declared_async: true`, in the CDC
+  and RDC lists alike. A clock beside a port in the one option (`-from
+  [list [get_clocks a] [get_ports p]]`) is no longer dropped either. The
+  setup/hold, rise/fall and one-edge rules (#280, #297, #305) and the
+  #307 half warning apply as to the two-sided form, so `-from
+  [get_clocks a] -setup` alone is now said (`sdc_half_false_path`). A
+  command that names the other side with anything else (a `-through`, a
+  `-to` cell) is not one-sided and reads as before. NetworkX and SQL,
+  `update` equals `build`; no schema or payload change. No change on the
+  validation SoC, whose SDC has no one-sided clock false path.
 - **A `set_false_path` with several endpoint options waives only what
   matches them all (#314).** `-from A -through N -to B` was read as "any
   object matches": a net named in any option was waived for every

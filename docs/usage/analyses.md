@@ -101,7 +101,17 @@ graphml|gexf|json`).
   a_q]` (the path into `a_q`) none out of `a_q`. A false path naming a net
   in one option only (`-to [get_nets x]`, `-through {x y}`) still waives
   every crossing on it, and one naming only clocks is a clock-level
-  declaration as above; one mixing clocks and a net is not. Halves and
+  declaration as above; one mixing clocks and a net is not. A clock
+  false path with clocks on one side only (#315) covers every clock on
+  the other: `-from [get_clocks a]` reads as `-from [get_clocks a] -to
+  [get_clocks *]` (every crossing launched on `a`), `-to [get_clocks b]`
+  as `-from [get_clocks *] -to [get_clocks b]`, in that direction only,
+  with the #276 rule (synchronized crossings suppressed, unsynchronized
+  ones listed `declared_async`) and the half and one-edge rules above.
+  "Every clock" is every SDC clock the build reads (not guarded off,
+  #283); a crossing whose other clock is no SDC clock is not covered. A
+  command naming anything else on the other side (a `-through`, a `-to`
+  cell) is not one-sided. Halves and
   one-edge objects combine per crossing, across commands of either kind.
   When the graph cannot tell whether a crossing matches (its capturing
   register process drives several nets and `-to` names only some of
