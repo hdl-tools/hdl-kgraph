@@ -1379,8 +1379,9 @@ def _edit_endpoint_glob(p: Path) -> None:
 
 
 def _edit_u1_same_clock(p: Path) -> None:
-    # u1 then captures on cb too: no collapse, xsub is analysed once for u0
-    # and u1, and u0's endpoint names only one of them: nothing suppressed.
+    # u1 then captures on cb too: no collapse, but u0's endpoint names one of
+    # the two instances xsub would be analysed once for, so xsub is expanded
+    # for the SDC (#279): u0's crossing suppressed, u1's listed.
     _replace(p, "top.sv", ".clk_b(cc), .d(d), .q(q1)", ".clk_b(cb), .d(d), .q(q1)")
 
 
@@ -1403,7 +1404,7 @@ def _listed_src_q(root: Path) -> list[tuple[str, ...]]:
     [
         (_edit_endpoint_to_u1, [("xtop.u0",)]),
         (_edit_endpoint_glob, []),
-        (_edit_u1_same_clock, [()]),
+        (_edit_u1_same_clock, [("xtop.u1",)]),
         (_edit_drop_exc_sdc, [("xtop.u0", "xtop.u1")]),
         (_edit_unrelated, [("xtop.u1",)]),
     ],
@@ -1424,6 +1425,64 @@ def test_incremental_matches_full_sdc_exceptions(
     run_build(tmp_path)
     assert incremental == _clock_summary(tmp_path)
     assert _listed_src_q(tmp_path) == listed
+
+
+# -- #279: SDC clocks naming one instance of a clock-making module ------------
+
+
+def _edit_constrain_u1(p: Path) -> None:
+    text = (p / "c.sdc").read_text()
+    other = text.replace("u0/", "u1/").replace("a0", "b0").replace("a1", "b1")
+    (p / "c.sdc").write_text(text + other)
+
+
+def _edit_glob_instances(p: Path) -> None:
+    _replace(p, "c.sdc", "u0/u_mmcm/CLKOUT0", "u*/u_mmcm/CLKOUT0")
+    _replace(p, "c.sdc", "u0/u_mmcm/CLKOUT1", "u*/u_mmcm/CLKOUT1")
+
+
+def _edit_drop_inst_sdc(p: Path) -> None:
+    (p / "c.sdc").unlink()
+
+
+def _edit_third_btop(p: Path) -> None:
+    _replace(p, "top.sv", "  btop u1(", "  btop u2(.clk_in(ca), .d(d), .q());\n  btop u1(")
+
+
+def _dq_entries(root: Path) -> list[tuple[tuple[str, ...], bool]]:
+    entries = json.loads(_clock_summary(root) or "{}").get("cdc_suspects", [])
+    return sorted(
+        (tuple(e.get("instances") or ()), bool(e.get("declared_async")))
+        for e in entries
+        if e["signal_name"] == "dq"
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed"),
+    [
+        (_edit_constrain_u1, [(("t2.u0", "t2.u1"), True)]),
+        (_edit_glob_instances, [((), True)]),
+        (_edit_drop_inst_sdc, [((), False)]),
+        (_edit_third_btop, [(("t2.u0",), True), (("t2.u1", "t2.u2"), False)]),
+    ],
+    ids=["constrain-u1", "glob", "drop-sdc", "third-instance"],
+)
+def test_incremental_matches_full_sdc_instance_clocks(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], listed: list
+) -> None:
+    """#279: update == build while edits move the SDC-driven expansion."""
+    src = fixtures_dir / "sdc_instance_clocks"
+    shutil.copy(src / "inst_clk.sv", tmp_path / "top.sv")
+    shutil.copy(src / "u0.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _dq_entries(tmp_path) == [(("t2.u0",), True), (("t2.u1",), False)]
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert _dq_entries(tmp_path) == listed
 
 
 # -- #222: nets tied by SDC set_case_analysis, on update as on build -----------

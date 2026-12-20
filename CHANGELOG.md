@@ -11,6 +11,21 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **An SDC path naming one instance expands its module (#279).** When an
+  SDC clock or `set_false_path` endpoint object names a net of a module by
+  an instance path (`create_clock [get_pins u0/u_mmcm/CLKOUT0]`,
+  `[get_nets u0/clk_out0]`) and that module would be analysed once for an
+  instance the path names and one it does not (a module making its own
+  clocks, instantiated twice), the module is now expanded per instance path
+  with the #180 machinery. Each instance then gets its own constraint:
+  with every instance constrained, the crossing is declared for both
+  (`occurrence_count: 2`); with only `u0`, `u1`'s copy stays listed without
+  the mark, with its instance named. Before, nothing was applied and
+  nothing warned. The module is listed in `instance_contexts`. Clock and
+  RDC views, both builders; no schema change, no bump. On the validation
+  SoC every payload and edge is main's: no SDC or XDC object there has an
+  instance path above its net.
+
 - **CDC/RDC: a synchronizer in a package task of another file is
   recognized (#284).** #272 inlined only a task declared in the caller's
   file; `sync_pkg::sync2(a_q, s1, s2);`, or `sync2(...)` after `import

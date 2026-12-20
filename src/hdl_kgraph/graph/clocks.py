@@ -891,8 +891,10 @@ def instance_contexts(
     collapses: dict[str, list[AliasCollapse]],
     bindings: list[Binding],
     hierarchy: Hierarchy,
+    extra: Iterable[str] = (),
 ) -> InstanceContexts | None:
-    """Expand the modules owning a collapse-site formal per instance path (#180).
+    """Expand the modules owning a collapse-site formal per instance path (#180),
+    and the *extra* modules an SDC object names one instance of (#279).
 
     Bounded to those modules and the sub-hierarchy inside them. A root whose
     expansion exceeds :data:`MAX_CONTEXTS` contexts or
@@ -902,7 +904,7 @@ def instance_contexts(
     """
     formals = sorted({site.formal_id for sites in collapses.values() for site in sites})
     declarers = hierarchy.declarers(formals)
-    roots = sorted({m for f in formals for m in declarers.get(f, [])})
+    roots = sorted({m for f in formals for m in declarers.get(f, [])} | set(extra))
     while roots:
         result = _expand_roots(roots, bindings, hierarchy)
         if not isinstance(result, str):
@@ -1075,6 +1077,41 @@ class AliasView:
         return {self.uf.find(c) for c in self.contexts.copies(node_id)}
 
 
+@dataclass(frozen=True)
+class SdcPaths:
+    """The SDC objects that may need a per-instance expansion (#279): ``(net
+    id, query, pattern)`` of every clock and ``set_false_path`` endpoint
+    object with an instance path (:func:`object_path`), and how to name an
+    instance. Read by :func:`sdc_expansion_roots`."""
+
+    objects: tuple[tuple[str, str, str], ...]
+    name_of: Callable[[str], str]
+
+
+def sdc_expansion_roots(
+    sdc: SdcPaths, hierarchy: Hierarchy, ctx: InstanceContexts | None
+) -> list[str]:
+    """The modules to analyse per instance path for *sdc* (#279).
+
+    An SDC clock or false-path object naming a net of a module by an
+    instance path (``get_pins u0/u_mmcm/CLKOUT0``, ``get_nets u0/clk_out0``)
+    can only be applied to the copy of the net it names. A module analysed
+    once for several instances in one elaboration, some named by the path
+    and some not, has no such copy (:class:`SdcObjects` applies nothing):
+    expand it per instance path, reusing the #180 machinery, so each
+    instance gets its own copy and its own constraint. Nets already expanded
+    (*ctx*) are left to :class:`SdcObjects`. Shared by the NetworkX and SQL
+    paths; the hierarchy is only read for objects with a path.
+    """
+    chains = _SdcChains(lambda: hierarchy, sdc.name_of)
+    roots: set[str] = set()
+    for target, query, pattern in sorted(set(sdc.objects)):
+        path = object_path(query, pattern)
+        if path and (ctx is None or target not in ctx.owner):
+            roots |= chains.expansion_roots(target, path)
+    return sorted(roots)
+
+
 def alias_view(
     bindings: list[Binding],
     clocked: Iterable[tuple[str, str]],
@@ -1084,6 +1121,7 @@ def alias_view(
     drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
     selects: Iterable[SelectBinding] = (),
     guarded: Iterable[tuple[str, str]] = (),
+    sdc: SdcPaths | None = None,
 ) -> AliasView:
     """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
 
@@ -1104,10 +1142,12 @@ def alias_view(
     dst)``, the RESETS edges for the clock view; :func:`select_links`). They
     never change the union-find. Shared by the NetworkX and SQL paths, which
     differ only in how they read *bindings*, *clocked*, *copies*, *gates*,
-    *selects*, *guarded* and the hierarchy.
+    *selects*, *guarded* and the hierarchy. *sdc* (the clock and RDC views)
+    adds the modules an SDC object names one instance of to the expansion
+    (:func:`sdc_expansion_roots`, #279).
     """
     clocked = list(clocked)
-    view = _resolve_aliases(bindings, clocked, hierarchy, copies)
+    view = _resolve_aliases(bindings, clocked, hierarchy, copies, sdc)
     gate_sources(view, gates, drives)
     selects = list(selects)
     if selects:
@@ -1120,6 +1160,7 @@ def _resolve_aliases(
     clocked: Iterable[tuple[str, str]],
     hierarchy: Callable[[], Hierarchy],
     copies: Iterable[Copy],
+    sdc: SdcPaths | None = None,
 ) -> AliasView:
     clocked = list(clocked)
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
@@ -1142,6 +1183,10 @@ def _resolve_aliases(
         collapses = coexisting_collapses(collapses, bindings, h, taken)
         if collapses:
             ctx = instance_contexts(collapses, bindings, h)
+    if sdc is not None and sdc.objects:
+        extra = sdc_expansion_roots(sdc, hierarchy_once(), ctx)
+        if extra:
+            ctx = instance_contexts(collapses, bindings, hierarchy_once(), extra) or ctx
     if ctx is None:
         return AliasView(
             uf,
@@ -1305,6 +1350,7 @@ def clock_view(g: nx.MultiDiGraph) -> AliasView:
         ],
         select_bindings(g),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
+        graph_sdc_paths(g),
     )
 
 
@@ -1880,42 +1926,11 @@ def graph_black_box_nets(g: nx.MultiDiGraph) -> BlackBoxNets:
 MAX_SDC_CHAINS = 4096
 
 
-class SdcObjects:
-    """The per-instance copies (#180) an SDC object names (#262).
+class _SdcChains:
+    """The instance chains an SDC object's path is compared with (#262):
+    shared by :class:`SdcObjects` and :func:`sdc_expansion_roots` (#279)."""
 
-    Pass 2 resolves an SDC object to a module-level net by its leaf name
-    (``get_pins u0/src_q`` -> ``xsub.src_q``). Where the module is expanded
-    per instance path, that net stands for several copies, possibly in
-    different domains; a clock or a timing exception on the object must
-    reach only the copies the object names, or a ``set_false_path`` on one
-    instance hides the crossing of every other.
-
-    For a ``get_pins`` / ``get_nets`` path (``u0/src_q``), each copy's
-    instance chain (its instance path, extended up through the hierarchy
-    as far as the pattern goes) must end like the pattern's path:
-    instance-name globs compared from the leaf up, the first instance of
-    the pattern under any parent (SDC paths are relative to the current
-    design), as :func:`case_analysis_ties` reads a path. A copy is kept
-    when some chain it stands for matches; an object with no path keeps
-    every copy. Then, with the error on the safe side (report too much):
-
-    * a kept copy that also stands for an instance the path does not name
-      in the same elaboration (:class:`_Tops`; a module analysed once for
-      two instances, ``u0`` named, ``u1`` not) is dropped;
-    * two kept copies in one elaboration, for a path with no glob (or no
-      path), mean the object names one of them and we cannot tell which:
-      the object names nothing.
-
-    A net with no path and one copy, or a design with no expansion and no
-    path, keeps the single answer it always had. *hierarchy* is only
-    called when a net has a path or several copies. Shared by the
-    NetworkX and SQL paths.
-    """
-
-    def __init__(
-        self, view: AliasView, hierarchy: Callable[[], Hierarchy], name_of: Callable[[str], str]
-    ) -> None:
-        self._view = view
+    def __init__(self, hierarchy: Callable[[], Hierarchy], name_of: Callable[[str], str]) -> None:
         self._hierarchy = hierarchy
         self._name_of = name_of
         self._cached: list[tuple[Hierarchy, _Tops]] = []
@@ -1962,6 +1977,89 @@ class SdcObjects:
     def _tops_of(self, chain: InstancePath, unit: str) -> frozenset[str]:
         tops = self._lookup()[1]
         return tops.of_instance(chain[0]) if chain else tops.of_unit(unit)
+
+    def _split(self, chains: list[InstancePath], path: list[str], unit: str) -> bool:
+        """Some of *chains* match *path* and some do not, in one elaboration."""
+        hit: frozenset[str] = frozenset()
+        miss: frozenset[str] = frozenset()
+        for insts in chains:
+            if self._named(insts, path):
+                hit |= self._tops_of(insts, unit)
+            else:
+                miss |= self._tops_of(insts, unit)
+        return bool(hit & miss)
+
+    def expansion_roots(self, target: str, path: list[str]) -> set[str]:
+        """The modules to analyse per instance path so that the copies of
+        the unexpanded net *target* tell the instances *path* names from
+        those it does not (#279); empty when the object is not ambiguous.
+
+        *target*'s unit is analysed once for every chain it stands for; when
+        *path* names some of them and not others in one elaboration,
+        :meth:`SdcObjects.roots` could not apply it. Each named chain is
+        expanded from the deepest instance whose chain, as a copy, is no
+        longer split (the chain's first instance at worst), so a module
+        instantiated twice under a unique parent is expanded alone.
+        """
+        h, tops = self._lookup()
+        unit = tops.unit_of_instance(target)
+        outside: list[InstancePath] = [(inst,) for inst in h.instances_of([unit]).get(unit, [])]
+        chains = self._chains(outside, path) if outside else None
+        if not chains or not self._split(chains, path, unit):
+            return set()
+        starts: set[str] = set()
+        for insts in chains:
+            if not self._named(insts, path):
+                continue
+            for j in range(len(insts) - 1, -1, -1):
+                above = self._chains([insts[j:]], path)
+                if above is not None and not self._split(above, path, unit):
+                    starts.add(insts[j])
+                    break
+        targets = h.targets(sorted(starts))
+        return {module for inst in starts for module in targets.get(inst, [])}
+
+
+class SdcObjects(_SdcChains):
+    """The per-instance copies (#180) an SDC object names (#262).
+
+    Pass 2 resolves an SDC object to a module-level net by its leaf name
+    (``get_pins u0/src_q`` -> ``xsub.src_q``). Where the module is expanded
+    per instance path, that net stands for several copies, possibly in
+    different domains; a clock or a timing exception on the object must
+    reach only the copies the object names, or a ``set_false_path`` on one
+    instance hides the crossing of every other.
+
+    For a ``get_pins`` / ``get_nets`` path (``u0/src_q``), each copy's
+    instance chain (its instance path, extended up through the hierarchy
+    as far as the pattern goes) must end like the pattern's path:
+    instance-name globs compared from the leaf up, the first instance of
+    the pattern under any parent (SDC paths are relative to the current
+    design), as :func:`case_analysis_ties` reads a path. A copy is kept
+    when some chain it stands for matches; an object with no path keeps
+    every copy. Then, with the error on the safe side (report too much):
+
+    * a kept copy that also stands for an instance the path does not name
+      in the same elaboration (:class:`_Tops`; a module analysed once for
+      two instances, ``u0`` named, ``u1`` not) is dropped. Since #279 the
+      clock and RDC views expand such a module for the object
+      (:func:`sdc_expansion_roots`), so this is left for an expansion over
+      the #180 budget;
+    * two kept copies in one elaboration, for a path with no glob (or no
+      path), mean the object names one of them and we cannot tell which:
+      the object names nothing.
+
+    A net with no path and one copy, or a design with no expansion and no
+    path, keeps the single answer it always had. *hierarchy* is only
+    called when a net has a path or several copies. Shared by the
+    NetworkX and SQL paths.
+    """
+
+    def __init__(
+        self, view: AliasView, hierarchy: Callable[[], Hierarchy], name_of: Callable[[str], str]
+    ) -> None:
+        super().__init__(hierarchy, name_of)
+        self._view = view
 
     def roots(self, target: str, query: str, pattern: str) -> set[str]:
         """The alias-roots of the copies of *target* the object ``query
@@ -2112,6 +2210,42 @@ def _clock_net_roots(
     for clock_id, pattern, net in graph_black_box_objects(g, black_box):
         roots[clock_id] |= objects.roots(net, BLACK_BOX_QUERY, pattern)
     return roots
+
+
+def graph_sdc_paths(g: nx.MultiDiGraph) -> SdcPaths | None:
+    """:class:`SdcPaths` over a materialised graph (#279): the clock and
+    ``set_false_path`` endpoint objects with an instance path, black-box
+    pins (#271) included; ``None`` when there are none."""
+    objects: list[tuple[str, str, str]] = []
+    for src, target, data in _edges(g, EdgeKind.CONSTRAINS):
+        kind = g.nodes[src]["kind"]
+        if g.nodes[target]["kind"] not in (NodeKind.PORT, NodeKind.SIGNAL):
+            continue
+        if kind is NodeKind.CLOCK or (
+            kind is NodeKind.TIMING_CONSTRAINT
+            and g.nodes[src]["attrs"].get("set_type") == "false_path"
+        ):
+            attrs = data["attrs"]
+            objects.append((target, str(attrs.get("query", "")), str(attrs.get("pattern", ""))))
+    black_box = graph_black_box_nets(g)
+    objects.extend(
+        (net, BLACK_BOX_QUERY, pattern)
+        for _c, pattern, net in graph_black_box_objects(g, black_box)
+    )
+    objects.extend(
+        (net, BLACK_BOX_QUERY, pattern)
+        for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box)
+        if g.nodes[tc_id]["attrs"].get("set_type") == "false_path"
+    )
+    return sdc_paths(objects, lambda n: str(g.nodes[n]["name"]))
+
+
+def sdc_paths(
+    objects: Iterable[tuple[str, str, str]], name_of: Callable[[str], str]
+) -> SdcPaths | None:
+    """The :class:`SdcPaths` of *objects* that have an instance path, or ``None``."""
+    kept = tuple(sorted({obj for obj in objects if object_path(obj[1], obj[2])}))
+    return SdcPaths(kept, name_of) if kept else None
 
 
 def _clock_targets(g: nx.MultiDiGraph) -> list[str]:
