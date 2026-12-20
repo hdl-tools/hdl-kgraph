@@ -34,7 +34,7 @@ import fnmatch
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
 import networkx as nx
@@ -120,7 +120,7 @@ def clock_summary_sql(
         ambiguous,
         clocks.capped_count(index),
         clocks.shape_static(index, names.qual),
-        _rdc_keys(conn, clocked, names, index.static_nets),
+        _rdc_keys(conn, clocked, names, index.static_values),
     )
 
 
@@ -714,7 +714,7 @@ def _rdc_keys(
     conn: sqlite3.Connection,
     clocked: list[tuple[str, str, float, str]],
     names: _Names,
-    static_nets: list[str],
+    static_nets: Mapping[str, str],
 ) -> dict[str, Any]:
     """The reset-domain-crossing keys (#225), mirroring
     :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite."""
@@ -910,15 +910,19 @@ def _case_analysis_refs(conn: sqlite3.Connection) -> list[clocks.CaseRef]:
         "AND json_extract(attrs, '$.set_type') = 'case_analysis'",
         (NodeKind.TIMING_CONSTRAINT.value,),
     ).fetchall():
-        if not clocks.ties_net(json.loads(attrs_json) if attrs_json else {}):
+        attrs = json.loads(attrs_json) if attrs_json else {}
+        if not clocks.ties_net(attrs):
             continue
+        value = attrs.get("value", "")
         for dst, query, pattern in conn.execute(
             "SELECT e.dst, json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern') "
             "FROM edges e JOIN nodes dn ON dn.id = e.dst "
             "WHERE e.kind = ? AND e.src = ? AND dn.kind IN (?, ?)",
             (EdgeKind.CONSTRAINS.value, tc_id, NodeKind.PORT.value, NodeKind.SIGNAL.value),
         ):
-            refs.append((tc_id, str(query or ""), str(pattern or ""), dst))
+            refs.append(
+                (tc_id, str(query or ""), str(pattern or ""), dst, clocks.case_value(value))
+            )
     return refs
 
 
@@ -966,21 +970,23 @@ def _cdc_suspects(
     ``declared_safe`` (SDC-suppressed crossing, M10)."""
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, view.roots_of)
     tops = list(tops)
+    facts = _SqlSyncFacts(conn)
     raw, index = clocks.cdc_analysis(
         view,
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
         list(_process_edges(conn, EdgeKind.READS)),
         list(_process_edges(conn, EdgeKind.DRIVES)),
         list(_process_edges(conn, EdgeKind.RESETS)),
-        clocks.case_analysis_targets(
+        clocks.case_analysis_ties(
             _case_analysis_refs(conn)
             + (clocks.config_case_refs(static, _sql_nets_named(conn)) if static else []),
             lambda: _SqlHierarchy(conn),
             names.name,
             tops,
         ),
+        facts,
     )
-    facts = _SqlSyncFacts(conn, index, raw + index.static)
+    facts.seed(index, raw + index.static)
     raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id)
     clocks.refine_static(index, facts)
     syncs, unsyncs = synchronizers.classify_with_reasons(index, raw, facts, clocks.base_id)
@@ -1050,17 +1056,25 @@ class _SqlSyncFacts(synchronizers.MappingFacts):
     batch up front, anything a chain reaches beyond them one id at a time."""
 
     def __init__(
-        self, conn: sqlite3.Connection, index: clocks.CdcIndex, raw: list[clocks.Crossing]
+        self,
+        conn: sqlite3.Connection,
+        index: clocks.CdcIndex | None = None,
+        raw: list[clocks.Crossing] | None = None,
     ) -> None:
         self._conn = conn
         self._rows: dict[str, tuple[str, str, dict[str, Any]] | None] = {}
+        super().__init__(self._proc_row, self._net_row)
+        if index is not None:
+            self.seed(index, raw or [])
+
+    def seed(self, index: clocks.CdcIndex, raw: list[clocks.Crossing]) -> None:
+        """Fetch the crossing readers/drivers of *raw* and their nets in one batch."""
         procs = {proc for _s, driver, _r, proc, _rr, _c in raw for proc in (driver, proc)}
         nets = {sig for sig, *_ in raw}
         for proc in procs:
             nets.update(sig for _root, _c, sig in index.reads.get(proc, []))
             nets.update(sig for _root, _c, sig in index.drives.get(proc, []))
         self._fetch({clocks.base_id(n) for n in procs | nets})
-        super().__init__(self._proc_row, self._net_row)
 
     def _fetch(self, ids: set[str]) -> None:
         missing = {i for i in ids if i not in self._rows}

@@ -1949,11 +1949,22 @@ def _declared_safe_crossings(
 #: restrict which transitions are timed: the net still toggles.
 CASE_ANALYSIS_VALUES = frozenset({"0", "1", "zero", "one", "1'b0", "1'b1"})
 
+
+def case_value(value: object) -> str:
+    """A tying ``set_case_analysis`` value as ``"0"`` / ``"1"`` (#236); ``""``
+    for one that does not tie (:data:`CASE_ANALYSIS_VALUES`)."""
+    text = str(value).lower()
+    if text not in CASE_ANALYSIS_VALUES:
+        return ""
+    return "1" if text in ("1", "one", "1'b1") else "0"
+
+
 #: One resolved ``set_case_analysis`` object (#222): ``(constraint id, query
-#: kind, pattern, target net id)``, from a CONSTRAINS edge of a
+#: kind, pattern, target net id, value)``, from a CONSTRAINS edge of a
 #: TIMING_CONSTRAINT whose ``set_type`` is ``case_analysis`` and whose value
-#: ties the net (:data:`CASE_ANALYSIS_VALUES`).
-CaseRef = tuple[str, str, str, str]
+#: ties the net (:data:`CASE_ANALYSIS_VALUES`); the value as :func:`case_value`
+#: spells it (#236).
+CaseRef = tuple[str, str, str, str, str]
 
 
 def ties_net(attrs: Mapping[str, Any]) -> bool:
@@ -1970,7 +1981,20 @@ def case_analysis_targets(
     name_of: Callable[[str], str],
     tops: Iterable[str] = (),
 ) -> list[str]:
-    """The nets SDC ``set_case_analysis`` ties (#222), real ids, sorted.
+    """The nets SDC ``set_case_analysis`` ties (#222), real ids, sorted
+    (the keys of :func:`case_analysis_ties`)."""
+    return list(case_analysis_ties(refs, hierarchy, name_of, tops))
+
+
+def case_analysis_ties(
+    refs: Iterable[CaseRef],
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+) -> dict[str, str]:
+    """The nets SDC ``set_case_analysis`` ties (#222), real ids, sorted, each
+    with the value it is tied to (``"0"`` / ``"1"``, #236; ``""`` when two
+    constraints tie it to both).
 
     Pass 2 resolves an SDC object by name only (``get_pins`` / ``get_nets``
     by the leaf of the path), so a pattern can match same-named nets all over
@@ -1993,10 +2017,12 @@ def case_analysis_targets(
     NetworkX and SQL paths.
     """
     groups: dict[tuple[str, str, str], set[str]] = defaultdict(set)
-    for tc_id, query, pattern, target in refs:
+    value_of: dict[str, str] = {}
+    for tc_id, query, pattern, target, value in refs:
         groups[(tc_id, query, pattern)].add(target)
+        value_of[tc_id] = value
     if not groups:
-        return []
+        return {}
     top_names = frozenset(tops)
     cached: list[tuple[Hierarchy, _Tops]] = []
 
@@ -2028,16 +2054,20 @@ def case_analysis_targets(
     def is_top(unit: str) -> bool:
         return name_of(unit) in top_names if top_names else not instances(unit)
 
-    tied: set[str] = set()
-    for (_tc, query, pattern), targets in groups.items():
+    tied: dict[str, str] = {}
+    for (tc, query, pattern), targets in groups.items():
         path = pattern.split("/")[:-1] if query in ("pins", "nets") else []
         if path:
-            tied.update(t for t in targets if reaches(unit_of(t), path))
+            kept = {t for t in targets if reaches(unit_of(t), path)}
         elif len(targets) == 1:
-            tied |= targets
+            kept = targets
         else:
-            tied.update(t for t in targets if is_top(unit_of(t)))
-    return sorted(tied)
+            kept = {t for t in targets if is_top(unit_of(t))}
+        for t in kept:
+            held = tied.setdefault(t, value_of[tc])
+            if held != value_of[tc]:
+                tied[t] = ""  # tied to 0 and to 1: tied, value unknown
+    return dict(sorted(tied.items()))
 
 
 def graph_case_analysis_refs(g: nx.MultiDiGraph) -> list[CaseRef]:
@@ -2053,7 +2083,13 @@ def graph_case_analysis_refs(g: nx.MultiDiGraph) -> list[CaseRef]:
             ):
                 attrs = d["attrs"]
                 refs.append(
-                    (tc_id, str(attrs.get("query", "")), str(attrs.get("pattern", "")), target)
+                    (
+                        tc_id,
+                        str(attrs.get("query", "")),
+                        str(attrs.get("pattern", "")),
+                        target,
+                        case_value(data["attrs"].get("value", "")),
+                    )
                 )
     return refs
 
@@ -2279,6 +2315,71 @@ class CdcIndex:
     #: ones (:func:`refine_static`), so only crossings the assignment facts
     #: do not refute are counted.
     static: list[Crossing] = field(default_factory=list)
+    #: The value each of :attr:`static_nets` is tied to (``"0"`` / ``"1"``,
+    #: ``""`` unknown), real ids (#236).
+    static_values: dict[str, str] = field(default_factory=dict)
+    #: process -> the net roots it no longer reads under the ties: those only
+    #: a tied select's unpicked operands read (:func:`tied_drops`, #236).
+    static_drops: dict[str, set[str]] = field(default_factory=dict)
+
+
+def tied_values(view: AliasView, static_values: Mapping[str, str]) -> dict[str, str]:
+    """Alias root -> the value its tied nets are tied to (#236): ``""`` when
+    they disagree, or when one's value is unknown."""
+    out: dict[str, str] = {}
+    for net, value in sorted(static_values.items()):
+        for root in view.roots_of(net):
+            if out.setdefault(root, value) != value:
+                out[root] = ""
+    return out
+
+
+def tied_drops(
+    reads: Mapping[str, list[tuple[str, float, str]]],
+    readers: Mapping[str, Iterable[str]],
+    values: Mapping[str, str],
+    facts: Any,
+) -> dict[str, set[str]]:
+    """Process -> the net roots it no longer reads under the ties (#236).
+
+    A process's ``select_drops`` facts (``(select, value, names)``) name what
+    it reads only in the operands, branches or case items that a select tied
+    to *value* does not pick. Only the readers of a tied root (*values*:
+    alias root -> tied value, :func:`tied_values`) are looked at; a select
+    counts as tied when every root its name resolves to in the process is
+    tied to that value. A root is dropped when every name it is read by is.
+    *reads* are :attr:`CdcIndex.reads`, *facts* a
+    :class:`~hdl_kgraph.graph.synchronizers.Facts`. Shared by the CDC bridge
+    and the RDC walk, and by both builders.
+    """
+    procs = sorted({p for root, value in values.items() if value for p in readers.get(root, ())})
+    prefetch = getattr(facts, "prefetch", None)  # the SQL facts batch their reads
+    if prefetch is not None and procs:
+        prefetch({base_id(p) for p in procs})
+    procs = [p for p in procs if (pf := facts.proc(base_id(p))) is not None and pf.select_drops]
+    if prefetch is not None and procs:
+        prefetch({base_id(s) for p in procs for _r, _c, s in reads.get(p, ())})
+    out: dict[str, set[str]] = {}
+    for proc in procs:
+        pf = facts.proc(base_id(proc))
+        by_name: dict[str, set[str]] = defaultdict(set)
+        anonymous: set[str] = set()
+        for read_root, _conf, sig in reads.get(proc, ()):
+            net = facts.net(base_id(sig))
+            if net is None:
+                anonymous.add(read_root)
+            else:
+                by_name[net.name].add(read_root)
+        gone: set[str] = set()
+        for sel, value, names in pf.select_drops:
+            sel_roots = by_name.get(sel)
+            if sel_roots and all(values.get(r) == value for r in sel_roots):
+                gone.update(names)
+        dropped = {r for name in gone for r in by_name.get(name, ())}
+        dropped -= anonymous.union(*(by_name[n] for n in by_name if n not in gone))
+        if dropped:
+            out[proc] = dropped
+    return out
 
 
 def cdc_crossings(
@@ -2303,7 +2404,8 @@ def cdc_analysis(
     reads: Iterable[tuple[str, str, float]],
     drives: Iterable[tuple[str, str, float]],
     resets: Iterable[tuple[str, str, float]] = (),
-    static_nets: Iterable[str] = (),
+    static_nets: Iterable[str] | Mapping[str, str] = (),
+    facts: Any = None,
 ) -> tuple[list[Crossing], CdcIndex]:
     """:func:`cdc_crossings` plus the :class:`CdcIndex` it was computed from.
 
@@ -2316,6 +2418,16 @@ def cdc_analysis(
     in :attr:`CdcIndex.static`, found by rerunning the bridge without them
     (only when a tied net has a combinational reader, the only case they can
     act on).
+
+    *static_nets* may map each net to the value it is tied to
+    (:func:`case_analysis_ties`, #236). With *facts* (a
+    :class:`~hdl_kgraph.graph.synchronizers.Facts`), a process whose tied
+    select picks one operand of a ``?:``, an ``if``/``case`` or an AND/OR no
+    longer reads what only the other operands read (:func:`tied_drops`):
+    nothing it drives takes a domain from them, and a clocked process reading
+    them only there no longer captures them. The clock network and the
+    untied rerun read every net, so the crossings that hides are counted in
+    :attr:`CdcIndex.static` too.
 
     *resets* are the RESETS edges whose src is a process (#213): a reset net,
     like a net of the clock network (:func:`clock_network`), takes a domain
@@ -2344,7 +2456,12 @@ def cdc_analysis(
     # Reset nets: the alias roots of RESETS targets (#213).
     reset_nets = {find(net) for _proc, net, _conf in view.expand_edges(resets)}
     # Nets tied by SDC case analysis: the alias roots of every copy (#222).
-    tied = sorted(set(static_nets))
+    static_values = (
+        {n: static_nets[n] for n in sorted(static_nets)}
+        if isinstance(static_nets, Mapping)
+        else {n: "" for n in sorted(set(static_nets))}
+    )
+    tied = sorted(static_values)
     static_roots: set[str] = set().union(*(view.roots_of(net) for net in tied))
     ambiguous = {p for p, d in proc_domain.items() if not d[0]}
     proc_domain = {p: d for p, d in proc_domain.items() if d[0]}
@@ -2375,6 +2492,19 @@ def cdc_analysis(
             launched.append((find(sig), root, min(dconf, conf), proc))
 
     clocked_procs = proc_domain.keys() | ambiguous
+    # What the tied selects no longer pick (#236): only the tied runs drop it.
+    drops = (
+        tied_drops(read_facts, readers, tied_values(view, static_values), facts)
+        if facts is not None and any(static_values.values())
+        else {}
+    )
+    tied_reads = {
+        **reads_of_proc,
+        **{
+            p: [(s, c) for s, c in reads_of_proc.get(p, []) if s not in gone]
+            for p, gone in drops.items()
+        },
+    }
     gates: dict[str, list[tuple[str, frozenset[str]]]] = defaultdict(list)
     for gproc, lhs, terms, _gconf in view.gates:
         gates[gproc].append((find(lhs), frozenset(find(t) for t in terms)))
@@ -2385,26 +2515,29 @@ def cdc_analysis(
     sig_domain = _bridge_combinational(
         launched,
         clocked_procs,
-        reads_of_proc,
+        tied_reads,
         drives_of_proc,
         readers,
         reset_nets,
         network.carrying,
         static_roots,
     )
-    crossings = _reader_crossings(proc_domain, reads_of_proc, clock_nets, sig_domain)
+    crossings = _reader_crossings(proc_domain, tied_reads, clock_nets, sig_domain)
     seen = {(c[0], c[2], c[3], c[4]) for c in crossings}
 
-    def missed(rerun: Mapping[str, Mapping[str, tuple[float, str]]]) -> list[Crossing]:
+    def missed(
+        rerun: Mapping[str, Mapping[str, tuple[float, str]]],
+        reads: Mapping[str, list[tuple[str, float]]],
+    ) -> list[Crossing]:
         """The crossings a rerun of the bridge finds and the real run does not."""
         return sorted(
             c
-            for c in _reader_crossings(proc_domain, reads_of_proc, clock_nets, rerun)
+            for c in _reader_crossings(proc_domain, reads, clock_nets, rerun)
             if (c[0], c[2], c[3], c[4]) not in seen
         )
 
     def hidden(rerun: Mapping[str, Mapping[str, tuple[float, str]]]) -> list[_Key]:
-        return sorted({(c[0], c[2], c[3], c[4]) for c in missed(rerun)})
+        return sorted({(c[0], c[2], c[3], c[4]) for c in missed(rerun, tied_reads)})
 
     capped: list[_Key] = []
     if any(p not in clocked_procs for n in network.carrying for p in drivers.get(n, ())):
@@ -2416,7 +2549,7 @@ def cdc_analysis(
             _bridge_combinational(
                 launched,
                 clocked_procs,
-                reads_of_proc,
+                tied_reads,
                 drives_of_proc,
                 readers,
                 reset_nets,
@@ -2424,10 +2557,11 @@ def cdc_analysis(
             )
         )
     static: list[Crossing] = []
-    if any(p not in clocked_procs for n in static_roots for p in readers.get(n, ())):
+    if drops or any(p not in clocked_procs for n in static_roots for p in readers.get(n, ())):
         # What the case-analysis ties hide (#222): the crossings found with
-        # the tied nets handing their domains on (the clock-network cap
-        # kept), counted in the payload like the capped ones.
+        # the tied nets handing their domains on and every operand of a tied
+        # select read (#236; the clock-network cap kept), counted in the
+        # payload like the capped ones.
         static = missed(
             _bridge_combinational(
                 launched,
@@ -2437,7 +2571,8 @@ def cdc_analysis(
                 readers,
                 reset_nets,
                 network.carrying,
-            )
+            ),
+            reads_of_proc,
         )
     index = CdcIndex(
         proc_domain=proc_domain,
@@ -2451,6 +2586,8 @@ def cdc_analysis(
         static_nets=tied,
         static=static,
         links=links,
+        static_values=static_values,
+        static_drops=drops,
     )
     return crossings, index
 
@@ -2868,7 +3005,9 @@ def config_case_refs(
         if not leaf:
             continue
         tc_id = CONFIG_STATIC_ID.format(i)
-        refs.extend((tc_id, "nets", pattern, net) for net in sorted(set(nets_named(leaf, glob))))
+        refs.extend(
+            (tc_id, "nets", pattern, net, "0") for net in sorted(set(nets_named(leaf, glob)))
+        )
     return refs
 
 
@@ -2943,21 +3082,6 @@ def cdc_report(
 
     from hdl_kgraph.graph import synchronizers
 
-    crossings, index = cdc_analysis(
-        view,
-        process_edges(EdgeKind.CLOCKED_BY),
-        process_edges(EdgeKind.READS),
-        process_edges(EdgeKind.DRIVES),
-        process_edges(EdgeKind.RESETS),
-        case_analysis_targets(
-            graph_case_analysis_refs(g)
-            + (config_case_refs(static, graph_nets_named(g)) if static else []),
-            lambda: GraphHierarchy(g),
-            name_of,
-            tops,
-        ),
-    )
-
     def node_facts(node_id: str, key: str) -> tuple[str, dict[str, Any]] | None:
         data = g.nodes.get(node_id)
         if not data:
@@ -2967,6 +3091,21 @@ def cdc_report(
 
     facts = synchronizers.MappingFacts(
         lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
+    )
+    crossings, index = cdc_analysis(
+        view,
+        process_edges(EdgeKind.CLOCKED_BY),
+        process_edges(EdgeKind.READS),
+        process_edges(EdgeKind.DRIVES),
+        process_edges(EdgeKind.RESETS),
+        case_analysis_ties(
+            graph_case_analysis_refs(g)
+            + (config_case_refs(static, graph_nets_named(g)) if static else []),
+            lambda: GraphHierarchy(g),
+            name_of,
+            tops,
+        ),
+        facts,
     )
     crossings = synchronizers.refine_crossings(index, crossings, facts, base_id)
     refine_static(index, facts)
