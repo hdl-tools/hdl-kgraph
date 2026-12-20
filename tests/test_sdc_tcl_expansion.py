@@ -88,11 +88,13 @@ def test_the_bare_form_keeps_its_meaning(fixtures_dir: Path, tmp_path: Path) -> 
     listed, warnings = _listed(tmp_path, fixtures_dir, _CLOCKS + "set_clock_groups -asynchronous")
     assert listed == []
     assert warnings == []
-    # A known empty list spliced in is the bare form too, as Tcl runs it.
-    listed, _w = _listed(
+    # A known empty list spliced in is not (#278): pass 1 may believe a list
+    # empty that a command it does not follow filled.
+    listed, warnings = _listed(
         tmp_path, fixtures_dir, _CLOCKS + "set g {}; set_clock_groups -asynchronous {*}$g"
     )
-    assert listed == []
+    assert listed == ["ca -> cb", "ca -> cc"]
+    assert warnings == [_UNEVALUATED]
 
 
 @pytest.mark.parametrize(
