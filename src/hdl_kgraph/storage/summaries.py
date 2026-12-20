@@ -968,11 +968,43 @@ def _declared_safe_crossings(
                 elif dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
                     false_path_roots |= objects.roots(dst, str(query or ""), str(pattern or ""))
             false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
+    for tc_id, pattern, net in _sql_black_box_constraint_objects(conn):
+        if _constraint_attrs(conn, tc_id).get("set_type") == "false_path":
+            false_path_roots |= objects.roots(net, clocks.BLACK_BOX_QUERY, pattern)
     return async_pairs, false_path_pairs, false_path_roots
 
 
-def _case_analysis_refs(conn: sqlite3.Connection) -> list[clocks.CaseRef]:
-    """The net-tying ``set_case_analysis`` objects (#222), mirroring
+def _constraint_attrs(conn: sqlite3.Connection, tc_id: str) -> dict[str, Any]:
+    """The attrs of the TIMING_CONSTRAINT *tc_id*."""
+    row = conn.execute("SELECT attrs FROM nodes WHERE id = ?", (tc_id,)).fetchone()
+    return json.loads(row[0]) if row and row[0] else {}
+
+
+def _sql_black_box_constraint_objects(
+    conn: sqlite3.Connection, black_box: clocks.BlackBoxNets | None = None
+) -> list[tuple[str, str, str]]:
+    """The ``set_case_analysis`` / ``set_false_path`` objects on black-box
+    pins (#282), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_black_box_constraint_objects`."""
+    items: list[tuple[str, dict[str, Any]]] = []
+    for tc_id, attrs_json in conn.execute(
+        "SELECT id, attrs FROM nodes WHERE kind = ? "
+        "AND json_extract(attrs, '$.set_type') IN ('case_analysis', 'false_path')",
+        (NodeKind.TIMING_CONSTRAINT.value,),
+    ):
+        attrs = json.loads(attrs_json) if attrs_json else {}
+        if clocks.has_black_box_candidate(attrs):
+            items.append((str(tc_id), attrs))
+    if not items:
+        return []
+    return clocks.black_box_constraint_objects(items, black_box or _sql_black_box_nets(conn))
+
+
+def _case_analysis_refs(
+    conn: sqlite3.Connection, black_box: clocks.BlackBoxNets | None = None
+) -> list[clocks.CaseRef]:
+    """The net-tying ``set_case_analysis`` objects (#222), a black-box
+    cell's pin naming the net bound to it (#282), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_case_analysis_refs`."""
     refs: list[clocks.CaseRef] = []
     for tc_id, attrs_json in conn.execute(
@@ -993,7 +1025,9 @@ def _case_analysis_refs(conn: sqlite3.Connection) -> list[clocks.CaseRef]:
             refs.append(
                 (tc_id, str(query or ""), str(pattern or ""), dst, clocks.case_value(value))
             )
-    return refs
+    return refs + clocks.black_box_case_refs(
+        _sql_black_box_constraint_objects(conn, black_box), lambda n: _constraint_attrs(conn, n)
+    )
 
 
 def _case_decls(conn: sqlite3.Connection) -> list[clocks.CaseDecl]:
@@ -1167,7 +1201,7 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.DRIVES)),
         list(_process_edges(conn, EdgeKind.RESETS)),
         clocks.case_analysis_ties(
-            _case_analysis_refs(conn)
+            _case_analysis_refs(conn, black_box)
             + (
                 clocks.config_case_refs(static, _sql_nets_named(conn), black_box=black_box)
                 if static

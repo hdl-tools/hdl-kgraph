@@ -2348,6 +2348,54 @@ def test_incremental_matches_full_sdc_objects(
     assert before != incremental
 
 
+# -- #282: case-analysis / false-path objects on black-box pins ---------------
+
+
+def _edit_bb_case_expr(p: Path) -> None:
+    _replace(p, "design.sv", ".Y(sel)", ".Y(~sel)")
+
+
+def _edit_bb_through_expr(p: Path) -> None:
+    _replace(p, "design.sv", ".A(a_q)", ".A(~a_q)")
+
+
+def _edit_bb_rdc_pin(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_pins u_mon/RST]", "[get_pins u_mon/Y]")
+
+
+@pytest.mark.parametrize(
+    ("sv", "sdc", "edit"),
+    [
+        ("mux.sv", "case_pin.sdc", _edit_bb_case_expr),
+        ("through.sv", "through.sdc", _edit_bb_through_expr),
+        ("rdc.sv", "rdc.sdc", _edit_bb_rdc_pin),
+    ],
+    ids=["bb-case", "bb-through", "bb-rdc"],
+)
+def test_incremental_matches_full_sdc_black_box_objects(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sv: str,
+    sdc: str,
+    edit: Callable[[Path], None],
+) -> None:
+    shutil.copy(fixtures_dir / "sdc_black_box_objects" / sv, tmp_path / "design.sv")
+    shutil.copy(fixtures_dir / "sdc_black_box_objects" / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    before = _clock_summary(tmp_path)
+    edit(tmp_path)
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert not report.up_to_date and report.build is not None
+    incremental = _clock_summary(tmp_path)
+    incremental_graph = _signature(_graph(tmp_path))
+    incremental_warnings = report.build.warnings + report.build.preproc_warnings
+    full = run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert incremental_graph == _signature(_graph(tmp_path))
+    assert incremental_warnings == full.warnings + full.preproc_warnings
+    assert before != incremental
+
+
 # -- #239: gate primitives, task outputs and subroutine bodies, on update ------
 
 

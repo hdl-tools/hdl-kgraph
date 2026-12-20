@@ -2019,6 +2019,61 @@ def black_box_objects(
     return sorted(out)
 
 
+#: The object roles of the timing constraints whose pins on a black-box cell
+#: name the net bound to them (#282): a net-tying ``set_case_analysis``
+#: (its ``to`` objects) and ``set_false_path`` (every endpoint role).
+BLACK_BOX_CONSTRAINT_ROLES: dict[str, tuple[str, ...]] = {
+    "case_analysis": ("to",),
+    "false_path": ("from", "to", "through"),
+}
+
+
+def has_black_box_candidate(attrs: Mapping[str, Any]) -> bool:
+    """True for TIMING_CONSTRAINT *attrs* with an object that may be a
+    black-box pin (:func:`black_box_constraint_objects`, #282): a
+    ``set_case_analysis`` that ties a net or a ``set_false_path``, with a
+    pattern that has an instance path."""
+    roles = BLACK_BOX_CONSTRAINT_ROLES.get(str(attrs.get("set_type", "")))
+    if not roles or (attrs.get("set_type") == "case_analysis" and not ties_net(attrs)):
+        return False
+    return any("/" in str(p) for role in roles for p in attrs.get(role) or ())
+
+
+def black_box_constraint_objects(
+    constraints: Iterable[tuple[str, Mapping[str, Any]]],
+    black_box: Callable[[str], Iterable[str]],
+) -> list[tuple[str, str, str]]:
+    """``(constraint id, pattern, net id)`` of each ``set_case_analysis`` /
+    ``set_false_path`` object, from each ``(TIMING_CONSTRAINT id, attrs)``,
+    that names a black-box cell's pin (#282): resolved like a clock's
+    (:func:`black_box_objects`, #271), at analysis time, since pass 2
+    resolves none of them. Only :func:`has_black_box_candidate` constraints
+    count. Shared by both builders."""
+    out: set[tuple[str, str, str]] = set()
+    for tc_id, attrs in constraints:
+        if not has_black_box_candidate(attrs):
+            continue
+        for role in BLACK_BOX_CONSTRAINT_ROLES[str(attrs["set_type"])]:
+            for pattern in attrs.get(role) or ():
+                if "/" in str(pattern):
+                    out.update((tc_id, str(pattern), net) for net in black_box(str(pattern)))
+    return sorted(out)
+
+
+def graph_black_box_constraint_objects(
+    g: nx.MultiDiGraph, black_box: BlackBoxNets | None = None
+) -> list[tuple[str, str, str]]:
+    """:func:`black_box_constraint_objects` over a materialised graph."""
+    items = [
+        (node, data["attrs"])
+        for node, data in g.nodes(data=True)
+        if data["kind"] is NodeKind.TIMING_CONSTRAINT and has_black_box_candidate(data["attrs"])
+    ]
+    if not items:
+        return []
+    return black_box_constraint_objects(items, black_box or graph_black_box_nets(g))
+
+
 def graph_black_box_objects(
     g: nx.MultiDiGraph, black_box: BlackBoxNets | None = None
 ) -> list[tuple[str, str, str]]:
@@ -2205,7 +2260,8 @@ def _declared_safe_crossings(
     #262).
     """
     objects = SdcObjects(view, lambda: GraphHierarchy(g), lambda n: str(g.nodes[n]["name"]))
-    clock_roots = _clock_net_roots(g, objects, graph_black_box_nets(g))
+    black_box = graph_black_box_nets(g)
+    clock_roots = _clock_net_roots(g, objects, black_box)
     name_roots: dict[str, set[str]] = defaultdict(set)
     for clock_id, nets in clock_roots.items():
         name_roots[g.nodes[clock_id]["name"]] |= nets
@@ -2244,6 +2300,9 @@ def _declared_safe_crossings(
                         tgt, str(attrs.get("query", "")), str(attrs.get("pattern", ""))
                     )
             false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
+    for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box):
+        if g.nodes[tc_id]["attrs"].get("set_type") == "false_path":
+            false_path_roots |= objects.roots(net, BLACK_BOX_QUERY, pattern)
     return async_pairs, false_path_pairs, false_path_roots
 
 
@@ -2791,8 +2850,26 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def graph_case_analysis_refs(g: nx.MultiDiGraph) -> list[CaseRef]:
-    """The :data:`CaseRef` of every net-tying ``set_case_analysis`` in *g* (#222)."""
+def black_box_case_refs(
+    objects: Iterable[tuple[str, str, str]], attrs_of: Callable[[str], Mapping[str, Any]]
+) -> list[CaseRef]:
+    """The :data:`CaseRef` of each ``set_case_analysis`` object on a black-box
+    pin (#282), from :func:`black_box_constraint_objects` *objects*; the
+    path of the pattern less its cell is checked by :func:`case_analysis_ties`
+    (:data:`BLACK_BOX_QUERY`). Shared by both builders."""
+    refs: list[CaseRef] = []
+    for tc_id, pattern, net in objects:
+        attrs = attrs_of(tc_id)
+        if attrs.get("set_type") == "case_analysis":
+            refs.append((tc_id, BLACK_BOX_QUERY, pattern, net, case_value(attrs.get("value", ""))))
+    return refs
+
+
+def graph_case_analysis_refs(
+    g: nx.MultiDiGraph, black_box: BlackBoxNets | None = None
+) -> list[CaseRef]:
+    """The :data:`CaseRef` of every net-tying ``set_case_analysis`` in *g*
+    (#222), a black-box cell's pin naming the net bound to it (#282)."""
     refs: list[CaseRef] = []
     for tc_id, data in g.nodes(data=True):
         if data["kind"] is not NodeKind.TIMING_CONSTRAINT or not ties_net(data["attrs"]):
@@ -2812,7 +2889,9 @@ def graph_case_analysis_refs(g: nx.MultiDiGraph) -> list[CaseRef]:
                         case_value(data["attrs"].get("value", "")),
                     )
                 )
-    return refs
+    return refs + black_box_case_refs(
+        graph_black_box_constraint_objects(g, black_box), lambda n: g.nodes[n]["attrs"]
+    )
 
 
 def build_domains(
@@ -4137,7 +4216,7 @@ def cdc_report(
         process_edges(EdgeKind.DRIVES),
         process_edges(EdgeKind.RESETS),
         case_analysis_ties(
-            graph_case_analysis_refs(g)
+            graph_case_analysis_refs(g, black_box)
             + (
                 config_case_refs(static, graph_nets_named(g), black_box=black_box) if static else []
             ),
