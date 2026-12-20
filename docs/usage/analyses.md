@@ -198,7 +198,8 @@ graphml|gexf|json`).
   (`u_dft_ctrl.scan_mode_o`). The list is stored with the build (the
   `cdc_static` meta key), so the SQL fallback ties the same nets, and a
   change to it is applied by `update` like an SDC edit: nothing is
-  re-parsed, the whole-design summaries are recomputed.
+  re-parsed, the whole-design summaries are recomputed. `merge` unions the
+  lists of its sources (#263, see [merge-design.md](merge-design.md)).
 
   A mux whose select is tied passes only the operand the tied value picks
   (#236). The parser records, per process, what a select tied to 0 or to 1
@@ -472,7 +473,7 @@ graphml|gexf|json`).
   The groups are stored with the build (the `cdc_same_clock` meta key, in
   a canonical order), so the SQL fallback reads the same ones, and a change
   is applied by `update` without a re-parse or a full rebuild, like
-  `[cdc] static`. Declare only what holds for the build you check: in the
+  `[cdc] static`; `merge` unions the groups of its sources (#263). Declare only what holds for the build you check: in the
   SoC's RNM PLL mode `core_clk` is a different clock, and those crossings
   are real.
 

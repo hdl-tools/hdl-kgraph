@@ -484,6 +484,21 @@ the major version, and schema changes ship with a migration.
   listed suspect is also listed without the SDC (see
   docs/scale/benchmarks.md).
 
+- **`merge` keeps the `[build] top`, `[cdc] static` and `[cdc] same_clock`
+  settings (#263).** It used to compute the merged summaries without them
+  and write none of the `top` / `cdc_static` / `cdc_same_clock` meta keys,
+  so crossings a block's `same_clock` group or `static` tie hid came back
+  in the merged database (the `same_clock_pll` example: 1 suspect and 5
+  suppressed after `build`, 6 suspects after `merge`), and the SQL fallback
+  could not recover them. `merge` now reads the settings from each source,
+  combines them (the union of the `static` patterns, of the `same_clock`
+  groups and of the tops, with a `warning:` when the sources name different
+  tops), computes the summaries with them and stores them in the merged
+  meta. The new `merge --config FILE` takes the three from a config file
+  instead. `merge` also prints the #254 warnings for names that match no
+  net, like `build`. A merge of sources built without these settings is
+  unchanged. No schema bump. See `docs/usage/merge-design.md`.
+
 - **CDC: named synchronizer flops in one `always_ff` with logic on the
   second stage (#253).** `m1 <= req_q; m2 <= m1; m3 <= m2;` in one process,
   with the capture enable an edge detect of the second stage (`en = m2 &
