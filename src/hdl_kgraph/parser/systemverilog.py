@@ -150,6 +150,23 @@ _DATAFLOW_SCOPE_KINDS = frozenset({NodeKind.MODULE, NodeKind.INTERFACE, NodeKind
 #: Procedural/continuous assignment node types (lvalue child + RHS).
 _ASSIGNMENT_TYPES = frozenset({"nonblocking_assignment", "operator_assignment", "net_assignment"})
 
+#: Statements whose children are alternatives (#261): an ``if``/``else if``
+#: chain, a ``case`` (its items), a ``randcase``, a ``fork`` (its order is not
+#: defined, so each statement is taken as an alternative of the others).
+_ALTERNATIVE_TYPES = frozenset(
+    {"conditional_statement", "case_statement", "randcase_statement", "par_block"}
+)
+_CASE_ITEM_TYPES = frozenset(
+    {"case_item", "case_inside_item", "case_pattern_item", "randcase_item"}
+)
+
+#: One blocking assignment's value as the register-transfer facts see it
+#: (#261): ``(op, data roots, index roots)``.
+_BlockingDef = tuple[str, tuple[str, ...], tuple[str, ...]]
+#: The blocking assignments that may reach a point of a clocked process:
+#: name -> (their values, whether the register's value may still reach).
+_BlockingState = dict[str, tuple[frozenset[_BlockingDef], bool]]
+
 #: Design-unit declarations: the upward climb for a generate ancestor stops here.
 _UNIT_DECL_TYPES = frozenset(
     {"module_declaration", "interface_declaration", "program_declaration", "source_file"}
@@ -1165,9 +1182,10 @@ class _Walker(_WalkerBase[_Scope]):
                 names.add(self._text(ident))
         return names
 
-    def _statement_dataflow(self, proc: Node, body: TSNode) -> set[str]:
+    def _statement_dataflow(self, proc: Node, body: TSNode, clocked: bool = False) -> set[str]:
         """Emit DRIVES/READS refs from the assignments under *body*; returns
-        the names read."""
+        the names read. *clocked*: an edge-sensitive process, whose transfer
+        facts resolve blocking assignments in statement order (#261)."""
         assignments: list[TSNode] = []
         self._find_all(body, _ASSIGNMENT_TYPES, assignments)
         drive_nodes: list[TSNode] = []
@@ -1221,8 +1239,20 @@ class _Walker(_WalkerBase[_Scope]):
                 emit(EdgeKind.READS, name, call, "call", callee=True)
         reads = {name for kind, name in emitted if kind is EdgeKind.READS}
         facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
-        for assignment in assignments:
-            facts.update(self._assign_facts(assignment, locals_))
+        if clocked and any(a.type == "operator_assignment" for a in assignments):
+            # #261: a read after a blocking assignment sees its value, not a register.
+            self._blocking_walk(body, {}, locals_, facts)
+            blocking = {
+                lhs
+                for a in assignments
+                if a.type == "operator_assignment"
+                for lhs, *_rest in self._assign_facts(a, locals_)
+            }
+            if blocking:
+                proc.attrs["blocking"] = sorted(blocking)
+        else:
+            for assignment in assignments:
+                facts.update(self._assign_facts(assignment, locals_))
         # A call's outputs (and the callee's writes) depend on its inputs and
         # on what the callee reads (#239): ``logic``, conservatively all of them.
         call_ids: set[int] = set()
@@ -1274,6 +1304,108 @@ class _Walker(_WalkerBase[_Scope]):
         out: list[TSNode] = []
         self._expr_lvalue_roots(actual, out)
         return out
+
+    def _blocking_walk(
+        self,
+        node: TSNode,
+        state: _BlockingState,
+        locals_: set[str],
+        facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]],
+    ) -> _BlockingState:
+        """The transfer facts of a clocked process in statement order (#261).
+
+        A read of a net after a blocking assignment to it in the same process
+        sees that assignment's value, not the register: ``m1 = a; m2 <= m1;``
+        loads ``m2`` from ``a``, so its fact is ``m2 copy [a]``, one stage, not
+        two. A read before it (``m2 = m1; m1 = a;``) sees the register. Where
+        the order is not certain — the assignment is in only some branches of
+        an ``if``/``case``, partial (``m[0] = a``, ``m += a``), or in a loop —
+        the read is taken as both, so the stage is not counted on that path:
+        over-reporting a crossing is the safe error. Returns the state after
+        *node*; *state* may be modified.
+        """
+        kind = node.type
+        if kind in _ASSIGNMENT_TYPES:
+            return self._blocking_assign(node, state, locals_, facts)
+        if kind in _ALTERNATIVE_TYPES:
+            if kind == "conditional_statement":
+                branches = self._children(node, "statement_or_null")
+                total = len(branches) > len(self._children(node, "cond_predicate"))
+            elif kind == "par_block":
+                branches = self._children(node, "statement_or_null", "statement")
+                total = False
+            else:
+                branches = [c for c in node.children if c.type in _CASE_ITEM_TYPES]
+                total = kind == "case_statement" and any(
+                    self._child(item, "default") is not None for item in branches
+                )
+            outs = [self._blocking_walk(b, dict(state), locals_, facts) for b in branches]
+            if not total:
+                outs.append(state)  # no branch taken
+            return _merge_blocking(outs)
+        if kind == "loop_statement":
+            # A later iteration reads what an earlier one assigned.
+            first = self._blocking_children(node, dict(state), locals_, facts)
+            again = self._blocking_children(node, _merge_blocking([state, first]), locals_, facts)
+            return _merge_blocking([state, again])
+        return self._blocking_children(node, state, locals_, facts)
+
+    def _blocking_children(
+        self,
+        node: TSNode,
+        state: _BlockingState,
+        locals_: set[str],
+        facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]],
+    ) -> _BlockingState:
+        for child in node.children:
+            state = self._blocking_walk(child, state, locals_, facts)
+        return state
+
+    def _blocking_assign(
+        self,
+        assignment: TSNode,
+        state: _BlockingState,
+        locals_: set[str],
+        facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]],
+    ) -> _BlockingState:
+        """One assignment's facts with the blocking values that reach it
+        substituted; a blocking one then sets its targets in *state*."""
+        resolved = [
+            (lhs, *_resolve_blocking(op, data, index, state))
+            for lhs, op, data, index in self._assign_facts(assignment, locals_)
+        ]
+        facts.update(resolved)
+        if assignment.type != "operator_assignment" or not resolved:
+            return state
+        lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+        op_node = self._child(assignment, "assignment_operator")
+        plain = op_node is None or self._text(op_node).strip() == "="
+        whole = self._whole_targets(lvalue) if lvalue is not None and plain else set()
+        for lhs, op, data, index in resolved:
+            value = (op, data, index)
+            if lhs in whole:
+                state[lhs] = (frozenset({value}), False)
+            else:  # a part (``m[0] = a``, ``m += a``): the rest is the old value
+                defs, old = state.get(lhs, (frozenset(), True))
+                state[lhs] = (defs | {value}, old)
+        return state
+
+    def _whole_targets(self, lvalue: TSNode) -> set[str]:
+        """Names an lvalue assigns whole: a bare identifier, alone or in a
+        concatenation (``{p, q}``), with no select or member."""
+        nested = self._children(lvalue, "net_lvalue", "variable_lvalue")
+        if nested:
+            out: set[str] = set()
+            for inner in nested:
+                out |= self._whole_targets(inner)
+            return out
+        kids = [c for c in lvalue.children if c.type != "comment"]
+        if len(kids) != 1 or kids[0].type != "hierarchical_identifier":
+            return set()
+        names = [c for c in kids[0].children if c.type != "comment"]
+        if len(names) != 1 or names[0].type not in _IDENTIFIER_TYPES:
+            return set()
+        return {self._text(names[0])}
 
     def _assign_facts(
         self, assignment: TSNode, locals_: set[str]
@@ -2110,7 +2242,8 @@ class _Walker(_WalkerBase[_Scope]):
             clocked, async_resets = self._clock_reset_refs(
                 proc, entries, event_control or node, self._reset_tests(event_control)
             )
-        reads = self._statement_dataflow(proc, node)
+        edged = any(entry["edge"] for entry in entries or ())
+        reads = self._statement_dataflow(proc, node, clocked=edged)
         # Conditions on an async/sync reset are not data the block depends on.
         proc.attrs["cond_reads"] = [
             n
@@ -2403,3 +2536,50 @@ class SystemVerilogParser:
         except Exception as exc:  # defensive: a walker bug must not abort the build
             ir.record_parse_error(f"{relpath}: internal parser error ({exc})")
         return ir
+
+
+def _merge_blocking(states: list[_BlockingState]) -> _BlockingState:
+    """Where control flow joins (#261): every value any path brings, and the
+    register's own value wherever some path assigned nothing."""
+    out: _BlockingState = {}
+    for name in sorted({n for st in states for n in st}):
+        defs: frozenset[_BlockingDef] = frozenset()
+        old = False
+        for st in states:
+            entry = st.get(name)
+            if entry is None:
+                old = True
+            else:
+                defs |= entry[0]
+                old = old or entry[1]
+        out[name] = (defs, old)
+    return out
+
+
+def _resolve_blocking(
+    op: str, data: tuple[str, ...], index: tuple[str, ...], state: _BlockingState
+) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    """An assignment's ``(op, data, index)`` with each name a blocking
+    assignment may have set replaced by that assignment's roots (#261); the
+    name itself stays where the register's value may still reach."""
+    out_data: set[str] = set()
+    out_index: set[str] = set()
+    for name in data:
+        defs, old = state.get(name, (frozenset(), True))
+        if old:
+            out_data.add(name)
+        for d_op, d_data, d_index in sorted(defs):
+            out_data.update(d_data)
+            out_index.update(d_index)
+            if d_op == "copy":
+                continue
+            # ``g = b ^ (b >> 1); q <= g;`` loads ``q`` from a gray conversion.
+            op = "gray" if op == "copy" and d_op == "gray" and len(data) == 1 else "logic"
+    for name in index:
+        defs, old = state.get(name, (frozenset(), True))
+        if old:
+            out_index.add(name)
+        for _d_op, d_data, d_index in defs:
+            out_index.update(d_data)
+            out_index.update(d_index)
+    return op, tuple(sorted(out_data)), tuple(sorted(out_index))

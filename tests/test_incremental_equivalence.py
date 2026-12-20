@@ -1850,6 +1850,63 @@ def test_incremental_matches_full_single_block_edge_detect(
     assert got == verdicts
 
 
+# -- #261: blocking assignments in a clocked process, on update ---------------
+
+
+def _blocking_module(fixtures_dir: Path, name: str, module: str) -> str:
+    text = (fixtures_dir / "blocking_sync" / name).read_text()
+    start = text.index(f"module {module}(")
+    return text[start : text.index("endmodule", start) + len("endmodule\n")]
+
+
+def _edit_to_blocking(p: Path) -> None:
+    _replace(p, "top.sv", "begin m1 <= a; m2 <= m1; end", "begin m1 = a; m2 <= m1; end")
+
+
+def _edit_to_nonblocking(p: Path) -> None:
+    _replace(p, "top.sv", "begin m1 = a; m2 <= m1; end", "begin m1 <= a; m2 <= m1; end")
+
+
+def _edit_reverse_order(p: Path) -> None:
+    _replace(p, "top.sv", "begin m1 = a; m2 <= m1; end", "begin m2 <= m1; m1 = a; end")
+
+
+def _edit_reset_to_blocking(p: Path) -> None:
+    _replace(p, "top.sv", "s2 = s1; s1 = 1;", "s1 = 1; s2 = s1;")
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "verdict", "rdc"),
+    [
+        (("blocking_data.sv", "bd_nb_logic"), _edit_to_blocking, "logic_in_chain", 0),
+        (("blocking_data.sv", "bd_bn_logic"), _edit_to_nonblocking, "n_flop", 0),
+        (("blocking_data.sv", "bd_bn_logic"), _edit_reverse_order, "n_flop", 0),
+        (("blocking_data.sv", "bd_bn_logic"), _edit_unrelated, "logic_in_chain", 0),
+        (("blocking_reset.sv", "rs_rev"), _edit_reset_to_blocking, "no_synchronizer", 1),
+    ],
+    ids=["to-blocking", "to-nonblocking", "reverse-order", "unrelated", "reset-to-blocking"],
+)
+def test_incremental_matches_full_blocking_stages(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: tuple[str, str],
+    edit: Callable[[Path], None],
+    verdict: str,
+    rdc: int,
+) -> None:
+    (tmp_path / "top.sv").write_text(_blocking_module(fixtures_dir, *start))
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    (entry,) = payload["cdc_suspects"]
+    assert ((entry.get("synchronizer") or {}).get("kind") or entry.get("why")) == verdict
+    assert payload.get("rdc_count", 0) == rdc
+
+
 # -- #237: the `[cdc] static` config list -------------------------------------
 
 

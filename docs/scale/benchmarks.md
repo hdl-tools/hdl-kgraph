@@ -1699,6 +1699,26 @@ Per task, median of 4 repetitions:
   every run and stays in the RDC list. The SQL fallback is byte-identical
   on both SDC databases (clock and reset summaries).
 
+  **Blocking assignments are not stages (#261).** Same build and
+  benchmark; "main" is c0fc20e (#253, #254 merged). Five clocked processes
+  in the corpus use blocking assignments (three with `-D SYNTHESIS`), all
+  in testbench files, and only one gets different transfer facts:
+  `sram_fi_core`'s `always @(negedge clk0)`, where `tw[i] = now;` after
+  `now = now + 1;` now reads `logic [now]` instead of `copy [now]`. None of
+  them is on a crossing's chain, so the stored payload is byte-for-byte
+  main's in both modes:
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same |
+  | clock-domains row, graph tokens (grep 22 160) | 19 496 · 18 649 | same |
+
+  `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are
+  among the 50 listed entries in both modes, and `soft_rst_q` stays in the
+  RDC list.
+
   **Warnings that never reached the user (#264).** Same build and
   benchmark; "main" is c0fc20e. The build's constraints are the Nexys
   Video XDCs: `nexys_video.xdc` (one `create_clock` on `[get_ports clk]`,

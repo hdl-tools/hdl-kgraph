@@ -367,3 +367,20 @@ listed suspect rather than in `static_suppressed_count`), never hide one.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; `update` re-parses the
 files that changed, and one full `build` picks up the rest. The fact is
 computed from one process's parse, so `update` and `build` agree.
+
+### Blocking-assignment order needs no bump (#261)
+
+#261 resolves the reads of an edge-sensitive SV process in statement order
+when it builds the pass-1 `assigns` facts: a read after a blocking
+assignment to the same net uses that assignment's roots (`m1 = a; m2 <=
+m1;` gives `m2 copy [a]`), and adds `blocking` to the `PROCESS` attrs (the
+names its blocking assignments set, present only when non-empty). Only the
+CDC/RDC synchronizer classifier reads either. No table, column or IR
+encoding changed. An older IR blob keeps the per-assignment facts and has
+no `blocking`, so a process it describes is classified as before #261:
+such a blob can still count a blocking copy as a stage, the behaviour this
+change fixes, until the file is re-parsed. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put (a codec bump alone would not force the
+re-parse: `migrate()` only consults it on a schema step); `update`
+re-parses the files that changed, and one full `build` refreshes the rest.
+The facts come from one process's parse, so `update` and `build` agree.

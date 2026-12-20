@@ -264,6 +264,10 @@ _FIXTURE_SETS = [
     # request), alone and next to the #235 req/ack bridge.
     ["edge_detect/edge_single_block.sv", "edge_detect/edge_single_block_neg.sv"],
     ["edge_detect/edge_single_block.sv", "handshake_bridge/hs_bridge.sv"],
+    # #261: blocking assignments in a clocked process (data, resets, a
+    # handshake request), next to the nonblocking edge-detect chains.
+    ["blocking_sync/blocking_data.sv", "blocking_sync/blocking_reset.sv"],
+    ["blocking_sync/blocking_handshake.sv", "edge_detect/edge_single_block.sv"],
 ]
 
 
