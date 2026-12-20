@@ -207,10 +207,11 @@ def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
         if not inner:
             return []
         kind = _GET_QUERY.get(inner[0])
-        if kind is None:
+        args = _query_args(inner[1:])
+        if kind is None or args is None:
             return []
         out: list[tuple[str, str]] = []
-        for arg in inner[1:]:
+        for arg in args:
             for pat in _unbrace(arg):
                 out.append((kind, pat))
         return out
@@ -229,6 +230,63 @@ def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
     if word:
         return [(default_kind, word)]
     return []
+
+
+#: ``get_*`` query flags that take no value and that the analysis may drop
+#: (#309): ``-quiet`` / ``-verbose`` only change the messages a tool prints;
+#: ``-hierarchical`` (Vivado's ``-hier``) searches every level, as pass 2
+#: already matches a name or path from the leaf up; ``-nocase`` can only add
+#: objects whose names differ from the pattern by letter case, so reading
+#: the pattern case-sensitively reads a subset of them. Vivado's
+#: ``get_clocks -include_generated_clocks`` adds the clocks generated from
+#: the named ones; only the named clocks are read, a subset of what a timing
+#: tool groups (``set_clock_groups -group [get_clocks
+#: -include_generated_clocks clk]`` is the usual XDC idiom), so at worst a
+#: crossing of a generated clock stays listed.
+_QUERY_FLAGS = frozenset(
+    {"-quiet", "-verbose", "-hierarchical", "-hier", "-nocase", "-include_generated_clocks"}
+)
+
+
+def _query_args(args: list[str]) -> list[str] | None:
+    """The object patterns of a ``get_*`` query's argument words, without
+    the flags of :data:`_QUERY_FLAGS` (#309); ``None`` when another flag
+    (``-filter``, ``-regexp``, ``-of_objects``...) changes what matches in a
+    way not modelled: the query is then not known."""
+    out: list[str] = []
+    for arg in args:
+        if arg in _QUERY_FLAGS:
+            continue
+        if arg.startswith("-"):
+            return None
+        out.append(arg)
+    return out
+
+
+def _query_flags(word: str) -> set[str]:
+    """The flags of :func:`_query_args` not modelled in the ``get_*``
+    queries of an object word (#309), a brace list's elements included."""
+    word = word.strip()
+    if _is_query(word):
+        inner = _split_words(word[1:-1])
+        return {a for a in inner[1:] if a.startswith("-") and a not in _QUERY_FLAGS}
+    if word.startswith("{") and word.endswith("}") and "[" in word:
+        return {f for element in _split_words(word[1:-1]) for f in _query_flags(element)}
+    return set()
+
+
+def _unknown_query_flags(words: list[str]) -> set[str]:
+    """The flags not modelled (:func:`_query_flags`) in the object queries
+    of an SDC fact command (#309): when there are any, the command is not
+    read at all. ``-clock``'s value is kept verbatim, never resolved, so it
+    is not looked at."""
+    clock_values = {i + 1 for i, w in enumerate(words) if w == "-clock"}
+    return {
+        flag
+        for i, word in enumerate(words)
+        if i and i not in clock_values
+        for flag in _query_flags(word)
+    }
 
 
 def _is_query(word: str) -> bool:
@@ -698,6 +756,9 @@ class _SdcScript:
         self.steps = 0
         #: Lines of SDC fact commands with an argument not evaluated (#270).
         self.unevaluated: set[int] = set()
+        #: Lines of SDC fact commands with an object query whose flags are
+        #: not modelled (#309), and those flags.
+        self.unknown_queries: dict[int, set[str]] = {}
         #: ``set_clock_groups`` line -> groups left out because a condition
         #: not evaluated may have added them (#270).
         self.partial: dict[int, int] = {}
@@ -822,6 +883,11 @@ class _SdcScript:
                 or _expanded_to_bare(words, spans)
             ):
                 self.unevaluated.add(line)
+                return
+            flags = _unknown_query_flags(words)
+            if flags:
+                # A query whose flag changes what matches (#309): not read.
+                self.unknown_queries.setdefault(line, set()).update(flags)
                 return
             if dropped:
                 self.partial[line] = self.partial.get(line, 0) + dropped
@@ -1709,6 +1775,13 @@ class SdcParser(_TclConstraintParser):
                 f"{relpath}: {len(script.unevaluated)} SDC constraint command(s) with an "
                 f"argument not evaluated ({{*}}, [list ...] or an unknown variable; line "
                 f"{_lines(script.unevaluated)}); they constrain nothing"
+            )
+        if script.unknown_queries:
+            flags = set().union(*script.unknown_queries.values())
+            ir.warnings.append(
+                f"{relpath}: {len(script.unknown_queries)} SDC command(s) with an object "
+                f"query option not modelled ({', '.join(sorted(flags))}; line "
+                f"{_lines(set(script.unknown_queries))}); they constrain nothing"
             )
         # A set_false_path with only one of -setup/-hold or -rise/-fall, or a
         # one-edge object, is said after linking, where false paths of every

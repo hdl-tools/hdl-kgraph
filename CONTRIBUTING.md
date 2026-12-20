@@ -3,6 +3,10 @@
 Thanks for your interest! The project is stable (v1.0) — see
 [ROADMAP.md](ROADMAP.md) for what's planned and where help is most valuable.
 
+[AGENTS.md](AGENTS.md) has the working rules for AI coding agents and
+humans alike. The main one: **every fix ships with its own regression test**
+(and a lint or type check where it fits), so the bug cannot come back.
+
 ## Dev setup
 
 ```bash
