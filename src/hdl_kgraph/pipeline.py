@@ -346,6 +346,22 @@ def same_clock_meta(options: BuildOptions) -> str:
     return json.dumps(same_clock_groups(options.same_clock))
 
 
+def unmatched_warnings(store: SqliteStore) -> list[str]:
+    """The build warnings for the ``[cdc] static`` / ``same_clock`` names and
+    SDC case-analysis / generated-clock objects that match no net (#254),
+    read from the stored clock summary (``clocks.unmatched_lines``)."""
+    from hdl_kgraph.graph.clocks import unmatched_lines
+
+    raw = store.load_summary("clock_domains")
+    if not raw:
+        return []
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return []
+    return unmatched_lines(payload) if isinstance(payload, dict) else []
+
+
 def run_build(
     root: Path,
     db_path: Path | None = None,
@@ -1306,6 +1322,8 @@ def _execute(
     store.set_meta("cdc_static", static_meta(options))
     # The `[cdc] same_clock` groups (#248), likewise (see `same_clock_meta`).
     store.set_meta("cdc_same_clock", same_clock_meta(options))
+    # A tie or same-clock name that matches no net does nothing (#254).
+    report.warnings.extend(unmatched_warnings(store))
     report.persist_s = time.perf_counter() - _t_persist
     # Persist content-free build telemetry so `hdl-kgraph review` can report it
     # from a static DB (timings live only in the report otherwise). Best-effort:
@@ -1498,7 +1516,7 @@ def run_update(
         )
         store.set_meta("cdc_static", static_meta(options))
         store.set_meta("cdc_same_clock", same_clock_meta(options))
-        report.build.warnings = list(options.warnings)
+        report.build.warnings = [*options.warnings, *unmatched_warnings(store)]
         report.elapsed_s = time.perf_counter() - started
         return report
     dependencies = store.load_dependency_graph()

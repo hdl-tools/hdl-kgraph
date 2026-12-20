@@ -1991,6 +1991,7 @@ def case_analysis_ties(
     hierarchy: Callable[[], Hierarchy],
     name_of: Callable[[str], str],
     tops: Iterable[str] = (),
+    matched: set[tuple[str, str]] | None = None,
 ) -> dict[str, str]:
     """The nets SDC ``set_case_analysis`` ties (#222), real ids, sorted, each
     with the value it is tied to (``"0"`` / ``"1"``, #236; ``""`` when two
@@ -2013,8 +2014,10 @@ def case_analysis_ties(
       DUT's port through the port binding (aliasing), so the DUT net is tied
       too.
 
-    *hierarchy* is only called when some pattern needs it. Shared by the
-    NetworkX and SQL paths.
+    *hierarchy* is only called when some pattern needs it. *matched*, when
+    given, collects the ``(constraint id, pattern)`` of every object that
+    kept a net, so the caller can name those that kept none (#254). Shared
+    by the NetworkX and SQL paths.
     """
     groups: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     value_of: dict[str, str] = {}
@@ -2063,11 +2066,128 @@ def case_analysis_ties(
             kept = targets
         else:
             kept = {t for t in targets if is_top(unit_of(t))}
+        if kept and matched is not None:
+            matched.add((tc, pattern))
         for t in kept:
             held = tied.setdefault(t, value_of[tc])
             if held != value_of[tc]:
                 tied[t] = ""  # tied to 0 and to 1: tied, value unknown
     return dict(sorted(tied.items()))
+
+
+#: One object a net-tying ``set_case_analysis`` names (#254): ``(constraint
+#: id, pattern, file, line)``, whether or not pass 2 resolved it.
+CaseDecl = tuple[str, str, str, int]
+
+
+def case_decls(constraints: Iterable[tuple[str, Mapping[str, Any], str, int]]) -> list[CaseDecl]:
+    """The :data:`CaseDecl` of each ``(TIMING_CONSTRAINT id, attrs, file,
+    line)`` that ties a net (:func:`ties_net`): one per object pattern it
+    names (its ``to`` attr, as the SDC pass 1 records it). Shared by both
+    builders."""
+    out: list[CaseDecl] = []
+    for tc_id, attrs, file, line in constraints:
+        if ties_net(attrs):
+            out.extend((tc_id, str(p), file, line) for p in attrs.get("to") or ())
+    return out
+
+
+def graph_case_decls(g: nx.MultiDiGraph) -> list[CaseDecl]:
+    """:func:`case_decls` over a materialised graph."""
+    return case_decls(
+        (node, data["attrs"], str(data.get("file") or ""), int(data["line_span"][0]))
+        for node, data in g.nodes(data=True)
+        if data["kind"] is NodeKind.TIMING_CONSTRAINT
+    )
+
+
+#: The order :func:`unmatched_names` lists its sources in (#254).
+UNMATCHED_SOURCES = ("static", "same_clock", "set_case_analysis", "sdc_same_clock")
+
+#: Cap on the ``unmatched_names`` the clock payload lists (#254);
+#: ``unmatched_name_count`` stays exact.
+MAX_UNMATCHED_NAMES = 10
+
+
+def unmatched_names(
+    static: Iterable[str],
+    decls: Iterable[CaseDecl],
+    matched: Container[tuple[str, str]],
+    groups: SameClock,
+    sdc_groups: SameClock,
+    misses: Iterable[tuple[int, str]],
+) -> list[dict[str, Any]]:
+    """The names that match no net (#254), sorted by source
+    (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
+    static`` pattern (*static*, in the order :func:`config_case_refs` was
+    given it) and SDC ``set_case_analysis`` object (*decls*) that kept no
+    net in :func:`case_analysis_ties` (*matched*); each ``[cdc] same_clock``
+    member and SDC generated-clock (#250) object (*misses* of
+    :func:`same_clock_nets` over ``[*groups, *sdc_groups]``). Each entry is
+    ``{source, name}``, plus ``group`` (the declared group) for the
+    same-clock sources and ``file`` / ``line`` for ``set_case_analysis``.
+    Shared by both builders."""
+    rows: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+    def add(source: str, name: str, **extra: Any) -> None:
+        key = (UNMATCHED_SOURCES.index(source), name, *(repr(v) for v in extra.values()))
+        rows.setdefault(key, {"source": source, "name": name, **extra})
+
+    for i, text in enumerate(static):
+        if (CONFIG_STATIC_ID.format(i), static_pattern(text)) not in matched:
+            add("static", text.strip())
+    for tc_id, pattern, file, line in decls:
+        if (tc_id, pattern) not in matched:
+            add("set_case_analysis", pattern, file=file, line=line)
+    for i, text in misses:
+        if i < len(groups):
+            add("same_clock", text, group=groups[i])
+        else:
+            add("sdc_same_clock", text, group=sdc_groups[i - len(groups)])
+    return [rows[k] for k in sorted(rows)]
+
+
+def shape_unmatched(index: CdcIndex) -> dict[str, Any]:
+    """The ``unmatched_name_count`` / ``unmatched_names`` keys of the clock
+    payload (#254), present only when some name matches no net; the list
+    is cut at :data:`MAX_UNMATCHED_NAMES`. Shared by both builders."""
+    if not index.unmatched:
+        return {}
+    return {
+        "unmatched_name_count": len(index.unmatched),
+        "unmatched_names": index.unmatched[:MAX_UNMATCHED_NAMES],
+    }
+
+
+def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
+    """One line per listed ``unmatched_names`` entry of a clock payload
+    (#254), and one for those beyond the cap: the build warning text. ``[]``
+    when every name matched."""
+    rows = payload.get("unmatched_names") or []
+    lines: list[str] = []
+    for row in rows:
+        name = row["name"]
+        source = row["source"]
+        if source == "static":
+            lines.append(f"[cdc] static pattern {name!r} matches no net; it ties nothing")
+        elif source == "same_clock":
+            group = ", ".join(row.get("group", []))
+            lines.append(f"[cdc] same_clock member {name!r} matches no net (group: {group})")
+        elif source == "set_case_analysis":
+            where = f"{row.get('file')}:{row.get('line')}"
+            lines.append(
+                f"SDC set_case_analysis target {name!r} ({where}) matches no net; it ties nothing"
+            )
+        else:
+            group = ", ".join(row.get("group", []))
+            lines.append(f"SDC generated-clock object {name!r} matches no net (group: {group})")
+    more = int(payload.get("unmatched_name_count", len(rows))) - len(rows)
+    if more > 0:
+        lines.append(
+            f"{more} more name(s) match no net "
+            "(`hdl-kgraph query clock-domains --json`: unmatched_names)"
+        )
+    return lines
 
 
 def graph_case_analysis_refs(g: nx.MultiDiGraph) -> list[CaseRef]:
@@ -2336,6 +2456,10 @@ class CdcIndex:
     #: they follow the configured groups in :attr:`same_clock_nets` and
     #: :attr:`same_clock_roots`.
     sdc_same_clock: list[list[str]] = field(default_factory=list)
+    #: The ``[cdc] static`` patterns, ``[cdc] same_clock`` members and SDC
+    #: ``set_case_analysis`` / generated-clock objects that match no net
+    #: (#254), as :func:`unmatched_names` shapes them.
+    unmatched: list[dict[str, Any]] = field(default_factory=list)
 
 
 def tied_values(view: AliasView, static_values: Mapping[str, str]) -> dict[str, str]:
@@ -3150,6 +3274,7 @@ def same_clock_nets(
     hierarchy: Callable[[], Hierarchy],
     name_of: Callable[[str], str],
     tops: Iterable[str] = (),
+    unmatched: list[tuple[int, str]] | None = None,
 ) -> list[list[SameClockNet]]:
     """The nets each ``[cdc] same_clock`` group resolves to (#248), one sorted
     list per group of *groups* (:func:`same_clock_groups`), each net with the
@@ -3159,7 +3284,9 @@ def same_clock_nets(
     (:func:`config_case_refs`, :func:`case_analysis_targets`): the leaf by
     name or glob, a hierarchical path from the leaf up, an ambiguous bare
     name only on a top-level unit. *hierarchy* is called once at most.
-    Shared by the NetworkX and SQL paths."""
+    *unmatched*, when given, collects ``(group index, pattern)`` of every
+    pattern that resolved to no net (#254). Shared by the NetworkX and SQL
+    paths."""
     tops = list(tops)
     cached: list[Hierarchy] = []
 
@@ -3175,9 +3302,10 @@ def same_clock_nets(
             pattern = static_pattern(text)
             path = tuple(pattern.split("/")[:-1])
             refs = config_case_refs([pattern], nets_named, CONFIG_SAME_CLOCK_ID.format(i, j))
-            nets.update(
-                (net, path) for net in case_analysis_targets(refs, hierarchy_once, name_of, tops)
-            )
+            found = case_analysis_targets(refs, hierarchy_once, name_of, tops)
+            if not found and unmatched is not None:
+                unmatched.append((i, text))
+            nets.update((net, path) for net in found)
         out.append(sorted(nets))
     return out
 
@@ -3365,6 +3493,7 @@ def cdc_report(
     facts = synchronizers.MappingFacts(
         lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
     )
+    matched: set[tuple[str, str]] = set()
     crossings, index = cdc_analysis(
         view,
         process_edges(EdgeKind.CLOCKED_BY),
@@ -3377,6 +3506,7 @@ def cdc_report(
             lambda: GraphHierarchy(g),
             name_of,
             tops,
+            matched,
         ),
         facts,
     )
@@ -3386,6 +3516,7 @@ def cdc_report(
     branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     sites = CrossingSites(view, qual_of, name_of, tops)
     index.sdc_same_clock = sdc_groups
+    misses: list[tuple[int, str]] = []
     classes = (
         apply_same_clock(
             index,
@@ -3395,12 +3526,16 @@ def cdc_report(
                 lambda: GraphHierarchy(g),
                 name_of,
                 tops,
+                misses,
             ),
             view,
             name_of,
         )
         if groups or sdc_groups
         else {}
+    )
+    index.unmatched = unmatched_names(
+        static, graph_case_decls(g), matched, groups, sdc_groups, misses
     )
     suspects: list[CdcSuspect] = []
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):

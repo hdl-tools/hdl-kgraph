@@ -38,6 +38,7 @@ from hdl_kgraph.pipeline import (
     default_db_path,
     find_db,
     scan_changes,
+    unmatched_warnings,
 )
 from hdl_kgraph.review import build_review_digest
 from hdl_kgraph.schema import Language, NodeKind
@@ -45,8 +46,12 @@ from hdl_kgraph.storage.sqlite_store import SchemaVersionError, SqliteStore
 from hdl_kgraph.vcs import detect_vcs, detect_vcs_changes
 
 
-def _echo_file_diagnostics(files: list, as_json: bool = False) -> None:
-    """``status --errors``: per-file parse errors, warnings, skip reasons."""
+def _echo_file_diagnostics(
+    files: list, as_json: bool = False, build_warnings: list[str] | None = None
+) -> None:
+    """``status --errors``: per-file parse errors, warnings, skip reasons;
+    then, in text, the build warnings the stored summaries still carry
+    (*build_warnings*: the names that match no net, #254)."""
     flagged = sorted(
         (f for f in files if f.skipped_reason is not None or f.parse_error_count or f.warnings),
         key=lambda f: f.path,
@@ -77,7 +82,9 @@ def _echo_file_diagnostics(files: list, as_json: bool = False) -> None:
                 click.echo(f"  ... and {f.parse_error_count - len(f.parse_errors)} more")
         for warning in f.warnings:
             click.echo(f"{f.path}: warning: {warning}")
-    if not flagged:
+    for warning in build_warnings or []:
+        click.echo(f"warning: {warning}")
+    if not flagged and not build_warnings:
         click.echo("no parse errors, preprocessor warnings, or skipped files")
 
 
@@ -309,7 +316,9 @@ def status(db_path: Path | None, as_json: bool, show_errors: bool) -> None:
     """Show graph statistics for the current build."""
     graph, files, meta = _load(db_path)
     if show_errors:
-        _echo_file_diagnostics(files, as_json)
+        _echo_file_diagnostics(
+            files, as_json, [] if as_json else unmatched_warnings(SqliteStore(_resolve_db(db_path)))
+        )
         return
     # Filelists are recorded for M4 incremental rebuilds but are not parsed
     # HDL sources; report them on their own line.

@@ -11,6 +11,24 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Names that match no net are reported (#254).** A `[cdc] static`
+  pattern, a `[cdc] same_clock` member, an SDC `set_case_analysis` object
+  or a `-source` / own object of a same-clock SDC generated clock (#250)
+  that resolves to no net in the built graph used to be ignored without a
+  word, so a typo or an RTL rename looked like a tie that hides nothing.
+  `build` and `update` now print a `warning:` line for each (with
+  `file:line` for SDC, the group for `same_clock`), `status --errors`
+  repeats them, `query cdc` / `query rdc` print a one-line note, and the
+  clock payload lists them last in `unmatched_name_count` /
+  `unmatched_names` (at most 10), present only when some name is
+  unmatched. A name declared only in an excluded file counts as
+  unmatched. Configs and constraints whose names all match give the same
+  output and payload as before; `update` after the fix (config only, or
+  an `.sdc` edit) clears the warning. No schema bump. On the validation
+  SoC the payload is byte-identical to main's in both modes; a scratch
+  config with `static = ["dft_scan_mod"]` warns about it and changes
+  nothing else.
+
 - **SDC generated clocks that are their source read as `same_clock`
   (#250).** A `create_generated_clock` with `-divide_by 1` or
   `-multiply_by 1` (every ratio given 1, no `-invert`, `-edges`,

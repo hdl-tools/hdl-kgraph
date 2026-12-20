@@ -895,6 +895,7 @@ def clock_summary(
         clocks.shape_same_clock(
             index, groups, name_of, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
         ),
+        clocks.shape_unmatched(index),
     )
 
 
@@ -961,6 +962,7 @@ def assemble_clock_payload(
     static: dict[str, Any] | None = None,
     rdc_keys: dict[str, Any] | None = None,
     same_clock: dict[str, Any] | None = None,
+    unmatched: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` payload, in its key order — shared by the NetworkX
     and SQL builders, which supply per-occurrence suspect dicts. Keys added
@@ -1029,6 +1031,12 @@ def assemble_clock_payload(
     # the declared groups with the domains they matched
     # (:func:`clocks.shape_same_clock`).
     payload.update(same_clock or {})
+    # Present only when a `[cdc] static` pattern, a `[cdc] same_clock`
+    # member or an SDC `set_case_analysis` / generated-clock object matches
+    # no net (#254): a mistyped or renamed name does nothing, and would
+    # otherwise look like a tie that hides no crossing
+    # (:func:`clocks.shape_unmatched`).
+    payload.update(unmatched or {})
     return payload
 
 

@@ -235,6 +235,10 @@ _FIXTURE_SETS = [
         "case_analysis/case_scan.sv",
         "case_analysis/case_scan.sdc",
     ],
+    # #254: an SDC tie and a generated clock's -source that match no net,
+    # and the same file with the names fixed.
+    ["cdc_unmatched/unmatched.sv", "cdc_unmatched/unmatched_typo.sdc"],
+    ["cdc_unmatched/unmatched.sv", "cdc_unmatched/unmatched_ok.sdc"],
 ]
 
 
@@ -292,6 +296,12 @@ _STATIC_SETS = [
         ["rdc/rdc_scan.sv", "case_analysis/case_scan.sv", "multi_instance_clock.sv"],
         ["scan_mode_o", "u_*/scan_mode_o"],
     ),
+    # #254: patterns that match no net (a typo, a wrong path, a glob), next
+    # to one that does and an SDC tie that does not.
+    (
+        ["cdc_unmatched/unmatched.sv", "cdc_unmatched/unmatched_typo.sdc"],
+        ["scan_mod", "scan_mode", "u_buf/scan_mode", "nope_*"],
+    ),
 ]
 
 
@@ -337,6 +347,11 @@ _SAME_CLOCK_SETS = [
     (
         ["sdc_same_clock/sdc_same_clock.sv", "sdc_same_clock/sdc_same_clock.sdc"],
         [["mux_clk", "div_clk"], ["clk_i", "u_mux/clk_o"]],
+    ),
+    # #254: members that match no net, one also in an SDC-declared group.
+    (
+        ["cdc_unmatched/unmatched.sv", "cdc_unmatched/unmatched_typo.sdc"],
+        [["clk_a", "clk_z"], ["clk_q", "clk_b"]],
     ),
 ]
 
