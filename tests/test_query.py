@@ -20,7 +20,7 @@ from typing import Any
 import networkx as nx
 import pytest
 
-from hdl_kgraph.graph import analysis
+from hdl_kgraph.graph import analysis, summary
 from hdl_kgraph.mcp import server as srv
 from hdl_kgraph.pipeline import run_build
 from hdl_kgraph.schema import Language, NodeKind
@@ -311,7 +311,9 @@ def test_impact_unknown_target_raises(query: GraphQuery) -> None:
 
 def test_global_tools_parity(query: GraphQuery, loaded) -> None:
     graph, _ = loaded
-    assert query.clock_domains() == srv._clock_domains_impl(graph)
+    # The corpus is built without [build].top / [cdc] settings, so the
+    # default-settings graph oracle applies (#285 removed the MCP helper).
+    assert query.clock_domains() == summary.clock_summary(graph)
     assert query.uvm_topology() == srv._uvm_impl(graph)
     assert query.power_domains() == srv._power_domains_impl(graph)
 
