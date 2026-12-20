@@ -758,6 +758,17 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`unmatched_names` keeps its source order with undecided false paths
+  (#322).** The `sdc_undecided_false_path` entries (#314), found while the
+  crossings are matched, were appended after every other entry, so a
+  build with both an undecided joint false path and an untraceable
+  generated clock (#311) listed `sdc_generated_clock` first. They now take
+  their place in the source order, after `sdc_half_false_path` and before
+  `sdc_generated_clock`, in the CDC report and the RDC view, NetworkX,
+  stored and SQL alike; the order within each source is unchanged.
+  `docs/usage/mcp.md` and `docs/usage/analyses.md` no longer describe the
+  old order.
+
 - **A clock `set_false_path` with only `-from` or only `-to` clocks is
   read (#315).** `set_false_path -from [get_clocks a]` (every path `a`
   launches) and `set_false_path -to [get_clocks b]` (every path `b`

@@ -63,8 +63,8 @@ command that does nothing, or does less than it seems to, is a build
 `warning:`, a `query cdc` / `query rdc` note and an entry of the
 `clock_domains` payload's `unmatched_names` (at most 10 listed,
 `unmatched_name_count` exact), sorted by `source` in this order, then by
-name, except that the `sdc_undecided_false_path` entries, found while the
-crossings are matched, are appended after all the others:
+name. The `sdc_undecided_false_path` entries, found while the crossings are
+matched, take their place in this order too (#322):
 
 | `source` | What it is | Keys |
 |---|---|---|

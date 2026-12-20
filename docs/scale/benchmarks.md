@@ -2494,6 +2494,17 @@ Per task, median of 4 repetitions:
   listed in all four runs; `sw_rst_n` and `dft_scan_mode` are listed
   without the SDC and suppressed with it, as on main.
 
+  **`unmatched_names` source order with undecided false paths (#322).**
+  Same build and benchmark, with the sky130 SDC at the root of a scratch
+  copy, no defines and `-D SYNTHESIS`; "main" is 309b9aa. The change only
+  reorders `sdc_undecided_false_path` entries, and the SoC has neither
+  those nor `sdc_generated_clock` entries (its 3 are `sdc_port_waiver` ×2
+  and `sdc_half_false_path`), so both `clock_domains` payloads are
+  byte-identical to main's: 463 / 288 · 295 / 196 suspects /
+  unsynchronized, `rdc_count` 15 · 15, clock-domains row 30 563 · 29 501
+  graph tokens (grep 22 160). The run without the SDC was not re-measured:
+  it has no `unmatched_names` source this change touches.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

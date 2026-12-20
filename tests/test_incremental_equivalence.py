@@ -3552,6 +3552,51 @@ def test_incremental_matches_full_joint_false_path(
     assert sum(r["source"] == "sdc_undecided_false_path" for r in names) == undecided
 
 
+# -- #322: unmatched_names source order with undecided false paths -------------
+
+
+def _edit_order_drop_generated(p: Path) -> None:
+    # The generated clock goes: only the undecided false path is left.
+    _replace(p, "c.sdc", "create_generated_clock", "# create_generated_clock")
+
+
+def _edit_order_decide(p: Path) -> None:
+    # The cb process no longer drives qb2: -to qb is decided.
+    _edit_joint_one_capture_net(p)
+
+
+def _edit_order_touch(p: Path) -> None:
+    _replace(p, "undecided.sv", "endmodule", "  // touched\nendmodule")
+
+
+@pytest.mark.parametrize(
+    ("edit", "sources"),
+    [
+        (_edit_order_touch, ["sdc_undecided_false_path", "sdc_generated_clock"]),
+        (_edit_order_drop_generated, ["sdc_undecided_false_path"]),
+        (_edit_order_decide, ["sdc_generated_clock"]),
+    ],
+    ids=["touch", "drop-generated", "decide"],
+)
+def test_incremental_matches_full_unmatched_order(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    sources: list[str],
+) -> None:
+    src = fixtures_dir / "sdc_unmatched_order"
+    shutil.copy(src / "undecided.sv", tmp_path / "undecided.sv")
+    shutil.copy(src / "c.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert [r["source"] for r in payload.get("unmatched_names", [])] == sources
+
+
 # -- #315: a clock false path naming only -from or only -to clocks ---------------
 
 

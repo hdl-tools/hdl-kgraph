@@ -4222,8 +4222,11 @@ def note_undecided(index: CdcIndex, undecided: Iterable[str]) -> None:
     (#314): one whose options the graph cannot match together to a crossing
     it would otherwise waive (:meth:`FalsePaths.waives`), so the crossing
     stays listed. Each entry's ``name`` is the command's objects, with
-    ``file`` / ``line``; the entries come last, sorted. Called by the CDC
-    report and again with the RDC view's; shared by both builders."""
+    ``file`` / ``line``; the entries are sorted, and take their place in
+    :data:`UNMATCHED_SOURCES` order (#322): after ``sdc_half_false_path``,
+    before ``sdc_generated_clock``, the other entries keeping their order.
+    Called by the CDC report and again with the RDC view's; shared by both
+    builders."""
     fresh = set(undecided) - index.sdc_undecided
     if not fresh:
         return
@@ -4232,10 +4235,13 @@ def note_undecided(index: CdcIndex, undecided: Iterable[str]) -> None:
         index.false_path_notes[tc] for tc in index.sdc_undecided if tc in index.false_path_notes
     )
     source = "sdc_undecided_false_path"
-    index.unmatched = [r for r in index.unmatched if r["source"] != source] + [
+    rows = [r for r in index.unmatched if r["source"] != source] + [
         {"source": source, "name": name, "file": file, "line": line}
         for name, file, line in dict.fromkeys(notes)
     ]
+    # A stable sort by source alone: each source keeps its own order (#322).
+    rows.sort(key=lambda r: UNMATCHED_SOURCES.index(r["source"]))
+    index.unmatched = rows
 
 
 #: Cap on the units an ``unmatched_names`` entry lists in ``declared_in``

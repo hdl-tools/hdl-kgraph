@@ -292,6 +292,10 @@ _FIXTURE_SETS = [
         "sdc_include_generated/to_only.sdc",
     ],
     ["rdc_sync/sdc_top.sv", "sdc_include_generated/rdc.sdc"],
+    # #322: undecided false paths and an untraceable generated clock, in
+    # UNMATCHED_SOURCES order. CDC and RDC.
+    ["sdc_unmatched_order/undecided.sv", "sdc_unmatched_order/c.sdc"],
+    ["sdc_unmatched_order/rdc.sv", "sdc_unmatched_order/rdc.sdc"],
     # #227: crossings into a gate enable and an AND-OR mux select at depth,
     # and a `?:` mux select the cap still cuts (`clock_capped_count`), next to
     # the #216 gated clocks and the #213 depth fixture.
