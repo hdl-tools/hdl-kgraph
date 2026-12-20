@@ -1041,7 +1041,7 @@ def _declared_safe_crossings(
     all_clock_roots: set[str] = set().union(*id_roots.values()) if id_roots else set()
 
     async_pairs: set[frozenset[str]] = set()
-    paths = clocks.FalsePaths()
+    paths = clocks.FalsePaths(all_clock_roots)
     # The black-box pin objects of each false path (#282), read with its others.
     box_objects: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for tc_id, pattern, net in _sql_black_box_constraint_objects(conn, skip=skip):

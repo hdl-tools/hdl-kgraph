@@ -253,3 +253,32 @@ def test_a_joint_false_path_matches_the_generated_clocks(
     # Without the flag the launch clock cdiv is not ca: nothing is waived.
     assert _listed(plain) == {"g_q": False, "h_q": False}
     assert _suppressed(plain) == []
+
+
+def test_one_sided_clock_false_paths_read_the_generated_clocks(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    # #315: a clock false path naming one side only covers every clock on
+    # the other. A flagged -from clock adds its generated clocks on the
+    # named side; generated clocks are among "every clock" on the other.
+    chain = [f"{_DIR}/chain.sv", f"{_DIR}/clocks.sdc"]
+    flagged, _ = _payload(tmp_path / "from", fixtures_dir, *chain, f"{_DIR}/from_only.sdc")
+    # g_q (cdiv) and h_q (cdiv4) are launched by clocks generated from ca.
+    assert _listed(flagged) == {"g_q": True}
+    assert _suppressed(flagged) == ["h_q"]
+    to_only, _ = _payload(tmp_path / "to", fixtures_dir, *chain, f"{_DIR}/to_only.sdc")
+    assert _listed(to_only) == {"g_q": True}
+    assert _suppressed(to_only) == ["h_q"]
+    root = tmp_path / "plain"
+    root.mkdir()
+    for name in chain:
+        (root / Path(name).name).write_text((fixtures_dir / name).read_text())
+    (root / "c.sdc").write_text(
+        (fixtures_dir / _DIR / "from_only.sdc")
+        .read_text()
+        .replace("-include_generated_clocks ", "")
+    )
+    run_build(root)
+    plain = json.loads(SqliteStore(default_db_path(root)).load_summary("clock_domains") or "{}")
+    # Without the flag only ca launches: neither crossing is declared.
+    assert _listed(plain) == {"g_q": False, "h_q": False}

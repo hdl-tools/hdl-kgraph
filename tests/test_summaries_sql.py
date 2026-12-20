@@ -239,6 +239,11 @@ _FIXTURE_SETS = [
     ["sdc_joint_false_path/rdc.sv", "sdc_joint_false_path/rdc.sdc"],
     ["sdc_joint_false_path/perinst.sv", "sdc_joint_false_path/perinst.sdc"],
     ["sdc_joint_false_path/undecided.sv", "sdc_joint_false_path/undecided.sdc"],
+    # #315: a clock false path with only -from or only -to clocks covers
+    # every clock on the other side, in its direction only. CDC and RDC.
+    ["sdc_one_sided_clock_false_path/os.sv", "sdc_one_sided_clock_false_path/from.sdc"],
+    ["sdc_one_sided_clock_false_path/os.sv", "sdc_one_sided_clock_false_path/to.sdc"],
+    ["sdc_one_sided_clock_false_path/rdc.sv", "sdc_one_sided_clock_false_path/to.sdc"],
     # #307: the half false path warning (sdc_half_false_path entries) is
     # said after linking: completed across SDC files, by another name for
     # the same net, or said when left alone.
@@ -269,6 +274,16 @@ _FIXTURE_SETS = [
         "sdc_include_generated/chain.sv",
         "sdc_include_generated/clocks.sdc",
         "sdc_include_generated/joint.sdc",
+    ],
+    [
+        "sdc_include_generated/chain.sv",
+        "sdc_include_generated/clocks.sdc",
+        "sdc_include_generated/from_only.sdc",
+    ],
+    [
+        "sdc_include_generated/chain.sv",
+        "sdc_include_generated/clocks.sdc",
+        "sdc_include_generated/to_only.sdc",
     ],
     ["rdc_sync/sdc_top.sv", "sdc_include_generated/rdc.sdc"],
     # #227: crossings into a gate enable and an AND-OR mux select at depth,
