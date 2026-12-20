@@ -177,6 +177,13 @@ _FIXTURE_SETS = [
         "sdc_instance_clocks/nest.sv",
         "sdc_instance_clocks/nest.sdc",
     ],
+    # #296: an object under a failed guard expands nothing; a case analysis
+    # on one instance expands the module and ties that copy; a clock on one
+    # instance promotes no CLOCKED_BY edge.
+    ["sdc_expansion_gaps/inst_clk.sv", "sdc_expansion_gaps/guard.sdc"],
+    ["sdc_expansion_gaps/case_mux.sv", "sdc_expansion_gaps/case_u0.sdc"],
+    ["sdc_expansion_gaps/case_mux.sv", "sdc_expansion_gaps/guard_case.sdc"],
+    ["sdc_expansion_gaps/ev_clk.sv", "sdc_expansion_gaps/ev_u0.sdc"],
     # #270: clock groups spliced in with {*} from a list built by lappend,
     # and the in-use SoC shape where one group is appended under a condition
     # pass 1 cannot evaluate (left out).
