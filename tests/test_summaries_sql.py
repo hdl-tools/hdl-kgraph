@@ -250,6 +250,12 @@ _FIXTURE_SETS = [
     ["sdc_register_names/regs.sv", "sdc_register_names/regs.sdc"],
     ["sdc_register_names/hier.sv", "sdc_register_names/hier.sdc"],
     ["sdc_register_names/rdc.sv", "sdc_register_names/rdc.sdc"],
+    # #324: a joint false path's -to get_ports object ends at the port, not
+    # at the flop that drives it: it waives no crossing. CDC and RDC, and a
+    # block-level port.
+    ["sdc_port_endpoint/ports.sv", "sdc_port_endpoint/ports.sdc"],
+    ["sdc_port_endpoint/rdc.sv", "sdc_port_endpoint/rdc.sdc"],
+    ["sdc_port_endpoint/hier.sv", "sdc_port_endpoint/hier.sdc"],
     # #307: the half false path warning (sdc_half_false_path entries) is
     # said after linking: completed across SDC files, by another name for
     # the same net, or said when left alone.

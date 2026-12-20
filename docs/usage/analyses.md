@@ -50,7 +50,7 @@ constraint has one of four effects on a crossing:
 | `set_clock_groups -asynchronous` / `-logically_exclusive` / `-physically_exclusive` (also the bare form: every clock) | declared_async; `[cdc] async_groups = "all"` makes it suppress | [clock groups](#sdc-async-groups) |
 | `set_false_path` naming only clocks: `-from` and `-to`, or one side only (the other side is every SDC clock) | declared_async, as clock groups | [clock groups](#sdc-async-groups) |
 | `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `get_pins a_q_reg/D`) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
-| `set_false_path` with several options including a net | suppress only the crossings that match every option together | [false paths](#sdc-async-groups) |
+| `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
 | `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
 | `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
@@ -156,6 +156,18 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   objects of one option are alternatives, and repeated `-through` options
   must all match) and its capture matches `-to` (the capture clock, or a
   net its capturing register drives); an absent option matches anything.
+  A `-to` port (`get_ports`, or a bare name, which is read as one) is a
+  path endpoint of its own, not a name for the flop behind it (#324): the
+  path into the flop that drives output port `qb` ends at that flop, so
+  `-from [get_clocks a] -to [get_ports qb]` (an output I/O exception),
+  `-from [get_cells a_q_reg] -to [get_ports qb]` and `-through [get_nets
+  a_q] -to [get_ports qb]` waive no crossing, and say nothing: the command
+  is read, it only covers no flop-to-flop path. Name the flop to waive the
+  crossing into it: `-to [get_pins qb_reg/D]` or `-to [get_cells qb_reg]`
+  (#316). A `-to [get_nets qb]` keeps the reading above (a net the
+  capturing register drives), whether or not `qb` is also a port's net,
+  and so do a `-from` input port (no register drives it, so it matches no
+  launch) and a `-from [get_pins qb_reg/Q]` (the flop that drives `qb`).
   So `-from [get_clocks b] -through [get_nets a_q]` waives no crossing of
   `a_q` launched on clock `a`, `-through [get_nets a_q] -to [get_clocks
   b]` only its crossing into `b`, and `-from [get_ports d] -to [get_nets
