@@ -2194,6 +2194,36 @@ Per task, median of 4 repetitions:
   without the SDC and suppressed by its endpoint waiver with it, as on
   main.
 
+  **Wider SDC existence guards (#295).** Same build and benchmark,
+  without and with the in-use `pnr/sky130/soc/constraints/sky130_soc.sdc`
+  added at the root of a scratch copy; "main" is e21d252 (#296 merged;
+  #298's merge changes no SoC payload). #295 reads absence tests, the
+  `else` branch of a guarded `if`, `get_nets` / `get_pins` existence,
+  `||` of existence tests and `[llength $list]` comparisons only guarded
+  chunks decide, and decides the CLOCKED_BY promotion's guards with the
+  configured tops. The sky130 SDC has none of these forms: it still has
+  11 SDC commands in Tcl control flow that pass 1 does not evaluate
+  (lines 74, 75, 100, 115, 116, 125, 126, 129, 194, 244, 308), all on
+  lists filled by `foreach _x [get_ports -quiet ...]` / `[all_inputs]`
+  loops or object-query procs, not on an existence test. The builds
+  configure no top. So every stored summary payload and every CLOCKED_BY
+  edge is byte-identical to main's in all four runs:
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC ; sky130 SDC | 1 191 / 312 · 771 / 212 ; 467 / 292 · 299 / 200 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 724 · 472 | same |
+  | `cdc_group_count` / unsynchronized, no SDC ; sky130 SDC | 253 / 115 · 193 / 89 ; 134 / 112 · 98 / 85 | same |
+  | `rdc_count` / `rdc_flop_count`, no SDC ; sky130 SDC | 15 / 141 · 15 / 143 ; 15 / 39 · 15 / 38 | same |
+  | `rdc_suppressed_count`, sky130 SDC | 34 · 34 | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 346 · 29 301 | same |
+  | `unmatched_name_count` | – | – |
+
+  `ext_irq`, `timer_irq`, `soft_rst_q` (also in the RDC list) and
+  `dft_scan_mode` are listed in all four runs; `sw_rst_n` is listed
+  without the SDC and suppressed by its endpoint waiver with it, as on
+  main.
+
   **A `get_ports` false path waiving only through a sub-module port
   (#294).** Same build and benchmark, without and with the in-use
   `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a

@@ -378,7 +378,9 @@ def test_covers_sql(conn: sqlite3.Connection) -> list[Edge]:
     return uvm.derive_test_covers(graph)
 
 
-def sdc_clock_evidence_sql(conn: sqlite3.Connection) -> list[tuple[int, float, str]]:
+def sdc_clock_evidence_sql(
+    conn: sqlite3.Connection, tops: Iterable[str] = ()
+) -> list[tuple[int, float, str]]:
     """``(edge rowid, confidence, attrs JSON)`` updates that apply the SDC
     ``create_clock`` CLOCKED_BY upgrade out-of-core (#90).
 
@@ -390,13 +392,14 @@ def sdc_clock_evidence_sql(conn: sqlite3.Connection) -> list[tuple[int, float, s
     applying this to the DB therefore yields exactly what a full build stores.
     Resolved per instance path like the full build (:func:`clocks.sdc_backed_clocks`,
     #223). Returns nothing (and runs no alias scan) when no ``create_clock``
-    constrains a port/signal.
+    constrains a port/signal. *tops* (the configured tops) decide the SDC
+    guards (#295).
     """
     clocked = conn.execute(
         "SELECT rowid, src, dst, confidence, attrs FROM edges WHERE kind = ?",
         (EdgeKind.CLOCKED_BY.value,),
     ).fetchall()
-    backed = sdc_backed_clocks_sql(conn, [(src, dst) for _r, src, dst, _c, _a in clocked])
+    backed = sdc_backed_clocks_sql(conn, [(src, dst) for _r, src, dst, _c, _a in clocked], tops)
     if not backed:
         return []
     updates: list[tuple[int, float, str]] = []
@@ -410,14 +413,16 @@ def sdc_clock_evidence_sql(conn: sqlite3.Connection) -> list[tuple[int, float, s
 
 
 def sdc_backed_clocks_sql(
-    conn: sqlite3.Connection, clocked: list[tuple[str, str]] | None = None
+    conn: sqlite3.Connection,
+    clocked: list[tuple[str, str]] | None = None,
+    tops: Iterable[str] = (),
 ) -> set[tuple[str, str]]:
     """SQL twin of :func:`hdl_kgraph.graph.clocks.sdc_backed_clocks` over the
     stored design: the CLOCKED_BY ``(src, clock)`` pairs an SDC clock backs.
     *clocked* defaults to every stored CLOCKED_BY pair."""
     # A clock whose guard fails (#283) backs nothing; as for the NetworkX
-    # twin, a unit nothing instantiates is top-level here.
-    skip = _sql_sdc_inactive(conn).nodes
+    # twin, the guard is decided with the configured tops (#295).
+    skip = _sql_sdc_inactive(conn, tops).nodes
     objects = {
         (str(dst), str(query or ""), str(pattern or ""))
         for src, dst, query, pattern in conn.execute(
@@ -1068,26 +1073,38 @@ def _declared_safe_crossings(
 
 def _sql_named(conn: sqlite3.Connection) -> Callable[[str, str], list[str]]:
     """The *named* lookup of :func:`hdl_kgraph.graph.clocks.sdc_inactive`
-    (#283), mirroring :func:`hdl_kgraph.graph.clocks.graph_named`."""
+    (#283, #295), mirroring :func:`hdl_kgraph.graph.clocks.graph_named`."""
+    parsed = (
+        "COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
+        "AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'"
+    )
 
     def named(query: str, name: str) -> list[str]:
         if query == "ports":
-            return sorted(
-                n
-                for (n,) in conn.execute(
-                    "SELECT id FROM nodes WHERE kind = ? AND name = ? "
-                    "AND COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
-                    "AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'",
-                    (NodeKind.PORT.value, name),
-                )
+            sql = f"SELECT id FROM nodes WHERE kind = ? AND name = ? AND {parsed}"
+            args: tuple[str, ...] = (NodeKind.PORT.value, name)
+        elif query == "nets":
+            sql = f"SELECT id FROM nodes WHERE kind IN (?, ?) AND name = ? AND {parsed}"
+            args = (NodeKind.PORT.value, NodeKind.SIGNAL.value, name)
+        elif query == "black_box":
+            cell, _sep, port = name.partition("/")
+            sql = (
+                "SELECT e.src FROM edges e JOIN nodes sn ON sn.id = e.src "
+                "JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND sn.kind = ? "
+                "AND dn.kind = ? AND COALESCE(json_extract(dn.attrs, '$.unresolved'), 0) "
+                "AND sn.name = ? AND dn.name = ?"
             )
-        return sorted(
-            n
-            for (n,) in conn.execute(
-                "SELECT id FROM nodes WHERE kind = ? AND name = ?",
-                (NodeKind.INSTANCE.value, name),
+            args = (
+                EdgeKind.CONNECTS.value,
+                NodeKind.INSTANCE.value,
+                NodeKind.PORT.value,
+                cell,
+                port,
             )
-        )
+        else:
+            sql = "SELECT id FROM nodes WHERE kind = ? AND name = ?"
+            args = (NodeKind.INSTANCE.value, name)
+        return sorted({str(n) for (n,) in conn.execute(sql, args)})
 
     return named
 
