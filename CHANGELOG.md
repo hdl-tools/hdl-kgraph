@@ -575,6 +575,25 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **SDC: `set_false_path -hold` / `-setup` alone waives nothing (#280).**
+  A false path with only one of `-setup` / `-hold` still has the other
+  check timed, so it is no waiver; it was read as a full false path. It
+  now neither suppresses a crossing (`-hold -through [get_nets a_q]`)
+  nor marks one `declared_async` (`-hold -from [get_clocks a] -to
+  [get_clocks b]`), in the CDC report and the RDC view. The same holds
+  for only one of `-rise` / `-fall` (one data transition). Both flags of
+  a pair together are a full false path, as before. Pass 1 stores the
+  half on the TIMING_CONSTRAINT (`check: "setup" | "hold"`,
+  `transition: "rise" | "fall"`, present only then) and warns once per
+  file: `N set_false_path command(s) with only one of -setup/-hold or
+  -rise/-fall (line L); the other check is still timed, so they waive no
+  crossing`. Additive attrs, no payload change, no bump: rebuild once
+  (or touch the SDC) for the new reading. On the validation SoC with the
+  sky130 SDC (`set_false_path -hold -from [get_ports clk_i] -to
+  [all_outputs]`) the 22 clock-net roots that line put among the
+  false-path roots leave them, but no crossing's data net is a clock, so
+  every payload is unchanged; the SDC gets the new warning.
+
 - **Bounded `update`: a package and a unit importing it edited together
   (#284).** The unit's IMPORTS ref was taken as an affected *clean* ref of
   the changed package, so the bounded re-link added the unit's DECLARES

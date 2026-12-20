@@ -954,7 +954,8 @@ def _declared_safe_crossings(
     :func:`hdl_kgraph.graph.clocks._declared_safe_crossings`: ``(async clock-root
     pairs, directional false-path clock pairs, false-path net roots)``. Clock
     groups suppress both directions; a clock-to-clock ``set_false_path`` is
-    directional (``-from A -to B`` declares only A→B safe)."""
+    directional (``-from A -to B`` declares only A→B safe); a ``-setup`` /
+    ``-hold`` only one counts for nothing (#280)."""
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
     id_roots, id_name = _sdc_clock_roots(conn, objects)
     name_roots: dict[str, set[str]] = defaultdict(set)
@@ -981,7 +982,7 @@ def _declared_safe_crossings(
             for i in range(len(groups)):
                 for j in range(i + 1, len(groups)):
                     async_pairs.update(frozenset((a, b)) for a in groups[i] for b in groups[j])
-        elif set_type == "false_path":
+        elif clocks.waiving_false_path(attrs):
             from_roots: set[str] = set()
             to_roots: set[str] = set()
             for dst, dkind, role, query, pattern in conn.execute(
@@ -996,7 +997,7 @@ def _declared_safe_crossings(
                     false_path_roots |= objects.roots(dst, str(query or ""), str(pattern or ""))
             false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
     for tc_id, pattern, net in _sql_black_box_constraint_objects(conn):
-        if _constraint_attrs(conn, tc_id).get("set_type") == "false_path":
+        if clocks.waiving_false_path(_constraint_attrs(conn, tc_id)):
             false_path_roots |= objects.roots(net, clocks.BLACK_BOX_QUERY, pattern)
     return async_pairs, false_path_pairs, false_path_roots
 
