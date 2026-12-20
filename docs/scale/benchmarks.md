@@ -1652,6 +1652,53 @@ Per task, median of 4 repetitions:
   `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are among the
   50 listed entries in every run, and `soft_rst_q` stays in the RDC list.
 
+  **SDC objects per instance path (#262).** Same build and benchmark;
+  "main" is c0fc20e (#253, #254 merged). The validation build excludes
+  `pnr/**`, so its only constraints are the two Nexys Video XDC files, and
+  their objects are top-level ports with one copy each: the branch's
+  stored payload is byte-for-byte main's with no defines and with
+  `-D SYNTHESIS`. A scratch copy of the corpus adds the sky130 SDC in use
+  (`pnr/sky130/soc/constraints/sky130_soc.sdc`, as it is) outside the
+  excludes; the clone is untouched:
+
+  | no defines · `-D SYNTHESIS` | main | branch | main, with SDC | branch, with SDC |
+  |---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same | 4 / 2 · 4 / 2 | 219 / 48 · 127 / 28 |
+  | `cdc_suppressed_count` | 0 · 0 | same | 1 187 · 767 | 972 · 644 |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same | 4 / 2 · 4 / 2 | 48 / 27 · 34 / 21 |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same | 1 / 1 · 1 / 1 | 8 / 35 · 8 / 34 |
+  | clock-domains row, graph tokens (grep 22 160) | 19 496 · 18 649 | same | 18 187 · 17 280 | 29 185 · 24 827 |
+
+  The SDC's `set_clock_groups -asynchronous {*}$_async_groups` takes its
+  groups from a Tcl variable. The parser does not expand it, so it reads
+  as the bare form: every SDC clock is asynchronous to every other. Pass 2
+  resolves `get_ports clk_i` (`core_clk`), `get_ports tck_i` and the XDC's
+  `get_ports clk` by name, so on main every port with one of those names
+  was a constrained clock net in every copy. That includes the clock ports
+  of `cdc_sync` (49 copies), `cdc_reset_sync` (36), `mem_collar`,
+  `mbist_ctrl`, the PLL blocks and `rv32i_clock_gate` (25), which are
+  per-instance copies on both sides of nearly every crossing. Nearly every
+  crossing was then declared safe. `set_false_path -from [get_ports
+  rst_n_i]` likewise covered every copy of 10 modules' `rst_n_i`, which is
+  why `rdc_count` dropped to 1. On the branch, those 35 port objects name
+  several copies in one elaboration without a path, so they declare
+  nothing. Top-level ports keep their verdicts. Every suspect the branch
+  lists with the SDC is also listed without it (the same signal, driver,
+  reader, instances and domains): 219 of 1 191 and 127 of 771. They are
+  crossings the SDC does not declare: PLL reference against core clock (96
+  with no defines: 48 handshakes and 16 n-flop synchronizers through
+  `apb_cdc_bridge` / `cdc_sync`, 32 `` `ifdef `` alternatives), `s_clk` /
+  `m_clk` testbench bridges, and the DFT clock switch (`en_a_q`, `tck_i`
+  to `scan_clk_i`, `logic_before_sync`, as without the SDC). A sample of
+  the 48 unsynchronized ones gave none that the SDC covers. The listed
+  50 now hold real entries, so the clock-domains row grows past grep in
+  the SDC runs (29 185 · 24 827 tokens). `ext_irq`, `timer_irq`,
+  `sw_rst_n` and `dft_scan_mode` are among the 50 listed entries without
+  the SDC and in `cdc_suppressed` with it, on main and on the branch
+  (`get_ports` false paths on top-level inputs). `soft_rst_q` is listed in
+  every run and stays in the RDC list. The SQL fallback is byte-identical
+  on both SDC databases (clock and reset summaries).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

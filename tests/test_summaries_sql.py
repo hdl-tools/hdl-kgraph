@@ -155,6 +155,12 @@ _FIXTURE_SETS = [
         "sdc_instances/sdc_shared_formal.sv",
         "multi_instance_recursive.sv",
     ],
+    # #262: SDC false-path endpoints and pin clocks in one instance of a
+    # module expanded per instance path, one analysed once for two
+    # instances, one instantiated once, and a top-level net.
+    ["sdc_exceptions/sdc_exc.sv", "sdc_exceptions/sdc_exc.sdc"],
+    ["sdc_exceptions/sdc_exc.sv", "sdc_exceptions/sdc_exc_clocks.sdc"],
+    ["sdc_exceptions/sdc_exc.sv", "sdc_exceptions/sdc_exc_clock_fp.sdc"],
     # #227: crossings into a gate enable and an AND-OR mux select at depth,
     # and a `?:` mux select the cap still cuts (`clock_capped_count`), next to
     # the #216 gated clocks and the #213 depth fixture.

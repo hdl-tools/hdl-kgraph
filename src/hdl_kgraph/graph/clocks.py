@@ -1747,21 +1747,152 @@ def _formal_ports(g: nx.MultiDiGraph, inst_id: str, port_name: str) -> list[str]
     return formals
 
 
-def _clock_net_roots(
-    g: nx.MultiDiGraph, roots_of: Callable[[str], set[str]]
-) -> dict[str, set[str]]:
+#: Cap on the instance chains :class:`SdcObjects` enumerates for one SDC
+#: object (#262); past it the object names nothing (suppresses nothing).
+MAX_SDC_CHAINS = 4096
+
+
+class SdcObjects:
+    """The per-instance copies (#180) an SDC object names (#262).
+
+    Pass 2 resolves an SDC object to a module-level net by its leaf name
+    (``get_pins u0/src_q`` -> ``xsub.src_q``). Where the module is expanded
+    per instance path, that net stands for several copies, possibly in
+    different domains; a clock or a timing exception on the object must
+    reach only the copies the object names, or a ``set_false_path`` on one
+    instance hides the crossing of every other.
+
+    For a ``get_pins`` / ``get_nets`` path (``u0/src_q``), each copy's
+    instance chain (its instance path, extended up through the hierarchy
+    as far as the pattern goes) must end like the pattern's path:
+    instance-name globs compared from the leaf up, the first instance of
+    the pattern under any parent (SDC paths are relative to the current
+    design), as :func:`case_analysis_ties` reads a path. A copy is kept
+    when some chain it stands for matches; an object with no path keeps
+    every copy. Then, with the error on the safe side (report too much):
+
+    * a kept copy that also stands for an instance the path does not name
+      in the same elaboration (:class:`_Tops`; a module analysed once for
+      two instances, ``u0`` named, ``u1`` not) is dropped;
+    * two kept copies in one elaboration, for a path with no glob (or no
+      path), mean the object names one of them and we cannot tell which:
+      the object names nothing.
+
+    A net with no path and one copy, or a design with no expansion and no
+    path, keeps the single answer it always had. *hierarchy* is only
+    called when a net has a path or several copies. Shared by the
+    NetworkX and SQL paths.
+    """
+
+    def __init__(
+        self, view: AliasView, hierarchy: Callable[[], Hierarchy], name_of: Callable[[str], str]
+    ) -> None:
+        self._view = view
+        self._hierarchy = hierarchy
+        self._name_of = name_of
+        self._cached: list[tuple[Hierarchy, _Tops]] = []
+
+    def _lookup(self) -> tuple[Hierarchy, _Tops]:
+        if not self._cached:
+            h = self._hierarchy()
+            self._cached.append((h, _Tops(h)))
+        return self._cached[0]
+
+    def _up(self, chain: InstancePath, depth: int, out: list[InstancePath]) -> None:
+        """*chain* extended up through the hierarchy by *depth* instances, or
+        until it reaches a top-level unit, into *out* (capped)."""
+        h, tops = self._lookup()
+        parents = h.instances_of([unit := tops.unit_of_instance(chain[0])]).get(unit, [])
+        if depth <= 0 or not parents:
+            out.append(chain)
+            return
+        for parent in parents:
+            if len(out) > MAX_SDC_CHAINS:
+                return
+            self._up((parent, *chain), depth - 1, out)
+
+    def _chains(self, starts: list[InstancePath], path: list[str]) -> list[InstancePath] | None:
+        """Every instance chain *starts* stand for, as far up as *path* goes;
+        ``None`` past :data:`MAX_SDC_CHAINS`."""
+        out: list[InstancePath] = []
+        for start in starts:
+            if not start:
+                out.append(start)
+            else:
+                self._up(start, len(path) - len(start), out)
+            if len(out) > MAX_SDC_CHAINS:
+                return None
+        return out
+
+    def _named(self, chain: InstancePath, path: list[str]) -> bool:
+        """*chain* (top down) ends like *path*, all of *path* matched."""
+        if len(chain) < len(path):
+            return False
+        names = [self._name_of(inst) for inst in chain[len(chain) - len(path) :]]
+        return all(map(fnmatch.fnmatchcase, names, path))
+
+    def _tops_of(self, chain: InstancePath, unit: str) -> frozenset[str]:
+        tops = self._lookup()[1]
+        return tops.of_instance(chain[0]) if chain else tops.of_unit(unit)
+
+    def roots(self, target: str, query: str, pattern: str) -> set[str]:
+        """The alias-roots of the copies of *target* the object ``query
+        pattern`` names."""
+        view = self._view
+        ctx = view.contexts
+        expanded = ctx is not None and target in ctx.owner
+        copies = ctx.copies(target) if ctx is not None and expanded else [target]
+        path = pattern.split("/")[:-1] if query in ("pins", "nets") else []
+        if not path and len(copies) <= 1:
+            return {view.find(c) for c in copies}
+        h, tops = self._lookup()
+        unit = ctx.owner[target] if ctx is not None and expanded else tops.unit_of_instance(target)
+        outside: list[InstancePath] = [
+            (inst,)
+            for inst in h.instances_of([unit]).get(unit, [])
+            if ctx is None or inst not in ctx.owner
+        ] or [()]
+        kept: list[tuple[str, frozenset[str]]] = []
+        for copy in copies:
+            cpath = ctx_path(copy)
+            chains = self._chains([cpath] if cpath is not None else outside, path)
+            if chains is None:
+                continue
+            hit: frozenset[str] = frozenset()
+            miss: frozenset[str] = frozenset()
+            for insts in chains:
+                if self._named(insts, path):
+                    hit |= self._tops_of(insts, unit)
+                else:
+                    miss |= self._tops_of(insts, unit)
+            if hit and not hit & miss:
+                kept.append((copy, hit))
+        if not any(ch in "".join(path) for ch in "*?["):
+            seen: set[str] = set()
+            for _copy, held in kept:
+                if seen & held:
+                    return set()  # two copies in one elaboration: which one?
+                seen |= held
+        return {view.find(copy) for copy, _held in kept}
+
+
+def _clock_net_roots(g: nx.MultiDiGraph, objects: SdcObjects) -> dict[str, set[str]]:
     """CLOCK node id → alias-roots of the PORT/SIGNAL nets it constrains (M10).
 
     A non-virtual ``create_clock``/``create_generated_clock`` carries a
     CONSTRAINS edge to the net it is defined on; the net's alias-root is the
-    domain that clock authoritatively names.
+    domain that clock authoritatively names — only in the instances its
+    object names (:class:`SdcObjects`, #262).
     """
     roots: dict[str, set[str]] = defaultdict(set)
-    for clock_id, target, _data in _edges(g, EdgeKind.CONSTRAINS):
+    for clock_id, target, data in _edges(g, EdgeKind.CONSTRAINS):
         if g.nodes[clock_id]["kind"] is not NodeKind.CLOCK:
             continue
         if g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL):
-            roots[clock_id] |= roots_of(target)
+            attrs = data["attrs"]
+            roots[clock_id] |= objects.roots(
+                target, str(attrs.get("query", "")), str(attrs.get("pattern", ""))
+            )
     return roots
 
 
@@ -1891,7 +2022,7 @@ def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
 
 
 def _declared_safe_crossings(
-    g: nx.MultiDiGraph, roots_of: Callable[[str], set[str]]
+    g: nx.MultiDiGraph, view: AliasView
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
     """SDC-declared safe crossings (M10): ``(async clock-root pairs, directional
     false-path clock pairs, false-path net roots)``.
@@ -1903,10 +2034,13 @@ def _declared_safe_crossings(
     *directional* — ``-from A -to B`` declares only the A→B crossing safe, not
     B→A — so its pairs are kept ordered and matched against the crossing's
     (driver, reader) direction at the call site. A port/signal ``set_false_path``
-    endpoint marks that net's root safe directly. *roots_of* maps a real net to
-    the alias-roots of all its per-instance copies (#180).
+    endpoint marks that net's root safe directly. A net of a module expanded per
+    instance path (#180) stands for one copy per path: a clock or endpoint
+    reaches only the copies its SDC object's path names (:class:`SdcObjects`,
+    #262).
     """
-    clock_roots = _clock_net_roots(g, roots_of)
+    objects = SdcObjects(view, lambda: GraphHierarchy(g), lambda n: str(g.nodes[n]["name"]))
+    clock_roots = _clock_net_roots(g, objects)
     name_roots: dict[str, set[str]] = defaultdict(set)
     for clock_id, nets in clock_roots.items():
         name_roots[g.nodes[clock_id]["name"]] |= nets
@@ -1940,7 +2074,10 @@ def _declared_safe_crossings(
                 if g.nodes[tgt]["kind"] is NodeKind.CLOCK:
                     (from_roots if role == "from" else to_roots).update(clock_roots.get(tgt, set()))
                 elif g.nodes[tgt]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL):
-                    false_path_roots |= roots_of(tgt)
+                    attrs = data["attrs"]
+                    false_path_roots |= objects.roots(
+                        tgt, str(attrs.get("query", "")), str(attrs.get("pattern", ""))
+                    )
             false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
     return async_pairs, false_path_pairs, false_path_roots
 
@@ -3461,7 +3598,7 @@ def cdc_report(
     groups = same_clock_groups(same_clock)
     sdc_groups = merge_sdc_same_clock(groups, graph_sdc_same_clock(g))
     view = view or clock_view(g)
-    async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(g, view.roots_of)
+    async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(g, view)
 
     def process_edges(kind: EdgeKind) -> list[tuple[str, str, float]]:
         return [

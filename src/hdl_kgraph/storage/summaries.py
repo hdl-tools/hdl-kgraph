@@ -791,7 +791,7 @@ def _rdc_keys(
         view,
         facts,
         process_resets,
-        _declared_safe_crossings(conn, view.roots_of),
+        _declared_safe_crossings(conn, view, names),
         names.qual,
         names.name,
         facts.prefetch,
@@ -864,33 +864,35 @@ def clock_view_sql(conn: sqlite3.Connection) -> clocks.AliasView:
 # cdc_suspects (the combinational-bridge logic, mirroring clocks.cdc_suspects)
 # --------------------------------------------------------------------------- #
 def _sdc_clock_roots(
-    conn: sqlite3.Connection, roots_of: Any
+    conn: sqlite3.Connection, objects: clocks.SdcObjects
 ) -> tuple[dict[str, set[str]], dict[str, str]]:
     """``(clock_id -> net alias-roots, clock_id -> name)`` from CLOCK CONSTRAINS edges
     (M10), mirroring :func:`hdl_kgraph.graph.clocks._clock_net_roots`."""
     id_roots: dict[str, set[str]] = defaultdict(set)
     id_name: dict[str, str] = {}
-    for cid, name, dst, dkind in conn.execute(
-        "SELECT e.src, sn.name, e.dst, dn.kind FROM edges e "
+    for cid, name, dst, dkind, query, pattern in conn.execute(
+        "SELECT e.src, sn.name, e.dst, dn.kind, json_extract(e.attrs, '$.query'), "
+        "json_extract(e.attrs, '$.pattern') FROM edges e "
         "JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
         "WHERE e.kind = ? AND sn.kind = ?",
         (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
     ):
         if dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
-            id_roots[cid] |= roots_of(dst)
+            id_roots[cid] |= objects.roots(dst, str(query or ""), str(pattern or ""))
             id_name[cid] = name
     return id_roots, id_name
 
 
 def _declared_safe_crossings(
-    conn: sqlite3.Connection, roots_of: Any
+    conn: sqlite3.Connection, view: clocks.AliasView, names: _Names
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
     """SDC-declared safe crossings from SQLite (M10), mirroring
     :func:`hdl_kgraph.graph.clocks._declared_safe_crossings`: ``(async clock-root
     pairs, directional false-path clock pairs, false-path net roots)``. Clock
     groups suppress both directions; a clock-to-clock ``set_false_path`` is
     directional (``-from A -to B`` declares only A→B safe)."""
-    id_roots, id_name = _sdc_clock_roots(conn, roots_of)
+    objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
+    id_roots, id_name = _sdc_clock_roots(conn, objects)
     name_roots: dict[str, set[str]] = defaultdict(set)
     for cid, roots in id_roots.items():
         name_roots[id_name[cid]] |= roots
@@ -918,15 +920,16 @@ def _declared_safe_crossings(
         elif set_type == "false_path":
             from_roots: set[str] = set()
             to_roots: set[str] = set()
-            for dst, dkind, role in conn.execute(
-                "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role') FROM edges e "
-                "JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND e.src = ?",
+            for dst, dkind, role, query, pattern in conn.execute(
+                "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
+                "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern') "
+                "FROM edges e JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND e.src = ?",
                 (EdgeKind.CONSTRAINS.value, tc_id),
             ):
                 if dkind == NodeKind.CLOCK.value:
                     (from_roots if role == "from" else to_roots).update(id_roots.get(dst, set()))
                 elif dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
-                    false_path_roots |= roots_of(dst)
+                    false_path_roots |= objects.roots(dst, str(query or ""), str(pattern or ""))
             false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
     return async_pairs, false_path_pairs, false_path_roots
 
@@ -1038,7 +1041,7 @@ def _cdc_suspects(
     contexts),
     shaped and sorted like ``clocks.cdc_suspects``. Each suspect carries
     ``declared_safe`` (SDC-suppressed crossing, M10)."""
-    async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, view.roots_of)
+    async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, view, names)
     tops = list(tops)
     facts = _SqlSyncFacts(conn)
     matched: set[tuple[str, str]] = set()

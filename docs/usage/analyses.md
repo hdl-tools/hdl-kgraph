@@ -38,6 +38,22 @@ graphml|gexf|json`).
   source, is not listed (#248, #250, counted in
   `same_clock_suppressed_count`, see below); everything else is worth
   reviewing.
+- **SDC objects reach only the instances their path names (#262).** A
+  module instantiated on several clocks is analysed once per instance path
+  (#180), so one of its nets stands for several copies. A `set_false_path`
+  endpoint (`-from [get_pins u0/src_q]`), or a clock defined on a pin
+  (`create_clock [get_pins u0/clk_b]`, and through it `set_clock_groups`
+  and clock-to-clock `set_false_path`), covers only the copies whose
+  instance path ends like the object's path (instance-name globs, from the
+  leaf up; above a copy's own path through the hierarchy): `u1`'s crossing
+  stays listed. The error is on the side of reporting too much: an object
+  that names no copy, or one copy of two in one elaboration without saying
+  which (a bare `get_nets src_q`, a `get_ports clk_i` that pass 2 matched
+  to a sub-module's port by name), or a module analysed once for an
+  instance it names and one it does not (`u3` of two same-clock
+  instances), declares nothing. A glob path (`u*/src_q`) covers every copy
+  it matches; a net with a single copy (a top-level port, a module
+  instantiated once) keeps its verdict.
 - **Each suspect is classified by its synchronizer (#190), never dropped.**
   `synchronizer` is `null` or `{kind, stages, confidence, evidence}`, and
   `unsynchronized_count` (next to `cdc_suspect_count`) counts the `null` ones

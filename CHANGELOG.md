@@ -463,6 +463,27 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **CDC: an SDC exception in one instance no longer hides every
+  instance's crossing (#262).** A `set_false_path` endpoint on a net of a
+  module analysed per instance path (#180), such as `-from [get_pins
+  u0/src_q]`, marked the net's copies in every instance declared safe,
+  including instances on other clocks. Clocks defined on a pin had the
+  same reach, so a `set_clock_groups` or clock-to-clock `set_false_path`
+  naming them covered every instance. Each SDC object now reaches only
+  the copies its instance path names (`clocks.SdcObjects`, shared by the
+  NetworkX and SQL builders and the RDC view). An object that names no
+  copy, or one of several in one elaboration without saying which,
+  declares nothing, so the crossing stays listed. Top-level nets and
+  modules instantiated once keep their verdicts. No schema or payload
+  change. The validation SoC is unchanged without constraints. With its
+  sky130 SDC added, main declared all but 4 suspects safe, and the branch
+  lists 219 / 127 (no defines / `-D SYNTHESIS`). Main took `get_ports
+  clk_i` to name `clk_i` port copies of `cdc_sync`, `cdc_reset_sync` and
+  `mem_collar`, and the SDC's untranslated `set_clock_groups` reads as
+  "all clocks asynchronous", which hid almost every crossing. Every newly
+  listed suspect is also listed without the SDC (see
+  docs/scale/benchmarks.md).
+
 - **CDC: named synchronizer flops in one `always_ff` with logic on the
   second stage (#253).** `m1 <= req_q; m2 <= m1; m3 <= m2;` in one process,
   with the capture enable an edge detect of the second stage (`en = m2 &
