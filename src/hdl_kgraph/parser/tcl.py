@@ -1474,6 +1474,9 @@ class SdcParser(_TclConstraintParser):
             return
         # -from / -to / -through object queries (and the leading multicycle value).
         endpoints: dict[str, list[str]] = {}
+        # A false path's get_clocks objects, so one that names no clock is
+        # said as such (#298); present only when some are given.
+        clock_objects: list[str] = []
         i = 1
         while i < len(words):
             word = words[i]
@@ -1482,6 +1485,8 @@ class SdcParser(_TclConstraintParser):
                 if i + 1 < len(words):
                     for query_kind, pattern in _object_patterns(words[i + 1], "ports"):
                         endpoints.setdefault(role, []).append(pattern)
+                        if query_kind == "clocks" and command == "set_false_path":
+                            clock_objects.append(pattern)
                         if edge:
                             # The one-edge objects, also listed under the role (#297).
                             endpoints.setdefault(f"{edge}_{role}", []).append(pattern)
@@ -1507,6 +1512,8 @@ class SdcParser(_TclConstraintParser):
             i += 1
         for role, names in endpoints.items():
             node.attrs[role] = names
+        if clock_objects:
+            node.attrs["clock_objects"] = sorted(set(clock_objects))
 
     def _clock_groups(self, ir: FileIR, node: Node, words: list[str], line: int) -> None:
         """Record ``set_clock_groups`` -group membership, async flag, and per-group clock refs."""

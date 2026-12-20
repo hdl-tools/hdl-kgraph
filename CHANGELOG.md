@@ -625,6 +625,22 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **SDC object names: character classes and undefined clocks (#298).** A
+  `get_ports` pattern drops a trailing bracket only when it is a bus bit
+  select (`[3]`, `[*]`, `[7:0]`, repeated); any other bracket is a glob
+  character class, so `[get_ports {x[ab]}]` matches `xa` / `xb` instead
+  of being read as the port `x` (#281 dropped every trailing bracket).
+  `get_pins` / `get_nets` leaves, black-box pin leaves and `[cdc] static`
+  patterns follow the same rule (they used to cut at the first `[`). A
+  `set_false_path` `get_clocks` object that names no clock is still a
+  `set_false_path` entry of `unmatched_names`, now with `query: "clocks"`
+  (last, present only then), and its warning says it `names no clock`
+  instead of `matches no net`. Pass 1 records a false path's `get_clocks`
+  patterns in a new `clock_objects` attr, present only when given; an
+  older IR blob lacks it and words the miss as before. Both builders; no
+  schema or IR-codec bump. On the validation SoC every payload and every
+  CONSTRAINS edge is main's.
+
 - **SDC: a one-edge `set_false_path` object waives nothing alone (#297).**
   `-rise_to` / `-fall_to` / `-rise_from` / `-fall_from` objects were read
   as full endpoint false paths, though each covers one edge, and

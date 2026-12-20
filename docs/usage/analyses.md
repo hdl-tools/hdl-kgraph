@@ -720,7 +720,16 @@ graphml|gexf|json`).
   are not checked here). A `get_ports` pattern with a trailing bus bit
   select (`[get_ports {sw[*]}]`, `[get_ports led[3]]`, as a Vivado XDC
   names the bits of a bus) names the bus port, as `get_pins` / `get_nets`
-  already dropped the bit select. A
+  already dropped the bit select. Only a bit select is dropped (#298): a
+  trailing `[N]`, `[*]` or `[N:M]` range (repeated, as `mem[1][2]`);
+  any other bracket is a glob character class, so `[get_ports {x[ab]}]`
+  matches the ports `xa` / `xb`, not `x`, and `[get_pins {u/x[ab]}]` the
+  leaves `xa` / `xb` (the `[cdc] static` patterns read their leaf the
+  same way). A `get_clocks` object of a `set_false_path` that names no
+  clock is a `set_false_path` entry with `query: "clocks"`, last, and the
+  warning says so: `SDC set_false_path object 'nosuch' (c.sdc:3) names no
+  clock; it waives nothing` (#298; `query cdc` adds `get_clocks names no
+  clock` to it). A
   constraint file may also belong to a top other than the configured
   one (a board wrapper's XDC next to `top = ["soc"]`): an SDC clock's
   bare object counts on a unit nothing instantiates too, so

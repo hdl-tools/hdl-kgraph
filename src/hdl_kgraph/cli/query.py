@@ -228,6 +228,12 @@ def _cdc_unmatched_note(payload: dict) -> str:
             else label.get(r["source"], r["source"])
         )
         + (f", {r['file']}:{r['line']}" if r.get("file") else "")
+        # A false path's get_clocks object names no clock, not a net (#298).
+        + (
+            ", get_clocks names no clock"
+            if r["source"] == "set_false_path" and r.get("query") == "clocks"
+            else ""
+        )
         + (", declared only outside the top-level units" if r.get("declared_in") else "")
         + ")"
         for r in rows
