@@ -138,6 +138,12 @@ you edited:
   edit that gives the process a single net makes the command decided (the
   crossing is waived and the entry goes away), and the reverse edit brings
   the entry back.
+- **`-through` nets on the combinational path (#327).** Whether a
+  `-through` net is on every combinational path from the launching flop
+  to the crossing net depends on the RTL: an HDL edit that routes the
+  crossing net's logic through the net waives the crossing, one that
+  bypasses it lists the crossing again, and one that adds a second path
+  around it makes the command a `sdc_undecided_false_path` entry.
 
 A `[cdc] static`, `same_clock` or `async_groups` change with no file edit
 re-runs only the summaries, from the database (see

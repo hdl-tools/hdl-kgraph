@@ -256,6 +256,13 @@ _FIXTURE_SETS = [
     ["sdc_port_endpoint/ports.sv", "sdc_port_endpoint/ports.sdc"],
     ["sdc_port_endpoint/rdc.sv", "sdc_port_endpoint/rdc.sdc"],
     ["sdc_port_endpoint/hier.sv", "sdc_port_endpoint/hier.sdc"],
+    # #327: a -through net on the combinational path between the launching
+    # flop and the crossing net: waived, undecided on a reconvergent path,
+    # inside an instance, and a reset tree (RDC).
+    ["sdc_through_comb/chain.sv", "sdc_through_comb/chain.sdc"],
+    ["sdc_through_comb/reconv.sv", "sdc_through_comb/reconv.sdc"],
+    ["sdc_through_comb/hier.sv", "sdc_through_comb/hier.sdc"],
+    ["sdc_through_comb/rdc.sv", "sdc_through_comb/rdc.sdc"],
     # #307: the half false path warning (sdc_half_false_path entries) is
     # said after linking: completed across SDC files, by another name for
     # the same net, or said when left alone.

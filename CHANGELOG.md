@@ -758,6 +758,30 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `set_false_path -through` net between the launching flop and the
+  crossing net matches the crossing (#327).** Since #314, a `-through`
+  net was matched only against the crossing net and the net the launching
+  register drives, so with `assign m1 = ~a_q; assign m2 = m1 ^ d;` and
+  `m2` captured on another clock, `-from [get_clocks a] -through
+  [get_nets m1] -to [get_clocks b]` and a lone `-through [get_nets m1]`
+  waived nothing and said nothing: the crossing stayed listed as if the
+  constraint had not been written. The crossing's combinational paths
+  (the nets continuous assigns and combinational `always` blocks read into
+  what they drive, from the launching register's nets to the crossing
+  net) are now followed: a `-through` option matches when every path
+  passes through its nets, and when only some do (a reconvergent path),
+  or the walk stops at its bound (4 096 read edges per crossing, taken
+  only when some false path names a `-through` net), the crossing stays
+  listed and the command is a `sdc_undecided_false_path` entry, with the
+  warning. A lone `-through` on the launching register's net now covers
+  the crossings past it too. A net that feeds the logic from outside, or
+  is on no path, still matches nothing; `-through` on the crossing net is
+  unchanged. CDC and RDC (a reset tree), NetworkX, stored and SQL alike.
+  The undecided warning and `query cdc` note now read "set_false_path
+  command(s) the graph cannot match to a crossing", with the `-through`
+  reason added, since a lone `-through` can be undecided too. No schema
+  bump; no SoC payload changes.
+
 - **A joint `set_false_path -to [get_ports X]` no longer waives the
   crossing into the flop that drives `X` (#324).** Since #314, a false path
   with several options read a `-to` port's net as "a net the capturing

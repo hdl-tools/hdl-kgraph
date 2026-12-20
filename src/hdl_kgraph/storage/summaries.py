@@ -1693,7 +1693,14 @@ def _cdc_suspects(
         unsynchronized = synchronizers.counts_unsynchronized(row[1], row[3])
         ends = (
             clocks.crossing_ends(
-                index, sig, root, reader_root, driver, (proc,), (proc, view.find(sig)) in resets
+                index,
+                sig,
+                root,
+                reader_root,
+                driver,
+                (proc,),
+                (proc, view.find(sig)) in resets,
+                safe.paths.through,
             )
             if joint
             else None

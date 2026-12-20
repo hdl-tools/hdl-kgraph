@@ -3614,6 +3614,62 @@ def test_incremental_matches_full_port_endpoint(
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #327: a -through net on the combinational path into the crossing ---------
+
+
+def _edit_through_off_path(p: Path) -> None:
+    # m2 no longer reads m1: the path from a_q skips it, m2 is listed.
+    _replace(p, "chain.sv", "assign m2 = m1 ^ d;", "assign m2 = a_q ^ d;")
+
+
+def _edit_through_reconverge(p: Path) -> None:
+    # m2 reads a_q beside m1: only one path passes m1, m2 is undecided.
+    _replace(p, "chain.sv", "assign m2 = m1 ^ d;", "assign m2 = m1 ^ a_q;")
+
+
+def _edit_through_on_path(p: Path) -> None:
+    # c2 now reads m1: its only path from a_q passes m1, c2 is waived.
+    _replace(p, "chain.sv", "c2 = c1 | d;", "c2 = m1 | d;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "undecided"),
+    [
+        (_edit_through_off_path, {"c2", "m2"}, 0),
+        (_edit_through_reconverge, {"c2", "m2"}, 1),
+        (_edit_through_on_path, set(), 0),
+        (_edit_unrelated, {"c2"}, 0),
+    ],
+    ids=["off-path", "reconverge", "on-path", "unrelated"],
+)
+def test_incremental_matches_full_through_comb(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[str],
+    undecided: int,
+) -> None:
+    src = fixtures_dir / "sdc_through_comb"
+    shutil.copy(src / "chain.sv", tmp_path / "chain.sv")
+    shutil.copy(src / "chain.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    before = json.loads(_clock_summary(tmp_path) or "{}")
+    assert {s["signal_name"] for s in before["cdc_suspects"] if not s.get("declared_safe")} == {
+        "c2"
+    }
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        s["signal_name"] for s in payload["cdc_suspects"] if not s.get("declared_safe")
+    } == listed
+    names = payload.get("unmatched_names", [])
+    assert sum(r["source"] == "sdc_undecided_false_path" for r in names) == undecided
+
+
 # -- #322: unmatched_names source order with undecided false paths -------------
 
 

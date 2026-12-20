@@ -51,6 +51,7 @@ constraint has one of four effects on a crossing:
 | `set_false_path` naming only clocks: `-from` and `-to`, or one side only (the other side is every SDC clock) | declared_async, as clock groups | [clock groups](#sdc-async-groups) |
 | `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `get_pins a_q_reg/D`) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
+| `set_false_path -through` a net on the combinational path (assigns, combinational `always`) from the launching flop to the crossing net, in one option or several | suppress when every path from the launching flop passes through the option's nets; when only some do, or the path cannot be followed, the crossing stays listed and the command is a `sdc_undecided_false_path` entry | [false paths](#sdc-async-groups) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
 | `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
 | `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
@@ -78,7 +79,7 @@ matched, take their place in this order too (#322):
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
-| `sdc_undecided_false_path` | A false path with several options that the graph cannot match to a crossing, which stays listed | `name`, `file`, `line` |
+| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, or a `-through` net on only some of the combinational paths into the crossing (#327) | `name`, `file`, `line` |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 
 A bare name that matches nets only outside the top-level units also
@@ -152,9 +153,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   and include a net reads them together (#314): `-from A -through N -to B`
   waives a crossing only when its launch matches `-from` (the launch
   clock, or the net its launching register drives), its net matches every
-  `-through` option (the crossing net or the launching register's net; the
-  objects of one option are alternatives, and repeated `-through` options
-  must all match) and its capture matches `-to` (the capture clock, or a
+  `-through` option (the crossing net, the launching register's net, or a
+  net on the combinational path between them, #327 below; the objects of
+  one option are alternatives, and repeated `-through` options must all
+  match) and its capture matches `-to` (the capture clock, or a
   net its capturing register drives); an absent option matches anything.
   A `-to` port (`get_ports`, or a bare name, which is read as one) is a
   path endpoint of its own, not a name for the flop behind it (#324): the
@@ -173,7 +175,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   b]` only its crossing into `b`, and `-from [get_ports d] -to [get_nets
   a_q]` (the path into `a_q`) none out of `a_q`. A false path naming a net
   in one option only (`-to [get_nets x]`, `-through {x y}`) still waives
-  every crossing on it, and one naming only clocks is a clock-level
+  every crossing on it (a lone `-through` also those past it, #327
+  below), and one naming only clocks is a clock-level
   declaration as above; one mixing clocks and a net is not. A clock
   false path with clocks on one side only (#315) covers every clock on
   the other: `-from [get_clocks a]` reads as `-from [get_clocks a] -to
@@ -186,15 +189,42 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   command naming anything else on the other side (a `-through`, a `-to`
   cell) is not one-sided. Halves and
   one-edge objects combine per crossing, across commands of either kind.
+  A `-through` net may also lie on the combinational path from the
+  launching register to the crossing net (#327): with `assign m1 = ~a_q;
+  assign m2 = m1 ^ d;` and `m2` captured on clock `b`, `-from
+  [get_clocks a] -through [get_nets m1] -to [get_clocks b]` and a lone
+  `-through [get_nets m1]` both waive the crossing on `m2`. The paths are
+  the nets each combinational process (a continuous assign, a
+  combinational `always`) reads into the net it drives, followed back from
+  the crossing net to the launching register's nets, stopping at clocked
+  processes; a combinational `always` that drives several nets is read as
+  feeding each of them from all it reads. The option matches when every
+  path from the launching register passes through one of its nets (`-through
+  [get_nets {p1 p2}]` covers `assign m = p1 | p2;` with both `p1` and `p2`
+  driven from `a_q`); when only some do (`-through [get_nets p1]` alone),
+  the crossing stays listed as undecided, below. A net that feeds the
+  same logic from outside (`d` above) or is on no path into the crossing
+  matches nothing, as before. The walk is bounded: it examines at most
+  4 096 read edges per crossing, and only when some false path names a
+  `-through` net; past the bound the paths are not known, and a
+  `-through` false path whose other options match is undecided. A lone
+  `-through` on the launching register's net (`-through [get_nets a_q]`)
+  now covers the crossings past it too, as every path out of `a_q` passes
+  `a_q`. In the RDC view the crossing net is the reset at the flops, so a
+  `-through` on a reset tree's combinational nets is read the same way.
   When the graph cannot tell whether a crossing matches (its capturing
   register process drives several nets and `-to` names only some of
-  them; likewise a `-from` net of a launching process), the crossing stays
-  listed and the command is a `sdc_undecided_false_path` entry of
-  `unmatched_names` (`name` the command's objects, `file`, `line`; last in
-  the source order), with the warning `c.sdc: 1 set_false_path
-  command(s) with several -from/-through/-to options the graph cannot
-  match together (line 3): a -from or -to net is one of several nets its
-  register process drives, so the crossings they may waive stay listed`.
+  them; likewise a `-from` net of a launching process; or a `-through` net
+  on only some of the combinational paths into the crossing, #327), the
+  crossing stays listed and the command is a `sdc_undecided_false_path`
+  entry of `unmatched_names` (`name` the command's objects, `file`,
+  `line`; last in the source order), with the warning `c.sdc: 1
+  set_false_path command(s) the graph cannot match to a crossing (line
+  3): a -from or -to net is one of several nets its register process
+  drives, or a -through net is on only some of the combinational paths
+  into the crossing net, so the crossings they may waive stay listed`.
+  Two lone `-through` commands that each cover some of the paths are each
+  said, and the crossing stays listed: they are not combined.
   A `-from` / `-to` object may name a flop by its synthesized register
   name (#316), as Vivado and Design Compiler name an inferred flop:
   `get_cells a_q_reg` (a bus bit `a_q_reg[3]` or `a_q_reg[*]` names the
