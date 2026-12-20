@@ -205,6 +205,11 @@ _FIXTURE_SETS = [
     ["sdc_wider_guards/wtop.sv", "sdc_wider_guards/pins.sdc"],
     ["sdc_wider_guards/wtop.sv", "sdc_wider_guards/or.sdc"],
     ["sdc_wider_guards/wtop.sv", "sdc_wider_guards/chunk.sdc"],
+    # #304: foreach loops over get_* -quiet NAME as existence guards, and a
+    # list built in them read per chunk.
+    ["sdc_foreach_guards/ftop.sv", "sdc_foreach_guards/loop.sdc"],
+    ["sdc_foreach_guards/ftop.sv", "sdc_foreach_guards/list.sdc"],
+    ["sdc_foreach_guards/ftop.sv", "sdc_foreach_guards/missing.sdc"],
     # #276: unsynchronized crossings between asynchronous clock groups stay
     # listed (`declared_async`), CDC and RDC.
     ["async_groups/async_groups.sv", "async_groups/async_groups.sdc"],
