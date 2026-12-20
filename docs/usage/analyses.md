@@ -392,6 +392,27 @@ graphml|gexf|json`).
   separate file: its arguments stay reads, as before), a `pkg::f()` or
   `obj.f()` call, pull gates (`pullup`/`pulldown` drive a constant), and
   user-defined primitives.
+- **A synchronizer written inside a task (#272).** In an edge-sensitive
+  process, a call to a task declared in the same file (in the module, a
+  package or `$unit`) is read as if the task's body were written at the
+  call, each formal renamed to the net bound to it, under #261's
+  statement-order rules: `task sync2(); m1 <= a; m2 <= m1; endtask` and
+  `task sync2(); m2 = m1; m1 = a; endtask` called from `always @(posedge
+  clk_b)` are `n_flop/2`, `m1 = a; m2 = m1;` in a task is one flop, and
+  `task cp(); m1 = a; endtask` then `m2 <= m1;` is one flop. A condition
+  inside the task is a condition of the caller. The call is inlined only
+  when that renaming is exactly the task's copy-in/copy-out: every argument
+  is a bare net (no select, operator or default), an `input` formal is never
+  assigned, an `output` one is assigned with `=` only and never read, an
+  `inout` / `ref` one with `=` only, a net bound to a formal the body writes
+  is named no other way, the task's own locals carry no value, and a
+  package or `$unit` task touches only its formals. Not inlined — the call
+  keeps the conservative `logic` facts above, so a synchronizer behind it
+  stays `logic_in_chain`: a body with a timing control (`#`, `@`), `wait`,
+  `return` / `disable`, an event trigger or a call of its own (so no
+  recursion), a task declared in another file, a `pkg::t()` or `obj.t()`
+  call, and any call from a combinational process. A function call is
+  logic, as before (`m1 = id(a); m2 <= m1;` stays `logic_in_chain`).
 - **A clock gated from one source clock is in that clock's domain (#216).**
   Logic between a gated clock and its own source runs on the same clock edge,
   so it is not a crossing. The evidence is structural, never a name: a clock

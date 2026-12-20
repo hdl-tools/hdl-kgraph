@@ -480,6 +480,31 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **CDC/RDC: a synchronizer written inside a task is recognized (#272).**
+  A clocked process calling `task sync2(); m1 <= a; m2 <= m1; endtask` (or
+  the reverse blocking order `m2 = m1; m1 = a;`) was always reported as
+  `logic_in_chain`, since a task call's outputs were taken as logic of
+  everything the task reads. The SystemVerilog parser now walks a call
+  from an edge-sensitive process to a task declared in the same file (the
+  module, a package or `$unit`) as if the body were written at the call,
+  each formal renamed to the net bound to it, with #261's statement-order
+  rules, so both are `n_flop/2`, and a reset synchronizer in a task is no
+  RDC. One blocking stage in a task (`m1 = a; m2 = m1;`, or `cp()` setting
+  `m1 = a` before `m2 <= m1`) stays `logic_in_chain`, as does a function
+  call. A call is inlined only where the renaming is exact (bare-net
+  arguments, no default, inputs never assigned, outputs only with `=` and
+  never read, no aliasing, locals that carry no value); a body with a
+  timing control, `wait`, `return` / `disable`, an event trigger or a call
+  of its own (so recursion), a task from another file and any call from a
+  combinational process keep the conservative facts. Only the values of
+  the `PROCESS` attrs `assigns`, `cond_reads` and `blocking` change; no
+  schema or IR-codec bump (re-parse to pick it up). Shared by the NetworkX
+  and SQL builders. On the validation SoC no task is inlined (its five
+  tasks are testbench tasks with timing controls, value-carrying locals or
+  function calls), so the payload is byte-identical to main's (1 191
+  suspects, 312 unsynchronized, 15 RDC; 771, 212 and 15 with `-D
+  SYNTHESIS`).
+
 - **CDC: an SDC exception in one instance no longer hides every
   instance's crossing (#262).** A `set_false_path` endpoint on a net of a
   module analysed per instance path (#180), such as `-from [get_pins

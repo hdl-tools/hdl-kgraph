@@ -1719,6 +1719,28 @@ Per task, median of 4 repetitions:
   among the 50 listed entries in both modes, and `soft_rst_q` stays in the
   RDC list.
 
+  **Synchronizers written inside tasks (#272).** Same build and
+  benchmark; "main" is c2e5cb2 (#262, #261 merged). Edge-sensitive
+  processes now read a call to a task declared in the same file as the
+  task's body written in place. The corpus (with `pnr/`, `micro_p/`,
+  `sim/` and `slpp_all/` excluded) declares five tasks, all in testbench
+  files, and none is inlined: `sram_fi_core`'s `wr` has locals that carry
+  values and calls a function, and the GLS checkers' `apb_wr` / `apb_rd`
+  wait on clock edges. No process's `assigns`, `cond_reads` or `blocking`
+  changes (1 994 processes with no defines, 1 975 with `-D SYNTHESIS`),
+  so the stored payload is byte-for-byte main's in both modes:
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same |
+  | clock-domains row, graph tokens (grep 22 160) | 19 496 · 18 649 | same |
+
+  `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are
+  among the 50 listed entries in both modes, and `soft_rst_q` stays in the
+  RDC list.
+
   **Warnings that never reached the user (#264).** Same build and
   benchmark; "main" is c0fc20e. The build's constraints are the Nexys
   Video XDCs: `nexys_video.xdc` (one `create_clock` on `[get_ports clk]`,

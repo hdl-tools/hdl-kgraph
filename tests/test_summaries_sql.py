@@ -268,6 +268,10 @@ _FIXTURE_SETS = [
     # handshake request), next to the nonblocking edge-detect chains.
     ["blocking_sync/blocking_data.sv", "blocking_sync/blocking_reset.sv"],
     ["blocking_sync/blocking_handshake.sv", "edge_detect/edge_single_block.sv"],
+    # #272: synchronizers written inside tasks (data, resets), next to the
+    # #261 blocking-assignment rows they mirror.
+    ["task_sync/task_sync.sv", "task_sync/task_sync_reset.sv"],
+    ["task_sync/task_sync.sv", "blocking_sync/blocking_data.sv"],
 ]
 
 
