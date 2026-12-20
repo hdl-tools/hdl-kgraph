@@ -1416,6 +1416,59 @@ def test_incremental_matches_full_case_analysis(
     assert payload.get("static_suppressed_count", 0) == hidden
 
 
+# -- #236: a mux with a tied select, on update as on build ----------------------
+
+
+def _edit_tie_to_1(p: Path) -> None:
+    _replace(p, "c.sdc", "set_case_analysis 0", "set_case_analysis 1")
+
+
+def _edit_mux_select(p: Path) -> None:
+    # The ?: mux no longer selects on the tied bit: both operands are read.
+    _replace(
+        p, "top.sv", "assign y = scan_mode ? scan_d : func_d;", "assign y = e ? scan_d : func_d;"
+    )
+
+
+def _edit_dft_in_its_own_file(p: Path) -> None:
+    # The DFT block moves to a file of its own: the facts of the muxes in
+    # top.sv are reused as they were.
+    text = (p / "top.sv").read_text()
+    head, sep, rest = text.partition("module tm_top")
+    (p / "dft.sv").write_text(head)
+    (p / "top.sv").write_text(sep + rest)
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "hidden"),
+    [
+        (_edit_tie_to_1, {"y", "z", "t", "w", "rst_n"}, 3),
+        (_edit_mux_select, {"y", "z", "t"}, 4),
+        (_edit_drop_case_sdc, {"y", "z", "t", "w", "rst_n"}, 0),
+        (_edit_dft_in_its_own_file, {"y", "z", "t"}, 5),
+        (_edit_unrelated, {"y", "z", "t"}, 5),
+    ],
+    ids=["tie-to-1", "mux-select", "drop-sdc", "dft-own-file", "unrelated"],
+)
+def test_incremental_matches_full_tied_mux(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], listed: set, hidden: int
+) -> None:
+    """#236: update == build while edits move what the tied select hides."""
+    src = fixtures_dir / "tied_mux"
+    shutil.copy(src / "tied_mux.sv", tmp_path / "top.sv")
+    shutil.copy(src / "tied_mux.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert json.loads(_clock_summary(tmp_path) or "{}")["static_suppressed_count"] == 5
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {e["signal_name"] for e in payload["cdc_suspects"]} == listed
+    assert payload.get("static_suppressed_count", 0) == hidden
+
+
 # -- #225: reset-domain crossings, on update as on build -----------------------
 
 

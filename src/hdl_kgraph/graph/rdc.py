@@ -52,17 +52,19 @@ asynchronous reset rather than per flop, and never counts in
   scan-mode register behind every DFT reset mux) is listed once with all its
   sources, however many instance paths it occurs in.
 
+  The walk also skips what a tied select does not pick (#236): the other
+  operand of a ``?:``, the arms of an ``if``/``case`` it does not take, the
+  rest of an AND it makes 0 (:func:`hdl_kgraph.graph.clocks.tied_drops`).
+
 Not modelled: synchronous resets (a reset read as data is the CDC report's),
 multi-clock (ambiguous, #212) launchers or flops, ``set_clock_groups`` /
-``set_false_path``, evaluating a mux with a tied select (a tied select stops
-the walk; the mux's data inputs are still followed), and the `` `ifdef``
-alternative marking of #193.
+``set_false_path``, and the `` `ifdef`` alternative marking of #193.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Container, Iterable
+from collections.abc import Callable, Container, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -146,7 +148,10 @@ def rdc_index(
 
 
 def reset_sources(
-    index: clocks.CdcIndex, reset: str, tied: Container[str] = ()
+    index: clocks.CdcIndex,
+    reset: str,
+    tied: Container[str] = (),
+    drops: Mapping[str, Container[str]] | None = None,
 ) -> dict[str, tuple[int, str]]:
     """The registers driving *reset* (a net root) through combinational
     logic of any depth: register -> (depth, first process from the reset).
@@ -154,8 +159,12 @@ def reset_sources(
     A breadth-first walk back from the reset through its drivers; a
     clocked process (multi-clock ones included) ends it, and so does a net
     an SDC ``set_case_analysis`` ties (*tied*, alias roots, #222): a
-    constant launches nothing. Per register the shallowest path is kept,
-    then the smallest first process: order-free."""
+    constant launches nothing. Nor does the walk follow what a tied select
+    does not pick (*drops*: process -> net roots, :func:`clocks.tied_drops`,
+    #236): a DFT reset mux whose scan-mode select is tied to 0 is followed
+    through its functional reset only. Per register the shallowest path is
+    kept, then the smallest first process: order-free."""
+    drops = drops or {}
     clocked = index.proc_domain.keys() | index.ambiguous
     best: dict[str, tuple[int, str]] = {}
     seen: dict[str, str] = {reset: ""}
@@ -173,7 +182,10 @@ def reset_sources(
                         best[proc] = (depth, via)
                     continue
                 first = via or proc
+                gone = drops.get(proc, ())
                 for root, _conf, _sig in index.reads.get(proc, ()):
+                    if root in gone:
+                        continue
                     if root not in seen and (root not in nxt or first < nxt[root]):
                         nxt[root] = first
         seen.update(nxt)
@@ -189,7 +201,7 @@ def rdc_crossings(
     facts: synchronizers.Facts,
     prefetch: Callable[[set[str]], None] = lambda _ids: None,
     tops_of: Callable[[str], frozenset[str]] | None = None,
-    static_nets: Iterable[str] = (),
+    static_nets: Iterable[str] | Mapping[str, str] = (),
 ) -> list[RdcCrossing]:
     """Every reset-domain crossing (see the module docstring), one per
     (reset, launching register, reset domain), sorted by ids.
@@ -201,7 +213,9 @@ def rdc_crossings(
     the top-level units elaborating it, :func:`clocks.elaboration_tops`)
     keeps a launcher and a flop apart unless some top holds both.
     *static_nets* are the nets SDC case analysis ties (#222), real ids: the
-    walk back from a reset stops at them (:func:`reset_sources`)."""
+    walk back from a reset stops at them (:func:`reset_sources`). When it maps
+    each net to its tied value (:attr:`clocks.CdcIndex.static_values`, #236),
+    the walk also skips what a tied select does not pick."""
     base = clocks.base_id
     # (reset root, domain root) -> the flops it resets asynchronously.
     groups: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -213,7 +227,11 @@ def rdc_crossings(
     for (reset, domain), flops in groups.items():
         by_reset[reset][domain] = flops
     tied: set[str] = set().union(*(view.roots_of(n) for n in sorted(set(static_nets))))
-    sources = {reset: reset_sources(index, reset, tied) for reset in sorted(by_reset)}
+    drops: dict[str, set[str]] = {}
+    if isinstance(static_nets, Mapping) and any(static_nets.values()):
+        values = clocks.tied_values(view, static_nets)
+        drops = clocks.tied_drops(index.reads, index.readers, values, facts)
+    sources = {reset: reset_sources(index, reset, tied, drops) for reset in sorted(by_reset)}
     # Only the (reset, domain) pairs some crossing may involve need the
     # synchronizer recognition: a launcher's own pair, a crossing's flops.
     candidates: dict[str, set[str]] = {}
@@ -434,10 +452,10 @@ def graph_rdc_keys(
     g: Any,
     qual_of: Callable[[str], str],
     name_of: Callable[[str], str],
-    static_nets: list[str] | None = None,
+    static_nets: Iterable[str] | Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The RDC payload keys over a materialised graph (the NetworkX oracle);
-    *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_nets`)."""
+    *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_values`)."""
     from hdl_kgraph.schema import EdgeKind, NodeKind
 
     def edges(kind: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:

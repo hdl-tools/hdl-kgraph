@@ -11,6 +11,23 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Case analysis evaluates muxes with a tied select (#236).** A `?:` mux
+  whose select SDC `set_case_analysis` (or `[cdc] static`) ties used to
+  pass both data inputs' domains on. The SV parser now records, per
+  process, what a select tied to 0 or 1 does not pick (`select_drops`): the
+  other operand of a `?:`, the `if`/`else if` arms and `case` items it does
+  not take, the rest of an `&`/`&&` chain it makes 0 or an `||` chain it
+  makes 1, and of an `and`/`nand`/`or`/`nor` primitive. Under the ties the
+  CDC bridge and the RDC walk drop those reads, so
+  `assign y = scan_mode ? scan_d : func_d;` with `scan_mode` tied to 0
+  passes only `func_d`'s domain. What that hides is counted in
+  `static_suppressed_count` / `rdc_static_suppressed_count`, and the counts
+  still add up to the untied run. On the validation SoC the scan-mode tie
+  alone now evaluates the DFT reset and clock muxes: 1 035 suspects instead
+  of 1 175 (645 instead of 755 with `-D SYNTHESIS`), the `jtag_tap` share
+  29 instead of 141 (13 instead of 101), and the RDC list 9 entries with
+  101 hidden crossings. Without a tie the payload is unchanged. No schema
+  or IR-codec bump.
 - **`[cdc] static` config list for quasi-static nets (#237).** A design
   without SDC, or whose SDC lacks the DFT ties, no longer needs a `.sdc`
   file added to the corpus to get #222's case analysis: `hdl-kgraph.toml`

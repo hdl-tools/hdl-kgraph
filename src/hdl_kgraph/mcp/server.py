@@ -360,7 +360,8 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         `static_nets`, present only when an SDC `set_case_analysis 0|1` or
         the `[cdc] static` config list ties some net (a DFT scan-mode
         control), names the tied nets: they hand no
-        domain on through logic. `static_suppressed_count`, present only when
+        domain on through logic, and a `?:` / `if` / `case` / AND they select
+        passes only the operand their value picks. `static_suppressed_count`, present only when
         above 0, counts the crossings NOT listed for that (per instance path,
         like `cdc_suspect_count`); `static_suppressed` names the nets they are
         on. A flop reading a tied net itself is still listed.
@@ -378,8 +379,8 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         `flop_count`, `depth` and `via` (the process driving the reset). At
         most 20 are listed (`rdc_crossings_truncated`,
         `rdc_crossings_omitted` per reason). A case-analysis tie stops the
-        walk back from a reset; `rdc_static_suppressed_count` counts what
-        that hides.
+        walk back from a reset, which skips the operand a tied select does
+        not pick; `rdc_static_suppressed_count` counts what that hides.
 
         Entries are grouped. A `domains` entry is one clock net
         declaration; the copies of it inside a per-instance module are counted

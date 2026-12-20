@@ -305,6 +305,9 @@ class ProcFacts:
     #: Declared in an `` `ifdef `` alternative that both-branches mode kept
     #: (``attrs["conditional"]``, #193); see :func:`branch_alternatives`.
     conditional: bool = False
+    #: ``(select, value, names)``: the names the process no longer reads when
+    #: the net *select* is tied to *value* (``attrs["select_drops"]``, #236).
+    select_drops: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -327,6 +330,10 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         assigns=assigns,
         cond_reads=frozenset(attrs.get("cond_reads") or ()),
         conditional=bool(attrs.get("conditional")),
+        select_drops=tuple(
+            (str(sel), str(value), tuple(str(n) for n in names))
+            for sel, value, names in attrs.get("select_drops") or ()
+        ),
     )
 
 
