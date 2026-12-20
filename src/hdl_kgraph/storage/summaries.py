@@ -1261,7 +1261,12 @@ def _cdc_suspects(
     for row in zip(raw, syncs, unsyncs, branches, strict=True):
         sig, _driver, root, _proc, reader_root, _conf = row[0]
         verdict = clocks.sdc_verdict(
-            safe, sig, root, reader_root, synchronizers.is_unsynchronized(row[1]), async_groups
+            safe,
+            sig,
+            root,
+            reader_root,
+            synchronizers.counts_unsynchronized(row[1], row[3]),
+            async_groups,
         )
         if not verdict[0] and clocks.one_clock(classes, root, reader_root):
             index.same_clock.append(row[0])

@@ -1617,7 +1617,9 @@ def _edit_sr_resync(p: Path) -> None:
 
 
 def _edit_sr_sdc(p: Path) -> None:
-    # Declare clk_a / clk_b asynchronous: both sync-reset crossings suppressed.
+    # Declare clk_a / clk_b asynchronous: with `[cdc] async_groups = "all"`
+    # both sync-reset crossings are suppressed; by default (#276) they stay
+    # listed, marked `declared_async`.
     (p / "c.sdc").write_text(
         "create_clock -name clk_a -period 10 [get_ports clk_a]\n"
         "create_clock -name clk_b -period 7 [get_ports clk_b]\n"
@@ -1626,15 +1628,17 @@ def _edit_sr_sdc(p: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("edit", "launchers", "suppressed"),
+    ("edit", "launchers", "suppressed", "async_groups", "declared"),
     [
-        (_edit_sr_shallow, {"sr_d3", "mc_flop", "mc_launch"}, 0),
-        (_edit_sr_resync, {"sr_d2", "mc_flop", "mc_launch"}, 0),
+        (_edit_sr_shallow, {"sr_d3", "mc_flop", "mc_launch"}, 0, "synchronized", 0),
+        (_edit_sr_resync, {"sr_d2", "mc_flop", "mc_launch"}, 0, "synchronized", 0),
         # sr_d2, sr_d3 and the clk_a -> clk_b halves of mc_launch and mc_flop.
-        (_edit_sr_sdc, {"mc_flop", "mc_launch"}, 4),
-        (_edit_unrelated, {"sr_d2", "sr_d3", "mc_flop", "mc_launch"}, 0),
+        (_edit_sr_sdc, {"mc_flop", "mc_launch"}, 4, "all", 0),
+        # #276: the same crossings stay listed, marked `declared_async`.
+        (_edit_sr_sdc, {"sr_d2", "sr_d3", "mc_flop", "mc_launch"}, 0, "synchronized", 4),
+        (_edit_unrelated, {"sr_d2", "sr_d3", "mc_flop", "mc_launch"}, 0, "synchronized", 0),
     ],
-    ids=["shallower", "resync", "sdc-groups", "unrelated"],
+    ids=["shallower", "resync", "sdc-groups-all", "sdc-groups", "unrelated"],
 )
 def test_incremental_matches_full_sync_resets(
     tmp_path: Path,
@@ -1642,20 +1646,26 @@ def test_incremental_matches_full_sync_resets(
     edit: Callable[[Path], None],
     launchers: set[str],
     suppressed: int,
+    async_groups: str,
+    declared: int,
 ) -> None:
     shutil.copy(fixtures_dir / "rdc_sync" / "sync_reset.sv", tmp_path / "sr.sv")
     shutil.copy(fixtures_dir / "rdc_sync" / "multi_clock.sv", tmp_path / "mc.sv")
-    run_build(tmp_path)
+    run_build(tmp_path, options=BuildOptions(async_groups=async_groups))
     edit(tmp_path)
-    _update(tmp_path)
+    run_update(
+        tmp_path, options=BuildOptions(async_groups=async_groups, bounded_link=_BOUNDED_LINK)
+    )
     incremental = _clock_summary(tmp_path)
-    run_build(tmp_path)
+    run_build(tmp_path, options=BuildOptions(async_groups=async_groups))
     assert incremental == _clock_summary(tmp_path)
     payload = json.loads(incremental or "{}")
     entries = payload.get("rdc_crossings", [])
     assert {n.split(".")[0] for e in entries for n in e["launchers"]} == launchers
     assert payload.get("rdc_suppressed_count", 0) == suppressed
-    assert payload["rdc_ambiguous_count"] == 2
+    assert payload["rdc_ambiguous_count"] == 2 + (declared and 2)
+    marked = [e for e in entries if e.get("declared_async")]
+    assert sum(e["launcher_count"] for e in marked) == declared
 
 
 # -- #252: a reset synchronizer renamed by a plain assign, on update ----------
@@ -2480,8 +2490,14 @@ def test_incremental_matches_full_unmatched_names(
 
 
 def _listed_pairs(root: Path) -> list[str]:
+    """The listed crossings no SDC declaration covers (#276: the clock
+    groups' own are listed too, flagged `declared_async`)."""
     entries = json.loads(_clock_summary(root) or "{}").get("cdc_suspects", [])
-    return sorted(f"{e['driver_domain']} -> {e['reader_domain']}" for e in entries)
+    return sorted(
+        f"{e['driver_domain']} -> {e['reader_domain']}"
+        for e in entries
+        if not e.get("declared_async")
+    )
 
 
 def _edit_expand_unknown(p: Path) -> None:
@@ -2520,3 +2536,49 @@ def test_incremental_matches_full_sdc_tcl_expansion(
     run_build(tmp_path)
     assert incremental == _clock_summary(tmp_path)
     assert _listed_pairs(tmp_path) == listed
+
+
+# -- #276: unsynchronized crossings between asynchronous clock groups ---------
+
+
+def _edit_async_unsync(p: Path) -> None:
+    # The 2-flop synchronizer loses its second stage: flag_q is unsynchronized
+    # now, so it moves from `cdc_suppressed` to the listed `declared_async`.
+    _replace(p, "ag.sv", "flag_s <= flag_m;", "flag_s <= flag_m ^ d;")
+
+
+def _edit_async_waive(p: Path) -> None:
+    # An endpoint waiver on raw_q: it moves to `cdc_suppressed`.
+    with (p / "ag.sdc").open("a") as f:
+        f.write("set_false_path -to [get_nets raw_q]\n")
+
+
+def _edit_async_drop_groups(p: Path) -> None:
+    _replace(p, "ag.sdc", "set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n", "")
+
+
+@pytest.mark.parametrize(
+    ("edit", "flagged"),
+    [
+        (_edit_async_unsync, {"raw_q", "bus_q", "flag_q"}),
+        (_edit_async_waive, {"bus_q"}),
+        (_edit_async_drop_groups, set()),
+        (_edit_unrelated, {"raw_q", "bus_q"}),
+    ],
+    ids=["unsync", "waive", "drop-groups", "unrelated"],
+)
+def test_incremental_matches_full_async_groups(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], flagged: set[str]
+) -> None:
+    shutil.copy(fixtures_dir / "async_groups" / "async_groups.sv", tmp_path / "ag.sv")
+    shutil.copy(fixtures_dir / "async_groups" / "async_groups.sdc", tmp_path / "ag.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {s["signal_name"] for s in payload["cdc_suspects"] if s.get("declared_async")} == (
+        flagged
+    )

@@ -144,6 +144,18 @@ summary, with the keys spelled out, exactly as it reads a new one: only the
 listing order and the truncation mark differ. `SCHEMA_VERSION` stays put;
 rebuild once for the smaller payload.
 
+### Asynchronous clock groups need no bump (#276)
+
+#276 lists the unsynchronized crossings an SDC `set_clock_groups` or
+clock-to-clock `set_false_path` covers, with an optional `declared_async`
+key appended to their `cdc_suspects` / `rdc_crossings` entries, and records
+the `[cdc] async_groups` mode in a new `cdc_async_groups` meta key (absent:
+the default, `"synchronized"`). No table, column or IR encoding changed.
+A summary from an older build reads as before (no key, the crossings in
+`cdc_suppressed`); `update` recomputes the summaries only on a file or
+`[cdc]` change, so rebuild once for the new split. `SCHEMA_VERSION` stays
+put.
+
 ### Folded domain entries need no bump (#210)
 
 #210 folds the per-top copies of one clock into one `domains` entry, whose

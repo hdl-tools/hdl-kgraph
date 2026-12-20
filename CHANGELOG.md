@@ -292,6 +292,22 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **Asynchronous clock groups keep unsynchronized crossings listed
+  (#276).** An SDC `set_clock_groups -asynchronous` (or `-exclusive`) or a
+  clock-to-clock `set_false_path` now suppresses only the crossings it
+  covers that have a recognized synchronizer. An unsynchronized one (the
+  unsafe `multi_bit_n_flop` included) stays in `cdc_suspects` and in
+  `cdc_suspect_count` / `unsynchronized_count`, with `declared_async: true`
+  appended (present only when true; `query cdc` shows `[SDC: declared
+  async]`); a reset-domain crossing between such clocks stays in
+  `rdc_crossings`, marked the same way. A `set_false_path` on a net, port
+  or pin still suppresses everything it covers. `[cdc] async_groups =
+  "all"` restores the previous payload byte for byte; the mode is stored
+  in the `cdc_async_groups` meta key, so the SQL fallback, `update` and
+  `merge` (and `merge --config`) agree. On the validation SoC with its
+  sky130 SDC, 15 · 11 entries (44 · 28 occurrences) return to the list,
+  `ext_irq` and `timer_irq` among them. No schema bump.
+
 - **A cut CDC list spreads over launch processes (#234).** The #217
   round-robin over (clock pair, `why`) groups let one wide launch process
   fill the 50 listed entries: a register seen under many tops is many clock

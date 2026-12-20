@@ -73,7 +73,9 @@ Everything here is name-level and evidence-scored — no elaboration:
   Confidence is the minimum along the evidence path. Every suspect is kept
   and classified by its synchronizer, if any (#190,
   :mod:`hdl_kgraph.graph.synchronizers`); SDC ``set_clock_groups`` /
-  ``set_false_path`` suppression (M10) is a separate, constraint-level signal.
+  ``set_false_path`` suppression (M10) is a separate, constraint-level signal,
+  which a domain-level declaration gives only synchronized crossings (#276,
+  :func:`sdc_verdict`).
 
   **A module instantiated on two different clocks (#176, #180).** Aliasing
   is name-level, so a module has *one* node per formal port, shared by every
@@ -2266,6 +2268,10 @@ def sdc_verdict(
     synchronizer": it declares the crossing safe only when it is synchronized
     (not *unsynchronized*), unless *async_groups* is ``"all"``. An
     unsynchronized crossing it covers is listed with ``declared_async``.
+    The CDC builders pass
+    :func:`hdl_kgraph.graph.synchronizers.counts_unsynchronized`: no
+    recognized synchronizer or the unsafe ``multi_bit_n_flop``, but not an
+    `` `ifdef `` alternative whose selected branch synchronizes the crossing.
     """
     async_pairs, false_path_pairs, false_path_roots = safe
     if net in false_path_roots:
@@ -4211,7 +4217,12 @@ def cdc_report(
         # reader) order; clock groups suppress both ways (#276: a synchronized
         # crossing only, unless `[cdc] async_groups = "all"`).
         declared_safe, declared_async = sdc_verdict(
-            safe, sig, root, reader_root, synchronizers.is_unsynchronized(sync), async_groups
+            safe,
+            sig,
+            root,
+            reader_root,
+            synchronizers.counts_unsynchronized(sync, branch),
+            async_groups,
         )
         if not declared_safe and one_clock(classes, root, reader_root):
             index.same_clock.append(crossing)  # one declared clock (#248, #250)

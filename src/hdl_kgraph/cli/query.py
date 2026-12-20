@@ -482,9 +482,8 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             f"{s['signal_name']:24} {s['driver_domain']} -> {s['reader_domain']}{scope}"
             f"  read by {readers.get(s['reader_id'], s['reader_id'])}{where}"
             f"  {location}  confidence={s['confidence']:.1f}  {_sync_label(s)}"
-            f"{_branch_label(s)}"
+            f"{_branch_label(s)}" + ("  [SDC: declared async]" if s.get("declared_async") else "")
             # SDC declares the clocks asynchronous, yet no synchronizer (#276).
-            + ("  [SDC: declared async]" if s.get("declared_async") else "")
         )
         if s.get("clock_pairs"):
             # The real clocks a scoped crossing connects, by declaration (#196).

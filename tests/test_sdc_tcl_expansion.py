@@ -37,22 +37,26 @@ _UNEVALUATED = (
 
 
 def _listed(tmp_path: Path, fixtures_dir: Path, sdc: str) -> tuple[list[str], list[str]]:
-    """The crossings listed (``driver -> reader``) and the build's warnings,
-    after checking the SQL clock summary matches the NetworkX one."""
+    """The crossings no SDC declaration covers (``driver -> reader``) and the
+    build's warnings, after checking the SQL clock summary matches the
+    NetworkX one. A crossing the groups cover is listed too since #276, as it
+    is unsynchronized, but flagged ``declared_async``."""
     (tmp_path / "gtop.sv").write_text((fixtures_dir / _DIR / "gtop.sv").read_text())
     (tmp_path / "c.sdc").write_text(sdc)
     report = run_build(tmp_path)
     db = default_db_path(tmp_path)
     g, _f, _m = SqliteStore(db).load()
+    suspects = clocks.cdc_suspects(g)
     listed = sorted(
         f"{s.driver_domain} -> {s.reader_domain}"
-        for s in clocks.cdc_suspects(g)
-        if not s.declared_safe
+        for s in suspects
+        if not s.declared_safe and not s.declared_async
     )
     payload = json.loads(SqliteStore(db).load_summary("clock_domains") or "{}")
     with SqliteStore(db)._connect() as conn:
         assert clock_summary_sql(conn) == payload
-    assert payload.get("cdc_suspect_count", 0) == len(listed)
+    assert payload.get("cdc_suspect_count", 0) == sum(1 for s in suspects if not s.declared_safe)
+    assert not [s for s in suspects if s.declared_safe]  # no synchronizer, no waiver
     return listed, report.preproc_warnings
 
 

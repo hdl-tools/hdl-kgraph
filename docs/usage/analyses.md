@@ -28,16 +28,50 @@ graphml|gexf|json`).
 
 ## Caveats — reports, not gates
 
-- **CDC findings are *suspects*, not violations** — an SDC `set_clock_groups
-  -asynchronous` or `set_false_path` covering a crossing marks it
-  `declared_safe`, and the report partitions it out of the active list (a
-  `cdc_suppressed_count` keeps it visible); a net an SDC `set_case_analysis`
+- **CDC findings are *suspects*, not violations** — an SDC `set_false_path`
+  on a net or endpoint covering a crossing, or a `set_clock_groups` /
+  clock-to-clock `set_false_path` covering a *synchronized* one (#276, see
+  below), marks it `declared_safe`, and the report partitions it out of the
+  active list (a `cdc_suppressed_count` keeps it visible); a net an SDC `set_case_analysis`
   ties hands no domain on (#222, counted in `static_suppressed_count`, see
   below); a crossing between clocks the `[cdc] same_clock` config declares
   one domain, or an SDC divide-by-1 / combinational generated clock and its
   source, is not listed (#248, #250, counted in
   `same_clock_suppressed_count`, see below); everything else is worth
   reviewing.
+- **Asynchronous clock groups keep unsynchronized crossings listed (#276).**
+  To a timing tool, `set_clock_groups -asynchronous` (or
+  `-logically_exclusive` / `-physically_exclusive`) and a clock-to-clock
+  `set_false_path -from [get_clocks a] -to [get_clocks b]` mean "do not time
+  these paths". A CDC review reads them the other way: the clocks are
+  asynchronous, so every crossing between them needs a synchronizer. Such a
+  domain-level declaration therefore suppresses only the crossings it covers
+  that have a recognized synchronizer (`n_flop`, `gray`, `handshake`,
+  `async_fifo`); an unsynchronized one, the unsafe `multi_bit_n_flop`
+  included, stays in `cdc_suspects` and in `cdc_suspect_count` /
+  `unsynchronized_count`, with `declared_async: true` (last in the entry,
+  present only when true) so a reviewer sees the SDC declares its clocks
+  asynchronous; `query cdc` marks it `[SDC: declared async]`. A
+  `set_false_path` on a net, port or pin (`-from` / `-to` / `-through`
+  objects) is a deliberate waiver and still suppresses every crossing it
+  covers. Reset-domain crossings follow the same rule: each is
+  unsynchronized in its reset domain by construction, so clock groups no
+  longer suppress any; an `rdc_crossings` entry between declared-asynchronous
+  clocks ends with `declared_async: true`, and only a `set_false_path` on
+  the reset counts in `rdc_suppressed_count`. A crossing a `[cdc]
+  same_clock` group also covers is that group's (`same_clock_suppressed_count`)
+  unless it is declared safe. `[cdc] async_groups = "all"` restores the
+  behaviour before #276, payload byte for byte:
+
+  ```toml
+  [cdc]
+  async_groups = "all"   # default "synchronized"
+  ```
+
+  The mode is stored with the build (the `cdc_async_groups` meta key), so
+  `update` recomputes the summaries when only it changes, the SQL fallback
+  reads it, and `merge` carries it (the sources' mode when they agree, else
+  `"synchronized"` with a warning; `merge --config` sets it).
 - **SDC objects reach only the instances their path names (#262).** A
   module instantiated on several clocks is analysed once per instance path
   (#180), so one of its nets stands for several copies. A `set_false_path`

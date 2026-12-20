@@ -21,8 +21,9 @@ faithfully too. See ``docs/usage/merge-design.md``.
 
 The ``[build] top``, ``[cdc] static``, ``[cdc] same_clock`` and ``[cdc]
 async_groups`` (#276) settings each source was built with (its ``top`` /
-``cdc_static`` / ``cdc_same_clock`` / ``cdc_async_groups`` meta) are combined, fed to the summaries and written to the merged meta, so
-the merged CDC/RDC view keeps them (#263): see :func:`combine_cdc_settings`.
+``cdc_static`` / ``cdc_same_clock`` / ``cdc_async_groups`` meta) are combined,
+fed to the summaries and written to the merged meta, so the merged CDC/RDC
+view keeps them (#263): see :func:`combine_cdc_settings`.
 
 Out of scope: enrichment (whole-design; enriched sources are refused) and
 ``update`` on a merged database (it falls back to a full rebuild).
@@ -38,8 +39,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from hdl_kgraph.graph.builder import link_graph
 from hdl_kgraph.config import ASYNC_GROUPS_MODES, DEFAULT_ASYNC_GROUPS
+from hdl_kgraph.graph.builder import link_graph
 from hdl_kgraph.graph.clocks import same_clock_groups
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.parser.base import FileIR

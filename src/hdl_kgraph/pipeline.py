@@ -788,9 +788,7 @@ def _refresh_summaries_and_counts_from_db(
         store._check_version(conn)
         summaries = {
             "clock_domains": json.dumps(
-                clock_summary_sql(
-                    conn, list(tops), list(static), list(same_clock), async_groups
-                )
+                clock_summary_sql(conn, list(tops), list(static), list(same_clock), async_groups)
             ),
             "power_domains": json.dumps(power_summary_sql(conn)),
             "protocols": json.dumps(protocol_summary_sql(conn)),

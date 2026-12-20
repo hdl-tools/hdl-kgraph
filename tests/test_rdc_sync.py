@@ -6,6 +6,7 @@ flops, SDC exceptions and instance paths in the RDC view.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ import pytest
 from click.testing import CliRunner
 
 from hdl_kgraph.cli.main import main
+from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import rdc, summary
 from hdl_kgraph.parser.tcl import SdcParser
 from hdl_kgraph.pipeline import default_db_path, run_build
@@ -39,15 +41,18 @@ _DEPTHS = {
 }
 
 
-def _built(tmp_path: Path, files: dict[str, str]) -> dict[str, Any]:
+def _built(
+    tmp_path: Path, files: dict[str, str], async_groups: str = "synchronized"
+) -> dict[str, Any]:
     """The clock payload of *files*, checked NetworkX == SQL."""
     for name, text in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text)
-    run_build(tmp_path)
+    run_build(tmp_path, options=BuildOptions(async_groups=async_groups))
     db = default_db_path(tmp_path)
     graph, _f, _m = SqliteStore(db).load()
-    payload = summary.clock_summary(graph)
+    payload = summary.clock_summary(graph, async_groups=async_groups)
+    assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == payload
     with SqliteStore(db)._connect() as conn:
         assert clock_summary_sql(conn) == payload
     return payload
@@ -140,9 +145,12 @@ def test_single_clock_entries_carry_no_mark(tmp_path: Path, fixtures_dir: Path) 
 
 
 def test_sdc_exceptions_suppress_and_count(tmp_path: Path, fixtures_dir: Path) -> None:
-    """Clock groups both ways, a clock false path one way, exclusive groups."""
+    """Clock groups both ways, a clock false path one way, exclusive groups
+    (with ``[cdc] async_groups = "all"``: before #276)."""
     payload = _built(
-        tmp_path, _fixtures(fixtures_dir, "rdc_sync/sdc_top.sv", "rdc_sync/sdc_top.sdc")
+        tmp_path,
+        _fixtures(fixtures_dir, "rdc_sync/sdc_top.sv", "rdc_sync/sdc_top.sdc"),
+        async_groups="all",
     )
     (entry,) = payload["rdc_crossings"]
     # u_raw (a -> c) and u_rev (d -> c: the false path is c -> d only).
@@ -154,6 +162,30 @@ def test_sdc_exceptions_suppress_and_count(tmp_path: Path, fixtures_dir: Path) -
     assert payload["cdc_suppressed_count"] == 3
     keys = [k for k in payload if k.startswith("rdc_")]
     assert keys[-1] == "rdc_suppressed_count"
+
+
+def test_domain_declarations_keep_reset_crossings_listed(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#276: clock groups and a clock false path only declare the clocks
+    asynchronous; a reset-domain crossing between them stays listed, marked
+    ``declared_async``, apart from the ones no declaration covers."""
+    payload = _built(
+        tmp_path, _fixtures(fixtures_dir, "rdc_sync/sdc_top.sv", "rdc_sync/sdc_top.sdc")
+    )
+    plain, marked = payload["rdc_crossings"]
+    assert "declared_async" not in plain
+    assert plain["reset_domains"] == ["clk_c"]
+    assert plain["launcher_instances"] == ["sd_top.u_raw", "sd_top.u_rev"]
+    assert marked["declared_async"] is True
+    assert list(marked)[-1] == "declared_async"  # appended last (#207)
+    assert marked["reset_domains"] == ["clk_b", "clk_d", "clk_f"]
+    assert marked["launcher_instance_count"] == 3
+    assert "rdc_suppressed_count" not in payload
+    # The CDC crossings are unsynchronized too: listed, flagged.
+    assert payload["cdc_suppressed_count"] == 0
+    flagged = [s for s in payload["cdc_suspects"] if s.get("declared_async")]
+    assert sum(s["occurrence_count"] for s in flagged) == 3
 
 
 def test_without_sdc_every_pair_is_listed(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -197,7 +229,7 @@ def test_query_rdc_cli_marks_and_counts(tmp_path: Path, fixtures_dir: Path) -> N
         "create_clock -name clk_d -period 7.0 [get_ports clk_d]\n"
         "set_false_path -from [get_clocks clk_c] -to [get_clocks clk_d]\n"
     )
-    run_build(tmp_path)
+    run_build(tmp_path, options=BuildOptions(async_groups="all"))
     db = ["--db", str(default_db_path(tmp_path))]
     out = CliRunner().invoke(main, ["query", "rdc", *db])
     assert out.exit_code == 0, out.output

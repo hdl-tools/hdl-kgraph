@@ -381,7 +381,7 @@ def test_adapter_union_rejects_divergent_node_attrs() -> None:
 
 _PLL_SV = "same_clock_pll/pll_stub_soc.sv"
 _PLL_GROUP = ["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]
-_CDC_META = ("top", "cdc_static", "cdc_same_clock")
+_CDC_META = ("top", "cdc_static", "cdc_same_clock", "cdc_async_groups")
 
 
 def _pll_root(tmp_path: Path, fixtures_dir: Path) -> Path:
