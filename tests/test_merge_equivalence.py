@@ -375,3 +375,154 @@ def test_adapter_union_rejects_divergent_node_attrs() -> None:
     union.absorb(_adapter_filelist_graph({"FOO": "1"}), Path("a.db"))
     with pytest.raises(MergeError, match="conflicting filelist"):
         union.absorb(_adapter_filelist_graph({"FOO": "2"}), Path("b.db"))
+
+
+# -- #263: the [build] top / [cdc] static / same_clock settings ---------------
+
+_PLL_SV = "same_clock_pll/pll_stub_soc.sv"
+_PLL_GROUP = ["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]
+_CDC_META = ("top", "cdc_static", "cdc_same_clock")
+
+
+def _pll_root(tmp_path: Path, fixtures_dir: Path) -> Path:
+    root = tmp_path / "pll"
+    root.mkdir()
+    (root / "pll_stub_soc.sv").write_text((fixtures_dir / _PLL_SV).read_text())
+    return root
+
+
+def _clock_payload(db: Path) -> dict:
+    payload = SqliteStore(db).load_summary("clock_domains")
+    assert payload is not None
+    return json.loads(payload)
+
+
+def _cdc_meta(db: Path) -> dict[str, str | None]:
+    meta = SqliteStore(db).load_meta()
+    return {key: meta.get(key) for key in _CDC_META}
+
+
+def _sql_clock_payload(db: Path) -> dict:
+    """The SQL fallback's clock summary, from the database's meta alone."""
+    from hdl_kgraph.storage.summaries import clock_summary_sql
+
+    with sqlite3.connect(db) as conn:
+        return clock_summary_sql(conn)
+
+
+def test_merge_keeps_the_sources_cdc_settings(tmp_path: Path, fixtures_dir: Path) -> None:
+    """The issue's repro: a merge of one database built with a `same_clock`
+    group reports what the build did (1 suspect, 5 suppressed), not the 6
+    suspects of a summary computed without it, and its meta lets the SQL
+    fallback recompute the same payload."""
+    root = _pll_root(tmp_path, fixtures_dir)
+    src, out = tmp_path / "a.db", tmp_path / "out.db"
+    run_build(root, db_path=src, options=BuildOptions(same_clock=[_PLL_GROUP]))
+    report = run_merge([src], out)
+
+    assert not report.warnings
+    built = _clock_payload(src)
+    assert (built["cdc_suspect_count"], built["same_clock_suppressed_count"]) == (1, 5)
+    assert _clock_payload(out) == built
+    for name in ("power_domains", "protocols", "subsystems", "uvm_topology"):
+        assert SqliteStore(out).load_summary(name) == SqliteStore(src).load_summary(name)
+    assert _cdc_meta(out) == _cdc_meta(src)
+    assert _sql_clock_payload(out) == built
+
+
+def test_merge_unions_differing_cdc_settings(tmp_path: Path, fixtures_dir: Path) -> None:
+    """Sources built with different `[cdc]` settings: the merged database
+    uses the union of the `static` patterns and of the `same_clock` groups
+    (groups sharing `clk_i` are one domain), the payload a monolithic build
+    with the combined config reports, with no warning."""
+    root = _pll_root(tmp_path, fixtures_dir)
+    db0, db1, mono, out = (tmp_path / n for n in ("p0.db", "p1.db", "mono.db", "out.db"))
+    run_build(
+        root, db_path=db0, options=BuildOptions(same_clock=[["clk_i", "u_pll_sub/ref_clk_o"]])
+    )
+    run_build(
+        root,
+        db_path=db1,
+        options=BuildOptions(same_clock=[["u_pll_sub/core_clk", "clk_i"]], static=["scan_mode_i"]),
+    )
+    run_build(
+        root,
+        db_path=mono,
+        options=BuildOptions(
+            same_clock=[["clk_i", "u_pll_sub/core_clk"], ["clk_i", "u_pll_sub/ref_clk_o"]],
+            static=["scan_mode_i"],
+        ),
+    )
+    report = run_merge([db0, db1], out)
+
+    assert not report.warnings
+    assert _cdc_meta(out) == _cdc_meta(mono)
+    assert _clock_payload(out) == _clock_payload(mono)
+    assert _clock_payload(out)["cdc_suspect_count"] == 1
+    assert _sql_clock_payload(out) == _clock_payload(mono)
+
+
+def test_merge_warns_when_the_sources_tops_differ(tmp_path: Path, fixtures_dir: Path) -> None:
+    """A top is a whole-design choice: differing tops are unioned, with a
+    warning naming each source's tops."""
+    root = _pll_root(tmp_path, fixtures_dir)
+    db0, db1, out = tmp_path / "p0.db", tmp_path / "p1.db", tmp_path / "out.db"
+    run_build(root, db_path=db0, options=BuildOptions(top=["sp_soc"]))
+    run_build(root, db_path=db1, options=BuildOptions(top=["sp_pll_subsystem"]))
+    report = run_merge([db0, db1], out)
+
+    assert len(report.warnings) == 1
+    assert "different [build] top" in report.warnings[0]
+    assert "['sp_pll_subsystem', 'sp_soc']" in report.warnings[0]
+    assert json.loads(SqliteStore(out).load_meta()["top"]) == ["sp_pll_subsystem", "sp_soc"]
+
+
+def test_merge_reports_unmatched_cdc_names(tmp_path: Path, fixtures_dir: Path) -> None:
+    """The #254 warnings: a combined name that matches no net is reported by
+    merge as by build."""
+    root = _pll_root(tmp_path, fixtures_dir)
+    src, out = tmp_path / "a.db", tmp_path / "out.db"
+    built = run_build(root, db_path=src, options=BuildOptions(static=["scan_mod_i"]))
+    report = run_merge([src], out)
+
+    assert any("scan_mod_i" in w for w in built.warnings)
+    assert [w for w in report.warnings if "scan_mod_i" in w] == [
+        w for w in built.warnings if "scan_mod_i" in w
+    ]
+
+
+def test_merge_ignores_unreadable_cdc_meta(tmp_path: Path, fixtures_dir: Path) -> None:
+    root = _pll_root(tmp_path, fixtures_dir)
+    src, out = tmp_path / "a.db", tmp_path / "out.db"
+    run_build(root, db_path=src)
+    _exec(src, "UPDATE meta SET value = ? WHERE key = 'cdc_static'", ("not json",))
+    report = run_merge([src], out)
+
+    assert report.warnings == [f"{src}: unreadable 'cdc_static' meta 'not json'; ignored"]
+    assert SqliteStore(out).load_meta()["cdc_static"] == "[]"
+
+
+def test_merge_config_overrides_the_sources(tmp_path: Path, fixtures_dir: Path) -> None:
+    """`merge --config` takes top / static / same_clock from the file instead
+    of the sources: here a plain build merged with the PLL group matches the
+    build that had it."""
+    from click.testing import CliRunner
+
+    from hdl_kgraph.cli.main import main
+
+    root = _pll_root(tmp_path, fixtures_dir)
+    plain, grouped, out = tmp_path / "plain.db", tmp_path / "grouped.db", tmp_path / "out.db"
+    run_build(root, db_path=plain, options=BuildOptions(static=["scan_mode_i"]))
+    run_build(root, db_path=grouped, options=BuildOptions(same_clock=[_PLL_GROUP]))
+    config = tmp_path / "merge.toml"
+    config.write_text(
+        '[cdc]\nsame_clock = [["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]]\n'
+    )
+
+    result = CliRunner().invoke(
+        main, ["merge", str(plain), "--db", str(out), "--config", str(config)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _cdc_meta(out) == _cdc_meta(grouped)
+    assert _clock_payload(out) == _clock_payload(grouped)

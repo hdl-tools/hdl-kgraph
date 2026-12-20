@@ -8,7 +8,8 @@ import click
 
 from hdl_kgraph.cli._common import CliError, _ProgressRenderer
 from hdl_kgraph.cli._options import _db_option
-from hdl_kgraph.merge import MergeError, MergeReport, OnConflict, run_merge
+from hdl_kgraph.config import BuildConfig, ConfigError
+from hdl_kgraph.merge import CdcSettings, MergeError, MergeReport, OnConflict, run_merge
 from hdl_kgraph.storage.sqlite_store import SchemaVersionError
 
 
@@ -42,7 +43,18 @@ def _echo_merge_report(report: MergeReport) -> None:
     help="When two sources hold the same path with different content: error "
     "(default), keep first, or keep last.",
 )
-def merge(sources: tuple[Path, ...], db_path: Path | None, on_conflict: str) -> None:
+@click.option(
+    "--config",
+    "config_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="Take [build] top, [cdc] static and [cdc] same_clock from this "
+    "hdl-kgraph.toml instead of combining the ones the sources were built with "
+    "(a key the file omits is empty). Other keys are ignored.",
+)
+def merge(
+    sources: tuple[Path, ...], db_path: Path | None, on_conflict: str, config_path: Path | None
+) -> None:
     """Merge per-block graph databases into one SoC-level graph.
 
     \b
@@ -53,12 +65,32 @@ def merge(sources: tuple[Path, ...], db_path: Path | None, on_conflict: str) -> 
     design as a whole-design step instead.
 
         hdl-kgraph merge blockA.db blockB.db --db soc.db
+
+    The [build] top, [cdc] static and [cdc] same_clock settings of the sources
+    are combined (the union of each) unless --config gives them.
     """
     if db_path is None:
         raise CliError("merge requires an output database: --db OUT")
+    cdc: CdcSettings | None = None
+    if config_path is not None:
+        from hdl_kgraph.graph.clocks import same_clock_groups
+
+        try:
+            config = BuildConfig.load(config_path)
+        except ConfigError as exc:
+            raise CliError(str(exc)) from exc
+        for warning in config.warnings:
+            click.echo(f"warning: {warning}", err=True)
+        cdc = CdcSettings(
+            top=list(config.top),
+            static=list(config.cdc_static),
+            same_clock=same_clock_groups(config.cdc_same_clock),
+        )
     renderer = _ProgressRenderer()
     try:
-        report = run_merge(list(sources), db_path, OnConflict(on_conflict), progress=renderer.stage)
+        report = run_merge(
+            list(sources), db_path, OnConflict(on_conflict), progress=renderer.stage, cdc=cdc
+        )
     except (MergeError, SchemaVersionError) as exc:
         raise CliError(str(exc)) from exc
     except click.ClickException:
