@@ -758,6 +758,20 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `-include_generated_clocks` object in a clock group a failed guard
+  turns off no longer counts (#325).** `set_clock_groups -group [get_clocks
+  -include_generated_clocks ca]` whose group is under a guard that does not
+  hold (#283) is not read, but the flag still counted as present: the
+  generated-clock chains were resolved and an unknown one gave an
+  `SDC generated clock` warning and an `sdc_generated_clock` entry of
+  `unmatched_names` about a flag nothing read. The flag now counts only on
+  the objects that are read: the active groups of an active
+  `set_clock_groups`, or an active command (`clocks.includes_generated`,
+  shared by both builders), in the CDC report and the RDC view, NetworkX,
+  stored and SQL alike. A flagged group whose guard holds, or that is read
+  beside one turned off, behaves as before. An HDL edit that flips the
+  guard is re-evaluated by `update`.
+
 - **`unmatched_names` keeps its source order with undecided false paths
   (#322).** The `sdc_undecided_false_path` entries (#314), found while the
   crossings are matched, were appended after every other entry, so a

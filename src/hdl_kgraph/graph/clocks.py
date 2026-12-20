@@ -3395,7 +3395,7 @@ def _declared_safe_crossings(
     objects = SdcObjects(view, lambda: GraphHierarchy(g), lambda n: str(g.nodes[n]["name"]))
     black_box = graph_black_box_nets(g)
     clock_roots = _clock_net_roots(g, objects, black_box)
-    generated = _graph_generated(g, view, clock_roots, sources)
+    generated = _graph_generated(g, view, clock_roots, sources, inactive)
     name_roots: dict[str, set[str]] = defaultdict(set)
     for clock_id, nets in clock_roots.items():
         name_roots[g.nodes[clock_id]["name"]] |= nets
@@ -3463,14 +3463,13 @@ def _graph_generated(
     view: AliasView,
     clock_roots: Mapping[str, set[str]],
     sources: GeneratedSources | None,
+    inactive: SdcInactive = NO_INACTIVE,
 ) -> GeneratedClocks:
     """The :class:`GeneratedClocks` of the active SDC *g* in *view* (#311);
-    :data:`NO_GENERATED` when no constraint names ``-include_generated_clocks``.
+    :data:`NO_GENERATED` when no constraint that is read names
+    ``-include_generated_clocks`` (:func:`graph_includes_generated`).
     *sources* default to those resolved with no configured top."""
-    if not any(
-        data["kind"] is NodeKind.TIMING_CONSTRAINT and includes_generated(data["attrs"])
-        for _n, data in g.nodes(data=True)
-    ):
+    if not graph_includes_generated(g, inactive):
         return NO_GENERATED
     rows = [
         (node, str(data["name"]), data["attrs"])
@@ -3478,18 +3477,28 @@ def _graph_generated(
         if data["kind"] is NodeKind.CLOCK
     ]
     if sources is None:
-        sources = graph_generated_sources(g)
+        sources = graph_generated_sources(g, inactive=inactive)
     name_of: Callable[[str], str] = lambda n: str(g.nodes[n]["name"])  # noqa: E731
     return generated_clocks(rows, clock_roots, generated_source_roots(sources, view, name_of))
 
 
-def graph_generated_sources(g: nx.MultiDiGraph, tops: Iterable[str] = ()) -> GeneratedSources:
+def graph_includes_generated(g: nx.MultiDiGraph, inactive: SdcInactive = NO_INACTIVE) -> bool:
+    """Whether a constraint of *g* that is read names ``-include_generated_clocks``
+    (:func:`includes_generated`, #311, #325)."""
+    return any(
+        data["kind"] is NodeKind.TIMING_CONSTRAINT
+        and includes_generated(node, data["attrs"], inactive)
+        for node, data in g.nodes(data=True)
+    )
+
+
+def graph_generated_sources(
+    g: nx.MultiDiGraph, tops: Iterable[str] = (), inactive: SdcInactive = NO_INACTIVE
+) -> GeneratedSources:
     """:func:`generated_source_nets` over a materialised graph (its active
-    SDC); ``{}`` when no constraint names ``-include_generated_clocks`` (#311)."""
-    if not any(
-        data["kind"] is NodeKind.TIMING_CONSTRAINT and includes_generated(data["attrs"])
-        for _n, data in g.nodes(data=True)
-    ):
+    SDC); ``{}`` when no constraint that is read names
+    ``-include_generated_clocks`` (#311, #325)."""
+    if not graph_includes_generated(g, inactive):
         return {}
     return generated_source_nets(
         (
@@ -3506,12 +3515,18 @@ def graph_generated_sources(g: nx.MultiDiGraph, tops: Iterable[str] = ()) -> Gen
 
 
 def graph_generated_misses(
-    g: nx.MultiDiGraph, view: AliasView, sources: GeneratedSources
+    g: nx.MultiDiGraph,
+    view: AliasView,
+    sources: GeneratedSources,
+    inactive: SdcInactive = NO_INACTIVE,
 ) -> list[GeneratedMiss]:
     """The generated clocks of the active SDC *g* whose master is not known
-    (#311), when some constraint names ``-include_generated_clocks``."""
+    (#311), when some constraint that is read names
+    ``-include_generated_clocks`` (#325)."""
+    if not graph_includes_generated(g, inactive):
+        return []
     objects = SdcObjects(view, lambda: GraphHierarchy(g), lambda n: str(g.nodes[n]["name"]))
-    gen = _graph_generated(g, view, _clock_net_roots(g, objects), sources)
+    gen = _graph_generated(g, view, _clock_net_roots(g, objects), sources, inactive)
     return generated_misses(
         gen,
         lambda n: (
@@ -5786,10 +5801,19 @@ GENERATED_REASONS = {
 GeneratedMiss = tuple[str, str, int, str]
 
 
-def includes_generated(attrs: Mapping[str, Any]) -> bool:
-    """True for TIMING_CONSTRAINT *attrs* with a ``get_clocks
-    -include_generated_clocks`` object (#311)."""
-    return bool(attrs.get("include_generated_clocks"))
+def includes_generated(
+    tc_id: str, attrs: Mapping[str, Any], inactive: SdcInactive = NO_INACTIVE
+) -> bool:
+    """True for TIMING_CONSTRAINT *tc_id* / *attrs* with a ``get_clocks
+    -include_generated_clocks`` object that is read (#311): the command's
+    guard holds and, for a ``set_clock_groups``, so does the guard of a
+    group with such an object (*inactive*, #283, #325). Shared by both
+    builders."""
+    if tc_id in inactive.nodes or not attrs.get("include_generated_clocks"):
+        return False
+    if attrs.get("set_type") == "clock_groups":
+        return any(group_generated(attrs, tc_id, inactive))
+    return True
 
 
 def group_generated(attrs: Mapping[str, Any], tc_id: str, inactive: SdcInactive) -> list[list[str]]:
@@ -6105,7 +6129,7 @@ def cdc_report(
     view = view or clock_view(g, inactive)
     sdc = sdc_active(g, inactive)
     # The generated clocks' source nets, for -include_generated_clocks (#311).
-    sources = graph_generated_sources(sdc, tops)
+    sources = graph_generated_sources(sdc, tops, inactive)
     half_ids: set[str] = set()
     safe = _declared_safe_crossings(g, view, inactive, sources=sources, uncovered=half_ids)
     black_box = graph_black_box_nets(g)
@@ -6321,7 +6345,7 @@ def cdc_report(
         inactive.misses,
         port_waivers(mixed, objects, sub_waived),
         half_false_path_notes(constraints, safe.paths.settle(half_ids)),
-        graph_generated_misses(sdc, view, sources),
+        graph_generated_misses(sdc, view, sources, inactive),
     )
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)
