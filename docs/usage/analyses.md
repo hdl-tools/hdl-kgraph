@@ -780,6 +780,24 @@ graphml|gexf|json`).
   guessed either. Before #264, a one-line body was skipped silently and
   the lines of a multi-line body were read as top-level commands, with
   their loop variable unset and both `if` branches at once.
+- **Object query flags (#309).** The options of a `get_ports` /
+  `get_pins` / `get_nets` / `get_cells` / `get_clocks` query are not
+  object names. `-quiet`, `-verbose`, `-hierarchical` (`-hier`) and
+  `-nocase` are dropped, wherever the query appears (a clock's objects
+  or `-source`, `-from` / `-through` / `-to` and their `-rise_*` /
+  `-fall_*` forms, `set_case_analysis`, `-group`, delay and multicycle
+  objects): `-hierarchical` is how objects are matched already (from the
+  leaf up), and `-nocase` could only add objects whose names differ by
+  letter case. Any other flag (`-filter`, `-regexp`, `-of_objects`,
+  `-include_generated_clocks`, ...) changes what the query matches in a
+  way not modelled, so the command is not read at all, and the file
+  warns once: `c.sdc: 1 SDC command(s) with an object query option not
+  modelled (-filter; line 5); they constrain nothing`. A `-clock` value
+  is stored verbatim, never resolved, so its query is not looked at.
+  Before #309, `[get_nets -quiet a_q]` gave the objects `-quiet` and
+  `a_q`: `-quiet` was stored, listed in `unmatched_names` and warned as
+  a net that matches nothing (and named an unnamed clock), and a
+  `-filter` value was read as a name.
 - **`{*}` and `[list ...]` in SDC arguments (#270).** `set g {}; foreach
   c {a b} { lappend g -group [get_clocks $c] }; set_clock_groups
   -asynchronous {*}$g` splices the list into the command, as Tcl does, so
