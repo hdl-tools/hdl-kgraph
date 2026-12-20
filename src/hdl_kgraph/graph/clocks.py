@@ -2810,7 +2810,10 @@ def add_black_box_false_path(
 
 
 def _declared_safe_crossings(
-    g: nx.MultiDiGraph, view: AliasView, inactive: SdcInactive = NO_INACTIVE
+    g: nx.MultiDiGraph,
+    view: AliasView,
+    inactive: SdcInactive = NO_INACTIVE,
+    drop: Container[tuple[str, str, str]] = (),
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
     """SDC-declared safe crossings (M10): ``(async clock-root pairs, directional
     false-path clock pairs, false-path net roots)``.
@@ -2829,7 +2832,9 @@ def _declared_safe_crossings(
     cover the other edge (:class:`EdgeCover`, #297). A net of a module expanded per
     instance path (#180) stands for one copy per path: a clock or endpoint
     reaches only the copies its SDC object's path names (:class:`SdcObjects`,
-    #262). The SDC facts whose guard fails (*inactive*, #283) are not read.
+    #262). The SDC facts whose guard fails (*inactive*, #283) are not read,
+    nor the ``get_ports`` matches in *drop* (``(constraint id, pattern, port
+    id)``, :func:`mixed_port_drops`, #294).
     """
     g = sdc_active(g, inactive)
     objects = SdcObjects(view, lambda: GraphHierarchy(g), lambda n: str(g.nodes[n]["name"]))
@@ -2871,7 +2876,10 @@ def _declared_safe_crossings(
                 if g.nodes[tgt]["kind"] is NodeKind.CLOCK:
                     clock_objects.append((role, pattern, clock_roots.get(tgt, set())))
                 elif g.nodes[tgt]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL):
-                    roots = objects.roots(tgt, str(data["attrs"].get("query", "")), pattern)
+                    query = str(data["attrs"].get("query", ""))
+                    if query == "ports" and (tc_id, pattern, tgt) in drop:
+                        continue  # a sub-module match left out (#294)
+                    roots = objects.roots(tgt, query, pattern)
                     root_cover.add(roots, edge_pattern(attrs, (role, pattern)))
             add_false_path_pairs(pair_cover, attrs, clock_objects)
     for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box):
@@ -3230,13 +3238,9 @@ def port_object_notes(
             by_decl[decl].append(port)
     if not by_decl:
         return {}
-    top_names = frozenset(tops)
     h = hierarchy()
     found = _Tops(h)
-
-    def is_top(unit: str) -> bool:
-        return name_of(unit) in top_names or not h.instances_of([unit]).get(unit, [])
-
+    is_top = _is_top_unit(h, name_of, tops)
     out: dict[ClockDecl, PortNote] = {}
     for decl, ports in sorted(by_decl.items()):
         units = {found.unit_of_instance(p) for p in ports}
@@ -3245,6 +3249,19 @@ def port_object_notes(
         named = any(objects.roots(p, "ports", decl[1]) for p in ports)
         out[decl] = (sorted({name_of(u) for u in units}), named)
     return out
+
+
+def _is_top_unit(
+    h: Hierarchy, name_of: Callable[[str], str], tops: Iterable[str]
+) -> Callable[[str], bool]:
+    """Whether a unit is top-level for a ``get_ports`` object (#269, #271): a
+    configured top or a unit nothing instantiates."""
+    top_names = frozenset(tops)
+
+    def is_top(unit: str) -> bool:
+        return name_of(unit) in top_names or not h.instances_of([unit]).get(unit, [])
+
+    return is_top
 
 
 def constraint_command(attrs: Mapping[str, Any]) -> str:
@@ -3282,6 +3299,138 @@ def constraint_port_refs(
             command, file, line = rows[tc_id]
             out.add(((command, pattern, file, line), target))
     return sorted(out)
+
+
+#: The sub-module matches of the ``set_false_path`` ``get_ports`` objects that
+#: also match a top-level port (#294): ``{("set_false_path", pattern, file,
+#: line): [(constraint id, PORT id, unit name), ...]}``.
+MixedPorts = dict[ClockDecl, list[tuple[str, str, str]]]
+
+#: What :func:`port_waivers` says of one :data:`MixedPorts` object (#294):
+#: ``(the units of the sub-module ports that waive, the names of the signals
+#: they waive, the count of crossings)``.
+PortWaiver = tuple[list[str], list[str], int]
+
+
+#: One port binding (#294): ``(instance id, PORT id, the expression bound
+#: to it)``, from a CONNECTS edge (:func:`binding_expr`).
+PortBinding = tuple[str, str, str]
+
+
+def binding_expr(attrs: Mapping[str, Any]) -> str:
+    """The expression a CONNECTS edge with *attrs* binds to its port: its
+    ``expr_text``, or the port's own name for a ``.name`` / ``.*`` binding
+    with none (#294)."""
+    text = str(attrs.get("expr_text") or "").strip()
+    return text or str(attrs.get("port_name") or "")
+
+
+def graph_port_bindings(g: nx.MultiDiGraph) -> Callable[[Iterable[str]], list[PortBinding]]:
+    """The *bindings* of :func:`mixed_port_objects` over a materialised graph."""
+
+    def bindings(ports: Iterable[str]) -> list[PortBinding]:
+        out: list[PortBinding] = []
+        for port in ports:
+            for inst, _p, data in g.in_edges(port, data=True):
+                if data["kind"] is EdgeKind.CONNECTS:
+                    out.append((inst, port, binding_expr(data["attrs"])))
+        return sorted(out)
+
+    return bindings
+
+
+def mixed_port_objects(
+    constraints: Iterable[ConstraintRow],
+    edges: Iterable[ConstraintEdge],
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+    bindings: Callable[[Iterable[str]], list[PortBinding]] | None = None,
+) -> MixedPorts:
+    """The ``set_false_path`` ``get_ports`` objects that match a top-level
+    port (:func:`port_object_notes`' test) *and* sub-module ports (#294),
+    with those sub-module ports. A sub-module port that some instance binds
+    to a matched port of the instantiating unit counts as top-level too,
+    from the top down (*bindings*, :data:`PortBinding` of the given ports):
+    ``.i2c_scl_i(i2c_scl_i)`` from a testbench wrapper into the design top,
+    and on into a peripheral, carries the top-level port itself. The
+    waiver is applied to all of them (an object matching sub-module ports
+    only is said by :func:`port_object_notes`); :func:`port_waivers`
+    reports the crossings only a sub-module match waives. Shared by both
+    builders."""
+    rows = {
+        tc_id: (file, line)
+        for tc_id, attrs, file, line in constraints
+        if attrs.get("set_type") == "false_path"
+    }
+    by_decl: dict[ClockDecl, set[tuple[str, str]]] = defaultdict(set)
+    for tc_id, query, pattern, target, kind in edges:
+        if tc_id in rows and query == "ports" and kind is NodeKind.PORT:
+            by_decl[("set_false_path", pattern, *rows[tc_id])].add((tc_id, target))
+    if not by_decl:
+        return {}
+    h = hierarchy()
+    found = _Tops(h)
+    is_top = _is_top_unit(h, name_of, tops)
+    out: MixedPorts = {}
+    for decl, refs in sorted(by_decl.items()):
+        unit_of = {port: found.unit_of_instance(port) for _tc, port in refs}
+        reached = {port for port, unit in unit_of.items() if is_top(unit)}
+        if not reached or len(reached) == len(unit_of):
+            continue
+        by_name = {(unit, name_of(port)): port for port, unit in unit_of.items()}
+        binds = bindings(sorted(set(unit_of) - reached)) if bindings is not None else []
+        grew = True
+        while grew:
+            grew = False
+            for inst, port, expr in binds:
+                if port in reached:
+                    continue
+                if by_name.get((found.unit_of_instance(inst), expr)) in reached:
+                    reached.add(port)
+                    grew = True
+        subs = [
+            (tc_id, port, name_of(unit_of[port]))
+            for tc_id, port in sorted(refs)
+            if port not in reached
+        ]
+        if subs:
+            out[decl] = subs
+    return out
+
+
+def mixed_port_drops(mixed: MixedPorts) -> set[tuple[str, str, str]]:
+    """The *drop* of :func:`_declared_safe_crossings` (#294): ``(constraint
+    id, pattern, PORT id)`` of each sub-module match in *mixed*."""
+    return {(tc_id, decl[1], port) for decl, subs in mixed.items() for tc_id, port, _u in subs}
+
+
+def port_waivers(
+    mixed: MixedPorts, objects: SdcObjects, waived: Iterable[tuple[str, str]]
+) -> dict[ClockDecl, PortWaiver]:
+    """The :data:`MixedPorts` objects that alone waive a crossing (#294):
+    *waived* is ``(net, signal name)`` of each crossing declared safe that
+    is not without the sub-module matches (:func:`mixed_port_drops`); each is
+    counted for the objects whose sub-module ports name its net
+    (:meth:`SdcObjects.roots`). Shared by both builders."""
+    items = list(waived)
+    if not items:
+        return {}
+    roots = {
+        decl: [(objects.roots(port, "ports", decl[1]), unit) for _tc, port, unit in subs]
+        for decl, subs in mixed.items()
+    }
+    units: dict[ClockDecl, set[str]] = defaultdict(set)
+    names: dict[ClockDecl, set[str]] = defaultdict(set)
+    counts: dict[ClockDecl, int] = defaultdict(int)
+    for net, name in items:
+        for decl, per in roots.items():
+            hit = {unit for nets, unit in per if net in nets}
+            if hit:
+                units[decl] |= hit
+                names[decl].add(name)
+                counts[decl] += 1
+    return {decl: (sorted(units[decl]), sorted(names[decl]), counts[decl]) for decl in counts}
 
 
 def false_path_misses(
@@ -3376,6 +3525,7 @@ UNMATCHED_SOURCES = (
     "sdc_port",
     "set_false_path",
     "sdc_guard",
+    "sdc_port_waiver",
 )
 
 #: Cap on the units an ``unmatched_names`` entry lists in ``declared_in``
@@ -3402,6 +3552,7 @@ def unmatched_names(
     constraint_port_notes: Mapping[ClockDecl, PortNote] | None = None,
     path_misses: Iterable[ClockDecl] = (),
     guard_misses: Iterable[GuardObject] = (),
+    port_waivers: Mapping[ClockDecl, PortWaiver] | None = None,
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -3431,7 +3582,13 @@ def unmatched_names(
     does not exist (*guard_misses*, :attr:`SdcInactive.misses`, #283) is a
     ``sdc_guard`` entry with its ``query`` (``ports`` / ``cells``) and the
     ``file`` / ``line`` of the ``if``: the commands under it are not read.
-    Shared by both builders."""
+    Each *port_waivers* entry (:func:`port_waivers`, #294: a ``set_false_path``
+    ``get_ports`` object that matches a top-level port, but waives crossings
+    only through sub-module ports of the same name) is a ``sdc_port_waiver``
+    entry with ``file`` / ``line``, ``declared_in`` (the sub-modules),
+    ``command``, ``waived`` (the signals, at most :data:`MAX_DECLARED_IN`,
+    plus ``waived_signal_count`` past that) and ``waived_count`` (the
+    crossings), last. Shared by both builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
     def add(
@@ -3497,6 +3654,15 @@ def unmatched_names(
             add("set_false_path", pattern, file=file, line=line)
     for query, name, file, line in guard_misses:
         add("sdc_guard", name, query=query, file=file, line=line)
+    for (command, pattern, file, line), (units, signals, count) in sorted(
+        (port_waivers or {}).items()
+    ):
+        row = add("sdc_port_waiver", pattern, units, (command,), file=file, line=line)
+        row["command"] = command
+        row["waived"] = signals[:MAX_DECLARED_IN]
+        if len(signals) > MAX_DECLARED_IN:
+            row["waived_signal_count"] = len(signals)
+        row["waived_count"] = count
     return [rows[k] for k in sorted(rows)]
 
 
@@ -3575,6 +3741,19 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             lines.append(
                 f"SDC guard get_{row.get('query')} -quiet {name!r} ({where}) matches no {needed}; "
                 "the SDC commands under it are not read"
+            )
+        elif source == "sdc_port_waiver":
+            where = f"{row.get('file')}:{row.get('line')}"
+            count = int(row.get("waived_count", 0))
+            signals = list(row.get("waived") or [])
+            extra = int(row.get("waived_signal_count", len(signals))) - len(signals)
+            listed = ", ".join(signals) + (f", +{extra} more" if extra > 0 else "")
+            crossings = "1 crossing" if count == 1 else f"{count} crossings"
+            lines.append(
+                f"SDC {row.get('command')} object {name!r} ({where}): get_ports matches a "
+                f"top-level port and also {_port_owners(row)}; only the sub-module match "
+                f"waives {crossings} ({listed}), not the top-level port "
+                f"(if intended, name it with get_pins <instance>/{name})"
             )
         elif source == "set_false_path":
             where = f"{row.get('file')}:{row.get('line')}"
@@ -5061,22 +5240,20 @@ def cdc_report(
         graph_black_box_constraint_objects(sdc, black_box),
         set(constraint_notes),
     )
-    index.unmatched = unmatched_names(
-        static,
-        case_decls_,
-        matched,
-        groups,
-        sdc_groups,
-        misses,
-        clock_misses,
-        case_ambiguous,
-        group_ambiguous,
-        clock_ambiguous,
-        port_notes,
-        constraint_notes,
-        path_misses,
-        inactive.misses,
+    # The crossings waived only through the sub-module matches of a get_ports
+    # object that also matches a top-level port (#294).
+    mixed = mixed_port_objects(
+        constraints,
+        constraint_edges,
+        lambda: GraphHierarchy(g),
+        name_of,
+        tops,
+        graph_port_bindings(g),
     )
+    sub_safe = (
+        _declared_safe_crossings(g, view, inactive, mixed_port_drops(mixed)) if mixed else safe
+    )
+    sub_waived: list[tuple[str, str]] = []
     index.sdc_inactive = inactive
     suspects: list[CdcSuspect] = []
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):
@@ -5086,17 +5263,20 @@ def cdc_report(
         # (capture) domain: a directional false path must match the (driver,
         # reader) order; clock groups suppress both ways (#276: a synchronized
         # crossing only, unless `[cdc] async_groups = "all"`).
+        unsynchronized = synchronizers.counts_unsynchronized(sync, branch)
         declared_safe, declared_async = sdc_verdict(
-            safe,
-            sig,
-            root,
-            reader_root,
-            synchronizers.counts_unsynchronized(sync, branch),
-            async_groups,
+            safe, sig, root, reader_root, unsynchronized, async_groups
         )
         if not declared_safe and one_clock(classes, root, reader_root):
             index.same_clock.append(crossing)  # one declared clock (#248, #250)
             continue
+        # Waived, but not without the sub-module get_ports matches (#294).
+        if (
+            declared_safe
+            and mixed
+            and not sdc_verdict(sub_safe, sig, root, reader_root, unsynchronized, async_groups)[0]
+        ):
+            sub_waived.append((sig, str(node["name"])))
         suspects.append(
             CdcSuspect(
                 signal_id=base_id(sig),
@@ -5119,6 +5299,23 @@ def cdc_report(
                 declared_async=declared_async,
             )
         )
+    index.unmatched = unmatched_names(
+        static,
+        case_decls_,
+        matched,
+        groups,
+        sdc_groups,
+        misses,
+        clock_misses,
+        case_ambiguous,
+        group_ambiguous,
+        clock_ambiguous,
+        port_notes,
+        constraint_notes,
+        path_misses,
+        inactive.misses,
+        port_waivers(mixed, objects, sub_waived),
+    )
     ordered = sorted(
         suspects,
         key=lambda s: suspect_sort_key(

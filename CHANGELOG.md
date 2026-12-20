@@ -11,6 +11,23 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **A `get_ports` false path that waives only through a sub-module port
+  is said (#294).** `set_false_path -to [get_ports x]` matching the
+  top-level port `x` and a sub-module's port `x` still applies to both,
+  but a crossing that only the sub-module match waives (no top-level
+  match of the object, and no other SDC declaration, waives it) is now a
+  `sdc_port_waiver` entry of `unmatched_names` (`file`, `line`,
+  `declared_in`, `command`, `waived`, `waived_count`) with the warning
+  `SDC set_false_path object 'x' (c.sdc:3): get_ports matches a
+  top-level port and also a port of sub; only the sub-module match
+  waives 1 crossing (x), not the top-level port (...)`, and a `query cdc`
+  note. A sub-module port bound to a matched port of its parent (a
+  testbench wrapper's `.x(x)` into the design top) counts as top-level.
+  Suppression is unchanged. On the validation SoC with the sky130 SDC,
+  `-from [get_ports rst_n_i]` is listed: its `dft_clk_switch.rst_n_i`
+  match alone waives the `sw_rst_n` crossings. NetworkX and SQL,
+  `update` equals `build`; no schema change, no bump.
+
 - **SDC objects expanding a module: guards, case analysis, clock evidence
   (#296).** Three follow-ups of #279's per-instance expansion:
   - An object under a failed #283 guard (`if {[llength [get_ports -quiet

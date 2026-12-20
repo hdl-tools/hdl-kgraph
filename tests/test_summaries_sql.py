@@ -338,6 +338,14 @@ _FIXTURE_SETS = [
     ["sdc_object_names/names.sv", "sdc_object_names/nomatch.sdc"],
     ["sdc_object_names/names.sv", "sdc_object_names/bits.sdc"],
     ["sdc_object_names/names.sv", "sdc_object_names/clock.sdc"],
+    # #294: a get_ports false-path object matching a top-level port and a
+    # sub-module port waives a crossing only through the sub-module port (said),
+    # also through a get_pins object, through the top-level port, or through
+    # sub-module ports bound to it.
+    ["sdc_submodule_port_waiver/design.sv", "sdc_submodule_port_waiver/sub.sdc"],
+    ["sdc_submodule_port_waiver/design.sv", "sdc_submodule_port_waiver/pins.sdc"],
+    ["sdc_submodule_port_waiver/through_top.sv", "sdc_submodule_port_waiver/sub.sdc"],
+    ["sdc_submodule_port_waiver/wrapped.sv", "sdc_submodule_port_waiver/sub.sdc"],
     # #252: reset synchronizers renamed by a plain assign (and the negatives:
     # a second driver, a renamed input port, a single stage), alone and next
     # to the #225 synchronizers and the #238 synchronous resets.

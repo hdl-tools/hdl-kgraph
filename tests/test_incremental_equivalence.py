@@ -2672,6 +2672,44 @@ def test_incremental_matches_full_sdc_object_names(
     assert before != incremental
 
 
+def _edit_waiver_pin_dropped(p: Path) -> None:
+    _replace(p, "c.sdc", "set_false_path -to [get_pins u_sub/x]\n", "")
+
+
+def _edit_waiver_bound_to_top(p: Path) -> None:
+    _replace(p, "design.sv", ".x(a_q)", ".x(x)")
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit"),
+    [("pins.sdc", _edit_waiver_pin_dropped), ("sub.sdc", _edit_waiver_bound_to_top)],
+    ids=["pin-dropped", "bound-to-top"],
+)
+def test_incremental_matches_full_sdc_submodule_port_waiver(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sdc: str,
+    edit: Callable[[Path], None],
+) -> None:
+    """#294: a crossing waived only through a sub-module match of a
+    get_ports object that also matches a top-level port appears / goes."""
+    shutil.copy(fixtures_dir / "sdc_submodule_port_waiver" / "design.sv", tmp_path / "design.sv")
+    shutil.copy(fixtures_dir / "sdc_submodule_port_waiver" / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    before = _clock_summary(tmp_path)
+    edit(tmp_path)
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert not report.up_to_date and report.build is not None
+    incremental = _clock_summary(tmp_path)
+    incremental_graph = _signature(_graph(tmp_path))
+    incremental_warnings = report.build.warnings + report.build.preproc_warnings
+    full = run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert incremental_graph == _signature(_graph(tmp_path))
+    assert incremental_warnings == full.warnings + full.preproc_warnings
+    assert before != incremental
+
+
 # -- #239: gate primitives, task outputs and subroutine bodies, on update ------
 
 

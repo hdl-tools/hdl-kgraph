@@ -2194,6 +2194,42 @@ Per task, median of 4 repetitions:
   without the SDC and suppressed by its endpoint waiver with it, as on
   main.
 
+  **A `get_ports` false path waiving only through a sub-module port
+  (#294).** Same build and benchmark, without and with the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a
+  scratch copy; "main" is e643ef9 (#296-#298 merged). Suppression does not
+  change: every suspect, suppressed and RDC list is identical to main's in
+  all four runs. With the SDC, one `unmatched_names` entry is new:
+  `set_false_path -from [get_ports rst_n_i]` (line 89) matches
+  `soc_top.rst_n_i` and the `rst_n_i` of the testbench wrappers, which
+  waive none of its crossings, and also `dft_clk_switch.rst_n_i`, which
+  is bound to the software reset `sw_rst_n`: that match alone waives the
+  `sw_rst_n` crossings (16 occurrences, 8 with `-D SYNTHESIS`). The
+  warning reads `SDC set_false_path object 'rst_n_i'
+  (sky130_soc.sdc:89): get_ports matches a top-level port and also a
+  port of dft_clk_switch; only the sub-module match waives 16 crossings
+  (sw_rst_n), not the top-level port (if intended, name it with get_pins
+  <instance>/rst_n_i)`. Before the binding rule (a sub-module port bound
+  to a matched port of its parent counts as that port), eight more
+  objects were listed (`i2c_scl_i`, `i2c_sda_i`, `pwm_o`, `uart_rx_i`
+  and the four `spi_*`): with no configured top, `soc_top` is
+  instantiated by `tb_soc_top`, `tb_soc_pll` and the Nexys Video
+  wrappers, so its ports counted as sub-module ports although each
+  testbench binds its own same-named port to them.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC · sky130 SDC | 1 191 / 312 · 771 / 212 ; 467 / 292 · 299 / 200 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 724 · 472 | same |
+  | `cdc_group_count` / unsynchronized, no SDC · sky130 SDC | 253 / 115 · 193 / 89 ; 134 / 112 · 98 / 85 | same |
+  | `rdc_count` / `rdc_suppressed_count`, sky130 SDC | 15 / 34 · 15 / 34 | same |
+  | `unmatched_name_count`, no SDC ; sky130 SDC | – ; – | – ; 1 · 1 (`rst_n_i`: `sw_rst_n`, 16 · 8 crossings) |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 346 · 29 301 | same ; 30 431 · 29 386 |
+
+  `ext_irq`, `timer_irq`, `soft_rst_q` and `dft_scan_mode` are listed in
+  all four runs; `sw_rst_n` is listed without the SDC and suppressed with
+  it, as on main, now with the warning above.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

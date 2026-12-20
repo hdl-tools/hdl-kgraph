@@ -189,8 +189,26 @@ def _cdc_unmatched_note(payload: dict) -> str:
     case-analysis / generated-clock (#254), clock (#264) and false-path
     (#281) objects that match no net, else ``""``; a second one naming the
     SDC clocks', false paths' and case analyses' ``get_ports`` objects that
-    match only sub-module ports (#271, #281)."""
+    match only sub-module ports (#271, #281); a third one naming the false
+    paths' ``get_ports`` objects that also match a top-level port but waive
+    crossings only through sub-module ports (#294)."""
     every = payload.get("unmatched_names", [])
+    waivers = [r for r in every if r["source"] == "sdc_port_waiver"]
+    waiver_note = (
+        "note: waived only through a sub-module port, not the top-level port "
+        "get_ports also matches: "
+        + ", ".join(
+            f"{r['name']} ({r.get('command')}, {r.get('file')}:{r.get('line')}; "
+            + ", ".join(r.get("declared_in", []))
+            + f": {r.get('waived_count')} crossing(s), "
+            + ", ".join(r.get("waived", []))
+            + ")"
+            for r in waivers
+        )
+        + "."
+        if waivers
+        else ""
+    )
     ports = [r for r in every if r["source"] == "sdc_port"]
     port_note = (
         "note: get_ports matches no top-level port: "
@@ -210,7 +228,8 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if ports
         else ""
     )
-    rows = [r for r in every if r["source"] != "sdc_port"]
+    port_note = "\n".join(n for n in (port_note, waiver_note) if n)
+    rows = [r for r in every if r["source"] not in ("sdc_port", "sdc_port_waiver")]
     if not rows:
         return port_note
     label = {

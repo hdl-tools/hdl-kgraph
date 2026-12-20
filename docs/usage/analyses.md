@@ -707,9 +707,23 @@ graphml|gexf|json`).
   names the command, with the warning `SDC set_false_path object 'x'
   (c.sdc:3): get_ports matches no top-level port, only a port of sub;
   the false path is applied to it`. A `get_ports` name that matches a
-  top-level port and also other modules' ports is not reported, and still
-  applies to all of them. `query cdc` prints these on a separate
-  `note: get_ports matches no top-level port:` line. A `set_false_path`
+  top-level port and also other modules' ports still applies to all of
+  them; since #294 a `set_false_path` object whose sub-module matches
+  alone waive some crossing (no top-level match of that object, and no
+  other SDC declaration, waives it) is a `sdc_port_waiver` entry, last in
+  the source order, with `file` / `line`, `declared_in` (the sub-modules
+  whose ports waive), `command`, `waived` (the signals, first 5;
+  `waived_signal_count` past that) and `waived_count` (the crossings),
+  and the warning `SDC set_false_path object 'x' (c.sdc:3): get_ports
+  matches a top-level port and also a port of sub; only the sub-module
+  match waives 1 crossing (x), not the top-level port (if intended, name
+  it with get_pins <instance>/x)`. A sub-module port that an instance
+  binds to a matched port of its parent (`.x(x)` from a testbench wrapper
+  into the design top, then on into a block) carries the top-level port
+  and counts as one, so an object whose crossings all go through such
+  ports says nothing. `query cdc` prints these on a separate
+  `note: get_ports matches no top-level port:` line (#271, #281) and a
+  `note: waived only through a sub-module port, ...` line (#294). A `set_false_path`
   object that waives nothing (a port typo, a wrong instance path, a
   black-box pin bound to an expression) is a `set_false_path` entry, last
   in the source order, with `file` / `line`, and the warning `SDC
