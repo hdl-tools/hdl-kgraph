@@ -1,0 +1,5 @@
+create_clock -name a -period 10 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+set_false_path -through [get_nets r] -to [get_nets qb]
+create_generated_clock -name gdiv -master_clock nosuch -source [get_ports ca] -divide_by 2 [get_nets d2]
+set_clock_groups -asynchronous -group [get_clocks -include_generated_clocks a] -group [get_clocks b]
