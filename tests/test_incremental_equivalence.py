@@ -1719,6 +1719,53 @@ def test_incremental_matches_full_cdc_static(
     assert ("static_nets" in payload) == bool(after)
 
 
+# -- #248: the `[cdc] same_clock` config groups --------------------------------
+
+
+def _edit_same_clock_reader(p: Path) -> None:
+    _replace(p, "same_clock.sv", "else core_q <= in_q;", "else core_q <= ~in_q;")
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "edit"),
+    [
+        # Only the groups change: nothing is re-parsed, the summaries follow.
+        ([], [["clk_i", "core_clk"]], None),
+        ([["clk_i", "core_clk"]], [], None),
+        ([["clk_i", "core_clk"]], [["clk_a_i", "u_mux_a/clk_o"], ["aux_clk_i", "clk_i"]], None),
+        # The groups and a source change together, and a source change alone.
+        ([["clk_i", "core_clk"]], [["core_clk", "aux_clk_i"]], _edit_same_clock_reader),
+        ([["clk_i", "core_clk"]], [["clk_i", "core_clk"]], _edit_same_clock_reader),
+    ],
+    ids=["add", "remove", "change", "change+edit", "edit"],
+)
+def test_incremental_matches_full_cdc_same_clock(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    before: list[list[str]],
+    after: list[list[str]],
+    edit: Callable[[Path], None] | None,
+) -> None:
+    shutil.copy(fixtures_dir / "same_clock" / "same_clock.sv", tmp_path / "same_clock.sv")
+    shutil.copy(fixtures_dir / "same_clock" / "same_clock_two_mux.sv", tmp_path / "two_mux.sv")
+    run_build(tmp_path, options=BuildOptions(same_clock=before))
+    if edit is not None:
+        edit(tmp_path)
+    report = run_update(
+        tmp_path, options=BuildOptions(same_clock=after, bounded_link=_BOUNDED_LINK)
+    )
+    assert not report.up_to_date
+    assert report.full_rebuild_reason is None
+    incremental = _clock_summary(tmp_path)
+    incremental_graph = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=BuildOptions(same_clock=after))
+    assert incremental == _clock_summary(tmp_path)
+    assert incremental_graph == _signature(_graph(tmp_path))
+    payload = json.loads(incremental or "{}")
+    assert ("same_clock" in payload) == bool(after)
+    assert ("same_clock_suppressed_count" in payload) == bool(after)
+
+
 # -- #239: gate primitives, task outputs and subroutine bodies, on update ------
 
 

@@ -85,6 +85,9 @@ work = "src/vhdl"        # or: hdl-kgraph build --lib work=./src/vhdl
 
 [cdc]                    # quasi-static nets, tied like SDC set_case_analysis
 static = ["u_dft_ctrl/scan_mode_o"]   # get_nets patterns (see analyses.md)
+# clock nets that are one domain in this build (a PLL stub, a tied clock mux);
+# groups of the same patterns (see analyses.md)
+same_clock = [["clk_i", "u_pll_sub/core_clk"]]
 
 [[lint.waivers]]         # acknowledge a known lint finding (see analyses.md)
 check  = "open-port"

@@ -669,9 +669,12 @@ def graph_rdc_keys(
     qual_of: Callable[[str], str],
     name_of: Callable[[str], str],
     static_nets: Iterable[str] | Mapping[str, str] | None = None,
+    same_clock_nets: list[list[clocks.SameClockNet]] | None = None,
 ) -> dict[str, Any]:
     """The RDC payload keys over a materialised graph (the NetworkX oracle);
-    *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_values`)."""
+    *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_values`),
+    *same_clock_nets* the ``[cdc] same_clock`` groups' nets
+    (:attr:`clocks.CdcIndex.same_clock_nets`)."""
     from hdl_kgraph.schema import EdgeKind, NodeKind
 
     def edges(kind: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
@@ -728,6 +731,7 @@ def graph_rdc_keys(
         name_of,
         tops_of=tops_of,
         static_nets=static_nets or (),
+        same_clock_nets=same_clock_nets or [],
     )
 
 
@@ -743,6 +747,7 @@ def finish_rdc(
     tops_of: Callable[[str], frozenset[str]] | None = None,
     static_nets: Iterable[str] | Mapping[str, str] = (),
     names_prefetch: Callable[[list[RdcCrossing]], None] = lambda _c: None,
+    same_clock_nets: list[list[clocks.SameClockNet]] | None = None,
 ) -> dict[str, Any]:
     """The RDC payload keys from the analysed facts; shared by both builders.
 
@@ -751,7 +756,12 @@ def finish_rdc(
     The crossings an SDC constraint declares safe are dropped and counted
     first (:func:`declared_safe`), then those case-analysis ties hide
     (:func:`static_hidden`) among the rest. *names_prefetch* is told the
-    crossings about to be labelled."""
+    crossings about to be labelled. Last, a crossing whose launch and reset
+    domains are one ``[cdc] same_clock`` group (#248, *same_clock_nets*,
+    matched in *view*'s own roots) is dropped and counted in
+    ``rdc_same_clock_suppressed_count`` (by real ids, as
+    :func:`static_hidden`), present only when non-zero; the caller moves
+    that key among the other ``same_clock`` keys."""
     async_resets = [(p, n, c) for p, n, c, flag in resets if flag]
     sync_resets = [(p, n, c) for p, n, c, flag in resets if not flag]
     if not isinstance(static_nets, Mapping):
@@ -764,5 +774,14 @@ def finish_rdc(
     hidden = 0
     if static_nets:
         hidden = static_hidden(found, declared_safe(run(()), safe)[0])
+    same_hidden = 0
+    if same_clock_nets:
+        classes, _per_group = clocks.same_clock_classes(same_clock_nets, view, name_of)
+        kept = [c for c in found if not clocks.one_clock(classes, c.launch_root, c.domain_root)]
+        same_hidden = static_hidden(kept, found)
+        found = kept
     names_prefetch(found)
-    return shape_rdc(found, qual_of, name_of, hidden, suppressed)
+    out = shape_rdc(found, qual_of, name_of, hidden, suppressed)
+    if same_hidden:
+        out["rdc_same_clock_suppressed_count"] = same_hidden
+    return out

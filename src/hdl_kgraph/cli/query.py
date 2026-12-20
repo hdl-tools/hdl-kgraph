@@ -164,6 +164,20 @@ def _cdc_static_note(payload: dict) -> str:
     )
 
 
+def _cdc_same_clock_note(payload: dict) -> str:
+    """The note for crossings ``[cdc] same_clock`` hides (#248), else ``""``."""
+    hidden = payload.get("same_clock_suppressed_count", 0)
+    if not hidden:
+        return ""
+    groups = [" = ".join(g["clocks"]) for g in payload.get("same_clock", [])]
+    more = payload.get("same_clock_group_count", len(groups)) - len(groups)
+    named = "; ".join(groups) + (f"; +{more} more" if more > 0 else "")
+    return (
+        f"note: {hidden} crossing(s) NOT listed: between clocks [cdc] same_clock "
+        f"declares one domain ({named})."
+    )
+
+
 @query.command("clock-domains")
 @_db_option
 @_json_option
@@ -341,8 +355,16 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
         return
     warning = _cdc_degraded_warning(payload)
     # Crossings not listed, and why (#227 the clock-network cap, #222 case
-    # analysis): never dropped silently.
-    notes = [n for n in (_cdc_capped_note(payload), _cdc_static_note(payload)) if n]
+    # analysis, #248 declared one clock): never dropped silently.
+    notes = [
+        n
+        for n in (
+            _cdc_capped_note(payload),
+            _cdc_static_note(payload),
+            _cdc_same_clock_note(payload),
+        )
+        if n
+    ]
     if not suspects:
         # Never "no CDC suspects found" on a degraded result: that reads as a
         # clean bill of health for a design the analysis could not see (#176),

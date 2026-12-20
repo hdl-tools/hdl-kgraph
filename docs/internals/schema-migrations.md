@@ -235,6 +235,19 @@ without the row reads as an empty list, which is what it was built with;
 they differ (it is not part of `options_hash`, so no full rebuild).
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
+### The `[cdc] same_clock` config groups need no bump (#248)
+
+#248 stores the config's `[cdc] same_clock` groups in a new `cdc_same_clock`
+row of the existing `meta` table (a JSON list of string lists, canonical:
+each group sorted and deduplicated, the groups sorted), next to
+`cdc_static`. No table, column or IR encoding changed; the payload keys
+(`same_clock_suppressed_count`, `rdc_same_clock_suppressed_count`,
+`same_clock_group_count`, `same_clock`) are appended last and present only
+when non-empty. A database without the row reads as no groups, which is
+what it was built with; `update` compares the row with the config and
+recomputes the summaries when they differ (not part of `options_hash`).
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Reset-domain crossings need no bump (#225)
 
 #225 adds optional keys to the stored `clock_domains` summary, appended

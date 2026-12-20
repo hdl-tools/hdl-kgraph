@@ -11,6 +11,28 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **`[cdc] same_clock`: declare clock nets one domain (#248).** A clock mux,
+  a PLL output or a generate branch that passes a clock through stays a
+  domain of its own, so in a build where it is the same net (the validation
+  SoC's `PLL_IMPL = "STUB"` `core_clk`, which is `clk_i`) the registers on
+  either side were reported as crossing. The config now lists groups of
+  clock nets that are one clock, in the `[cdc] static` pattern syntax:
+  `same_clock = [["clk_i", "clk_sys", "u_pll_sub/core_clk"]]`. Matching is
+  per instance path (a path names only the copies of a per-instance net
+  under it, so `u_pll_sub/core_clk` is not `u_cpu_pll_sub`'s). A crossing
+  between two domains of one group is neither listed nor counted as a
+  suspect; it is counted in `same_clock_suppressed_count` (so the counts add
+  up to the undeclared run), and a reset-domain crossing between them in
+  `rdc_same_clock_suppressed_count`; `same_clock` names the declared groups
+  and the domains they matched. The keys are appended last and present only
+  when non-empty; every other entry reads exactly as without the
+  declaration, and SDC exceptions keep precedence. The groups are stored
+  in a new `cdc_same_clock` meta row (no schema bump), and `update` applies
+  a change without a re-parse or a full rebuild. On the validation SoC the
+  declaration above hides 45 of 1 191 suspects (33 of 312 unsynchronized;
+  29 of 771 and 25 of 212 with `-D SYNTHESIS`), all of them between
+  `clk_i` / `clk_sys_i` and `u_soc.core_clk`, and 11 reset-domain crossings
+  (`rdc_count` 15 to 14).
 - **Case analysis evaluates muxes with a tied select (#236).** A `?:` mux
   whose select SDC `set_case_analysis` (or `[cdc] static`) ties used to
   pass both data inputs' domains on. The SV parser now records, per
