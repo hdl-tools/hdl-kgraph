@@ -86,7 +86,12 @@ from typing import Any
 
 import networkx as nx
 
-from hdl_kgraph.graph.clocks import apply_sdc_clock_evidence, drop_bit_select
+from hdl_kgraph.graph.clocks import (
+    REGISTER_QUERY,
+    apply_sdc_clock_evidence,
+    drop_bit_select,
+    register_net,
+)
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef, within_root
@@ -949,6 +954,37 @@ class _Linker:
                 out.extend(ids)
         return out
 
+    def _resolve_register(self, ref: UnresolvedRef, query: str) -> bool:
+        """Resolve a ``set_false_path`` ``-from`` / ``-to`` object naming a
+        synthesized register (``get_cells a_q_reg``, ``get_pins
+        u0/a_q_reg/D``, :func:`register_net`, #316) to the net ``a_q``,
+        unless an instance has the cell's name, bit selects aside (an exact
+        match wins). The edge's ``query`` is :data:`REGISTER_QUERY`, so the
+        analyses match the object at the flop's end of a crossing and read
+        its instance path.
+        True when the object is in that form and no instance has its name,
+        whether or not the net exists (one that does not is left unresolved,
+        and warned about as before)."""
+        role = str(ref.attrs.get("role", ""))
+        net = register_net(query, ref.target_name, role)
+        src = self.node_obj.get(ref.src_id)
+        if net is None or src is None or src.attrs.get("set_type") != "false_path":
+            return False
+        cell = ref.target_name.split("/")[-1 if query == "cells" else -2]
+        if any(
+            self.definitions.get((NodeKind.INSTANCE, name))
+            for name in (cell, drop_bit_select(cell))
+        ):
+            return False  # an instance (or an instance array's element) of that name
+        leaf = net.rsplit("/", 1)[-1]
+        candidates = [
+            target for kind in _SIGNAL_KINDS for target in self.definitions.get((kind, leaf), ())
+        ]
+        confidence = CONFIDENCE_RESOLVED if len(candidates) == 1 else CONFIDENCE_AMBIGUOUS
+        for target in candidates:
+            self._emit(ref, target, confidence, extra={"query": REGISTER_QUERY})
+        return True
+
     def _resolve_constrains(self, ref: UnresolvedRef) -> None:
         """Resolve a CONSTRAINS ref (an SDC object query) to design nodes.
 
@@ -958,6 +994,8 @@ class _Linker:
         this RTL slice does not contain, and inventing a node would mislead.
         """
         query = str(ref.attrs.get("query", ""))
+        if self._resolve_register(ref, query):
+            return
         kinds = _CONSTRAINS_QUERY_KINDS.get(query, _CONSTRAINS_DEFAULT_KINDS)
         if query in ("pins", "nets"):
             name = _pin_leaf(ref.target_name)

@@ -1,0 +1,6 @@
+create_clock -name a -period 10 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+create_clock -name c -period 5 [get_ports cc]
+set_false_path -from [get_cells {a_q_reg[0]}] -to [get_cells qb_reg]
+set_false_path -to [get_pins y_reg/D]
+set_false_path -to [get_cells comb_reg]

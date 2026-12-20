@@ -11,6 +11,29 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **SDC false paths may name a flop by its synthesized register name
+  (#316).** `set_false_path -from [get_cells a_q_reg] -to [get_cells
+  qb_reg]` and `-from [get_pins a_q_reg/C] -to [get_pins qb_reg/D]`, the
+  Vivado / Design Compiler names of the flops `a_q` and `qb`, matched no
+  net and waived nothing, with a "matches no net" warning. Now a
+  `get_cells` or `get_pins` object of a `-from` / `-to` option whose cell
+  is `<signal>_reg` (a bus bit `a_q_reg[3]` or `[*]` names the whole
+  register; a hierarchical path `u0/a_q_reg` names `u0`'s copy only, as
+  #262 / #279) names the net `<signal>`, when no instance has the cell's
+  name (an exact match wins) and a clocked process drives it. Pins:
+  `C` / `CK` / `CP` / `CLK` / `Q` / `QN` in `-from`, `D` in `-to`. A
+  `-from` register is matched as the launch flop and a `-to` register
+  as the capture flop with the #314 joint matcher, also when alone:
+  `-to [get_cells qb_reg]` covers the crossings into `qb`, not those
+  launched from it (unlike `-to [get_nets qb]`), and a `-to` `D` pin
+  does not cover a crossing into the flop's asynchronous reset (RDC, or
+  a CDC net the capturing process resets on). A name whose signal does
+  not exist or is not a flop, another pin, or a register in `-through`
+  still warns and is a `set_false_path` `unmatched_names` entry, as
+  before. Pass 2 stores such an object's CONSTRAINS edge with `query:
+  "registers"`; no schema bump, rebuild (or touch the SDC) to read it.
+  CDC and RDC, NetworkX and SQL, `update` equals `build`. No change on
+  the validation SoC, whose SDC and Nexys XDCs name no register this way.
 - **SDC `foreach` loops over one object are existence guards (#304).**
   `foreach VAR [get_ports -quiet NAME] { BODY }` (also `get_cells`,
   `get_nets`, `get_pins` and guarded `get_clocks`; one literal name) was

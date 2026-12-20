@@ -112,6 +112,23 @@ graphml|gexf|json`).
   command(s) with several -from/-through/-to options the graph cannot
   match together (line 3): a -from or -to net is one of several nets its
   register process drives, so the crossings they may waive stay listed`.
+  A `-from` / `-to` object may name a flop by its synthesized register
+  name (#316), as Vivado and Design Compiler name an inferred flop:
+  `get_cells a_q_reg` (a bus bit `a_q_reg[3]` or `a_q_reg[*]` names the
+  whole register), or `get_pins a_q_reg/C` (also `CK`, `CP`, `CLK`, `Q`,
+  `QN`) in `-from` and `get_pins a_q_reg/D` in `-to`, with an instance
+  path `u0/a_q_reg` naming `u0`'s copy only (#262). It names the net
+  `a_q` when no instance is called `a_q_reg` (an exact match wins) and a
+  clocked process drives `a_q`. A `-from` register is the launch flop and
+  a `-to` register the capture flop, matched together as above even when
+  it is the command's only option: `-to [get_cells qb_reg]` waives the
+  crossings into `qb`, not those launched from it, where `-to [get_nets
+  qb]` waives every crossing on `qb`. A `-to` `D` pin does not cover a
+  crossing into the flop's asynchronous reset (every reset-domain
+  crossing, and a CDC net the capturing process resets on); `get_cells`
+  does. A register name whose signal does not exist or is not a flop,
+  another pin (`-to [get_pins a_q_reg/Q]`), or a register in `-through`
+  still matches no net and is said as a `set_false_path` entry.
   Reset-domain
   crossings follow the same rule: each is
   unsynchronized in its reset domain by construction, so clock groups no
