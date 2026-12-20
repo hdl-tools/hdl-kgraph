@@ -1214,7 +1214,10 @@ class _Linker:
 
 
 def link_graph(
-    file_irs: list[FileIR], warnings: list[str] | None = None, root: Path | None = None
+    file_irs: list[FileIR],
+    warnings: list[str] | None = None,
+    root: Path | None = None,
+    tops: Iterable[str] = (),
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Link per-file IRs into the global knowledge graph (pass 2).
 
@@ -1223,6 +1226,8 @@ def link_graph(
     edge endpoints that no parser emitted as a node — each is materialized as
     an unresolved stub so the graph never carries attribute-less nodes. *root*
     is the build root, used to canonicalize in-tree absolute file-refs (#164).
+    *tops* are the configured tops, which decide the SDC guards of the
+    ``create_clock`` evidence (#295).
     """
     linker = _Linker(file_irs, root)
     linker.link(file_irs)
@@ -1233,7 +1238,7 @@ def link_graph(
     # SDC create_clock is authoritative clock evidence: promote the CLOCKED_BY
     # edges it backs to 1.0 once every CONSTRAINS edge is resolved (M10). A no-op
     # when no SDC clocks are present.
-    apply_sdc_clock_evidence(linker.graph)
+    apply_sdc_clock_evidence(linker.graph, tops)
     if warnings is not None:
         warnings.extend(linker.warnings)
     return linker.graph, linker.ref_records

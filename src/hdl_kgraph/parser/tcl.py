@@ -38,6 +38,7 @@ import posixpath
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 from hdl_kgraph.ids import decl_node_id, file_node_id
@@ -512,15 +513,31 @@ def _strip_word(word: str) -> str:
     return word
 
 
-class _Guard(frozenset[tuple[str, str, int]]):
-    """An ``if`` condition on object existence the SDC pass 1 keeps symbolic
-    (#283): it holds when every ``(query, name, line)`` object exists, the
-    ``line`` being that of the ``if``. ``get_ports -quiet NAME`` names a
-    top-level port, ``get_cells -quiet PATH`` a cell; which exist is only
-    known at analysis time, so the commands under it are read, each
-    carrying the guard (:func:`guard_attr`)."""
+#: One object a guard tests (#283): ``(query, name, line, negate)``, the
+#: ``line`` that of the ``if``; with *negate* (#295) it holds when the object
+#: does not exist (``== 0``, ``!``, an ``else`` branch).
+_GuardLiteral = tuple[str, str, int, bool]
 
-    def joined(self, other: frozenset[tuple[str, str, int]]) -> _Guard:
+
+@dataclass(frozen=True)
+class _AnyOf:
+    """A disjunction in a guard (#295): it holds when one of *terms* does
+    (``||`` of existence tests, an ``else`` of a ``&&`` guard, a chunk
+    comparison)."""
+
+    terms: frozenset[_Guard]
+
+
+class _Guard(frozenset["_GuardLiteral | _AnyOf"]):
+    """An ``if`` condition on object existence the SDC pass 1 keeps symbolic
+    (#283): it holds when every item does, a :data:`_GuardLiteral` or an
+    :class:`_AnyOf` (#295). ``get_ports -quiet NAME`` names a top-level
+    port, ``get_cells -quiet PATH`` a cell, ``get_nets`` / ``get_pins`` a
+    net or pin (#295); which exist is only known at analysis time, so the
+    commands under it are read, each carrying the guard
+    (:func:`guard_attr`)."""
+
+    def joined(self, other: frozenset[_GuardLiteral | _AnyOf]) -> _Guard:
         """The guard of a body under both *self* and *other*."""
         return _Guard(self.union(other))
 
@@ -531,14 +548,97 @@ _NO_GUARD = _Guard()
 #: ``[llength ...]`` comparisons that test a collection is not empty (#283).
 _NOT_EMPTY = frozenset({(">", "0"), ("!=", "0"), (">=", "1")})
 
-#: Object queries whose existence a guard keeps symbolic (#283).
-_GUARD_QUERIES = {"get_ports": "ports", "get_cells": "cells"}
+#: ``[llength ...]`` comparisons that test a collection is empty (#295).
+_EMPTY = frozenset({("==", "0"), ("<", "1"), ("<=", "0")})
+
+#: Object queries whose existence a guard keeps symbolic (#283; nets and
+#: pins #295).
+_GUARD_QUERIES = {
+    "get_ports": "ports",
+    "get_cells": "cells",
+    "get_nets": "nets",
+    "get_pins": "pins",
+}
+
+#: Cap on the objects one guard tests (#295): a larger one is not known.
+MAX_GUARD_LITERALS = 16
+
+#: Cap on the distinct guards of a list's optional chunks that a
+#: ``[llength $list]`` comparison is decided over (#295).
+MAX_CHUNK_GUARDS = 4
 
 
-def guard_attr(guard: frozenset[tuple[str, str, int]]) -> list[dict[str, object]] | None:
-    """A guard as a node attr (#283): ``[{query, name, line}]``, sorted;
-    ``None`` for the empty guard."""
-    return [{"query": q, "name": n, "line": ln} for q, n, ln in sorted(guard)] or None
+def _guard_size(guard: frozenset[_GuardLiteral | _AnyOf]) -> int:
+    """The number of objects *guard* tests."""
+    return sum(
+        sum(_guard_size(t) for t in item.terms) if isinstance(item, _AnyOf) else 1 for item in guard
+    )
+
+
+def _capped(guard: _Guard | None) -> _Guard | None:
+    """*guard*, or ``None`` (not known) when it tests too many objects."""
+    if guard is None or _guard_size(guard) > MAX_GUARD_LITERALS:
+        return None
+    return guard
+
+
+def _any_of(guards: list[_Guard]) -> _Guard | None:
+    """The guard holding when one of *guards* does (#295); ``None`` when it
+    is too large."""
+    terms = frozenset(guards)
+    if _NO_GUARD in terms:
+        return _NO_GUARD
+    if len(terms) == 1:
+        return next(iter(terms))
+    return _capped(_Guard({_AnyOf(terms)}))
+
+
+def _negated(guard: _Guard) -> _Guard | None:
+    """The guard holding when *guard* (not empty) fails (#295): ``!``, an
+    ``else`` branch; ``None`` when it is too large."""
+    parts: list[_Guard] = []
+    for item in guard:
+        if isinstance(item, _AnyOf):
+            # Not (a || b) is !a && !b.
+            negs = [_negated(t) for t in item.terms]
+            if any(n is None for n in negs):
+                return None
+            parts.append(_Guard(frozenset().union(*(n for n in negs if n is not None))))
+        else:
+            query, name, line, negate = item
+            parts.append(_Guard({(query, name, line, not negate)}))
+    return _any_of(parts)
+
+
+def _guard_key(item: _GuardLiteral | _AnyOf) -> tuple[object, ...]:
+    """The order of a guard's items in :func:`guard_attr`: objects first, by
+    ``(query, name, line)``, as #283 sorted them."""
+    if isinstance(item, _AnyOf):
+        return (1, repr(_item_attr(item)))
+    return (0, *item)
+
+
+def _term_key(guard: frozenset[_GuardLiteral | _AnyOf]) -> tuple[tuple[object, ...], ...]:
+    """The order of the guards of an :class:`_AnyOf` in :func:`guard_attr`."""
+    return tuple(sorted(_guard_key(i) for i in guard))
+
+
+def _item_attr(item: _GuardLiteral | _AnyOf) -> dict[str, object]:
+    if isinstance(item, _AnyOf):
+        return {"any": [guard_attr(t) or [] for t in sorted(item.terms, key=_term_key)]}
+    query, name, line, negate = item
+    out: dict[str, object] = {"query": query, "name": name, "line": line}
+    if negate:
+        out["negate"] = True
+    return out
+
+
+def guard_attr(guard: frozenset[_GuardLiteral | _AnyOf]) -> list[dict[str, object]] | None:
+    """A guard as a node attr (#283): ``[{query, name, line}]``, sorted, all
+    of which must hold; ``None`` for the empty guard. Since #295 an object
+    may carry ``negate: true`` (it must not exist), and an item may be
+    ``{any: [guard, ...]}``, holding when one of its guards does."""
+    return [_item_attr(i) for i in sorted(guard, key=_guard_key)] or None
 
 
 class _SdcScript:
@@ -771,7 +871,8 @@ class _SdcScript:
     def _record_clock(self, words: list[str]) -> None:
         """Remember the name of a clock this file creates (#270), with the
         guard it is created under (#283): created unguarded once, it exists;
-        under two different guards, which is not known (``None``)."""
+        under two different guards, when one of them holds (#295; ``None``:
+        not known)."""
         if words[0] not in ("create_clock", "create_generated_clock"):
             return
         if "-name" in words[:-1]:
@@ -780,7 +881,9 @@ class _SdcScript:
             if held == _NO_GUARD or self.guard == _NO_GUARD:
                 self.clocks[name] = _NO_GUARD
             else:
-                self.clocks[name] = held if held == self.guard else None
+                # Created under either guard (an ``if`` and its ``else``,
+                # #295): it exists when one of them holds.
+                self.clocks[name] = None if held is None else _any_of([held, self.guard])
 
     def _body(self, line: int, command: str, span: tuple[int, str]) -> tuple[str, int]:
         """The script of a braced body word, and the line it starts on."""
@@ -874,6 +977,9 @@ class _SdcScript:
                 return
 
     def _if(self, line: int, command: str, spans: list[tuple[int, str]]) -> None:
+        # The guard under which the branch being read is reached (#295): the
+        # negation of every object-existence condition before it.
+        prior = _NO_GUARD
         i = 1
         while i < len(spans):
             # Tcl substitutes a braced condition too: ``[catch {...}]`` (#278).
@@ -887,21 +993,20 @@ class _SdcScript:
                 return
             if isinstance(cond, _Guard):
                 # An object-existence guard (#283): the body is read under it;
-                # an ``else`` / ``elseif`` runs only when it fails, which is not
-                # evaluated.
-                guard = self.guard.joined(cond)
-                if i + 1 < len(spans) or not self._maybe_lappend(line, command, spans[i], guard):
-                    self._guarded(line, command, spans[i], guard)
-                if i + 1 < len(spans):
-                    self._skip(line, command, spans[i + 1 :])
-                return
-            if cond is _UNKNOWN:
+                # an ``else`` / ``elseif`` under its negation (#295).
+                self._branch(line, command, spans[i], prior.joined(cond))
+                negated = _negated(cond)
+                if negated is None or _capped(prior.joined(negated)) is None:
+                    if i + 1 < len(spans):
+                        self._skip(line, command, spans[i + 1 :])
+                    return
+                prior = prior.joined(negated)
+            elif cond is _UNKNOWN:
                 if len(spans) - i != 1 or not self._maybe_lappend(line, command, spans[i]):
                     self._skip(line, command, spans[i:])
                 return
-            if cond:
-                body, body_line = self._body(line, command, spans[i])
-                self.run(body, body_line)
+            elif cond:
+                self._branch(line, command, spans[i], prior)
                 return
             i += 1
             if i >= len(spans):
@@ -912,9 +1017,20 @@ class _SdcScript:
             if spans[i][1] == "else":
                 i += 1
             if i < len(spans):
-                body, body_line = self._body(line, command, spans[i])
-                self.run(body, body_line)
+                self._branch(line, command, spans[i], prior)
             return
+
+    def _branch(self, line: int, command: str, span: tuple[int, str], guard: _Guard) -> None:
+        """Run one ``if`` body reached under *guard* (#283, #295): as is when
+        the guard is empty; else a pure ``lappend`` body keeps its chunks
+        with the guard, and any other body runs under it."""
+        if not guard:
+            body, body_line = self._body(line, command, span)
+            self.run(body, body_line)
+            return
+        guard = self.guard.joined(guard)
+        if not self._maybe_lappend(line, command, span, guard):
+            self._guarded(line, command, span, guard)
 
     def _guarded(self, line: int, command: str, span: tuple[int, str], guard: _Guard) -> None:
         """Run a body under *guard* (#283): what it emits carries the guard,
@@ -939,11 +1055,15 @@ class _SdcScript:
         """The guard a condition comparison is (#283), ``None`` when it is
         not an existence test kept symbolic: ``[llength Q]`` or
         ``[sizeof_collection Q]``, alone or ``> 0`` / ``!= 0`` / ``>= 1``,
-        where Q is ``get_ports`` / ``get_cells`` (``-quiet`` or not) of one
-        literal name, or ``get_clocks`` of a clock this file created under
-        a guard."""
+        or an absence test ``== 0`` / ``< 1`` / ``<= 0`` (#295), where Q is
+        ``get_ports`` / ``get_cells`` / ``get_nets`` / ``get_pins`` (#295)
+        (``-quiet`` or not) of one literal name, or ``get_clocks`` of a
+        clock this file created under a guard."""
+        negate = False
         if len(tokens) == 3 and (tokens[1], tokens[2]) in _NOT_EMPTY:
             tokens = tokens[:1]
+        elif len(tokens) == 3 and (tokens[1], tokens[2]) in _EMPTY:
+            tokens, negate = tokens[:1], True
         if len(tokens) != 1 or not (tokens[0].startswith("[") and tokens[0].endswith("]")):
             return None
         inner = _split_words(tokens[0][1:-1])
@@ -958,12 +1078,15 @@ class _SdcScript:
         name = _strip_word(words[1])
         if not name or is_glob(name) or any(c.isspace() or c in "{}$" for c in name):
             return None
+        guard: _Guard | None = None
         if words[0] in _GUARD_QUERIES:
-            return _Guard({(_GUARD_QUERIES[words[0]], name, self._cond_line)})
-        if words[0] == "get_clocks":
+            guard = _Guard({(_GUARD_QUERIES[words[0]], name, self._cond_line, False)})
+        elif words[0] == "get_clocks":
             held = self.clocks.get(name)
-            return held if held else None
-        return None
+            guard = held if held else None
+        if guard is None:
+            return None
+        return _negated(guard) if negate else guard
 
     def _operand(self, token: str) -> object:
         """The value of one condition operand: a float, a string, or unknown."""
@@ -1021,7 +1144,8 @@ class _SdcScript:
         return out
 
     def _cond(self, word: str) -> object:
-        """A condition word's truth: ``True``, ``False`` or unknown."""
+        """A condition word's truth: ``True``, ``False``, unknown, or the
+        :class:`_Guard` it holds under (#283)."""
         tokens = self._tokens(_strip_word(word))
         if not tokens:
             return _UNKNOWN
@@ -1035,14 +1159,17 @@ class _SdcScript:
             else:
                 # ``&&`` of guards (#283) is the guard of all their objects.
                 guards = [c for c in conj if isinstance(c, _Guard)]
-                results.append(_Guard(frozenset().union(*guards)) if guards else True)
+                joined = _capped(_Guard(frozenset().union(*guards))) if guards else _NO_GUARD
+                results.append(_UNKNOWN if joined is None else joined or True)
         if any(r is True for r in results):
             return True
         possible = [r for r in results if r is not False]
         if not possible:
             return False
-        if len(possible) == 1 and isinstance(possible[0], _Guard):
-            return possible[0]
+        if all(isinstance(r, _Guard) for r in possible):
+            # ``||`` of guards (#295): holds when one of them does.
+            either = _any_of([r for r in possible if isinstance(r, _Guard)])
+            return _UNKNOWN if either is None else either or True
         return _UNKNOWN
 
     def _compare(self, tokens: list[str]) -> object:
@@ -1051,22 +1178,100 @@ class _SdcScript:
             negate = not negate
             tokens = tokens[1:]
         guard = self._existence(tokens)
-        if guard is not None:
-            # Only an object that exists is kept symbolic (#283).
-            return _UNKNOWN if negate else guard
-        if len(tokens) not in (1, 3):
+        if guard is None and len(tokens) in (1, 3):
+            operands = [self._operand(t) for t in tokens[:: len(tokens) - 1 or 1]]
+            if _UNKNOWN in operands:
+                return _UNKNOWN
+            # An operand with several possible values (#270): the comparison
+            # is known when it holds, or fails, for every one of them.
+            choices = [sorted(o) if isinstance(o, frozenset) else [o] for o in operands]
+            truths = {_truth(tokens, combo) for combo in itertools.product(*choices)}
+            if len(truths) == 1 and _UNKNOWN not in truths:
+                truth = truths.pop()
+                return (not truth) if negate else truth
+            decided = self._chunk_guard(tokens)
+            if not isinstance(decided, _Guard):
+                return _UNKNOWN if decided is None else decided != negate
+            guard = decided
+        if guard is None:
             return _UNKNOWN
-        operands = [self._operand(t) for t in tokens[:: len(tokens) - 1 or 1]]
-        if _UNKNOWN in operands:
-            return _UNKNOWN
-        # An operand with several possible values (#270): the comparison is
-        # known when it holds, or fails, for every one of them.
-        choices = [sorted(o) if isinstance(o, frozenset) else [o] for o in operands]
-        truths = {_truth(tokens, combo) for combo in itertools.product(*choices)}
-        if len(truths) != 1 or _UNKNOWN in truths:
-            return _UNKNOWN
-        truth = truths.pop()
-        return (not truth) if negate else truth
+        # ``!`` of a guard (#295) is its negation.
+        guard = _negated(guard) if negate else guard
+        return _UNKNOWN if guard is None else guard
+
+    def _chunk_guard(self, tokens: list[str]) -> object:
+        """A comparison of ``[llength $list]`` that only the list's guarded
+        chunks (#283) decide, as a guard (#295): the disjunction, over each
+        combination of their guards holding or failing, of the combinations
+        where it holds. ``None`` unless every chunk has a guard, they have at
+        most :data:`MAX_CHUNK_GUARDS` distinct ones and the other operand is
+        known; ``True`` / ``False`` when it holds, or fails, whatever they
+        are."""
+        operands = tokens[:: len(tokens) - 1 or 1]
+        at = [k for k, t in enumerate(operands) if t.startswith("[llength ")]
+        if len(at) != 1:
+            return None
+        inner = _split_words(operands[at[0]][1:-1])
+        match = _VAR_RE.fullmatch(inner[1]) if len(inner) == 2 else None
+        name = (match.group(1) or match.group(2)) if match else ""
+        chunks = self.optional.get(name)
+        if not chunks or any(g is None for _c, g in chunks):
+            return None
+        items = self._list(self.variables.get(name, ""))
+        if items is None:
+            return None
+        values = [self._operand(t) for t in operands]
+        if any(
+            v is _UNKNOWN or isinstance(v, frozenset) for k, v in enumerate(values) if k != at[0]
+        ):
+            return None
+        sized = [(len(c), g) for c, g in chunks if g is not None]
+        guards = sorted({g for _n, g in sized}, key=_term_key)
+        if len(guards) > MAX_CHUNK_GUARDS:
+            return None
+        negations: list[_Guard] = []
+        for g in guards:
+            neg = _negated(g)
+            if neg is None:
+                return None
+            negations.append(neg)
+        truth_of: dict[tuple[bool, ...], bool] = {}
+        for held in itertools.product((True, False), repeat=len(guards)):
+            on = dict(zip(guards, held, strict=True))
+            values[at[0]] = float(len(items) + sum(n for n, g in sized if on[g]))
+            truth = _truth(tokens, tuple(values))
+            if truth is _UNKNOWN:
+                return None
+            truth_of[held] = bool(truth)
+        terms: set[_Guard] = set()
+        for held, truth in truth_of.items():
+            if not truth:
+                continue
+            # The guards this combination needs: one whose value does not
+            # change the outcome (with those already left free) is dropped.
+            free: list[int] = []
+            for k in range(len(guards)):
+                trial = [*free, k]
+                if all(
+                    truth_of[
+                        tuple(
+                            flip[trial.index(j)] if j in trial else held[j]
+                            for j in range(len(held))
+                        )
+                    ]
+                    for flip in itertools.product((True, False), repeat=len(trial))
+                ):
+                    free = trial
+            term = _NO_GUARD
+            for k, (g, neg) in enumerate(zip(guards, negations, strict=True)):
+                if k not in free:
+                    term = term.joined(g if held[k] else neg)
+            terms.add(term)
+        if not terms:
+            return False
+        if _NO_GUARD in terms:
+            return True
+        return _any_of(sorted(terms, key=_term_key))
 
     def _lengths(self, word: str) -> set[int] | None:
         """The lengths a list word may have (#270): a variable that a

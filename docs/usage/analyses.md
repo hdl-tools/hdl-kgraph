@@ -858,12 +858,30 @@ graphml|gexf|json`).
   above declares `tck`'s group whenever its guard holds (the group alone
   is left out when it fails; with fewer than two groups left the command
   declares nothing, never the bare form). A variable the body changes is
-  forgotten after it. A glob or a non-literal name, a test of absence
-  (`== 0`, `!`), an `||`, the `else` branch and other object queries
-  (`get_nets`, `get_pins`, `all_*`, `-filter`) stay unknown and keep the
-  warning. The CLOCKED_BY confidence upgrade (#223), which runs before the
-  configuration is read, counts only a unit nothing instantiates as
-  top-level.
+  forgotten after it. A glob or a non-literal name, `all_*`, `-filter`
+  and any other object query stay unknown and keep the warning.
+- **Wider existence guards (#295).** These forms are read the same way,
+  each guarded command carrying its guard, decided at analysis time:
+
+  | Form | Guard |
+  |---|---|
+  | `[llength [get_ports -quiet p]] == 0` (`< 1`, `<= 0`, `![llength ...]`) | `p` absent: `{query, name, line, negate: true}` |
+  | `if {G} {...} else {...}` / `elseif {H}` | the `else` under `!G`, an `elseif` under `!G && H` |
+  | `[llength [get_nets -quiet u_j/s1]] > 0`, `get_pins -quiet u_j/tck` | a net / pin named by its leaf, declared in a unit its instance path reaches from a top-level unit; a `get_pins` of a black-box cell (#271) when the cell binds that port |
+  | `G1 \|\| G2` | `{any: [[...], [...]]}`: one of them holds |
+  | `[llength $g] > 2`, `g` holding guarded `lappend` chunks | the combinations of the chunks' guards (at most 4 distinct) where it holds |
+
+  `!` of `&&` (an `else` of a two-object guard) is an `any` of the
+  negated objects. When a guard fails, its `sdc_guard` entry names the
+  objects that make it fail; an object that must be absent and exists
+  carries `negate: true`: `SDC guard get_ports -quiet 'jtck' (c.sdc:5)
+  matches a top-level port; the SDC commands that need it absent are not
+  read`. A guard testing more than 16 objects stays unknown, as does an
+  `elseif` or `||` with an unknown side. A clock created in both branches
+  of an `if` / `else` exists when either guard holds. The CLOCKED_BY
+  confidence upgrade (#223) decides the guards with the configured tops
+  (`[build].top`), as the payload does; before #295 it counted only a
+  unit nothing instantiates as top-level.
 - **Worked example: a PLL stub and its reference clock (#251).** The
   validation SoC's PLL subsystem, cut down (the fixture
   `tests/fixtures/same_clock_pll/pll_stub_soc.sv` has this shape, and a

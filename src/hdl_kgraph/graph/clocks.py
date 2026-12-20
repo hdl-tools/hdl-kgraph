@@ -2453,7 +2453,7 @@ def clock_object_split(
     return plain, sdc_paths(objects, name_of)
 
 
-def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
+def apply_sdc_clock_evidence(g: nx.MultiDiGraph, tops: Iterable[str] = ()) -> set[str]:
     """Upgrade CLOCKED_BY confidence to 1.0 for clocks an SDC ``create_clock`` names.
 
     SDC ``create_clock`` is authoritative clock evidence (ROADMAP M10): every
@@ -2462,15 +2462,16 @@ def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
     (0.4) to 1.0 and stamped ``attrs["evidence"] = "sdc_create_clock"``.
     Mutates *g* in place; a no-op when no SDC clocks are present, so it is safe
     to call on every link. Returns the srcs whose edges it upgraded (the
-    incremental write must reconcile them, #90). SQL twin:
-    ``storage.summaries.sdc_clock_evidence_sql``.
+    incremental write must reconcile them, #90). *tops* are the configured
+    tops (``[build].top``), which decide the SDC guards (#283) as the CDC
+    analysis does (#295). SQL twin: ``storage.summaries.sdc_clock_evidence_sql``.
     """
     upgraded: set[str] = set()
     edges = _edges(g, EdgeKind.CLOCKED_BY)
-    # A clock whose guard fails (#283) backs nothing; this runs before the
-    # configuration is read, so a unit nothing instantiates is top-level.
+    # A clock whose guard fails (#283) backs nothing; the guard is decided
+    # with the configured tops, as in the clock payload (#295).
     backed = graph_sdc_backed_clocks(
-        sdc_active(g, graph_sdc_inactive(g)), [(src, clock) for src, clock, _d in edges]
+        sdc_active(g, graph_sdc_inactive(g, tops)), [(src, clock) for src, clock, _d in edges]
     )
     for src, clock, data in edges:
         if (src, clock) in backed and data["confidence"] < CONFIDENCE_RESOLVED:
@@ -2480,9 +2481,11 @@ def apply_sdc_clock_evidence(g: nx.MultiDiGraph) -> set[str]:
     return upgraded
 
 
-#: One object an SDC guard needs (#283): ``(query, name, file, line)``, the
-#: query ``"ports"`` or ``"cells"``, the line that of the guarding ``if``.
-GuardObject = tuple[str, str, str, int]
+#: One object an SDC guard needs (#283): ``(query, name, file, line,
+#: negate)``, the query ``"ports"`` / ``"cells"`` / ``"nets"`` / ``"pins"``
+#: (#295), the line that of the guarding ``if``; with *negate* (#295) the
+#: guard needs it absent.
+GuardObject = tuple[str, str, str, int, bool]
 
 
 @dataclass(frozen=True)
@@ -2502,6 +2505,9 @@ class SdcInactive:
 
 #: No SDC fact is guarded off (#283).
 NO_INACTIVE = SdcInactive()
+
+#: The object a guard's query names, for its warning (#283, #295).
+_GUARD_OBJECT_WORDS = {"cells": "cell", "nets": "net", "pins": "pin"}
 
 #: The SDC node kinds a guard (#283) can be on.
 GUARDED_KINDS = (NodeKind.CLOCK, NodeKind.TIMING_CONSTRAINT)
@@ -2523,9 +2529,16 @@ def sdc_inactive(
     (#283). A ``ports`` object exists when a port of that name is a
     top-level unit's, as for :func:`port_object_notes` (#271): a configured
     top (*tops*) or a unit nothing instantiates. A ``cells`` object exists
-    when its instance path, from the leaf up, starts in a top-level unit.
-    *named* ``(kind, name)`` gives the parsed PORT (``"ports"``) or
-    INSTANCE (``"cells"``) nodes of that name. Shared by both builders."""
+    when its instance path, from the leaf up, starts in a top-level unit;
+    a ``nets`` / ``pins`` object (#295) when a net named its leaf is
+    declared in a unit its path reaches that way, and a ``pins`` object
+    also when it names a port binding of a black-box cell (#271) so
+    reached. An object with ``negate`` holds when it does not exist, and
+    an ``{any: [...]}`` item when one of its guards holds (#295). *named*
+    ``(kind, name)`` gives the parsed PORT (``"ports"``), INSTANCE
+    (``"cells"``) or PORT / SIGNAL (``"nets"``) nodes of that name, and
+    for ``"black_box"`` and ``CELL/PORT`` the instances named CELL bound
+    to a port PORT of an unparsed module. Shared by both builders."""
     items = [(n, a, f) for n, a, f in guarded if is_guarded(a)]
     if not items:
         return NO_INACTIVE
@@ -2563,11 +2576,19 @@ def sdc_inactive(
 
     def holds(query: str, name: str) -> bool:
         if (query, name) not in held:
+            path = name.split("/")
             if query == "ports":
                 ok = any(is_top(unit_of(p)) for p in named("ports", name))
-            else:
-                path = name.split("/")
+            elif query == "cells":
                 ok = any(from_top(unit_of(inst), path[:-1]) for inst in named("cells", path[-1]))
+            else:
+                # A net or pin (#295): resolved by its leaf, as pass 2 does.
+                ok = any(from_top(unit_of(net), path[:-1]) for net in named("nets", path[-1]))
+                if not ok and query == "pins" and len(path) >= 2:
+                    ok = any(
+                        from_top(unit_of(inst), path[:-2])
+                        for inst in named("black_box", "/".join(path[-2:]))
+                    )
             held[(query, name)] = ok
         return held[(query, name)]
 
@@ -2575,12 +2596,25 @@ def sdc_inactive(
     groups: dict[str, frozenset[int]] = {}
     misses: set[GuardObject] = set()
 
+    def failing(guard: Any, file: str) -> list[GuardObject]:
+        """The objects that make *guard* fail; none when it holds."""
+        failed: list[GuardObject] = []
+        for item in guard or ():
+            if "any" in item:
+                # A disjunction (#295) fails when each of its guards does.
+                parts = [failing(term, file) for term in item["any"]]
+                if all(parts):
+                    failed.extend(o for part in parts for o in part)
+                continue
+            negate = bool(item.get("negate"))
+            if holds(str(item["query"]), str(item["name"])) == negate:
+                failed.append(
+                    (str(item["query"]), str(item["name"]), file, int(item["line"]), negate)
+                )
+        return failed
+
     def fails(guard: Any, file: str) -> bool:
-        failed = [
-            (str(o["query"]), str(o["name"]), file, int(o["line"]))
-            for o in guard or ()
-            if not holds(str(o["query"]), str(o["name"]))
-        ]
+        failed = failing(guard, file)
         misses.update(failed)
         return bool(failed)
 
@@ -2613,19 +2647,25 @@ def active_groups(
 
 def graph_named(g: nx.MultiDiGraph) -> Callable[[str, str], list[str]]:
     """The *named* lookup of :func:`sdc_inactive` over *g*: parsed PORT nodes
-    (``"ports"``, as :func:`graph_nets_named` keeps them) and INSTANCE nodes
-    (``"cells"``) by name."""
+    (``"ports"``, as :func:`graph_nets_named` keeps them), INSTANCE nodes
+    (``"cells"``) and parsed PORT / SIGNAL nodes (``"nets"``, #295) by
+    name, and the instances bound to a black-box port (``"black_box"``,
+    ``CELL/PORT``, #295)."""
     by_name: dict[tuple[str, str], list[str]] = defaultdict(list)
     for node_id, data in g.nodes(data=True):
         kind = data["kind"]
         attrs = data.get("attrs") or {}
-        if kind is NodeKind.PORT:
+        if kind in (NodeKind.PORT, NodeKind.SIGNAL):
             if attrs.get("unresolved") or attrs.get("source") == "elaborated":
                 continue
-            by_name[("ports", str(data["name"]))].append(node_id)
+            if kind is NodeKind.PORT:
+                by_name[("ports", str(data["name"]))].append(node_id)
+            by_name[("nets", str(data["name"]))].append(node_id)
         elif kind is NodeKind.INSTANCE:
             by_name[("cells", str(data["name"]))].append(node_id)
-    return lambda query, name: sorted(by_name.get((query, name), ()))
+    for inst, inst_name, port, _expr in graph_black_box_connections(g):
+        by_name[("black_box", f"{inst_name}/{port}")].append(inst)
+    return lambda query, name: sorted(set(by_name.get((query, name), ())))
 
 
 def graph_sdc_inactive(g: nx.MultiDiGraph, tops: Iterable[str] = ()) -> SdcInactive:
@@ -3465,8 +3505,11 @@ def unmatched_names(
         row["command"] = command
     for _command, pattern, file, line in path_misses:
         add("set_false_path", pattern, file=file, line=line)
-    for query, name, file, line in guard_misses:
-        add("sdc_guard", name, query=query, file=file, line=line)
+    for query, name, file, line, negate in guard_misses:
+        if negate:
+            add("sdc_guard", name, query=query, file=file, line=line, negate=True)
+        else:
+            add("sdc_guard", name, query=query, file=file, line=line)
     return [rows[k] for k in sorted(rows)]
 
 
@@ -3539,13 +3582,20 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             lines.append(f"SDC clock {row.get('clock')!r} object {name!r} ({where}) {miss}{hint}")
         elif source == "sdc_guard":
             where = f"{row.get('file')}:{row.get('line')}"
+            query = str(row.get("query"))
             needed = (
-                "top-level port" if row.get("query") == "ports" else "cell from a top-level unit"
+                "top-level port"
+                if query == "ports"
+                else f"{_GUARD_OBJECT_WORDS.get(query, query)} from a top-level unit"
             )
-            lines.append(
-                f"SDC guard get_{row.get('query')} -quiet {name!r} ({where}) matches no {needed}; "
-                "the SDC commands under it are not read"
-            )
+            head = f"SDC guard get_{query} -quiet {name!r} ({where})"
+            if row.get("negate"):
+                # An absence test or ``else`` branch whose object exists (#295).
+                lines.append(
+                    f"{head} matches a {needed}; the SDC commands that need it absent are not read"
+                )
+            else:
+                lines.append(f"{head} matches no {needed}; the SDC commands under it are not read")
         elif source == "set_false_path":
             where = f"{row.get('file')}:{row.get('line')}"
             lines.append(f"SDC set_false_path object {name!r} ({where}) {miss}; it waives nothing")
