@@ -239,11 +239,9 @@ def test_the_existence_forms(cond: str) -> None:
         "[llength [get_ports -quiet tck*]] > 0",  # a glob
         "[llength [get_ports -quiet $unknown]] > 0",  # not known
         "[llength [get_ports -quiet {a b}]] > 0",  # two names
-        "[llength [get_ports -quiet tck]] == 0",  # absence
-        "![llength [get_ports -quiet tck]]",  # absence
         "[llength [get_ports -quiet tck]] > 1",
-        "[llength [get_nets -quiet tck]] > 0",
         "[llength [get_ports -quiet tck]] > 0 || $x",
+        # Absence, get_nets and || are read since #295 (test_sdc_wider_guards).
     ],
 )
 def test_other_conditions_stay_unknown(cond: str) -> None:
@@ -270,15 +268,17 @@ def test_guards_combine_and_nest() -> None:
     )
     nodes, warnings = _parse(sdc)
     both = _guard("cells", "u/v", 1) + _guard("ports", "a", 1)
+    # The ``else`` runs only when the guard fails: under its negation (#295).
+    either = [
+        [{**_guard("cells", "u/v", 1)[0], "negate": True}],
+        [{**_guard("ports", "a", 1)[0], "negate": True}],
+    ]
     assert nodes == [
         (2, "x", both),
         (4, "false_path@3", both + _guard("ports", "b", 3)),
+        (7, "y", [{"any": either}]),
     ]
-    # The ``else`` runs only when the guard fails: not evaluated.
-    assert warnings == [
-        "c.sdc: 1 SDC constraint command(s) inside Tcl control flow not evaluated (line 7); "
-        "they constrain nothing"
-    ]
+    assert warnings == []
 
 
 def test_a_variable_the_body_sets_is_forgotten_after_it() -> None:

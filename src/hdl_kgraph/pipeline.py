@@ -656,7 +656,7 @@ def _link_pass2(
     is threaded to the linker for in-tree absolute file-ref canonicalization (#164).
     """
     if not incremental or dirty_files is None:
-        return link_graph(irs, warnings=report.warnings, root=root)
+        return link_graph(irs, warnings=report.warnings, root=root, tops=options.top)
     has_vhdl = any(f.language is Language.VHDL for f in (discovered or []))
     has_binds = any(ref.edge_kind is EdgeKind.BINDS for ir in irs for ref in ir.unresolved_refs)
     reason = incremental_link_safe(options.enrich, has_vhdl, has_binds)
@@ -704,7 +704,7 @@ def _link_pass2(
             # newly backed edges and leaves no-longer-backed ones un-upgraded; the
             # srcs it touches join the scoped write (affected_srcs is a superset
             # of the srcs whose edges may differ from the stored build).
-            report.affected_srcs = affected | apply_sdc_clock_evidence(graph)
+            report.affected_srcs = affected | apply_sdc_clock_evidence(graph, options.top)
             # Telemetry: refs re-resolved this run vs total (the #64 scoping
             # invariant). Mirrors link_incremental's own live-ref condition.
             report.refs_total = len(ref_records)
@@ -713,7 +713,7 @@ def _link_pass2(
             )
             return graph, ref_records
     report.incremental_link_skipped = reason
-    return link_graph(irs, warnings=report.warnings, root=root)
+    return link_graph(irs, warnings=report.warnings, root=root, tops=options.top)
 
 
 def _script_live(
@@ -754,15 +754,16 @@ def _script_live(
     )
 
 
-def _refresh_sdc_clock_evidence_from_db(store: SqliteStore) -> None:
+def _refresh_sdc_clock_evidence_from_db(store: SqliteStore, tops: Iterable[str] = ()) -> None:
     """After a bounded-link scoped write, re-apply the SDC ``create_clock``
     CLOCKED_BY upgrade design-wide out-of-core (#90) — the partial graph cannot
-    run the whole-design alias analysis :func:`apply_sdc_clock_evidence` needs."""
+    run the whole-design alias analysis :func:`apply_sdc_clock_evidence` needs.
+    *tops* (the configured tops) decide the SDC guards (#295)."""
     from hdl_kgraph.storage.summaries import sdc_clock_evidence_sql
 
     with store._connect() as conn:
         store._check_version(conn)
-        updates = sdc_clock_evidence_sql(conn)
+        updates = sdc_clock_evidence_sql(conn, tops)
     store.apply_edge_updates(updates)
 
 
@@ -1435,7 +1436,7 @@ def _execute(
         if report.bounded_link:
             # The partial graph never saw the whole-design SDC clock upgrade; apply
             # it to the written DB before the summaries below read CLOCKED_BY.
-            _refresh_sdc_clock_evidence_from_db(store)
+            _refresh_sdc_clock_evidence_from_db(store, options.top)
             # Now the DB reflects the delta: recompute the whole-design summaries
             # out-of-core (M12.5 SQL scans) and read the graph counts back.
             _refresh_summaries_and_counts_from_db(

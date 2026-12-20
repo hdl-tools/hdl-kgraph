@@ -192,6 +192,18 @@ encoding changed: an older build reads as before (the guarded commands are
 simply absent, as they were skipped). `SCHEMA_VERSION` stays put; rebuild
 once to read the guarded commands.
 
+### Wider SDC existence guards need no bump (#295)
+
+#295 widens the #283 `guard` / `group_guards` node attrs: an object may
+carry `negate: true`, its `query` may be `nets` / `pins`, and an item may be
+`{any: [guard, ...]}`. A `sdc_guard` entry of the clock payload's
+`unmatched_names` may carry `negate: true`, appended last. An older build
+has none of these (the commands they guard were skipped), so it reads as
+before. The CLOCKED_BY `sdc_create_clock` promotion now reads the configured
+tops, which are already part of the incremental-reuse fingerprint. No
+table, column or IR encoding changed: `SCHEMA_VERSION` stays put; rebuild
+once to read the newly guarded commands.
+
 ### SDC expansion gaps need no bump (#296)
 
 #296 changes which SDC objects expand a module per instance (an object

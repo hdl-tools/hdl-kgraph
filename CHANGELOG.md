@@ -11,6 +11,38 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **SDC existence guards: absence, `else`, `||`, nets and pins (#295).**
+  #283 read the commands under `if {[llength [get_ports -quiet NAME]] >
+  0}`; these forms were still skipped with the "inside Tcl control flow
+  not evaluated" warning, and are now read the same way, decided at
+  analysis time:
+  - an absence test (`== 0`, `< 1`, `<= 0`, `![llength ...]`): the guard
+    object carries `negate: true`;
+  - the `else` / `elseif` branches of a guarded `if`, under the negation
+    of the conditions before them (`!(a && b)` is `{any: [[!a], [!b]]}`);
+  - `get_nets -quiet PATH` / `get_pins -quiet PATH`: the net or pin by its
+    leaf in a unit its instance path reaches from a top-level unit, or a
+    black-box cell's bound port (#271);
+  - `||` of existence tests: an `{any: [...]}` guard item;
+  - `[llength $g] > N` where only `g`'s guarded `lappend` chunks decide
+    it (at most 4 distinct guards): the combinations where it holds.
+
+  A clock created in both branches of an `if` / `else` exists when either
+  guard holds. A failed guard's `sdc_guard` entry names each object that
+  fails it, with `query` `nets` / `pins` too and `negate: true` (last)
+  for one that must be absent and exists: `SDC guard get_ports -quiet
+  'jtck' (c.sdc:5) matches a top-level port; the SDC commands that need
+  it absent are not read`. `-filter`, globs, unknown sides and guards of
+  more than 16 objects stay unknown and keep the warning. The CLOCKED_BY
+  `sdc_create_clock` promotion (#223) now decides the guards with the
+  configured tops (`[build].top`), as the clock payload does; before, a
+  clock guarded by a port of a configured top that a testbench
+  instantiates promoted nothing. NetworkX and SQL, `update` equals
+  `build`; no schema change, no bump. On the validation SoC every
+  payload and CLOCKED_BY edge is unchanged: the sky130 SDC's 11 skipped
+  commands are on `foreach [get_ports -quiet ...]` lists, not existence
+  tests.
+
 - **SDC objects expanding a module: guards, case analysis, clock evidence
   (#296).** Three follow-ups of #279's per-instance expansion:
   - An object under a failed #283 guard (`if {[llength [get_ports -quiet

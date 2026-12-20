@@ -3027,6 +3027,59 @@ def test_incremental_matches_full_sdc_port_guards(
     assert _listed_pairs(tmp_path) == listed
 
 
+# -- #295: wider SDC existence guards -----------------------------------------
+
+
+def _wider_add_jtck(p: Path) -> None:
+    # A top-level `jtck` port: the absence test and the `else` flip.
+    _replace(p, "top.sv", "ca, cb, tck, d", "ca, cb, tck, jtck, d")
+
+
+def _wider_rename_u_j(p: Path) -> None:
+    # No `u_j` instance: its nets and pins are gone.
+    _replace(p, "top.sv", "u_j(", "u_k(")
+
+
+def _wider_drop_tck(p: Path) -> None:
+    _replace(p, "top.sv", "ca, cb, tck, d", "ca, cb, ztck, d")
+    _replace(p, "top.sv", ".tck(tck)", ".tck(ztck)")
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit"),
+    [
+        ("absent.sdc", _wider_add_jtck),
+        ("else.sdc", _wider_add_jtck),
+        ("nets.sdc", _wider_rename_u_j),
+        ("pins.sdc", _wider_rename_u_j),
+        ("or.sdc", _wider_drop_tck),
+        ("chunk.sdc", _wider_drop_tck),
+        ("else.sdc", _edit_unrelated),
+    ],
+    ids=["absent", "else", "nets", "pins", "or", "chunk", "unrelated"],
+)
+def test_incremental_matches_full_sdc_wider_guards(
+    tmp_path: Path, fixtures_dir: Path, sdc: str, edit: Callable[[Path], None]
+) -> None:
+    """#295: update == build when only the HDL ports or nets a guard tests
+    change; the guard flips from holding to failing."""
+    src = fixtures_dir / "sdc_wider_guards"
+    shutil.copy(src / "wtop.sv", tmp_path / "top.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    before = json.loads(_clock_summary(tmp_path) or "{}")
+    assert any(e.get("declared_async") for e in before["cdc_suspects"])
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, f"wider-guard-{sdc}")
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    after = json.loads(incremental or "{}")
+    if edit is not _edit_unrelated:
+        assert not any(e.get("declared_async") for e in after["cdc_suspects"])
+        assert any(r["source"] == "sdc_guard" for r in after["unmatched_names"])
+
+
 # -- #276: unsynchronized crossings between asynchronous clock groups ---------
 
 
