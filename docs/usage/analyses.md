@@ -9,7 +9,7 @@ directions; clocks and resets carry evidence scores (sensitivity-list proof
 hdl-kgraph query clock-domains     # clock nets, alias-merged across hierarchy
 hdl-kgraph query cdc               # signals driven in domain A, read in domain B
 hdl-kgraph query reset-tree        # async vs (heuristic) sync resets
-hdl-kgraph query rdc               # async resets launched in domain A, resetting flops in B
+hdl-kgraph query rdc               # resets launched in domain A, resetting flops in B
 hdl-kgraph query drivers ready     # what drives signal 'ready' (--readers flips it)
 hdl-kgraph query uvm               # UVM components by role + TEST_COVERS links
 hdl-kgraph query power-domains     # UPF power domains, elements + strategies
@@ -240,10 +240,31 @@ graphml|gexf|json`).
   `cpu_core_rst_n` into the PLL output clocks, the board's reset
   synchronizers in `clk_sys_i` / `clk_cpu_i` whose output is used raw in
   `core_clk`, the TAP's scan-mode register behind every DFT reset mux, and
-  `bad_cdc`'s `soft_rst_q`. Not modelled: synchronous resets (read as data,
-  they are the CDC report's), multi-clock launchers or flops,
-  `set_clock_groups` / `set_false_path`, and the #193 `` `ifdef ``
-  alternative mark.
+  `bad_cdc`'s `soft_rst_q`. **Synchronous resets** (#238): a reset read as
+  a condition in a clocked process is data to the CDC report, which lets it
+  take a launch domain through one combinational process at most; a
+  launcher two or more processes away is reported here instead, as
+  `sync_reset_no_synchronizer`. A launch domain the CDC report already
+  gives the reset (a register driving it directly or through one process)
+  stays the CDC report's, so each crossing is in exactly one of the two
+  views and `cdc_suspect_count` is unchanged. A launcher or flop clocked by
+  several domains (#212) is not skipped: a launcher and flops on exactly the
+  same clocks are not paired, otherwise the entry is marked `ambiguous` and
+  counted in `rdc_ambiguous_count`. SDC exceptions apply as in the CDC
+  report: `set_clock_groups -asynchronous` (or `-logically_exclusive` /
+  `-physically_exclusive`, in both views since #238) both ways,
+  `set_false_path -from/-to` clocks one way, a `set_false_path` on the reset
+  net; `rdc_suppressed_count` counts the (reset, launcher, domain pair)
+  crossings dropped. An entry whose launchers are analysed per instance
+  names their paths (`launcher_instances`, first 3;
+  `launcher_instance_count`). On the validation SoC (both modes) this adds
+  four `sync_reset_no_synchronizer` entries (15 in all): the launchers of
+  the asynchronous entries reaching, two processes away through
+  `dft_rst_mux`, the flops that use `core_rst_n`, `cpu_core_rst_n` and
+  `pll_subsystem.rst_n_regs` synchronously — among them the board reset
+  synchronizer `nexys_video_top.always@96` (`clk_cpu_i`) and the TAP's
+  `jtag_tap.always@380` into `apb4_register_bank`. Not modelled: evaluating
+  a mux with a tied select, and the #193 `` `ifdef `` alternative mark.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
   defines, both branches of every `` `ifdef `` on an undefined name are kept,
   and the declarations of the non-selected branch carry `conditional` (their

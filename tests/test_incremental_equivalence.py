@@ -1538,6 +1538,66 @@ def test_incremental_matches_full_reset_domain_crossings(
     assert {n.split(".")[0] for e in entries for n in e["launchers"]} == launchers
 
 
+# -- #238: synchronous resets, multi-clock processes, SDC exceptions, on update -
+
+
+def _edit_sr_shallow(p: Path) -> None:
+    # sr_d2's reset loses a process: one deep, it is the CDC report's now.
+    _replace(p, "sr.sv", "assign core_rst_n = w1 & m3;", "assign core_rst_n = soft_q & m3;")
+
+
+def _edit_sr_resync(p: Path) -> None:
+    # sr_d3's launcher moves to clk_b: no crossing left there.
+    _replace(
+        p,
+        "sr.sv",
+        "always_ff @(posedge clk_a) soft_q <= req;\n  logic w1, w2;",
+        "always_ff @(posedge clk_b) soft_q <= req;\n  logic w1, w2;",
+    )
+
+
+def _edit_sr_sdc(p: Path) -> None:
+    # Declare clk_a / clk_b asynchronous: both sync-reset crossings suppressed.
+    (p / "c.sdc").write_text(
+        "create_clock -name clk_a -period 10 [get_ports clk_a]\n"
+        "create_clock -name clk_b -period 7 [get_ports clk_b]\n"
+        "set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "launchers", "suppressed"),
+    [
+        (_edit_sr_shallow, {"sr_d3", "mc_flop", "mc_launch"}, 0),
+        (_edit_sr_resync, {"sr_d2", "mc_flop", "mc_launch"}, 0),
+        # sr_d2, sr_d3 and the clk_a -> clk_b halves of mc_launch and mc_flop.
+        (_edit_sr_sdc, {"mc_flop", "mc_launch"}, 4),
+        (_edit_unrelated, {"sr_d2", "sr_d3", "mc_flop", "mc_launch"}, 0),
+    ],
+    ids=["shallower", "resync", "sdc-groups", "unrelated"],
+)
+def test_incremental_matches_full_sync_resets(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    launchers: set[str],
+    suppressed: int,
+) -> None:
+    shutil.copy(fixtures_dir / "rdc_sync" / "sync_reset.sv", tmp_path / "sr.sv")
+    shutil.copy(fixtures_dir / "rdc_sync" / "multi_clock.sv", tmp_path / "mc.sv")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    entries = payload.get("rdc_crossings", [])
+    assert {n.split(".")[0] for e in entries for n in e["launchers"]} == launchers
+    assert payload.get("rdc_suppressed_count", 0) == suppressed
+    assert payload["rdc_ambiguous_count"] == 2
+
+
 # -- #235: a req/ack bridge's handshake, on update -----------------------------
 
 

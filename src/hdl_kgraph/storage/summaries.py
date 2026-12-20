@@ -740,29 +740,36 @@ def _rdc_keys(
         list(_process_edges(conn, EdgeKind.DRIVES)),
     )
     facts = _SqlSyncFacts(conn, index, [])
-    async_resets = [
-        (src, dst, conf)
+    process_resets = [
+        (src, dst, conf, bool(flag))
         for src, dst, conf, flag, kind in resets
-        if flag and kind == NodeKind.PROCESS.value
+        if kind == NodeKind.PROCESS.value
     ]
-    tops_of = clocks.elaboration_tops(_SqlHierarchy(conn))
-    crossings = rdc.rdc_crossings(
-        index, async_resets, view, facts, facts.prefetch, tops_of, static_nets
+
+    def label_prefetch(crossings: list[rdc.RdcCrossing]) -> None:
+        if view.contexts is not None:
+            names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
+        names.prefetch(
+            {
+                clocks.base_id(n)
+                for c in crossings
+                for n in (c.reset, c.launch_root, c.domain_root, c.launcher, c.via or c.launcher)
+            }
+        )
+
+    return rdc.finish_rdc(
+        index,
+        view,
+        facts,
+        process_resets,
+        _declared_safe_crossings(conn, view.roots_of),
+        names.qual,
+        names.name,
+        facts.prefetch,
+        clocks.elaboration_tops(_SqlHierarchy(conn)),
+        static_nets,
+        label_prefetch,
     )
-    hidden = 0
-    if static_nets:
-        untied = rdc.rdc_crossings(index, async_resets, view, facts, facts.prefetch, tops_of)
-        hidden = rdc.static_hidden(crossings, untied)
-    if view.contexts is not None:
-        names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
-    names.prefetch(
-        {
-            clocks.base_id(n)
-            for c in crossings
-            for n in (c.reset, c.launch_root, c.domain_root, c.launcher, c.via or c.launcher)
-        }
-    )
-    return rdc.shape_rdc(crossings, names.qual, names.name, hidden)
 
 
 # --------------------------------------------------------------------------- #
@@ -867,7 +874,7 @@ def _declared_safe_crossings(
     ).fetchall():
         attrs = json.loads(attrs_json) if attrs_json else {}
         set_type = attrs.get("set_type")
-        if set_type == "clock_groups" and attrs.get("asynchronous"):
+        if set_type == "clock_groups" and (attrs.get("asynchronous") or attrs.get("exclusive")):
             groups = [
                 set().union(*(name_roots.get(name, set()) for name in grp)) if grp else set()
                 for grp in (attrs.get("groups") or [])

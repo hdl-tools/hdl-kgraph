@@ -1324,6 +1324,58 @@ Per task, median of 4 repetitions:
   `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are among the 50 listed
   entries in every tied run.
 
+  **RDC view: synchronous resets, multi-clock processes, SDC exceptions
+  (#238).** Same build and benchmark; "main" is fa6265f (#239 merged).
+  **functional view** is #222's scratch copy with the five scan-side ties.
+  Every key outside `rdc_*` is byte-identical to main's in both modes and in
+  the functional view; the SQL fallback is byte-identical to the stored
+  payload.
+
+  | | main, no defines | branch, no defines | main, `-D SYNTHESIS` | branch, `-D SYNTHESIS` | functional view, main → branch (no defines · `SYNTHESIS`) |
+  |---|---|---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 | 1 191 / 312 | 771 / 212 | 771 / 212 | unchanged: 1 063 / 184 · 667 / 108 |
+  | `cdc_group_count` / `unsynchronized_group_count` | 253 / 115 | 253 / 115 | 193 / 89 | 193 / 89 | unchanged |
+  | `rdc_count` / `rdc_flop_count` | 11 / 43 | 15 / 141 | 11 / 42 | 15 / 143 | 10 / 43 → 14 / 141 · 10 / 42 → 14 / 143 |
+  | of which `sync_reset_no_synchronizer` | – | 4 | – | 4 | – → 4 · – → 4 |
+  | `rdc_static_suppressed_count` | – | – | – | – | 90 → 98 · 90 → 98 |
+  | `rdc_ambiguous_count` / `rdc_suppressed_count` | – | – | – | – | – |
+  | clock-domains row, graph vs grep tokens | 18 607 vs 22 160 (+16.0%) | 19 578 (+11.7%) | 17 856 (+19.4%) | 18 828 (+15.0%) | 18 581 → 19 368 · 17 196 → 17 984 |
+
+  The four new entries are the launchers of the asynchronous entries
+  above, reaching two processes away through `dft_rst_mux.assign@17` the
+  flops that use the same resets *synchronously* (`if (!rst_n)` inside
+  `always_ff @(posedge clk)`): `soc_top.core_rst_n` in the peripherals and
+  accelerators (`uart_controller`, `crypto_accel`, `npu_top`, `axi4_crossbar`,
+  …), `soc_top.cpu_core_rst_n` in the `rv32i_*` CPU, and
+  `pll_subsystem.rst_n_regs` in `apb4_register_bank.always@82`:
+
+  - `nexys_video_top.always@96` (`clk_cpu_i` → `cpu_core_clk`,
+    `cpu_pll_ref_clk`, 36 flops) and `@94` (`clk_sys_i` → `core_clk`,
+    `pll_ref_clk`, 63 flops), the board's reset synchronizers — the
+    `rst_n_regs` crossing from `@96` into `apb4_register_bank` is the one
+    #226 had dropped from the CDC report;
+  - `pll_rnm.always@85` / `@101` and `pll_clkgen_stub.always@55`, the PLL
+    lock registers (98 flops);
+  - `jtag_tap.always@380` with `ecp5_timing_harness.always@37` (98 flops),
+    the TAP scan-mode register and the harness's shift register — the
+    other 8 `rst_n_regs` occurrences #226 dropped. The functional-view ties
+    hide the TAP's share (8 more in `rdc_static_suppressed_count`) and leave
+    the harness's.
+
+  They are real in the same sense as the asynchronous entries: each reset
+  de-asserts on a register of another clock and is sampled by these flops
+  with no synchronizer of their clock in between. The SoC has no
+  multi-clock launcher or flop in the RDC view, and its SDC exceptions
+  match no reset crossing (as none matches a CDC one: `cdc_suppressed_count`
+  is 0). Entries
+  whose launchers are analysed per instance now name their paths
+  (`launcher_instances`): that and the four entries cost the clock-domains
+  answer 971 tokens (no defines; 557 for the entries, 414 for the paths),
+  still 11.7% under the grep baseline. `clock_summary_sql` takes the same
+  time as main's on the SoC database (2.9 s vs 3.0 s, best of 3): the
+  synchronous resets reuse the RDC view and its walk. Not done: sharing
+  the RDC alias view with the reset tree's (the ~1.5 s of #225).
+
   **Muxes with a tied select (#236).** Same build and benchmark; "main" is
   fa6265f (#235, #237, #239 merged). **scan mode** and **five ties** are
   #222's scratch copies: `set_case_analysis 0 [get_pins

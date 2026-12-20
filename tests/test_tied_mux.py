@@ -237,3 +237,27 @@ def test_the_rdc_view_adds_up_by_crossing(tmp_path: Path, fixtures_dir: Path, va
     assert len(_rdc_launchers(tied)) + tied["rdc_static_suppressed_count"] == len(
         _rdc_launchers(free)
     )
+
+
+# -- synchronous resets (#238) ------------------------------------------------ #
+
+
+def test_sync_resets_through_a_tied_mux(tmp_path: Path, fixtures_dir: Path) -> None:
+    """``srst_n`` (the CDC report's) keeps only ``func_q``'s domain under the
+    tie. ``rst_c_n``'s picked operand is a TCK register three processes away:
+    out of the CDC report's one-process reach once the scan reset is not
+    picked, so the RDC view lists it — the CDC bridge and the RDC view's
+    ``_cdc_launch_domains`` drop the same reads, and the crossing is listed
+    in exactly one view."""
+    free = _build(tmp_path / "free", fixtures_dir, "tied_sync.sv")
+    assert _crossings(free) == {("srst_n", "aclk"), ("srst_n", "tck"), ("rst_c_n", "tck")}
+    assert "rdc_crossings" not in free
+    tied = _build(tmp_path / "tied", fixtures_dir, "tied_sync.sv", _SDC)
+    assert _crossings(tied) == {("srst_n", "aclk")}
+    assert tied["static_suppressed"] == ["ts_top.rst_c_n", "ts_top.srst_n"]
+    assert tied["cdc_suspect_count"] + tied["static_suppressed_count"] == 3
+    (entry,) = tied["rdc_crossings"]
+    assert entry["why"] == "sync_reset_no_synchronizer"
+    assert entry["resets"] == ["ts_top.rst_c_n"]
+    assert entry["launchers"] == ["ts_top.always@24"]  # deep_q, not the scan reset
+    assert "rdc_static_suppressed_count" not in tied

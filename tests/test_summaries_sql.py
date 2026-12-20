@@ -189,6 +189,7 @@ _FIXTURE_SETS = [
     # #236: muxes, if/case and gates with a select tied by case analysis,
     # next to the #222 ties, the #225 scan reset mux and an expansion.
     ["tied_mux/tied_mux.sv", "tied_mux/tied_mux.sdc"],
+    ["tied_mux/tied_sync.sv", "tied_mux/tied_mux.sdc", "rdc_sync/sync_reset.sv"],
     [
         "tied_mux/tied_mux.sv",
         "tied_mux/tied_mux.sdc",
@@ -210,6 +211,12 @@ _FIXTURE_SETS = [
         "clocks/clock_gated.sv",
         "rdc/rdc_sync.sv",
     ],
+    # #238: synchronous resets 0-3 processes deep, multi-clock launchers and
+    # flops, SDC clock groups / false paths, next to the #225 asynchronous ones.
+    ["rdc_sync/sync_reset.sv", "rdc_sync/multi_clock.sv"],
+    ["rdc_sync/sdc_top.sv", "rdc_sync/sdc_top.sdc", "rdc_sync/sync_reset.sv"],
+    ["rdc_sync/sync_reset.sv", "rdc/rdc_scan.sv", "rdc/rdc_scan.sdc", "rdc/rdc_sync.sv"],
+    ["rdc_sync/multi_clock.sv", "two_clock_process.sv", "cdc_comb_depth.sv"],
 ]
 
 
