@@ -260,6 +260,10 @@ _FIXTURE_SETS = [
     # the command not read (-filter, -of_objects).
     ["sdc_query_flags/qtop.sv", "sdc_query_flags/quiet.sdc"],
     ["sdc_query_flags/qtop.sv", "sdc_query_flags/unknown.sdc"],
+    # #326: a unique prefix of a query option (get_clocks -include) reads
+    # as the option; an ambiguous one (get_nets -h) is not known.
+    ["sdc_query_abbrev/top.sv", "sdc_query_abbrev/abbrev.sdc"],
+    ["sdc_query_abbrev/top.sv", "sdc_query_abbrev/ambiguous.sdc"],
     # #311: get_clocks -include_generated_clocks adds the generated clocks
     # (a chain across SDC files) to a group or a clock-to-clock false path;
     # -master_clock, an unknown source and a loop.

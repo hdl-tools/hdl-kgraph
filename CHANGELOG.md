@@ -758,6 +758,24 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An abbreviated query option no longer drops the SDC command (#326).**
+  Vivado, DC/PrimeTime and OpenSTA take any unique prefix of an option,
+  but since #309 a `get_*` flag not spelled out in full made the query
+  unknown: `set_clock_groups -asynchronous -group [get_clocks -include
+  ca] -group [get_clocks cb]` was dropped whole ("object query option not
+  modelled (-include ...)"), and its crossings lost `declared_async`. A
+  flag that is a unique prefix of one of the query's options now reads as
+  that option (`-include`, `-include_gen` → `-include_generated_clocks`,
+  `-q` → `-quiet`, `-hi` → `-hierarchical`), in object lists and in
+  existence guards alike. Prefixes are judged against every option the
+  tools document for that query, so an ambiguous one (`get_nets -h`:
+  `-hierarchical` or `-hsc`), one naming an option not modelled (`-reg`)
+  or one of no option still drops the command with the same warning,
+  naming the flag as written. Pass 1 only: no schema bump; rebuild (or
+  touch the SDC) to re-read it. NetworkX and SQL, `update` equals
+  `build`. No change on the validation SoC, whose constraint files spell
+  every query option out.
+
 - **`unmatched_names` keeps its source order with undecided false paths
   (#322).** The `sdc_undecided_false_path` entries (#314), found while the
   crossings are matched, were appended after every other entry, so a

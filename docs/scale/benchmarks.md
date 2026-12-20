@@ -2505,6 +2505,29 @@ Per task, median of 4 repetitions:
   graph tokens (grep 22 160). The run without the SDC was not re-measured:
   it has no `unmatched_names` source this change touches.
 
+  **Abbreviated query options (#326).** Same build and benchmark,
+  without and with the sky130 SDC at the root of a scratch copy, no
+  defines and `-D SYNTHESIS`; "main" is 7849f04. The SoC's constraint
+  files spell every `get_*` option out (`-quiet` ×141, `-hierarchical`
+  ×66, `-hier` ×1, `-filter`, `-of_objects`, `-segments`; the ICC2
+  `-intersect` queries are under `pnr/**`, not indexed), so no flag reads
+  differently: every `clock_domains` payload is byte-identical to main's
+  in all four builds, and so are the node and edge counts.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC ; sky130 SDC | 1 191 / 312 · 771 / 212 ; 463 / 288 · 295 / 196 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 728 · 476 | same |
+  | `cdc_group_count` / unsynchronized, no SDC ; sky130 SDC | 253 / 115 · 193 / 89 ; 133 / 111 · 97 / 84 | same |
+  | `rdc_count` / `rdc_suppressed_count`, no SDC ; sky130 SDC | 15 · 15 ; 15 / 34 · 15 / 34 | same |
+  | `unmatched_name_count`, sky130 SDC | 3 · 3 | same |
+  | nodes / edges, no SDC ; sky130 SDC | 12 050 / 31 431 · 11 900 / 30 311 ; 12 099 / 31 904 · 11 949 / 30 784 | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 563 · 29 501 | same |
+
+  `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four runs;
+  `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
