@@ -1896,7 +1896,8 @@ def _declared_safe_crossings(
     """SDC-declared safe crossings (M10): ``(async clock-root pairs, directional
     false-path clock pairs, false-path net roots)``.
 
-    ``set_clock_groups -asynchronous`` makes every cross-group clock-root pair
+    ``set_clock_groups -asynchronous`` (or ``-logically_exclusive`` /
+    ``-physically_exclusive``, #238) makes every cross-group clock-root pair
     safe in *both* directions (the bare form with no ``-group`` declares all
     clocks mutually asynchronous). A clock-to-clock ``set_false_path`` is
     *directional* — ``-from A -to B`` declares only the A→B crossing safe, not
@@ -1918,7 +1919,7 @@ def _declared_safe_crossings(
         (n, d["attrs"]) for n, d in g.nodes(data=True) if d["kind"] is NodeKind.TIMING_CONSTRAINT
     ):
         set_type = attrs.get("set_type")
-        if set_type == "clock_groups" and attrs.get("asynchronous"):
+        if set_type == "clock_groups" and (attrs.get("asynchronous") or attrs.get("exclusive")):
             groups = [
                 set().union(*(name_roots.get(name, set()) for name in grp)) if grp else set()
                 for grp in (attrs.get("groups") or [])

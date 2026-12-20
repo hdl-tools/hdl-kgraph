@@ -69,6 +69,9 @@ _CONSTRAINT_COMMANDS = frozenset(
 
 _VAR_RE = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 
+#: ``set_clock_groups`` flags declaring the groups exclusive (#238).
+_EXCLUSIVE_FLAGS = ("-logically_exclusive", "-physically_exclusive", "-exclusive")
+
 
 def is_glob(pattern: str) -> bool:
     """True if *pattern* contains a glob metacharacter (SDC uses shell globs)."""
@@ -424,6 +427,9 @@ class SdcParser(_TclConstraintParser):
     def _clock_groups(self, ir: FileIR, node: Node, words: list[str], line: int) -> None:
         """Record ``set_clock_groups`` -group membership, async flag, and per-group clock refs."""
         node.attrs["asynchronous"] = "-asynchronous" in words or "-async" in words
+        if any(w in words for w in _EXCLUSIVE_FLAGS):
+            # Exclusive clocks never time against each other either (#238).
+            node.attrs["exclusive"] = True
         groups: list[list[str]] = []
         i = 1
         while i < len(words):
