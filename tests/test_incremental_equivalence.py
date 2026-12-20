@@ -2071,6 +2071,66 @@ def test_incremental_matches_full_task_synchronizers(
     assert ((entry.get("synchronizer") or {}).get("kind") or entry.get("why")) == verdict
 
 
+# -- #284: package tasks of another file inlined in clocked processes -----------
+
+
+def _edit_package_task_logic(p: Path) -> None:
+    _replace(
+        p,
+        "sync_pkg.sv",
+        "    s2 = s1; s1 = d;\n  endtask\n\n  // Logic",
+        "    s2 = s1 ^ d; s1 = d;\n  endtask\n\n  // Logic",
+    )
+
+
+def _edit_package_task_rename(p: Path) -> None:
+    # The qualified caller now names a task the package does not keep a body for.
+    _replace(p, "qualified.sv", "sync_pkg::sync2(", "sync_pkg::sync2_wait(")
+
+
+def _edit_package_split(p: Path) -> None:
+    # `other_pkg` moves to a file of its own; the ambiguous import stays so.
+    text = (p / "sync_pkg.sv").read_text()
+    start = text.index("// A second package")
+    (p / "sync_pkg.sv").write_text(text[:start])
+    (p / "other_pkg.sv").write_text(text[start:])
+
+
+def test_incremental_matches_full_package_and_importer_edited(project: Path) -> None:
+    """A package and a unit importing it re-parsed together: the importer's
+    IMPORTS ref is affected by the package's change, but its pass-1 edges are
+    spliced once (the bounded path hydrated them a second time; #284 re-parses
+    a package task's callers with the package)."""
+    _replace(project, "my_pkg.sv", "K = 4;", "K = 5;")
+    _replace(project, "mid.sv", "endmodule", "  logic spare;\nendmodule")
+    _assert_incremental_matches_full(project, "package + importer")
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [_edit_package_task_logic, _edit_package_task_rename, _edit_package_split],
+    ids=["task-body", "caller-renames", "package-moves"],
+)
+def test_incremental_matches_full_package_task_synchronizers(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None]
+) -> None:
+    """A package task edited in its own file re-derives the facts of the
+    clocked processes of other files that inline it (#284)."""
+    for name in ("sync_pkg.sv", "qualified.sv", "wildcard.sv", "explicit.sv", "refused.sv"):
+        shutil.copy(fixtures_dir / "package_task_sync" / name, tmp_path / name)
+    run_build(tmp_path)
+    before = _clock_summary(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    incremental_graph = _signature(_graph(tmp_path))
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert incremental_graph == _signature(_graph(tmp_path))
+    if edit is not _edit_package_split:
+        assert incremental != before
+
+
 # -- #237: the `[cdc] static` config list -------------------------------------
 
 

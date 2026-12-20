@@ -51,6 +51,16 @@ Implementation notes:
     a unit-local callee's body reads or writes of the unit's own ports and
     nets (through its own calls too) is read or written by the calling
     process (``role: "call"``).
+  - A clocked process walks a task call it can inline as if the body were
+    written at the call (#272): a task this file declares, called by its
+    bare name, or a package task called as ``pkg::t()`` or by a name an
+    ``import`` brings in (#284). A package declared in another file is
+    resolved with *extern_tasks*: the ``inline_source`` (the declaration's
+    text) that pass 1 records on a package TASK whose body could be inlined
+    anywhere. Such a call is followed only when it is inlined; the process
+    then records ``attrs["task_calls"]`` (the ``pkg.task`` names it looked
+    up in other files, present only when non-empty), which the pipeline uses
+    to re-parse it when one of those tasks changes.
   - A process whose reads depend on a select records ``attrs["select_drops"]``
     (``[[select, value, [names]], ...]``, #236, present only when non-empty):
     the names it no longer reads when the net *select* is tied to *value*
@@ -90,7 +100,7 @@ Implementation notes:
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -187,6 +197,10 @@ _NO_INLINE_TYPES = frozenset(
     }
 )
 
+#: The longest package task declaration whose text pass 1 keeps for inlining
+#: in another file (#284, ``attrs["inline_source"]``), in characters.
+INLINE_SOURCE_MAX = 4096
+
 #: Design-unit declarations: the upward climb for a generate ancestor stops here.
 _UNIT_DECL_TYPES = frozenset(
     {"module_declaration", "interface_declaration", "program_declaration", "source_file"}
@@ -265,7 +279,8 @@ class _Subroutine:
     effects: tuple[frozenset[str], frozenset[str]] | None = None
     busy: bool = False
     #: The declaration wherever it is (this unit, a package or ``$unit`` of
-    #: the same file): what a clocked process may inline (#272).
+    #: the same file, or a package task of another file parsed from its
+    #: ``inline_source``, #284): what a clocked process may inline (#272).
     source: TSNode | None = None
 
 
@@ -328,6 +343,7 @@ class _Walker(_WalkerBase[_Scope]):
         language: Language,
         source: bytes,
         line_map: Sequence[LineOrigin] | None = None,
+        extern_tasks: Mapping[str, str] | None = None,
     ) -> None:
         self.ir = ir
         self.relpath = relpath
@@ -347,6 +363,25 @@ class _Walker(_WalkerBase[_Scope]):
         self._inlines: dict[int, _Inline] = {}
         self._inline_frame: _Inline | None = None
         self._inline_blocking: set[str] = set()
+        #: Package tasks of other files (``pkg.task`` -> declaration text) a
+        #: clocked process may inline (#284), parsed on first use.
+        self._extern_tasks: Mapping[str, str] = extern_tasks or {}
+        self._extern_subs: dict[str, _Subroutine | None] = {}
+        self._extern_trees: list[Any] = []
+        #: This file's package subroutines by ``pkg.name`` (#284).
+        self._pkg_subs: dict[str, _Subroutine] | None = None
+        #: The packages the current design unit imports: by name for an
+        #: explicit ``import p::t``, and the wildcard ones (#284).
+        self._imports: tuple[dict[str, set[str]], set[str]] = ({}, set())
+        #: Package task calls the clocked process being walked resolved, by
+        #: call node id (#284): known calls only because they are inlined.
+        self._call_extra: dict[int, tuple[TSNode, _Subroutine]] = {}
+
+    def _text(self, node: TSNode) -> str:
+        # A node may come from a package task parsed from another file's
+        # ``inline_source`` (#284), so read its own tree's text.
+        text = node.text
+        return "" if text is None else text.decode(errors="replace")
 
     # -- small helpers -------------------------------------------------------
 
@@ -478,13 +513,14 @@ class _Walker(_WalkerBase[_Scope]):
         if keyword is not None and self._text(keyword) == "macromodule":
             attrs["is_macromodule"] = True
         unit = self._new_node(kind, name, node, **attrs)
-        saved = self._subs, self._unit_names
+        saved = self._subs, self._unit_names, self._imports
         self._subs = {**self._file_subroutines(node), **self._unit_subroutines(node)}
         self._unit_names = self._unit_signal_names(node)
+        self._imports = self._unit_imports(node)
         try:
             self._visit_in_scope(node, unit)
         finally:
-            self._subs, self._unit_names = saved
+            self._subs, self._unit_names, self._imports = saved
 
     def _on_package(self, node: TSNode) -> None:
         name = self._identifier(node)
@@ -654,8 +690,20 @@ class _Walker(_WalkerBase[_Scope]):
         name = self._identifier(body) if body is not None else ""
         if not name:
             return
-        task = self._new_node(NodeKind.TASK, name, node)
+        task = self._new_node(NodeKind.TASK, name, node, inline_source=self._inline_source(node))
         self._visit_in_scope(node, task)
+
+    def _inline_source(self, node: TSNode) -> str | None:
+        """A package task's declaration text when its body could be inlined
+        at a call in another file (#284): only its formals touched, no timing
+        control or call (#272's checks that do not depend on the call)."""
+        if self.scope.kind is not NodeKind.PACKAGE:
+            return None
+        sub = self._subroutine(node, local=False)
+        if sub is None or self._inline_body(sub) is None:
+            return None
+        text = self._text(node)
+        return text if len(text) <= INLINE_SOURCE_MAX else None
 
     def _on_constructor(self, node: TSNode) -> None:
         self._new_node(NodeKind.FUNCTION, "new", node, is_constructor=True)
@@ -778,6 +826,140 @@ class _Walker(_WalkerBase[_Scope]):
             sub = self._subs.get(self._hier_root(callee))
             if sub is not None:
                 out.append((call, sub))
+        extra = [
+            entry
+            for entry in self._call_extra.values()
+            if region.start_byte <= entry[0].start_byte and entry[0].end_byte <= region.end_byte
+        ]
+        if extra:
+            out = sorted([*out, *extra], key=lambda entry: entry[0].start_byte)
+        return out
+
+    # -- package task calls (#284) -------------------------------------------------
+
+    def _root(self, node: TSNode) -> TSNode:
+        while node.parent is not None:
+            node = node.parent
+        return node
+
+    def _unit_imports(self, unit: TSNode) -> tuple[dict[str, set[str]], set[str]]:
+        """The packages *unit* imports, at file scope or in its own body (not
+        in a nested unit, class or subroutine): ``(name -> packages of an
+        explicit import, wildcard packages)``."""
+        explicit: dict[str, set[str]] = {}
+        wildcard: set[str] = set()
+        decls: list[TSNode] = list(self._children(self._root(unit), "package_import_declaration"))
+
+        def walk(node: TSNode) -> None:
+            for child in node.children:
+                if child.type == "package_import_declaration":
+                    decls.append(child)
+                elif child.type not in _UNIT_DECL_TYPES and child.type not in (
+                    "class_declaration",
+                    "function_declaration",
+                    "task_declaration",
+                ):
+                    walk(child)
+
+        walk(unit)
+        for decl in decls:
+            for item in self._children(decl, "package_import_item"):
+                idents = self._children(item, *_IDENTIFIER_TYPES)
+                if not idents:
+                    continue
+                package = self._text(idents[0])
+                if len(idents) > 1:
+                    explicit.setdefault(self._text(idents[1]), set()).add(package)
+                else:
+                    wildcard.add(package)
+        return explicit, wildcard
+
+    def _package_subs(self, node: TSNode) -> dict[str, _Subroutine]:
+        """This file's package subroutines by ``pkg.name``."""
+        if self._pkg_subs is None:
+            self._pkg_subs = {}
+            for pkg in self._children(self._root(node), "package_declaration"):
+                name = self._identifier(pkg)
+                decls: list[TSNode] = []
+                self._subroutine_decls(pkg, decls)
+                for decl in decls:
+                    sub = self._subroutine(decl, local=False)
+                    if name and sub is not None:
+                        self._pkg_subs.setdefault(f"{name}.{sub.name}", sub)
+        return self._pkg_subs
+
+    def _extern_sub(self, key: str) -> _Subroutine | None:
+        """Another file's package task *key* (``pkg.task``), parsed from the
+        ``inline_source`` pass 1 recorded on it."""
+        if key not in self._extern_subs:
+            sub: _Subroutine | None = None
+            text = self._extern_tasks.get(key)
+            if text is not None:
+                pkg, _dot, name = key.partition(".")
+                source = f"package {pkg};\n{text}\nendpackage\n".encode()
+                tree = _extern_parser().parse(source)
+                self._extern_trees.append(tree)
+                decls: list[TSNode] = []
+                for decl in self._children(tree.root_node, "package_declaration"):
+                    self._subroutine_decls(decl, decls)
+                if len(decls) == 1 and decls[0].type == "task_declaration":
+                    sub = self._subroutine(decls[0], local=False)
+                    if sub is not None and sub.name != name:
+                        sub = None
+            self._extern_subs[key] = sub
+        return self._extern_subs[key]
+
+    def _package_targets(self, call: TSNode) -> tuple[list[str], list[str]]:
+        """The package subroutines a statement call may name: ``(this file's
+        keys, other files' keys)``, each ``pkg.name``. ``pkg::t(...)`` names
+        one; a bare name the unit does not declare, the packages that import
+        it (an explicit ``import p::t`` first, else every wildcard one)."""
+        if call.type == "method_call_body":
+            method = call.parent
+            if method is None or not any(c.type == "::" for c in method.children):
+                return [], []
+            prefix = self._child(method, "primary")
+            name_node = self._child(call, *_IDENTIFIER_TYPES)
+            pkg = self._bare_name(prefix) if prefix is not None else ""
+            if not pkg or name_node is None:
+                return [], []
+            name = self._text(name_node)
+            packages = {pkg}
+        else:
+            callee = self._child(call, "hierarchical_identifier")
+            if callee is None or callee.named_child_count != 1:
+                return [], []
+            name = self._hier_root(callee)
+            if not name or name in self._subs:
+                return [], []
+            explicit, wildcard = self._imports
+            packages = explicit.get(name) or wildcard
+        local_pkgs = {k.partition(".")[0] for k in self._package_subs(call)}
+        here = sorted(f"{p}.{name}" for p in packages if p in local_pkgs)
+        there = sorted(f"{p}.{name}" for p in packages if p not in local_pkgs)
+        return here, there
+
+    def _package_calls(
+        self, proc: Node, body: TSNode, locals_: set[str]
+    ) -> dict[int, tuple[TSNode, _Subroutine]]:
+        """The package task calls of a clocked process that inline (#284),
+        by call node id; records ``task_calls`` on *proc*."""
+        calls: list[TSNode] = []
+        self._find_all(body, frozenset({"tf_call", "method_call_body"}), calls)
+        wanted: set[str] = set()
+        out: dict[int, tuple[TSNode, _Subroutine]] = {}
+        for call in calls:
+            if not self._statement_call(call):
+                continue
+            here, there = self._package_targets(call)
+            wanted.update(there)
+            subs = [self._package_subs(call).get(k) for k in here]
+            subs += [self._extern_sub(k) for k in there]
+            found = [sub for sub in subs if sub is not None]
+            if len(found) == 1 and self._inline_call(call, found[0], locals_) is not None:
+                out[call.id] = (call, found[0])
+        if wanted:
+            proc.attrs["task_calls"] = sorted(wanted)
         return out
 
     def _call_bindings(self, call: TSNode, sub: _Subroutine) -> list[tuple[TSNode, str]]:
@@ -938,26 +1120,75 @@ class _Walker(_WalkerBase[_Scope]):
         ``None`` to keep the call's conservative ``logic`` facts.
 
         Inlined: a task statement whose declaration this file holds (this
-        unit, a package or ``$unit``), every argument a bare net, and a body
-        of plain assignments and ``if``/``case``/loops — no timing control,
-        ``wait``, ``return``/``disable``, event trigger or call of its own
-        (so no recursion). Input formals must not be assigned, output ones
-        only with ``=`` and not read, ``inout``/``ref`` ones only with
-        ``=``; a net bound to a formal the body writes must not also be
-        named another way, and the task's own locals must not carry a value
-        (their flow is not tracked). Then copy-in/copy-out is the same as
-        renaming each formal to its actual. A package or ``$unit`` task may
-        only touch its formals."""
+        unit, a package or ``$unit``) or a package task of another file
+        (#284), every argument a bare net, and a body of plain assignments
+        and ``if``/``case``/loops (:meth:`_inline_body`). A net bound to a
+        formal the body writes must not also be named another way. Then
+        copy-in/copy-out is the same as renaming each formal to its actual."""
+        if not self._statement_call(call):
+            return None
+        checked = self._inline_body(sub)
+        if checked is None:
+            return None
+        body, task_locals, writes, reads, free = checked
+        actuals = self._call_actuals(call, sub)
+        if actuals is None:
+            return None
+        rename = {formal: self._bare_name(expr) for formal, expr in actuals.items()}
+        if not all(rename.values()) or free & locals_:
+            return None
+        directions = dict(sub.ports)
+        written_actuals = [
+            rename[formal]
+            for formal, direction in directions.items()
+            if direction != "input" and formal in writes | reads
+        ]
+        # A net the body writes through a formal is named no other way.
+        for formal, direction in directions.items():
+            if direction != "input":
+                others = [rename[f] for f in directions if f != formal]
+                if rename[formal] in others or rename[formal] in free:
+                    return None
+            elif rename[formal] in {rename.get(w, w) for w in writes}:
+                return None
+        if len(set(written_actuals)) != len(written_actuals):
+            return None
+        return _Inline(body=body, rename=rename, locals_=task_locals)
+
+    @staticmethod
+    def _statement_call(call: TSNode) -> bool:
+        """Whether *call* (a ``tf_call``, or the body of a ``pkg::t(...)``
+        method call) is a whole subroutine-call statement."""
+        node: TSNode | None = call
+        if call.type == "method_call_body":
+            node = call.parent
+            if node is None or node.type != "method_call":
+                return False
+        elif call.type != "tf_call":
+            return False
+        parent = node.parent if node is not None else None
+        return (
+            parent is not None
+            and parent.type == "subroutine_call"
+            and parent.parent is not None
+            and parent.parent.type == "subroutine_call_statement"
+        )
+
+    def _inline_body(
+        self, sub: _Subroutine
+    ) -> tuple[TSNode, frozenset[str], set[str], set[str], set[str]] | None:
+        """The half of #272's checks that does not depend on the call:
+        ``(body, task locals, names written, names read, free names)``, or
+        ``None``.
+
+        The body has no timing control, ``wait``, ``return``/``disable``,
+        event trigger or call of its own (so no recursion). Input formals
+        must not be assigned, output ones only with ``=`` and not read,
+        ``inout``/``ref`` ones only with ``=``, and the task's own locals
+        must not carry a value (their flow is not tracked). A package or
+        ``$unit`` task may only touch its formals."""
         decl = sub.source
-        parent = call.parent
-        if (
-            decl is None
-            or decl.type != "task_declaration"
-            or parent is None
-            or parent.type != "subroutine_call"
-            or parent.parent is None
-            or parent.parent.type != "subroutine_call_statement"
-        ):
+        if decl is None or decl.type != "task_declaration":
             return None
         body = self._child(decl, "task_body_declaration")
         if body is None:
@@ -965,12 +1196,6 @@ class _Walker(_WalkerBase[_Scope]):
         blocked: list[TSNode] = []
         self._find_all(body, _NO_INLINE_TYPES, blocked)
         if blocked:
-            return None
-        actuals = self._call_actuals(call, sub)
-        if actuals is None:
-            return None
-        rename = {formal: self._bare_name(expr) for formal, expr in actuals.items()}
-        if not all(rename.values()):
             return None
         assignments: list[TSNode] = []
         self._find_all(body, _ASSIGNMENT_TYPES, assignments)
@@ -997,28 +1222,14 @@ class _Walker(_WalkerBase[_Scope]):
             "" in writes | reads
             or reads & task_locals
             or (sub.decl is None and free)  # a package task sees no unit net
-            or free & locals_
         ):
             return None
-        written_actuals: list[str] = []
         for formal, direction in directions.items():
             if formal in nonblocking or (direction == "input" and formal in writes):
                 return None
             if direction == "output" and formal in reads:
                 return None
-            if direction != "input" and formal in writes | reads:
-                written_actuals.append(rename[formal])
-        # A net the body writes through a formal is named no other way.
-        for formal, direction in directions.items():
-            if direction != "input":
-                others = [rename[f] for f in directions if f != formal]
-                if rename[formal] in others or rename[formal] in free:
-                    return None
-            elif rename[formal] in {rename.get(w, w) for w in writes}:
-                return None
-        if len(set(written_actuals)) != len(written_actuals):
-            return None
-        return _Inline(body=body, rename=rename, locals_=task_locals)
+        return body, task_locals, writes, reads, free
 
     def _root_name(self, node: TSNode) -> str:
         return self._hier_root(node) if node.type == "hierarchical_identifier" else self._text(node)
@@ -1364,7 +1575,17 @@ class _Walker(_WalkerBase[_Scope]):
     def _statement_dataflow(self, proc: Node, body: TSNode, clocked: bool = False) -> set[str]:
         """Emit DRIVES/READS refs from the assignments under *body*; returns
         the names read. *clocked*: an edge-sensitive process, whose transfer
-        facts resolve blocking assignments in statement order (#261)."""
+        facts resolve blocking assignments in statement order (#261), and
+        whose package task calls are followed when they inline (#284)."""
+        if not clocked:
+            return self._process_dataflow(proc, body, clocked)
+        self._call_extra = self._package_calls(proc, body, self._local_decl_names(body))
+        try:
+            return self._process_dataflow(proc, body, clocked)
+        finally:
+            self._call_extra = {}
+
+    def _process_dataflow(self, proc: Node, body: TSNode, clocked: bool) -> set[str]:
         assignments: list[TSNode] = []
         self._find_all(body, _ASSIGNMENT_TYPES, assignments)
         drive_nodes: list[TSNode] = []
@@ -1526,7 +1747,7 @@ class _Walker(_WalkerBase[_Scope]):
         kind = node.type
         if kind in _ASSIGNMENT_TYPES:
             return self._blocking_assign(node, state, locals_, facts)
-        inline = self._inlines.get(node.id) if kind == "tf_call" else None
+        inline = self._inlines.get(node.id) if kind in ("tf_call", "method_call_body") else None
         if inline is not None:  # #272: the task's body, in place of the call
             self._inline_frame = inline
             try:
@@ -2724,8 +2945,18 @@ class SystemVerilogParser:
         _validate_sv_grammar()
         self._parser = TSParser(SV_LANGUAGE)
 
-    def parse(self, path: Path, text: str, line_map: Sequence[LineOrigin] | None = None) -> FileIR:
+    def parse(
+        self,
+        path: Path,
+        text: str,
+        line_map: Sequence[LineOrigin] | None = None,
+        extern_tasks: Mapping[str, str] | None = None,
+    ) -> FileIR:
         """Parse one file into its per-file IR.
+
+        *extern_tasks* maps ``pkg.task`` to the ``inline_source`` of a
+        package task declared in another file (#284), for the calls a
+        clocked process may inline.
 
         *path* should be relative to the build root; it becomes the node-id
         prefix and ``Node.file`` for everything in the file. When *text* is
@@ -2751,7 +2982,7 @@ class SystemVerilogParser:
         source = normalize_sv_source(text).encode()
         try:
             tree = self._parser.parse(source)
-            walker = _Walker(ir, relpath, language, source, line_map)
+            walker = _Walker(ir, relpath, language, source, line_map, extern_tasks)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
             # #170: recognise protocol port groups from the unit's own ports.
@@ -2759,6 +2990,17 @@ class SystemVerilogParser:
         except Exception as exc:  # defensive: a walker bug must not abort the build
             ir.record_parse_error(f"{relpath}: internal parser error ({exc})")
         return ir
+
+
+_EXTERN_PARSER: TSParser | None = None
+
+
+def _extern_parser() -> TSParser:
+    """The parser for package tasks of other files (#284)."""
+    global _EXTERN_PARSER
+    if _EXTERN_PARSER is None:
+        _EXTERN_PARSER = TSParser(SV_LANGUAGE)
+    return _EXTERN_PARSER
 
 
 def _merge_blocking(states: list[_BlockingState]) -> _BlockingState:

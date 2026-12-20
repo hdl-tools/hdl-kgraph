@@ -444,8 +444,9 @@ graphml|gexf|json`).
   inside a condition (`if (f())`) is a condition read. So `find-signal-drivers`,
   `--readers`, the CDC and RDC views and the reset tree see them. Not
   followed: a subroutine declared in another file (a package task in a
-  separate file: its arguments stay reads, as before), a `pkg::f()` or
-  `obj.f()` call, pull gates (`pullup`/`pulldown` drive a constant), and
+  separate file: its arguments stay reads, as before, unless a clocked
+  process inlines it, #284), a `pkg::f()` or `obj.f()` call (likewise),
+  pull gates (`pullup`/`pulldown` drive a constant), and
   user-defined primitives.
 - **A synchronizer written inside a task (#272).** In an edge-sensitive
   process, a call to a task declared in the same file (in the module, a
@@ -465,9 +466,28 @@ graphml|gexf|json`).
   keeps the conservative `logic` facts above, so a synchronizer behind it
   stays `logic_in_chain`: a body with a timing control (`#`, `@`), `wait`,
   `return` / `disable`, an event trigger or a call of its own (so no
-  recursion), a task declared in another file, a `pkg::t()` or `obj.t()`
-  call, and any call from a combinational process. A function call is
-  logic, as before (`m1 = id(a); m2 <= m1;` stays `logic_in_chain`).
+  recursion), an `obj.t()` call, and any call from a combinational process.
+  A function call is logic, as before (`m1 = id(a); m2 <= m1;` stays
+  `logic_in_chain`).
+- **A synchronizer in a package task of another file (#284).** The same
+  inlining covers a package task called as `pkg::t()` or by the name an
+  `import pkg::*` / `import pkg::t` (in the module or at file scope)
+  brings in, whether the package is declared in the caller's file or in
+  another one. Pass 1 parses each file alone, so for the second case it
+  keeps the text of every package task whose body could be inlined
+  anywhere (no timing control or call, only its formals touched, at most
+  4 KiB) on the `TASK` node (`attrs["inline_source"]`), and a clocked
+  process that looks up another file's package task records the
+  `pkg.task` names it looked up (`attrs["task_calls"]`). Once every file
+  is parsed, the build parses such a caller again with those tasks, so
+  `sync_pkg::sync2(a_q, s1, s2);` with `sync2` in `sync_pkg.sv` is
+  `n_flop/2` like the same task written in the module. A name two
+  wildcard-imported packages declare is ambiguous and not followed; a
+  package task called this way that does not inline keeps the
+  unknown-call facts it had (its arguments are condition reads, not
+  driven). `update` re-parses the callers of a package task whose text
+  changed (`update` lists them as `calls package task <pkg.task>`), so it
+  gives what `build` gives.
 - **A clock gated from one source clock is in that clock's domain (#216).**
   Logic between a gated clock and its own source runs on the same clock edge,
   so it is not a crossing. The evidence is structural, never a name: a clock

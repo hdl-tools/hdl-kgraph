@@ -410,3 +410,23 @@ verdict, an over-report) until the file is re-parsed. `SCHEMA_VERSION` and
 one full `build` refreshes the rest. The task and its call are parsed
 together (one file, or one file and the headers it includes, which an edit
 to re-parses), so `update` and `build` agree.
+
+### Package tasks of another file need no bump (#284)
+
+#284 adds two optional node attrs in pass 1: `inline_source` on a package
+`TASK` whose body could be inlined (its declaration text, at most 4 KiB)
+and `task_calls` on a clocked `PROCESS` that looked up another file's
+package task (the `pkg.task` names). Both are ordinary node attrs, present
+only when non-empty; no table, column or IR encoding changes. A caller is
+parsed a second time with the tasks it names once every file is parsed, so
+its `assigns`, `cond_reads` and `blocking` (and the DRIVES refs of the
+task's `output` / `inout` / `ref` actuals) are those of the task written
+in place. An older IR blob lacks both attrs: its package tasks are not
+offered and its callers are not re-parsed when a package changes, so a
+synchronizer behind such a call stays `logic_in_chain` (the pre-#284
+verdict, an over-report) until the files are re-parsed. `SCHEMA_VERSION`
+and `IR_CODEC_VERSION` stay put; run one full `build` to pick the facts up
+for every file. `update` keeps `build`'s result: it reads the stored
+`inline_source` and `task_calls` attrs, and when a re-parsed file changes
+the text (or the ambiguity) of a package task that a clean file's process
+looked up, it re-parses that file too, with its include dependents.
