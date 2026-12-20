@@ -81,8 +81,11 @@ def _listed(payload: dict[str, Any]) -> dict[str, bool]:
         # Both flags of a pair: a full false path.
         ("set_false_path -hold -setup -through [get_nets a_q]\n", {"b_q": False, "c_q": False}),
         ("set_false_path -rise -fall -through [get_nets a_q]\n", {"b_q": False, "c_q": False}),
-        # A rise_from/-fall_to endpoint option is no half flag.
-        ("set_false_path -rise_from [get_nets a_q]\n", {"b_q": False, "c_q": False}),
+        # A -rise_from object alone covers one edge only (#297).
+        (
+            "set_false_path -rise_from [get_nets a_q]\n",
+            {"a_q": False, "b_q": False, "c_q": False},
+        ),
     ],
     ids=[
         "none",
@@ -137,8 +140,10 @@ def test_parser_stores_the_half_and_warns_once() -> None:
     multicycle = next(n for n in ir.nodes if n.attrs.get("set_type") == "multicycle_path")
     assert "check" not in multicycle.attrs
     assert ir.warnings == [
-        "c.sdc: 3 set_false_path command(s) with only one of -setup/-hold or -rise/-fall "
-        "(line 1, 2, 4); the other check is still timed, so they waive no crossing"
+        "c.sdc: 3 set_false_path command(s) with only one of -setup/-hold or -rise/-fall, "
+        "or with an object named only by -rise_* or only by -fall_* options (line 1, 2, 4); "
+        "the other check or edge is still timed, so they waive no crossing (a -rise_* and a "
+        "-fall_* false path on the same object together do)"
     ]
 
 

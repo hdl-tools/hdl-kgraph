@@ -135,8 +135,8 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from itertools import chain
-from typing import TYPE_CHECKING, Any, Protocol
+from itertools import chain, product
+from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
 
 import networkx as nx
 
@@ -2586,6 +2586,128 @@ def waiving_false_path(attrs: Mapping[str, Any]) -> bool:
     )
 
 
+#: The two edges of an endpoint object; a plain ``-from`` / ``-through`` /
+#: ``-to`` object has both (#297).
+BOTH_EDGES = frozenset({"rise", "fall"})
+
+#: The endpoint roles of a false path, in :data:`EdgePattern` order.
+FALSE_PATH_ROLES = ("from", "through", "to")
+
+#: The edges a false path covers through one of its objects (#297), per role
+#: of :data:`FALSE_PATH_ROLES`: the paths it waives launch on a ``from``
+#: edge, pass a ``through`` edge and capture on a ``to`` edge of these.
+EdgePattern = tuple[frozenset[str], frozenset[str], frozenset[str]]
+
+#: The pattern of a false path with no one-edge option: every path.
+FULL_EDGES: EdgePattern = (BOTH_EDGES, BOTH_EDGES, BOTH_EDGES)
+
+_CoverKey = TypeVar("_CoverKey")
+
+
+def object_edges(attrs: Mapping[str, Any], role: str, pattern: str) -> frozenset[str]:
+    """The edges of the object *pattern* in *role* of a TIMING_CONSTRAINT's
+    *attrs* (#297): one edge when every time it is named for that role it
+    is through ``-rise_<role>`` (``rise``) or ``-fall_<role>`` (``fall``)
+    options only; both otherwise. Pass 1 lists one-edge objects under
+    ``rise_<role>`` / ``fall_<role>`` as well as under ``<role>``."""
+    named = list(attrs.get(role) or ()).count(pattern)
+    one = {e: list(attrs.get(f"{e}_{role}") or ()).count(pattern) for e in sorted(BOTH_EDGES)}
+    if named > sum(one.values()) or not any(one.values()):
+        return BOTH_EDGES
+    return frozenset(e for e, n in one.items() if n)
+
+
+def edge_pattern(attrs: Mapping[str, Any], *objects: tuple[str, str]) -> EdgePattern:
+    """The :data:`EdgePattern` a false path with *attrs* covers through its
+    *objects* (``(role, pattern)`` pairs, #297): each object's own edges
+    (:func:`object_edges`) for its role; for another role, the edges of
+    any of its objects (both when it names none)."""
+    own: dict[str, set[str]] = defaultdict(set)
+    for role, pattern in objects:
+        own[role] |= object_edges(attrs, role, pattern)
+    dims: list[frozenset[str]] = []
+    for role in FALSE_PATH_ROLES:
+        if role in own:
+            dims.append(frozenset(own[role]))
+        elif attrs.get(role):
+            dims.append(
+                frozenset().union(*(object_edges(attrs, role, str(p)) for p in attrs[role]))
+            )
+        else:
+            dims.append(BOTH_EDGES)
+    return dims[0], dims[1], dims[2]
+
+
+def covers_both_edges(patterns: Iterable[EdgePattern]) -> bool:
+    """True when the false paths of *patterns* together cover every edge of
+    every role (#297): e.g. a ``-rise_to`` and a ``-fall_to`` on one
+    object, or one plain ``-to``."""
+    pats = list(patterns)
+    return all(
+        any(f in p[0] and t in p[1] and o in p[2] for p in pats)
+        for f, t, o in product(sorted(BOTH_EDGES), repeat=3)
+    )
+
+
+class EdgeCover(Generic[_CoverKey]):
+    """The keys (net roots, clock-root pairs) that false paths waive (#297):
+    those the :data:`EdgePattern` s added for them together cover
+    (:func:`covers_both_edges`). A plain false path covers its keys alone;
+    one named only by ``-rise_*`` or only by ``-fall_*`` options does not.
+    Shared by both builders."""
+
+    def __init__(self) -> None:
+        self._full: set[_CoverKey] = set()
+        self._partial: dict[_CoverKey, set[EdgePattern]] = defaultdict(set)
+
+    def add(self, keys: Iterable[_CoverKey], pattern: EdgePattern) -> None:
+        """Record that a false path covering *pattern* names *keys*."""
+        if pattern == FULL_EDGES:
+            self._full.update(keys)
+        else:
+            for key in keys:
+                self._partial[key].add(pattern)
+
+    def covered(self) -> set[_CoverKey]:
+        """The keys the recorded false paths waive."""
+        return self._full | {
+            key
+            for key, pats in self._partial.items()
+            if key not in self._full and covers_both_edges(pats)
+        }
+
+
+def add_false_path_pairs(
+    cover: EdgeCover[tuple[str, str]],
+    attrs: Mapping[str, Any],
+    clock_objects: Iterable[tuple[str, str, set[str]]],
+) -> None:
+    """Record in *cover* the directional clock-root pairs of a clock-to-clock
+    false path with *attrs*, from its clock objects ``(role, pattern,
+    roots)``: a ``from`` clock launches, any other captures; each pair
+    covers the edges of :func:`edge_pattern` (#297). Shared by both
+    builders."""
+    objs = list(clock_objects)
+    for f_role, f_pat, f_roots in objs:
+        if f_role != "from":
+            continue
+        for t_role, t_pat, t_roots in objs:
+            if t_role == "from":
+                continue
+            pattern = edge_pattern(attrs, (f_role, f_pat), (t_role, t_pat))
+            cover.add(((a, b) for a in f_roots for b in t_roots), pattern)
+
+
+def add_black_box_false_path(
+    cover: EdgeCover[str], attrs: Mapping[str, Any], pattern: str, roots: set[str]
+) -> None:
+    """Record in *cover* the *roots* of a false path's black-box pin object
+    *pattern* (#282), for each role that names it (#297)."""
+    for role in FALSE_PATH_ROLES:
+        if pattern in (attrs.get(role) or ()):
+            cover.add(roots, edge_pattern(attrs, (role, pattern)))
+
+
 def _declared_safe_crossings(
     g: nx.MultiDiGraph, view: AliasView, inactive: SdcInactive = NO_INACTIVE
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
@@ -2601,7 +2723,9 @@ def _declared_safe_crossings(
     (driver, reader) direction at the call site. A port/signal ``set_false_path``
     endpoint marks that net's root safe directly. A false path with only one
     of ``-setup`` / ``-hold`` (or ``-rise`` / ``-fall``) does neither
-    (:func:`waiving_false_path`, #280). A net of a module expanded per
+    (:func:`waiving_false_path`, #280), nor does one naming an object only
+    by ``-rise_*`` or only by ``-fall_*`` options, unless other false paths
+    cover the other edge (:class:`EdgeCover`, #297). A net of a module expanded per
     instance path (#180) stands for one copy per path: a clock or endpoint
     reaches only the copies its SDC object's path names (:class:`SdcObjects`,
     #262). The SDC facts whose guard fails (*inactive*, #283) are not read.
@@ -2616,8 +2740,8 @@ def _declared_safe_crossings(
     all_clock_roots: set[str] = set().union(*clock_roots.values()) if clock_roots else set()
 
     async_pairs: set[frozenset[str]] = set()
-    false_path_pairs: set[tuple[str, str]] = set()
-    false_path_roots: set[str] = set()
+    pair_cover: EdgeCover[tuple[str, str]] = EdgeCover()
+    root_cover: EdgeCover[str] = EdgeCover()
     for tc_id, attrs in (
         (n, d["attrs"]) for n, d in g.nodes(data=True) if d["kind"] is NodeKind.TIMING_CONSTRAINT
     ):
@@ -2637,24 +2761,24 @@ def _declared_safe_crossings(
                 for j in range(i + 1, len(groups)):
                     async_pairs.update(frozenset((a, b)) for a in groups[i] for b in groups[j])
         elif waiving_false_path(attrs):
-            from_roots: set[str] = set()
-            to_roots: set[str] = set()
+            clock_objects: list[tuple[str, str, set[str]]] = []
             for _, tgt, data in g.out_edges(tc_id, data=True):
                 if data["kind"] is not EdgeKind.CONSTRAINS:
                     continue
-                role = data["attrs"].get("role")
+                role = str(data["attrs"].get("role"))
+                pattern = str(data["attrs"].get("pattern", ""))
                 if g.nodes[tgt]["kind"] is NodeKind.CLOCK:
-                    (from_roots if role == "from" else to_roots).update(clock_roots.get(tgt, set()))
+                    clock_objects.append((role, pattern, clock_roots.get(tgt, set())))
                 elif g.nodes[tgt]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL):
-                    attrs = data["attrs"]
-                    false_path_roots |= objects.roots(
-                        tgt, str(attrs.get("query", "")), str(attrs.get("pattern", ""))
-                    )
-            false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
+                    roots = objects.roots(tgt, str(data["attrs"].get("query", "")), pattern)
+                    root_cover.add(roots, edge_pattern(attrs, (role, pattern)))
+            add_false_path_pairs(pair_cover, attrs, clock_objects)
     for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box):
-        if waiving_false_path(g.nodes[tc_id]["attrs"]):
-            false_path_roots |= objects.roots(net, BLACK_BOX_QUERY, pattern)
-    return async_pairs, false_path_pairs, false_path_roots
+        tc_attrs = g.nodes[tc_id]["attrs"]
+        if waiving_false_path(tc_attrs):
+            roots = objects.roots(net, BLACK_BOX_QUERY, pattern)
+            add_black_box_false_path(root_cover, tc_attrs, pattern, roots)
+    return async_pairs, pair_cover.covered(), root_cover.covered()
 
 
 def sdc_verdict(

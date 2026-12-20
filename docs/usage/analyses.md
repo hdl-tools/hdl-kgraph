@@ -58,7 +58,16 @@ graphml|gexf|json`).
   `-rise` / `-fall`) still has the other check timed, so it is no waiver:
   it neither suppresses a crossing nor marks one `declared_async`, and
   the build warns once per SDC file with the lines of such commands
-  (#280); with both flags of a pair it is a full false path. Reset-domain
+  (#280); with both flags of a pair it is a full false path. Likewise an
+  object named only by `-rise_from` / `-rise_to` / `-rise_through` (or
+  only by the `-fall_*` options) of one role covers one edge, so that
+  false path alone waives nothing and a clock named that way marks no
+  crossing `declared_async`; the same warning names it (#297). False
+  paths that together cover both edges of an object waive it like a
+  plain option: a `-rise_to` and a `-fall_to` on the same object, in one
+  command or two. A one-edge object of another role restricts the whole
+  command (`-rise_from [get_clocks a] -to [get_ports x]` covers `x` only
+  for paths launched on `a`'s rising edge). Reset-domain
   crossings follow the same rule: each is
   unsynchronized in its reset domain by construction, so clock groups no
   longer suppress any; an `rdc_crossings` entry between declared-asynchronous

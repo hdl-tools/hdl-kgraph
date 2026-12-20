@@ -200,6 +200,12 @@ _FIXTURE_SETS = [
     ["sdc_half_false_path/hfp.sv", "sdc_half_false_path/half.sdc"],
     ["sdc_half_false_path/hfp.sv", "sdc_half_false_path/full.sdc"],
     ["rdc_sync/sdc_top.sv", "sdc_half_false_path/rdc_half.sdc"],
+    # #297: objects named only by -rise_* (or -fall_*) options cover one edge;
+    # a -rise_* and a -fall_* on the same object waive it. CDC and RDC.
+    ["sdc_edge_false_path/edge.sv", "sdc_edge_false_path/one_edge.sdc"],
+    ["sdc_edge_false_path/edge.sv", "sdc_edge_false_path/both_edges.sdc"],
+    ["sdc_half_false_path/hfp.sv", "sdc_edge_false_path/clocks.sdc"],
+    ["rdc_sync/sdc_top.sv", "sdc_edge_false_path/rdc_edge.sdc"],
     # #227: crossings into a gate enable and an AND-OR mux select at depth,
     # and a `?:` mux select the cap still cuts (`clock_capped_count`), next to
     # the #216 gated clocks and the #213 depth fixture.

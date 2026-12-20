@@ -167,6 +167,19 @@ as before (the false path counts in full); an SDC file is re-parsed on
 change, so touch it or rebuild once for the new reading. No table,
 column or payload key changed. `SCHEMA_VERSION` stays put.
 
+### One-edge false-path objects need no bump (#297)
+
+#297 lists the objects a TIMING_CONSTRAINT names through `-rise_from` /
+`-fall_from` / `-rise_to` / `-fall_to` / `-rise_through` /
+`-fall_through` under optional `rise_<role>` / `fall_<role>` keys of its
+attrs, besides the `from` / `to` / `through` lists they are in as before;
+the keys are present only then. `-rise_through` / `-fall_through` objects
+were not read at all and now are, as `through` objects with their CONSTRAINS
+edges. An older graph has no key and reads every object as covering both
+edges, as before; an SDC file is re-parsed on change, so touch it or
+rebuild once for the new reading. No table, column or payload key
+changed. `SCHEMA_VERSION` stays put.
+
 ### SDC port-existence guards need no bump (#283)
 
 #283 reads the SDC commands under `if {[llength [get_ports -quiet NAME]] >
