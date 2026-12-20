@@ -696,6 +696,27 @@ the major version, and schema changes ship with a migration.
   NetworkX and SQL, `update` equals `build`; no schema change, no bump
   (rebuild to re-read SDC files).
 
+- **SDC: a false path split into `-setup`/`-hold` or `-rise`/`-fall`
+  commands waives like one plain command (#305).** Since #280 a
+  `set_false_path` with only one of `-setup` / `-hold` (or `-rise` /
+  `-fall`) waives nothing alone, but two such commands that together
+  cover both halves were each read alone, so they waived nothing either.
+  Commands on the same objects (net roots, or the same clock pair for a
+  clock-to-clock declaration) now combine: their checks, transitions and
+  one-edge objects (#297) together must cover every combination
+  (`clocks.EdgeCover`, whose `EdgePattern` gains the check and transition
+  dimensions; `clocks.false_path_halves`). CDC, the clock-level
+  `declared_async` verdict, RDC and black-box pin objects (#282) alike,
+  in both builders; `-setup -rise` with `-hold -fall` still leaves two
+  combinations timed and waives nothing. The #280/#297 warning now names
+  only the commands the file's false paths leave uncovered (by object
+  name), and reads `... the other check, transition or edge is still
+  timed, so they waive no crossing (false paths on the same objects that
+  together cover both do)`. No payload key, schema or IR-codec change, no
+  bump: rebuild once (or touch the SDC). The validation SoC's sky130 SDC
+  has `-hold`-only false paths with no `-setup` counterpart, so its
+  payloads are unchanged.
+
 - **SDC object names: character classes and undefined clocks (#298).** A
   `get_ports` pattern drops a trailing bracket only when it is a bus bit
   select (`[3]`, `[*]`, `[7:0]`, repeated); any other bracket is a glob

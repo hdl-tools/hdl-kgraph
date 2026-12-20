@@ -3255,6 +3255,55 @@ def test_incremental_matches_full_edge_false_path(
     assert {s["signal_name"] for s in payload["cdc_suspects"]} == listed
 
 
+# -- #305: false paths split per check or transition ---------------------------
+
+
+def _edit_diagonal_to_split(p: Path) -> None:
+    # Add the missing setup/fall and hold/rise halves: a_q is covered.
+    _replace(
+        p,
+        "c.sdc",
+        "set_false_path -hold -fall -through [get_nets a_q]\n",
+        "set_false_path -hold -fall -through [get_nets a_q]\n"
+        "set_false_path -setup -fall -through [get_nets a_q]\n"
+        "set_false_path -hold -rise -through [get_nets a_q]\n",
+    )
+
+
+def _edit_split_to_half(p: Path) -> None:
+    # The -hold false path becomes a second -setup -rise: hold is timed again.
+    _replace(p, "c.sdc", "set_false_path -hold -through", "set_false_path -setup -rise -through")
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit", "listed"),
+    [
+        ("diagonal.sdc", _edit_diagonal_to_split, 0),
+        ("split.sdc", _edit_split_to_half, 2),
+        ("split.sdc", _edit_unrelated, 0),
+    ],
+    ids=["diagonal-to-split", "split-to-half", "unrelated"],
+)
+def test_incremental_matches_full_split_false_path(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sdc: str,
+    edit: Callable[[Path], None],
+    listed: int,
+) -> None:
+    src = fixtures_dir / "sdc_split_false_path"
+    shutil.copy(src / "split.sv", tmp_path / "split.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert len(payload.get("cdc_suspects", [])) == listed
+
+
 # -- #309: get_* query flags ---------------------------------------------------
 
 

@@ -220,6 +220,13 @@ _FIXTURE_SETS = [
     ["sdc_edge_false_path/edge.sv", "sdc_edge_false_path/both_edges.sdc"],
     ["sdc_half_false_path/hfp.sv", "sdc_edge_false_path/clocks.sdc"],
     ["rdc_sync/sdc_top.sv", "sdc_edge_false_path/rdc_edge.sdc"],
+    # #305: false paths split per check (-setup/-hold) or transition
+    # (-rise/-fall) on the same objects or clock pair waive like one plain
+    # command; a diagonal split does not. CDC and RDC.
+    ["sdc_split_false_path/split.sv", "sdc_split_false_path/split.sdc"],
+    ["sdc_split_false_path/split.sv", "sdc_split_false_path/diagonal.sdc"],
+    ["sdc_split_false_path/split.sv", "sdc_split_false_path/clocks.sdc"],
+    ["rdc_sync/sdc_top.sv", "sdc_split_false_path/rdc_split.sdc"],
     # #309: get_* flags dropped (-quiet, -hierarchical, -nocase) or making
     # the command not read (-filter, -of_objects).
     ["sdc_query_flags/qtop.sv", "sdc_query_flags/quiet.sdc"],
