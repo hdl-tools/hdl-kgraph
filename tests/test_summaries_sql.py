@@ -161,6 +161,11 @@ _FIXTURE_SETS = [
     ["sdc_exceptions/sdc_exc.sv", "sdc_exceptions/sdc_exc.sdc"],
     ["sdc_exceptions/sdc_exc.sv", "sdc_exceptions/sdc_exc_clocks.sdc"],
     ["sdc_exceptions/sdc_exc.sv", "sdc_exceptions/sdc_exc_clock_fp.sdc"],
+    # #270: clock groups spliced in with {*} from a list built by lappend,
+    # and the in-use SoC shape where one group is appended under a condition
+    # pass 1 cannot evaluate (left out).
+    ["sdc_tcl_expansion/gtop.sv", "sdc_tcl_expansion/expand.sdc"],
+    ["sdc_tcl_expansion/gtop.sv", "sdc_tcl_expansion/optional.sdc"],
     # #227: crossings into a gate enable and an AND-OR mux select at depth,
     # and a `?:` mux select the cap still cuts (`clock_capped_count`), next to
     # the #216 gated clocks and the #213 depth fixture.

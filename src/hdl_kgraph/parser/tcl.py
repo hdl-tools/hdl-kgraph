@@ -5,8 +5,9 @@ backend here shares one command tokenizer (and the SDC/UPF backends share the
 :class:`_TclConstraintParser` node/ref scaffolding). Tcl is never *evaluated* —
 only literal ``set NAME value`` substitution is attempted (see ROADMAP.md
 "Risks"), plus, for SDC/XDC only, simple ``foreach`` / ``if`` over literals
-and lists (:class:`_SdcScript`, #264); a constraint inside any other control
-flow is warned about, never guessed. Unknown commands and malformed input
+and lists (:class:`_SdcScript`, #264), and ``{*}`` / ``[list ...]``
+arguments (#270); a constraint inside any other control flow, or with an
+argument not evaluated, is warned about, never guessed. Unknown commands and malformed input
 are tolerated, never fatal.
 
 * **SDC/XDC** (:class:`SdcParser`): ``create_clock``/``create_generated_clock``
@@ -32,6 +33,7 @@ are tolerated, never fatal.
 
 from __future__ import annotations
 
+import itertools
 import posixpath
 import re
 from collections.abc import Callable, Iterator
@@ -212,10 +214,28 @@ def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
                 out.append((kind, pat))
         return out
     if word.startswith("{") and word.endswith("}"):
-        return [(default_kind, name) for name in _unbrace(word)]
+        if "[" not in word:
+            return [(default_kind, name) for name in _unbrace(word)]
+        # A list whose elements may be object queries (``{*}`` / ``[list
+        # [get_clocks a] b]`` evaluated, #270).
+        pairs: list[tuple[str, str]] = []
+        for element in _split_words(word[1:-1]):
+            if _is_query(element):
+                pairs.extend(_object_patterns(element, default_kind))
+            else:
+                pairs.extend((default_kind, name) for name in _unbrace(element))
+        return pairs
     if word:
         return [(default_kind, word)]
     return []
+
+
+def _is_query(word: str) -> bool:
+    """True for an ``[get_* ...]`` / ``[all_clocks]`` object-query word."""
+    if not (word.startswith("[") and word.endswith("]")):
+        return False
+    inner = _split_words(word[1:-1])
+    return bool(inner) and inner[0] in _GET_QUERY
 
 
 def _unbrace(token: str) -> list[str]:
@@ -350,6 +370,49 @@ _FALSE_WORDS = frozenset({"false", "no", "off"})
 
 _UNKNOWN = object()
 
+#: Options whose value is an object list (#270): an argument there that is
+#: not evaluated (an unknown ``$var``, a ``[list ...]`` of one) means the
+#: command is not known, so it is not read at all.
+_OBJECT_OPTIONS = frozenset(
+    {"-from", "-to", "-through", "-rise_from", "-fall_from", "-rise_to", "-fall_to", "-group"}
+)
+
+#: Cap on the conditional ``lappend`` chunks one list variable keeps (#270).
+MAX_OPTIONAL_CHUNKS = 6
+
+
+def _unevaluated(word: str) -> bool:
+    """True for an object word holding a Tcl substitution not evaluated (#270)."""
+    if word.startswith("{*}") or _VAR_RE.search(word):
+        return True
+    return word.startswith("[") and word.endswith("]") and _split_words(word[1:-1])[:1] == ["list"]
+
+
+def _unevaluated_objects(words: list[str]) -> bool:
+    """True when an SDC constraint command's object argument was not evaluated
+    (#270): it is then not read at all, never as a form with fewer arguments."""
+    head = words[0]
+    if head not in _CONSTRAINT_COMMANDS:
+        return False
+    objects = [words[i + 1] for i, w in enumerate(words[:-1]) if w in _OBJECT_OPTIONS]
+    if head in ("set_false_path", "set_case_analysis"):
+        # A positional object (and set_case_analysis's value).
+        values = {i + 1 for i, w in enumerate(words) if w in _OBJECT_OPTIONS}
+        objects += [
+            w for i, w in enumerate(words) if i and i not in values and not w.startswith("-")
+        ]
+    return any(_unevaluated(w) for w in objects)
+
+
+def _whole_groups(chunk: list[str]) -> bool:
+    """True for list items that are whole ``-group X`` pairs."""
+    return len(chunk) % 2 == 0 and all(w == "-group" for w in chunk[::2])
+
+
+def _as_word(item: str) -> str:
+    """One list element spliced back as a Tcl word (``{*}``, #270)."""
+    return item if _is_query(item) else _brace(item)
+
 
 def _strip_word(word: str) -> str:
     """A Tcl word without its one level of ``{}`` or ``""`` grouping."""
@@ -371,6 +434,15 @@ class _SdcScript:
     :attr:`skipped` (by line), and the variables such a body sets are
     forgotten. *emit* receives each evaluated command's ``(line, words)``,
     variables substituted.
+
+    Since #270 a ``{*}`` argument is expanded and an SDC command's ``[list
+    ...]`` argument evaluated when the value is known; an SDC command with
+    one that is not (or an unknown ``$var`` in an object argument) is not
+    emitted but recorded in :attr:`unevaluated`, never read as a form with
+    fewer arguments. An ``if`` with an unknown condition whose body only
+    ``lappend``s known items keeps them as optional chunks of the list
+    (:attr:`optional`), which only ``set_clock_groups`` splices (the sure
+    groups, a subset of the declared pairs; :attr:`partial`).
     """
 
     def __init__(self, emit: Callable[[int, list[str]], None]) -> None:
@@ -378,6 +450,21 @@ class _SdcScript:
         self.variables: dict[str, str] = {}
         self.skipped: set[int] = set()
         self.steps = 0
+        #: Lines of SDC fact commands with an argument not evaluated (#270).
+        self.unevaluated: set[int] = set()
+        #: ``set_clock_groups`` line -> groups left out because a condition
+        #: not evaluated may have added them (#270).
+        self.partial: dict[int, int] = {}
+        #: Items a list variable may hold after its known value: one chunk
+        #: per ``lappend`` under a condition not evaluated (#270).
+        self.optional: dict[str, list[list[str]]] = {}
+        #: Clocks this file's evaluated commands created (#270).
+        self.clocks: set[str] = set()
+
+    def _forget(self, name: str) -> None:
+        """Forget a variable (and what a condition may have appended to it)."""
+        self.variables.pop(name, None)
+        self.optional.pop(name, None)
 
     def run(self, text: str, first_line: int) -> bool:
         """Evaluate *text*; ``False`` when its braces do not balance."""
@@ -401,17 +488,86 @@ class _SdcScript:
         elif head in ("foreach", "if", "while", "for", "proc", "switch", "catch", "eval"):
             self._skip(line, command, spans)
         else:
-            words = _substitute([w for _o, w in spans], self.variables)
+            head = _substitute([head], self.variables)[0]
+            args, dropped = self._args(head, [w for _o, w in spans[1:]])
+            if args is None:
+                # A ``{*}`` or ``[list ...]`` not evaluated (#270): the command's
+                # arguments are not known, so it is not run at all.
+                if head in _SDC_FACT_COMMANDS:
+                    self.unevaluated.add(line)
+                elif head in ("set", "lappend") and len(spans) >= 2:
+                    self._forget(spans[1][1])
+                else:
+                    self._skip(line, command, spans[1:])
+                return
+            words = [head, *args]
             if words[0] == "set" and len(words) >= 3 and not words[1].startswith("-"):
+                self._forget(words[1])
                 self.variables[words[1]] = words[2]
             elif words[0] == "lappend" and len(words) >= 2:
-                self._lappend(spans)
+                self._lappend(words)
             elif words[0] in _SDC_FACT_COMMANDS:
+                if _unevaluated_objects(words) or (dropped and words.count("-group") < 2):
+                    self.unevaluated.add(line)
+                    return
+                if dropped:
+                    self.partial[line] = self.partial.get(line, 0) + dropped
+                self._record_clock(words)
                 self.emit(line, words)
             else:
                 # Some other command (``namespace eval``, a proc call...) whose
                 # braced words may hold commands this does not run.
                 self._skip(line, command, spans[1:])
+
+    def _args(self, head: str, raw: list[str]) -> tuple[list[str] | None, int]:
+        """A command's argument words, variables substituted and ``{*}``
+        expanded (#270); for an SDC fact command, a ``[list ...]`` argument is
+        evaluated to a braced list. ``None`` when one of those is not known.
+        The int counts the ``-group`` pairs left out of a ``set_clock_groups``
+        because a condition not evaluated may have appended them: such a
+        command declares the groups that are sure, a subset of the pairs."""
+        out: list[str] = []
+        dropped = 0
+        for word in raw:
+            if word.startswith("{*}") and len(word) > 3:
+                rest = word[3:]
+                match = _VAR_RE.fullmatch(rest)
+                chunks = self.optional.get(match.group(1) or match.group(2)) if match else None
+                if match and chunks:
+                    if head != "set_clock_groups" or not all(map(_whole_groups, chunks)):
+                        return None, 0
+                    dropped += sum(len(c) // 2 for c in chunks)
+                    rest = self.variables[match.group(1) or match.group(2)]
+                items = self._list(rest)
+                if items is None:
+                    return None, 0
+                out.extend(_as_word(item) for item in items)
+                continue
+            value = _substitute([word], self.variables)[0]
+            if head in _SDC_FACT_COMMANDS and _unevaluated(value) and value.startswith("[list"):
+                items = self._list(word)
+                if items is None:
+                    return None, 0
+                value = "{" + " ".join(_as_word(item) for item in items) + "}"
+            out.append(value)
+        return out, dropped
+
+    def _query(self, word: str) -> str | None:
+        """*word*, variables substituted, when it is an object query whose
+        arguments are all known (a list element, #270); else ``None``."""
+        value = _substitute([word], self.variables)[0]
+        if not _is_query(value) or "$" in value:
+            return None
+        if any(arg.startswith("[") for arg in _split_words(value[1:-1])[1:]):
+            return None
+        return value
+
+    def _record_clock(self, words: list[str]) -> None:
+        """Remember the name of a clock this file creates (#270)."""
+        if words[0] not in ("create_clock", "create_generated_clock"):
+            return
+        if "-name" in words[:-1]:
+            self.clocks.add(_strip_word(words[words.index("-name") + 1]))
 
     def _body(self, line: int, command: str, span: tuple[int, str]) -> tuple[str, int]:
         """The script of a braced body word, and the line it starts on."""
@@ -437,19 +593,20 @@ class _SdcScript:
                     self.skipped.add(sub_line)
                     continue
                 if head in ("set", "lappend") and len(sub_spans) >= 2:
-                    self.variables.pop(sub_spans[1][1], None)
+                    self._forget(sub_spans[1][1])
                 elif head == "foreach":
                     for _o, names in sub_spans[1:-1:2]:
                         for name in _strip_word(names).split():
-                            self.variables.pop(name, None)
+                            self._forget(name)
                 self._skip(sub_line, sub, sub_spans[1:])
 
     def _list(self, word: str) -> list[str] | None:
         """The elements of a Tcl list word, ``None`` when not known here."""
         match = _VAR_RE.fullmatch(word)
         if match:
-            value = self.variables.get(match.group(1) or match.group(2))
-            if value is None:
+            name = match.group(1) or match.group(2)
+            value = self.variables.get(name)
+            if value is None or name in self.optional:
                 return None
             word = value
         if word.startswith("{") and word.endswith("}"):
@@ -461,7 +618,11 @@ class _SdcScript:
             items: list[str] = []
             for item in inner[1:]:
                 if item.startswith("["):
-                    return None
+                    query = self._query(item)
+                    if query is None:
+                        return None
+                    items.append(query)
+                    continue
                 value = _substitute([item], self.variables)[0]
                 if _VAR_RE.search(value) and not item.startswith("{"):
                     return None
@@ -480,7 +641,7 @@ class _SdcScript:
             if items is None or not names_list:
                 self._skip(line, command, spans[-1:])
                 for name in names_list:
-                    self.variables.pop(name, None)
+                    self._forget(name)
                 return
             pairs.append((names_list, items))
         rounds = max(-(-len(values) // len(names)) for names, values in pairs)
@@ -492,6 +653,7 @@ class _SdcScript:
             for names, values in pairs:
                 for k, name in enumerate(names):
                     at = r * len(names) + k
+                    self._forget(name)
                     self.variables[name] = values[at] if at < len(values) else ""
             if not self.run(body, body_line):
                 return
@@ -506,7 +668,8 @@ class _SdcScript:
             if i >= len(spans):
                 return
             if cond is _UNKNOWN:
-                self._skip(line, command, spans[i:])
+                if len(spans) - i != 1 or not self._maybe_lappend(line, command, spans[i]):
+                    self._skip(line, command, spans[i:])
                 return
             if cond:
                 body, body_line = self._body(line, command, spans[i])
@@ -530,8 +693,12 @@ class _SdcScript:
         if token.startswith("[") and token.endswith("]"):
             inner = _split_words(token[1:-1])
             if len(inner) == 2 and inner[0] == "llength":
-                items = self._list(inner[1])
-                return _UNKNOWN if items is None else float(len(items))
+                lengths = self._lengths(inner[1])
+                if lengths is None:
+                    return _UNKNOWN
+                if len(lengths) == 1:
+                    return float(next(iter(lengths)))
+                return frozenset(float(n) for n in lengths)
             return _UNKNOWN
         if token.startswith("$"):
             value = self.variables.get(token.strip("${}"))
@@ -599,49 +766,115 @@ class _SdcScript:
         while tokens and tokens[0] == "!":
             negate = not negate
             tokens = tokens[1:]
-        if len(tokens) == 1:
-            value = self._operand(tokens[0])
-            if isinstance(value, float):
-                truth: object = value != 0
-            elif isinstance(value, str) and value.lower() in _TRUE_WORDS | _FALSE_WORDS:
-                truth = value.lower() in _TRUE_WORDS
-            else:
-                return _UNKNOWN
-        elif len(tokens) == 3:
-            a, b = self._operand(tokens[0]), self._operand(tokens[2])
-            if a is _UNKNOWN or b is _UNKNOWN:
-                return _UNKNOWN
-            op = tokens[1]
-            if op in ("eq", "ne"):
-                truth = (_text(a) == _text(b)) == (op == "eq")
-            elif op in ("==", "!="):
-                truth = (a == b if type(a) is type(b) else _text(a) == _text(b)) == (op == "==")
-            elif op in ("<", ">", "<=", ">=") and isinstance(a, float) and isinstance(b, float):
-                truth = {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
-            else:
-                return _UNKNOWN
-        else:
+        if len(tokens) not in (1, 3):
             return _UNKNOWN
+        operands = [self._operand(t) for t in tokens[:: len(tokens) - 1 or 1]]
+        if _UNKNOWN in operands:
+            return _UNKNOWN
+        # An operand with several possible values (#270): the comparison is
+        # known when it holds, or fails, for every one of them.
+        choices = [sorted(o) if isinstance(o, frozenset) else [o] for o in operands]
+        truths = {_truth(tokens, combo) for combo in itertools.product(*choices)}
+        if len(truths) != 1 or _UNKNOWN in truths:
+            return _UNKNOWN
+        truth = truths.pop()
         return (not truth) if negate else truth
 
-    def _lappend(self, spans: list[tuple[int, str]]) -> None:
-        name = spans[1][1]
-        current = self.variables.get(name, "{}")
-        items = self._list(current)
-        added: list[str] = []
-        for _o, word in spans[2:]:
-            if word.startswith("["):
-                items = None
-                break
-            value = _substitute([word], self.variables)[0]
-            if "$" in value:
-                items = None
-                break
-            added.append(_strip_word(value))
-        if items is None:
-            self.variables.pop(name, None)
+    def _lengths(self, word: str) -> set[int] | None:
+        """The lengths a list word may have (#270): a variable that a
+        condition not evaluated may have appended to has several."""
+        match = _VAR_RE.fullmatch(word)
+        name = (match.group(1) or match.group(2)) if match else ""
+        if name in self.optional:
+            items = self._list(self.variables[name])
+            if items is None:
+                return None
+            lengths = {len(items)}
+            for chunk in self.optional[name]:
+                lengths |= {n + len(chunk) for n in lengths}
+            return lengths
+        query = self._query(word)
+        if query is not None:
+            # A clock this file created exists: ``get_clocks -quiet NAME``.
+            inner = [w for w in _split_words(query[1:-1]) if w != "-quiet"]
+            if (
+                inner[0] == "get_clocks"
+                and len(inner) == 2
+                and not is_glob(inner[1])
+                and _strip_word(inner[1]) in self.clocks
+            ):
+                return {1}
+            return None
+        items = self._list(word)
+        return None if items is None else {len(items)}
+
+    def _maybe_lappend(self, line: int, command: str, span: tuple[int, str]) -> bool:
+        """A body run under a condition not evaluated that only ``lappend``s
+        known items to known lists (#270): each append is kept as an optional
+        chunk of its list. ``False`` (nothing changed) for any other body."""
+        text, body_line = self._body(line, command, span)
+        chunks: list[tuple[str, list[str]]] = []
+        commands = _split_script(text, body_line)
+        if commands is None:
+            return False
+        for _sub_line, sub in commands:
+            sub_spans = _command_words(sub)
+            if len(sub_spans) < 3 or sub_spans[0][1] != "lappend":
+                return False
+            name = sub_spans[1][1]
+            if name in (target for target, _c in chunks) or name not in self.variables:
+                return False
+            raw = [w for _o, w in sub_spans[2:]]
+            if any(name in pair for w in raw for pair in _VAR_RE.findall(w)):
+                return False  # reads the list it appends to
+            if self._list(self.variables[name]) is None and name not in self.optional:
+                return False
+            args, dropped = self._args("lappend", raw)
+            items = None if args is None or dropped else self._elements(args)
+            if items is None:
+                return False
+            chunks.append((name, items))
+        for name, items in chunks:
+            if len(self.optional.setdefault(name, [])) >= MAX_OPTIONAL_CHUNKS:
+                self._forget(name)
+            else:
+                self.optional[name].append(items)
+        return bool(chunks)
+
+    def _lappend(self, words: list[str]) -> None:
+        """``lappend NAME words...`` (substituted and expanded) on a known list."""
+        name = words[1]
+        items = None if name in self.optional else self._list(self.variables.get(name, "{}"))
+        added = self._elements(words[2:])
+        self._forget(name)
+        if items is None or added is None:
             return
         self.variables[name] = "{" + " ".join(_brace(w) for w in [*items, *added]) + "}"
+
+    def _elements(self, words: list[str]) -> list[str] | None:
+        """The list elements argument *words* add, ``None`` when not known; an
+        object query is kept as its text (#270)."""
+        added: list[str] = []
+        for word in words:
+            if word.startswith("["):
+                query = self._query(word)
+                if query is None:
+                    return None
+                added.append(query)
+                continue
+            if "$" in word:
+                return None
+            added.append(_strip_word(word))
+        return added
+
+
+def _lines(lines: set[int]) -> str:
+    """Line numbers for a warning, the first :data:`MAX_SKIPPED_LINES` shown."""
+    ordered = sorted(lines)
+    shown = ", ".join(map(str, ordered[:MAX_SKIPPED_LINES]))
+    if len(ordered) > MAX_SKIPPED_LINES:
+        shown += f" and {len(ordered) - MAX_SKIPPED_LINES} more"
+    return shown
 
 
 def _split_tokens(tokens: list[str], op: str) -> list[list[str]]:
@@ -653,6 +886,27 @@ def _split_tokens(tokens: list[str], op: str) -> list[list[str]]:
         else:
             out[-1].append(token)
     return out
+
+
+def _truth(tokens: list[str], values: tuple[object, ...]) -> object:
+    """One condition comparison (*tokens*: an operand, or ``a op b``) on the
+    operands' *values*: ``True``, ``False`` or unknown."""
+    if len(values) == 1:
+        value = values[0]
+        if isinstance(value, float):
+            return value != 0
+        if isinstance(value, str) and value.lower() in _TRUE_WORDS | _FALSE_WORDS:
+            return value.lower() in _TRUE_WORDS
+        return _UNKNOWN
+    a, b = values
+    op = tokens[1]
+    if op in ("eq", "ne"):
+        return (_text(a) == _text(b)) == (op == "eq")
+    if op in ("==", "!="):
+        return (a == b if type(a) is type(b) else _text(a) == _text(b)) == (op == "==")
+    if op in ("<", ">", "<=", ">=") and isinstance(a, float) and isinstance(b, float):
+        return {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
+    return _UNKNOWN
 
 
 def _text(value: object) -> str:
@@ -783,13 +1037,21 @@ class SdcParser(_TclConstraintParser):
                 script.command(line, " ".join(raw_words))
         # everything else (set_units, current_design, ...): ignored, not an error
         if script.skipped:
-            lines = sorted(script.skipped)
-            shown = ", ".join(map(str, lines[:MAX_SKIPPED_LINES]))
-            if len(lines) > MAX_SKIPPED_LINES:
-                shown += f" and {len(lines) - MAX_SKIPPED_LINES} more"
             ir.warnings.append(
-                f"{relpath}: {len(lines)} SDC constraint command(s) inside Tcl control "
-                f"flow not evaluated (line {shown}); they constrain nothing"
+                f"{relpath}: {len(script.skipped)} SDC constraint command(s) inside Tcl "
+                f"control flow not evaluated (line {_lines(script.skipped)}); they "
+                "constrain nothing"
+            )
+        if script.unevaluated:
+            ir.warnings.append(
+                f"{relpath}: {len(script.unevaluated)} SDC constraint command(s) with an "
+                f"argument not evaluated ({{*}}, [list ...] or an unknown variable; line "
+                f"{_lines(script.unevaluated)}); they constrain nothing"
+            )
+        for line, dropped in sorted(script.partial.items()):
+            ir.warnings.append(
+                f"{relpath}:{line}: set_clock_groups leaves out {dropped} group(s) that a "
+                "Tcl condition not evaluated may add; their clocks are not declared"
             )
 
     def _clock(
