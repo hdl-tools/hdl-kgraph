@@ -4,7 +4,10 @@ SDC, XDC, UPF, and tool-flow ``.tcl`` are constrained Tcl subsets, so every
 backend here shares one command tokenizer (and the SDC/UPF backends share the
 :class:`_TclConstraintParser` node/ref scaffolding). Tcl is never *evaluated* —
 only literal ``set NAME value`` substitution is attempted (see ROADMAP.md
-"Risks"); unknown commands and malformed input are tolerated, never fatal.
+"Risks"), plus, for SDC/XDC only, simple ``foreach`` / ``if`` over literals
+and lists (:class:`_SdcScript`, #264); a constraint inside any other control
+flow is warned about, never guessed. Unknown commands and malformed input
+are tolerated, never fatal.
 
 * **SDC/XDC** (:class:`SdcParser`): ``create_clock``/``create_generated_clock``
   -> CLOCK nodes; ``set_false_path``/``set_multicycle_path``/``set_input_delay``/
@@ -31,7 +34,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from hdl_kgraph.ids import decl_node_id, file_node_id
@@ -106,11 +109,19 @@ def _split_words(text: str) -> list[str]:
     Grouping is preserved verbatim (e.g. ``[get_pins u/c[0]]`` stays one word,
     nested ``[0]`` included); the object-query parser unwraps it afterwards.
     """
-    words: list[str] = []
+    return [word for _start, word in _word_spans(text)]
+
+
+def _word_spans(text: str) -> list[tuple[int, str]]:
+    """:func:`_split_words` with the offset in *text* each word starts at."""
+    words: list[tuple[int, str]] = []
     buf: list[str] = []
+    start = 0
     brace = brack = 0
     in_quote = False
-    for ch in text:
+    for pos, ch in enumerate(text):
+        if not buf:
+            start = pos
         if in_quote:
             buf.append(ch)
             if ch == '"':
@@ -133,12 +144,12 @@ def _split_words(text: str) -> list[str]:
             buf.append(ch)
         elif ch.isspace() and brace == 0 and brack == 0:
             if buf:
-                words.append("".join(buf))
+                words.append((start, "".join(buf)))
                 buf = []
         else:
             buf.append(ch)
     if buf:
-        words.append("".join(buf))
+        words.append((start, "".join(buf)))
     return words
 
 
@@ -232,6 +243,430 @@ def _options(words: list[str]) -> dict[str, str]:
     return opts
 
 
+def _split_script(text: str, first_line: int = 1) -> list[tuple[int, str]] | None:
+    """Split a Tcl script into ``(line, command text)``, braces respected (#264).
+
+    Unlike :func:`_iter_commands`, a newline or ``;`` inside a braced word
+    does not end the command, so a ``foreach``/``if`` body stays one word of
+    its command. A backslash-newline is kept in the text (it never ends a
+    command); ``#`` at command position starts a comment. A newline outside
+    braces always ends the command, even inside an unclosed ``"`` or ``[``,
+    so one stray quote cannot swallow the rest of a file. ``None`` when a
+    brace is never closed: the caller then falls back to the line-based
+    :func:`_iter_commands`.
+    """
+    out: list[tuple[int, str]] = []
+    buf: list[str] = []
+    line = first_line
+    start = 0
+    depth = brack = 0
+    quote = comment = False
+    i, n = 0, len(text)
+
+    def flush() -> None:
+        command = "".join(buf).strip()
+        if command:
+            out.append((start, command))
+        buf.clear()
+
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            if not comment:
+                buf.append(text[i : i + 2])
+            if text[i + 1] == "\n":
+                line += 1
+            i += 2
+            continue
+        if comment:
+            if ch == "\n":
+                comment = False
+                line += 1
+            i += 1
+            continue
+        if not buf:
+            if ch.isspace() or ch == ";":
+                line += ch == "\n"
+                i += 1
+                continue
+            if ch == "#":
+                comment = True
+                i += 1
+                continue
+            start = line
+        if depth == 0 and (ch == "\n" or (ch == ";" and not quote and brack == 0)):
+            flush()
+            quote = False
+            brack = 0
+            line += ch == "\n"
+            i += 1
+            continue
+        buf.append(ch)
+        line += ch == "\n"
+        if depth == 0 and ch == '"':
+            quote = not quote
+        elif not quote or depth:
+            if ch == "{":
+                depth += 1
+            elif ch == "}" and depth:
+                depth -= 1
+            elif depth == 0 and ch == "[":
+                brack += 1
+            elif depth == 0 and ch == "]" and brack:
+                brack -= 1
+        i += 1
+    if depth:
+        return None
+    flush()
+    return out
+
+
+def _command_words(command: str) -> list[tuple[int, str]]:
+    """The words of one :func:`_split_script` command, each with its offset;
+    a backslash-newline reads as whitespace (same length, so the offsets
+    index the original text)."""
+    return _word_spans(command.replace("\\\n", "  "))
+
+
+#: SDC commands :class:`SdcParser` turns into graph facts: those inside Tcl
+#: control flow it cannot evaluate are counted (#264).
+_SDC_FACT_COMMANDS = frozenset({"create_clock", "create_generated_clock"}) | _CONSTRAINT_COMMANDS
+
+#: Cap on the commands one SDC file's Tcl evaluation runs (#264): loops
+#: beyond it are not evaluated (and warned about), so a pathological file
+#: stays cheap.
+MAX_SDC_EVAL_COMMANDS = 20000
+
+#: Cap on the lines the control-flow warning names (#264).
+MAX_SKIPPED_LINES = 5
+
+_COND_TOKEN_RE = re.compile(
+    r"\s*(?:(?P<op>&&|\|\||==|!=|<=|>=|<|>|!)|(?P<str>\"[^\"]*\"|\{[^{}]*\})"
+    r"|(?P<var>\$\{\w+\}|\$\w+)|(?P<word>[\w.+-]+))"
+)
+
+_TRUE_WORDS = frozenset({"true", "yes", "on"})
+_FALSE_WORDS = frozenset({"false", "no", "off"})
+
+_UNKNOWN = object()
+
+
+def _strip_word(word: str) -> str:
+    """A Tcl word without its one level of ``{}`` or ``""`` grouping."""
+    if len(word) >= 2 and word[0] + word[-1] in ("{}", '""'):
+        return word[1:-1]
+    return word
+
+
+class _SdcScript:
+    """The Tcl subset the SDC pass 1 evaluates (#264).
+
+    Literal ``set`` (as before), ``foreach`` over a braced list, a ``[list
+    ...]`` or a variable holding one of those, and ``if``/``elseif``/``else``
+    whose conditions compare literals, variables and ``[llength ...]`` of
+    such a list (``== != < > <= >= eq ne``, ``!``, ``&&``, ``||``). Nothing
+    else is evaluated: an object query (``get_cells -quiet -filter ...``)
+    has no value here, so a condition or loop over one is not guessed. The
+    SDC fact commands inside a body that is not evaluated are recorded in
+    :attr:`skipped` (by line), and the variables such a body sets are
+    forgotten. *emit* receives each evaluated command's ``(line, words)``,
+    variables substituted.
+    """
+
+    def __init__(self, emit: Callable[[int, list[str]], None]) -> None:
+        self.emit = emit
+        self.variables: dict[str, str] = {}
+        self.skipped: set[int] = set()
+        self.steps = 0
+
+    def run(self, text: str, first_line: int) -> bool:
+        """Evaluate *text*; ``False`` when its braces do not balance."""
+        commands = _split_script(text, first_line)
+        if commands is None:
+            return False
+        for line, command in commands:
+            self.command(line, command)
+        return True
+
+    def command(self, line: int, command: str) -> None:
+        spans = _command_words(command)
+        if not spans:
+            return
+        self.steps += 1
+        head = spans[0][1]
+        if head == "foreach" and len(spans) >= 4 and len(spans) % 2 == 0:
+            self._foreach(line, command, spans)
+        elif head == "if" and len(spans) >= 3:
+            self._if(line, command, spans)
+        elif head in ("foreach", "if", "while", "for", "proc", "switch", "catch", "eval"):
+            self._skip(line, command, spans)
+        else:
+            words = _substitute([w for _o, w in spans], self.variables)
+            if words[0] == "set" and len(words) >= 3 and not words[1].startswith("-"):
+                self.variables[words[1]] = words[2]
+            elif words[0] == "lappend" and len(words) >= 2:
+                self._lappend(spans)
+            elif words[0] in _SDC_FACT_COMMANDS:
+                self.emit(line, words)
+            else:
+                # Some other command (``namespace eval``, a proc call...) whose
+                # braced words may hold commands this does not run.
+                self._skip(line, command, spans[1:])
+
+    def _body(self, line: int, command: str, span: tuple[int, str]) -> tuple[str, int]:
+        """The script of a braced body word, and the line it starts on."""
+        offset, word = span
+        raw = command[offset : offset + len(word)]
+        if raw.startswith("{") and raw.endswith("}"):
+            raw = raw[1:-1]
+        return raw, line + command.count("\n", 0, offset)
+
+    def _skip(self, line: int, command: str, spans: list[tuple[int, str]]) -> None:
+        """Record the SDC fact commands of the braced words in *spans* as not
+        evaluated, and forget the variables they set."""
+        for span in spans:
+            if not span[1].startswith("{"):
+                continue
+            text, body_line = self._body(line, command, span)
+            for sub_line, sub in _split_script(text, body_line) or []:
+                sub_spans = _command_words(sub)
+                if not sub_spans:
+                    continue
+                head = sub_spans[0][1]
+                if head in _SDC_FACT_COMMANDS:
+                    self.skipped.add(sub_line)
+                    continue
+                if head in ("set", "lappend") and len(sub_spans) >= 2:
+                    self.variables.pop(sub_spans[1][1], None)
+                elif head == "foreach":
+                    for _o, names in sub_spans[1:-1:2]:
+                        for name in _strip_word(names).split():
+                            self.variables.pop(name, None)
+                self._skip(sub_line, sub, sub_spans[1:])
+
+    def _list(self, word: str) -> list[str] | None:
+        """The elements of a Tcl list word, ``None`` when not known here."""
+        match = _VAR_RE.fullmatch(word)
+        if match:
+            value = self.variables.get(match.group(1) or match.group(2))
+            if value is None:
+                return None
+            word = value
+        if word.startswith("{") and word.endswith("}"):
+            return [_strip_word(w) for w in _split_words(word[1:-1])]
+        if word.startswith("[") and word.endswith("]"):
+            inner = _split_words(word[1:-1].replace("\\\n", "  "))
+            if not inner or inner[0] != "list":
+                return None
+            items: list[str] = []
+            for item in inner[1:]:
+                if item.startswith("["):
+                    return None
+                value = _substitute([item], self.variables)[0]
+                if _VAR_RE.search(value) and not item.startswith("{"):
+                    return None
+                items.append(_strip_word(value))
+            return items
+        text = _strip_word(word)
+        if "[" in text or "$" in text:
+            return None
+        return text.split()
+
+    def _foreach(self, line: int, command: str, spans: list[tuple[int, str]]) -> None:
+        pairs: list[tuple[list[str], list[str]]] = []
+        for (_o, names_word), (_p, list_word) in zip(spans[1:-1:2], spans[2:-1:2], strict=True):
+            items = self._list(list_word)
+            names_list = _strip_word(names_word).split()
+            if items is None or not names_list:
+                self._skip(line, command, spans[-1:])
+                for name in names_list:
+                    self.variables.pop(name, None)
+                return
+            pairs.append((names_list, items))
+        rounds = max(-(-len(values) // len(names)) for names, values in pairs)
+        body, body_line = self._body(line, command, spans[-1])
+        for r in range(rounds):
+            if self.steps > MAX_SDC_EVAL_COMMANDS:
+                self._skip(line, command, spans[-1:])
+                return
+            for names, values in pairs:
+                for k, name in enumerate(names):
+                    at = r * len(names) + k
+                    self.variables[name] = values[at] if at < len(values) else ""
+            if not self.run(body, body_line):
+                return
+
+    def _if(self, line: int, command: str, spans: list[tuple[int, str]]) -> None:
+        i = 1
+        while i < len(spans):
+            cond = self._cond(spans[i][1])
+            i += 1
+            if i < len(spans) and spans[i][1] == "then":
+                i += 1
+            if i >= len(spans):
+                return
+            if cond is _UNKNOWN:
+                self._skip(line, command, spans[i:])
+                return
+            if cond:
+                body, body_line = self._body(line, command, spans[i])
+                self.run(body, body_line)
+                return
+            i += 1
+            if i >= len(spans):
+                return
+            if spans[i][1] == "elseif":
+                i += 1
+                continue
+            if spans[i][1] == "else":
+                i += 1
+            if i < len(spans):
+                body, body_line = self._body(line, command, spans[i])
+                self.run(body, body_line)
+            return
+
+    def _operand(self, token: str) -> object:
+        """The value of one condition operand: a float, a string, or unknown."""
+        if token.startswith("[") and token.endswith("]"):
+            inner = _split_words(token[1:-1])
+            if len(inner) == 2 and inner[0] == "llength":
+                items = self._list(inner[1])
+                return _UNKNOWN if items is None else float(len(items))
+            return _UNKNOWN
+        if token.startswith("$"):
+            value = self.variables.get(token.strip("${}"))
+            if value is None:
+                return _UNKNOWN
+            token = value
+            if "[" in token or "$" in token:
+                return _UNKNOWN
+        elif token.startswith('"'):
+            token = _substitute([token], self.variables)[0]
+            if "[" in token or "$" in token:
+                return _UNKNOWN
+        text = _strip_word(token)
+        try:
+            return float(text)
+        except ValueError:
+            return text
+
+    def _tokens(self, expr: str) -> list[str] | None:
+        out: list[str] = []
+        i = 0
+        while i < len(expr):
+            if expr[i].isspace():
+                i += 1
+                continue
+            if expr[i] == "[":
+                depth, j = 0, i
+                while j < len(expr):
+                    depth += {"[": 1, "]": -1}.get(expr[j], 0)
+                    j += 1
+                    if depth == 0:
+                        break
+                if depth:
+                    return None
+                out.append(expr[i:j])
+                i = j
+                continue
+            match = _COND_TOKEN_RE.match(expr, i)
+            if not match or match.end() == i:
+                return None
+            out.append(match.group().strip())
+            i = match.end()
+        return out
+
+    def _cond(self, word: str) -> object:
+        """A condition word's truth: ``True``, ``False`` or unknown."""
+        tokens = self._tokens(_strip_word(word))
+        if not tokens:
+            return _UNKNOWN
+        results: list[object] = []
+        for disjunct in _split_tokens(tokens, "||"):
+            conj = [self._compare(c) for c in _split_tokens(disjunct, "&&")]
+            if False in conj:
+                results.append(False)
+            elif _UNKNOWN in conj:
+                results.append(_UNKNOWN)
+            else:
+                results.append(True)
+        if True in results:
+            return True
+        return _UNKNOWN if _UNKNOWN in results else False
+
+    def _compare(self, tokens: list[str]) -> object:
+        negate = False
+        while tokens and tokens[0] == "!":
+            negate = not negate
+            tokens = tokens[1:]
+        if len(tokens) == 1:
+            value = self._operand(tokens[0])
+            if isinstance(value, float):
+                truth: object = value != 0
+            elif isinstance(value, str) and value.lower() in _TRUE_WORDS | _FALSE_WORDS:
+                truth = value.lower() in _TRUE_WORDS
+            else:
+                return _UNKNOWN
+        elif len(tokens) == 3:
+            a, b = self._operand(tokens[0]), self._operand(tokens[2])
+            if a is _UNKNOWN or b is _UNKNOWN:
+                return _UNKNOWN
+            op = tokens[1]
+            if op in ("eq", "ne"):
+                truth = (_text(a) == _text(b)) == (op == "eq")
+            elif op in ("==", "!="):
+                truth = (a == b if type(a) is type(b) else _text(a) == _text(b)) == (op == "==")
+            elif op in ("<", ">", "<=", ">=") and isinstance(a, float) and isinstance(b, float):
+                truth = {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
+            else:
+                return _UNKNOWN
+        else:
+            return _UNKNOWN
+        return (not truth) if negate else truth
+
+    def _lappend(self, spans: list[tuple[int, str]]) -> None:
+        name = spans[1][1]
+        current = self.variables.get(name, "{}")
+        items = self._list(current)
+        added: list[str] = []
+        for _o, word in spans[2:]:
+            if word.startswith("["):
+                items = None
+                break
+            value = _substitute([word], self.variables)[0]
+            if "$" in value:
+                items = None
+                break
+            added.append(_strip_word(value))
+        if items is None:
+            self.variables.pop(name, None)
+            return
+        self.variables[name] = "{" + " ".join(_brace(w) for w in [*items, *added]) + "}"
+
+
+def _split_tokens(tokens: list[str], op: str) -> list[list[str]]:
+    """*tokens* split at each *op* token."""
+    out: list[list[str]] = [[]]
+    for token in tokens:
+        if token == op:
+            out.append([])
+        else:
+            out[-1].append(token)
+    return out
+
+
+def _text(value: object) -> str:
+    """A condition operand as Tcl compares it as a string."""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _brace(item: str) -> str:
+    """One list element, braced when it holds whitespace."""
+    return "{" + item + "}" if not item or any(c.isspace() for c in item) else item
+
+
 class _TclConstraintParser:
     """Shared pass-1 scaffolding for the SDC and UPF Tcl-subset scanners.
 
@@ -284,6 +719,11 @@ class _TclConstraintParser:
         node_id = decl_node_id(relpath, kind, name)
         if node_id in used_ids:
             node_id = f"{node_id}@{line}"
+        # A command a Tcl loop runs again (#264) is on the same line.
+        base, again = node_id, 1
+        while node_id in used_ids:
+            again += 1
+            node_id = f"{base}#{again}"
         used_ids.add(node_id)
         node = Node(
             id=node_id,
@@ -321,19 +761,36 @@ class SdcParser(_TclConstraintParser):
     flavor = "sdc"
 
     def _scan(self, ir: FileIR, relpath: str, file_id: str, text: str) -> None:
-        """Walk the file's commands, dispatching clocks/constraints and tracking ``set`` vars."""
-        variables: dict[str, str] = {}
+        """Walk the file's commands, dispatching clocks/constraints and tracking
+        ``set`` vars; simple ``foreach`` / ``if`` are evaluated (#264)."""
         used_ids: set[str] = set()
-        for idx, (line, raw_words) in enumerate(_iter_commands(text)):
-            words = _substitute(raw_words, variables)
+
+        def emit(line: int, words: list[str]) -> None:
             command = words[0]
-            if command == "set" and len(words) >= 3 and not words[1].startswith("-"):
-                variables[words[1]] = words[2]
-            elif command in ("create_clock", "create_generated_clock"):
+            if command in ("create_clock", "create_generated_clock"):
                 self._clock(ir, relpath, file_id, used_ids, command, words, line)
-            elif command in _CONSTRAINT_COMMANDS:
-                self._constraint(ir, relpath, file_id, used_ids, idx, command, words, line)
-            # everything else (set_units, current_design, ...): ignored, not an error
+            else:
+                self._constraint(
+                    ir, relpath, file_id, used_ids, script.steps - 1, command, words, line
+                )
+
+        text = text.replace("\r\n", "\n")
+        script = _SdcScript(emit)
+        if not script.run(text, 1):
+            # A brace that never closes: read line by line, as before #264.
+            script = _SdcScript(emit)
+            for line, raw_words in _iter_commands(text):
+                script.command(line, " ".join(raw_words))
+        # everything else (set_units, current_design, ...): ignored, not an error
+        if script.skipped:
+            lines = sorted(script.skipped)
+            shown = ", ".join(map(str, lines[:MAX_SKIPPED_LINES]))
+            if len(lines) > MAX_SKIPPED_LINES:
+                shown += f" and {len(lines) - MAX_SKIPPED_LINES} more"
+            ir.warnings.append(
+                f"{relpath}: {len(lines)} SDC constraint command(s) inside Tcl control "
+                f"flow not evaluated (line {shown}); they constrain nothing"
+            )
 
     def _clock(
         self,
@@ -378,6 +835,14 @@ class SdcParser(_TclConstraintParser):
             "master_source": opts.get("-source") or None,
             "divide_by": opts.get("-divide_by"),
             "multiply_by": opts.get("-multiply_by"),
+            # The clock's own net objects, whether or not pass 2 resolves
+            # them, so one that matches no net can be named (#264).
+            "objects": [
+                pat
+                for kind, pat in _object_patterns(target, "ports")
+                if kind in ("ports", "pins", "nets")
+            ]
+            or None,
         }
         if generated:
             # What reads a generated clock as its source's own clock (#250):

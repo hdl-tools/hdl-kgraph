@@ -1954,6 +1954,60 @@ def test_incremental_matches_full_sdc_same_clock(
     assert before.get("same_clock") != after.get("same_clock")
 
 
+# -- #264: SDC clock objects that match no net; SDC inside Tcl loops -----------
+
+
+def _edit_clock_typo(p: Path) -> None:
+    _replace(p, "clocks.sdc", "[get_pins u_div/clk_o]", "[get_pins u_nodiv/clk_o]")
+
+
+def _edit_clock_fixed(p: Path) -> None:
+    _replace(p, "clocks.sdc", "[get_ports scan_clk_typo]", "[get_ports scan_clk_i]")
+
+
+def _edit_loop_list(p: Path) -> None:
+    _replace(p, "c.sdc", "[list u_dft/scan_mode_o]", "[list u_dft/scan_mode_o u_dft/nope]")
+
+
+def _edit_loop_query(p: Path) -> None:
+    _replace(p, "c.sdc", "[list u_dft/scan_mode_o]", "[get_pins -quiet u_dft/scan_mode_o]")
+
+
+@pytest.mark.parametrize(
+    ("fixture", "sdc", "edit"),
+    [
+        (("sdc_same_clock", "sdc_same_clock.sv"), "clock_typo.sdc", _edit_clock_typo),
+        (("sdc_same_clock", "sdc_same_clock.sv"), "clock_typo.sdc", _edit_clock_fixed),
+        (("case_analysis", "case_scan.sv"), "case_loop.sdc", _edit_loop_list),
+        (("case_analysis", "case_scan.sv"), "case_loop.sdc", _edit_loop_query),
+    ],
+    ids=["clock-typo", "clock-fixed", "loop-list", "loop-query"],
+)
+def test_incremental_matches_full_warning_gaps(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    fixture: tuple[str, str],
+    sdc: str,
+    edit: Callable[[Path], None],
+) -> None:
+    shutil.copy(fixtures_dir.joinpath(*fixture), tmp_path / "design.sv")
+    name = "clocks.sdc" if sdc == "clock_typo.sdc" else "c.sdc"
+    shutil.copy(fixtures_dir / "warning_gaps" / sdc, tmp_path / name)
+    run_build(tmp_path)
+    before = _clock_summary(tmp_path)
+    edit(tmp_path)
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert not report.up_to_date and report.build is not None
+    incremental = _clock_summary(tmp_path)
+    incremental_graph = _signature(_graph(tmp_path))
+    incremental_warnings = report.build.warnings + report.build.preproc_warnings
+    full = run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert incremental_graph == _signature(_graph(tmp_path))
+    assert incremental_warnings == full.warnings + full.preproc_warnings
+    assert before != incremental
+
+
 # -- #239: gate primitives, task outputs and subroutine bodies, on update ------
 
 

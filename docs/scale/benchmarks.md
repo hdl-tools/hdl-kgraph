@@ -1652,6 +1652,36 @@ Per task, median of 4 repetitions:
   `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are among the
   50 listed entries in every run, and `soft_rst_q` stays in the RDC list.
 
+  **Warnings that never reached the user (#264).** Same build and
+  benchmark; "main" is c0fc20e. The build's constraints are the Nexys
+  Video XDCs: `nexys_video.xdc` (one `create_clock` on `[get_ports clk]`,
+  which matches) and `nexys_video_cdc.xdc`, whose exceptions sit inside
+  `foreach` / `if` over `get_cells -hierarchical -quiet -filter` queries.
+  The `foreach` over literal FIFO names and the `if {$nv_wrdom eq "cpu"}`
+  are now evaluated; every `set_max_delay` / `set_false_path` in them is
+  guarded by `[llength ...]` of a query, which has no value here, so none
+  is emitted (none was on main either: the one-line bodies were skipped)
+  and the build warns `fpga/nexys_video/nexys_video_cdc.xdc: 3 SDC
+  constraint command(s) inside Tcl control flow not evaluated (line 46,
+  58, 85); they constrain nothing` in both modes (`status --errors`, and
+  the `preprocessor warnings: 1` count). No clock object is unmatched.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same |
+  | `unmatched_name_count` | – | – |
+  | clock-domains row, graph tokens (grep 22 160) | 19 496 · 18 649 | same |
+
+  Every stored summary payload is byte-identical to main's in both modes.
+  `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are
+  listed as on main. Outside the build (`pnr/` is excluded), the ASIC
+  SDCs warn the same way: `phase5_soc.sdc`'s four alternative
+  `core_clk` definitions sit in an `if` chain on `get_pins` queries, so
+  none is read (main read all four, both branches at once, the
+  generated ones on no object).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

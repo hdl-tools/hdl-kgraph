@@ -926,10 +926,13 @@ def _execute(
             Language.SLN,
         ):
             # C/C++ (DPI-C), Python (cocotb), and SDC/XDC (M10) have no
-            # preprocessor pass; store the IR directly, like VHDL.
+            # preprocessor pass; store the IR directly, like VHDL. An SDC
+            # file's control-flow warning (#264) is reported like a
+            # preprocessor warning.
             units[found.relpath] = StoredUnit(
                 ir=ir_codec.ir_to_json(ir), macro_events="[]", included="[]"
             )
+            file_warnings = list(ir.warnings)
         else:
             pp = entry.pp
             assert pp is not None
