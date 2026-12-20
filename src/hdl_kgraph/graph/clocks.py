@@ -1866,37 +1866,79 @@ REGISTER_QUERY = "registers"
 
 #: A synthesized register's cell name (#316): ``<signal>_reg``, as Vivado and
 #: Design Compiler name an inferred flop, with optional bit selects
-#: (``a_q_reg[3]``, ``mem_reg[1][2]``, every bit ``[*]``).
-_REGISTER_CELL_RE = re.compile(r"^(?P<stem>[A-Za-z_][A-Za-z0-9_$]*?)_reg(?:\[\s*(?:\d+|\*)\s*\])*$")
+#: (``a_q_reg[3]``, ``mem_reg[1][2]``, every bit ``[*]``), or Design
+#: Compiler's bits after ``change_names -rules verilog`` (``a_q_reg_3_``,
+#: ``mem_reg_1__2_``, #328: ``dc``). The stem may be a glob (``a_*_reg``,
+#: ``*_reg``, ``a_[pq]_reg``, #328). The two bit forms cannot both read one
+#: name: a DC suffix holds no letter, so its ``_reg`` is the name's last, and
+#: a name ending ``_reg`` has no DC bits (``x_reg_3__reg`` is the register
+#: of the signal ``x_reg_3_``).
+_REGISTER_CELL_RE = re.compile(
+    r"^(?P<stem>(?:[A-Za-z_*?]|\[[^\]/]*\])(?:[A-Za-z0-9_$*?]|\[[^\]/]*\])*?)_reg"
+    r"(?:(?:\[\s*(?:\d+|\*)\s*\])*|(?P<dc>(?:_\d+_)+))$"
+)
+
+#: The data and enable inputs of a flop a ``-to`` pin may name (#316, #328):
+#: in RTL the enable is part of the logic into ``D``, so ``CE`` covers what
+#: ``D`` does. Neither covers a crossing into the flop's reset
+#: (:attr:`CrossingEnds.reset`).
+REGISTER_DATA_PINS = frozenset({"D", "CE", "E", "EN"})
+
+#: The set / reset / clear / preset inputs a ``-to`` pin may name (#328),
+#: as the common libraries call them (Xilinx ``R`` / ``S`` / ``CLR`` /
+#: ``PRE``, ``RN`` / ``CDN`` / ``SDN`` style active-low pins): they cover
+#: only the crossings into the flop's reset (:attr:`CrossingEnds.reset`),
+#: the twin of :data:`REGISTER_DATA_PINS`.
+REGISTER_RESET_PINS = frozenset(
+    {"R", "RN", "RST", "RSTN", "CLR", "CLRN", "CDN", "PRE", "PREN", "S", "SN", "SDN", "SET"}
+)
 
 #: The register pins a ``set_false_path`` option may name (#316): a path is
-#: launched at a flop's clock pin or output (``-from``) and captured at its
-#: data input (``-to``).
+#: launched at a flop's clock pin or output (``-from``), captured at its data,
+#: enable or reset input (``-to``, #328), and passes its output (``-through``,
+#: #328: read as the launch, as ``-from`` its ``Q``).
 REGISTER_PINS: dict[str, frozenset[str]] = {
     "from": frozenset({"C", "CK", "CP", "CLK", "Q", "QN"}),
-    "to": frozenset({"D"}),
+    "to": REGISTER_DATA_PINS | REGISTER_RESET_PINS,
+    "through": frozenset({"Q", "QN"}),
 }
+
+
+def register_cell(leaf: str) -> re.Match[str] | None:
+    """The :data:`_REGISTER_CELL_RE` match of a register cell name *leaf*
+    (``stem``; ``dc`` when its bits are Design Compiler's), or ``None``."""
+    return _REGISTER_CELL_RE.match(leaf)
 
 
 def register_net(query: str, pattern: str, role: str) -> str | None:
     """The net path a ``set_false_path`` object names through a synthesized
-    register (#316), or ``None``: a ``get_cells`` cell or ``get_pins`` pin
-    (one of :data:`REGISTER_PINS` for *role*: ``-from`` / ``-to`` only)
-    whose cell leaf is ``<signal>_reg`` with optional bit selects, as
-    ``<path>/<signal>`` (``u0/a_q_reg[3]/D`` -> ``u0/a_q``). The bits of a
-    bus register name the whole net, as a ``get_nets`` bit does (#281)."""
+    register (#316), or ``None``: a ``get_cells`` cell (``-from`` / ``-to``)
+    or ``get_pins`` pin (one of :data:`REGISTER_PINS` for *role*) whose cell
+    leaf is ``<signal>_reg`` with optional bit selects, Vivado's or Design
+    Compiler's (#328), as ``<path>/<signal>`` (``u0/a_q_reg[3]/D``,
+    ``u0/a_q_reg_3_/D`` -> ``u0/a_q``; a glob stem stays a glob,
+    ``a_*_reg`` -> ``a_*``). The bits of a bus register name the whole net,
+    as a ``get_nets`` bit does (#281). A path passes a net, not a cell, so a
+    ``-through`` names a register by its output pin only."""
     pins = REGISTER_PINS.get(role)
-    if pins is None or query not in ("cells", "pins"):
+    if pins is None or query not in ("cells", "pins") or (query, role) == ("cells", "through"):
         return None
     parts = pattern.split("/")
     if query == "pins":
         if len(parts) < 2 or parts[-1] not in pins:
             return None
         parts = parts[:-1]
-    match = _REGISTER_CELL_RE.match(parts[-1])
+    match = register_cell(parts[-1])
     if match is None:
         return None
     return "/".join([*parts[:-1], match["stem"]])
+
+
+def register_pin(pattern: str) -> str:
+    """The pin of a ``get_pins`` register object (``a_q_reg/CLR`` ->
+    ``CLR``); ``""`` for a ``get_cells`` one (``a_q_reg``)."""
+    leaf = pattern.rsplit("/", 1)[-1]
+    return "" if "/" not in pattern or register_cell(leaf) is not None else leaf
 
 
 def object_path(query: str, pattern: str) -> list[str]:
@@ -1912,7 +1954,7 @@ def object_path(query: str, pattern: str) -> list[str]:
         return pattern.split("/")[:-2]
     if query == REGISTER_QUERY:
         parts = pattern.split("/")
-        if _REGISTER_CELL_RE.match(parts[-1]) is None:
+        if register_cell(parts[-1]) is None:
             parts = parts[:-1]  # a pin
         return parts[:-1]
     return []
@@ -3123,9 +3165,16 @@ class JointFalsePath:
     #: One ``(role, objects)`` per option; each object ``(pattern, roots,
     #: is a clock)``.
     options: tuple[tuple[str, tuple[tuple[str, frozenset[str], bool], ...]], ...]
-    #: The ``-to`` register data pins (``a_q_reg/D``, #316): they do not
-    #: cover a crossing into the flop's reset (:attr:`CrossingEnds.reset`).
+    #: The ``-to`` register data pins (``a_q_reg/D``, #316; ``a_q_reg/CE``,
+    #: #328): they do not cover a crossing into the flop's reset
+    #: (:attr:`CrossingEnds.reset`).
     data_pins: frozenset[str] = frozenset()
+    #: The ``-to`` register reset pins (``a_q_reg/CLR``, #328): they cover
+    #: only a crossing into the flop's reset, the twin of :attr:`data_pins`.
+    reset_pins: frozenset[str] = frozenset()
+    #: The ``-through`` register output pins (``a_q_reg/Q``, #328): matched
+    #: as the launch, as a ``-from`` one is.
+    launch_pins: frozenset[str] = frozenset()
 
     def named_roots(self) -> set[str]:
         """Every root its objects name: a crossing it matches has one of
@@ -3144,17 +3193,25 @@ class JointFalsePath:
             if clocks_hit:
                 hits.extend((role, p) for p in clocks_hit)
                 continue
+            skip = self.data_pins if ends.reset else self.reset_pins
             nets = [
                 (p, roots)
                 for p, roots, is_clock in objs
-                if not is_clock and not (ends.reset and role == "to" and p in self.data_pins)
+                if not is_clock and not (role == "to" and p in skip)
             ]
+            # A -through register is matched as the launch (#328).
+            launch = [(p, r) for p, r in nets if role == "through" and p in self.launch_pins]
+            nets = [(p, r) for p, r in nets if (p, r) not in launch]
             union = frozenset().union(*(roots for _p, roots in nets))
             best = _net_state(role, union, ends) if nets else NO_MATCH
+            if launch:
+                union = frozenset().union(*(roots for _p, roots in launch))
+                best = max(best, _net_state("from", union, ends))
             if best == NO_MATCH:
                 return NO_MATCH, None
             near = _net_ends(role, ends)
             hits.extend((role, p) for p, roots in nets if roots & near)
+            hits.extend((role, p) for p, roots in launch if roots & ends.launch_nets)
             state = min(state, best)
         return state, edge_pattern(self.attrs, *hits)
 
@@ -3265,12 +3322,17 @@ class FalsePaths:
                 )
                 for role, patterns in options
             ),
-            frozenset(
-                pat
-                for role, pat in (o[:2] for o in objs)
-                if role == "to"
-                and (role, pat) in registers
-                and register_net("pins", pat, role) is not None
+            *(
+                frozenset(
+                    pat
+                    for o_role, pat in (o[:2] for o in objs)
+                    if o_role == role and (role, pat) in registers and register_pin(pat) in pins
+                )
+                for role, pins in (
+                    ("to", REGISTER_DATA_PINS),
+                    ("to", REGISTER_RESET_PINS),
+                    ("through", REGISTER_PINS["through"]),
+                )
             ),
         )
         self.joint.append(joint)

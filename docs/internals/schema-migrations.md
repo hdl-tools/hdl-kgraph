@@ -542,3 +542,19 @@ resolved in pass 2. No table, column or IR encoding changes. An older IR
 blob lacks the attrs, so it reads only the named clocks (#309) until the
 SDC file is re-parsed: touch it or rebuild once. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### Instance-array dimensions and more register forms need no bump (#328)
+
+#328 adds one optional attr in pass 1: `array` on an SV `INSTANCE`, the
+text of an instance array's dimensions (`sub u[3:0] (...)` -> `"[3:0]"`),
+present only for an array. Pass 2 reads it when a `set_false_path`
+`get_cells w_reg[0]` sits beside an instance `w_reg`: only an array's
+element shadows the register `w`. The other #328 forms (Design Compiler
+bits, glob stems, enable / reset pins, `-through` output pins) are pass 2
+and analysis rules, applied on every link and summary. No table, column
+or IR encoding changes. An older IR blob lacks `array`, so an instance
+array there reads as a lone instance and its element `w_reg[0]` as the
+register `w` (only when a flop `w` exists beside an instance array named
+`w_reg`, and an SDC names that element) until its file is re-parsed:
+`update` re-parses what changed; run one `build` to refresh the rest.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

@@ -49,7 +49,7 @@ constraint has one of four effects on a crossing:
 | `create_generated_clock`, any other ratio | Its own domain; a master for `get_clocks -include_generated_clocks` (`-master_clock`, else `-source`, chained across SDC files) | [generated clocks](#sdc-generated-clocks) |
 | `set_clock_groups -asynchronous` / `-logically_exclusive` / `-physically_exclusive` (also the bare form: every clock) | declared_async; `[cdc] async_groups = "all"` makes it suppress | [clock groups](#sdc-async-groups) |
 | `set_false_path` naming only clocks: `-from` and `-to`, or one side only (the other side is every SDC clock) | declared_async, as clock groups | [clock groups](#sdc-async-groups) |
-| `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `get_pins a_q_reg/D`) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
+| `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `a_q_reg_3_`, `a_*_reg`; `get_pins a_q_reg/D`, `/CE`, `/CLR`, `-through a_q_reg/Q`) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
 | `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
@@ -209,8 +209,39 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   qb]` waives every crossing on `qb`. A `-to` `D` pin does not cover a
   crossing into the flop's asynchronous reset (every reset-domain
   crossing, and a CDC net the capturing process resets on); `get_cells`
-  does. A register name whose signal does not exist or is not a flop,
-  another pin (`-to [get_pins a_q_reg/Q]`), or a register in `-through`
+  does. Since #328 a register name may also be:
+  - a Design Compiler bit after `change_names -rules verilog`
+    (`a_q_reg_3_`, `mem_reg_1__2_`), naming the whole register as
+    `a_q_reg[3]` does, but only when `a_q` is a vector (a packed or VHDL
+    range, or an integer type): a one-bit `b_q` has no `b_q_reg_0_`. The
+    two bit forms never read one name two ways (`x_reg_3__reg` is the
+    register of a signal `x_reg_3_`);
+  - a glob stem (`get_cells a_*_reg`, `*_reg`, `?_q_reg`, `[ab]_q_reg`,
+    `get_pins q*_reg/D`): every flop whose signal matches the stem. A
+    cell glob also matches the instances it names, as before; one that
+    matches no flop and no instance is said;
+  - an enable or reset pin in `-to`: `CE` (`E`, `EN`) covers what `D`
+    does (in RTL the enable is part of the logic into `D`), and a set,
+    reset, clear or preset pin (`R`, `RN`, `RST`, `RSTN`, `CLR`, `CLRN`,
+    `CDN`, `PRE`, `PREN`, `S`, `SN`, `SDN`, `SET`) covers only the
+    crossings into the flop's asynchronous reset, the reverse of `D`:
+    `-to [get_pins qr_reg/CLR]` waives the reset-domain crossing into
+    `qr` and a CDC net its process resets on, not a data crossing into
+    `qr`. A synchronous reset is part of the logic into `D` in RTL, so a
+    crossing into it is a data crossing, which `R` does not cover (it
+    stays listed);
+  - a register's output pin in `-through` (`-through [get_pins
+    a_q_reg/Q]`, also `QN`), matched as the launch, as `-from [get_pins
+    a_q_reg/Q]` is;
+  - `w_reg[0]` beside an instance `w_reg` that is not an instance array:
+    no element of it, so the register `w`. An element of an instance
+    array (`sub w_reg[3:0] (...)`, index in range) still wins and names no
+    net, as `get_cells w_reg` itself does.
+
+  A register name whose signal does not exist or is not a flop, another
+  pin (`-to [get_pins a_q_reg/Q]`, `-from [get_pins a_q_reg/CLR]`,
+  `-through [get_pins a_q_reg/D]`), or a register cell in `-through`
+  (`-through [get_cells a_q_reg]`: a path passes a pin, not a cell)
   still matches no net and is said as a `set_false_path` entry.
   Reset-domain
   crossings follow the same rule: each is

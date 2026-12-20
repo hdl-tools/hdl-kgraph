@@ -250,6 +250,12 @@ _FIXTURE_SETS = [
     ["sdc_register_names/regs.sv", "sdc_register_names/regs.sdc"],
     ["sdc_register_names/hier.sv", "sdc_register_names/hier.sdc"],
     ["sdc_register_names/rdc.sv", "sdc_register_names/rdc.sdc"],
+    # #328: Design Compiler bits (a vector only), reset pins covering the
+    # reset crossing only (CDC and RDC), CE as a data pin, glob stems,
+    # -through output pins, and w_reg[0] beside a non-array instance.
+    ["sdc_register_forms/forms.sv", "sdc_register_forms/forms.sdc"],
+    ["sdc_register_forms/forms.sv", "sdc_register_forms/through.sdc"],
+    ["sdc_register_forms/inst.sv", "sdc_register_forms/inst.sdc"],
     # #324: a joint false path's -to get_ports object ends at the port, not
     # at the flop that drives it: it waives no crossing. CDC and RDC, and a
     # block-level port.
