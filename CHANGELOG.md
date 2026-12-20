@@ -11,6 +11,21 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Docs: SDC/XDC support at a glance, and what `update` re-evaluates.**
+  `docs/usage/analyses.md` opens with a summary of the SDC/XDC commands
+  and forms CDC and RDC read, the effect of each (suppress,
+  `declared_async`, tie, same clock), and every `unmatched_names` source
+  with its keys, linking to the detailed sections. `docs/usage/incremental.md`
+  lists what an incremental `update` re-evaluates for SDC/XDC so that it
+  equals `build`: guards that flip on HDL edits (#283, #295, #304),
+  per-instance expansion (#279, #296), configured tops (#295), package
+  tasks (#284), the CLOCKED_BY upgrade, generated-clock chains across SDC
+  files (#311), register names (#316), the post-link half false path
+  warning (#307) and undecided joint false paths (#314). The README's
+  analyses bullet says CDC/RDC is SDC-aware, and `docs/usage/mcp.md` now
+  says that `sdc_undecided_false_path` entries come last in the payload.
+  No code change.
+
 - **SDC false paths may name a flop by its synthesized register name
   (#316).** `set_false_path -from [get_cells a_q_reg] -to [get_cells
   qb_reg]` and `-from [get_pins a_q_reg/C] -to [get_pins qb_reg/D]`, the
