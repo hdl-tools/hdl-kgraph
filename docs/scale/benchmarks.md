@@ -1749,6 +1749,37 @@ Per task, median of 4 repetitions:
   none is read (main read all four, both branches at once, the
   generated ones on no object).
 
+  **SDC objects on black boxes, sub-module ports and other tops (#271,
+  #269).** Same build and benchmark, also with `[build] top =
+  ["soc_top"]` (a scratch config passed with `--config`); "main" is
+  c2e5cb2. The SoC defines no clock on a black-box pin: the Nexys Video
+  XDCs read the MMCM outputs only through `get_clocks -of_objects [get_pins
+  u_mmcm/CLKOUT0]` (Vivado's derived clocks), which defines nothing here,
+  and its one `create_clock` is on `[get_ports clk]`, a port of
+  `nexys_video_top`, which nothing instantiates. With `top = ["soc_top"]`,
+  main warned `SDC clock 'sys_clk_pin' object 'clk'
+  (fpga/nexys_video/nexys_video.xdc:13) matches no net` (several
+  sub-modules declare a `clk`, and `nexys_video_top` is not the configured
+  top), so "No clock object is unmatched" above held only without that
+  setting; the branch drops that entry and warning, and nothing else
+  changes. No `get_ports` clock object matches only sub-module ports.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same |
+  | `unmatched_name_count`, no config | – · – | – · – |
+  | `unmatched_name_count`, `top = ["soc_top"]` | 1 · 1 | – · – |
+  | clock-domains row, graph tokens (grep 22 160), no config | 19 496 · 18 649 | same |
+  | clock-domains row, `top = ["soc_top"]` | 19 594 · 18 591 | 19 540 · 18 537 |
+
+  Without a config every stored summary payload is byte-identical to
+  main's in both modes; with `top = ["soc_top"]` only `clock_domains`
+  differs, by the dropped `unmatched_name_count` / `unmatched_names`.
+  `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are
+  listed as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

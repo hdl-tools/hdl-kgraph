@@ -541,9 +541,50 @@ graphml|gexf|json`).
   source order, with `clock` (the clock's name) and `file` / `line`, and
   the warning reads `SDC clock 'div_clk' object 'u_nodiv/clk_o'
   (clocks.sdc:7) matches no net`. An object a same-clock group already
-  names (#250 or `[cdc] same_clock`) is named once, under that group. A
-  clock on a black-box primitive's pin (`[get_pins u_mmcm/CLKOUT0]`) is
-  named too: no net of the graph carries it.
+  names (#250 or `[cdc] same_clock`) is named once, under that group.
+- **SDC objects on black boxes, sub-module ports and other tops (#271,
+  #269).** A pin of a cell whose module the corpus does not parse (a
+  vendor primitive such as `MMCME2_BASE`, or any black box) declares no
+  net, but the instance's connection list says which net it is bound to:
+  `[get_pins u_mmcm/CLKOUT0]` names the net in `.CLKOUT0(clk_out0)`, in
+  the scope enclosing the instance, and the rest of the path is checked
+  like any `get_pins` path (`a/u_mmcm/CLKOUT0` needs an instance `a` of
+  the unit declaring `clk_out0`). Only a binding to a plain identifier
+  names a net (`.O(clk[0])` or an expression does not). This holds for
+  an SDC clock's own objects (so its `set_clock_groups` /
+  `set_false_path -from/-to [get_clocks ...]` apply, and its
+  CLOCKED_BY evidence is upgraded), the #250 same-clock groups (own
+  objects and `-source`), and `[cdc] static` / `same_clock` patterns; a
+  `set_false_path` / `set_case_analysis` object on a black-box pin is
+  still unresolved and still warned about. `get_ports` names a port of
+  the design a timing tool runs on, but pass 2 resolves it by name to the
+  ports of every module: an SDC clock whose `get_ports` object matches
+  only sub-module ports (no configured top, no unit nothing instantiates)
+  is a `sdc_port` entry of `unmatched_names`, with `declared_in`, and the
+  warning `SDC clock 'b' object 'clk_b' (c.sdc:2): get_ports matches no
+  top-level port, only a port of psub; the clock is applied to it`. The
+  clock is still applied there (a block-level constraint file names its
+  block's ports), unless the module is analysed per instance (#262): then
+  the object cannot say which instance, names none, and the entry carries
+  `ambiguous: true` (`... in several instances; it names none of them
+  (name one with get_pins <instance>/clk_b)`). `query cdc` prints these
+  on a separate `note: get_ports matches no top-level port:` line. A
+  constraint file may also belong to a top other than the configured
+  one (a board wrapper's XDC next to `top = ["soc"]`): an SDC clock's
+  bare object counts on a unit nothing instantiates too, so
+  `[get_ports clk]` of the wrapper is not "matches no net" because a
+  sub-module also has a `clk`. A typo still is, with any `top`. A
+  `[cdc] static` / `same_clock` name, SDC `set_case_analysis` or
+  generated-clock object that does match nets, but only outside the
+  top-level units, keeps its effect (none) and gets a `declared_in` list
+  and its own warning: `[cdc] static pattern 'clk' is declared in 2
+  modules (board, leaf), none of them top-level; it ties nothing; name one
+  by its instance path`. A `set_false_path -from [get_ports d]` is not
+  followed to the first register: it covers the paths that start at `d`
+  (into the flop `dq` reading it), while a crossing reported on `dq` is
+  launched by `dq`'s own clock, a path a timing tool still times; so the
+  crossing stays listed; clock groups or a clock-to-clock false path
+  declare it.
 - **SDC inside Tcl control flow (#264).** Constraint files are Tcl; the
   SDC pass 1 runs literal `set`, and since #264 also `foreach` over a
   braced list, a `[list ...]`, or a variable holding one (`set pins [list

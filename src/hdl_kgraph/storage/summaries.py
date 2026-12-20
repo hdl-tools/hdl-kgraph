@@ -366,6 +366,7 @@ def sdc_backed_clocks_sql(
             ),
         )
     ]
+    targets = sorted(set(targets) | {net for _c, _p, net in _sql_black_box_objects(conn)})
     if not targets:
         return set()
     if clocked is None:
@@ -880,6 +881,14 @@ def _sdc_clock_roots(
         if dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
             id_roots[cid] |= objects.roots(dst, str(query or ""), str(pattern or ""))
             id_name[cid] = name
+    bb = _sql_black_box_objects(conn)
+    if bb:
+        clock_names = dict(
+            conn.execute("SELECT id, name FROM nodes WHERE kind = ?", (NodeKind.CLOCK.value,))
+        )
+        for cid, pattern, net in bb:
+            id_roots[cid] |= objects.roots(net, clocks.BLACK_BOX_QUERY, pattern)
+            id_name[cid] = clock_names[cid]
     return id_roots, id_name
 
 
@@ -985,10 +994,15 @@ def _clock_decls(conn: sqlite3.Connection) -> list[clocks.ClockDecl]:
     )
 
 
-def _sdc_same_clock(conn: sqlite3.Connection) -> clocks.SameClock:
+def _sdc_same_clock(
+    conn: sqlite3.Connection, black_box: clocks.BlackBoxNets | None = None
+) -> clocks.SameClock:
     """The groups SDC generated clocks declare (#250), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_sdc_same_clock`."""
     items: list[tuple[dict[str, Any], list[str]]] = []
+    pins: dict[str, set[str]] = defaultdict(set)
+    for cid, pattern, _net in _sql_black_box_objects(conn, black_box):
+        pins[cid].add(pattern)
     for clock_id, attrs_json in conn.execute(
         "SELECT id, attrs FROM nodes WHERE kind = ? "
         "AND COALESCE(json_extract(attrs, '$.generated'), 0)",
@@ -1006,6 +1020,7 @@ def _sdc_same_clock(conn: sqlite3.Connection) -> clocks.SameClock:
                     (EdgeKind.CONSTRAINS.value, clock_id),
                 )
             }
+            | pins.get(clock_id, set())
         )
         items.append((attrs, targets))
     return clocks.sdc_same_clock_groups(items)
@@ -1041,6 +1056,61 @@ def _sql_nets_named(conn: sqlite3.Connection) -> Callable[[str, bool], list[str]
     return nets_named
 
 
+def _sql_black_box_nets(conn: sqlite3.Connection) -> clocks.BlackBoxNets:
+    """:class:`hdl_kgraph.graph.clocks.BlackBoxNets` from SQLite (#271),
+    mirroring :func:`hdl_kgraph.graph.clocks.graph_black_box_nets`: the named
+    bindings of instances to ports of an unresolved stub module."""
+
+    def pins() -> list[clocks.BlackBoxPin]:
+        rows = [
+            (str(inst), str(inst_name), str(port), str(expr or ""))
+            for inst, inst_name, port, expr in conn.execute(
+                "SELECT e.src, sn.name, dn.name, json_extract(e.attrs, '$.expr_text') "
+                "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
+                "WHERE e.kind = ? AND sn.kind = ? AND dn.kind = ? "
+                "AND COALESCE(json_extract(dn.attrs, '$.unresolved'), 0)",
+                (EdgeKind.CONNECTS.value, NodeKind.INSTANCE.value, NodeKind.PORT.value),
+            )
+        ]
+        return clocks.black_box_pins(rows, _sql_nets_named(conn), _SqlHierarchy(conn))
+
+    return clocks.BlackBoxNets(pins)
+
+
+def _sql_black_box_objects(
+    conn: sqlite3.Connection, black_box: clocks.BlackBoxNets | None = None
+) -> list[tuple[str, str, str]]:
+    """The SDC clock objects on black-box pins (#271), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_black_box_objects`."""
+    items: list[tuple[str, dict[str, Any]]] = []
+    for cid, attrs_json in conn.execute(
+        "SELECT id, attrs FROM nodes WHERE kind = ? "
+        "AND json_extract(attrs, '$.objects') IS NOT NULL",
+        (NodeKind.CLOCK.value,),
+    ):
+        attrs = json.loads(attrs_json)
+        if any("/" in str(p) for p in attrs.get("objects") or ()):
+            items.append((str(cid), attrs))
+    if not items:
+        return []
+    return clocks.black_box_objects(items, black_box or _sql_black_box_nets(conn))
+
+
+def _clock_port_refs(conn: sqlite3.Connection) -> list[clocks.PortRef]:
+    """The SDC clocks' resolved ``get_ports`` objects (#271), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_clock_port_refs`."""
+    return sorted(
+        ((str(name), str(pattern or ""), str(file or ""), int(line)), str(port))
+        for name, file, line, pattern, port in conn.execute(
+            "SELECT sn.name, sn.file, sn.line_start, json_extract(e.attrs, '$.pattern'), e.dst "
+            "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
+            "WHERE e.kind = ? AND sn.kind = ? AND dn.kind = ? "
+            "AND json_extract(e.attrs, '$.query') = 'ports'",
+            (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value, NodeKind.PORT.value),
+        )
+    )
+
+
 def _cdc_suspects(
     conn: sqlite3.Connection,
     view: clocks.AliasView,
@@ -1057,7 +1127,9 @@ def _cdc_suspects(
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, view, names)
     tops = list(tops)
     facts = _SqlSyncFacts(conn)
+    black_box = _sql_black_box_nets(conn)
     matched: set[tuple[str, str]] = set()
+    case_ambiguous: dict[tuple[str, str], list[str]] = {}
     raw, index = clocks.cdc_analysis(
         view,
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
@@ -1066,11 +1138,16 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.RESETS)),
         clocks.case_analysis_ties(
             _case_analysis_refs(conn)
-            + (clocks.config_case_refs(static, _sql_nets_named(conn)) if static else []),
+            + (
+                clocks.config_case_refs(static, _sql_nets_named(conn), black_box=black_box)
+                if static
+                else []
+            ),
             lambda: _SqlHierarchy(conn),
             names.name,
             tops,
             matched,
+            case_ambiguous,
         ),
         facts,
     )
@@ -1091,9 +1168,10 @@ def _cdc_suspects(
 
     sites = clocks.CrossingSites(view, names.qual, names.name, tops)
     groups = clocks.same_clock_groups(same_clock or [])
-    sdc_groups = clocks.merge_sdc_same_clock(groups, _sdc_same_clock(conn))
+    sdc_groups = clocks.merge_sdc_same_clock(groups, _sdc_same_clock(conn, black_box))
     index.sdc_same_clock = sdc_groups
     misses: list[tuple[int, str]] = []
+    group_ambiguous: dict[tuple[int, str], list[str]] = {}
     classes = (
         clocks.apply_same_clock(
             index,
@@ -1104,6 +1182,8 @@ def _cdc_suspects(
                 names.name,
                 tops,
                 misses,
+                black_box,
+                group_ambiguous,
             ),
             view,
             names.name,
@@ -1111,6 +1191,7 @@ def _cdc_suspects(
         if groups or sdc_groups
         else {}
     )
+    clock_ambiguous: dict[clocks.ClockDecl, list[str]] = {}
     clock_misses = clocks.clock_object_misses(
         _clock_decls(conn),
         [*groups, *sdc_groups],
@@ -1118,9 +1199,29 @@ def _cdc_suspects(
         lambda: _SqlHierarchy(conn),
         names.name,
         tops,
+        black_box,
+        clock_ambiguous,
+    )
+    port_notes = clocks.port_object_notes(
+        _clock_port_refs(conn),
+        clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name),
+        lambda: _SqlHierarchy(conn),
+        names.name,
+        tops,
+        set(clock_misses),
     )
     index.unmatched = clocks.unmatched_names(
-        static or [], _case_decls(conn), matched, groups, sdc_groups, misses, clock_misses
+        static or [],
+        _case_decls(conn),
+        matched,
+        groups,
+        sdc_groups,
+        misses,
+        clock_misses,
+        case_ambiguous,
+        group_ambiguous,
+        clock_ambiguous,
+        port_notes,
     )
 
     def declared_safe(sig: str, root: str, reader_root: str) -> bool:
