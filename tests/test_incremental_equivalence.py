@@ -1598,6 +1598,59 @@ def test_incremental_matches_full_sync_resets(
     assert payload["rdc_ambiguous_count"] == 2
 
 
+# -- #252: a reset synchronizer renamed by a plain assign, on update ----------
+
+
+def _split_rdc_alias(fixtures_dir: Path, root: Path) -> None:
+    """rdc_alias.sv with the ra_sync synchronizer module in a file of its own."""
+    text = (fixtures_dir / "rdc_alias" / "rdc_alias.sv").read_text()
+    start = text.index("module ra_sync ")
+    end = text.index("endmodule", start) + len("endmodule\n")
+    (root / "sync.sv").write_text(text[start:end])
+    (root / "top.sv").write_text(text[:start] + text[end:])
+
+
+def _edit_ra_sync_one_stage(p: Path) -> None:
+    # The renamed synchronizer, in another file, loses its second stage.
+    _replace(p, "sync.sv", "s2 <= s1;", "s2 <= 1;")
+
+
+def _edit_ra_second_rename(p: Path) -> None:
+    # ra_alias's renamed net gets a second source: a clk_a register.
+    _replace(
+        p,
+        "top.sv",
+        "logic rst_n; assign rst_n = s2;\n  always_ff @(posedge clk_b or negedge rst_n)",
+        "logic alt_q; always_ff @(posedge clk_a) alt_q <= req;\n"
+        "  logic rst_n; assign rst_n = s2; assign rst_n = alt_q;\n"
+        "  always_ff @(posedge clk_b or negedge rst_n)",
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "launchers"),
+    [
+        (_edit_ra_sync_one_stage, {"ra_port"}),
+        (_edit_ra_second_rename, {"ra_alias"}),
+        (_edit_unrelated, set()),
+    ],
+    ids=["sync-one-stage", "second-rename", "unrelated"],
+)
+def test_incremental_matches_full_renamed_reset_sync(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], launchers: set[str]
+) -> None:
+    _split_rdc_alias(fixtures_dir, tmp_path)
+    run_build(tmp_path)
+    assert not json.loads(_clock_summary(tmp_path) or "{}").get("rdc_crossings")
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    entries = json.loads(incremental or "{}").get("rdc_crossings", [])
+    assert {n.split(".")[0] for e in entries for n in e["launchers"]} == launchers
+
+
 # -- #235: a req/ack bridge's handshake, on update -----------------------------
 
 

@@ -238,6 +238,11 @@ _FIXTURE_SETS = [
         "case_analysis/case_scan.sv",
         "case_analysis/case_scan.sdc",
     ],
+    # #252: reset synchronizers renamed by a plain assign (and the negatives:
+    # a second driver, a renamed input port, a single stage), alone and next
+    # to the #225 synchronizers and the #238 synchronous resets.
+    ["rdc_alias/rdc_alias.sv", "rdc_alias/rdc_alias_neg.sv"],
+    ["rdc_alias/rdc_alias.sv", "rdc/rdc_sync.sv", "rdc_sync/sync_reset.sv"],
 ]
 
 

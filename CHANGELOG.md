@@ -445,6 +445,17 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **RDC: a reset synchronizer renamed by a plain `assign` (#252).** With
+  `assign rst_n = s2;` after the last stage (or `assign rst_no = s2;` onto
+  a synchronizer module's output port), both names are one net whose
+  drivers include the assign, so the stage check, which wants only the
+  reset flops to drive a stage, dropped the last stage and reported the
+  crossing as `no_synchronizer`. A plain rename folded into the net is no
+  longer counted as a second driver, as long as each name it copies is
+  driven by the flops, directly or through other renames. A real second
+  driver, a rename of an input port onto the net, or a single stage is
+  still reported. On the validation SoC the payload is byte-identical to
+  main's, with and without `-D SYNTHESIS`.
 - **`watch` could miss an edit made during its initial sync.** `run_watch`
   started the filesystem observer only after the initial `update` had run
   and reported, so a file saved in that window produced no event and the
