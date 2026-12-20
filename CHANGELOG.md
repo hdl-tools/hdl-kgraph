@@ -386,6 +386,21 @@ the major version, and schema changes ship with a migration.
   defines, 378 → 369 and 96 → 87 with `-D SYNTHESIS`. No schema bump:
   rebuild to reclassify.
 
+### Fixed
+
+- **Bounded incremental update with an empty dirty set (#243).** The
+  memory-bounded re-link selected the prior "dirty" nodes with
+  `file IN (...)`, and for an empty set fell back to `file IN ('')`, which
+  matches every fileless node: the unresolved stubs. The stub merge then
+  dropped them all while clean files' `USES_MACRO` / instance edges still
+  pointed at them, so the database held edges to missing nodes. No release
+  reached that path (an update with no file change returns `up_to_date`, and
+  a `[cdc] static` change recomputes the summaries straight from the
+  database since #237), but any future refresh without a file edit would
+  have. An empty dirty set now selects no node, and
+  `changed_target_names_bounded` returns no changed definition for it. A
+  new update == build test forces the path on five fixtures.
+
 ### Added
 
 - **CDC synchronizer recognition (#190).** Every CDC suspect is classified
