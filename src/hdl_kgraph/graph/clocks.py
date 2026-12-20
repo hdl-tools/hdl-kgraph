@@ -2822,19 +2822,28 @@ class EdgeCover(Generic[_CoverKey]):
     one named only by ``-rise_*`` or only by ``-fall_*`` options does not,
     nor one with only ``-setup`` / ``-hold`` or only ``-rise`` / ``-fall``
     (#305), unless others on the same keys cover the rest. Shared by both
-    builders and the pass-1 warning."""
+    builders. Each key is also recorded under the false path that named it
+    (*owner*, its constraint id), for :func:`uncovered_false_paths` (#307)."""
 
     def __init__(self) -> None:
         self._full: set[_CoverKey] = set()
         self._partial: dict[_CoverKey, set[EdgePattern]] = defaultdict(set)
+        self._owned: dict[str, set[_CoverKey]] = defaultdict(set)
 
-    def add(self, keys: Iterable[_CoverKey], pattern: EdgePattern) -> None:
-        """Record that a false path covering *pattern* names *keys*."""
+    def add(self, keys: Iterable[_CoverKey], pattern: EdgePattern, owner: str = "") -> None:
+        """Record that a false path (*owner*) covering *pattern* names *keys*."""
+        keys = set(keys)
+        if owner:
+            self._owned[owner] |= keys
         if pattern == FULL_EDGES:
             self._full.update(keys)
         else:
             for key in keys:
                 self._partial[key].add(pattern)
+
+    def owned(self, owner: str) -> set[_CoverKey]:
+        """The keys the false path *owner* named."""
+        return self._owned.get(owner, set())
 
     def covered(self) -> set[_CoverKey]:
         """The keys the recorded false paths waive."""
@@ -2845,10 +2854,48 @@ class EdgeCover(Generic[_CoverKey]):
         }
 
 
+def half_false_path(attrs: Mapping[str, Any]) -> bool:
+    """True for TIMING_CONSTRAINT *attrs* of a ``set_false_path`` that alone
+    covers only part of what a plain one does (#280, #297, #305): only
+    ``-setup`` or ``-hold``, only ``-rise`` or ``-fall``, or an object named
+    for a role only by ``-rise_*`` or only by ``-fall_*`` options."""
+    if attrs.get("set_type") != "false_path":
+        return False
+    if attrs.get("check") or attrs.get("transition"):
+        return True
+    return any(
+        object_edges(attrs, role, str(pattern)) != BOTH_EDGES
+        for role in FALSE_PATH_ROLES
+        for pattern in attrs.get(role) or ()
+    )
+
+
+def uncovered_false_paths(
+    halves: Iterable[str],
+    covers: Iterable[tuple[EdgeCover[Any], set[Any]]],
+) -> set[str]:
+    """The false paths of *halves* (:func:`half_false_path` constraint ids)
+    that some key they name stays timed for (#307): per ``(cover,
+    covered)`` of *covers*, a net root or clock-root pair a half names that
+    the false paths of all SDC files, by any name of the same net, do not
+    together cover (:meth:`EdgeCover.covered`). A half that names no key
+    (every object matches nothing, or only cells) is not one: a plain false
+    path on it would waive nothing either, and an object that matches no
+    net is said on its own (#281)."""
+    pairs = list(covers)
+    out: set[str] = set()
+    for tc_id in halves:
+        owned = [(cover.owned(tc_id), covered) for cover, covered in pairs]
+        if any(keys for keys, _c in owned) and any(not keys <= cov for keys, cov in owned):
+            out.add(tc_id)
+    return out
+
+
 def add_false_path_pairs(
     cover: EdgeCover[tuple[str, str]],
     attrs: Mapping[str, Any],
     clock_objects: Iterable[tuple[str, str, set[str]]],
+    owner: str = "",
 ) -> None:
     """Record in *cover* the directional clock-root pairs of a clock-to-clock
     false path with *attrs*, from its clock objects ``(role, pattern,
@@ -2863,17 +2910,21 @@ def add_false_path_pairs(
             if t_role == "from":
                 continue
             pattern = edge_pattern(attrs, (f_role, f_pat), (t_role, t_pat))
-            cover.add(((a, b) for a in f_roots for b in t_roots), pattern)
+            cover.add(((a, b) for a in f_roots for b in t_roots), pattern, owner)
 
 
 def add_black_box_false_path(
-    cover: EdgeCover[str], attrs: Mapping[str, Any], pattern: str, roots: set[str]
+    cover: EdgeCover[str],
+    attrs: Mapping[str, Any],
+    pattern: str,
+    roots: set[str],
+    owner: str = "",
 ) -> None:
-    """Record in *cover* the *roots* of a false path's black-box pin object
-    *pattern* (#282), for each role that names it (#297)."""
+    """Record in *cover* the *roots* of a false path's (*owner*) black-box
+    pin object *pattern* (#282), for each role that names it (#297)."""
     for role in FALSE_PATH_ROLES:
         if pattern in (attrs.get(role) or ()):
-            cover.add(roots, edge_pattern(attrs, (role, pattern)))
+            cover.add(roots, edge_pattern(attrs, (role, pattern)), owner)
 
 
 def _declared_safe_crossings(
@@ -2882,9 +2933,12 @@ def _declared_safe_crossings(
     inactive: SdcInactive = NO_INACTIVE,
     drop: Container[tuple[str, str, str]] = (),
     sources: GeneratedSources | None = None,
+    uncovered: set[str] | None = None,
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
     """SDC-declared safe crossings (M10): ``(async clock-root pairs, directional
-    false-path clock pairs, false-path net roots)``.
+    false-path clock pairs, false-path net roots)``. *uncovered*, when
+    given, collects the half false paths no other completes
+    (:func:`uncovered_false_paths`, #307).
 
     ``set_clock_groups -asynchronous`` (or ``-logically_exclusive`` /
     ``-physically_exclusive``, #238) makes every cross-group clock-root pair
@@ -2921,6 +2975,7 @@ def _declared_safe_crossings(
     async_pairs: set[frozenset[str]] = set()
     pair_cover: EdgeCover[tuple[str, str]] = EdgeCover()
     root_cover: EdgeCover[str] = EdgeCover()
+    halves: list[str] = []
     for tc_id, attrs in (
         (n, d["attrs"]) for n, d in g.nodes(data=True) if d["kind"] is NodeKind.TIMING_CONSTRAINT
     ):
@@ -2961,14 +3016,21 @@ def _declared_safe_crossings(
                     if query == "ports" and (tc_id, pattern, tgt) in drop:
                         continue  # a sub-module match left out (#294)
                     roots = objects.roots(tgt, query, pattern)
-                    root_cover.add(roots, edge_pattern(attrs, (role, pattern)))
-            add_false_path_pairs(pair_cover, attrs, clock_objects)
+                    root_cover.add(roots, edge_pattern(attrs, (role, pattern)), tc_id)
+            add_false_path_pairs(pair_cover, attrs, clock_objects, tc_id)
+            if half_false_path(attrs):
+                halves.append(tc_id)
     for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box):
         tc_attrs = g.nodes[tc_id]["attrs"]
         if tc_attrs.get("set_type") == "false_path":
             roots = objects.roots(net, BLACK_BOX_QUERY, pattern)
-            add_black_box_false_path(root_cover, tc_attrs, pattern, roots)
-    return async_pairs, pair_cover.covered(), root_cover.covered()
+            add_black_box_false_path(root_cover, tc_attrs, pattern, roots, tc_id)
+    pairs, roots_covered = pair_cover.covered(), root_cover.covered()
+    if uncovered is not None:
+        uncovered |= uncovered_false_paths(
+            halves, [(pair_cover, pairs), (root_cover, roots_covered)]
+        )
+    return async_pairs, pairs, roots_covered
 
 
 def _graph_generated(
@@ -3621,6 +3683,21 @@ def false_path_misses(
     return sorted(out)
 
 
+def half_false_path_notes(
+    constraints: Iterable[ConstraintRow], uncovered: Container[str]
+) -> list[tuple[str, str, int]]:
+    """The half false paths of *constraints* that stay timed (*uncovered*,
+    :func:`uncovered_false_paths`, #307), each ``(objects, file, line)``:
+    *objects* its object patterns in role order (``from``, ``through``,
+    ``to``), space-separated. Shared by both builders."""
+    out: list[tuple[str, str, int]] = []
+    for tc_id, attrs, file, line in constraints:
+        if tc_id in uncovered:
+            named = [str(p) for role in FALSE_PATH_ROLES for p in attrs.get(role) or ()]
+            out.append((" ".join(dict.fromkeys(named)), file, line))
+    return sorted(out)
+
+
 def case_misses(decls: Iterable[CaseDecl], matched: Container[tuple[str, str]]) -> set[ClockDecl]:
     """The ``set_case_analysis`` objects (*decls*) that kept no net in
     :func:`case_analysis_ties` (*matched*), shaped like the decls of
@@ -3671,6 +3748,7 @@ UNMATCHED_SOURCES = (
     "set_false_path",
     "sdc_guard",
     "sdc_port_waiver",
+    "sdc_half_false_path",
     "sdc_generated_clock",
 )
 
@@ -3699,6 +3777,7 @@ def unmatched_names(
     path_misses: Iterable[ClockDecl] = (),
     guard_misses: Iterable[GuardObject] = (),
     port_waivers: Mapping[ClockDecl, PortWaiver] | None = None,
+    half_paths: Iterable[tuple[str, str, int]] = (),
     generated: Iterable[GeneratedMiss] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
@@ -3735,7 +3814,11 @@ def unmatched_names(
     entry with ``file`` / ``line``, ``declared_in`` (the sub-modules),
     ``command``, ``waived`` (the signals, at most :data:`MAX_DECLARED_IN`,
     plus ``waived_signal_count`` past that) and ``waived_count`` (the
-    crossings), last. Each *generated* entry (:func:`generated_misses`,
+    crossings), last. Each *half_paths* entry (:func:`half_false_path_notes`,
+    #307: a ``set_false_path`` with only one of ``-setup`` / ``-hold`` or
+    ``-rise`` / ``-fall``, or a one-edge object, that no other false path
+    completes) is a ``sdc_half_false_path`` entry, its ``name`` the
+    command's objects, with ``file`` / ``line``. Each *generated* entry (:func:`generated_misses`,
     #311: a generated clock whose master is not known, while some
     ``get_clocks -include_generated_clocks`` object is read) is a
     ``sdc_generated_clock`` entry named by the clock, with ``file`` /
@@ -3818,6 +3901,8 @@ def unmatched_names(
         if len(signals) > MAX_DECLARED_IN:
             row["waived_signal_count"] = len(signals)
         row["waived_count"] = count
+    for objects, file, line in half_paths:
+        add("sdc_half_false_path", objects, file=file, line=line)
     for name, file, line, reason in generated:
         add("sdc_generated_clock", name, file=file, line=line, reason=reason)
     return [rows[k] for k in sorted(rows)]
@@ -3862,9 +3947,14 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
     when every name matched."""
     rows = payload.get("unmatched_names") or []
     lines: list[str] = []
+    # The half false paths that stay timed, one line per SDC file (#307).
+    halves: dict[str, list[int]] = defaultdict(list)
     for row in rows:
         name = row["name"]
         source = row["source"]
+        if source == "sdc_half_false_path":
+            halves[str(row.get("file"))].append(int(row.get("line", 0)))
+            continue
         units = _declared_in(row)
         # A bare name declared only outside the top-level units (#269) is
         # said as such: the name is right, its scope is not.
@@ -3949,6 +4039,14 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             else:
                 what = {"set_false_path": "false path", "set_case_analysis": "case analysis"}
                 lines.append(f"{head}; the {what.get(str(command), 'clock')} is applied to it")
+    for file, numbers in halves.items():
+        lines.append(
+            f"{file}: {len(numbers)} set_false_path command(s) with only one of -setup/-hold "
+            "or -rise/-fall, or with an object named only by -rise_* or only by -fall_* "
+            f"options (line {', '.join(map(str, sorted(numbers)))}); the other check, "
+            "transition or edge is still timed, so they waive no crossing (false paths on "
+            "the same objects that together cover both do)"
+        )
     more = int(payload.get("unmatched_name_count", len(rows))) - len(rows)
     if more > 0:
         lines.append(
@@ -5499,7 +5597,8 @@ def cdc_report(
     sdc = sdc_active(g, inactive)
     # The generated clocks' source nets, for -include_generated_clocks (#311).
     sources = graph_generated_sources(sdc, tops)
-    safe = _declared_safe_crossings(g, view, inactive, sources=sources)
+    half_ids: set[str] = set()
+    safe = _declared_safe_crossings(g, view, inactive, sources=sources, uncovered=half_ids)
     black_box = graph_black_box_nets(g)
     sdc_groups = merge_sdc_same_clock(groups, graph_sdc_same_clock(sdc, black_box))
 
@@ -5697,6 +5796,7 @@ def cdc_report(
         path_misses,
         inactive.misses,
         port_waivers(mixed, objects, sub_waived),
+        half_false_path_notes(constraints, half_ids),
         graph_generated_misses(sdc, view, sources),
     )
     ordered = sorted(

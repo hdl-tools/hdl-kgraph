@@ -2345,6 +2345,19 @@ Per task, median of 4 repetitions:
   (-of_objects; line 37, 38); they constrain nothing`. No analysis reads
   `set_max_delay`.
 
+  **The split false path warning after linking (#307).** Same build and
+  benchmark, without and with `sky130_soc.sdc` at the root of a scratch
+  copy; "main" is 7ec4c71 (#305 merged). Suppression does not change:
+  every suspect, suppressed and RDC list is identical to main's in all
+  four runs. The sky130 SDC's lone `-hold -from [get_ports clk_i] -to
+  [all_outputs]` (line 316) has no `-setup` counterpart in any file, so
+  it is still said, now after linking: a `sdc_half_false_path` entry
+  (`name` `clk_i`) and a build warning (`sky130_soc.sdc: 1 set_false_path
+  command(s) ... (line 316); ... so they waive no crossing ...`) in place
+  of the per-file warning shown only with `-v` (the "preprocessor
+  warnings" count drops by one). The entry adds 31 tokens (32 with `-D
+  SYNTHESIS`) to the clock-domains row with the SDC.
+
   | no defines · `-D SYNTHESIS` | main | branch |
   |---|---|---|
   | `cdc_suspect_count` / `unsynchronized_count`, no SDC · sky130 SDC | 1 191 / 312 · 771 / 212 ; 467 / 292 · 299 / 200 | same |
@@ -2354,6 +2367,10 @@ Per task, median of 4 repetitions:
   | `unmatched_name_count`, no SDC ; sky130 SDC | – ; 1 · 1 (`rst_n_i`) | same |
   | nodes / edges, no SDC ; sky130 SDC | 12 052 / 31 433 · 11 902 / 30 313 ; 12 086 / 31 746 · 11 936 / 30 626 | 12 050 / 31 431 · 11 900 / 30 311 ; 12 084 / 31 744 · 11 934 / 30 624 |
   | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 431 · 29 386 | same |
+
+  | `rdc_count`, no SDC ; sky130 SDC | 15 · 15 ; 15 · 15 | same |
+  | `unmatched_name_count`, sky130 SDC | 1 · 1 | 2 · 2 (`sdc_half_false_path` `clk_i`, line 316) |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 431 · 29 386 | same ; 30 462 · 29 418 |
 
   `ext_irq`, `timer_irq`, `soft_rst_q` and `dft_scan_mode` are listed in
   all four runs; `sw_rst_n` is listed without the SDC and suppressed with

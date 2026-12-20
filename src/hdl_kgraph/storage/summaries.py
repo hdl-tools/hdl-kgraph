@@ -1008,6 +1008,7 @@ def _declared_safe_crossings(
     inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
     drop: Container[tuple[str, str, str]] = (),
     sources: clocks.GeneratedSources | None = None,
+    uncovered: set[str] | None = None,
 ) -> tuple[set[frozenset[str]], set[tuple[str, str]], set[str]]:
     """SDC-declared safe crossings from SQLite (M10), mirroring
     :func:`hdl_kgraph.graph.clocks._declared_safe_crossings`: ``(async clock-root
@@ -1019,7 +1020,9 @@ def _declared_safe_crossings(
     both checks, transitions and edges (#305). The SDC facts whose
     guard fails (*inactive*, #283) are not read, nor the ``get_ports``
     matches in *drop* (#294). A ``get_clocks -include_generated_clocks``
-    object also names the clocks generated from its clocks (#311)."""
+    object also names the clocks generated from its clocks (#311).
+    *uncovered*, when given, collects the half false paths no other
+    completes (#307)."""
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
     skip = inactive.nodes
     id_roots, id_name = _sdc_clock_roots(conn, objects, skip)
@@ -1032,6 +1035,7 @@ def _declared_safe_crossings(
     async_pairs: set[frozenset[str]] = set()
     pair_cover: clocks.EdgeCover[tuple[str, str]] = clocks.EdgeCover()
     root_cover: clocks.EdgeCover[str] = clocks.EdgeCover()
+    halves: list[str] = []
     for tc_id, attrs_json in conn.execute(
         "SELECT id, attrs FROM nodes WHERE kind = ?", (NodeKind.TIMING_CONSTRAINT.value,)
     ).fetchall():
@@ -1076,14 +1080,21 @@ def _declared_safe_crossings(
                     if query == "ports" and (tc_id, obj[1], dst) in drop:
                         continue  # a sub-module match left out (#294)
                     roots = objects.roots(dst, str(query or ""), obj[1])
-                    root_cover.add(roots, clocks.edge_pattern(attrs, obj))
-            clocks.add_false_path_pairs(pair_cover, attrs, clock_objects)
+                    root_cover.add(roots, clocks.edge_pattern(attrs, obj), tc_id)
+            clocks.add_false_path_pairs(pair_cover, attrs, clock_objects, tc_id)
+            if clocks.half_false_path(attrs):
+                halves.append(tc_id)
     for tc_id, pattern, net in _sql_black_box_constraint_objects(conn, skip=skip):
         tc_attrs = _constraint_attrs(conn, tc_id)
         if tc_attrs.get("set_type") == "false_path":
             roots = objects.roots(net, clocks.BLACK_BOX_QUERY, pattern)
-            clocks.add_black_box_false_path(root_cover, tc_attrs, pattern, roots)
-    return async_pairs, pair_cover.covered(), root_cover.covered()
+            clocks.add_black_box_false_path(root_cover, tc_attrs, pattern, roots, tc_id)
+    pairs, roots_covered = pair_cover.covered(), root_cover.covered()
+    if uncovered is not None:
+        uncovered |= clocks.uncovered_false_paths(
+            halves, [(pair_cover, pairs), (root_cover, roots_covered)]
+        )
+    return async_pairs, pairs, roots_covered
 
 
 def _includes_generated(conn: sqlite3.Connection, skip: Container[str] = ()) -> bool:
@@ -1532,7 +1543,10 @@ def _cdc_suspects(
     skip = inactive.nodes
     # The generated clocks' source nets, for -include_generated_clocks (#311).
     sources = _sql_generated_sources(conn, skip, tops)
-    safe = _declared_safe_crossings(conn, view, names, inactive, sources=sources)
+    half_ids: set[str] = set()
+    safe = _declared_safe_crossings(
+        conn, view, names, inactive, sources=sources, uncovered=half_ids
+    )
     facts = _SqlSyncFacts(conn)
     black_box = _sql_black_box_nets(conn)
     matched: set[tuple[str, str]] = set()
@@ -1694,6 +1708,7 @@ def _cdc_suspects(
         path_misses,
         inactive.misses,
         clocks.port_waivers(mixed, objects, sub_waived),
+        clocks.half_false_path_notes(constraints, half_ids),
         _sql_generated_misses(conn, view, names, skip, sources),
     )
     suspects: list[dict[str, Any]] = [
