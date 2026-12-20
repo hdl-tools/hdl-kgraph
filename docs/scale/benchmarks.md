@@ -2043,6 +2043,31 @@ Per task, median of 4 repetitions:
   builds. `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and
   `dft_scan_mode` appear as on main.
 
+  **A one-edge `set_false_path` object waives nothing alone (#297).**
+  Same build and benchmark, without and with `sky130_soc.sdc` at the root
+  of a scratch copy; "main" is 2d97b74. Neither the sky130 SDC nor the
+  Nexys Video XDCs (`nexys_video.xdc`, `nexys_video_cdc.xdc`) use
+  `-rise_from` / `-fall_from` / `-rise_to` / `-fall_to` /
+  `-rise_through` / `-fall_through`, so no false path changes reading
+  and every `clock_domains` payload is byte-identical to main's in all
+  four builds. The only visible change is the wording of the #280
+  warning on the SDC's line 316.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC | 1 191 / 312 · 771 / 212 | same |
+  | `cdc_group_count` / unsynchronized, no SDC | 253 / 115 · 193 / 89 | same |
+  | `rdc_count`, no SDC | 15 · 15 | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC | 19 496 · 18 649 | same |
+  | `cdc_suspect_count` / `unsynchronized_count`, sky130 SDC | 467 / 292 · 299 / 200 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 724 · 472 | same |
+  | `cdc_group_count` / unsynchronized, sky130 SDC | 134 / 112 · 98 / 85 | same |
+  | `rdc_count` / `rdc_suppressed_count`, sky130 SDC | 15 / 34 · 15 / 34 | same |
+  | clock-domains row, graph tokens (grep 22 160), sky130 SDC | 30 346 · 29 301 | same |
+
+  `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode`
+  appear as on main.
+
   **An SDC path naming one instance expands its module (#279).** Same
   build and benchmark, without and with `sky130_soc.sdc` at the root;
   "main" is 570b4ea. The expansion is only considered for a clock or

@@ -3072,3 +3072,50 @@ def test_incremental_matches_full_half_false_path(
     assert {s["signal_name"]: s.get("declared_async", False) for s in payload["cdc_suspects"]} == (
         listed
     )
+
+
+# -- #297: one-edge false paths waive nothing alone ----------------------------
+
+
+def _edit_one_to_both(p: Path) -> None:
+    # A -fall_to on x joins the -rise_to: both edges, x is waived.
+    _replace(
+        p,
+        "c.sdc",
+        "set_false_path -rise_to [get_ports x]\n",
+        "set_false_path -rise_to [get_ports x]\nset_false_path -fall_to [get_ports x]\n",
+    )
+
+
+def _edit_both_to_one(p: Path) -> None:
+    # The -fall_to becomes a second -rise_to: one edge, x is listed again.
+    _replace(p, "c.sdc", "-fall_to", "-rise_to")
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit", "listed"),
+    [
+        ("one_edge.sdc", _edit_one_to_both, set()),
+        ("both_edges.sdc", _edit_both_to_one, {"x"}),
+        ("one_edge.sdc", _edit_unrelated, {"x"}),
+    ],
+    ids=["one-to-both", "both-to-one", "unrelated"],
+)
+def test_incremental_matches_full_edge_false_path(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sdc: str,
+    edit: Callable[[Path], None],
+    listed: set[str],
+) -> None:
+    src = fixtures_dir / "sdc_edge_false_path"
+    shutil.copy(src / "edge.sv", tmp_path / "edge.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {s["signal_name"] for s in payload["cdc_suspects"]} == listed

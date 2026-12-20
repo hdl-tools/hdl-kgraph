@@ -982,8 +982,9 @@ def _declared_safe_crossings(
     pairs, directional false-path clock pairs, false-path net roots)``. Clock
     groups suppress both directions; a clock-to-clock ``set_false_path`` is
     directional (``-from A -to B`` declares only A→B safe); a ``-setup`` /
-    ``-hold`` only one counts for nothing (#280). The SDC facts whose guard
-    fails (*inactive*, #283) are not read."""
+    ``-hold`` only one counts for nothing (#280), and one-edge objects
+    count only when false paths cover both edges (#297). The SDC facts whose
+    guard fails (*inactive*, #283) are not read."""
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
     skip = inactive.nodes
     id_roots, id_name = _sdc_clock_roots(conn, objects, skip)
@@ -993,8 +994,8 @@ def _declared_safe_crossings(
     all_clock_roots: set[str] = set().union(*id_roots.values()) if id_roots else set()
 
     async_pairs: set[frozenset[str]] = set()
-    false_path_pairs: set[tuple[str, str]] = set()
-    false_path_roots: set[str] = set()
+    pair_cover: clocks.EdgeCover[tuple[str, str]] = clocks.EdgeCover()
+    root_cover: clocks.EdgeCover[str] = clocks.EdgeCover()
     for tc_id, attrs_json in conn.execute(
         "SELECT id, attrs FROM nodes WHERE kind = ?", (NodeKind.TIMING_CONSTRAINT.value,)
     ).fetchall():
@@ -1017,23 +1018,26 @@ def _declared_safe_crossings(
                 for j in range(i + 1, len(groups)):
                     async_pairs.update(frozenset((a, b)) for a in groups[i] for b in groups[j])
         elif clocks.waiving_false_path(attrs):
-            from_roots: set[str] = set()
-            to_roots: set[str] = set()
+            clock_objects: list[tuple[str, str, set[str]]] = []
             for dst, dkind, role, query, pattern in conn.execute(
                 "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
                 "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern') "
                 "FROM edges e JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND e.src = ?",
                 (EdgeKind.CONSTRAINS.value, tc_id),
             ):
+                obj = (str(role), str(pattern or ""))
                 if dkind == NodeKind.CLOCK.value:
-                    (from_roots if role == "from" else to_roots).update(id_roots.get(dst, set()))
+                    clock_objects.append((*obj, id_roots.get(dst, set())))
                 elif dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
-                    false_path_roots |= objects.roots(dst, str(query or ""), str(pattern or ""))
-            false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
+                    roots = objects.roots(dst, str(query or ""), obj[1])
+                    root_cover.add(roots, clocks.edge_pattern(attrs, obj))
+            clocks.add_false_path_pairs(pair_cover, attrs, clock_objects)
     for tc_id, pattern, net in _sql_black_box_constraint_objects(conn, skip=skip):
-        if clocks.waiving_false_path(_constraint_attrs(conn, tc_id)):
-            false_path_roots |= objects.roots(net, clocks.BLACK_BOX_QUERY, pattern)
-    return async_pairs, false_path_pairs, false_path_roots
+        tc_attrs = _constraint_attrs(conn, tc_id)
+        if clocks.waiving_false_path(tc_attrs):
+            roots = objects.roots(net, clocks.BLACK_BOX_QUERY, pattern)
+            clocks.add_black_box_false_path(root_cover, tc_attrs, pattern, roots)
+    return async_pairs, pair_cover.covered(), root_cover.covered()
 
 
 def _sql_named(conn: sqlite3.Connection) -> Callable[[str, str], list[str]]:
