@@ -186,15 +186,18 @@ def _cdc_same_clock_note(payload: dict) -> str:
 
 def _cdc_unmatched_note(payload: dict) -> str:
     """One line naming the ``[cdc] static`` / ``same_clock`` names and SDC
-    case-analysis / generated-clock (#254) and clock (#264) objects that
-    match no net, else ``""``; a second one naming the SDC clocks'
-    ``get_ports`` objects that match only sub-module ports (#271)."""
+    case-analysis / generated-clock (#254), clock (#264) and false-path
+    (#281) objects that match no net, else ``""``; a second one naming the
+    SDC clocks', false paths' and case analyses' ``get_ports`` objects that
+    match only sub-module ports (#271, #281)."""
     every = payload.get("unmatched_names", [])
     ports = [r for r in every if r["source"] == "sdc_port"]
     port_note = (
         "note: get_ports matches no top-level port: "
         + ", ".join(
-            f"{r['name']} (SDC clock {r.get('clock')}, {r.get('file')}:{r.get('line')}; "
+            f"{r['name']} ("
+            + (r["command"] if r.get("command") else f"SDC clock {r.get('clock')}")
+            + f", {r.get('file')}:{r.get('line')}; "
             + (
                 "names no net"
                 if r.get("ambiguous")
@@ -215,6 +218,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
         "same_clock": "[cdc] same_clock",
         "set_case_analysis": "set_case_analysis",
         "sdc_same_clock": "SDC generated clock",
+        "set_false_path": "set_false_path",
     }
     named = ", ".join(
         f"{r['name']} ("

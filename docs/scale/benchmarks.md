@@ -1959,6 +1959,33 @@ Per task, median of 4 repetitions:
   without the SDC and suppressed by its endpoint waiver with it, as on
   main.
 
+  **False-path and case-analysis `get_ports` objects (#281).** Same
+  build and benchmark, without and with `sky130_soc.sdc` at the root;
+  "main" is ef17e11. Every stored summary payload is byte-identical to
+  main's in all four runs, so the table is #282's:
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC · sky130 SDC | 1 191 / 312 · 771 / 212 ; 559 / 292 · 339 / 200 | same |
+  | `cdc_group_count` / unsynchronized, no SDC · sky130 SDC | 253 / 115 · 193 / 89 ; 132 / 109 · 98 / 84 | same |
+  | `rdc_count` / `rdc_flop_count`, no SDC · sky130 SDC | 15 / 141 · 15 / 143 ; 12 / 39 · 12 / 38 | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC · sky130 SDC | 19 496 · 18 649 ; 29 622 · 28 560 | same |
+  | `unmatched_name_count` | – | – |
+
+  No `get_ports` object of a `set_false_path` or `set_case_analysis` in
+  the sky130 SDC or the Nexys Video XDCs matches only sub-module ports:
+  with no `[build] top`, `rst_n_i` (`set_false_path -from [get_ports
+  rst_n_i]`, the waiver that suppresses `sw_rst_n` through
+  `dft_clk_switch`'s `rst_n_i` port) is also a port of the cocotb
+  wrappers nothing instantiates, so it is a top-level port and, as with
+  #271's clocks, not reported; the same holds with `top = ["soc_top"]`.
+  Before the bus bit-select fix the new check listed five Nexys Video
+  `set_false_path` objects (`sw[*]`, `gpio_pmod[*]` twice, `led[*]`,
+  `status_o[*]`, lines 82-83) as waiving nothing: `get_ports` did not
+  drop the bit select, so those waivers named no port. They now name
+  their bus ports (9 more CONSTRAINS edges per build) and change no
+  crossing.
+
   **`set_false_path -hold` / `-setup` alone waives nothing (#280).** Same
   build and benchmark, without and with the in-use
   `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a

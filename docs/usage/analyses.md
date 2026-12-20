@@ -623,7 +623,7 @@ graphml|gexf|json`).
   RDC lists alike. A pin bound to an expression still names nothing: a
   `set_case_analysis` on it is still a `set_case_analysis` entry of
   `unmatched_names` with its warning, and a `set_false_path` on it
-  covers nothing (false-path objects that match no net are not reported). `get_ports` names a port of
+  covers nothing and is a `set_false_path` entry (#281, below). `get_ports` names a port of
   the design a timing tool runs on, but pass 2 resolves it by name to the
   ports of every module: an SDC clock whose `get_ports` object matches
   only sub-module ports (no configured top, no unit nothing instantiates)
@@ -634,8 +634,30 @@ graphml|gexf|json`).
   block's ports), unless the module is analysed per instance (#262): then
   the object cannot say which instance, names none, and the entry carries
   `ambiguous: true` (`... in several instances; it names none of them
-  (name one with get_pins <instance>/clk_b)`). `query cdc` prints these
-  on a separate `note: get_ports matches no top-level port:` line. A
+  (name one with get_pins <instance>/clk_b)`). Since #281 the same check,
+  with the same top-level rule, `declared_in` and `ambiguous`, covers the
+  `get_ports` objects of `set_false_path` (`-from` / `-to` / `-through`)
+  and of a net-tying `set_case_analysis`: `set_false_path -to [get_ports
+  x]` with no top-level port `x` still suppresses the crossing on the
+  sub-module port `x`, but is now a `sdc_port` entry whose `command`
+  (`set_false_path` / `set_case_analysis`, last, in place of `clock`)
+  names the command, with the warning `SDC set_false_path object 'x'
+  (c.sdc:3): get_ports matches no top-level port, only a port of sub;
+  the false path is applied to it`. A `get_ports` name that matches a
+  top-level port and also other modules' ports is not reported, and still
+  applies to all of them. `query cdc` prints these on a separate
+  `note: get_ports matches no top-level port:` line. A `set_false_path`
+  object that waives nothing (a port typo, a wrong instance path, a
+  black-box pin bound to an expression) is a `set_false_path` entry, last
+  in the source order, with `file` / `line`, and the warning `SDC
+  set_false_path object 'nosuch' (c.sdc:3) matches no net; it waives
+  nothing`: a pattern counts when some PORT / SIGNAL it matches names a
+  net copy as the false path applies it (#262), when it is a black-box
+  pin bound to a net (#282), or when it matches a clock or a cell (those
+  are not checked here). A `get_ports` pattern with a trailing bus bit
+  select (`[get_ports {sw[*]}]`, `[get_ports led[3]]`, as a Vivado XDC
+  names the bits of a bus) names the bus port, as `get_pins` / `get_nets`
+  already dropped the bit select. A
   constraint file may also belong to a top other than the configured
   one (a board wrapper's XDC next to `top = ["soc"]`): an SDC clock's
   bare object counts on a unit nothing instantiates too, so

@@ -11,6 +11,19 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **False-path and case-analysis `get_ports` objects checked (#281).** A
+  `set_false_path` (`-from` / `-to` / `-through`) or net-tying
+  `set_case_analysis` `get_ports` object that matches only sub-module
+  ports (the #271 rule: no configured top, no unit nothing instantiates)
+  is now a `sdc_port` entry of `unmatched_names`, with `declared_in`,
+  `ambiguous` when it names no net, and `command` last, plus a build
+  warning and a `query cdc` note. It is still applied, so suppression is
+  unchanged. A `set_false_path` object that waives nothing (a typo, a
+  wrong instance path, a black-box pin bound to an expression) is a new
+  `set_false_path` entry with `file` / `line` and a warning. A
+  `get_ports` pattern with a trailing bus bit select (`sw[*]`, `led[3]`)
+  now names the bus port, as `get_pins` already did. Both builders; no
+  schema change, no bump. On the validation SoC every payload is main's.
 - **Case-analysis and false-path objects on black-box pins (#282).** A
   `set_case_analysis` object or a `set_false_path` `-from` / `-to` /
   `-through` object on a pin of a black-box cell (`[get_pins u_bb/Y]`
