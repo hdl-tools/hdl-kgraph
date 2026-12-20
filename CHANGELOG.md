@@ -758,6 +758,20 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A joint `set_false_path -to [get_ports X]` no longer waives the
+  crossing into the flop that drives `X` (#324).** Since #314, a false path
+  with several options read a `-to` port's net as "a net the capturing
+  register drives", so `-from [get_clocks a] -to [get_ports qb]` (a common
+  output I/O exception), `-from [get_cells a_q_reg] -to [get_ports qb]`
+  and `-through [get_nets a_q] -to [get_ports qb]` suppressed the
+  unsynchronized crossing into `qb_reg`, with no warning, in the CDC report
+  and the RDC view. A port is a path endpoint of its own: in a joint false
+  path a `-to` `get_ports` object (or bare name) now matches no crossing.
+  Unchanged: a single-option `-to [get_ports x]` (every crossing on `x`'s
+  net), `-to [get_pins qb_reg/D]` / `-to [get_cells qb_reg]` (#316), `-to
+  [get_nets qb]` (#314's reading), `-from` input ports and `-from [get_pins
+  qb_reg/Q]`. NetworkX, stored and SQL alike; no SoC payload changes.
+
 - **`unmatched_names` keeps its source order with undecided false paths
   (#322).** The `sdc_undecided_false_path` entries (#314), found while the
   crossings are matched, were appended after every other entry, so a
