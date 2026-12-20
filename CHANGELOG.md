@@ -11,6 +11,18 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Case-analysis and false-path objects on black-box pins (#282).** A
+  `set_case_analysis` object or a `set_false_path` `-from` / `-to` /
+  `-through` object on a pin of a black-box cell (`[get_pins u_bb/Y]`
+  on a module the corpus does not parse) names the net the instance
+  binds to that port, as #271 does for clock objects (a plain identifier
+  only, in the nearest enclosing scope): the case analysis ties it with
+  no "matches no net" warning, and the false path suppresses the CDC and
+  RDC crossings on it. A pin bound to an expression still names nothing
+  and its `set_case_analysis` is still warned about. Resolved at
+  analysis time in both the NetworkX and the SQL builders; no schema or
+  payload change, no bump. On the validation SoC every payload is
+  main's.
 - **SDC objects resolved like a timing tool (#271, #269).** A pin of a
   black-box cell (`[get_pins u_mmcm/CLKOUT0]` on a vendor primitive the
   corpus does not parse) names the net bound to that port in the
