@@ -886,6 +886,7 @@ def clock_summary(
     groups = clocks.same_clock_groups(same_clock)
     suspect_objs, index = clocks.cdc_report(graph, view, tops, static, groups, async_groups)
     ambiguous = clocks.shape_ambiguous(index, qual_of, name_of)
+    rdc_undecided: set[str] = set()
     rdc_keys = rdc.graph_rdc_keys(
         graph,
         qual_of,
@@ -894,7 +895,9 @@ def clock_summary(
         index.same_clock_nets,
         async_groups,
         index.sdc_inactive,
+        rdc_undecided,
     )
+    clocks.note_undecided(index, rdc_undecided)  # #314
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing
         # list is incomplete by construction, not empty because the design is

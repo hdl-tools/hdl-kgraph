@@ -3430,3 +3430,64 @@ def test_incremental_matches_full_split_warning(
     payload = json.loads(incremental or "{}")
     rows = [u for u in payload.get("unmatched_names", []) if u["source"] == "sdc_half_false_path"]
     assert [u["file"] for u in rows] == said
+
+
+# -- #314: a false path's options matched together ------------------------------
+
+
+def _edit_joint_capture_clock(p: Path) -> None:
+    # -to b becomes -to c: a_q -> cb is listed again, a_q -> cc waived.
+    _replace(
+        p,
+        "c.sdc",
+        "-through [get_nets a_q] -to [get_clocks b]",
+        "-through [get_nets a_q] -to [get_clocks c]",
+    )
+
+
+def _edit_joint_one_capture_net(p: Path) -> None:
+    # The cb process no longer drives qb2: -to qb is now decided, a_q waived.
+    _replace(p, "undecided.sv", "    qb2 <= d2;\n", "")
+    _replace(
+        p,
+        "undecided.sv",
+        "always_ff @(posedge cb) begin",
+        "always_comb qb2 = d2;\n  always_ff @(posedge cb) begin",
+    )
+
+
+@pytest.mark.parametrize(
+    ("sv", "sdc", "edit", "listed", "undecided"),
+    [
+        ("joint.sv", "joint.sdc", _edit_joint_capture_clock, {("a_q", "cb")}, 0),
+        ("undecided.sv", "undecided.sdc", _edit_joint_one_capture_net, set(), 0),
+        ("undecided.sv", "undecided.sdc", _edit_unrelated, {("a_q", "cb")}, 1),
+    ],
+    ids=["capture-clock", "one-capture-net", "unrelated"],
+)
+def test_incremental_matches_full_joint_false_path(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sv: str,
+    sdc: str,
+    edit: Callable[[Path], None],
+    listed: set[tuple[str, str]],
+    undecided: int,
+) -> None:
+    src = fixtures_dir / "sdc_joint_false_path"
+    shutil.copy(src / sv, tmp_path / sv)
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        (s["signal_name"], s["reader_domain"])
+        for s in payload["cdc_suspects"]
+        if not s.get("declared_safe")
+    } == listed
+    names = payload.get("unmatched_names", [])
+    assert sum(r["source"] == "sdc_undecided_false_path" for r in names) == undecided

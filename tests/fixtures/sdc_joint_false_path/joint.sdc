@@ -1,0 +1,7 @@
+create_clock -name a -period 10 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+create_clock -name c -period 5 [get_ports cc]
+set_false_path -through [get_nets a_q] -to [get_clocks b]
+set_false_path -setup -from [get_nets z_q] -to [get_nets qc]
+set_false_path -hold -from [get_clocks a] -through [get_nets z_q] -to [get_clocks c]
+set_false_path -through [get_nets a_q] -through [get_nets z_q]

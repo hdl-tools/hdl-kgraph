@@ -180,6 +180,19 @@ edges, as before; an SDC file is re-parsed on change, so touch it or
 rebuild once for the new reading. No table, column or payload key
 changed. `SCHEMA_VERSION` stays put.
 
+### Repeated `-through` options need no bump (#314)
+
+#314 keeps a `set_false_path`'s `-through` options apart in an optional
+`through_groups` key of its TIMING_CONSTRAINT attrs (one list of patterns
+per `-through` / `-rise_through` / `-fall_through` option, in order),
+present only when there are several, so every other node is encoded as
+before. An older graph has no key and reads all `-through` objects as one
+option; an SDC file is re-parsed on change, so touch it or rebuild once
+for the new reading. The clock payload's `unmatched_names` gains a
+`sdc_undecided_false_path` source, present only when such an entry
+exists. No table, column or IR encoding changed. `SCHEMA_VERSION` stays
+put.
+
 ### SDC port-existence guards need no bump (#283)
 
 #283 reads the SDC commands under `if {[llength [get_ports -quiet NAME]] >

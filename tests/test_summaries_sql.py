@@ -232,6 +232,13 @@ _FIXTURE_SETS = [
     ["sdc_split_false_path/split.sv", "sdc_split_false_path/diagonal.sdc"],
     ["sdc_split_false_path/split.sv", "sdc_split_false_path/clocks.sdc"],
     ["rdc_sync/sdc_top.sv", "sdc_split_false_path/rdc_split.sdc"],
+    # #314: a false path's -from / -through / -to options matched together,
+    # halves combined per crossing, per-instance ends, undecided captures.
+    # CDC and RDC.
+    ["sdc_joint_false_path/joint.sv", "sdc_joint_false_path/joint.sdc"],
+    ["sdc_joint_false_path/rdc.sv", "sdc_joint_false_path/rdc.sdc"],
+    ["sdc_joint_false_path/perinst.sv", "sdc_joint_false_path/perinst.sdc"],
+    ["sdc_joint_false_path/undecided.sv", "sdc_joint_false_path/undecided.sdc"],
     # #307: the half false path warning (sdc_half_false_path entries) is
     # said after linking: completed across SDC files, by another name for
     # the same net, or said when left alone.
