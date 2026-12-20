@@ -227,6 +227,12 @@ _FIXTURE_SETS = [
     ["sdc_split_false_path/split.sv", "sdc_split_false_path/diagonal.sdc"],
     ["sdc_split_false_path/split.sv", "sdc_split_false_path/clocks.sdc"],
     ["rdc_sync/sdc_top.sv", "sdc_split_false_path/rdc_split.sdc"],
+    # #307: the half false path warning (sdc_half_false_path entries) is
+    # said after linking: completed across SDC files, by another name for
+    # the same net, or said when left alone.
+    ["sdc_split_false_path/split.sv", "sdc_split_warning/rise.sdc", "sdc_split_warning/fall.sdc"],
+    ["sdc_split_false_path/split.sv", "sdc_split_warning/alias.sdc"],
+    ["sdc_split_false_path/split.sv", "sdc_split_warning/rise.sdc"],
     # #227: crossings into a gate enable and an AND-OR mux select at depth,
     # and a `?:` mux select the cap still cuts (`clock_capped_count`), next to
     # the #216 gated clocks and the #213 depth fixture.

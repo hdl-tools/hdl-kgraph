@@ -3302,3 +3302,38 @@ def test_incremental_matches_full_split_false_path(
     assert incremental == _clock_summary(tmp_path)
     payload = json.loads(incremental or "{}")
     assert len(payload.get("cdc_suspects", [])) == listed
+
+
+# -- #307: the half false path warning, said after linking ---------------------
+
+
+def _edit_drop_fall(p: Path) -> None:
+    # The -fall half in the other file goes: rise.sdc's -rise half is said.
+    _replace(p, "fall.sdc", "set_false_path -fall -through [get_nets a_q]\n", "")
+
+
+def _edit_fall_by_alias(p: Path) -> None:
+    # The -fall half names the same net through u_sub/x: still completed.
+    _replace(p, "fall.sdc", "[get_nets a_q]", "[get_pins u_sub/x]")
+
+
+@pytest.mark.parametrize(
+    ("edit", "said"),
+    [(_edit_drop_fall, ["rise.sdc"]), (_edit_fall_by_alias, []), (_edit_unrelated, [])],
+    ids=["drop-fall", "fall-by-alias", "unrelated"],
+)
+def test_incremental_matches_full_split_warning(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], said: list[str]
+) -> None:
+    shutil.copy(fixtures_dir / "sdc_split_false_path" / "split.sv", tmp_path / "split.sv")
+    for name in ("rise.sdc", "fall.sdc"):
+        shutil.copy(fixtures_dir / "sdc_split_warning" / name, tmp_path / name)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    rows = [u for u in payload.get("unmatched_names", []) if u["source"] == "sdc_half_false_path"]
+    assert [u["file"] for u in rows] == said

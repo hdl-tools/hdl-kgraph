@@ -58,7 +58,7 @@ graphml|gexf|json`).
   `-rise` / `-fall`) still has the other check timed, so it is no waiver:
   it neither suppresses a crossing nor marks one `declared_async`, and
   the build warns once per SDC file with the lines of such commands
-  (#280); with both flags of a pair it is a full false path. Likewise an
+  (#280, said after linking since #307); with both flags of a pair it is a full false path. Likewise an
   object named only by `-rise_from` / `-rise_to` / `-rise_through` (or
   only by the `-fall_*` options) of one role covers one edge, so that
   false path alone waives nothing and a clock named that way marks no
@@ -76,8 +76,15 @@ graphml|gexf|json`).
   one-edge objects too (`-hold -through n` with `-setup -rise_through n`
   and `-setup -fall_through n`). `-setup -rise` with `-hold -fall` leaves
   setup on falling data and hold on rising data timed, so it waives
-  nothing. The warning names only the commands that the file's false
-  paths leave uncovered. Reset-domain
+  nothing. Since #307 the warning is said after linking, from the same
+  cover both builders waive through: it names only the commands that the
+  false paths of all SDC files of the build, by any name of the same net
+  (`get_nets a_q` and `get_pins u_sub/x`), leave uncovered, one line per
+  SDC file, and each is a `sdc_half_false_path` entry of `unmatched_names`
+  (`name`: the command's objects; `file`, `line`), last in the source
+  order. A half whose objects match no net or clock pair at all (only
+  cells, or names that match nothing, said on their own) is not said: a
+  plain false path there would waive nothing either. Reset-domain
   crossings follow the same rule: each is
   unsynchronized in its reset domain by construction, so clock groups no
   longer suppress any; an `rdc_crossings` entry between declared-asynchronous

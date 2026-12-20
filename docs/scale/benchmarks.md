@@ -2284,6 +2284,32 @@ Per task, median of 4 repetitions:
   `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode`
   appear as on main.
 
+  **The split false path warning after linking (#307).** Same build and
+  benchmark, without and with `sky130_soc.sdc` at the root of a scratch
+  copy; "main" is 7ec4c71 (#305 merged). Suppression does not change:
+  every suspect, suppressed and RDC list is identical to main's in all
+  four runs. The sky130 SDC's lone `-hold -from [get_ports clk_i] -to
+  [all_outputs]` (line 316) has no `-setup` counterpart in any file, so
+  it is still said, now after linking: a `sdc_half_false_path` entry
+  (`name` `clk_i`) and a build warning (`sky130_soc.sdc: 1 set_false_path
+  command(s) ... (line 316); ... so they waive no crossing ...`) in place
+  of the per-file warning shown only with `-v` (the "preprocessor
+  warnings" count drops by one). The entry adds 31 tokens (32 with `-D
+  SYNTHESIS`) to the clock-domains row with the SDC.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC · sky130 SDC | 1 191 / 312 · 771 / 212 ; 467 / 292 · 299 / 200 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 724 · 472 | same |
+  | `cdc_group_count` / unsynchronized, no SDC · sky130 SDC | 253 / 115 · 193 / 89 ; 134 / 112 · 98 / 85 | same |
+  | `rdc_count`, no SDC ; sky130 SDC | 15 · 15 ; 15 · 15 | same |
+  | `unmatched_name_count`, sky130 SDC | 1 · 1 | 2 · 2 (`sdc_half_false_path` `clk_i`, line 316) |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 431 · 29 386 | same ; 30 462 · 29 418 |
+
+  `ext_irq`, `timer_irq`, `soft_rst_q` and `dft_scan_mode` are listed in
+  all four runs; `sw_rst_n` is listed without the SDC and suppressed with
+  it, as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

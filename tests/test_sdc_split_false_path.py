@@ -41,22 +41,24 @@ _H = frozenset({"hold"})
 
 
 def _built(root: Path, files: dict[str, str]) -> tuple[list[str], dict[str, Any]]:
-    """The pass-1 half-false-path warnings of the SDC *files* and the clock
-    payload of *files*, checked NetworkX == stored == SQL."""
+    """The half-false-path build warnings of *files* (said after linking,
+    #307) and their clock payload, checked NetworkX == stored == SQL; no
+    SDC file warns in pass 1."""
     root.mkdir(parents=True, exist_ok=True)
-    warnings: list[str] = []
     for name, text in files.items():
         (root / name).write_text(text)
         if name.endswith(".sdc"):
-            warnings += SdcParser().parse(Path(name), text).warnings
-    run_build(root)
+            assert not SdcParser().parse(Path(name), text).warnings
+    report = run_build(root)
     db = default_db_path(root)
     graph, _f, _m = SqliteStore(db).load()
     payload = summary.clock_summary(graph)
     assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == payload
     with SqliteStore(db)._connect() as conn:
         assert clock_summary_sql(conn) == payload
-    return [w for w in warnings if "set_false_path command" in w], payload
+    warnings = [w for w in clocks.unmatched_lines(payload) if "set_false_path command" in w]
+    assert [w for w in report.warnings if "set_false_path command" in w] == warnings
+    return warnings, payload
 
 
 def _split(root: Path, fixtures_dir: Path, sdc: str) -> tuple[list[str], dict[str, Any]]:
@@ -308,24 +310,39 @@ def test_split_sub_module_port_waiver(tmp_path: Path, fixtures_dir: Path) -> Non
     ]
 
 
-def test_parser_warns_only_uncovered() -> None:
+def test_parser_leaves_halves_to_the_build() -> None:
+    """Pass 1 no longer says half false paths (#307): whether one is
+    completed depends on the other SDC files and on which names alias one
+    net, known only after linking."""
     ir = SdcParser().parse(
         Path("c.sdc"),
-        "set_false_path -setup -through [get_nets a]\n"
-        "set_false_path -hold -through [get_nets a]\n"
-        "set_false_path -rise -from [get_clocks ca] -to [get_clocks cb]\n"
-        "set_false_path -fall -from [get_clocks ca] -to [get_clocks cb]\n"
         "set_false_path -setup -through [get_nets b]\n"
-        "set_false_path -rise -through [get_nets c] -through [get_nets d]\n"
-        "set_false_path -fall -through [get_nets c]\n",
+        "set_false_path -rise -through [get_nets c] -through [get_nets d]\n",
     )
-    # b has no hold half; d no falling one.
-    assert ir.warnings == [
-        "c.sdc: 2 set_false_path command(s) with only one of -setup/-hold or -rise/-fall, "
-        "or with an object named only by -rise_* or only by -fall_* options (line 5, 6); "
-        "the other check, transition or edge is still timed, so they waive no crossing "
-        "(false paths on the same objects that together cover both do)"
-    ]
+    assert ir.warnings == []
+
+
+def test_half_false_path_and_uncovered() -> None:
+    assert not clocks.half_false_path({"set_type": "false_path", "through": ["n"]})
+    assert clocks.half_false_path({"set_type": "false_path", "check": "hold"})
+    assert clocks.half_false_path({"set_type": "false_path", "transition": "rise"})
+    assert clocks.half_false_path(
+        {"set_type": "false_path", "through": ["n"], "rise_through": ["n"]}
+    )
+    assert not clocks.half_false_path({"set_type": "multicycle_path", "check": "hold"})
+    roots: clocks.EdgeCover[str] = clocks.EdgeCover()
+    pairs: clocks.EdgeCover[tuple[str, str]] = clocks.EdgeCover()
+    roots.add(["n1"], (_B, _B, _B, _S, _B), "setup_n1")
+    roots.add(["n1"], (_B, _B, _B, _H, _B), "hold_n1")
+    roots.add(["n1", "n2"], (_B, _B, _B, _C, _R), "rise_n1_n2")
+    pairs.add([("a", "b")], (_B, _B, _B, _C, _R), "rise_ab")
+    roots.add([], (_B, _B, _B, _S, _B), "setup_nothing")
+    covers = [(roots, roots.covered()), (pairs, pairs.covered())]
+    halves = ["setup_n1", "hold_n1", "rise_n1_n2", "rise_ab", "setup_nothing"]
+    # n2 has no falling half, the pair none either; a half that names no
+    # net or clock pair is not said (a plain one would waive nothing too).
+    assert clocks.uncovered_false_paths(halves, covers) == {"rise_n1_n2", "rise_ab"}
+    assert roots.owned("setup_n1") == {"n1"} and roots.owned("other") == set()
 
 
 def test_halves_and_cover() -> None:

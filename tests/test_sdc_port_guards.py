@@ -345,7 +345,9 @@ def test_a_guarded_half_false_path_waives_nothing(
         "}\n"
     )
     crossings, _warnings, payload = _build(tmp_path, _fixture(fixtures_dir, "gtop.sv"), sdc)
-    assert "unmatched_names" not in payload
+    # The half is said after linking (#307), at its own line.
+    half = {"source": "sdc_half_false_path", "name": "a jtag", "file": "c.sdc", "line": 8}
+    assert payload.get("unmatched_names") == ([half] if check else None)
     if check:
         assert crossings == ["ca -> cb []", "ca -> tck ['synchronized']", "ca -> tck []"]
     else:
