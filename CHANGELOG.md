@@ -11,6 +11,37 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **RDC view: synchronous resets, multi-clock processes, SDC exceptions,
+  instance paths (#238).** A synchronous reset (reset-named, read in a
+  clocked process's condition) behind two or more combinational processes
+  was reported by neither view since #226: the CDC report lets a reset take
+  a launch domain through one process at most, and the RDC view covered
+  asynchronous resets only. The RDC view now walks synchronous resets back
+  like asynchronous ones and reports them as `sync_reset_no_synchronizer`,
+  leaving to the CDC report every launch domain it already gives the reset
+  (a register driving it directly or through one process), so each crossing
+  is in exactly one view and the CDC counts do not move. A launcher or flop
+  clocked by several domains (#212) is reported with `ambiguous: true` and
+  counted (`rdc_ambiguous_count`) instead of skipped. `set_clock_groups
+  -asynchronous` and `set_false_path` (clock to clock, directional, or on the
+  reset net) suppress RDC entries as they do CDC ones, counted in
+  `rdc_suppressed_count`; `set_clock_groups -logically_exclusive` /
+  `-physically_exclusive` now suppress in both views (the SDC parser records
+  `exclusive`). Entries name the instance paths of launchers analysed per
+  instance (`launcher_instances`, first 3, `launcher_instance_count`), and
+  `query rdc` prints the marks and counts. On the validation SoC (both
+  modes) `rdc_count` goes 11 → 15: four `sync_reset_no_synchronizer`
+  entries, the same launchers as the asynchronous entries (the board reset
+  synchronizers in `clk_sys_i` / `clk_cpu_i`, the PLL lock registers, the
+  TAP scan-mode register and the ECP5 harness behind `dft_rst_mux`) reaching
+  the synchronously reset flops of `core_rst_n`, `cpu_core_rst_n` and
+  `pll_subsystem.rst_n_regs` two processes away — including the
+  `nexys_video_top.always@96` and `jtag_tap.always@380` crossings into
+  `apb4_register_bank` that #226 had dropped. `cdc_suspect_count` and every
+  other CDC key are unchanged, and so is the summary build time. No schema
+  or IR-codec bump: the new keys are appended and present only when
+  non-empty, and an older SDC IR blob simply lacks `exclusive`
+  (conservatively, nothing more is suppressed).
 - **`[cdc] static` config list for quasi-static nets (#237).** A design
   without SDC, or whose SDC lacks the DFT ties, no longer needs a `.sdc`
   file added to the corpus to get #222's case analysis: `hdl-kgraph.toml`

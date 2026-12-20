@@ -413,16 +413,19 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
 @_db_option
 @_json_option
 def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
-    """Report reset-domain crossings (#225).
+    """Report reset-domain crossings (#225, #238).
 
     An asynchronous reset launched by registers of one clock domain, through
     any depth of logic, that resets flops of another domain with no reset
-    synchronizer (2-flop async assert / sync de-assert) re-timing it there.
+    synchronizer (2-flop async assert / sync de-assert) re-timing it there;
+    and a synchronous reset launched two or more combinational processes
+    away, which the CDC report does not follow (``sync_reset_no_synchronizer``).
     Kept apart from the CDC report and its counts. One line per reason and set
     of launching registers that reach the same flops through the same resets:
     ``no_synchronizer``, ``sync_in_other_domain`` (synchronized, but to the
     launch domain) or ``logic_after_sync`` (logic after a synchronizer of the
-    flops' domain mixes the foreign launcher in), the launch -> reset clocks,
+    flops' domain mixes the foreign launcher in), marked AMBIGUOUS when a
+    launcher or flop is clocked by several domains, the launch -> reset clocks,
     the launchers, the resets, how many flops, and the shortest path's depth
     and first process. Review each finding (the exit code is always 0).
 
@@ -440,11 +443,13 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
     entries = keys.get("rdc_crossings", [])
     if not entries:
         click.echo("no reset-domain crossings found")
+        _rdc_not_listed(keys)
         return
     click.echo(
         f"{keys['rdc_count']} reset-domain crossing(s), "
         f"{keys['rdc_flop_count']} flop(s) reset from another domain"
     )
+    _rdc_not_listed(keys)
     if keys.get("rdc_crossings_truncated"):
         click.echo(f"listing {len(entries)}; not listed:")
         for why, n in keys.get("rdc_crossings_omitted", {}).items():
@@ -453,16 +458,39 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
         launchers = ", ".join(e["launchers"])
         if e["launcher_count"] > len(e["launchers"]):
             launchers += f" (+{e['launcher_count'] - len(e['launchers'])} more)"
+        if e.get("launcher_instances"):
+            launchers += " in " + _instance_list(
+                e["launcher_instances"], e["launcher_instance_count"]
+            )
         resets = ", ".join(e["resets"])
         if e["reset_count"] > len(e["resets"]):
             resets += f" (+{e['reset_count'] - len(e['resets'])} more)"
         path = f"depth {e['depth']}" + (f" via {e['via']}" if e.get("via") else "")
+        mark = " AMBIGUOUS(multi-clock)" if e.get("ambiguous") else ""
         click.echo(
-            f"UNSYNCHRONIZED({e['why']})  "
+            f"UNSYNCHRONIZED({e['why']}){mark}  "
             f"{', '.join(e['launch_domains'])} -> {', '.join(e['reset_domains'])}"
         )
         click.echo(f"    launched by {launchers}")
         click.echo(f"    resets {resets}: {e['flop_count']} flop(s), {path}")
+
+
+def _rdc_not_listed(keys: dict[str, Any]) -> None:
+    """The RDC counts kept out of the list (#222, #238), one line each."""
+    if keys.get("rdc_ambiguous_count"):
+        click.echo(
+            f"{keys['rdc_ambiguous_count']} involve a multi-clock launcher or flop "
+            "(marked AMBIGUOUS)"
+        )
+    if keys.get("rdc_suppressed_count"):
+        click.echo(
+            f"{keys['rdc_suppressed_count']} declared safe by SDC "
+            "(set_false_path / set_clock_groups), not listed"
+        )
+    if keys.get("rdc_static_suppressed_count"):
+        click.echo(
+            f"{keys['rdc_static_suppressed_count']} hidden by case-analysis ties, not listed"
+        )
 
 
 def _use_list(suspect: dict[str, Any]) -> str:

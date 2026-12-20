@@ -366,7 +366,7 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         on. A flop reading a tied net itself is still listed.
         Reset-domain crossings are a separate view, NOT in
         `cdc_suspect_count`: `rdc_count` (entries), `rdc_flop_count` and
-        `rdc_crossings`, present only when some asynchronous reset launched
+        `rdc_crossings`, present only when some reset launched
         by registers of one domain (through any depth of logic) resets flops
         of another without a reset synchronizer (2-flop async assert / sync
         de-assert) there. Each entry: `why` (`logic_after_sync`: logic after
@@ -379,7 +379,13 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         most 20 are listed (`rdc_crossings_truncated`,
         `rdc_crossings_omitted` per reason). A case-analysis tie stops the
         walk back from a reset; `rdc_static_suppressed_count` counts what
-        that hides.
+        that hides. A synchronous reset launched two or more combinational
+        processes away (the CDC report follows one) is listed as
+        `sync_reset_no_synchronizer`; `ambiguous: true` marks an entry with a
+        multi-clock launcher or flop (`rdc_ambiguous_count`);
+        `launcher_instances` / `launcher_instance_count` name the instance
+        paths of per-instance launchers; `rdc_suppressed_count` counts the
+        crossings SDC `set_false_path` / `set_clock_groups` declare safe.
 
         Entries are grouped. A `domains` entry is one clock net
         declaration; the copies of it inside a per-instance module are counted
