@@ -609,9 +609,16 @@ graphml|gexf|json`).
   an SDC clock's own objects (so its `set_clock_groups` /
   `set_false_path -from/-to [get_clocks ...]` apply, and its
   CLOCKED_BY evidence is upgraded), the #250 same-clock groups (own
-  objects and `-source`), and `[cdc] static` / `same_clock` patterns; a
-  `set_false_path` / `set_case_analysis` object on a black-box pin is
-  still unresolved and still warned about. `get_ports` names a port of
+  objects and `-source`), `[cdc] static` / `same_clock` patterns, and
+  (#282) a net-tying `set_case_analysis` object and a `set_false_path`
+  `-from` / `-to` / `-through` object: `set_case_analysis 0 [get_pins
+  u_bb/Y]` ties the net bound to `Y` exactly as `[get_nets sel]` does,
+  without a warning, and `set_false_path -through [get_pins u_bb/A]`
+  suppresses the crossings on the net bound to `A`, in the CDC and the
+  RDC lists alike. A pin bound to an expression still names nothing: a
+  `set_case_analysis` on it is still a `set_case_analysis` entry of
+  `unmatched_names` with its warning, and a `set_false_path` on it
+  covers nothing (false-path objects that match no net are not reported). `get_ports` names a port of
   the design a timing tool runs on, but pass 2 resolves it by name to the
   ports of every module: an SDC clock whose `get_ports` object matches
   only sub-module ports (no configured top, no unit nothing instantiates)

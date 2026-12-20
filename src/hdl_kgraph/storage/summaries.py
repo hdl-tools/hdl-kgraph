@@ -142,16 +142,43 @@ def clock_summary_sql(
     )
 
 
-def _meta_str_list(conn: sqlite3.Connection, key: str) -> list[str]:
-    """The JSON string list stored under meta *key*, else ``[]``."""
+def _meta_value(conn: sqlite3.Connection, key: str) -> str | None:
+    """The raw value stored under meta *key*, else ``None`` (also without a meta table)."""
     try:
         row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     except sqlite3.OperationalError:
+        return None
+    return None if row is None else str(row[0])
+
+
+def _parse_str_list(raw: str | None) -> list[str]:
+    """A JSON string list meta value, else ``[]``."""
+    if raw is None:
         return []
-    if row is None:
-        return []
-    value = json.loads(row[0])
+    value = json.loads(raw)
     return [str(t) for t in value] if isinstance(value, list) else []
+
+
+def _parse_same_clock(raw: str | None) -> list[list[str]]:
+    """A JSON list-of-string-lists meta value (``cdc_same_clock``), else ``[]``."""
+    if raw is None:
+        return []
+    value = json.loads(raw)
+    if not isinstance(value, list):
+        return []
+    return [[str(p) for p in group] for group in value if isinstance(group, list)]
+
+
+def _parse_async_groups(raw: str | None) -> str:
+    """A JSON string meta value (``cdc_async_groups``); a missing or unknown one
+    is the default, ``"synchronized"``."""
+    if raw is None:
+        return clocks.DEFAULT_ASYNC_GROUPS
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return clocks.DEFAULT_ASYNC_GROUPS
+    return value if value in clocks.ASYNC_GROUPS_MODES else clocks.DEFAULT_ASYNC_GROUPS
 
 
 def configured_tops(conn: sqlite3.Connection) -> list[str]:
@@ -159,7 +186,7 @@ def configured_tops(conn: sqlite3.Connection) -> list[str]:
 
     Stored in the ``top`` meta key since #197; a database without it (older,
     or merged) has none."""
-    return _meta_str_list(conn, "top")
+    return _parse_str_list(_meta_value(conn, "top"))
 
 
 def configured_same_clock(conn: sqlite3.Connection) -> list[list[str]]:
@@ -167,16 +194,7 @@ def configured_same_clock(conn: sqlite3.Connection) -> list[list[str]]:
 
     Stored in the ``cdc_same_clock`` meta key (a JSON list of string lists,
     canonical); a database without it (older, or merged) has none."""
-    try:
-        row = conn.execute("SELECT value FROM meta WHERE key = 'cdc_same_clock'").fetchone()
-    except sqlite3.OperationalError:
-        return []
-    if row is None:
-        return []
-    value = json.loads(row[0])
-    if not isinstance(value, list):
-        return []
-    return [[str(p) for p in group] for group in value if isinstance(group, list)]
+    return _parse_same_clock(_meta_value(conn, "cdc_same_clock"))
 
 
 def configured_async_groups(conn: sqlite3.Connection) -> str:
@@ -185,17 +203,7 @@ def configured_async_groups(conn: sqlite3.Connection) -> str:
     Stored in the ``cdc_async_groups`` meta key (a JSON string); a database
     without it (older, or a value this version does not know) uses the
     default, ``"synchronized"``."""
-    try:
-        row = conn.execute("SELECT value FROM meta WHERE key = 'cdc_async_groups'").fetchone()
-    except sqlite3.OperationalError:
-        return clocks.DEFAULT_ASYNC_GROUPS
-    if row is None:
-        return clocks.DEFAULT_ASYNC_GROUPS
-    try:
-        value = json.loads(row[0])
-    except ValueError:
-        return clocks.DEFAULT_ASYNC_GROUPS
-    return value if value in clocks.ASYNC_GROUPS_MODES else clocks.DEFAULT_ASYNC_GROUPS
+    return _parse_async_groups(_meta_value(conn, "cdc_async_groups"))
 
 
 def configured_static(conn: sqlite3.Connection) -> list[str]:
@@ -203,7 +211,23 @@ def configured_static(conn: sqlite3.Connection) -> list[str]:
 
     Stored in the ``cdc_static`` meta key; a database without it (older, or
     merged) has none."""
-    return _meta_str_list(conn, "cdc_static")
+    return _parse_str_list(_meta_value(conn, "cdc_static"))
+
+
+def clock_settings_from_meta(
+    meta: Mapping[str, str],
+) -> tuple[list[str], list[str], list[list[str]], str]:
+    """``(tops, static, same_clock, async_groups)`` from an already-loaded meta
+    mapping — the settings the ``configured_*`` readers return, for callers
+    that hold the meta table rather than a connection (#285). Pass them to
+    :func:`hdl_kgraph.graph.summary.clock_summary` so a graph-side recompute
+    honours the build's ``[build].top`` and ``[cdc]`` config."""
+    return (
+        _parse_str_list(meta.get("top")),
+        _parse_str_list(meta.get("cdc_static")),
+        _parse_same_clock(meta.get("cdc_same_clock")),
+        _parse_async_groups(meta.get("cdc_async_groups")),
+    )
 
 
 def uvm_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -968,11 +992,43 @@ def _declared_safe_crossings(
                 elif dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
                     false_path_roots |= objects.roots(dst, str(query or ""), str(pattern or ""))
             false_path_pairs.update((a, b) for a in from_roots for b in to_roots)
+    for tc_id, pattern, net in _sql_black_box_constraint_objects(conn):
+        if _constraint_attrs(conn, tc_id).get("set_type") == "false_path":
+            false_path_roots |= objects.roots(net, clocks.BLACK_BOX_QUERY, pattern)
     return async_pairs, false_path_pairs, false_path_roots
 
 
-def _case_analysis_refs(conn: sqlite3.Connection) -> list[clocks.CaseRef]:
-    """The net-tying ``set_case_analysis`` objects (#222), mirroring
+def _constraint_attrs(conn: sqlite3.Connection, tc_id: str) -> dict[str, Any]:
+    """The attrs of the TIMING_CONSTRAINT *tc_id*."""
+    row = conn.execute("SELECT attrs FROM nodes WHERE id = ?", (tc_id,)).fetchone()
+    return json.loads(row[0]) if row and row[0] else {}
+
+
+def _sql_black_box_constraint_objects(
+    conn: sqlite3.Connection, black_box: clocks.BlackBoxNets | None = None
+) -> list[tuple[str, str, str]]:
+    """The ``set_case_analysis`` / ``set_false_path`` objects on black-box
+    pins (#282), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_black_box_constraint_objects`."""
+    items: list[tuple[str, dict[str, Any]]] = []
+    for tc_id, attrs_json in conn.execute(
+        "SELECT id, attrs FROM nodes WHERE kind = ? "
+        "AND json_extract(attrs, '$.set_type') IN ('case_analysis', 'false_path')",
+        (NodeKind.TIMING_CONSTRAINT.value,),
+    ):
+        attrs = json.loads(attrs_json) if attrs_json else {}
+        if clocks.has_black_box_candidate(attrs):
+            items.append((str(tc_id), attrs))
+    if not items:
+        return []
+    return clocks.black_box_constraint_objects(items, black_box or _sql_black_box_nets(conn))
+
+
+def _case_analysis_refs(
+    conn: sqlite3.Connection, black_box: clocks.BlackBoxNets | None = None
+) -> list[clocks.CaseRef]:
+    """The net-tying ``set_case_analysis`` objects (#222), a black-box
+    cell's pin naming the net bound to it (#282), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_case_analysis_refs`."""
     refs: list[clocks.CaseRef] = []
     for tc_id, attrs_json in conn.execute(
@@ -993,7 +1049,9 @@ def _case_analysis_refs(conn: sqlite3.Connection) -> list[clocks.CaseRef]:
             refs.append(
                 (tc_id, str(query or ""), str(pattern or ""), dst, clocks.case_value(value))
             )
-    return refs
+    return refs + clocks.black_box_case_refs(
+        _sql_black_box_constraint_objects(conn, black_box), lambda n: _constraint_attrs(conn, n)
+    )
 
 
 def _case_decls(conn: sqlite3.Connection) -> list[clocks.CaseDecl]:
@@ -1167,7 +1225,7 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.DRIVES)),
         list(_process_edges(conn, EdgeKind.RESETS)),
         clocks.case_analysis_ties(
-            _case_analysis_refs(conn)
+            _case_analysis_refs(conn, black_box)
             + (
                 clocks.config_case_refs(static, _sql_nets_named(conn), black_box=black_box)
                 if static

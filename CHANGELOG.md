@@ -11,6 +11,18 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Case-analysis and false-path objects on black-box pins (#282).** A
+  `set_case_analysis` object or a `set_false_path` `-from` / `-to` /
+  `-through` object on a pin of a black-box cell (`[get_pins u_bb/Y]`
+  on a module the corpus does not parse) names the net the instance
+  binds to that port, as #271 does for clock objects (a plain identifier
+  only, in the nearest enclosing scope): the case analysis ties it with
+  no "matches no net" warning, and the false path suppresses the CDC and
+  RDC crossings on it. A pin bound to an expression still names nothing
+  and its `set_case_analysis` is still warned about. Resolved at
+  analysis time in both the NetworkX and the SQL builders; no schema or
+  payload change, no bump. On the validation SoC every payload is
+  main's.
 - **SDC objects resolved like a timing tool (#271, #269).** A pin of a
   black-box cell (`[get_pins u_mmcm/CLKOUT0]` on a vendor primitive the
   corpus does not parse) names the net bound to that port in the
@@ -534,6 +546,15 @@ the major version, and schema changes ship with a migration.
   non-empty value is not used either. No schema bump. On the validation
   SoC, with and without the in-use sky130 SDC, every stored
   `clock_domains` payload is byte-identical to main's in both modes.
+
+- **`review` recomputes the clock report with the build's settings (#285).**
+  On a database without the stored `clock_domains` summary (older or
+  hand-edited), `review` recomputed the clock/CDC counts from the graph with
+  default settings, so it could count crossings the `[cdc]` config hides
+  (`static`, `same_clock`, `async_groups = "all"`). It now reads `[build].top` and the `[cdc]` settings from the
+  database's meta, as the SQL fallback the MCP `clock_domains` tool uses
+  already did, and its counts equal those of the stored summary. The unused
+  graph-side MCP helper `_clock_domains_impl` is removed. No schema bump.
 
 - **SDC: `{*}` and `[list ...]` arguments are evaluated (#270).**
   `set_clock_groups -asynchronous {*}$groups` read as the bare form ("all

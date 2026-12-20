@@ -1932,6 +1932,33 @@ Per task, median of 4 repetitions:
   without the SDC and suppressed by its endpoint waiver with it, as on
   main.
 
+  **Case-analysis and false-path objects on black-box pins (#282).** Same
+  build and benchmark, without and with the in-use
+  `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root; "main"
+  is e475537. Neither that SDC nor the Nexys Video XDCs name a
+  `set_case_analysis` or `set_false_path` object on a black-box pin
+  (their `set_case_analysis` and false-path objects are `get_ports`,
+  clocks or Tcl-filtered collections), so nothing changes: every stored
+  summary payload is byte-identical to main's in all four runs.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC | 1 191 / 312 · 771 / 212 | same |
+  | `cdc_group_count` / unsynchronized, no SDC | 253 / 115 · 193 / 89 | same |
+  | `rdc_count` / `rdc_flop_count`, no SDC | 15 / 141 · 15 / 143 | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC | 19 496 · 18 649 | same |
+  | `cdc_suspect_count` / `unsynchronized_count`, sky130 SDC | 559 / 292 · 339 / 200 | same |
+  | `cdc_group_count` / unsynchronized, sky130 SDC | 132 / 109 · 98 / 84 | same |
+  | `rdc_count` / `rdc_flop_count`, sky130 SDC | 12 / 39 · 12 / 38 | same |
+  | `rdc_suppressed_count`, sky130 SDC | 34 · 34 | same |
+  | clock-domains row, graph tokens (grep 22 160), sky130 SDC | 29 622 · 28 560 | same |
+  | `unmatched_name_count` | – | – |
+
+  `ext_irq`, `timer_irq`, `soft_rst_q` (also in the RDC list) and
+  `dft_scan_mode` are listed in all four runs; `sw_rst_n` is listed
+  without the SDC and suppressed by its endpoint waiver with it, as on
+  main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
