@@ -243,6 +243,11 @@ _FIXTURE_SETS = [
     # to the #225 synchronizers and the #238 synchronous resets.
     ["rdc_alias/rdc_alias.sv", "rdc_alias/rdc_alias_neg.sv"],
     ["rdc_alias/rdc_alias.sv", "rdc/rdc_sync.sv", "rdc_sync/sync_reset.sv"],
+    # #253: named synchronizer flops in one always_ff with an edge detect on a
+    # later stage (and the negatives: logic on the first stage, the raw
+    # request), alone and next to the #235 req/ack bridge.
+    ["edge_detect/edge_single_block.sv", "edge_detect/edge_single_block_neg.sv"],
+    ["edge_detect/edge_single_block.sv", "handshake_bridge/hs_bridge.sv"],
 ]
 
 
