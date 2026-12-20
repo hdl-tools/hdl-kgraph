@@ -2020,3 +2020,60 @@ def _summaries(root: Path) -> list[tuple[str, str]]:
 
     with sqlite3.connect(default_db_path(root)) as conn:
         return sorted(conn.execute("SELECT * FROM summaries").fetchall())
+
+
+# -- #254: names that match no net ---------------------------------------------
+
+
+def _edit_sdc_fix_typo(p: Path) -> None:
+    _replace(p, "clocks.sdc", "[get_nets scan_mod]", "[get_nets scan_mode]")
+    _replace(p, "clocks.sdc", "[get_ports clk_q]", "[get_ports clk_a]")
+
+
+def _edit_sdc_add_typo(p: Path) -> None:
+    _replace(p, "clocks.sdc", "[get_nets scan_mode]", "[get_nets scan_mod]")
+
+
+@pytest.mark.parametrize(
+    ("sdc", "before", "after", "edit"),
+    [
+        # Fixing the config alone, and breaking it.
+        ("unmatched_ok.sdc", (["scan_mod"], [["clk_a", "clk_z"]]), (["scan_mode"], []), None),
+        ("unmatched_ok.sdc", ([], []), (["scan_mod"], [["clk_a", "clk_z"]]), None),
+        # Fixing the SDC alone, and breaking it.
+        ("unmatched_typo.sdc", ([], []), ([], []), _edit_sdc_fix_typo),
+        ("unmatched_ok.sdc", ([], []), ([], []), _edit_sdc_add_typo),
+        # Both together.
+        ("unmatched_typo.sdc", (["scan_mod"], []), (["scan_mode"], []), _edit_sdc_fix_typo),
+    ],
+    ids=["config-fix", "config-break", "sdc-fix", "sdc-break", "both-fix"],
+)
+def test_incremental_matches_full_unmatched_names(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sdc: str,
+    before: tuple[list[str], list[list[str]]],
+    after: tuple[list[str], list[list[str]]],
+    edit: Callable[[Path], None] | None,
+) -> None:
+    shutil.copy(fixtures_dir / "cdc_unmatched" / "unmatched.sv", tmp_path / "design.sv")
+    shutil.copy(fixtures_dir / "cdc_unmatched" / sdc, tmp_path / "clocks.sdc")
+    run_build(tmp_path, options=BuildOptions(static=before[0], same_clock=before[1]))
+    if edit is not None:
+        edit(tmp_path)
+    report = run_update(
+        tmp_path,
+        options=BuildOptions(static=after[0], same_clock=after[1], bounded_link=_BOUNDED_LINK),
+    )
+    assert not report.up_to_date
+    assert report.full_rebuild_reason is None
+    assert report.build is not None
+    incremental = _clock_summary(tmp_path)
+    incremental_graph = _signature(_graph(tmp_path))
+    full = run_build(tmp_path, options=BuildOptions(static=after[0], same_clock=after[1]))
+    assert incremental == _clock_summary(tmp_path)
+    assert incremental_graph == _signature(_graph(tmp_path))
+    assert report.build.warnings == full.warnings
+    payload = json.loads(incremental or "{}")
+    assert ("unmatched_names" in payload) == bool(full.warnings)
+    assert bool(full.warnings) == (edit is _edit_sdc_add_typo or "scan_mod" in after[0])

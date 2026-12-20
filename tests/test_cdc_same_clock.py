@@ -136,12 +136,16 @@ def test_a_group_of_unrelated_clocks_hides_nothing_else(tmp_path: Path, fixtures
     after = _build(
         tmp_path / "after", fixtures_dir, same_clock=[["aux_clk_i"], ["no_such_clk", "u_x/y"]]
     )
-    assert {k: v for k, v in after.items() if k not in _KEYS} == before
+    unmatched = ["unmatched_name_count", "unmatched_names"]
+    assert {k: v for k, v in after.items() if k not in [*_KEYS, *unmatched]} == before
     assert "same_clock_suppressed_count" not in after
     assert after["same_clock"] == [
         {"clocks": ["aux_clk_i"], "domain_count": 1, "domains": ["aux_clk_i"]},
         {"clocks": ["no_such_clk", "u_x/y"], "domain_count": 0},
     ]
+    # The names that match no net are named (#254), last.
+    assert list(after)[-2:] == unmatched
+    assert [r["name"] for r in after["unmatched_names"]] == ["no_such_clk", "u_x/y"]
 
 
 def test_groups_sharing_a_clock_are_one_domain(tmp_path: Path, fixtures_dir: Path) -> None:

@@ -91,6 +91,8 @@ static = ["u_dft_ctrl/scan_mode_o"]   # get_nets patterns (see analyses.md)
 # is right for a PLL stub in functional mode only, not for a real-PLL build
 # or scan mode (analyses.md, #251)
 same_clock = [["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]]
+# a static or same_clock name (or an SDC set_case_analysis object) that
+# matches no net is a build warning, never silently ignored (#254)
 
 [[lint.waivers]]         # acknowledge a known lint finding (see analyses.md)
 check  = "open-port"
@@ -115,4 +117,7 @@ hdl-kgraph status --errors
 ```
 
 lists them per file after the fact — including files that were skipped,
-with reasons.
+with reasons. It also repeats the build warnings for `[cdc] static` /
+`same_clock` names and SDC `set_case_analysis` objects that match no net
+(#254, see [analyses](analyses.md)); those lines are text only, not in
+`--json`.

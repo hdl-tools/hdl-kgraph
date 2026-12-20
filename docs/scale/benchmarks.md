@@ -1624,6 +1624,34 @@ Per task, median of 4 repetitions:
   in the RDC list. The SQL fallback is byte-identical on the branch and
   demo databases.
 
+  **Names that match no net (#254).** Same build and benchmark; "main" is
+  7233837 (#250, #257 merged). The validation build has no `[cdc]` config
+  and its constraints in use have no `set_case_analysis` (the Vivado
+  script mentions it only in comments), so nothing is unmatched and the
+  branch's stored payload is byte-for-byte main's with no defines and with
+  `-D SYNTHESIS`. A scratch config passed with `--config` (the clone is
+  untouched) adds one mistyped tie, `static = ["dft_scan_mod"]` (the net
+  is `dft_scan_mode`):
+
+  | no defines · `-D SYNTHESIS` | main | branch | branch, mistyped tie |
+  |---|---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count` | 1 191 / 312 · 771 / 212 | same | same |
+  | `cdc_group_count` / unsynchronized | 253 / 115 · 193 / 89 | same | same |
+  | `rdc_count` / `rdc_flop_count` | 15 / 141 · 15 / 143 | same | same |
+  | `unmatched_name_count` | – | – | 1 · 1 |
+  | clock-domains row, graph tokens (grep 22 160) | 19 496 · 18 649 | same | 19 527 · 18 680 |
+
+  With the typo, `build` prints `warning: [cdc] static pattern
+  'dft_scan_mod' matches no net; it ties nothing` in both modes, `status
+  --errors` repeats it after the skipped files, and `query cdc` / `query
+  rdc` start with `note: matches no net, so it ties or merges nothing:
+  dft_scan_mod ([cdc] static).`; every other key equals main's, and the
+  payload grows by the two new keys (31 graph tokens on the clock-domains
+  row). `update` with the tie removed re-parses nothing (3.7 s), prints no
+  warning, and gives main's payload byte for byte. `ext_irq`,
+  `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode` are among the
+  50 listed entries in every run, and `soft_rst_q` stays in the RDC list.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

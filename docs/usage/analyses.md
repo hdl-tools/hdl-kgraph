@@ -271,8 +271,8 @@ graphml|gexf|json`).
   `dft_rst_mux`, the flops that use `core_rst_n`, `cpu_core_rst_n` and
   `pll_subsystem.rst_n_regs` synchronously — among them the board reset
   synchronizer `nexys_video_top.always@96` (`clk_cpu_i`) and the TAP's
-  `jtag_tap.always@380` into `apb4_register_bank`. Not modelled: evaluating
-  a mux with a tied select, and the #193 `` `ifdef `` alternative mark.
+  `jtag_tap.always@380` into `apb4_register_bank`. Not modelled: the #193
+  `` `ifdef `` alternative mark.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
   defines, both branches of every `` `ifdef `` on an undefined name are kept,
   and the declarations of the non-selected branch carry `conditional` (their
@@ -486,6 +486,33 @@ graphml|gexf|json`).
   named once, as configured. They are read from the graph, so an `.sdc`
   edit reaches `update` like any other, and a payload with configured
   groups only is as before.
+
+  **A name that matches no net is reported (#254).** A `[cdc] static`
+  pattern, a `[cdc] same_clock` member, an SDC `set_case_analysis 0|1`
+  object or an object of a #250 generated clock (`-source`, or its own
+  object) that resolves to no net does nothing, which looked the same as a
+  tie that hides no crossing — a typo (`scan_mod` for `scan_mode`), or an
+  RTL rename that silently disarmed a tie. "Matches no net" uses the
+  resolution above, on the built graph: no parsed port or signal named
+  like the leaf, a path no instance reaches, or a bare name declared in
+  several units of which none is top-level; a name declared only in a file
+  the build excludes matches nothing. `build` and `update` print one
+  `warning:` line per name (an SDC object with its `file:line`, a
+  `same_clock` member with its group), `status --errors` prints the same
+  lines after the per-file diagnostics, and `query cdc` / `query rdc`
+  print one `note:` line naming them. The clock payload lists them last,
+  present only when some name is unmatched: `unmatched_name_count` and
+  `unmatched_names` (at most 10), each `{source, name}` with `source`
+  `static`, `same_clock`, `set_case_analysis` or `sdc_same_clock`, plus
+  `group` for the two same-clock sources and `file` / `line` for
+  `set_case_analysis`; sorted by source, then name. A config and
+  constraints whose names all match give the same output and payload as
+  before. The warnings are recomputed with the summaries, so `update`
+  after fixing the name clears them, whether the fix is in the config
+  alone (no re-parse) or in the `.sdc`. A #250 generated clock's own
+  object that matches nothing makes no group at all (pass 2 keeps no
+  edge for it), so only its `-source` objects, and own objects that
+  resolve but are dropped by the path or top rule, are named.
 - **Worked example: a PLL stub and its reference clock (#251).** The
   validation SoC's PLL subsystem, cut down (the fixture
   `tests/fixtures/same_clock_pll/pll_stub_soc.sv` has this shape, and a

@@ -131,6 +131,7 @@ def clock_summary_sql(
         clocks.shape_same_clock(
             index, groups, names.name, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
         ),
+        clocks.shape_unmatched(index),
     )
 
 
@@ -955,6 +956,19 @@ def _case_analysis_refs(conn: sqlite3.Connection) -> list[clocks.CaseRef]:
     return refs
 
 
+def _case_decls(conn: sqlite3.Connection) -> list[clocks.CaseDecl]:
+    """The objects net-tying ``set_case_analysis`` constraints name (#254),
+    mirroring :func:`hdl_kgraph.graph.clocks.graph_case_decls`."""
+    return clocks.case_decls(
+        (tc_id, json.loads(attrs_json) if attrs_json else {}, file, line)
+        for tc_id, attrs_json, file, line in conn.execute(
+            "SELECT id, attrs, file, line_start FROM nodes WHERE kind = ? "
+            "AND json_extract(attrs, '$.set_type') = 'case_analysis'",
+            (NodeKind.TIMING_CONSTRAINT.value,),
+        ).fetchall()
+    )
+
+
 def _sdc_same_clock(conn: sqlite3.Connection) -> clocks.SameClock:
     """The groups SDC generated clocks declare (#250), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_sdc_same_clock`."""
@@ -1027,6 +1041,7 @@ def _cdc_suspects(
     async_pairs, false_path_pairs, false_path_roots = _declared_safe_crossings(conn, view.roots_of)
     tops = list(tops)
     facts = _SqlSyncFacts(conn)
+    matched: set[tuple[str, str]] = set()
     raw, index = clocks.cdc_analysis(
         view,
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
@@ -1039,6 +1054,7 @@ def _cdc_suspects(
             lambda: _SqlHierarchy(conn),
             names.name,
             tops,
+            matched,
         ),
         facts,
     )
@@ -1061,6 +1077,7 @@ def _cdc_suspects(
     groups = clocks.same_clock_groups(same_clock or [])
     sdc_groups = clocks.merge_sdc_same_clock(groups, _sdc_same_clock(conn))
     index.sdc_same_clock = sdc_groups
+    misses: list[tuple[int, str]] = []
     classes = (
         clocks.apply_same_clock(
             index,
@@ -1070,12 +1087,16 @@ def _cdc_suspects(
                 lambda: _SqlHierarchy(conn),
                 names.name,
                 tops,
+                misses,
             ),
             view,
             names.name,
         )
         if groups or sdc_groups
         else {}
+    )
+    index.unmatched = clocks.unmatched_names(
+        static or [], _case_decls(conn), matched, groups, sdc_groups, misses
     )
 
     def declared_safe(sig: str, root: str, reader_root: str) -> bool:

@@ -100,7 +100,16 @@ def test_config_tie_is_byte_identical_to_the_sdc_line(
 ) -> None:
     by_sdc = _build(tmp_path / "sdc", fixtures_dir, sdc=sdc)
     by_config = _build(tmp_path / "cfg", fixtures_dir, options=BuildOptions(static=static))
-    assert by_config == by_sdc
+    if "unmatched_names" not in by_sdc:
+        assert by_config == by_sdc
+        return
+    # A tie that resolves to no net is named (#254) by where it came from;
+    # everything else is byte-identical.
+    cfg, sdc_payload = json.loads(by_config), json.loads(by_sdc)
+    assert [r["name"] for r in cfg.pop("unmatched_names")] == [
+        r["name"] for r in sdc_payload.pop("unmatched_names")
+    ]
+    assert cfg == sdc_payload
 
 
 def test_config_tie_hides_and_counts_like_sdc(tmp_path: Path, fixtures_dir: Path) -> None:

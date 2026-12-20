@@ -184,6 +184,30 @@ def _cdc_same_clock_note(payload: dict) -> str:
     return f"note: {hidden} crossing(s) NOT listed: between clocks {who} one domain ({named})."
 
 
+def _cdc_unmatched_note(payload: dict) -> str:
+    """One line naming the ``[cdc] static`` / ``same_clock`` names and SDC
+    case-analysis / generated-clock objects that match no net (#254), else
+    ``""``."""
+    rows = payload.get("unmatched_names", [])
+    if not rows:
+        return ""
+    label = {
+        "static": "[cdc] static",
+        "same_clock": "[cdc] same_clock",
+        "set_case_analysis": "set_case_analysis",
+        "sdc_same_clock": "SDC generated clock",
+    }
+    named = ", ".join(
+        f"{r['name']} ({label.get(r['source'], r['source'])}"
+        + (f", {r['file']}:{r['line']}" if r.get("file") else "")
+        + ")"
+        for r in rows
+    )
+    more = payload.get("unmatched_name_count", len(rows)) - len(rows)
+    named += f", +{more} more" if more > 0 else ""
+    return f"note: matches no net, so it ties or merges nothing: {named}."
+
+
 @query.command("clock-domains")
 @_db_option
 @_json_option
@@ -359,6 +383,9 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
         # degraded verdict lives in `query clock-domains --json`.
         _emit_json(suspects)
         return
+    unmatched = _cdc_unmatched_note(payload)
+    if unmatched:
+        click.echo(unmatched)
     warning = _cdc_degraded_warning(payload)
     # Crossings not listed, and why (#227 the clock-network cap, #222 case
     # analysis, #248 declared one clock): never dropped silently.
@@ -469,6 +496,9 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
     if as_json:
         _emit_json(keys)
         return
+    unmatched = _cdc_unmatched_note(payload)
+    if unmatched:
+        click.echo(unmatched)
     entries = keys.get("rdc_crossings", [])
     if not entries:
         click.echo("no reset-domain crossings found")
