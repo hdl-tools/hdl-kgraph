@@ -1989,7 +1989,7 @@ Per task, median of 4 repetitions:
   **`set_false_path -hold` / `-setup` alone waives nothing (#280).** Same
   build and benchmark, without and with the in-use
   `pnr/sky130/soc/constraints/sky130_soc.sdc` added at the root of a
-  scratch copy; "main" is 4ef650c (#278 merged). The SDC's only
+  scratch copy; "main" is 570b4ea (#278, #281 merged). The SDC's only
   evaluated half false path is line 316, `set_false_path -hold -from
   [get_ports clk_i] -to [all_outputs]` (lines 194 and 244 sit in Tcl
   control flow pass 1 does not evaluate). Its `get_ports clk_i` put 22
