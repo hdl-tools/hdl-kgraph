@@ -690,12 +690,15 @@ def graph_rdc_keys(
     same_clock_nets: list[list[clocks.SameClockNet]] | None = None,
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
     sdc_inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
+    generated_sources: clocks.GeneratedSources | None = None,
 ) -> dict[str, Any]:
     """The RDC payload keys over a materialised graph (the NetworkX oracle);
     *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_values`),
     *same_clock_nets* the ``[cdc] same_clock`` groups' nets
     (:attr:`clocks.CdcIndex.same_clock_nets`), *sdc_inactive* the SDC facts
-    whose guard fails (:attr:`clocks.CdcIndex.sdc_inactive`, #283)."""
+    whose guard fails (:attr:`clocks.CdcIndex.sdc_inactive`, #283),
+    *generated_sources* the generated clocks' source nets
+    (:attr:`clocks.CdcIndex.generated_sources`, #311)."""
     from hdl_kgraph.schema import EdgeKind, NodeKind
 
     def edges(kind: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
@@ -748,7 +751,7 @@ def graph_rdc_keys(
         view,
         facts,
         process_resets,
-        clocks._declared_safe_crossings(g, view, sdc_inactive),
+        clocks._declared_safe_crossings(g, view, sdc_inactive, sources=generated_sources or {}),
         qual_of,
         name_of,
         tops_of=tops_of,

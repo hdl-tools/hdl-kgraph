@@ -3349,3 +3349,60 @@ def test_incremental_matches_full_sdc_query_flags(
     payload = json.loads(incremental or "{}")
     assert payload["cdc_suspect_count"] == listed
     assert not [r for r in payload.get("unmatched_names", ()) if r["name"].startswith("-")]
+
+
+# -- #311: get_clocks -include_generated_clocks -----------------------------------
+
+
+def _generated_dropped(p: Path) -> None:
+    _replace(p, "groups.sdc", "-include_generated_clocks ", "")
+
+
+def _generated_added(p: Path) -> None:
+    _replace(p, "groups.sdc", "[get_clocks ca]", "[get_clocks -include_generated_clocks ca]")
+
+
+def _generated_source_lost(p: Path) -> None:
+    # cdiv4's chain is cut in the other SDC file: it is no longer added.
+    _replace(p, "clocks.sdc", "-source [get_nets div_clk]", "-source [get_nets nosuch]")
+
+
+def _generated_net_renamed(p: Path) -> None:
+    # The net cdiv4's source names is gone from the design.
+    _replace(p, "chain.sv", "div_clk", "half_clk")
+
+
+@pytest.mark.parametrize(
+    ("groups", "edit", "listed", "unmatched"),
+    [
+        ("groups.sdc", _generated_dropped, 2, 0),
+        ("named.sdc", _generated_added, 1, 0),
+        ("groups.sdc", _generated_source_lost, 2, 1),
+        ("groups.sdc", _generated_net_renamed, 2, 2),
+        ("groups.sdc", _edit_unrelated, 1, 0),
+    ],
+    ids=["dropped", "added", "source-lost", "net-renamed", "unrelated"],
+)
+def test_incremental_matches_full_include_generated_clocks(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    groups: str,
+    edit: Callable[[Path], None],
+    listed: int,
+    unmatched: int,
+) -> None:
+    """#311: update == build when the -include_generated_clocks flag, a
+    generated clock's source in another SDC file, or the source net change."""
+    src = fixtures_dir / "sdc_include_generated"
+    shutil.copy(src / "chain.sv", tmp_path / "chain.sv")
+    shutil.copy(src / "clocks.sdc", tmp_path / "clocks.sdc")
+    shutil.copy(src / groups, tmp_path / "groups.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, f"include-generated-{groups}")
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert payload["cdc_suspect_count"] == listed
+    assert payload.get("unmatched_name_count", 0) == unmatched

@@ -231,6 +231,23 @@ _FIXTURE_SETS = [
     # the command not read (-filter, -of_objects).
     ["sdc_query_flags/qtop.sv", "sdc_query_flags/quiet.sdc"],
     ["sdc_query_flags/qtop.sv", "sdc_query_flags/unknown.sdc"],
+    # #311: get_clocks -include_generated_clocks adds the generated clocks
+    # (a chain across SDC files) to a group or a clock-to-clock false path;
+    # -master_clock, an unknown source and a loop.
+    ["sdc_include_generated/gtop.sv", "sdc_include_generated/group.sdc"],
+    [
+        "sdc_include_generated/chain.sv",
+        "sdc_include_generated/clocks.sdc",
+        "sdc_include_generated/groups.sdc",
+    ],
+    [
+        "sdc_include_generated/chain.sv",
+        "sdc_include_generated/clocks.sdc",
+        "sdc_include_generated/fp.sdc",
+    ],
+    ["sdc_include_generated/chain.sv", "sdc_include_generated/master.sdc"],
+    ["sdc_include_generated/chain.sv", "sdc_include_generated/loop.sdc"],
+    ["rdc_sync/sdc_top.sv", "sdc_include_generated/rdc.sdc"],
     # #227: crossings into a gate enable and an AND-OR mux select at depth,
     # and a `?:` mux select the cap still cuts (`clock_capped_count`), next to
     # the #216 gated clocks and the #213 depth fixture.

@@ -11,6 +11,32 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **`get_clocks -include_generated_clocks` adds the generated clocks
+  (#311).** `set_clock_groups -asynchronous -group [get_clocks
+  -include_generated_clocks clk_a] -group [get_clocks clk_b]`, the usual
+  Vivado XDC idiom, read only `clk_a`: a crossing from a clock generated
+  from it (`create_generated_clock -name cdiv -source [get_ports clk_a]
+  ... [get_nets div_clk]`) to `clk_b` was not `declared_async`, and a
+  synchronized one was not suppressed. Such an object now also names
+  every clock whose generated-clock chain leads back to a named clock:
+  the master is the clock `-master_clock` names, else every other clock
+  on a net the `-source` objects resolve to, through chains and across
+  SDC files, cycle-safe. This applies to clock groups, clock-to-clock
+  `set_false_path` objects, and the CDC and RDC views alike. Pass 1
+  records the flagged patterns (`include_generated_clocks`: per group
+  of a `set_clock_groups`, `[role, pattern]` pairs of a `set_false_path`)
+  and a generated clock's `master_clock`. Both are present only when
+  given. While some object carries the flag, a generated clock whose
+  master is not known (an unknown source or `-master_clock`, or a loop)
+  adds nothing and is a `sdc_generated_clock` entry of `unmatched_names`
+  (`file`, `line`, `reason`: `source` / `master_clock` / `chain`). Its
+  warning reads `SDC generated clock 'cdiv4' (c.sdc:5): its -master_clock
+  names no clock; get_clocks -include_generated_clocks does not add it`.
+  The validation SoC and its Nexys Video XDCs use neither the flag nor a
+  generated clock, so no payload changes there. NetworkX and SQL,
+  `update` equals `build`; no schema change, no bump (rebuild to re-read
+  SDC files).
+
 - **A `get_ports` false path that waives only through a sub-module port
   is said (#294).** `set_false_path -to [get_ports x]` matching the
   top-level port `x` and a sub-module's port `x` still applies to both,
@@ -681,8 +707,7 @@ the major version, and schema changes ship with a migration.
   it waives nothing` (an unnamed `create_clock [get_ports -quiet clk]`
   was even named `-quiet`). The query's `-quiet`, `-verbose`,
   `-hierarchical` / `-hier`, `-nocase` and `-include_generated_clocks`
-  (the XDC `-group [get_clocks -include_generated_clocks clk]` idiom reads
-  the named clock only, not those generated from it) are now dropped where it is
+  (modelled since #311) are now dropped where it is
   parsed, so clock objects and sources, false-path, case-analysis,
   delay, multicycle and clock-group objects, `clock_objects` and the
   one-edge `rise_*` / `fall_*` lists all see the plain names. Any other

@@ -894,6 +894,7 @@ def clock_summary(
         index.same_clock_nets,
         async_groups,
         index.sdc_inactive,
+        index.generated_sources,
     )
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing
