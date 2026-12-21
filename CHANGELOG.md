@@ -779,6 +779,30 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `set_false_path -through` net between the launching flop and the
+  crossing net matches the crossing (#327).** Since #314, a `-through`
+  net was matched only against the crossing net and the net the launching
+  register drives, so with `assign m1 = ~a_q; assign m2 = m1 ^ d;` and
+  `m2` captured on another clock, `-from [get_clocks a] -through
+  [get_nets m1] -to [get_clocks b]` and a lone `-through [get_nets m1]`
+  waived nothing and said nothing: the crossing stayed listed as if the
+  constraint had not been written. The crossing's combinational paths
+  (the nets continuous assigns and combinational `always` blocks read into
+  what they drive, from the launching register's nets to the crossing
+  net) are now followed: a `-through` option matches when every path
+  passes through its nets, and when only some do (a reconvergent path),
+  or the walk stops at its bound (4 096 read edges per crossing, taken
+  only when some false path names a `-through` net), the crossing stays
+  listed and the command is a `sdc_undecided_false_path` entry, with the
+  warning. A lone `-through` on the launching register's net now covers
+  the crossings past it too. A net that feeds the logic from outside, or
+  is on no path, still matches nothing; `-through` on the crossing net is
+  unchanged. CDC and RDC (a reset tree), NetworkX, stored and SQL alike.
+  The undecided warning and `query cdc` note now read "set_false_path
+  command(s) the graph cannot match to a crossing", with the `-through`
+  reason added, since a lone `-through` can be undecided too. No schema
+  bump; no SoC payload changes.
+
 - **A joint `set_false_path -to [get_ports X]` no longer waives the
   crossing into the flop that drives `X` (#324).** Since #314, a false path
   with several options read a `-to` port's net as "a net the capturing
@@ -792,6 +816,52 @@ the major version, and schema changes ship with a migration.
   net), `-to [get_pins qb_reg/D]` / `-to [get_cells qb_reg]` (#316), `-to
   [get_nets qb]` (#314's reading), `-from` input ports and `-from [get_pins
   qb_reg/Q]`. NetworkX, stored and SQL alike; no SoC payload changes.
+
+- **A `-include_generated_clocks` object in a clock group a failed guard
+  turns off no longer counts (#325).** `set_clock_groups -group [get_clocks
+  -include_generated_clocks ca]` whose group is under a guard that does not
+  hold (#283) is not read, but the flag still counted as present: the
+  generated-clock chains were resolved and an unknown one gave an
+  `SDC generated clock` warning and an `sdc_generated_clock` entry of
+  `unmatched_names` about a flag nothing read. The flag now counts only on
+  the objects that are read: the active groups of an active
+  `set_clock_groups`, or an active command (`clocks.includes_generated`,
+  shared by both builders), in the CDC report and the RDC view, NetworkX,
+  stored and SQL alike. A flagged group whose guard holds, or that is read
+  beside one turned off, behaves as before. An HDL edit that flips the
+  guard is re-evaluated by `update`.
+
+- **An abbreviated query option no longer drops the SDC command (#326).**
+  Vivado, DC/PrimeTime and OpenSTA take any unique prefix of an option,
+  but since #309 a `get_*` flag not spelled out in full made the query
+  unknown: `set_clock_groups -asynchronous -group [get_clocks -include
+  ca] -group [get_clocks cb]` was dropped whole ("object query option not
+  modelled (-include ...)"), and its crossings lost `declared_async`. A
+  flag that is a unique prefix of one of the query's options now reads as
+  that option (`-include`, `-include_gen` → `-include_generated_clocks`,
+  `-q` → `-quiet`, `-hi` → `-hierarchical`), in object lists and in
+  existence guards alike. Prefixes are judged against every option the
+  tools document for that query, so an ambiguous one (`get_nets -h`:
+  `-hierarchical` or `-hsc`), one naming an option not modelled (`-reg`)
+  or one of no option still drops the command with the same warning,
+  naming the flag as written. Pass 1 only: no schema bump; rebuild (or
+  touch the SDC) to re-read it. NetworkX and SQL, `update` equals
+  `build`. No change on the validation SoC, whose constraint files spell
+  every query option out.
+
+- **`merge` links with the configured tops (#331).** `merge` linked the
+  combined IRs without the `[build] top` modules (from the sources or
+  `merge --config`), which it worked out only afterwards for the
+  summaries. A `create_clock` under an SDC guard that holds only for a
+  configured top (`if {[llength [get_ports -quiet tck]] > 0}`, #283 /
+  #295) was then not read at link time: its CLOCKED_BY edges stayed at
+  the 0.4 heuristic instead of `sdc_create_clock` / 1.0, and the stored
+  `clock_domains` payload (`min_confidence`, `query clock-domains`'s
+  `[~0.4]`) differed from a `build` with the same tops. `merge` now
+  combines the settings first and passes their tops to the link, so the
+  merged database equals the build again; its warnings keep their order.
+  A merge with no tops is unchanged. `docs/usage/merge-design.md` says
+  so, and that a cocotb testbench's DUT still follows its source's tops.
 
 - **`unmatched_names` keeps its source order with undecided false paths
   (#322).** The `sdc_undecided_false_path` entries (#314), found while the

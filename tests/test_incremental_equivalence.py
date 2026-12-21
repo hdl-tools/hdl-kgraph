@@ -3675,6 +3675,62 @@ def test_incremental_matches_full_port_endpoint(
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #327: a -through net on the combinational path into the crossing ---------
+
+
+def _edit_through_off_path(p: Path) -> None:
+    # m2 no longer reads m1: the path from a_q skips it, m2 is listed.
+    _replace(p, "chain.sv", "assign m2 = m1 ^ d;", "assign m2 = a_q ^ d;")
+
+
+def _edit_through_reconverge(p: Path) -> None:
+    # m2 reads a_q beside m1: only one path passes m1, m2 is undecided.
+    _replace(p, "chain.sv", "assign m2 = m1 ^ d;", "assign m2 = m1 ^ a_q;")
+
+
+def _edit_through_on_path(p: Path) -> None:
+    # c2 now reads m1: its only path from a_q passes m1, c2 is waived.
+    _replace(p, "chain.sv", "c2 = c1 | d;", "c2 = m1 | d;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "undecided"),
+    [
+        (_edit_through_off_path, {"c2", "m2"}, 0),
+        (_edit_through_reconverge, {"c2", "m2"}, 1),
+        (_edit_through_on_path, set(), 0),
+        (_edit_unrelated, {"c2"}, 0),
+    ],
+    ids=["off-path", "reconverge", "on-path", "unrelated"],
+)
+def test_incremental_matches_full_through_comb(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[str],
+    undecided: int,
+) -> None:
+    src = fixtures_dir / "sdc_through_comb"
+    shutil.copy(src / "chain.sv", tmp_path / "chain.sv")
+    shutil.copy(src / "chain.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    before = json.loads(_clock_summary(tmp_path) or "{}")
+    assert {s["signal_name"] for s in before["cdc_suspects"] if not s.get("declared_safe")} == {
+        "c2"
+    }
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        s["signal_name"] for s in payload["cdc_suspects"] if not s.get("declared_safe")
+    } == listed
+    names = payload.get("unmatched_names", [])
+    assert sum(r["source"] == "sdc_undecided_false_path" for r in names) == undecided
+
+
 # -- #322: unmatched_names source order with undecided false paths -------------
 
 
@@ -3839,3 +3895,104 @@ def test_incremental_matches_full_include_generated_clocks(
     payload = json.loads(incremental or "{}")
     assert payload["cdc_suspect_count"] == listed
     assert payload.get("unmatched_name_count", 0) == unmatched
+
+
+# -- #325: a flagged clock group turned off by a failed guard -------------------
+
+
+def _guarded_port_added(p: Path) -> None:
+    # The top gains the port the guard checks: the flagged group is read.
+    _replace(p, "top.sv", "input logic clk_c", "input logic nope")
+
+
+def _guarded_port_dropped(p: Path) -> None:
+    _replace(p, "top.sv", "input logic nope", "input logic clk_c")
+
+
+def _guarded_none(p: Path) -> None:
+    pass
+
+
+@pytest.mark.parametrize(
+    ("before", "edit", "sources"),
+    [
+        (_guarded_none, _guarded_port_added, ["sdc_generated_clock"]),
+        (_guarded_port_added, _guarded_port_dropped, ["sdc_guard"]),
+        (_guarded_none, _edit_unrelated, ["sdc_guard"]),
+    ],
+    ids=["guard-holds", "guard-fails", "unrelated"],
+)
+def test_incremental_matches_full_guarded_generated_group(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    before: Callable[[Path], None],
+    edit: Callable[[Path], None],
+    sources: list[str],
+) -> None:
+    """#325: update == build when an HDL edit flips the guard of the only
+    group with a -include_generated_clocks object: the generated-clock
+    chains are read (and an unknown one said) only while it holds."""
+    src = fixtures_dir / "sdc_guarded_generated"
+    shutil.copy(src / "top.sv", tmp_path / "top.sv")
+    shutil.copy(src / "off.sdc", tmp_path / "c.sdc")
+    before(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, "guarded-generated")
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert [u["source"] for u in payload["unmatched_names"]] == sources
+
+
+# -- #326: a unique prefix of a get_* query option --------------------------------
+
+
+def _abbrev_shortened(p: Path) -> None:
+    # -in is still a unique prefix of -include_generated_clocks.
+    _replace(p, "c.sdc", "-include ca", "-in ca")
+
+
+def _abbrev_misspelled(p: Path) -> None:
+    # A prefix of no option: the groups are not read, the crossings plain.
+    _replace(p, "c.sdc", "-include ca", "-includes ca")
+
+
+def _abbrev_disambiguated(p: Path) -> None:
+    # -hi names -hierarchical alone: the false path through a_q is read.
+    _replace(p, "c.sdc", "-h a_q", "-hi a_q")
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit", "listed", "declared"),
+    [
+        ("abbrev.sdc", _abbrev_shortened, 2, 2),
+        ("abbrev.sdc", _abbrev_misspelled, 2, 0),
+        ("ambiguous.sdc", _abbrev_disambiguated, 1, 0),
+        ("abbrev.sdc", _edit_unrelated, 2, 2),
+    ],
+    ids=["shortened", "misspelled", "disambiguated", "unrelated"],
+)
+def test_incremental_matches_full_query_option_prefix(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sdc: str,
+    edit: Callable[[Path], None],
+    listed: int,
+    declared: int,
+) -> None:
+    """#326: update == build when a query option's prefix changes what it
+    names (still the option, no option, one option instead of two)."""
+    src = fixtures_dir / "sdc_query_abbrev"
+    shutil.copy(src / "top.sv", tmp_path / "top.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, f"query-option-prefix-{sdc}")
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert payload["cdc_suspect_count"] == listed
+    assert sum(1 for s in payload.get("cdc_suspects", ()) if s.get("declared_async")) == declared

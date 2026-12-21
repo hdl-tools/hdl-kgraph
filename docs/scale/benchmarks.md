@@ -2522,6 +2522,82 @@ Per task, median of 4 repetitions:
   list) are listed in all four runs; `sw_rst_n` and `dft_scan_mode` are
   listed without the SDC and suppressed with it, as on main.
 
+  **A flagged clock group under a failed guard (#325).** Same build and
+  benchmark, without the SDC and with the sky130 SDC at the root of a
+  scratch copy, no defines and `-D SYNTHESIS`; "main" is 7849f04. The
+  sky130 SDC has no `-include_generated_clocks` object, so all four
+  `clock_domains` payloads are byte-identical to main's: 1 191 / 312 ·
+  771 / 212 suspects / unsynchronized without the SDC, 463 / 288 ·
+  295 / 196 with it, `rdc_count` 15 in all four, clock-domains row
+  19 496 · 18 649 ; 30 563 · 29 501 graph tokens (grep 22 160).
+
+  **Abbreviated query options (#326).** Same build and benchmark,
+  without and with the sky130 SDC at the root of a scratch copy, no
+  defines and `-D SYNTHESIS`; "main" is 7849f04 (#324, merged since, changes no SoC
+  payload either). The SoC's constraint
+  files spell every `get_*` option out (`-quiet` ×141, `-hierarchical`
+  ×66, `-hier` ×1, `-filter`, `-of_objects`, `-segments`; the ICC2
+  `-intersect` queries are under `pnr/**`, not indexed), so no flag reads
+  differently: every `clock_domains` payload is byte-identical to main's
+  in all four builds, and so are the node and edge counts.
+
+  | no defines · `-D SYNTHESIS` | main | branch |
+  |---|---|---|
+  | `cdc_suspect_count` / `unsynchronized_count`, no SDC ; sky130 SDC | 1 191 / 312 · 771 / 212 ; 463 / 288 · 295 / 196 | same |
+  | `cdc_suppressed_count`, sky130 SDC | 728 · 476 | same |
+  | `cdc_group_count` / unsynchronized, no SDC ; sky130 SDC | 253 / 115 · 193 / 89 ; 133 / 111 · 97 / 84 | same |
+  | `rdc_count` / `rdc_suppressed_count`, no SDC ; sky130 SDC | 15 · 15 ; 15 / 34 · 15 / 34 | same |
+  | `unmatched_name_count`, sky130 SDC | 3 · 3 | same |
+  | nodes / edges, no SDC ; sky130 SDC | 12 050 / 31 431 · 11 900 / 30 311 ; 12 099 / 31 904 · 11 949 / 30 784 | same |
+  | clock-domains row, graph tokens (grep 22 160), no SDC ; sky130 SDC | 19 496 · 18 649 ; 30 563 · 29 501 | same |
+
+  `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four runs;
+  `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on main.
+
+  **`merge` links with the configured tops (#331).** The SoC built
+  without the SDC, with the sky130 SDC at the root of a scratch copy, and
+  with that SDC plus `[build] top = ["soc_top"]` (no defines), then each
+  database merged on its own: every merged database equals its build
+  (edges, every summary, the CDC meta), before and after the fix. The
+  SoC's guarded `create_clock` (`tck` on `tck_i`) already held on the
+  hierarchy root `soc_top`, so linking with the tops changes nothing
+  there (CLOCKED_BY 220 edges, 5 from `sdc_create_clock` with the SDC);
+  the change is pinned by the `tests/fixtures/merge_tops/` cases. No
+  payload or bench number changes.
+
+  **A `-through` net on the combinational path into a crossing (#327).**
+  Same build and benchmark, without and with the sky130 SDC at the root of
+  a scratch copy, no defines and `-D SYNTHESIS`; "main" is b60547c. The
+  sky130 SDC names no `-through` net (its one `-through` is in a comment),
+  so the paths are never walked: all four `clock_domains` payloads are
+  byte-identical to main's (`cmp`). 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized without the SDC, 463 / 288 · 295 / 196 with it; groups
+  253 / 115 · 193 / 89 and 133 / 111 · 97 / 84; `rdc_count` 15 · 15 (34
+  suppressed with the SDC); `unmatched_name_count` 3 · 3 with the SDC;
+  clock-domains row 19 496 · 18 649 graph tokens without the SDC, 30 563 ·
+  29 501 with it (grep 22 160). `ext_irq`, `timer_irq` and `soft_rst_q`
+  are listed in all four runs; `sw_rst_n` and `dft_scan_mode` are listed
+  without the SDC and suppressed with it, as on main.
+
+  To exercise the walk, a second scratch copy appends to the sky130 SDC
+  `set_false_path -from [get_clocks core_clk] -through [get_nets
+  u_irq_ctrl/masked] -to [get_clocks cpu_clk]` and a lone `-through
+  [get_nets u_irq_ctrl/masked]` (`masked` is the AND of the synchronized
+  sources and the mask register, which `assign irq_o = |masked;` ORs into
+  `ext_irq`). Main waives nothing and says nothing (463 / 288 · 295 /
+  196). The branch waives the `ext_irq` crossings into `cpu_core_clk` (8
+  occurrences, 4 with `-D SYNTHESIS`) and, without defines, the 4
+  `stage0_d` crossings of its `cdc_sync` behind them: 451 / 276 · 291 /
+  192 suspects / unsynchronized, `cdc_suppressed_count` 740 · 480, groups
+  130 / 108 · 96 / 83, no new `unmatched_names` entry, `rdc_count` 15 ·
+  15; every path from both launchers (`irq_src_sync_q`, the mask
+  register) passes `masked`, so each is a real waiver. Clock-domains row
+  30 508 · 29 443 graph tokens. The four other entries the list now
+  shows were cut by the 50-entry cap before. Build time is unchanged
+  (9-10 s either way): the walk is taken only when some false path names
+  a `-through` net, and examines at most 4 096 read edges per crossing.
+
   **More synthesized register forms (#328).** Same build and benchmark,
   without and with the sky130 SDC at the root of a scratch copy, no
   defines and `-D SYNTHESIS`; "main" is b60547c (#324 merged). The sky130

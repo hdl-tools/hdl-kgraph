@@ -21,11 +21,13 @@
 - **Same-root only (Mode A):** all sources must share `meta["root"]`; node ids
   are root-relative, so the union is a direct one with no path rewriting.
 - **`[build] top`, `[cdc] static` and `[cdc] same_clock` are carried
-  over (#263).** These settings change no node or edge, only the
-  whole-design summaries, and each source records them in its meta (`top`,
-  `cdc_static`, `cdc_same_clock`). `merge` reads them from every source,
-  combines them, computes the summaries with the result and writes it to
-  the merged meta under the same keys, so the merged CDC/RDC payload keeps
+  over (#263).** Each source records them in its meta (`top`,
+  `cdc_static`, `cdc_same_clock`). `merge` reads them from every source and
+  combines them *before* linking, because the tops are a link input too:
+  they decide the SDC guards (#283, #295) that choose which `create_clock`s
+  upgrade CLOCKED_BY edges to `sdc_create_clock` / 1.0, so the link gets
+  `tops=` as in `build` (#331). It then computes the summaries with the
+  result and writes it to the merged meta under the same keys, so the merged CDC/RDC payload keeps
   the ties and same-clock groups the blocks were built with and the SQL
   fallback recomputes the same payload. The combination rule:
   - `static`: the union of the patterns (a tie in any block holds in the
@@ -45,7 +47,11 @@
   other keys are ignored). Like `build`, `merge` then prints a `warning:`
   for each name that matches no net in the merged graph (#254) — a
   block's pattern can match nothing elsewhere, but a bare name can match
-  in more places once the blocks are linked.
+  in more places once the blocks are linked. One input `merge` cannot
+  redo: a cocotb testbench's DUT is resolved at parse time from the tops
+  its source was built with, so when the merged tops differ from a
+  source's, its TEST_COVERS edges follow the source's tops, not the
+  merged ones.
 - **Merged DB does not support `update`:** the merged `options_hash` is a
   `merged:` sentinel, and `update` detects it and falls back to a full rebuild.
 - The implementation lives in `src/hdl_kgraph/merge.py` (`run_merge`) and
@@ -124,9 +130,11 @@ queryable graph database.
    `work` resolution (`builder.py:427`,`:439`). Rebuild them from the persisted
    `file:` node `attrs["library"]`. **If this cannot be done faithfully, v1 is
    scoped to SV-only / no-filelist and detect-and-refuses otherwise.**
-5. `graph, ref_records = link_graph(combined_irs)`.
+5. Combine the settings (#263, above), then
+   `graph, ref_records = link_graph(combined_irs, root=root, tops=top)`
+   (#331).
 6. `summaries = build_summaries(graph, top, static, same_clock)` with the
-   combined settings (#263, above; do **not** union source summaries —
+   combined settings (#263; do **not** union source summaries —
    they are whole-design). Reuse the kept `StoredUnit`s verbatim. Expect
    `cdc_analysis: "degraded"` (#176) to fire more often on a merged database
    than on any single source: a merge is a union of independently-built graphs,

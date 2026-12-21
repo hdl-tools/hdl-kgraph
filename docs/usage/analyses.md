@@ -51,12 +51,13 @@ constraint has one of four effects on a crossing:
 | `set_false_path` naming only clocks: `-from` and `-to`, or one side only (the other side is every SDC clock) | declared_async, as clock groups | [clock groups](#sdc-async-groups) |
 | `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `a_q_reg_3_`, `a_*_reg`; `get_pins a_q_reg/D`, `/CE`, `/CLR`, `-through a_q_reg/Q`) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
+| `set_false_path -through` a net on the combinational path (assigns, combinational `always`) from the launching flop to the crossing net, in one option or several | suppress when every path from the launching flop passes through the option's nets; when only some do, or the path cannot be followed, the crossing stays listed and the command is a `sdc_undecided_false_path` entry | [false paths](#sdc-async-groups) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
 | `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
 | `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
 | Tcl `set`, `lappend`, `foreach` / `if` over known values, `{*}` and `[list ...]` | Evaluated; a command with an argument that cannot be evaluated is not read, with a warning | [control flow](#sdc-control-flow), [lists](#sdc-tcl-lists) |
 | `if {[llength [get_ports -quiet p]] > 0}`, absence tests, `else`, `\|\|`, `get_nets` / `get_pins` / `get_cells`, `foreach v [get_ports -quiet p]` | The guarded commands are read under a guard that the analysis decides from the design | [guards](#sdc-guards), [wider](#sdc-wider-guards), [foreach](#sdc-foreach-guards) |
-| Query flags `-quiet`, `-verbose`, `-hierarchical` / `-hier`, `-nocase`; `-include_generated_clocks` | Not object names: the first four are dropped, and `-include_generated_clocks` adds the generated clocks. Any other flag (`-filter`, `-regexp`, `-of_objects`, ...): the command is not read, with a warning | [query flags](#sdc-query-flags) |
+| Query flags `-quiet`, `-verbose`, `-hierarchical` / `-hier`, `-nocase`; `-include_generated_clocks` | Not object names: the first four are dropped, and `-include_generated_clocks` adds the generated clocks. Any other flag (`-filter`, `-regexp`, `-of_objects`, ...): the command is not read, with a warning. A unique prefix of an option (`-include`, `-q`) is that option; an ambiguous one is not known | [query flags](#sdc-query-flags), [prefixes](#sdc-query-option-prefixes) |
 
 What the analysis cannot apply is never dropped silently. Each name or
 command that does nothing, or does less than it seems to, is a build
@@ -78,7 +79,7 @@ matched, take their place in this order too (#322):
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
-| `sdc_undecided_false_path` | A false path with several options that the graph cannot match to a crossing, which stays listed | `name`, `file`, `line` |
+| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, or a `-through` net on only some of the combinational paths into the crossing (#327) | `name`, `file`, `line` |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 
 A bare name that matches nets only outside the top-level units also
@@ -152,9 +153,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   and include a net reads them together (#314): `-from A -through N -to B`
   waives a crossing only when its launch matches `-from` (the launch
   clock, or the net its launching register drives), its net matches every
-  `-through` option (the crossing net or the launching register's net; the
-  objects of one option are alternatives, and repeated `-through` options
-  must all match) and its capture matches `-to` (the capture clock, or a
+  `-through` option (the crossing net, the launching register's net, or a
+  net on the combinational path between them, #327 below; the objects of
+  one option are alternatives, and repeated `-through` options must all
+  match) and its capture matches `-to` (the capture clock, or a
   net its capturing register drives); an absent option matches anything.
   A `-to` port (`get_ports`, or a bare name, which is read as one) is a
   path endpoint of its own, not a name for the flop behind it (#324): the
@@ -173,7 +175,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   b]` only its crossing into `b`, and `-from [get_ports d] -to [get_nets
   a_q]` (the path into `a_q`) none out of `a_q`. A false path naming a net
   in one option only (`-to [get_nets x]`, `-through {x y}`) still waives
-  every crossing on it, and one naming only clocks is a clock-level
+  every crossing on it (a lone `-through` also those past it, #327
+  below), and one naming only clocks is a clock-level
   declaration as above; one mixing clocks and a net is not. A clock
   false path with clocks on one side only (#315) covers every clock on
   the other: `-from [get_clocks a]` reads as `-from [get_clocks a] -to
@@ -186,15 +189,42 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   command naming anything else on the other side (a `-through`, a `-to`
   cell) is not one-sided. Halves and
   one-edge objects combine per crossing, across commands of either kind.
+  A `-through` net may also lie on the combinational path from the
+  launching register to the crossing net (#327): with `assign m1 = ~a_q;
+  assign m2 = m1 ^ d;` and `m2` captured on clock `b`, `-from
+  [get_clocks a] -through [get_nets m1] -to [get_clocks b]` and a lone
+  `-through [get_nets m1]` both waive the crossing on `m2`. The paths are
+  the nets each combinational process (a continuous assign, a
+  combinational `always`) reads into the net it drives, followed back from
+  the crossing net to the launching register's nets, stopping at clocked
+  processes; a combinational `always` that drives several nets is read as
+  feeding each of them from all it reads. The option matches when every
+  path from the launching register passes through one of its nets (`-through
+  [get_nets {p1 p2}]` covers `assign m = p1 | p2;` with both `p1` and `p2`
+  driven from `a_q`); when only some do (`-through [get_nets p1]` alone),
+  the crossing stays listed as undecided, below. A net that feeds the
+  same logic from outside (`d` above) or is on no path into the crossing
+  matches nothing, as before. The walk is bounded: it examines at most
+  4 096 read edges per crossing, and only when some false path names a
+  `-through` net; past the bound the paths are not known, and a
+  `-through` false path whose other options match is undecided. A lone
+  `-through` on the launching register's net (`-through [get_nets a_q]`)
+  now covers the crossings past it too, as every path out of `a_q` passes
+  `a_q`. In the RDC view the crossing net is the reset at the flops, so a
+  `-through` on a reset tree's combinational nets is read the same way.
   When the graph cannot tell whether a crossing matches (its capturing
   register process drives several nets and `-to` names only some of
-  them; likewise a `-from` net of a launching process), the crossing stays
-  listed and the command is a `sdc_undecided_false_path` entry of
-  `unmatched_names` (`name` the command's objects, `file`, `line`; last in
-  the source order), with the warning `c.sdc: 1 set_false_path
-  command(s) with several -from/-through/-to options the graph cannot
-  match together (line 3): a -from or -to net is one of several nets its
-  register process drives, so the crossings they may waive stay listed`.
+  them; likewise a `-from` net of a launching process; or a `-through` net
+  on only some of the combinational paths into the crossing, #327), the
+  crossing stays listed and the command is a `sdc_undecided_false_path`
+  entry of `unmatched_names` (`name` the command's objects, `file`,
+  `line`; last in the source order), with the warning `c.sdc: 1
+  set_false_path command(s) the graph cannot match to a crossing (line
+  3): a -from or -to net is one of several nets its register process
+  drives, or a -through net is on only some of the combinational paths
+  into the crossing net, so the crossings they may waive stay listed`.
+  Two lone `-through` commands that each cover some of the paths are each
+  said, and the crossing stays listed: they are not combined.
   A `-from` / `-to` object may name a flop by its synthesized register
   name (#316), as Vivado and Design Compiler name an inferred flop:
   `get_cells a_q_reg` (a bus bit `a_q_reg[3]` or `a_q_reg[*]` names the
@@ -975,6 +1005,22 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `a_q`: `-quiet` was stored, listed in `unmatched_names` and warned as
   a net that matches nothing (and named an unnamed clock), and a
   `-filter` value was read as a name.
+- <a id="sdc-query-option-prefixes"></a>**Abbreviated query options (#326).** As in Vivado, DC/PrimeTime
+  and OpenSTA, a flag may be any unique prefix of a query option:
+  `[get_clocks -include ca]` (or `-include_gen`, `-i`) is
+  `[get_clocks -include_generated_clocks ca]`, `-q` is `-quiet`, `-hi`
+  is `-hierarchical`. A prefix is judged against every option those tools
+  document for that query, modelled or not, so one shared by two options
+  (`get_nets -h`: `-hierarchical` or `-hsc`), one naming an option not
+  modelled (`-reg` for `-regexp`; `get_cells -include` is
+  `-include_replicated_objects`) or one of no option still makes the
+  command not read, and the warning names the flag as written:
+  `c.sdc: 1 SDC command(s) with an object query option not modelled
+  (-h; line 4); they constrain nothing`. The `-quiet` of an existence
+  guard (`if {[llength [get_ports -q d]] > 0}`, #283/#304) is read the
+  same way. Before #326, any abbreviation dropped the command, so
+  `set_clock_groups -asynchronous -group [get_clocks -include ca] -group
+  [get_clocks cb]` declared nothing.
 - <a id="sdc-generated-clocks"></a>**`get_clocks -include_generated_clocks` (#311).** `set_clock_groups
   -asynchronous -group [get_clocks -include_generated_clocks clk_a] -group
   [get_clocks clk_b]`, the usual XDC idiom, groups `clk_a` and every clock
@@ -999,8 +1045,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   records the flagged patterns in an `include_generated_clocks` attr (per
   group of a `set_clock_groups`, `[role, pattern]` pairs of a
   `set_false_path`) and a generated clock's `-master_clock` in
-  `master_clock`, both present only when given. While some object carries
-  the flag, a generated clock whose master is not known adds nothing and
+  `master_clock`, both present only when given. While some object that is
+  read carries the flag (not one in a group or command a failed guard
+  turns off, #325), a generated clock whose master is not known adds nothing and
   is a `sdc_generated_clock` entry of `unmatched_names`, last in the source
   order, with `file` / `line` and `reason`: `source` (its `-source`
   objects carry no clock, or it has none), `master_clock` (it names no
