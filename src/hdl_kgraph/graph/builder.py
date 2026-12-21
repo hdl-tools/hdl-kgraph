@@ -347,6 +347,63 @@ _FLAT_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 MAX_FLAT_LISTED = 3
 
 
+#: The element of an instance array or generate loop a ``get_cells`` path
+#: names (#349): ``(key, label, ranges)``, *key* its indexes (``[0]``: the
+#: loops outermost first, then the array dimensions; ``*`` for one not
+#: named), *label* how it reads (``gen_blk[0].u_sync``, ``u_arr[1]``),
+#: *ranges* the ``(low, high)`` index range of each index of the key when
+#: they are all known (the loops' from the INSTANCE ``loop_ranges`` attr,
+#: an array's constant dimensions), else empty. Recorded on the CONSTRAINS
+#: edge as its ``selects`` attr, one ``[key, label, [[low, high], ...]]``
+#: per instance of the chain (``None`` for an instance whose elements the
+#: path names all).
+_Select = tuple[str, str, tuple[tuple[int, int], ...]]
+_Selects = tuple["_Select | None", ...]
+
+
+def _element_select(
+    name: str,
+    dims: object,
+    selects: str,
+    loops: list[str],
+    blocks: list[str],
+    bounds: list[Any] | None,
+) -> _Select:
+    """The :data:`_Select` of an instance *name* with array dimensions
+    *dims* that a path names with *selects*, inside generate blocks named
+    *blocks* with loop indexes *loops* (both innermost first) whose literal
+    ranges are *bounds* (outermost first; ``None`` when one is not known,
+    the INSTANCE ``loop_ranges`` attr)."""
+    dim_text = str(dims or "")
+    rank = dim_text.count("[")
+    found = _SELECT_RE.findall(selects) if selects else ["*"] * rank
+    key = "".join(f"[{i}]" for i in [*reversed(loops), *found])
+    label = ".".join([*reversed(blocks), name + "".join(f"[{i}]" for i in found)])
+    ranges: tuple[tuple[int, int], ...] = ()
+    numeric = [m.groups() for m in _DIM_RE.finditer(dim_text)]
+    literal = "".join(m.group(0) for m in _DIM_RE.finditer(dim_text)) == dim_text
+    if bounds is not None and literal:
+        ranges = (
+            *((int(lo), int(hi)) for lo, hi in bounds),
+            *(
+                (0, int(lo) - 1) if hi is None else (min(int(lo), int(hi)), max(int(lo), int(hi)))
+                for lo, hi in numeric
+            ),
+        )
+    return key, label, ranges
+
+
+def _element_attrs(sels: _Selects) -> dict[str, Any]:
+    """The CONSTRAINS edge attrs of a chain whose path names only some
+    elements of an instance (#343, #349): ``element`` and ``selects``."""
+    if not any(sels):
+        return {}
+    return {
+        "element": True,
+        "selects": [[s[0], s[1], [list(r) for r in s[2]]] if s else None for s in sels],
+    }
+
+
 def _cell_steps(pattern: str) -> list[tuple[str, str]] | None:
     """The steps of a hierarchical ``get_cells`` path (#343), each ``(name,
     selects)``: ``u_a/u_arr[1]/gen_blk[0].u_sync`` -> ``[("u_a", ""),
@@ -1157,13 +1214,13 @@ class _Linker:
         if match["dc"]:
             signals = [t for t in signals if _is_vector(self.node_obj[t].attrs)]
         units = {t: self._unit_name(t) for t in signals}
-        pairs: list[tuple[str, str, tuple[str, ...], bool]] = []
-        for inst, via, part in found[:MAX_CELL_PATHS]:
+        pairs: list[tuple[str, str, tuple[str, ...], _Selects]] = []
+        for inst, via, sels in found[:MAX_CELL_PATHS]:
             target = str(self.node_obj[inst].attrs.get("target", ""))
             for sig in signals:
                 unit, vhdl = units[sig]
                 if unit and (unit == target or (vhdl and unit.lower() == target.lower())):
-                    pairs.append((sig, inst, via, part))
+                    pairs.append((sig, inst, via, sels))
         if not pairs:
             return False
         glob = _is_glob(leaf) or _is_glob(inst_path.replace("[*]", ""))
@@ -1171,10 +1228,9 @@ class _Linker:
             confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
         else:
             confidence = CONFIDENCE_AMBIGUOUS
-        for sig, inst, via, part in pairs:
+        for sig, inst, via, sels in pairs:
             extra: dict[str, Any] = {"query": REGISTER_QUERY, "via": [*via, inst]}
-            if part:
-                extra["element"] = True
+            extra.update(_element_attrs(sels))
             self._emit(ref, sig, confidence, extra=extra)
         return True
 
@@ -1198,21 +1254,23 @@ class _Linker:
 
     def _cell_chains(
         self, inst_id: str, steps: list[tuple[str, str]], k: int
-    ) -> list[tuple[tuple[str, ...], bool]]:
+    ) -> list[tuple[tuple[str, ...], _Selects]]:
         """How the instance *inst_id*, named by ``steps[k]``, and the steps
-        above it match a design path (#343): one ``(via, part)`` per way,
-        *via* the instances above it (outermost first), *part* when a step
-        selects only some elements of an instance array or some iterations
-        of a generate loop. The generate blocks enclosing an instance in its
-        unit (its ``generate`` attr) are steps of the path; the path's first
-        step is an instance or block of any unit (SDC paths are relative to
-        the current design, as :class:`~hdl_kgraph.graph.clocks.SdcObjects`
-        reads one)."""
+        above it match a design path (#343): one ``(via, selects)`` per way,
+        *via* the instances above it (outermost first), *selects* one
+        :data:`_Select` per instance of the chain (*via*, then *inst_id*):
+        the element the path names where it selects only some elements of
+        an instance array or some iterations of a generate loop (#349),
+        ``None`` where it names them all. The generate blocks enclosing an
+        instance in its unit (its ``generate`` attr) are steps of the path;
+        the path's first step is an instance or block of any unit (SDC
+        paths are relative to the current design, as
+        :class:`~hdl_kgraph.graph.clocks.SdcObjects` reads one)."""
         node = self.node_obj[inst_id]
         _name, selects = steps[k]
+        dims = node.attrs.get("array")
         part = False
         if selects:
-            dims = node.attrs.get("array")
             if not _indexes_array(dims, selects):
                 return []
             part = _part_of_array(dims, selects)
@@ -1220,6 +1278,9 @@ class _Linker:
         # VHDL (#352): labels are lowercased in pass 1 and match in any case,
         # and a loop index may be written gen_blk(0).
         loop_select = _VHDL_LOOP_SELECT_RE if vhdl else _LOOP_SELECT_RE
+        blocks: list[str] = []  # the blocks' labels, innermost first (#349)
+        loops: list[str] = []  # the loop indexes named, innermost first
+        bounds = list(node.attrs.get("loop_ranges") or ())  # outermost first
         j = k - 1
         for scope in reversed(node.attrs.get("generate") or ()):
             if j < 0:
@@ -1234,32 +1295,51 @@ class _Linker:
             if not named:
                 return []
             if str(scope).endswith("[]"):
-                if block_selects and not loop_select.fullmatch(block_selects):
+                index = loop_select.fullmatch(block_selects) if block_selects else None
+                if block_selects and index is None:
                     return []
-                part = part or block_selects.replace(" ", "") not in ("", "[*]", "(*)")
-            elif block_selects:
-                return []
+                at = (index.group(1) or index.group(index.lastindex or 1)) if index else "*"
+                bound = bounds[-1 - len(loops)] if len(bounds) > len(loops) else None
+                if bound and at != "*" and not int(bound[0]) <= int(at) <= int(bound[1]):
+                    return []  # past the loop's literal bounds (#349)
+                part = part or at != "*"
+                loops.append(at)
+                blocks.append(f"{label or block}[{at}]")
+            else:
+                if block_selects:
+                    return []
+                blocks.append(label or block)
             j -= 1
+        if part:
+            known = len(bounds) == len(loops) and all(bounds)
+            mine = _element_select(
+                node.name, dims, selects, loops, blocks, bounds if known else None
+            )
+        else:
+            mine = None
         if j < 0:
-            return [((), part)]
-        out: list[tuple[tuple[str, ...], bool]] = []
+            return [((), (mine,))]
+        out: list[tuple[tuple[str, ...], _Selects]] = []
         for parent in self._instances_named(steps[j][0]):
             target = str(self.node_obj[parent].attrs.get("target", ""))
             if not unit or (target != unit and not (vhdl and target.lower() == unit.lower())):
                 continue
             for via, above in self._cell_chains(parent, steps, j):
-                out.append(((*via, parent), above or part))
+                out.append(((*via, parent), (*above, mine)))
                 if len(out) >= MAX_CELL_PATHS:
                     return out
         return out
 
-    def _path_chains(self, steps: list[tuple[str, str]]) -> list[tuple[str, tuple[str, ...], bool]]:
-        """``(instance, via, part)`` for each instance chain the cell path
-        *steps* names (:meth:`_cell_chains`), at most :data:`MAX_CELL_PATHS`."""
-        found: list[tuple[str, tuple[str, ...], bool]] = []
+    def _path_chains(
+        self, steps: list[tuple[str, str]]
+    ) -> list[tuple[str, tuple[str, ...], _Selects]]:
+        """``(instance, via, selects)`` for each instance chain the cell
+        path *steps* names (:meth:`_cell_chains`), at most
+        :data:`MAX_CELL_PATHS`."""
+        found: list[tuple[str, tuple[str, ...], _Selects]] = []
         for inst in self._instances_named(steps[-1][0]):
-            for via, part in self._cell_chains(inst, steps, len(steps) - 1):
-                found.append((inst, via, part))
+            for via, sels in self._cell_chains(inst, steps, len(steps) - 1):
+                found.append((inst, via, sels))
             if len(found) >= MAX_CELL_PATHS:
                 break
         return found[:MAX_CELL_PATHS]
@@ -1338,14 +1418,14 @@ class _Linker:
 
     def _flat_chains(
         self, ref: UnresolvedRef, path: str
-    ) -> list[tuple[str, tuple[str, ...], bool]]:
+    ) -> list[tuple[str, tuple[str, ...], _Selects]]:
         """The instance chains (:meth:`_path_chains`) the ``get_cells`` name
         *path* names when read as a flattened netlist name (#351), when
         exactly one reading (:meth:`_flat_readings`) names any. A name more
         than one reading matches names none of them, with a warning listing
         the readings; ``[]`` then, and when none matches."""
-        matched: dict[frozenset[tuple[str, tuple[str, ...], bool]], list[tuple[str, str]]] = {}
-        found: list[tuple[str, tuple[str, ...], bool]] = []
+        matched: dict[frozenset[tuple[str, tuple[str, ...], _Selects]], list[tuple[str, str]]] = {}
+        found: list[tuple[str, tuple[str, ...], _Selects]] = []
         for steps in self._flat_readings(path):
             chains = self._path_chains(steps)
             if chains and frozenset(chains) not in matched:
@@ -1388,12 +1468,11 @@ class _Linker:
             confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
         else:
             confidence = CONFIDENCE_AMBIGUOUS
-        for inst, via, part in found[:MAX_CELL_PATHS]:
+        for inst, via, sels in found[:MAX_CELL_PATHS]:
             extra: dict[str, Any] = {}
             if via:
                 extra["via"] = list(via)
-            if part:
-                extra["element"] = True
+            extra.update(_element_attrs(sels))
             self._emit(ref, inst, confidence, extra=extra or None)
 
     def _resolve_constrains(self, ref: UnresolvedRef) -> None:

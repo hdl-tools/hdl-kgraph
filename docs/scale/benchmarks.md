@@ -2848,6 +2848,45 @@ Per task, median of 4 repetitions:
   without defines, that instance's copy of `stage0_d`. No crossing is
   added. Clock-domains row 30 559 · 29 522 graph tokens (main 30 716 ·
   29 654, with the extra entries).
+  **One element of an instance array or generate loop (#349).** Same
+  build and benchmark, "main" 039ff3a. The sky130 SDC names no single
+  element, so all four `clock_domains` payloads (no SDC and sky130 SDC;
+  no defines and `-D SYNTHESIS`) are byte-identical to main's (`cmp`):
+  1 191 / 312 · 771 / 212 suspects / unsynchronized without the SDC,
+  463 / 288 · 295 / 196 with it; groups 253 / 115 · 193 / 89 and
+  133 / 111 · 97 / 84; `cdc_suppressed_count` 728 · 476 with the SDC;
+  `rdc_count` 15 · 15; `unmatched_name_count` 3 · 3 with the SDC;
+  clock-domains row 19 496 · 18 649 graph tokens without the SDC,
+  30 563 · 29 501 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as
+  on main.
+
+  To exercise the reading, a scratch copy appends three single-element
+  lines to the sky130 SDC: `-to
+  {u_gpio/g_in_sync[0].u_gpio_in_sync/sync_q_reg[0]}` (a register of
+  one iteration), `{u_gpio/g_in_sync[1].u_gpio_in_sync}` and
+  `{g_in_sync[2].u_gpio_in_sync}` (one iteration each). On main all
+  three are `sdc_undecided_false_path` entries (`unmatched_name_count`
+  6 · 6) and nothing more is waived (463 / 288 · 295 / 196, 728 · 476
+  suppressed). On the branch none is undecided (`unmatched_name_count`
+  3 · 3) and `cdc_suppressed_count` is 736 · 479. The crossings that
+  leave the list are each named iteration's own: `d_i` into
+  `cdc_sync`'s capture flop for iterations 0, 1 and 2, their copies of
+  `stage0_d` (without defines), and `d_i` into the edge-detect flop
+  (`logic_in_chain`) for iterations 1 and 2. Iteration 0's edge-detect
+  flop stays listed, since the line names `sync_q`, not `d_prev_q`; it
+  now has its own entry beside `g_in_sync[others].u_gpio_in_sync`,
+  which is the one extra suspect without defines (464 / 289; 295 / 196
+  with `-D SYNTHESIS`). Groups are unchanged (133 / 111 · 97 / 84),
+  `rdc_count` 15 · 15, and no crossing is added. Clock-domains row
+  30 593 · 29 520 graph tokens (main 30 684 · 29 622, with the three
+  undecided entries).
+
+  Build time of the SDC corpus, three runs each, no defines: main 9.75,
+  7.79, 9.13 s, branch 9.33, 8.34, 8.62 s; with the three lines, main
+  10.53, 8.26, 8.43 s, branch 9.23, 10.35, 8.15 s. The spread between
+  runs is wider than any difference between the two.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%

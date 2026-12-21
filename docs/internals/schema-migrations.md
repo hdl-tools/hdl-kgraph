@@ -603,6 +603,24 @@ through a generate label matches no instance until the file is
 re-parsed (`update` re-parses what changed; one `build` refreshes the
 rest). `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
+### Per-element false-path objects need no bump (#349)
+
+#349 adds one optional attr in pass 1: `loop_ranges` on an SV or VHDL
+`INSTANCE` inside a generate loop, one `[low, high]` per loop scope of
+its `generate` attr (outermost first), `null` for a loop whose bounds
+are not integer literals; present only when some loop's bounds are
+known. Pass 2 adds one optional attr on a `CONSTRAINS` edge whose path
+names only some elements of an instance (`element: true`): `selects`,
+one entry per instance of the chain (`via`, then the target for an
+instance object; `via` for a register name), `[key, label, [[low, high],
+...]]` for an instance whose elements the path names some of, `null`
+otherwise. No table, column or IR encoding changes. Pass 2 runs on every
+link and SDC refs are always re-linked on `update`. An older IR blob
+lacks `loop_ranges`, so its loops read as of unknown bounds (one copy per
+iteration named plus one for the others) until the HDL file is
+re-parsed: `update` re-parses what changed, and one `build` refreshes the
+rest. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### `-through` instance objects need no bump (#340)
 
 #340 reads a `set_false_path -through [get_cells U]` as the paths through

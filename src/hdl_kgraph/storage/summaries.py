@@ -661,16 +661,23 @@ class _SqlHierarchy:
         return out
 
 
-def _register_via(query: object, via: object) -> tuple[str, ...]:
-    """:func:`hdl_kgraph.graph.clocks.register_via` from the ``query`` and
-    ``via`` (JSON text) an SQL ``json_extract`` read (#350)."""
-    return clocks.register_via({"query": query, "via": json.loads(str(via)) if via else None})
+def _json(text: object) -> Any:
+    """A JSON value an SQL ``json_extract`` read as text, or ``None``."""
+    return json.loads(str(text)) if text else None
 
 
-def _cell_object(dst: str, via: object, element: object) -> clocks.CellObject:
-    """:func:`hdl_kgraph.graph.clocks.cell_object` from the ``via`` (JSON
-    text) and ``element`` an SQL ``json_extract`` read (#343)."""
-    attrs = {"via": json.loads(str(via)) if via else None, "element": bool(element)}
+def _register_via(query: object, via: object, selects: object = None) -> tuple[str, ...]:
+    """:func:`hdl_kgraph.graph.clocks.register_via` from the ``query``,
+    ``via`` and ``selects`` (JSON text) an SQL ``json_extract`` read (#350,
+    #349)."""
+    return clocks.register_via({"query": query, "via": _json(via), "selects": _json(selects)})
+
+
+def _cell_object(dst: str, via: object, element: object, selects: object) -> clocks.CellObject:
+    """:func:`hdl_kgraph.graph.clocks.cell_object` from the ``via``,
+    ``element`` and ``selects`` (JSON text) an SQL ``json_extract`` read
+    (#343, #349)."""
+    attrs = {"via": _json(via), "element": bool(element), "selects": _json(selects)}
     return clocks.cell_object(dst, attrs)
 
 
@@ -1113,17 +1120,17 @@ def _declared_safe_crossings(
             lost: dict[tuple[str, str], set[str]] = defaultdict(set)
             cells: dict[tuple[str, str], set[clocks.CellObject]] = defaultdict(set)
             elements: set[tuple[str, str]] = set()
-            for dst, dkind, role, query, pattern, via, element, direction in conn.execute(
+            for dst, dkind, role, query, pattern, via, element, selects, direction in conn.execute(
                 "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
                 "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern'), "
                 "json_extract(e.attrs, '$.via'), json_extract(e.attrs, '$.element'), "
-                "json_extract(dn.attrs, '$.direction') "
+                "json_extract(e.attrs, '$.selects'), json_extract(dn.attrs, '$.direction') "
                 "FROM edges e JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND e.src = ?",
                 (EdgeKind.CONSTRAINS.value, tc_id),
             ):
                 obj = (str(role), str(pattern or ""))
                 if dkind == NodeKind.INSTANCE.value:
-                    cells[obj].add(_cell_object(str(dst), via, element))  # #329, #343
+                    cells[obj].add(_cell_object(str(dst), via, element, selects))  # #329, #343
                 elif dkind == NodeKind.CLOCK.value:
                     clock_set = frozenset(id_roots.get(dst, ()))
                     if obj in flagged:
@@ -1139,9 +1146,8 @@ def _declared_safe_crossings(
                         if query == "ports"
                         else clocks.PORT_KEPT
                     )
-                    obj_roots = frozenset(
-                        objects.roots(dst, str(query or ""), obj[1], _register_via(query, via))
-                    )
+                    reg_via = _register_via(query, via, selects)
+                    obj_roots = frozenset(objects.roots(dst, str(query or ""), obj[1], reg_via))
                     if state != clocks.PORT_KEPT:
                         wrong.add(obj)  # #342, #347
                         if state == clocks.PORT_DROPPED:
@@ -1150,8 +1156,8 @@ def _declared_safe_crossings(
                     found.append((*obj, obj_roots, False))
                     if query == clocks.REGISTER_QUERY:
                         registers.add(obj)  # #316
-                        if element:
-                            elements.add(obj)  # #350
+                        if element and not objects.element_exact(dst, reg_via):
+                            elements.add(obj)  # #350, #349
                     elif query == "ports":
                         ports.add(obj)  # #324
             for box_pattern, net in box_objects.get(tc_id, ()):
@@ -1521,10 +1527,12 @@ def _sql_sdc_paths(
         inactive = _sql_sdc_inactive(conn)
     skip = inactive.nodes
     objects: list[tuple[str, str, str]] = []
+    elements: list[clocks.ElementSelect] = []
     names = _Names(conn)
-    for src, kind, src_attrs, dst, query, pattern, via in conn.execute(
+    for src, kind, src_attrs, dst, query, pattern, via, selects in conn.execute(
         "SELECT e.src, sn.kind, sn.attrs, e.dst, json_extract(e.attrs, '$.query'), "
-        "json_extract(e.attrs, '$.pattern'), json_extract(e.attrs, '$.via') "
+        "json_extract(e.attrs, '$.pattern'), json_extract(e.attrs, '$.via'), "
+        "json_extract(e.attrs, '$.selects') "
         "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
         "WHERE e.kind = ? AND dn.kind IN (?, ?) AND (sn.kind = ? OR (sn.kind = ? "
         "AND json_extract(sn.attrs, '$.set_type') IN ('false_path', 'case_analysis')))",
@@ -1540,21 +1548,27 @@ def _sql_sdc_paths(
             continue
         attrs = json.loads(src_attrs) if src_attrs else {}
         if clocks.expands_for(NodeKind(kind), attrs):
+            if clocks.is_false_path(NodeKind(kind), attrs):
+                edge = {"query": query, "via": _json(via), "selects": _json(selects)}
+                elements += clocks.register_elements(edge)  # #349
             path = clocks.register_via_pattern(
                 str(pattern or ""), _register_via(query, via), names.name
             )  # #350
             objects.append((str(dst), str(query or ""), path))
     # The instance objects of the false paths (#329), by name path (#343).
-    for src, dst, pattern, via, element in conn.execute(
+    for src, dst, pattern, via, element, selects in conn.execute(
         "SELECT e.src, e.dst, json_extract(e.attrs, '$.pattern'), "
-        "json_extract(e.attrs, '$.via'), json_extract(e.attrs, '$.element') "
+        "json_extract(e.attrs, '$.via'), json_extract(e.attrs, '$.element'), "
+        "json_extract(e.attrs, '$.selects') "
         "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
         "WHERE e.kind = ? AND dn.kind = ? AND sn.kind = ? "
         "AND json_extract(sn.attrs, '$.set_type') = 'false_path'",
         (EdgeKind.CONSTRAINS.value, NodeKind.INSTANCE.value, NodeKind.TIMING_CONSTRAINT.value),
     ):
         if src not in skip:
-            obj = _cell_object(str(dst), via, element)
+            obj = _cell_object(str(dst), via, element, selects)
+            edge = {"via": _json(via), "selects": _json(selects)}
+            elements += clocks.select_elements(clocks.cell_chain(str(dst), edge), edge)  # #349
             path = clocks.cell_object_path(str(pattern or ""), obj, names.name)
             objects.append((str(dst), clocks.INSTANCE_QUERY, path))
     black_box = _sql_black_box_nets(conn)
@@ -1566,7 +1580,7 @@ def _sql_sdc_paths(
         (net, clocks.BLACK_BOX_QUERY, pattern)
         for _tc, pattern, net in _sql_black_box_constraint_objects(conn, black_box, skip)
     )
-    return clocks.sdc_paths(objects, names.name)
+    return clocks.sdc_paths(objects, names.name, elements)
 
 
 def _clock_port_refs(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[clocks.PortRef]:
@@ -1611,11 +1625,12 @@ def _constraint_objects(
             str(pattern or ""),
             str(dst),
             NodeKind(dkind),
-            _register_via(query, via),
+            _register_via(query, via, selects),
         )
-        for src, query, pattern, dst, dkind, via in conn.execute(
+        for src, query, pattern, dst, dkind, via, selects in conn.execute(
             "SELECT e.src, json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern'), "
-            "e.dst, dn.kind, json_extract(e.attrs, '$.via') FROM edges e "
+            "e.dst, dn.kind, json_extract(e.attrs, '$.via'), json_extract(e.attrs, '$.selects') "
+            "FROM edges e "
             "JOIN nodes sn ON sn.id = e.src "
             "JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND sn.kind = ?",
             (EdgeKind.CONSTRAINS.value, NodeKind.TIMING_CONSTRAINT.value),

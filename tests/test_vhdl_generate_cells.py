@@ -7,7 +7,8 @@ or block (#352).
 Now the VHDL parser records the labels of the ``for`` / ``if`` / ``case ...
 generate`` statements and blocks around an instance, in the SV shape, and
 pass 2 matches them in any case; a loop index may also be written in the
-VHDL path-name form ``gen_blk(0)``.
+VHDL path-name form ``gen_blk(0)``. One iteration (``gen_blk(0)``) is
+waived alone since #349, which analyses the loop per iteration named.
 
 NetworkX == stored == SQL.
 """
@@ -77,17 +78,6 @@ def _no_net(name: str, line: int = 3) -> str:
     return f"SDC set_false_path object {name!r} (c.sdc:{line}) matches no net; it waives nothing"
 
 
-def _undecided(line: int = 3) -> str:
-    return (
-        f"c.sdc: 1 set_false_path command(s) the graph cannot match to a crossing "
-        f"(line {line}): "
-        "a -from or -to net is one of several nets its register process drives, a -through "
-        "net or instance is on only some of the combinational paths into the crossing net, or "
-        "an instance object stands for flops it cannot tell from those of other instances, so "
-        "the crossings they may waive stay listed"
-    )
-
-
 @pytest.mark.parametrize(
     ("line", "waived", "said"),
     [
@@ -104,10 +94,6 @@ def _undecided(line: int = 3) -> str:
         ("-to [get_cells {outer[*]/inner/u_sn}]", [_N], []),
         ("-to [get_cells blk/u_sb]", [_B], []),
         ("-to [get_cells */u_s*]", [_F, _I, _C, _B], []),
-        # One iteration: found, but not told apart (#349): undecided.
-        ("-to [get_cells {gen_blk[0]/u_sync}]", [], [_undecided()]),
-        ("-to [get_cells {u_mid/gen_blk(1).u_sync}]", [], [_undecided()]),
-        ("-to [get_cells {outer(0)/inner/u_sn}]", [], [_undecided()]),
         # Boundaries: a path that matches nothing still matches no net.
         ("-to [get_cells {nope_blk[0]/u_sync}]", [], [_no_net("nope_blk[0]/u_sync")]),
         ("-to [get_cells {g_if[0]/u_si}]", [], [_no_net("g_if[0]/u_si")]),
@@ -138,9 +124,6 @@ def _undecided(line: int = 3) -> str:
         "nested",
         "block",
         "glob-step",
-        "loop-iteration",
-        "loop-iteration-vhdl-index",
-        "nested-iteration",
         "no-such-block",
         "not-a-loop",
         "not-a-loop-vhdl-index",
@@ -165,20 +148,59 @@ def test_vhdl_cell_paths(
     assert warnings == said
 
 
+def _ends(entries: Any) -> list[str]:
+    """The reader processes of *entries*, each with its instance paths."""
+    return sorted(
+        "@".join([str(e["reader_id"]).rsplit(".", 1)[-1], *e.get("instances", ())]) for e in entries
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "waived", "listed"),
+    [
+        # One iteration (VHDL or SV index form) of a loop with literal
+        # bounds: that iteration's copy is waived, the other stays listed
+        # (#349; undecided before). These rows fail before.
+        (
+            "-to [get_cells {gen_blk[0]/u_sync}]",
+            [f"{_F}@rtl.gen_blk[0].u_sync"],
+            [f"{_F}@rtl.gen_blk[1].u_sync"],
+        ),
+        (
+            "-to [get_cells {u_mid/gen_blk(1).u_sync}]",
+            [f"{_F}@rtl.gen_blk[1].u_sync"],
+            [f"{_F}@rtl.gen_blk[0].u_sync"],
+        ),
+        (
+            "-to [get_cells {outer(0)/inner/u_sn}]",
+            [f"{_N}@rtl.outer[0].inner.u_sn"],
+            [f"{_N}@rtl.outer[1].inner.u_sn"],
+        ),
+    ],
+    ids=["loop-iteration", "loop-iteration-vhdl-index", "nested-iteration"],
+)
+def test_vhdl_iterations(
+    tmp_path: Path, fixtures_dir: Path, line: str, waived: list[str], listed: list[str]
+) -> None:
+    payload, warnings, _g = _built(tmp_path, fixtures_dir, f"set_false_path {line}\n")
+    assert _ends(payload.get("cdc_suppressed", ())) == waived
+    split = [e for e in payload["cdc_suspects"] if e.get("instances")]
+    assert _ends(split) == listed
+    assert warnings == []
+
+
 def test_gen_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
-    """gen.sdc (a parity fixture): two paths waive, an iteration is
-    undecided, a block that is not there matches no net."""
+    """gen.sdc (a parity fixture): two paths and one iteration waive (the
+    iteration alone since #349), a block that is not there matches no
+    net."""
     payload, warnings, _g = _built(tmp_path, fixtures_dir, "", "gen.sdc")
-    assert _waived(payload) == [_I, _F]
-    assert warnings == [_no_net("nope_blk[0]/u_sync", 6), _undecided(5)]
+    assert _waived(payload) == [_I, _N, _F]
+    assert _ends(e for e in payload["cdc_suspects"] if e.get("instances")) == [
+        f"{_N}@rtl.outer[1].inner.u_sn"
+    ]
+    assert warnings == [_no_net("nope_blk[0]/u_sync", 6)]
     assert payload["unmatched_names"] == [
         {"source": "set_false_path", "name": "nope_blk[0]/u_sync", "file": "c.sdc", "line": 6},
-        {
-            "source": "sdc_undecided_false_path",
-            "name": "outer[0]/inner/u_sn",
-            "file": "c.sdc",
-            "line": 5,
-        },
     ]
 
 

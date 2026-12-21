@@ -13,8 +13,10 @@ parent instances (``via``) and a partial index (``element``) on the edge:
   so a module instantiated as ``u_top`` and ``u_a/u_b`` is expanded (#279)
   and only the copy named is waived;
 * an index that names only some elements of an array or iterations of a
-  loop leaves the crossing undecided (the analysis does not tell them
-  apart); ``[*]`` or no index names them all;
+  loop names that element's copy: since #349 the array or loop is analysed
+  per element (an array of known size per element, a loop per iteration
+  named plus one copy for the others), where before it left the crossing
+  undecided; ``[*]`` or no index names them all;
 * a path to an instance with no flop is said as such (#329), a path that
   matches nothing still matches no net.
 
@@ -125,19 +127,19 @@ def _undecided(line: int = 3, count: int = 1) -> str:
         ("-to [get_cells {gen_blk[*]/u_sync}]", [_GEN], []),
         ("-to [get_cells gen_blk.u_sync]", [_GEN], []),
         ("-to [get_cells {genblk2[*].u_un}]", [_UN], []),
-        # One element or iteration: found, but not told apart: undecided.
-        ("-to [get_cells {u_arr[0]}]", [], [_undecided()]),
-        ("-to [get_cells {u_m[1]/u_sync}]", [], [_undecided()]),
-        ("-to [get_cells {gen_blk[0].u_sync}]", [], [_undecided()]),
-        ("-to [get_cells {gen_blk[1]/u_sync}]", [], [_undecided()]),
+        # One element or iteration: that copy only (#349; undecided before).
+        ("-to [get_cells {u_arr[0]}]", ["top.u_arr[0]"], []),
+        ("-to [get_cells {u_m[1]/u_sync}]", ["top.u_m[1].u_sync"], []),
+        ("-to [get_cells {gen_blk[0].u_sync}]", ["top.gen_blk[0].u_sync"], []),
+        ("-to [get_cells {gen_blk[1]/u_sync}]", ["top.gen_blk[1].u_sync"], []),
         # Options that do not meet, or a path that launches nothing: silent.
         ("-from [get_clocks cb] -to [get_cells u_top/u_sync]", [], []),
         ("-from [get_cells u_top/u_sync]", [], []),
         # -through an instance: the paths through its pins (#340), so the
-        # crossing into the flop under u_top/u_sync only; an element stays
-        # undecided.
+        # crossing into the flop under u_top/u_sync only; an element, that
+        # element's (#349).
         ("-through [get_cells u_top/u_sync]", [_TOP], []),
-        ("-through [get_cells {u_arr[0]}]", [], [_undecided()]),
+        ("-through [get_cells {u_arr[0]}]", ["top.u_arr[0]"], []),
         # A path to an instance with no flop (#329).
         ("-to [get_cells u_top/u_comb]", [], [_no_flop("u_top/u_comb")]),
         # Boundaries: a path that matches nothing still matches no net.
@@ -200,25 +202,21 @@ def test_cell_paths(
 
 
 def test_unmatched_entries(tmp_path: Path, fixtures_dir: Path) -> None:
-    """An element is undecided, not "matches no net"; a path to no instance
-    is a ``set_false_path`` entry as before."""
+    """An element is matched (#349: undecided before), not "matches no
+    net"; a path to no instance is a ``set_false_path`` entry as before."""
     sdc = "set_false_path -to [get_cells {u_arr[0]}]\nset_false_path -to [get_cells u_x/u_sync]\n"
     payload, _w, _g = _built(tmp_path, fixtures_dir, sdc)
     assert payload["unmatched_names"] == [
         {"source": "set_false_path", "name": "u_x/u_sync", "file": "c.sdc", "line": 4},
-        {"source": "sdc_undecided_false_path", "name": "u_arr[0]", "file": "c.sdc", "line": 3},
     ]
 
 
 def test_paths_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     """paths.sdc (a parity fixture)."""
     payload, warnings, _g = _built(tmp_path, fixtures_dir, "", "paths.sdc")
-    assert _waived(payload) == [_AB, _GEN, _TOP]
-    assert warnings == [
-        _no_net("u_nope/u_sync", 8),
-        _no_flop("u_top/u_comb", 7),
-        _undecided(5),
-    ]
+    assert _waived(payload) == [_AB, "top.u_arr[0]", _GEN, _TOP]
+    assert "top.u_arr[1]" in _listed(payload)
+    assert warnings == [_no_net("u_nope/u_sync", 8), _no_flop("u_top/u_comb", 7)]
 
 
 def _cell_edges(graph: Any) -> dict[str, list[tuple[str, dict[str, Any]]]]:

@@ -650,6 +650,81 @@ MAX_CONTEXT_DEPTH = 16
 InstancePath = tuple[str, ...]
 
 
+#: Separates an instance id from an element of it (#349). An instance array
+#: or an instance in a generate loop that an SDC object names one element of
+#: (``u_arr[1]``, ``gen_blk[0].u_sync``) is expanded per element named: its
+#: step in an instance path is ``inst + ELEM_SEP + key + ELEM_SEP + label``
+#: (:func:`element_step`), *key* the element's indexes (``[1]``, loops
+#: first, then array dimensions; ``*`` for one not named) or
+#: :data:`OTHER_ELEMENTS`, *label* how it reads (``gen_blk[0].u_sync``).
+#: An SDC object names an element by ``inst + ELEM_SEP + key``
+#: (:func:`keyed_id`). Lower than every printable character.
+ELEM_SEP = "\x1d"
+#: The key of the step standing for every element no SDC object names (#349).
+OTHER_ELEMENTS = "!"
+#: Cap on the steps one instance is split into (#349); past it the instance
+#: is not split and an object naming an element of it stays undecided.
+MAX_ELEMENT_STEPS = 64
+#: One index of an element key (#349): ``[1]``, ``[*]``.
+_KEY_INDEX_RE = re.compile(r"\[([^\]]*)\]")
+
+
+#: An element of an instance array or generate loop an SDC object names
+#: (#349): ``(instance id, key, label, ranges)``, as pass 2 records it on
+#: the CONSTRAINS edge (``selects``): *ranges* the ``(low, high)`` index
+#: range of each array dimension when known (an array of constant size
+#: outside any generate loop), else empty.
+ElementSelect = tuple[str, str, str, tuple[tuple[int, int], ...]]
+
+
+def keyed_id(inst: str, key: str) -> str:
+    """The id of the element *key* of the instance *inst* (#349); *inst*
+    itself for an empty key (every element)."""
+    return f"{inst}{ELEM_SEP}{key}" if key else inst
+
+
+def element_step(inst: str, key: str, label: str) -> str:
+    """The step of an instance path standing for the element *key* of the
+    instance *inst*, read as *label* (#349)."""
+    return f"{inst}{ELEM_SEP}{key}{ELEM_SEP}{label}"
+
+
+def step_id(step: str) -> str:
+    """The instance id an instance path step (or a keyed id) stands for."""
+    return step.split(ELEM_SEP, 1)[0]
+
+
+def step_name(step: str, name_of: Callable[[str], str]) -> str:
+    """How an instance path step reads: its instance's name, or the label of
+    the element it stands for (``u_arr[1]``, ``gen_blk[others].u_sync``)."""
+    parts = step.split(ELEM_SEP, 2)
+    return parts[2] if len(parts) == 3 else name_of(step)
+
+
+def _key_has(key: str, step_key: str) -> bool:
+    """The element key *key* (``[1][*]``) names the step key *step_key*
+    (``[1][0]``, or ``[1][*]`` itself): the same rank, every index equal or
+    ``*`` in *key* (#349)."""
+    if key == step_key:
+        return True
+    xs, ys = _KEY_INDEX_RE.findall(key), _KEY_INDEX_RE.findall(step_key)
+    return len(xs) == len(ys) > 0 and all(x in (y, "*") for x, y in zip(xs, ys, strict=True))
+
+
+def step_is(step: str, named: str) -> bool:
+    """The instance path step *step* is the instance or keyed element *named*
+    (#349): an element step is its instance, and is each keyed element whose
+    key names its own (:func:`_key_has`); a whole instance step is no keyed
+    element."""
+    if step == named:
+        return True
+    inst, _sep, rest = step.partition(ELEM_SEP)
+    if not rest:
+        return False
+    want, _sep, key = named.partition(ELEM_SEP)
+    return inst == want and (not key or _key_has(key, rest.split(ELEM_SEP, 1)[0]))
+
+
 def ctx_id(node_id: str, path: InstancePath) -> str:
     """The id of *node_id*'s copy in the instance context *path*."""
     return f"{CTX_MARK}{PATH_SEP.join(path)}{CTX_SEP}{node_id}"
@@ -669,11 +744,25 @@ def ctx_path(node_id: str) -> InstancePath | None:
     return tuple(node_id[1:].split(CTX_SEP, 1)[0].split(PATH_SEP))
 
 
+def _step_qual(step: str, qual_of: Callable[[str], str], name_of: Callable[[str], str]) -> str:
+    """The qualified name of an instance path's first step: an element step
+    (#349) reads its label in place of the instance's name."""
+    inst = step_id(step)
+    qual = qual_of(inst)
+    if inst == step:
+        return qual
+    name = name_of(inst)
+    head = qual[: -len(name)] if qual.endswith(name) else f"{qual}."
+    return head + step_name(step, name_of)
+
+
 def context_label(
     path: InstancePath, qual_of: Callable[[str], str], name_of: Callable[[str], str]
 ) -> str:
     """``async_axi_fifo.u_fwd.u_sync``: the first instance qualified, the rest by name."""
-    return ".".join([qual_of(path[0]), *(name_of(inst) for inst in path[1:])])
+    return ".".join(
+        [_step_qual(path[0], qual_of, name_of), *(step_name(i, name_of) for i in path[1:])]
+    )
 
 
 def display_name(node_id: str, name_of: Callable[[str], str]) -> str:
@@ -681,7 +770,7 @@ def display_name(node_id: str, name_of: Callable[[str], str]) -> str:
     path = ctx_path(node_id)
     if path is None:
         return name_of(node_id)
-    return ".".join([*(name_of(inst) for inst in path), name_of(base_id(node_id))])
+    return ".".join([*(step_name(i, name_of) for i in path), name_of(base_id(node_id))])
 
 
 def qualified_label(
@@ -788,6 +877,20 @@ class InstanceContexts:
     real: set[str]
     #: min CONNECTS-binding confidence along each path.
     path_conf: dict[InstancePath, float]
+    #: instance -> the element steps it is split into (#349,
+    #: :func:`element_splits`), for the instances some path passes.
+    elements: dict[str, list[str]] = field(default_factory=dict)
+
+    def steps(self, inst: str) -> list[str]:
+        """The steps the instance *inst* takes in an instance path: itself,
+        or one per element where it is split (#349)."""
+        return self.elements.get(inst, [inst])
+
+    def has_element(self, keyed: str) -> bool:
+        """Whether the keyed element *keyed* (:func:`keyed_id`) has its own
+        step, so its copies are told from the other elements' (#349)."""
+        inst = step_id(keyed)
+        return any(step_is(step, keyed) for step in self.elements.get(inst, ()) if step != inst)
 
     def _local(self, node_id: str, module: str, path: InstancePath) -> str:
         return ctx_id(node_id, path) if self.owner.get(node_id) == module else node_id
@@ -832,17 +935,17 @@ class InstanceContexts:
                 parent_paths.append(None)
             if parent is not None:
                 parent_paths.extend(self.paths.get(parent, ()))
+            steps = self.steps(inst)
             for pp in parent_paths:
                 a = actual if pp is None or parent is None else self._local(actual, parent, pp)
                 if child is None:
-                    f = formal
+                    out.append((formal, a))
                 elif pp is not None:
-                    f = ctx_id(formal, (*pp, inst))
-                elif (inst,) in self.paths.get(child, ()):
-                    f = ctx_id(formal, (inst,))
+                    out.extend((ctx_id(formal, (*pp, step)), a) for step in steps)
+                elif starts := [s for s in steps if (s,) in self.paths.get(child, ())]:
+                    out.extend((ctx_id(formal, (step,)), a) for step in starts)
                 else:
-                    f = formal  # an outside instance of a non-root: the real node
-                out.append((f, a))
+                    out.append((formal, a))  # an outside instance of a non-root: the real node
         return out
 
     def copy_pairs(self, copies: Iterable[Copy]) -> list[tuple[str, str]]:
@@ -885,7 +988,7 @@ class InstanceContexts:
         return out
 
     def instance_ids(self) -> set[str]:
-        return {inst for paths in self.paths.values() for p in paths for inst in p}
+        return {step_id(inst) for paths in self.paths.values() for p in paths for inst in p}
 
 
 def instance_contexts(
@@ -893,9 +996,12 @@ def instance_contexts(
     bindings: list[Binding],
     hierarchy: Hierarchy,
     extra: Iterable[str] = (),
+    split: Mapping[str, list[str]] | None = None,
 ) -> InstanceContexts | None:
     """Expand the modules owning a collapse-site formal per instance path (#180),
     and the *extra* modules an SDC object names one instance of (#279).
+    An instance in *split* (#349, :func:`element_splits`) takes one step
+    per element named in the paths through it.
 
     Bounded to those modules and the sub-hierarchy inside them. A root whose
     expansion exceeds :data:`MAX_CONTEXTS` contexts or
@@ -907,7 +1013,7 @@ def instance_contexts(
     declarers = hierarchy.declarers(formals)
     roots = sorted({m for f in formals for m in declarers.get(f, [])} | set(extra))
     while roots:
-        result = _expand_roots(roots, bindings, hierarchy)
+        result = _expand_roots(roots, bindings, hierarchy, split or {})
         if not isinstance(result, str):
             return result
         roots = [r for r in roots if r != result]
@@ -915,7 +1021,10 @@ def instance_contexts(
 
 
 def _expand_roots(
-    roots: list[str], bindings: list[Binding], hierarchy: Hierarchy
+    roots: list[str],
+    bindings: list[Binding],
+    hierarchy: Hierarchy,
+    split: Mapping[str, list[str]] | None = None,
 ) -> InstanceContexts | str | None:
     """One expansion attempt: the contexts, or the root that blew the budget."""
     # Downward closure: every module instantiated inside an expanded one, and
@@ -968,8 +1077,13 @@ def _expand_roots(
     # declared inside an expanded module extends every path of that module.
     paths: dict[str, list[InstancePath]] = defaultdict(list)
     # (module, path, the root the path starts at — blamed on overflow)
+    split = split or {}
     work: list[tuple[str, InstancePath, str]] = [
-        (m, (i,), m) for m in roots for i in instances.get(m, []) if i not in owner
+        (m, (step,), m)
+        for m in roots
+        for i in instances.get(m, [])
+        if i not in owner
+        for step in split.get(i, [i])
     ]
     per_origin: dict[str, int] = defaultdict(int)
     while work:
@@ -980,7 +1094,7 @@ def _expand_roots(
         paths[module].append(path)
         for inst in local_insts.get(module, []):
             for tgt in targets.get(inst, []):
-                work.append((tgt, (*path, inst), origin))
+                work.extend((tgt, (*path, step), origin) for step in split.get(inst, [inst]))
     if not paths:
         return None
 
@@ -988,16 +1102,18 @@ def _expand_roots(
     for inst, _formal, _actual, conf in bindings:
         inst_conf[inst] = min(inst_conf.get(inst, 1.0), conf)
     path_conf = {
-        p: min(inst_conf.get(i, 1.0) for i in p)
+        p: min(inst_conf.get(step_id(i), 1.0) for i in p)
         for module_paths in paths.values()
         for p in module_paths
     }
+    used = {step for module_paths in paths.values() for p in module_paths for step in p}
     return InstanceContexts(
         owner=owner,
         paths={m: sorted(p) for m, p in paths.items()},
         roots=roots,
         real=real,
         path_conf=path_conf,
+        elements={i: steps for i, steps in sorted(split.items()) if used.intersection(steps)},
     )
 
 
@@ -1110,6 +1226,10 @@ class SdcPaths:
 
     objects: tuple[tuple[str, str, str], ...]
     name_of: Callable[[str], str]
+    #: ``(instance id, key, label, ranges)`` of each element of an instance
+    #: array or generate loop a ``set_false_path`` object names (#349,
+    #: :func:`select_elements`), read by :func:`element_splits`.
+    elements: tuple[ElementSelect, ...] = ()
 
 
 def sdc_expansion_roots(
@@ -1141,6 +1261,76 @@ def sdc_expansion_roots(
         else:
             roots |= chains.expansion_roots(target, path)
     return sorted(roots)
+
+
+#: A concrete index in an element label, read ``[others]`` on the step that
+#: stands for the elements not named (#349).
+_LABEL_INDEX_RE = re.compile(r"\[\d+\]")
+
+
+def _keys_overlap(a: str, b: str) -> bool:
+    """Two element keys (#349) may name one element: same rank, and on
+    every index equal or one of them ``*``."""
+    xs, ys = _KEY_INDEX_RE.findall(a), _KEY_INDEX_RE.findall(b)
+    if len(xs) != len(ys):
+        return True
+    return all(x == y or "*" in (x, y) for x, y in zip(xs, ys, strict=True))
+
+
+def _every_step(inst: str, label: str, ranges: tuple[tuple[int, int], ...]) -> list[str]:
+    """One step per element of the instance *inst* (array elements and
+    loop iterations) with index *ranges*, an element of which a path reads
+    as *label* (#349): each reads as *label* with its own indexes. Empty
+    past :data:`MAX_ELEMENT_STEPS` elements, or when *label* does not hold
+    one index per range."""
+    size = 1
+    for lo, hi in ranges:
+        size *= hi - lo + 1
+    parts = _KEY_INDEX_RE.split(label)  # text, index, text, index, ..., text
+    if size > MAX_ELEMENT_STEPS or len(parts) != 2 * len(ranges) + 1:
+        return []
+    out: list[str] = []
+    for index in product(*(range(lo, hi + 1) for lo, hi in ranges)):
+        key = "".join(f"[{i}]" for i in index)
+        tails = zip(index, parts[2::2], strict=True)
+        out.append(element_step(inst, key, parts[0] + "".join(f"[{i}]{t}" for i, t in tails)))
+    return out
+
+
+def element_splits(sdc: SdcPaths | None) -> dict[str, list[str]]:
+    """The steps (:func:`element_step`) each instance whose elements the
+    ``set_false_path`` objects of *sdc* name takes in an instance path
+    (#349). An instance whose index ranges are all known (an array of
+    constant size, loops with literal bounds) takes one step per element
+    (``u_arr[0]``, ``gen_blk[1].u_sync``), up to :data:`MAX_ELEMENT_STEPS`.
+    Any other (a parameter size or bound) takes one per element key named,
+    plus one for the elements no object names (``gen_blk[others].u_sync``).
+    Such an instance whose keys may name one element twice (``[0][*]`` and
+    ``[*][1]``), and any instance past :data:`MAX_ELEMENT_STEPS` steps, is
+    not split: an object naming an element of it stays undecided. Shared by
+    both builders."""
+    if sdc is None or not sdc.elements:
+        return {}
+    labels: dict[str, dict[str, str]] = defaultdict(dict)
+    sizes: dict[str, tuple[tuple[int, int], ...]] = {}
+    for inst, key, label, ranges in sorted(set(sdc.elements)):
+        labels[inst][key] = min(labels[inst].get(key, label), label)
+        sizes[inst] = max(sizes.get(inst, ()), ranges)
+    out: dict[str, list[str]] = {}
+    for inst, named in sorted(labels.items()):
+        keys = sorted(named)
+        if sizes[inst]:
+            if steps := _every_step(inst, named[keys[0]], sizes[inst]):
+                out[inst] = steps
+            continue
+        if len(keys) >= MAX_ELEMENT_STEPS:
+            continue
+        if any(_keys_overlap(a, b) for i, a in enumerate(keys) for b in keys[i + 1 :]):
+            continue
+        steps = [element_step(inst, key, named[key]) for key in keys]
+        other = _LABEL_INDEX_RE.sub("[others]", named[keys[0]])
+        out[inst] = [*steps, element_step(inst, OTHER_ELEMENTS, other)]
+    return out
 
 
 def alias_view(
@@ -1214,10 +1404,16 @@ def _resolve_aliases(
         collapses = coexisting_collapses(collapses, bindings, h, taken)
         if collapses:
             ctx = instance_contexts(collapses, bindings, h)
-    if sdc is not None and sdc.objects:
+    if sdc is not None and (sdc.objects or sdc.elements):
         extra = sdc_expansion_roots(sdc, hierarchy_once(), ctx)
+        split = element_splits(sdc)  # #349
+        if split:
+            # Each split instance's module is expanded, so the instance is
+            # a step of every path to its copies.
+            targets = hierarchy_once().targets(sorted(split))
+            extra = sorted({*extra, *(t for inst in split for t in targets.get(inst, []))})
         if extra:
-            ctx = instance_contexts(collapses, bindings, hierarchy_once(), extra) or ctx
+            ctx = instance_contexts(collapses, bindings, hierarchy_once(), extra, split) or ctx
     if ctx is None:
         return AliasView(
             uf,
@@ -1574,13 +1770,18 @@ class CrossingSites:
                 common += 1
             scope = dpath[:common]
         design = self._module_at.get(path[:depth])
-        below = [self._name_of(i) for i in path[depth:]]
+        below = [step_name(i, self._name_of) for i in path[depth:]]
         return {
-            "use": [design, [self._name_of(i) for i in path[:depth]], below],
+            "use": [design, [step_name(i, self._name_of) for i in path[:depth]], below],
             "site": path[0],
             "full": context_label(path, self._qual_of, self._name_of),
             "design": ".".join(
-                [self._qual_of(design) if design is not None else self._name_of(path[0]), *below]
+                [
+                    self._qual_of(design)
+                    if design is not None
+                    else step_name(path[0], self._name_of),
+                    *below,
+                ]
             ),
             "configured": design is not None and self._name_of(design) in self._tops,
             "clocks": [self._clock(root, scope), self._clock(reader_root, scope)],
@@ -1657,6 +1858,7 @@ class _Tops:
         self._tops: dict[str, frozenset[str]] = {}
 
     def unit_of_instance(self, inst: str) -> str:
+        inst = step_id(inst)  # an element step (#349)
         if inst not in self._unit:
             node = inst
             for _ in range(64):  # climb DECLARES to the elaborating unit
@@ -2082,7 +2284,7 @@ class _SdcChains:
 
     def __init__(self, hierarchy: Callable[[], Hierarchy], name_of: Callable[[str], str]) -> None:
         self._hierarchy = hierarchy
-        self._name_of = name_of
+        self._name_of: Callable[[str], str] = lambda inst: name_of(step_id(inst))  # #349
         self._cached: list[tuple[Hierarchy, _Tops]] = []
 
     def _lookup(self) -> tuple[Hierarchy, _Tops]:
@@ -2176,23 +2378,59 @@ class _SdcChains:
 #: element)``, *via* the instances above it that a ``get_cells`` path names
 #: (outermost first; empty for a leaf name), *element* when the path names
 #: only some elements of an instance array or iterations of a generate loop
-#: (the CONSTRAINS edge's ``via`` / ``element`` attrs, from pass 2).
+#: (the CONSTRAINS edge's ``via`` / ``element`` attrs, from pass 2). An
+#: instance the path names some elements of is a keyed id
+#: (:func:`keyed_id`, #349) in *via* or as the instance id.
 CellObject = tuple[str, tuple[str, ...], bool]
+
+
+def _keyed_chain(chain: list[str], attrs: Mapping[str, Any]) -> list[str]:
+    """*chain* (the instances an edge's path names, outermost first) with
+    each instance the path names some elements of keyed by them (#349:
+    the edge's ``selects``, one per instance, ``[key, label, count]`` or
+    ``null``)."""
+    selects = attrs.get("selects") or ()
+    if len(selects) != len(chain):
+        return chain
+    pairs = zip(chain, selects, strict=True)
+    return [keyed_id(inst, str(sel[0])) if sel else inst for inst, sel in pairs]
+
+
+def select_elements(chain: list[str], attrs: Mapping[str, Any]) -> list[ElementSelect]:
+    """The :data:`ElementSelect` of each element an edge's path names
+    (#349, :attr:`SdcPaths.elements`): *chain* the instances it names,
+    outermost first."""
+    selects = attrs.get("selects") or ()
+    if len(selects) != len(chain):
+        return []
+    return [
+        (inst, str(sel[0]), str(sel[1]), tuple((int(lo), int(hi)) for lo, hi in sel[2]))
+        for inst, sel in zip(chain, selects, strict=True)
+        if sel
+    ]
+
+
+def cell_chain(target: str, attrs: Mapping[str, Any]) -> list[str]:
+    """The instances a CONSTRAINS edge to the INSTANCE *target* names,
+    outermost first: its ``via`` and *target* (#343)."""
+    return [*(str(v) for v in attrs.get("via") or ()), target]
 
 
 def cell_object(target: str, attrs: Mapping[str, Any]) -> CellObject:
     """The :data:`CellObject` of a CONSTRAINS edge to the INSTANCE *target*
-    with edge *attrs* (#343)."""
-    return (target, tuple(str(v) for v in attrs.get("via") or ()), bool(attrs.get("element")))
+    with edge *attrs* (#343), its element instances keyed (#349)."""
+    chain = _keyed_chain(cell_chain(target, attrs), attrs)
+    return (chain[-1], tuple(chain[:-1]), bool(attrs.get("element")))
 
 
 def register_via(attrs: Mapping[str, Any]) -> tuple[str, ...]:
     """The instance chain a CONSTRAINS edge's *attrs* name a register net
     through (#350): its ``via``, outermost first, down to the instance whose
-    unit declares the net; empty for one read by name (#316)."""
+    unit declares the net; empty for one read by name (#316). An instance
+    the path names some elements of is keyed (#349)."""
     if attrs.get("query") != REGISTER_QUERY:
         return ()
-    return tuple(str(v) for v in attrs.get("via") or ())
+    return tuple(_keyed_chain([str(v) for v in attrs.get("via") or ()], attrs))
 
 
 def register_via_pattern(pattern: str, via: tuple[str, ...], name_of: Callable[[str], str]) -> str:
@@ -2204,7 +2442,7 @@ def register_via_pattern(pattern: str, via: tuple[str, ...], name_of: Callable[[
         return pattern
     parts = pattern.split("/")
     cell = parts[-1] if register_cell(parts[-1]) is not None else "/".join(parts[-2:])
-    return "/".join([*(name_of(inst) for inst in via), cell])
+    return "/".join([*(name_of(step_id(inst)) for inst in via), cell])
 
 
 def cell_object_path(pattern: str, obj: CellObject, name_of: Callable[[str], str]) -> str:
@@ -2216,13 +2454,24 @@ def cell_object_path(pattern: str, obj: CellObject, name_of: Callable[[str], str
     target, via, part = obj
     if not via and not part:
         return pattern
-    return "/".join(name_of(inst) for inst in (*via, target))
+    return "/".join(name_of(step_id(inst)) for inst in (*via, target))
+
+
+def _ends_with(chain: InstancePath, steps: tuple[str, ...]) -> bool:
+    """*chain* (top down) ends with the instances or keyed elements *steps*
+    (:func:`step_is`, #349)."""
+    n = len(steps)
+    return len(chain) >= n and all(map(step_is, chain[len(chain) - n :], steps))
 
 
 def _passes(chain: InstancePath, inst: str, via: tuple[str, ...]) -> bool:
-    """*chain* (top down) passes *inst* right below the instances *via*."""
-    n = len(via)
-    return any(here == inst and k >= n and chain[k - n : k] == via for k, here in enumerate(chain))
+    """*chain* (top down) passes *inst* right below the instances *via*
+    (each an instance or a keyed element, #349)."""
+    base = step_id(inst)
+    return any(
+        step_id(here) == base and _ends_with(chain[: k + 1], (*via, inst))
+        for k, here in enumerate(chain)
+    )
 
 
 class SdcObjects(_SdcChains):
@@ -2281,15 +2530,17 @@ class SdcObjects(_SdcChains):
         are past :data:`MAX_SDC_CHAINS`. An instance named by a path
         (:data:`CellObject`, #343) is passed only on the chains that reach
         it through its ``via`` instances; one named as an element of an
-        array or loop makes its processes *maybe* at best. Memoised; shared
-        by both builders."""
+        array or loop is passed only through that element's step where the
+        analysis splits it (#349, :meth:`decided`), and makes its processes
+        *maybe* at best where it does not. Memoised; shared by both
+        builders."""
         insts = frozenset(i if isinstance(i, tuple) else (i, (), False) for i in instances)
         if insts in self._processes:
             return self._processes[insts]
         h, _tops = self._lookup()
         found: set[str] = set()
         seen: set[str] = set()
-        todo = sorted({inst for inst, _via, _part in insts})
+        todo = sorted({step_id(inst) for inst, _via, _part in insts})
         while todo:
             inst = todo.pop()
             if inst in seen:
@@ -2346,12 +2597,25 @@ class SdcObjects(_SdcChains):
         through one, :data:`UNDECIDED` when, in one elaboration, only some
         do or it is under an element object (#343), :data:`NO_MATCH` when
         none does."""
-        whole = [(inst, via) for inst, via, part in objs if not part]
-        state = self._inside_of(pid, whole) if whole else NO_MATCH
-        part = [(inst, via) for inst, via, part in objs if part]
+        exact = [(inst, via) for inst, via, part in objs if not part or self.decided(inst, *via)]
+        state = self._inside_of(pid, exact) if exact else NO_MATCH
+        part = [
+            (step_id(inst), tuple(map(step_id, via)))
+            for inst, via, part in objs
+            if part and not self.decided(inst, *via)
+        ]
         if state != MATCH and part and self._inside_of(pid, part) != NO_MATCH:
             return UNDECIDED
         return state
+
+    def decided(self, *chain: str) -> bool:
+        """Whether every keyed element (:func:`keyed_id`) among the instances
+        *chain* has its own step in the analysis (#349), so an object naming
+        them is matched exactly; False when none is keyed (an element object
+        whose keys pass 2 did not record) or one is not split."""
+        keyed = [inst for inst in chain if ELEM_SEP in inst]
+        ctx = self._view.contexts
+        return bool(keyed) and ctx is not None and all(map(ctx.has_element, keyed))
 
     def _inside_of(self, pid: str, objs: list[tuple[str, tuple[str, ...]]]) -> int:
         """:meth:`_inside` for ``(instance, via)`` objects, as one set."""
@@ -2396,6 +2660,8 @@ class SdcObjects(_SdcChains):
         unit declares *target*) names the copies whose instance chain ends
         with *via*, in place of reading the path's names."""
         view = self._view
+        if not self.decided(*via):
+            via = tuple(map(step_id, via))  # an element not split (#349)
         path = list(via) if via else object_path(query, pattern)
         kept = self._kept(target, path, bool(via))
         if kept is None:
@@ -2408,6 +2674,22 @@ class SdcObjects(_SdcChains):
                     return set()  # two copies in one elaboration: which one?
                 seen |= held
         return {view.find(copy) for copy, _held in kept}
+
+    def element_exact(self, target: str, via: tuple[str, ...]) -> bool:
+        """Whether a register name bound through the instance chain *via*
+        with keyed elements (#350, #349) names its element's flops exactly:
+        the elements are split (:meth:`decided`) and the copies of *target*
+        it keeps share no alias-root with another copy. An array's or a
+        loop's elements bound to one net (``.q(q)``, ``.q(q[i])``) share
+        it, so the object stays undecided."""
+        if not self.decided(*via):
+            return False
+        kept = {copy for copy, _held in self._kept(target, list(via), True) or []}
+        find = self._view.find
+        named = {find(copy) for copy in kept}
+        return bool(kept) and not any(
+            find(copy) in named for copy in self._copies(target) if copy not in kept
+        )
 
     def tied(self, target: str, query: str, pattern: str) -> list[str]:
         """The ids a ``set_case_analysis`` object ties (#296): the copies of
@@ -2457,7 +2739,7 @@ class SdcObjects(_SdcChains):
             hit: frozenset[str] = frozenset()
             miss: frozenset[str] = frozenset()
             for insts in chains:
-                named = insts[-len(path) :] == tuple(path) if ids else self._named(insts, path)
+                named = _ends_with(insts, tuple(path)) if ids else self._named(insts, path)
                 if named:
                     hit |= self._tops_of(insts, unit)
                 else:
@@ -2589,11 +2871,13 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
         inactive = graph_sdc_inactive(g)
     g = sdc_active(g, inactive)
     objects: list[tuple[str, str, str]] = []
+    elements: list[ElementSelect] = []
     for src, target, data in _edges(g, EdgeKind.CONSTRAINS):
         kind = g.nodes[target]["kind"]
         attrs = data["attrs"]
         if kind is NodeKind.INSTANCE:
             if is_false_path(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
+                elements += select_elements(cell_chain(target, attrs), attrs)  # #349
                 path = cell_object_path(
                     str(attrs.get("pattern", "")),
                     cell_object(target, attrs),
@@ -2604,6 +2888,8 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
         if kind not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
         if expands_for(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
+            if is_false_path(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
+                elements += register_elements(attrs)  # #349
             pattern = register_via_pattern(
                 str(attrs.get("pattern", "")),
                 register_via(attrs),
@@ -2621,7 +2907,15 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
         (net, BLACK_BOX_QUERY, pattern)
         for _tc, pattern, net in graph_black_box_constraint_objects(g, black_box)
     )
-    return sdc_paths(objects, lambda n: str(g.nodes[n]["name"]))
+    return sdc_paths(objects, lambda n: str(g.nodes[n]["name"]), elements)
+
+
+def register_elements(attrs: Mapping[str, Any]) -> list[ElementSelect]:
+    """:func:`select_elements` of a register name's CONSTRAINS edge *attrs*
+    bound through an instance chain (#350, #349)."""
+    if attrs.get("query") != REGISTER_QUERY:
+        return []
+    return select_elements([str(v) for v in attrs.get("via") or ()], attrs)
 
 
 def is_false_path(kind: NodeKind, attrs: Mapping[str, Any]) -> bool:
@@ -2643,11 +2937,15 @@ def expands_for(kind: NodeKind, attrs: Mapping[str, Any]) -> bool:
 
 
 def sdc_paths(
-    objects: Iterable[tuple[str, str, str]], name_of: Callable[[str], str]
+    objects: Iterable[tuple[str, str, str]],
+    name_of: Callable[[str], str],
+    elements: Iterable[ElementSelect] = (),
 ) -> SdcPaths | None:
-    """The :class:`SdcPaths` of *objects* that have an instance path, or ``None``."""
+    """The :class:`SdcPaths` of *objects* that have an instance path, and
+    of the *elements* named (#349), or ``None``."""
     kept = tuple(sorted({obj for obj in objects if object_path(obj[1], obj[2])}))
-    return SdcPaths(kept, name_of) if kept else None
+    named = tuple(sorted(set(elements)))
+    return SdcPaths(kept, name_of, named) if kept or named else None
 
 
 def _clock_objects(g: nx.MultiDiGraph) -> list[tuple[str, str, str]]:
@@ -4236,8 +4534,8 @@ def _declared_safe_crossings(
                     found.append((role, pattern, roots, False))
                     if query == REGISTER_QUERY:
                         registers.add((role, pattern))  # #316
-                        if data["attrs"].get("element"):
-                            elements.add((role, pattern))  # #350
+                        if data["attrs"].get("element") and not objects.element_exact(tgt, via):
+                            elements.add((role, pattern))  # #350, #349
                     elif query == "ports":
                         ports.add((role, pattern))  # #324
             for pattern, net in box_objects.get(tc_id, ()):
@@ -6783,7 +7081,7 @@ def same_clock_roots(view: AliasView, net: SameClockNet, name_of: Callable[[str]
         ctx = ctx_path(copy)
         if ctx is not None and path:
             n = min(len(ctx), len(path))
-            names = [name_of(inst) for inst in ctx[len(ctx) - n :]]
+            names = [name_of(step_id(inst)) for inst in ctx[len(ctx) - n :]]
             if not all(map(fnmatch.fnmatchcase, names, path[len(path) - n :])):
                 continue
         out.add(view.find(copy))
