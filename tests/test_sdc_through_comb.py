@@ -48,8 +48,9 @@ def _undecided_line(lines: str) -> str:
     return (
         f"c.sdc: {count} set_false_path command(s) the graph cannot match to a crossing "
         f"(line {lines}): a -from or -to net is one of several nets its register process "
-        "drives, or a -through net is on only some of the combinational paths into the "
-        "crossing net, so the crossings they may waive stay listed"
+        "drives, a -through net is on only some of the combinational paths into the "
+        "crossing net, or an instance object is a -through one or stands for flops it cannot "
+        "tell from those of other instances, so the crossings they may waive stay listed"
     )
 
 

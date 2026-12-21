@@ -215,11 +215,15 @@ def test_query_cdc_notes_name_the_command(tmp_path: Path, fixtures_dir: Path) ->
 
 
 def test_false_path_misses_skips_clocks_cells_and_said_ports() -> None:
-    """Only net objects are checked; a ``sdc_port`` decl is skipped."""
+    """Only net objects are checked, and instances (#329); a ``sdc_port``
+    decl is skipped."""
 
     class _Objects:
         def roots(self, net: str, _query: str, _pattern: str) -> set[str]:
             return {net} if net != "dead" else set()
+
+        def processes(self, _insts: set[str]) -> tuple[frozenset[str], frozenset[str]]:
+            return frozenset({"proc:u"}), frozenset()
 
     rows = [
         (
@@ -237,14 +241,25 @@ def test_false_path_misses_skips_clocks_cells_and_said_ports() -> None:
         ("fp", "pins", "dead", "dead", clocks.NodeKind.SIGNAL),
     ]
     objects = _Objects()
-    misses = clocks.false_path_misses(rows, edges, objects)  # type: ignore[arg-type]
+    flops = {"proc:u"}
+    misses = clocks.false_path_misses(rows, edges, objects, clocked=flops)  # type: ignore[arg-type]
     assert misses == [
         ("set_false_path", "dead", "c.sdc", 1),
         ("set_false_path", "gone", "c.sdc", 1),
     ]
     skip = {("set_false_path", "dead", "c.sdc", 1)}
-    assert clocks.false_path_misses(rows, edges, objects, skip=skip) == [  # type: ignore[arg-type]
-        ("set_false_path", "gone", "c.sdc", 1)
+    assert clocks.false_path_misses(
+        rows,
+        edges,
+        objects,  # type: ignore[arg-type]
+        skip=skip,
+        clocked=flops,
+    ) == [("set_false_path", "gone", "c.sdc", 1)]
+    # An instance with no clocked process under it waives nothing (#329).
+    assert clocks.false_path_misses(rows, edges, objects) == [  # type: ignore[arg-type]
+        ("get_cells", "cell", "c.sdc", 1),
+        ("set_false_path", "dead", "c.sdc", 1),
+        ("set_false_path", "gone", "c.sdc", 1),
     ]
 
 

@@ -220,26 +220,39 @@ def test_hier_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("obj", "listed"),
+    ("obj", "listed", "said"),
     [
-        ("w_reg", [("w", "ca", "cb")]),
+        # #329: the instance w_reg holds no flop, so it is said (before #329
+        # an instance object was not checked, #281).
+        (
+            "w_reg",
+            [("w", "ca", "cb")],
+            [
+                "SDC set_false_path object 'w_reg' (c.sdc:4) names an instance with no "
+                "flop; it waives nothing"
+            ],
+        ),
         # #328: the instance w_reg is not an array, so w_reg[0] names no
         # element of it: it is the register w (before #328 it was said as
         # matching no net). An array's element still wins, see
         # tests/test_sdc_register_forms.py.
-        ("{w_reg[0]}", []),
+        ("{w_reg[0]}", [], []),
     ],
 )
 def test_an_instance_of_that_name_wins(
-    tmp_path: Path, fixtures_dir: Path, obj: str, listed: list[tuple[str, str, str]]
+    tmp_path: Path,
+    fixtures_dir: Path,
+    obj: str,
+    listed: list[tuple[str, str, str]],
+    said: list[str],
 ) -> None:
     """The cell w_reg is an instance: the object names it, not the flop w,
-    so the w crossing stays listed (a cell object is not checked, #281)."""
+    so the w crossing stays listed."""
     payload, warnings = _built(
         tmp_path, fixtures_dir, "exact.sv", f"set_false_path -from [get_cells {obj}]\n"
     )
     assert _listed(payload) == listed
-    assert warnings == []
+    assert warnings == said
 
 
 def test_an_instance_pin_wins(tmp_path: Path, fixtures_dir: Path) -> None:

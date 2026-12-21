@@ -252,8 +252,9 @@ def test_through_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
         # w_reg is no array: w_reg[0] is the register w.
         ("{w_reg[0]}", [_V], []),
         ("{w_reg[*]}", [_V], []),
-        # The instance itself wins, as before (#316).
-        ("w_reg", [_V, _W], []),
+        # The instance itself wins, as before (#316); it holds no flop, so
+        # it is said (#329).
+        ("w_reg", [_V, _W], ["w_reg"]),
         # v_reg[1:0] is an array: its elements are cells, not the flop v.
         ("{v_reg[0]}", [_V, _W], ["v_reg[0]"]),
         ("{v_reg[1]}", [_V, _W], ["v_reg[1]"]),
@@ -285,7 +286,11 @@ def test_bit_select_beside_an_instance(
     sdc = f"set_false_path -from [get_cells {obj}]\n" if obj else ""
     payload, warnings = _built(tmp_path, fixtures_dir, "inst.sv", sdc)
     assert _listed(payload) == sorted(listed)
-    assert warnings == [_said(n) for n in said]
+    no_flop = "names an instance with no flop; it waives nothing"
+    assert warnings == [
+        _said(n).replace("matches no net; it waives nothing", no_flop) if n == obj else _said(n)
+        for n in said
+    ]
 
 
 def test_bit_select_pin_beside_an_instance(tmp_path: Path, fixtures_dir: Path) -> None:
