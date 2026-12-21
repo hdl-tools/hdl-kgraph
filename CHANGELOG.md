@@ -792,6 +792,17 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A lone dropped `get_ports` match no longer drops a same-name `get_nets`
+  object in the same `[list ...]` (#368).** When a single-option
+  `set_false_path -from` or `-through` dropped a top-level output port
+  (#347, #348), `drop_port_nets` subtracted that port's net from every
+  match with the same `(role, pattern)`, including a `get_nets` object of
+  the same name in `[list [get_ports qb] [get_nets qb]]`. The subtraction
+  now applies only to `get_ports` matches, so non-port objects
+  (`get_nets`, `get_pins`, registers) keep their own nets while the
+  misdirected port match is still noted, matching the joint form (#348).
+  CDC and RDC, NetworkX and SQL, `update` equals `build`.
+
 - **A `set_false_path` object naming one element of an instance array or
   generate loop waives that element (#349).** Since #343 a `get_cells`
   path naming one element (`{u_arr[1]}`, `gen_blk[0].u_sync`, its VHDL

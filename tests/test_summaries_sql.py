@@ -308,6 +308,9 @@ _FIXTURE_SETS = [
     # noted, a -through input port is read as its net. CDC and RDC.
     ["sdc_port_direction/ports.sv", "sdc_port_direction/through.sdc"],
     ["sdc_port_direction/rdc.sv", "sdc_port_direction/rthrough.sdc"],
+    # #368: a lone dropped get_ports match in [list ...] keeps a same-name
+    # get_nets object in the same option.
+    ["sdc_port_direction/ports.sv", "sdc_port_direction/lone_list.sdc"],
     # #327: a -through net on the combinational path between the launching
     # flop and the crossing net: waived, undecided on a reconvergent path,
     # inside an instance, and a reset tree (RDC).

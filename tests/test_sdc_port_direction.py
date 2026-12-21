@@ -212,6 +212,11 @@ _PD = "sdc_port_direction"
         # Unchanged: a lone -through net, and a lone -through input port.
         ("-through [get_nets qb]", [_AB], []),
         ("-through [get_ports d]", _ALL, []),
+        # #368: a lone dropped get_ports match in [list ...] must not drop a
+        # same-name get_nets object in the same option.
+        ("-from [get_nets qb]", [_AB], []),
+        ("-from [list [get_ports qb] [get_nets qb]]", [_AB], [(_PD, "qb", "from")]),
+        ("-through [list [get_ports qb] [get_nets qb]]", [_AB], [(_PD, "qb", "through")]),
     ],
     ids=[
         "none",
@@ -259,6 +264,9 @@ _PD = "sdc_port_direction"
         "lone-through-output-half",
         "lone-through-net",
         "lone-through-input",
+        "lone-from-net",
+        "lone-from-output-or-net",
+        "lone-through-output-or-net",
     ],
 )
 def test_port_direction_cdc(
@@ -317,6 +325,29 @@ def test_through_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     ]
 
 
+def test_lone_list_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
+    # #368: a lone dropped get_ports match in [list ...] leaves a same-name
+    # get_nets object intact, waiving qb -> y while still noting the
+    # misdirected port matches.
+    payload, warnings = _built(tmp_path, fixtures_dir, "ports.sv", "", "lone_list.sdc")
+    assert _listed(payload) == [_AB]
+    assert payload["unmatched_names"] == [
+        {"source": _PD, "name": "qb", "file": "c.sdc", "line": 5, "role": "from"},
+        {"source": _PD, "name": "qb", "file": "c.sdc", "line": 6, "role": "through"},
+    ]
+    assert warnings == [_warning("from", "qb", 5), _warning("through", "qb", 6)]
+
+
+def test_lone_two_commands_unchanged(tmp_path: Path, fixtures_dir: Path) -> None:
+    # #368 boundary: separate get_ports and get_nets commands waive qb -> y
+    # and note the port match.
+    sdc = "set_false_path -from [get_ports qb]\nset_false_path -from [get_nets qb]\n"
+    payload, warnings = _built(tmp_path, fixtures_dir, "ports.sv", sdc)
+    assert _listed(payload) == [_AB]
+    assert _said(payload) == [(_PD, "qb", "from")]
+    assert warnings == [_warning("from", "qb", 3)]
+
+
 _RB = [("ca", "cb")]
 
 
@@ -338,6 +369,9 @@ _RB = [("ca", "cb")]
         ("-through [get_ports r]", _RB, [(_PD, "r", "through")]),
         # Unchanged: the net r.
         ("-through [get_nets r] -to [get_cells qb_reg]", [], []),
+        # #368: lone [list [get_ports r] [get_nets r]] still waives RDC via the net.
+        ("-from [list [get_ports r] [get_nets r]]", [], [(_PD, "r", "from")]),
+        ("-through [list [get_ports r] [get_nets r]]", [], [(_PD, "r", "through")]),
     ],
     ids=[
         "none",
@@ -349,6 +383,8 @@ _RB = [("ca", "cb")]
         "through-output-to-cell",
         "lone-through-output",
         "through-net-to-cell",
+        "lone-from-output-or-net",
+        "lone-through-output-or-net",
     ],
 )
 def test_port_direction_rdc(
@@ -479,6 +515,16 @@ def _ids(payload: dict[str, Any]) -> list[str]:
             [],
             [],
         ),
+        # #368: a lone [list [get_ports qb] [get_nets qb]] keeps get_nets qb
+        # (waiving htop.qb -> y and side.qb -> z), while still noting the
+        # misdirected top-level port match.
+        (
+            "-from [list [get_ports qb] [get_nets qb]]",
+            (),
+            ["port:side.i", "port:side.i"],
+            [(_PD, "qb", "from")],
+            [_warning("from", "qb")],
+        ),
     ],
     ids=[
         "none",
@@ -489,6 +535,7 @@ def _ids(payload: dict[str, Any]) -> list[str]:
         "through-output-to-clock",
         "sub-module-only",
         "pin",
+        "lone-from-output-or-net",
     ],
 )
 def test_lone_port_hierarchy(
