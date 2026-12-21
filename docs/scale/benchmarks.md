@@ -2821,6 +2821,34 @@ Per task, median of 4 repetitions:
   3 · 3 against 1 · 1). Clock-domains row 19 785 · 18 940 graph tokens
   (main 20 173 · 19 308).
 
+  **A `-through` output port waives nothing (#348).** Same build and
+  benchmark, "main" 0e1ed76. The sky130 SDC names no `-through` port, so
+  all four `clock_domains` payloads (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191 / 312 ·
+  771 / 212 suspects / unsynchronized without the SDC, 463 / 288 · 295 /
+  196 with it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84;
+  `rdc_count` 15 · 15 (34 suppressed with the SDC); `unmatched_name_count`
+  3 · 3 with the SDC; clock-domains row 19 496 · 18 649 graph tokens
+  without the SDC, 30 563 · 29 501 with it (grep 22 160). `ext_irq`,
+  `timer_irq` and `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as on
+  main.
+
+  To exercise the reading, the #347 scratch copy's two lines are read with
+  `-through` in place of `-from` (no defines): `set_false_path -through
+  [get_ports apb_paddr_o]` and `set_false_path -through [get_ports
+  {spi_sclk_o pwm_o}]`. Main waives the crossings on all three nets
+  (1 188 / 309, groups 250 / 112, 3 suppressed) and says only the
+  `sdc_port` entry for `apb_paddr_o`. The branch still waives
+  `apb_paddr_o` (a sub-module port: the #271 net reading) and lists `pwm_o`
+  and `spi_sclk_o` again, launched on `u_soc.core_clk` and captured on
+  `clk_sys_i` in `nexys_video_top`, both `logic_before_sync`: real
+  crossings, which a timing tool times through the nets, not the output
+  ports (1 190 / 311, groups 252 / 114, 1 suppressed, `rdc_count` 15). It
+  adds a `sdc_port_direction` entry with `role: "through"` for each
+  (`unmatched_name_count` 3 against 1). Clock-domains row 19 786 graph
+  tokens (main 20 173).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

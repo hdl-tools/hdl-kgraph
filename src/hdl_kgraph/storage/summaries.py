@@ -1057,8 +1057,8 @@ def _declared_safe_crossings(
     both checks, transitions and edges (#305). The SDC facts whose
     guard fails (*inactive*, #283) are not read, nor the ``get_ports``
     matches in *drop* (#294), nor the misdirected ones of a joint option,
-    nor a lone ``-from`` output port in *top*
-    (:func:`hdl_kgraph.graph.clocks.port_direction_state`, #342, #347). A
+    nor a lone ``-from`` or ``-through`` output port in *top*
+    (:func:`hdl_kgraph.graph.clocks.port_direction_state`, #342, #347, #348). A
     ``get_clocks -include_generated_clocks`` object also names the clocks
     generated from its clocks (#311).
     *uncovered*, when given, collects the half false paths no other
@@ -1147,6 +1147,9 @@ def _declared_safe_crossings(
                         if state == clocks.PORT_DROPPED:
                             lost[obj] |= obj_roots
                             continue
+                        # This match names no net, but a net of the same
+                        # name in the option still does (#348).
+                        obj_roots = frozenset()
                     found.append((*obj, obj_roots, False))
                     if query == clocks.REGISTER_QUERY:
                         registers.add(obj)  # #316

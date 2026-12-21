@@ -82,7 +82,7 @@ matched, take their place in this order too (#322):
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
 | `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object or a register name under one element of an array or loop it cannot match (#329, #343, #350) | `name`, `file`, `line` |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
-| `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port | `file`, `line`, `role` (`from` / `to`) |
+| `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port, and since #348 a `-through` object that matches an output port (no flop-to-flop path passes through it): with other options any output port, alone a top-level one | `file`, `line`, `role` (`from` / `through` / `to`) |
 
 A bare name that matches nets only outside the top-level units also
 carries `declared_in`. See [names that match no net](#unmatched-names) and
@@ -97,8 +97,9 @@ it absent are not read: ...`, and `note: generated clock's master is
 not known, so -include_generated_clocks does not add it: cdiv (c.sdc:3;
 its -source objects carry no clock).`, whose reason is the build
 warning's, and since #342 `note: set_false_path get_ports object of the
-wrong direction (a -from output port or a -to input port), so that match
-waives nothing: qb (-from, c.sdc:3).` Every one of these decisions is made when the
+wrong direction (a -from or -through output port or a -to input port), so
+that match waives nothing: qb (-from, c.sdc:3).` (the `-through` output
+port since #348) Every one of these decisions is made when the
 summaries are computed, so `update` gives what `build` gives after an HDL
 or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc)).
 
@@ -197,12 +198,26 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   matches an input port, which is no path endpoint; ...`). The other
   objects of the command still match: `-from [list [get_clocks b]
   [get_ports qb]] -to [get_clocks a]` waives the crossings launched on
-  `b`. Inout ports, ports of no known direction and `-through` ports are
-  read as before. Alone too, a `-from [get_ports qb]` (or a bare `-from
+  `b`. Inout ports and ports of no known direction are read as before.
+  No path between two flops passes through an output port either (#348):
+  a path through it ends there, and a timing tool times `qb_reg/Q ->
+  y_reg/D` through the net, not the port object. So `-through [get_ports
+  qb] -to [get_pins y_reg/D]` (or `-from [get_clocks b] -through
+  [get_ports qb] -to [get_clocks a]`) waives no crossing launched by the
+  flop that drives `qb`, even though `y` reads `qb` inside the design;
+  name the net or the pin instead (`-through [get_nets qb]`, `-through
+  [get_pins qb_reg/Q]`). The match is said like a `-from` one, with `role:
+  "through"` and a warning that reads `SDC set_false_path -through object
+  'qb' (c.sdc:3) matches an output port, through which no path between two
+  flops passes; as in a timing tool, that match waives nothing`. Only the
+  port match is left out of its option: `-through [list [get_ports qb]
+  [get_nets qb]]` still waives through the net (and so does the `-from`
+  twin, which #342 read as one object). A `-through` input or inout port
+  keeps the net reading. Alone too, a `-from [get_ports qb]` (or a bare `-from
   qb`) whose match is a top-level output port, of a configured `[build]
   top` or a unit nothing instantiates, waives nothing and is said the same
   way (#347): the crossings launched by the flop that drives `qb` stay
-  listed. A sub-module port that carries that port (bound to it by name,
+  listed. A lone `-through [get_ports qb]` is read the same way (#348). A sub-module port that carries that port (bound to it by name,
   `sub u_b(.qb(qb))`, as #294 counts it) waives nothing either, in any
   instance, and no other match of the object waives them through the net
   it shares with that port. Every other sub-module match keeps the

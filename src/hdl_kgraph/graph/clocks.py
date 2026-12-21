@@ -3272,10 +3272,14 @@ FalsePathObject = tuple[str, str, frozenset[str], bool]
 
 #: The port directions a ``set_false_path`` ``get_ports`` object cannot have
 #: in each role (#342): an output port is no path startpoint (``-from``), an
-#: input port no path endpoint (``-to``). Inout ports, ports of no known
-#: direction and ``-through`` ports are read as before.
+#: input port no path endpoint (``-to``), and no path between two flops of
+#: the design passes through an output port (``-through``, #348): a path
+#: through it ends there, and the flop-to-flop path past it is timed through
+#: the net, not the port object. Inout ports, ports of no known direction and
+#: ``-through`` input ports are read as before (as their nets).
 MISDIRECTED_PORTS: Mapping[str, frozenset[str]] = {
     "from": frozenset({"output", "out", "buffer"}),
+    "through": frozenset({"output", "out", "buffer"}),
     "to": frozenset({"input", "in"}),
 }
 
@@ -3287,6 +3291,10 @@ PORT_DIRECTION_MISS: Mapping[str, str] = {
         "matches an output port, which is no path startpoint; "
         "as in a timing tool, that match waives nothing"
     ),
+    "through": (
+        "matches an output port, through which no path between two flops "
+        "passes; as in a timing tool, that match waives nothing"
+    ),
     "to": (
         "matches an input port, which is no path endpoint; "
         "as in a timing tool, that match waives nothing"
@@ -3296,8 +3304,9 @@ PORT_DIRECTION_MISS: Mapping[str, str] = {
 
 def misdirected_port(role: str, direction: object) -> bool:
     """True when a ``get_ports`` match with *direction* names no valid
-    startpoint (``-from``) or endpoint (``-to``) in *role* (#342): a timing
-    tool warns and ignores it, so it names no net. Shared by both builders."""
+    startpoint (``-from``), endpoint (``-to``) or flop-to-flop path point
+    (``-through`` output port, #348) in *role* (#342): a timing tool warns
+    and ignores it, so it names no net. Shared by both builders."""
     return str(direction or "").lower() in MISDIRECTED_PORTS.get(role, frozenset())
 
 
@@ -3305,6 +3314,11 @@ def misdirected_port(role: str, direction: object) -> bool:
 #: #347): read as before, noted (a joint option leaves its object out,
 #: :meth:`FalsePaths.add`), or noted and dropped (it names no net).
 PORT_KEPT, PORT_NOTED, PORT_DROPPED = 0, 1, 2
+
+
+#: The roles in which a lone misdirected top-level port is dropped
+#: (:func:`port_direction_state`, #347, #348).
+_DROPPED_ROLES = frozenset({"from", "through"})
 
 
 def port_direction_state(
@@ -3317,10 +3331,11 @@ def port_direction_state(
     """How the ``get_ports`` *match* ``(constraint id, pattern, PORT id)``
     with *direction* in *role* is read: with other options (*joint*), a match of the wrong
     direction (:func:`misdirected_port`) is :data:`PORT_NOTED` (#342).
-    Alone, a ``-from`` output port is :data:`PORT_DROPPED` when it is a
-    top-level port, or a sub-module port bound to one (in *top*,
-    :class:`TopPorts`, #347): as in a timing tool, it names no startpoint,
-    so it waives nothing (not the crossings launched by the flop that drives
+    Alone, a ``-from`` or ``-through`` (#348) output port is
+    :data:`PORT_DROPPED` when it is a top-level port, or a sub-module port
+    bound to one (in *top*, :class:`TopPorts`, #347): as in a timing tool,
+    it names no startpoint, and no flop-to-flop path passes through it, so
+    it waives nothing (not the crossings launched by the flop that drives
     it). Any other sub-module port keeps the
     block-level reading of its net (#271, #294), less the dropped ports'
     nets (:func:`drop_port_nets`), and so does a lone ``-to`` input port:
@@ -3331,7 +3346,7 @@ def port_direction_state(
         return PORT_KEPT
     if joint:
         return PORT_NOTED
-    return PORT_DROPPED if role == "from" and match in top else PORT_KEPT
+    return PORT_DROPPED if role in _DROPPED_ROLES and match in top else PORT_KEPT
 
 
 #: How one option of a false path, or the whole command, meets a crossing
@@ -3911,10 +3926,13 @@ class FalsePaths:
         objects in *misdirected* match a ``get_ports`` port of the wrong
         direction (:func:`misdirected_port`, #342): with other options, a
         ``-from`` output port names no launch (not the flop that drives it),
-        so it is left out of its option like a ``-to`` port, and both are
-        noted (:attr:`misdirected`). Alone, a top-level ``-from`` output
-        port is left out of *objects* by the caller and only noted here
-        (:func:`port_direction_state`, #347); a sub-module port, or a
+        and no flop-to-flop path passes through a ``-through`` output port
+        (#348), so the caller passes that match (only that one: not a net
+        of the same name, #348) with no net roots: it matches nothing, and
+        it is noted (:attr:`misdirected`). Alone, a top-level ``-from`` or
+        ``-through`` output port is left out of *objects* by the caller and
+        only noted here (:func:`port_direction_state`, #347, #348); a
+        sub-module port, or a
         ``-to`` input port, waives the crossings on its net, as before
         (#271, #294). The *registers* in *elements* name a register under
         some elements of an array or loop (#350,
@@ -3925,8 +3943,7 @@ class FalsePaths:
         nets = [(role, pat, roots) for role, pat, roots, clock in objs if not clock]
         options = false_path_options(attrs)
         half = half_false_path(attrs)
-        wrong = set(misdirected)
-        self.misdirected.update((tc_id, role, pat) for role, pat in sorted(wrong))
+        self.misdirected.update((tc_id, role, pat) for role, pat in sorted(set(misdirected)))
         self.through |= any(role == "through" for role, _p, _r in nets)
         # A -through instance is matched on the crossings' paths too (#340).
         through_cells = {(tc_id, pat) for (role, pat), _procs in inst_objs if role == "through"}
@@ -3976,7 +3993,6 @@ class FalsePaths:
                         if o_role == role
                         and pat in patterns
                         and not (role == "to" and (role, pat) in ports)  # #324
-                        and (role, pat) not in wrong  # #342
                     ),
                 )
                 for role, patterns in options
@@ -4144,9 +4160,9 @@ def _declared_safe_crossings(
     #262). The SDC facts whose guard fails (*inactive*, #283) are not read,
     nor the ``get_ports`` matches in *drop* (``(constraint id, pattern, port
     id)``, :func:`mixed_port_drops`, #294). A ``get_ports`` match of the
-    wrong direction is left out of a joint option, and a lone ``-from``
-    output port too when it is in *top* (:func:`port_direction_state`,
-    #342, #347). A ``get_clocks
+    wrong direction is left out of a joint option, and a lone ``-from`` or
+    ``-through`` output port too when it is in *top*
+    (:func:`port_direction_state`, #342, #347, #348). A ``get_clocks
     -include_generated_clocks`` object also names every clock generated
     from its clocks (#311, :class:`GeneratedClocks`; *sources* are the
     generated clocks' source nets, :func:`generated_source_nets`).
@@ -4233,6 +4249,9 @@ def _declared_safe_crossings(
                         if state == PORT_DROPPED:
                             lost[(role, pattern)] |= roots
                             continue
+                        # This match names no net, but a net of the same
+                        # name in the option still does (#348).
+                        roots = frozenset()
                     found.append((role, pattern, roots, False))
                     if query == REGISTER_QUERY:
                         registers.add((role, pattern))  # #316
