@@ -571,3 +571,20 @@ next summary. The payload gains one value, `query: "cells"`, on a
 `set_false_path` entry of `unmatched_names` (an instance with no flop);
 the key exists since #298. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay
 put.
+
+### Instance paths in false-path objects need no bump (#343)
+
+#343 adds one optional attr in pass 1: `generate` on an SV `INSTANCE`.
+It lists the labels of the generate blocks around the instance in its
+module, outermost first, with `[]` appended for a loop body and `""`
+for an unnamed block (`["gen_blk[]", "g_in"]`). It is present only
+inside a generate block. Pass 2 adds two optional attrs on a
+`CONSTRAINS` edge it binds through a `get_cells` path to an INSTANCE.
+`via` lists the parent instance ids the path names, outermost first,
+present only for a path. `element` is `true` when an index names only
+some elements of an array or iterations of a loop. No table, column or
+IR encoding changes. Pass 2 runs on every link, and SDC refs are always
+re-linked on `update`. An older IR blob lacks `generate`, so a path
+through a generate block matches no instance until the HDL file is
+re-parsed: `update` re-parses what changed, and one `build` refreshes
+the rest. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

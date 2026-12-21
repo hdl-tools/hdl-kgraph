@@ -657,6 +657,13 @@ class _SqlHierarchy:
         return out
 
 
+def _cell_object(dst: str, via: object, element: object) -> clocks.CellObject:
+    """:func:`hdl_kgraph.graph.clocks.cell_object` from the ``via`` (JSON
+    text) and ``element`` an SQL ``json_extract`` read (#343)."""
+    attrs = {"via": json.loads(str(via)) if via else None, "element": bool(element)}
+    return clocks.cell_object(dst, attrs)
+
+
 class _Names:
     """Bounded, cached ``id -> name`` / ``id -> qualified label`` lookups.
 
@@ -1077,17 +1084,18 @@ def _declared_safe_crossings(
             registers: set[tuple[str, str]] = set()
             ports: set[tuple[str, str]] = set()
             wrong: set[tuple[str, str]] = set()
-            cells: dict[tuple[str, str], set[str]] = defaultdict(set)
-            for dst, dkind, role, query, pattern, direction in conn.execute(
+            cells: dict[tuple[str, str], set[clocks.CellObject]] = defaultdict(set)
+            for dst, dkind, role, query, pattern, via, element, direction in conn.execute(
                 "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
                 "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern'), "
+                "json_extract(e.attrs, '$.via'), json_extract(e.attrs, '$.element'), "
                 "json_extract(dn.attrs, '$.direction') "
                 "FROM edges e JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND e.src = ?",
                 (EdgeKind.CONSTRAINS.value, tc_id),
             ):
                 obj = (str(role), str(pattern or ""))
                 if dkind == NodeKind.INSTANCE.value:
-                    cells[obj].add(str(dst))  # #329
+                    cells[obj].add(_cell_object(str(dst), via, element))  # #329, #343
                 elif dkind == NodeKind.CLOCK.value:
                     clock_set = frozenset(id_roots.get(dst, ()))
                     if obj in flagged:
@@ -1489,16 +1497,20 @@ def _sql_sdc_paths(
         attrs = json.loads(src_attrs) if src_attrs else {}
         if clocks.expands_for(NodeKind(kind), attrs):
             objects.append((str(dst), str(query or ""), str(pattern or "")))
-    # The instance objects of the false paths (#329).
-    for src, dst, pattern in conn.execute(
-        "SELECT e.src, e.dst, json_extract(e.attrs, '$.pattern') "
+    # The instance objects of the false paths (#329), by name path (#343).
+    names = _Names(conn)
+    for src, dst, pattern, via, element in conn.execute(
+        "SELECT e.src, e.dst, json_extract(e.attrs, '$.pattern'), "
+        "json_extract(e.attrs, '$.via'), json_extract(e.attrs, '$.element') "
         "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
         "WHERE e.kind = ? AND dn.kind = ? AND sn.kind = ? "
         "AND json_extract(sn.attrs, '$.set_type') = 'false_path'",
         (EdgeKind.CONSTRAINS.value, NodeKind.INSTANCE.value, NodeKind.TIMING_CONSTRAINT.value),
     ):
         if src not in skip:
-            objects.append((str(dst), clocks.INSTANCE_QUERY, str(pattern or "")))
+            obj = _cell_object(str(dst), via, element)
+            path = clocks.cell_object_path(str(pattern or ""), obj, names.name)
+            objects.append((str(dst), clocks.INSTANCE_QUERY, path))
     black_box = _sql_black_box_nets(conn)
     objects.extend(
         (net, clocks.BLACK_BOX_QUERY, pattern)
@@ -1508,7 +1520,7 @@ def _sql_sdc_paths(
         (net, clocks.BLACK_BOX_QUERY, pattern)
         for _tc, pattern, net in _sql_black_box_constraint_objects(conn, black_box, skip)
     )
-    return clocks.sdc_paths(objects, _Names(conn).name)
+    return clocks.sdc_paths(objects, names.name)
 
 
 def _clock_port_refs(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[clocks.PortRef]:

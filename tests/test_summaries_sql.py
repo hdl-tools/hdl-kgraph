@@ -262,6 +262,10 @@ _FIXTURE_SETS = [
     # instantiated twice is expanded for the one named.
     ["sdc_cell_instances/cells.sv", "sdc_cell_instances/cells.sdc"],
     ["sdc_cell_instances/split.sv", "sdc_cell_instances/split.sdc"],
+    # #343: get_cells paths (u_top/u_sync, -hierarchical u_a/u_b/u_sync), an
+    # array element (undecided), a generate loop (gen_blk[*].u_sync), a path
+    # to an instance with no flop and one that matches nothing.
+    ["sdc_cell_paths/paths.sv", "sdc_cell_paths/paths.sdc"],
     # #324: a joint false path's -to get_ports object ends at the port, not
     # at the flop that drives it: it waives no crossing. CDC and RDC, and a
     # block-level port.

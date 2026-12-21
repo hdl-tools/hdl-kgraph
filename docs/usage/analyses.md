@@ -331,9 +331,34 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   purely combinational block, or a black box) is a `set_false_path`
   entry with `query: "cells"`, and the warning `SDC set_false_path object
   'u_comb' (c.sdc:3) names an instance with no flop; it waives nothing`
-  (`query cdc` adds `an instance with no flop`). A hierarchical cell path
-  (`get_cells u_top/u_sync`) is not resolved to an instance by pass 2 and
-  still matches no net.
+  (`query cdc` adds `an instance with no flop`).
+
+  An instance can also be named by a hierarchical cell path or an
+  element (#343): `get_cells u_top/u_sync`, `get_cells -hierarchical
+  u_a/u_b/u_sync`, `get_cells {u_arr[1]}`, `get_cells {u_arr[*]/u_sync}`,
+  and the cells of a generate loop as Vivado names them,
+  `gen_blk[0].u_sync` (or `gen_blk[0]/u_sync`; an unnamed block is
+  `genblk<n>`). When no instance has the name itself, pass 2 reads it
+  as steps: the last is the instance, the steps before it are the
+  generate blocks around it in its module, then its parent instance
+  (which must instantiate that module), and so on up. The first step
+  may sit in any module, since SDC paths are relative to the current
+  design. A glob may stand in any step (`u_*/u_sync`). The path then
+  names that instance only where it is reached through those parents:
+  with `mid u_top (...);` and `outer u_a (...);` (holding `mid u_b`),
+  `-to [get_cells u_top/u_sync]` waives the crossing into
+  `u_top/u_sync`, not the one into `u_a/u_b/u_sync`, because `mid` is
+  analysed per instance path (#279). The analysis does not tell apart
+  the elements of an instance array or the iterations of a generate
+  loop. So `[*]`, or no index at all, names all of them, while an index
+  that names only some (`u_arr[0]`, `gen_blk[1].u_sync`) leaves the
+  crossings listed, and the command is a `sdc_undecided_false_path`
+  entry. A path to an instance with no flop is said as above. A path
+  that matches no instance (a wrong parent, a level skipped, an index
+  out of range or on a non-array, a generate block that is not there)
+  still matches no net. The generate blocks come from the SV parser. A
+  VHDL generate block is not recorded, so a VHDL path names an instance
+  without its generate labels.
   Reset-domain
   crossings follow the same rule: each is
   unsynchronized in its reset domain by construction, so clock groups no

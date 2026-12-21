@@ -814,6 +814,28 @@ the major version, and schema changes ship with a migration.
   and `-from [get_pins qb_reg/Q]` / `get_cells qb_reg`. No schema bump;
   no SoC payload changes.
 
+- **A `set_false_path` `get_cells` path or element names its instance
+  (#343).** Since #329 an instance object stands for the flops under it,
+  but pass 2 bound `get_cells` to an instance by its leaf name only.
+  `get_cells u_top/u_sync`, `-hierarchical u_a/u_b/u_sync`, `{u_arr[0]}`,
+  `{u_arr[*]}`, `u_arr[1]/u_sync` and generate-loop cells
+  (`gen_blk[0].u_sync`, `gen_blk[0]/u_sync`) were said to match no net,
+  and waived nothing. Now pass 2 reads the path. Each step is checked:
+  the parent instances by the module they instantiate, the generate
+  blocks from a new SV `INSTANCE` attr `generate`, and array and loop
+  indexes. The edge records the parent instances (`via`) and whether an
+  index names only some elements (`element`). The path names only the
+  copy it reaches, so with `mid` instantiated as `u_top` and `u_a/u_b`,
+  `-to [get_cells u_top/u_sync]` waives only `u_top`'s crossing
+  (expanded per instance, #279). `[*]` or no index names every element
+  or iteration. One index (`u_arr[0]`, `gen_blk[1].u_sync`) is
+  undecided (`sdc_undecided_false_path`), because the analysis does not
+  tell the elements apart. A path to an instance with no flop is said as
+  in #329, and one that matches nothing still matches no net. An
+  element of a combinational instance array beside a register name
+  (`v_reg[1]`, #328) is now said as an instance with no flop. NetworkX,
+  stored and SQL alike; no schema bump.
+
 - **`query cdc` / `query rdc` notes for SDC guards and generated clocks
   (#330).** An `sdc_guard` or `sdc_generated_clock` entry of
   `unmatched_names` was printed on the generic `note: matches no net, so

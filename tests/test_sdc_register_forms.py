@@ -256,6 +256,8 @@ def test_through_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
         # it is said (#329).
         ("w_reg", [_V, _W], ["w_reg"]),
         # v_reg[1:0] is an array: its elements are cells, not the flop v.
+        # Since #343 pass 2 binds an element to the array's INSTANCE, which
+        # holds no flop, so it is said as such (#329).
         ("{v_reg[0]}", [_V, _W], ["v_reg[0]"]),
         ("{v_reg[1]}", [_V, _W], ["v_reg[1]"]),
         # Out of its range, or one index too many: the register v.
@@ -288,7 +290,9 @@ def test_bit_select_beside_an_instance(
     assert _listed(payload) == sorted(listed)
     no_flop = "names an instance with no flop; it waives nothing"
     assert warnings == [
-        _said(n).replace("matches no net; it waives nothing", no_flop) if n == obj else _said(n)
+        _said(n).replace("matches no net; it waives nothing", no_flop)
+        if n == obj.strip("{}")
+        else _said(n)
         for n in said
     ]
 
@@ -304,7 +308,12 @@ def test_bit_select_pin_beside_an_instance(tmp_path: Path, fixtures_dir: Path) -
 def test_inst_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     payload, warnings = _built(tmp_path, fixtures_dir, "inst.sv", "", "inst.sdc")
     assert _listed(payload) == [_V]
-    assert warnings == [_said("v_reg[1]", 4)]
+    # The element is bound to the array's INSTANCE (#343), which holds no flop.
+    assert warnings == [
+        _said("v_reg[1]", 4).replace(
+            "matches no net; it waives nothing", "names an instance with no flop; it waives nothing"
+        )
+    ]
 
 
 def test_instance_array_attr(tmp_path: Path, fixtures_dir: Path) -> None:
