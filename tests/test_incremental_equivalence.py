@@ -3827,3 +3827,55 @@ def test_incremental_matches_full_guarded_generated_group(
     assert incremental == _clock_summary(tmp_path)
     payload = json.loads(incremental or "{}")
     assert [u["source"] for u in payload["unmatched_names"]] == sources
+
+
+# -- #326: a unique prefix of a get_* query option --------------------------------
+
+
+def _abbrev_shortened(p: Path) -> None:
+    # -in is still a unique prefix of -include_generated_clocks.
+    _replace(p, "c.sdc", "-include ca", "-in ca")
+
+
+def _abbrev_misspelled(p: Path) -> None:
+    # A prefix of no option: the groups are not read, the crossings plain.
+    _replace(p, "c.sdc", "-include ca", "-includes ca")
+
+
+def _abbrev_disambiguated(p: Path) -> None:
+    # -hi names -hierarchical alone: the false path through a_q is read.
+    _replace(p, "c.sdc", "-h a_q", "-hi a_q")
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit", "listed", "declared"),
+    [
+        ("abbrev.sdc", _abbrev_shortened, 2, 2),
+        ("abbrev.sdc", _abbrev_misspelled, 2, 0),
+        ("ambiguous.sdc", _abbrev_disambiguated, 1, 0),
+        ("abbrev.sdc", _edit_unrelated, 2, 2),
+    ],
+    ids=["shortened", "misspelled", "disambiguated", "unrelated"],
+)
+def test_incremental_matches_full_query_option_prefix(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sdc: str,
+    edit: Callable[[Path], None],
+    listed: int,
+    declared: int,
+) -> None:
+    """#326: update == build when a query option's prefix changes what it
+    names (still the option, no option, one option instead of two)."""
+    src = fixtures_dir / "sdc_query_abbrev"
+    shutil.copy(src / "top.sv", tmp_path / "top.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, f"query-option-prefix-{sdc}")
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert payload["cdc_suspect_count"] == listed
+    assert sum(1 for s in payload.get("cdc_suspects", ()) if s.get("declared_async")) == declared

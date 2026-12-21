@@ -207,7 +207,7 @@ def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
         if not inner:
             return []
         kind = _GET_QUERY.get(inner[0])
-        args = _query_args(inner[1:])
+        args = _query_args(inner[0], inner[1:])
         if kind is None or args is None:
             return []
         out: list[tuple[str, str]] = []
@@ -241,22 +241,67 @@ def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
 #: ``get_clocks -include_generated_clocks`` adds the clocks generated from
 #: the named ones: the named clocks are the query's objects, and the
 #: patterns that carry the flag are recorded (:func:`_generated_patterns`,
-#: #311) so the analysis adds the clocks generated from them.
+#: #311) so the analysis adds the clocks generated from them. A unique
+#: prefix of one of them (``-include``, ``-q``) is that flag
+#: (:func:`_canonical_flag`, #326).
 _QUERY_FLAGS = frozenset(
     {"-quiet", "-verbose", "-hierarchical", "-hier", "-nocase", "-include_generated_clocks"}
 )
 
+_COMMON_QUERY_OPTIONS = frozenset(
+    {
+        "-quiet",
+        "-verbose",
+        "-regexp",
+        "-nocase",
+        "-exact",
+        "-filter",
+        "-of_objects",
+        "-match_style",
+    }
+)
+_HIER_QUERY_OPTIONS = _COMMON_QUERY_OPTIONS | {"-hierarchical", "-hsc"}
 
-def _query_args(args: list[str]) -> list[str] | None:
-    """The object patterns of a ``get_*`` query's argument words, without
-    the flags of :data:`_QUERY_FLAGS` (#309); ``None`` when another flag
-    (``-filter``, ``-regexp``, ``-of_objects``...) changes what matches in a
-    way not modelled: the query is then not known."""
+#: Every option of each ``get_*`` query, as Vivado, Synopsys DC/PrimeTime
+#: and OpenSTA document it (#326), modelled (:data:`_QUERY_FLAGS`) or not.
+#: These tools take any unique prefix of an option (``-include`` for
+#: ``-include_generated_clocks``), so a prefix is judged against all of a
+#: query's options: one that two of them share (``get_nets -h``:
+#: ``-hierarchical`` or ``-hsc``) names neither (:func:`_canonical_flag`).
+_QUERY_OPTIONS: dict[str, frozenset[str]] = {
+    "get_ports": _COMMON_QUERY_OPTIONS | {"-scoped_to_current_instance", "-prop_thru_buffers"},
+    "get_pins": _HIER_QUERY_OPTIONS | {"-leaf", "-include_replicated_objects"},
+    "get_nets": _HIER_QUERY_OPTIONS
+    | {"-top_net_of_hierarchical_group", "-segments", "-boundary_type"},
+    "get_cells": _HIER_QUERY_OPTIONS | {"-include_replicated_objects"},
+    "get_clocks": _COMMON_QUERY_OPTIONS | {"-include_generated_clocks"},
+}
+
+
+def _canonical_flag(query: str, word: str) -> str:
+    """The option of the *query* command (``get_clocks``...) that the flag
+    *word* names (#326): itself when it is one, else the one option of
+    :data:`_QUERY_OPTIONS` it is a prefix of (``-include`` →
+    ``-include_generated_clocks``). *word* unchanged when it is the prefix
+    of no option or of several (ambiguous: the tools reject it)."""
+    options = _QUERY_OPTIONS.get(query, frozenset())
+    if word in options or len(word) < 2:
+        return word
+    matches = [option for option in options if option.startswith(word)]
+    return matches[0] if len(matches) == 1 else word
+
+
+def _query_args(query: str, args: list[str]) -> list[str] | None:
+    """The object patterns of a ``get_*`` *query*'s argument words, without
+    the flags of :data:`_QUERY_FLAGS` (#309), or a unique prefix of one
+    (#326); ``None`` when another flag (``-filter``, ``-regexp``,
+    ``-of_objects``, an ambiguous prefix...) changes what matches in a way
+    not modelled: the query is then not known."""
     out: list[str] = []
     for arg in args:
-        if arg in _QUERY_FLAGS:
-            continue
         if arg.startswith("-"):
+            if _canonical_flag(query, arg) in _QUERY_FLAGS:
+                continue
             return None
         out.append(arg)
     return out
@@ -264,14 +309,25 @@ def _query_args(args: list[str]) -> list[str] | None:
 
 def _query_flags(word: str) -> set[str]:
     """The flags of :func:`_query_args` not modelled in the ``get_*``
-    queries of an object word (#309), a brace list's elements included."""
+    queries of an object word (#309), a brace list's elements included,
+    as written (an ambiguous prefix stays a prefix, #326)."""
     word = word.strip()
     if _is_query(word):
         inner = _split_words(word[1:-1])
-        return {a for a in inner[1:] if a.startswith("-") and a not in _QUERY_FLAGS}
+        return {
+            a
+            for a in inner[1:]
+            if a.startswith("-") and _canonical_flag(inner[0], a) not in _QUERY_FLAGS
+        }
     if word.startswith("{") and word.endswith("}") and "[" in word:
         return {f for element in _split_words(word[1:-1]) for f in _query_flags(element)}
     return set()
+
+
+def _without_quiet(words: list[str]) -> list[str]:
+    """The words of an object query (its command first) without its
+    ``-quiet`` flag, abbreviated or not (#326)."""
+    return words[:1] + [w for w in words[1:] if _canonical_flag(words[0], w) != "-quiet"]
 
 
 def _unknown_query_flags(words: list[str]) -> set[str]:
@@ -300,7 +356,11 @@ def _generated_patterns(word: str) -> list[str]:
     word = word.strip()
     if _is_query(word):
         inner = _split_words(word[1:-1].strip())
-        if inner and inner[0] == "get_clocks" and INCLUDE_GENERATED in inner[1:]:
+        if (
+            inner
+            and inner[0] == "get_clocks"
+            and any(_canonical_flag("get_clocks", a) == INCLUDE_GENERATED for a in inner[1:])
+        ):
             return [pat for _kind, pat in _object_patterns(word, "clocks")]
         return []
     if word.startswith("{") and word.endswith("}") and "[" in word:
@@ -1148,7 +1208,7 @@ class _SdcScript:
         guard = self._existence([f"[llength {query}]"])
         if not guard:
             return None
-        words = [w for w in _split_words(query[1:-1]) if w != "-quiet"]
+        words = _without_quiet(_split_words(query[1:-1]))
         return guard, "[" + " ".join(words) + "]"
 
     def _foreach(self, line: int, command: str, spans: list[tuple[int, str]]) -> None:
@@ -1283,7 +1343,7 @@ class _SdcScript:
         query = self._query(inner[1])
         if query is None:
             return None
-        words = [w for w in _split_words(query[1:-1]) if w != "-quiet"]
+        words = _without_quiet(_split_words(query[1:-1]))
         if len(words) != 2:
             return None
         name = _strip_word(words[1])
@@ -1529,7 +1589,7 @@ class _SdcScript:
         if query is not None:
             # A clock this file created exists: ``get_clocks -quiet NAME``
             # (one created under a guard, #283, is that guard instead).
-            inner = [w for w in _split_words(query[1:-1]) if w != "-quiet"]
+            inner = _without_quiet(_split_words(query[1:-1]))
             if (
                 inner[0] == "get_clocks"
                 and len(inner) == 2
