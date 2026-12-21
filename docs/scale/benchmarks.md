@@ -2759,6 +2759,38 @@ Per task, median of 4 repetitions:
   on main. The reading is exercised by the `vhdl_generate_cells`
   fixture instead.
 
+  **Register names under an indexed path (#350).** Same build and
+  benchmark, "main" 9a30e2b. The sky130 SDC names no register under an
+  indexed or generate-scoped path, so all four `clock_domains` payloads
+  (no SDC and sky130 SDC; no defines and `-D SYNTHESIS`) are
+  byte-identical to main's (`cmp`): 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized without the SDC, 463 / 288 · 295 / 196 with it; groups
+  253 / 115 · 193 / 89 and 133 / 111 · 97 / 84; `rdc_count` 15 · 15;
+  `unmatched_name_count` 3 · 3 with the SDC; clock-domains row 19 496 ·
+  18 649 graph tokens without the SDC, 30 563 · 29 501 with it (grep
+  22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four
+  runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on main.
+
+  To exercise the reading, a scratch copy appends three lines to the
+  sky130 SDC: `-to [get_cells
+  {u_gpio/g_in_sync[*].u_gpio_in_sync/sync_q_reg[*]}]` (every iteration
+  of a generate loop), the same with `g_in_sync[0]` and `sync_q_reg[0]`
+  (one iteration) and `-to [get_cells
+  {u_i2c/g_nope[0].u_scl_sync/sync_q_reg[0]}]` (no such block). On main
+  all three match no net (`unmatched_name_count` 6 · 6) and nothing more
+  is waived (463 / 288 · 295 / 196). On the branch only the `g_nope` line
+  still matches no net (`unmatched_name_count` 4 · 4); the one-iteration
+  line is not said, since the `[*]` line already waives every crossing it
+  could match. Suspects / unsynchronized are 461 / 286 · 294 / 195,
+  groups 132 / 110 · 96 / 83, `cdc_suppressed_count` 730 · 477,
+  `rdc_count` 15 · 15. From the uncapped report, the only crossings that
+  leave the list are captured in `u_gpio.u_gpio_in_sync`: `d_i` (both
+  runs) and, without defines, `stage0_d`, whose other instances
+  (`u_m_alive_dly_sync` of the three APB CDC bridges) stay listed. No
+  crossing is added. Clock-domains row 30 523 · 29 526 graph tokens (main
+  30 683 · 29 621, with the two extra entries).
+
   **A lone `-from` top-level output port waives nothing (#347).** Same
   build and benchmark, "main" 9a30e2b. Every lone `-from [get_ports ...]`
   of the sky130 SDC names an input port, so all four `clock_domains`

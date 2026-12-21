@@ -849,6 +849,23 @@ the major version, and schema changes ship with a migration.
   and `-from [get_pins qb_reg/Q]` / `get_cells qb_reg`. No schema bump;
   no SoC payload changes.
 
+- **A `set_false_path` register name under an indexed or generate-scoped
+  path names its flop (#350).** Register names (#316, #328) matched their
+  instance path by instance names only, so `get_cells {u_arr[1]/q_reg}`,
+  `{u_arr[*]/q_reg}`, `{gen_blk[0].u_sync/q_reg}`, `gen_if/u_gi/q_reg` and
+  the pins (`{u_arr[*]/q_reg/D}`) matched no net and waived nothing. Now
+  pass 2 resolves the instance part through the #343 path reading, binds
+  the register's net in the module that instance instantiates, and
+  records the instance chain (`via`, down to that instance) and a partial
+  index (`element`) on the register edge. The analysis keeps the copy of
+  the net the chain reaches (`SdcObjects.roots(..., via)`, and the #279
+  expansion reads the chain's names). `[*]`, no index, or an if-generate
+  block waives every element's flop. One index is undecided
+  (`sdc_undecided_false_path`), as `{u_arr[1]}` is (#349 will tell the
+  elements apart). Unchanged: plain paths (`u_top/u_sync/q_reg`), instance
+  objects, and names that match nothing. NetworkX, stored and SQL alike;
+  no schema bump (two optional edge attrs).
+
 - **A `set_false_path` `get_cells` path or element names its instance
   (#343).** Since #329 an instance object stands for the flops under it,
   but pass 2 bound `get_cells` to an instance by its leaf name only.
