@@ -4199,6 +4199,80 @@ def test_incremental_matches_full_cell_paths(
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #350: register names under an indexed / generate-scoped path ------------
+
+
+def _edit_register_paths_rename_array(p: Path) -> None:
+    # u_arr becomes u_ax: {u_arr[*]/q_reg} names nothing, said.
+    _replace(p, "paths.sv", "sync u_arr[1:0](", "sync u_ax[1:0](")
+
+
+def _edit_register_paths_rename_block(p: Path) -> None:
+    # gen_blk becomes gen_x: {gen_blk[*].u_sync/q_reg} names nothing.
+    _replace(p, "paths.sv", "begin : gen_blk", "begin : gen_x")
+
+
+def _edit_register_paths_retarget(p: Path) -> None:
+    # The SDC alone changes (the HDL is clean): every element -> element 1.
+    _replace(p, "c.sdc", "[get_cells {u_arr[*]/q_reg}]", "[get_cells {u_arr[1]/q_reg}]")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "said"),
+    [
+        (
+            _edit_register_paths_rename_array,
+            ["gsync", "isync"],
+            ["u_arr[*]/q_reg", "u_nope[*]/q_reg", "u_m[1]/u_sync/q_reg"],
+        ),
+        (
+            _edit_register_paths_rename_block,
+            ["isync", "sync"],
+            ["gen_blk[*].u_sync/q_reg", "u_nope[*]/q_reg", "u_m[1]/u_sync/q_reg"],
+        ),
+        (
+            _edit_register_paths_retarget,
+            ["gsync", "isync"],
+            ["u_nope[*]/q_reg", "u_arr[1]/q_reg", "u_m[1]/u_sync/q_reg"],
+        ),
+        (
+            _edit_unrelated,
+            ["gsync", "isync", "sync"],
+            ["u_nope[*]/q_reg", "u_m[1]/u_sync/q_reg"],
+        ),
+    ],
+    ids=["rename-array", "rename-block", "retarget", "unrelated"],
+)
+def test_incremental_matches_full_register_paths(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    said: list[str],
+) -> None:
+    """#350: update == build when an edit changes what a register name
+    under an indexed or generate-scoped path names: the array or generate
+    block renamed, or the SDC alone retargeted to one element."""
+    src = fixtures_dir / "sdc_register_paths"
+    shutil.copy(src / "paths.sv", tmp_path / "paths.sv")
+    shutil.copy(src / "paths.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(
+            str(e["reader_id"]).split("::process:")[1].split(".")[0]
+            for e in payload.get("cdc_suppressed", ())
+        )
+        == waived
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #340: -through get_cells, the paths through the instance's pins ----------
 
 

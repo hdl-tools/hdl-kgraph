@@ -266,6 +266,10 @@ _FIXTURE_SETS = [
     # array element (undecided), a generate loop (gen_blk[*].u_sync), a path
     # to an instance with no flop and one that matches nothing.
     ["sdc_cell_paths/paths.sv", "sdc_cell_paths/paths.sdc"],
+    # #350: register names under an indexed path (u_arr[*]/q_reg), an
+    # element (undecided), a generate loop and an if-generate block, and a
+    # path that matches nothing.
+    ["sdc_register_paths/paths.sv", "sdc_register_paths/paths.sdc"],
     # #340: -through get_cells, the paths through the instance's pins: a
     # comb pass-through, a capture under it (and an RDC), a nested path in a
     # joint command, some paths only (undecided), one on no crossing's path.

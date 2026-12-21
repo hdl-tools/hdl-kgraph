@@ -1071,6 +1071,8 @@ class _Linker:
         ):
             return False  # an instance (or an instance array's element) of that name
         leaf = net.rsplit("/", 1)[-1]
+        if self._resolve_register_path(ref, query, leaf):
+            return not (_is_glob(leaf) and query == "cells")
         glob = _is_glob(leaf)
         if glob:
             candidates = self._glob_targets(_SIGNAL_KINDS, leaf)
@@ -1090,6 +1092,67 @@ class _Linker:
             self._emit(ref, target, confidence, extra={"query": REGISTER_QUERY})
         # A cell glob matches the instances it names too (#328).
         return not (glob and query == "cells")
+
+    def _resolve_register_path(self, ref: UnresolvedRef, query: str, leaf: str) -> bool:
+        """Resolve a register name whose instance path only #343's reading
+        of a ``get_cells`` path matches (#350): one with an indexed step
+        (``u_arr[1]/q_reg``, ``u_arr[*]/q_reg``), a generate scope
+        (``gen_blk[0].u_sync/q_reg``, ``gen_if/u_sync/q_reg``) or a step that
+        names no instance. Each instance chain :meth:`_cell_chains` finds
+        for it binds the signals named *leaf* (``q``) declared in the unit
+        that instance instantiates, one edge each, with ``via`` the chain's
+        instances down to and including that one (outermost first) and
+        ``element`` when a step names only some elements of an array or
+        iterations of a loop, as an instance object's edge does. False
+        (nothing emitted) for a plain instance path, read by name as before
+        (#316), and when no chain or signal matches, so the object is read
+        and warned about as before."""
+        parts = ref.target_name.split("/")
+        inst_path = "/".join(parts[: -1 if query == "cells" else -2])
+        steps = _cell_steps(inst_path) if inst_path else None
+        if steps is None:
+            return False  # one plain instance name, or no path
+        if (
+            "." not in inst_path
+            and not any(selects for _name, selects in steps)
+            and all(self._instances_named(name) for name, _selects in steps)
+        ):
+            return False  # a plain instance path: matched by name (#316)
+        found: list[tuple[str, tuple[str, ...], bool]] = []
+        for inst in self._instances_named(steps[-1][0]):
+            for via, part in self._cell_chains(inst, steps, len(steps) - 1):
+                found.append((inst, via, part))
+            if len(found) >= MAX_CELL_PATHS:
+                break
+        if _is_glob(leaf):
+            signals = self._glob_targets(_SIGNAL_KINDS, leaf)
+        else:
+            signals = [t for kind in _SIGNAL_KINDS for t in self.definitions.get((kind, leaf), ())]
+        match = register_cell(parts[-1 if query == "cells" else -2])
+        assert match is not None  # register_net read it
+        if match["dc"]:
+            signals = [t for t in signals if _is_vector(self.node_obj[t].attrs)]
+        units = {t: self._unit_name(t) for t in signals}
+        pairs: list[tuple[str, str, tuple[str, ...], bool]] = []
+        for inst, via, part in found[:MAX_CELL_PATHS]:
+            target = str(self.node_obj[inst].attrs.get("target", ""))
+            for sig in signals:
+                unit, vhdl = units[sig]
+                if unit and (unit == target or (vhdl and unit.lower() == target.lower())):
+                    pairs.append((sig, inst, via, part))
+        if not pairs:
+            return False
+        glob = _is_glob(leaf) or _is_glob(inst_path.replace("[*]", ""))
+        if len(pairs) == 1:
+            confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
+        else:
+            confidence = CONFIDENCE_AMBIGUOUS
+        for sig, inst, via, part in pairs:
+            extra: dict[str, Any] = {"query": REGISTER_QUERY, "via": [*via, inst]}
+            if part:
+                extra["element"] = True
+            self._emit(ref, sig, confidence, extra=extra)
+        return True
 
     def _instances_named(self, name: str) -> list[str]:
         """INSTANCE ids whose name matches *name* (an SDC glob or exact)."""

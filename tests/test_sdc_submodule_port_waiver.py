@@ -184,7 +184,7 @@ def test_mixed_port_objects_follows_bindings_from_the_top() -> None:
 
     rows = [("fp", {"set_type": "false_path", "to": ["x"]}, "c.sdc", 3)]
     edges = [
-        ("fp", "ports", "x", port, clocks.NodeKind.PORT) for port in ("tb.x", "dut.x", "sub.x")
+        ("fp", "ports", "x", port, clocks.NodeKind.PORT, ()) for port in ("tb.x", "dut.x", "sub.x")
     ]
     decl = ("set_false_path", "x", "c.sdc", 3)
 

@@ -219,7 +219,9 @@ def test_false_path_misses_skips_clocks_cells_and_said_ports() -> None:
     decl is skipped."""
 
     class _Objects:
-        def roots(self, net: str, _query: str, _pattern: str) -> set[str]:
+        def roots(
+            self, net: str, _query: str, _pattern: str, _via: tuple[str, ...] = ()
+        ) -> set[str]:
             return {net} if net != "dead" else set()
 
         def processes(self, _insts: set[str]) -> tuple[frozenset[str], frozenset[str]]:
@@ -235,10 +237,10 @@ def test_false_path_misses_skips_clocks_cells_and_said_ports() -> None:
         ("mc", {"set_type": "multicycle_path", "to": ["gone"]}, "c.sdc", 2),
     ]
     edges = [
-        ("fp", "clocks", "ck", "clock:ck", clocks.NodeKind.CLOCK),
-        ("fp", "cells", "cell", "inst:u", clocks.NodeKind.INSTANCE),
-        ("fp", "ports", "p", "port:p", clocks.NodeKind.PORT),
-        ("fp", "pins", "dead", "dead", clocks.NodeKind.SIGNAL),
+        ("fp", "clocks", "ck", "clock:ck", clocks.NodeKind.CLOCK, ()),
+        ("fp", "cells", "cell", "inst:u", clocks.NodeKind.INSTANCE, ()),
+        ("fp", "ports", "p", "port:p", clocks.NodeKind.PORT, ()),
+        ("fp", "pins", "dead", "dead", clocks.NodeKind.SIGNAL, ()),
     ]
     objects = _Objects()
     flops = {"proc:u"}
