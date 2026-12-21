@@ -2186,6 +2186,27 @@ def cell_object(target: str, attrs: Mapping[str, Any]) -> CellObject:
     return (target, tuple(str(v) for v in attrs.get("via") or ()), bool(attrs.get("element")))
 
 
+def register_via(attrs: Mapping[str, Any]) -> tuple[str, ...]:
+    """The instance chain a CONSTRAINS edge's *attrs* name a register net
+    through (#350): its ``via``, outermost first, down to the instance whose
+    unit declares the net; empty for one read by name (#316)."""
+    if attrs.get("query") != REGISTER_QUERY:
+        return ()
+    return tuple(str(v) for v in attrs.get("via") or ())
+
+
+def register_via_pattern(pattern: str, via: tuple[str, ...], name_of: Callable[[str], str]) -> str:
+    """The register object *pattern* with its instance path read as the
+    names of its *via* chain (#350), as :func:`object_path` reads it for
+    the expansion (#279): ``u_top/u_arr[1]/q_reg`` -> ``u_top/u_arr/q_reg``;
+    *pattern* itself when *via* is empty."""
+    if not via:
+        return pattern
+    parts = pattern.split("/")
+    cell = parts[-1] if register_cell(parts[-1]) is not None else "/".join(parts[-2:])
+    return "/".join([*(name_of(inst) for inst in via), cell])
+
+
 def cell_object_path(pattern: str, obj: CellObject, name_of: Callable[[str], str]) -> str:
     """The instance-name path an instance object stands for, as
     :func:`object_path` reads it for the expansion (#279): its *pattern*
@@ -2368,15 +2389,19 @@ class SdcObjects(_SdcChains):
             return NO_MATCH
         return UNDECIDED if hit & miss else MATCH
 
-    def roots(self, target: str, query: str, pattern: str) -> set[str]:
+    def roots(self, target: str, query: str, pattern: str, via: tuple[str, ...] = ()) -> set[str]:
         """The alias-roots of the copies of *target* the object ``query
-        pattern`` names."""
+        pattern`` names. A register name pass 2 bound through an instance
+        chain (#350: the edge's ``via``, the instances down to the one whose
+        unit declares *target*) names the copies whose instance chain ends
+        with *via*, in place of reading the path's names."""
         view = self._view
-        path = object_path(query, pattern)
-        kept = self._kept(target, path)
+        path = list(via) if via else object_path(query, pattern)
+        kept = self._kept(target, path, bool(via))
         if kept is None:
             return {view.find(c) for c in self._copies(target)}
-        if not any(ch in "".join(path) for ch in "*?["):
+        text = pattern.replace("[*]", "") if via else "".join(path)
+        if not any(ch in text for ch in ("*?" if via else "*?[")):
             seen: set[str] = set()
             for _copy, held in kept:
                 if seen & held:
@@ -2404,10 +2429,13 @@ class SdcObjects(_SdcChains):
         ctx = self._view.contexts
         return ctx.copies(target) if ctx is not None and target in ctx.owner else [target]
 
-    def _kept(self, target: str, path: list[str]) -> list[tuple[str, frozenset[str]]] | None:
+    def _kept(
+        self, target: str, path: list[str], ids: bool = False
+    ) -> list[tuple[str, frozenset[str]]] | None:
         """The copies of *target* that *path* names, each with the tops of
         the chains it names; ``None`` for a net with no path and one copy
-        (that copy, with no hierarchy lookup)."""
+        (that copy, with no hierarchy lookup). With *ids*, *path* is the
+        instance ids a chain ends with (#350), not their names."""
         ctx = self._view.contexts
         expanded = ctx is not None and target in ctx.owner
         copies = self._copies(target)
@@ -2429,7 +2457,8 @@ class SdcObjects(_SdcChains):
             hit: frozenset[str] = frozenset()
             miss: frozenset[str] = frozenset()
             for insts in chains:
-                if self._named(insts, path):
+                named = insts[-len(path) :] == tuple(path) if ids else self._named(insts, path)
+                if named:
                     hit |= self._tops_of(insts, unit)
                 else:
                     miss |= self._tops_of(insts, unit)
@@ -2575,7 +2604,12 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
         if kind not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
         if expands_for(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
-            objects.append((target, str(attrs.get("query", "")), str(attrs.get("pattern", ""))))
+            pattern = register_via_pattern(
+                str(attrs.get("pattern", "")),
+                register_via(attrs),
+                lambda n: str(g.nodes[n]["name"]),
+            )  # #350
+            objects.append((target, str(attrs.get("query", "")), pattern))
     black_box = graph_black_box_nets(g)
     objects.extend(
         (net, BLACK_BOX_QUERY, pattern)
@@ -3668,6 +3702,11 @@ class JointFalsePath:
     #: The instance objects of each option, in :attr:`options` order
     #: (:data:`InstanceObject`, #329); empty when it names no instance.
     instances: tuple[tuple[InstanceObject, ...], ...] = ()
+    #: The register names under some elements of an instance array or
+    #: iterations of a generate loop (``u_arr[1]/q_reg``, #350): their net
+    #: stands for every element's flop, so a crossing they alone match is
+    #: undecided, as for an element instance object (#343).
+    elements: frozenset[str] = frozenset()
 
     def reads_through(self) -> bool:
         """True when some option is a ``-through`` (#327)."""
@@ -3713,11 +3752,9 @@ class JointFalsePath:
             # A -through register is matched as the launch (#328).
             launch = [(p, r) for p, r in nets if role == "through" and p in self.launch_pins]
             nets = [(p, r) for p, r in nets if (p, r) not in launch]
-            union = frozenset().union(*(roots for _p, roots in nets))
-            best = _net_state(role, union, ends) if nets else NO_MATCH
+            best = self._nets_state(role, nets, ends) if nets else NO_MATCH
             if launch:
-                union = frozenset().union(*(roots for _p, roots in launch))
-                best = max(best, _net_state("from", union, ends))
+                best = max(best, self._nets_state("from", launch, ends))
             # An instance stands for the flops under it (#329).
             best = max(best, _instance_state(role, insts, ends))
             if best == NO_MATCH:
@@ -3728,6 +3765,20 @@ class JointFalsePath:
             hits.extend((role, o[0]) for o in insts if _instance_state(role, [o], ends))
             state = min(state, best)
         return state, edge_pattern(self.attrs, *hits)
+
+    def _nets_state(
+        self, role: str, nets: list[tuple[str, frozenset[str]]], ends: CrossingEnds
+    ) -> int:
+        """:func:`_net_state` of the ``(pattern, roots)`` net objects *nets*
+        of one option: undecided, not a match, when the match needs an
+        element register (:attr:`elements`, #350)."""
+        union = frozenset().union(*(roots for _p, roots in nets))
+        state = _net_state(role, union, ends)
+        if state == MATCH and any(p in self.elements for p, _r in nets):
+            whole = frozenset().union(*(r for p, r in nets if p not in self.elements))
+            if _net_state(role, whole, ends) != MATCH:
+                return UNDECIDED
+        return state
 
 
 class FalsePaths:
@@ -3808,6 +3859,7 @@ class FalsePaths:
         ports: Container[tuple[str, str]] = (),
         instances: Mapping[tuple[str, str], tuple[frozenset[str], frozenset[str]]] | None = None,
         misdirected: Iterable[tuple[str, str]] = (),
+        elements: Container[tuple[str, str]] = (),
     ) -> None:
         """Record the ``set_false_path`` *tc_id* with *attrs* and its resolved
         *objects*. The ``(role, pattern)`` objects in *registers* name a flop
@@ -3828,7 +3880,9 @@ class FalsePaths:
         ``-from`` output port names no launch (not the flop that drives it),
         so it is left out of its option like a ``-to`` port, and both are
         noted (:attr:`misdirected`); alone they waive the crossings on their
-        net, as before."""
+        net, as before. The *registers* in *elements* name a register under
+        some elements of an array or loop (#350,
+        :attr:`JointFalsePath.elements`)."""
         objs = list(objects)
         inst_objs = sorted((instances or {}).items())
         clock_objects = [(role, pat, set(roots)) for role, pat, roots, clock in objs if clock]
@@ -3904,6 +3958,7 @@ class FalsePaths:
             )
             if inst_objs
             else (),
+            frozenset(pat for o_role, pat in (o[:2] for o in objs) if (o_role, pat) in elements),
         )
         self.joint.append(joint)
         if joint.through_instance():
@@ -4101,6 +4156,7 @@ def _declared_safe_crossings(
             ports: set[tuple[str, str]] = set()
             wrong: set[tuple[str, str]] = set()
             cells: dict[tuple[str, str], set[CellObject]] = defaultdict(set)
+            elements: set[tuple[str, str]] = set()
             for _, tgt, data in g.out_edges(tc_id, data=True):
                 if data["kind"] is not EdgeKind.CONSTRAINS:
                     continue
@@ -4117,7 +4173,8 @@ def _declared_safe_crossings(
                     query = str(data["attrs"].get("query", ""))
                     if query == "ports" and (tc_id, pattern, tgt) in drop:
                         continue  # a sub-module match left out (#294)
-                    roots = frozenset(objects.roots(tgt, query, pattern))
+                    via = register_via(data["attrs"])
+                    roots = frozenset(objects.roots(tgt, query, pattern, via))
                     if query == "ports" and misdirected_port(
                         role, g.nodes[tgt]["attrs"].get("direction")
                     ):
@@ -4125,13 +4182,22 @@ def _declared_safe_crossings(
                     found.append((role, pattern, roots, False))
                     if query == REGISTER_QUERY:
                         registers.add((role, pattern))  # #316
+                        if data["attrs"].get("element"):
+                            elements.add((role, pattern))  # #350
                     elif query == "ports":
                         ports.add((role, pattern))  # #324
             for pattern, net in box_objects.get(tc_id, ()):
                 roots = frozenset(objects.roots(net, BLACK_BOX_QUERY, pattern))
                 found.extend(black_box_false_path_objects(attrs, pattern, roots))
             paths.add(
-                tc_id, attrs, found, registers, ports, instance_objects(objects, cells), wrong
+                tc_id,
+                attrs,
+                found,
+                registers,
+                ports,
+                instance_objects(objects, cells),
+                wrong,
+                elements,
             )
     return DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
@@ -4626,8 +4692,9 @@ def constraint_command(attrs: Mapping[str, Any]) -> str:
 ConstraintRow = tuple[str, Mapping[str, Any], str, int]
 
 #: One CONSTRAINS edge of a :data:`ConstraintRow` (#281): ``(constraint id,
-#: query, pattern, target id, target kind)``.
-ConstraintEdge = tuple[str, str, str, str, NodeKind]
+#: query, pattern, target id, target kind, via)``, *via* the instance chain
+#: of a register name (:func:`register_via`, #350).
+ConstraintEdge = tuple[str, str, str, str, NodeKind, tuple[str, ...]]
 
 
 def constraint_port_refs(
@@ -4642,7 +4709,7 @@ def constraint_port_refs(
         tc_id: (constraint_command(attrs), file, line) for tc_id, attrs, file, line in constraints
     }
     out: set[PortRef] = set()
-    for tc_id, query, pattern, target, kind in edges:
+    for tc_id, query, pattern, target, kind, _via in edges:
         if tc_id in rows and query == "ports" and kind is NodeKind.PORT:
             command, file, line = rows[tc_id]
             out.add(((command, pattern, file, line), target))
@@ -4712,7 +4779,7 @@ def mixed_port_objects(
         if attrs.get("set_type") == "false_path"
     }
     by_decl: dict[ClockDecl, set[tuple[str, str]]] = defaultdict(set)
-    for tc_id, query, pattern, target, kind in edges:
+    for tc_id, query, pattern, target, kind, _via in edges:
         if tc_id in rows and query == "ports" and kind is NodeKind.PORT:
             by_decl[("set_false_path", pattern, *rows[tc_id])].add((tc_id, target))
     if not by_decl:
@@ -4812,9 +4879,9 @@ def false_path_misses(
     }
     named: set[tuple[str, str]] = set()
     cells: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for tc_id, query, pattern, target, kind in edges:
+    for tc_id, query, pattern, target, kind, via in edges:
         if kind in (NodeKind.PORT, NodeKind.SIGNAL):
-            roots = objects.roots(target, query, pattern)
+            roots = objects.roots(target, query, pattern, via)
             if query == REGISTER_QUERY:
                 roots = {r for r in roots if r in flops}
             if roots:
@@ -4967,6 +5034,7 @@ def graph_constraint_objects(
                         str(attrs.get("pattern", "")),
                         target,
                         g.nodes[target]["kind"],
+                        register_via(attrs),
                     )
                 )
     return rows, edges

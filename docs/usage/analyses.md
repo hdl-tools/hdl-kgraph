@@ -80,7 +80,7 @@ matched, take their place in this order too (#322):
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
-| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object it cannot match (#329) | `name`, `file`, `line` |
+| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object or a register name under one element of an array or loop it cannot match (#329, #343, #350) | `name`, `file`, `line` |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 | `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342) | `file`, `line`, `role` (`from` / `to`) |
 
@@ -395,6 +395,23 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   not read: Quartus's `gen_blk:0:u_sync` and the flattened
   `gen_blk_0_u_sync` names some synthesis flows write (the latter is
   ambiguous with a real instance name).
+
+  A register name under such a path (#350) is read the same way:
+  `get_cells {u_arr[*]/q_reg}`, `{u_m[*]/u_sync/q_reg}`,
+  `{gen_blk[*].u_sync/q_reg}`, `gen_if/u_gi/q_reg`, and the pins
+  (`get_pins {u_arr[*]/q_reg/D}`). When the instance part has an index,
+  a generate scope, or a step that names no instance, pass 2 resolves it
+  as above, then binds the register's net in the module that instance
+  instantiates. The edge records the chain down to that instance (`via`)
+  and a partial index (`element`), and the analysis keeps the copy of
+  the net that chain reaches. `[*]`, no index, or an if-generate block
+  names every element's flop, so the crossings into them are waived. One
+  index (`{u_arr[1]/q_reg}`, `{gen_blk[0].u_sync/q_reg}`) leaves the
+  crossing listed and the command a `sdc_undecided_false_path` entry, as
+  `{u_arr[1]}` is. A plain instance path (`u_top/u_sync/q_reg`) is read
+  by its names as before (#316). A path that matches no instance, or an
+  instance whose module has no such register, still matches no net.
+  Before #350 every such name matched no net and waived nothing.
   Reset-domain
   crossings follow the same rule: each is
   unsynchronized in its reset domain by construction, so clock groups no
