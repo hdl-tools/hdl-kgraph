@@ -265,9 +265,10 @@ def test_black_box_pin_in_a_joint_false_path(
 
 
 _UNDECIDED_LINE = (
-    "c.sdc: 1 set_false_path command(s) with several -from/-through/-to options the graph "
-    "cannot match together (line 3): a -from or -to net is one of several nets its register "
-    "process drives, so the crossings they may waive stay listed"
+    "c.sdc: 1 set_false_path command(s) the graph cannot match to a crossing (line 3): a "
+    "-from or -to net is one of several nets its register process drives, or a -through net "
+    "is on only some of the combinational paths into the crossing net, so the crossings they "
+    "may waive stay listed"
 )
 
 
@@ -289,8 +290,9 @@ def test_undecided_capture_stays_listed_and_is_said(tmp_path: Path, fixtures_dir
     assert warnings == [_UNDECIDED_LINE]
     assert clocks.unmatched_lines(payload) == [_UNDECIDED_LINE]
     assert _cdc_unmatched_note(payload) == (
-        "note: set_false_path with several -from/-through/-to options the graph cannot "
-        "match together, so the crossings it may waive stay listed: a qb (c.sdc:3)."
+        "note: set_false_path the graph cannot match to a crossing (several "
+        "-from/-through/-to options, or a -through net on only some of its paths), so the "
+        "crossings it may waive stay listed: a qb (c.sdc:3)."
     )
 
 

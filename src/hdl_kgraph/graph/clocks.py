@@ -3034,7 +3034,18 @@ class CrossingEnds:
     capturing registers drive. *reset* is True when the crossing enters the
     capturing registers through their asynchronous reset (a reset-domain
     crossing, or a net the capturing process resets on, #316): a ``-to``
-    register data pin (``get_pins a_q_reg/D``) does not cover it."""
+    register data pin (``get_pins a_q_reg/D``) does not cover it.
+
+    *through_nets* (#327) are the nets on the combinational paths from the
+    launching register's nets to the crossing net (those launch nets
+    included, the crossing net not), and *through_edges* the ``(read,
+    driven)`` net pairs of the combinational processes along them
+    (:func:`comb_paths`): a ``-through`` net among them matches when every
+    path passes through it. When *through_known* is False the paths could
+    not be told (the walk found no path from the launching register, or
+    *through_cut*: it stopped at :data:`MAX_THROUGH_STEPS`): *through_nets*
+    is then every net the walk reached, and a ``-through`` net among them
+    is undecided, as is any ``-through`` net when the walk was cut."""
 
     net: str
     launch_root: str
@@ -3042,6 +3053,80 @@ class CrossingEnds:
     launch_nets: frozenset[str]
     capture_nets: frozenset[str]
     reset: bool = False
+    through_nets: frozenset[str] = frozenset()
+    through_edges: frozenset[tuple[str, str]] = frozenset()
+    through_known: bool = False
+    through_cut: bool = False
+
+
+#: Cap on the read edges :func:`comb_paths` examines per crossing (#327):
+#: past it the walk stops and a ``-through`` net it reached is undecided.
+MAX_THROUGH_STEPS = 4096
+
+
+def comb_paths(
+    index: CdcIndex, net: str, launch_nets: frozenset[str]
+) -> tuple[frozenset[str], frozenset[str], frozenset[tuple[str, str]], bool, bool]:
+    """The combinational paths into the crossing net *net* from
+    *launch_nets* (#327), over *index*'s reads and drives: ``(cone, nets,
+    edges, known, cut)``. *cone* is every net a combinational process (one with
+    no clock) carries into *net*, transitively, the walk stopping at
+    clocked processes; *nets* those of them on a path from a launch net
+    (the launch nets included, *net* not); *edges* the ``(read, driven)``
+    pairs along those paths. *cut* is True when the walk stopped at
+    :data:`MAX_THROUGH_STEPS` read edges; *known* is False then, and when
+    no launch net reaches *net*.
+    Visits reads and drivers in sorted order, so both builders cut the walk
+    alike. Shared by both builders."""
+    clocked = index.proc_domain.keys() | index.ambiguous
+    cone = {net}
+    back: dict[str, set[str]] = defaultdict(set)  # driven net -> nets read into it
+    todo = [net]
+    steps = 0
+    done = set()
+    truncated = False
+    while todo and not truncated:
+        n = todo.pop()
+        for proc in index.drivers.get(n, ()):
+            if proc in clocked or (proc, n) in done:
+                continue
+            done.add((proc, n))
+            for r in sorted({r for r, _c, _s in index.reads.get(proc, ())}):
+                steps += 1
+                if steps > MAX_THROUGH_STEPS:
+                    truncated = True
+                    break
+                back[n].add(r)
+                if r not in cone:
+                    cone.add(r)
+                    todo.append(r)
+            if truncated:
+                break
+    forward: dict[str, set[str]] = defaultdict(set)
+    for dst, srcs in back.items():
+        for src in srcs:
+            forward[src].add(dst)
+    reached = set(launch_nets & cone)
+    stack = sorted(reached)
+    while stack:
+        for nxt in forward.get(stack.pop(), ()):
+            if nxt not in reached:
+                reached.add(nxt)
+                stack.append(nxt)
+    known = not truncated and net in reached and net not in launch_nets
+    nets = frozenset(reached - {net}) if known else frozenset()
+    edges = (
+        frozenset(
+            (src, dst)
+            for dst, srcs in back.items()
+            if dst in reached
+            for src in srcs
+            if src in reached
+        )
+        if known
+        else frozenset()
+    )
+    return frozenset(cone - {net}), nets, edges, known, truncated
 
 
 def crossing_ends(
@@ -3052,15 +3137,32 @@ def crossing_ends(
     launcher: str,
     capturers: Iterable[str],
     reset: bool = False,
+    through: bool = False,
 ) -> CrossingEnds:
     """The :class:`CrossingEnds` of a crossing on *net* from the register
     process *launcher* to the processes *capturers*, from *index*'s drives
-    (#314); *reset* when it enters them through their reset (#316). Shared
-    by the CDC and RDC builders."""
+    (#314); *reset* when it enters them through their reset (#316). With
+    *through* (some false path names a ``-through`` net,
+    :attr:`FalsePaths.through`), the combinational paths between them too
+    (:func:`comb_paths`, #327). Shared by the CDC and RDC builders."""
     launched = frozenset(r for r, _c, _s in index.drives.get(launcher, ()))
     captured = frozenset(r for p in capturers for r, _c, _s in index.drives.get(p, ()))
     launch_nets = frozenset({net}) if net in launched or not launched else launched
-    return CrossingEnds(net, launch_root, capture_root, launch_nets, captured, reset)
+    if not through or net in launch_nets:
+        return CrossingEnds(net, launch_root, capture_root, launch_nets, captured, reset)
+    cone, nets, edges, known, cut = comb_paths(index, net, launch_nets)
+    return CrossingEnds(
+        net,
+        launch_root,
+        capture_root,
+        launch_nets,
+        captured,
+        reset,
+        nets if known else cone,
+        edges,
+        known,
+        cut,
+    )
 
 
 def reset_reads(view: AliasView, resets: Iterable[tuple[str, str, float]]) -> set[tuple[str, str]]:
@@ -3091,24 +3193,54 @@ def _net_ends(role: str, ends: CrossingEnds) -> frozenset[str]:
     """The nets a net object in *role* may name for a crossing (#314): a
     ``-from`` net is the net its launching register drives into it, a
     ``-to`` net one its capturing register drives, a ``-through`` net the
-    crossing net or the launching register's net."""
+    crossing net, the launching register's net or a net on the
+    combinational paths between them (:attr:`CrossingEnds.through_nets`,
+    #327)."""
     if role == "from":
         return ends.launch_nets
     if role == "to":
         return ends.capture_nets
-    return ends.launch_nets | {ends.net}
+    return ends.launch_nets | ends.through_nets | {ends.net}
+
+
+def _cuts(ends: CrossingEnds, roots: frozenset[str]) -> bool:
+    """True when every combinational path of *ends* from a launch net to the
+    crossing net passes through one of *roots* (#327)."""
+    forward: dict[str, set[str]] = defaultdict(set)
+    for src, dst in ends.through_edges:
+        forward[src].add(dst)
+    reached = set((ends.launch_nets & ends.through_nets) - roots)
+    stack = sorted(reached)
+    while stack:
+        for nxt in forward.get(stack.pop(), ()):
+            if nxt == ends.net:
+                return False
+            if nxt not in reached and nxt not in roots:
+                reached.add(nxt)
+                stack.append(nxt)
+    return True
 
 
 def _net_state(role: str, roots: frozenset[str], ends: CrossingEnds) -> int:
     """How the net objects of one option, with the union of their *roots*,
-    meet a crossing's *ends* (#314)."""
+    meet a crossing's *ends* (#314). A ``-through`` net on the
+    combinational paths into the crossing net matches when every path from
+    the launching register passes through the option's nets, and is
+    undecided when only some do or the paths are not known (#327)."""
     if role == "from":
         return _within(ends.launch_nets, roots)
     if role == "to":
         return _within(ends.capture_nets, roots)
     if ends.net in roots:
         return MATCH
-    return _within(ends.launch_nets, roots)
+    if ends.through_known:
+        if roots & ends.through_nets:
+            return MATCH if _cuts(ends, roots) else UNDECIDED
+        return NO_MATCH
+    state = _within(ends.launch_nets, roots)
+    if state == NO_MATCH and (ends.through_cut or roots & ends.through_nets):
+        return UNDECIDED
+    return state
 
 
 @dataclass(frozen=True)
@@ -3126,6 +3258,10 @@ class JointFalsePath:
     #: The ``-to`` register data pins (``a_q_reg/D``, #316): they do not
     #: cover a crossing into the flop's reset (:attr:`CrossingEnds.reset`).
     data_pins: frozenset[str] = frozenset()
+
+    def reads_through(self) -> bool:
+        """True when some option is a ``-through`` (#327)."""
+        return any(role == "through" for role, _objs in self.options)
 
     def named_roots(self) -> set[str]:
         """Every root its objects name: a crossing it matches has one of
@@ -3198,6 +3334,10 @@ class FalsePaths:
         self._seen: set[str] = set()
         self._open: set[str] = set()
         self._covered: tuple[set[tuple[str, str]], set[str]] = (set(), set())
+        #: True when some false path names a ``-through`` net: the crossings'
+        #: ends then carry their combinational paths (:func:`crossing_ends`,
+        #: #327).
+        self.through = False
 
     def covered(self, uncovered: set[str] | None = None) -> tuple[set[tuple[str, str]], set[str]]:
         """``(clock-root pairs, net roots)`` the clock-level and single-option
@@ -3234,6 +3374,7 @@ class FalsePaths:
         nets = [(role, pat, roots) for role, pat, roots, clock in objs if not clock]
         options = false_path_options(attrs)
         half = half_false_path(attrs)
+        self.through |= any(role == "through" for role, _p, _r in nets)
         if not nets or len(options) < 2:
             # Clock-to-clock (#276), or a net in one option (#297, #305).
             for role, pat, roots in nets:
@@ -3242,12 +3383,17 @@ class FalsePaths:
             add_false_path_pairs(self.pair_cover, attrs, clock_objects, tc_id, self.every_clock)
             if half:
                 self.halves.append(tc_id)
+            # A lone -through also covers the crossings past its nets, when
+            # every path into them passes through one (#327): matched like
+            # a joint one, its halves still judged by their nets.
             objs = [
-                (role, pat, roots, False) for role, pat, roots in nets if (role, pat) in registers
+                (role, pat, roots, False)
+                for role, pat, roots in nets
+                if (role, pat) in registers or role == "through"
             ]
             if not objs:
                 return
-        if half:
+        if half and (len(options) > 1 or any(o[:2] in registers for o in objs)):
             self.joint_halves.add(tc_id)
         joint = JointFalsePath(
             tc_id,
@@ -3297,8 +3443,11 @@ class FalsePaths:
     def _waives(self, ends: CrossingEnds, undecided: set[str] | None) -> bool:
         """:meth:`waives` past the single-option cover."""
         ends_keys = {ends.net, ends.launch_root, ends.capture_root}
-        ends_keys |= ends.launch_nets | ends.capture_nets
+        ends_keys |= ends.launch_nets | ends.capture_nets | ends.through_nets
         candidates = {j.tc_id: j for k in sorted(ends_keys) for j in self._by_key.get(k, ())}
+        if ends.through_cut:
+            # Past the walk's bound any -through net may be on the paths (#327).
+            candidates.update((j.tc_id, j) for j in self.joint if j.reads_through())
         if not candidates:
             return False
         sure = self.root_cover.patterns(ends.net)
@@ -4244,6 +4393,7 @@ def note_undecided(index: CdcIndex, undecided: Iterable[str]) -> None:
     """Add to *index*'s ``unmatched_names`` (:attr:`CdcIndex.unmatched`) a
     ``sdc_undecided_false_path`` entry for each false path of *undecided*
     (#314): one whose options the graph cannot match together to a crossing
+    (or a ``-through`` net on only some of its combinational paths, #327)
     it would otherwise waive (:meth:`FalsePaths.waives`), so the crossing
     stays listed. Each entry's ``name`` is the command's objects, with
     ``file`` / ``line``; the entries are sorted, and take their place in
@@ -4570,10 +4720,11 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         )
     for file, numbers in undecided.items():
         lines.append(
-            f"{file}: {len(numbers)} set_false_path command(s) with several -from/-through/-to "
-            f"options the graph cannot match together (line {', '.join(map(str, sorted(numbers)))})"
-            ": a -from or -to net is one of several nets its register process drives, so the "
-            "crossings they may waive stay listed"
+            f"{file}: {len(numbers)} set_false_path command(s) the graph cannot match to a "
+            f"crossing (line {', '.join(map(str, sorted(numbers)))}): a -from or -to net is one "
+            "of several nets its register process drives, or a -through net is on only some of "
+            "the combinational paths into the crossing net, so the crossings they may waive stay "
+            "listed"
         )
     more = int(payload.get("unmatched_name_count", len(rows))) - len(rows)
     if more > 0:
@@ -6295,7 +6446,14 @@ def cdc_report(
         unsynchronized = synchronizers.counts_unsynchronized(sync, branch)
         ends = (
             crossing_ends(
-                index, sig, root, reader_root, driver, (proc,), (proc, view.find(sig)) in resets
+                index,
+                sig,
+                root,
+                reader_root,
+                driver,
+                (proc,),
+                (proc, view.find(sig)) in resets,
+                safe.paths.through,
             )
             if joint
             else None

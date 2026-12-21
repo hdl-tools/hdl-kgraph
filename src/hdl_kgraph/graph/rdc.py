@@ -506,7 +506,14 @@ def declared_safe(
     for c in crossings:
         ends = (
             clocks.crossing_ends(
-                index, c.reset, c.launch_root, c.domain_root, c.launcher, c.flops, True
+                index,
+                c.reset,
+                c.launch_root,
+                c.domain_root,
+                c.launcher,
+                c.flops,
+                True,
+                safe.paths.through,
             )
             if joint and index is not None
             else None
