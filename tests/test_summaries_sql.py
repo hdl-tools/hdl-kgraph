@@ -266,6 +266,10 @@ _FIXTURE_SETS = [
     # the command not read (-filter, -of_objects).
     ["sdc_query_flags/qtop.sv", "sdc_query_flags/quiet.sdc"],
     ["sdc_query_flags/qtop.sv", "sdc_query_flags/unknown.sdc"],
+    # #326: a unique prefix of a query option (get_clocks -include) reads
+    # as the option; an ambiguous one (get_nets -h) is not known.
+    ["sdc_query_abbrev/top.sv", "sdc_query_abbrev/abbrev.sdc"],
+    ["sdc_query_abbrev/top.sv", "sdc_query_abbrev/ambiguous.sdc"],
     # #311: get_clocks -include_generated_clocks adds the generated clocks
     # (a chain across SDC files) to a group or a clock-to-clock false path;
     # -master_clock, an unknown source and a loop.
@@ -298,6 +302,12 @@ _FIXTURE_SETS = [
         "sdc_include_generated/to_only.sdc",
     ],
     ["rdc_sync/sdc_top.sv", "sdc_include_generated/rdc.sdc"],
+    # #325: a flagged group a failed guard turns off does not count as the
+    # flag present; one whose guard holds does; an active flagged group
+    # beside one turned off still expands.
+    ["sdc_guarded_generated/top.sv", "sdc_guarded_generated/off.sdc"],
+    ["sdc_guarded_generated/top.sv", "sdc_guarded_generated/on.sdc"],
+    ["sdc_guarded_generated/top.sv", "sdc_guarded_generated/mixed.sdc"],
     # #322: undecided false paths and an untraceable generated clock, in
     # UNMATCHED_SOURCES order. CDC and RDC.
     ["sdc_unmatched_order/undecided.sv", "sdc_unmatched_order/c.sdc"],

@@ -772,6 +772,38 @@ the major version, and schema changes ship with a migration.
   [get_nets qb]` (#314's reading), `-from` input ports and `-from [get_pins
   qb_reg/Q]`. NetworkX, stored and SQL alike; no SoC payload changes.
 
+- **A `-include_generated_clocks` object in a clock group a failed guard
+  turns off no longer counts (#325).** `set_clock_groups -group [get_clocks
+  -include_generated_clocks ca]` whose group is under a guard that does not
+  hold (#283) is not read, but the flag still counted as present: the
+  generated-clock chains were resolved and an unknown one gave an
+  `SDC generated clock` warning and an `sdc_generated_clock` entry of
+  `unmatched_names` about a flag nothing read. The flag now counts only on
+  the objects that are read: the active groups of an active
+  `set_clock_groups`, or an active command (`clocks.includes_generated`,
+  shared by both builders), in the CDC report and the RDC view, NetworkX,
+  stored and SQL alike. A flagged group whose guard holds, or that is read
+  beside one turned off, behaves as before. An HDL edit that flips the
+  guard is re-evaluated by `update`.
+
+- **An abbreviated query option no longer drops the SDC command (#326).**
+  Vivado, DC/PrimeTime and OpenSTA take any unique prefix of an option,
+  but since #309 a `get_*` flag not spelled out in full made the query
+  unknown: `set_clock_groups -asynchronous -group [get_clocks -include
+  ca] -group [get_clocks cb]` was dropped whole ("object query option not
+  modelled (-include ...)"), and its crossings lost `declared_async`. A
+  flag that is a unique prefix of one of the query's options now reads as
+  that option (`-include`, `-include_gen` → `-include_generated_clocks`,
+  `-q` → `-quiet`, `-hi` → `-hierarchical`), in object lists and in
+  existence guards alike. Prefixes are judged against every option the
+  tools document for that query, so an ambiguous one (`get_nets -h`:
+  `-hierarchical` or `-hsc`), one naming an option not modelled (`-reg`)
+  or one of no option still drops the command with the same warning,
+  naming the flag as written. Pass 1 only: no schema bump; rebuild (or
+  touch the SDC) to re-read it. NetworkX and SQL, `update` equals
+  `build`. No change on the validation SoC, whose constraint files spell
+  every query option out.
+
 - **`merge` links with the configured tops (#331).** `merge` linked the
   combined IRs without the `[build] top` modules (from the sources or
   `merge --config`), which it worked out only afterwards for the
