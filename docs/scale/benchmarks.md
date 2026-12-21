@@ -2598,6 +2598,27 @@ Per task, median of 4 repetitions:
   (9-10 s either way): the walk is taken only when some false path names
   a `-through` net, and examines at most 4 096 read edges per crossing.
 
+  **More synthesized register forms (#328).** Same build and benchmark,
+  without and with the sky130 SDC at the root of a scratch copy, no
+  defines and `-D SYNTHESIS`; "main" is b60547c (#324 merged). The sky130
+  SDC names no flop as a Design Compiler bit (`<signal>_reg_3_`), a glob
+  stem, an enable / reset pin or a `-through` register pin; the
+  register-looking globs in the corpus (`*ex1a_ex1b_reg_q*` in the asap7
+  SDCs, `in_sr_reg*` in `tools/fpga/vivado_fmax_constraints.tcl`) sit
+  under `pnr/**` or behind `-hierarchical -filter`, which are not read.
+  The SoC has no SV instance array either (no INSTANCE `array` attr). No
+  CONSTRAINS edge with `query: "registers"` in any build, and all four
+  `clock_domains` payloads are byte-identical to main's (`cmp`): 1 191 /
+  312 · 771 / 212 suspects / unsynchronized without the SDC, 463 / 288 ·
+  295 / 196 with it; `rdc_count` 15 · 15 (34 suppressed with the SDC);
+  `unmatched_name_count` 3 · 3 with the SDC; nodes / edges unchanged
+  (12 050 / 31 431 · 11 900 / 30 311 without, 12 099 / 31 904 · 11 949 /
+  30 784 with); clock-domains row 19 496 · 18 649 graph tokens without
+  the SDC, 30 563 · 29 501 with it (grep 22 160). `ext_irq`, `timer_irq`
+  and `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as
+  on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

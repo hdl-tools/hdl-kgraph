@@ -123,7 +123,10 @@ you edited:
   (checked when the reference is re-resolved) and a clocked process drives
   `a_q` (checked by the analysis). Turning `a_q` into a flop, renaming it or
   adding an instance `a_q_reg` in an HDL file flips the waiver, and the
-  object's `set_false_path` entry, on the next `update`.
+  object's `set_false_path` entry, on the next `update`. Since #328 the
+  same holds for a Design Compiler bit (`a_q_reg_3_`: turning `a_q` into a
+  vector or a scalar), a glob stem, and `w_reg[0]` beside an instance
+  `w_reg` (making `w_reg` an instance array, or no longer one).
 - **The half false path warning is said after linking (#307).** A
   `set_false_path` with only `-setup` / `-hold`, `-rise` / `-fall` or a
   one-edge object is checked against the false paths of every SDC file of

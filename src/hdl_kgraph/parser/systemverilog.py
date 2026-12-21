@@ -1328,8 +1328,20 @@ class _Walker(_WalkerBase[_Scope]):
             inst_name = self._identifier(name_node) if name_node is not None else ""
             if not inst_name:
                 continue
+            # An instance array's dimensions (``u[3:0]``, #328): its element
+            # ``u[0]`` is a cell an SDC object may name.
+            dims = (
+                "".join(self._text(d) for d in self._children(name_node, "unpacked_dimension"))
+                if name_node is not None
+                else ""
+            )
             inst = self._new_node(
-                NodeKind.INSTANCE, inst_name, hier, target=target, cond_generate=cond_generate
+                NodeKind.INSTANCE,
+                inst_name,
+                hier,
+                target=target,
+                cond_generate=cond_generate,
+                array=dims or None,
             )
             self.ir.unresolved_refs.append(
                 UnresolvedRef(

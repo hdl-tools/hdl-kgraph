@@ -26,6 +26,27 @@ the major version, and schema changes ship with a migration.
   says that `sdc_undecided_false_path` entries come last in the payload.
   No code change.
 
+- **More synthesized register names in SDC false paths (#328).** Five
+  forms #316 did not read matched no net, waived nothing and warned
+  "matches no net". Now: a Design Compiler bit `get_cells a_q_reg_3_`
+  (`mem_reg_1__2_`) names the register `a_q` when `a_q` is a vector; a
+  glob stem `get_cells a_*_reg` / `*_reg` names every flop it matches
+  (and, as before, the instances); `-to [get_pins q_reg/CE]` (`E`, `EN`)
+  covers what `D` does, and `-to [get_pins q_reg/CLR]` (`R`, `RN`,
+  `RST`, `RSTN`, `CLRN`, `CDN`, `PRE`, `PREN`, `S`, `SN`, `SDN`, `SET`)
+  only the crossings into the flop's asynchronous reset (reset-domain
+  crossings, and CDC nets its process resets on), the reverse of `D`;
+  `-through [get_pins a_q_reg/Q]` (`QN`) is matched as the launch, as
+  `-from` its `Q`; and `get_cells w_reg[0]` beside an instance `w_reg`
+  that is not an instance array names the register `w` (an element of
+  an array, index in range, still wins). A scalar's DC bit, a glob of no
+  flop, a register cell or `D` pin in `-through`, and a reset or enable
+  pin in `-from` still warn as before. Pass 1 records an SV instance
+  array's dimensions as the INSTANCE `array` attr; no schema or IR codec
+  bump (rebuild once to read old instance arrays). CDC and RDC, NetworkX
+  and SQL, `update` equals `build`. No change on the SoC (no such form
+  in its constraints).
+
 - **SDC false paths may name a flop by its synthesized register name
   (#316).** `set_false_path -from [get_cells a_q_reg] -to [get_cells
   qb_reg]` and `-from [get_pins a_q_reg/C] -to [get_pins qb_reg/D]`, the

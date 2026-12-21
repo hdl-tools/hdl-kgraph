@@ -3491,6 +3491,67 @@ def test_incremental_matches_full_register_names(
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #328: more synthesized register forms --------------------------------------
+
+
+def _edit_forms_scalar_to_vector(p: Path) -> None:
+    # b_q becomes a vector: the DC bit -to b_q_reg_0_ now names it (not said;
+    # it captures no crossing).
+    _replace(p, "forms.sv", "  logic b_q;", "  logic [1:0] b_q;")
+    _replace(p, "forms.sv", "b_q <= d1;", "b_q <= {d1, d1};")
+    _replace(p, "forms.sv", "qr <= b_q;", "qr <= b_q[0];")
+
+
+def _edit_forms_reset_pin_to_data(p: Path) -> None:
+    # -to qr_reg/CLR becomes qr_reg/CE: r's reset crossing listed again (CDC
+    # and RDC), b_q's data crossing waived.
+    _replace(p, "c.sdc", "[get_pins qr_reg/CLR]", "[get_pins qr_reg/CE]")
+
+
+def _edit_inst_to_array(p: Path) -> None:
+    # w_reg becomes an instance array: w_reg[0] names its element, w listed
+    # again and the object said.
+    _replace(p, "inst.sv", "output logic o, qv", "output logic [1:0] o, output logic qv")
+    _replace(p, "inst.sv", "sub w_reg(.i(d[0]), .o(o));", "sub w_reg[1:0](.i(d[1:0]), .o(o));")
+
+
+@pytest.mark.parametrize(
+    ("sv", "edit", "listed", "rdc", "said"),
+    [
+        ("forms", _edit_forms_scalar_to_vector, {"b_q"}, 0, ["zz_*_reg"]),
+        ("forms", _edit_forms_reset_pin_to_data, {"r"}, 1, ["b_q_reg_0_", "zz_*_reg"]),
+        ("forms", _edit_unrelated, {"b_q"}, 0, ["b_q_reg_0_", "zz_*_reg"]),
+        ("inst", _edit_inst_to_array, {"v", "w"}, 0, ["v_reg[1]", "w_reg[0]"]),
+        ("inst", _edit_unrelated, {"v"}, 0, ["v_reg[1]"]),
+    ],
+    ids=["dc-scalar-to-vector", "reset-pin-to-data", "forms-unrelated", "to-array", "unrelated"],
+)
+def test_incremental_matches_full_register_forms(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sv: str,
+    edit: Callable[[Path], None],
+    listed: set[str],
+    rdc: int,
+    said: list[str],
+) -> None:
+    src = fixtures_dir / "sdc_register_forms"
+    shutil.copy(src / f"{sv}.sv", tmp_path / f"{sv}.sv")
+    shutil.copy(src / f"{sv}.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {s["signal_name"] for s in payload["cdc_suspects"] if not s.get("declared_safe")} == (
+        listed
+    )
+    assert len(payload.get("rdc_crossings", [])) == rdc
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #314: a false path's options matched together ------------------------------
 
 

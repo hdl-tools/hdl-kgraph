@@ -90,6 +90,7 @@ from hdl_kgraph.graph.clocks import (
     REGISTER_QUERY,
     apply_sdc_clock_evidence,
     drop_bit_select,
+    register_cell,
     register_net,
 )
 from hdl_kgraph.graph.uvm import derive_test_covers
@@ -258,6 +259,49 @@ def _port_name(pattern: str) -> str:
 def _is_glob(pattern: str) -> bool:
     """True if *pattern* carries an SDC/shell glob metacharacter."""
     return any(ch in pattern for ch in "*?[")
+
+
+#: A declared type that is more than one bit (#328): a packed or VHDL range,
+#: or an integer type.
+_VECTOR_TYPE_RE = re.compile(
+    r"[\[(]|\b(?:int|integer|shortint|longint|byte|time|natural|positive)\b", re.IGNORECASE
+)
+
+
+def _is_vector(attrs: Mapping[str, Any]) -> bool:
+    """Whether a SIGNAL / PORT with *attrs* is a vector: what a Design
+    Compiler register bit (``a_q_reg_3_``, #328) may name."""
+    return bool(_VECTOR_TYPE_RE.search(str(attrs.get("type_text") or "")))
+
+
+_DIM_RE = re.compile(r"\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]")
+_SELECT_RE = re.compile(r"\[\s*(\d+|\*)\s*\]")
+
+
+def _indexes_array(dims: object, selects: str) -> bool:
+    """Whether the bit selects *selects* of a cell name (``[0]``, ``[1][*]``)
+    index an element of an instance array with the dimensions *dims*
+    (``[3:0]``, ``[4]``, the INSTANCE ``array`` attr, #328): one select per
+    dimension, each in range (``*``: any). Not an array: False. A dimension
+    that is not a plain number (a parameter) may hold any index."""
+    if not dims or not selects:
+        return False
+    dim_text = str(dims)
+    found = _SELECT_RE.findall(selects)
+    if "".join(f"[{s}]" for s in found) != selects.replace(" ", ""):
+        return False
+    numeric = [m.groups() for m in _DIM_RE.finditer(dim_text)]
+    if "".join(m.group(0) for m in _DIM_RE.finditer(dim_text)) != dim_text:
+        return len(found) == dim_text.count("[")  # a parameter: any index
+    if len(found) != len(numeric):
+        return False
+    for select, (lo, hi) in zip(found, numeric, strict=True):
+        if select == "*":
+            continue
+        a, b = (0, int(lo) - 1) if hi is None else sorted((int(lo), int(hi)))
+        if not a <= int(select) <= b:
+            return False
+    return True
 
 
 #: Port directions → derived instance dataflow ("buffer" is a VHDL output).
@@ -955,13 +999,17 @@ class _Linker:
         return out
 
     def _resolve_register(self, ref: UnresolvedRef, query: str) -> bool:
-        """Resolve a ``set_false_path`` ``-from`` / ``-to`` object naming a
-        synthesized register (``get_cells a_q_reg``, ``get_pins
-        u0/a_q_reg/D``, :func:`register_net`, #316) to the net ``a_q``,
-        unless an instance has the cell's name, bit selects aside (an exact
-        match wins). The edge's ``query`` is :data:`REGISTER_QUERY`, so the
-        analyses match the object at the flop's end of a crossing and read
-        its instance path.
+        """Resolve a ``set_false_path`` object naming a synthesized register
+        (``get_cells a_q_reg``, ``get_pins u0/a_q_reg/D``, ``get_cells
+        a_q_reg_3_``, :func:`register_net`, #316, #328) to the net ``a_q``,
+        unless an instance has the cell's name (an exact match wins) or is an
+        instance array the cell's bit selects index (``w_reg[0]`` names an
+        element of ``w_reg[3:0]``, not of a lone ``w_reg``, #328). A Design
+        Compiler bit (``a_q_reg_3_``) names a vector only. A glob stem
+        (``a_*_reg``) names every signal it matches; a cell glob also
+        matches its instances, as before. The edge's ``query`` is
+        :data:`REGISTER_QUERY`, so the analyses match the object at the
+        flop's end of a crossing and read its instance path.
         True when the object is in that form and no instance has its name,
         whether or not the net exists (one that does not is left unresolved,
         and warned about as before)."""
@@ -971,19 +1019,33 @@ class _Linker:
         if net is None or src is None or src.attrs.get("set_type") != "false_path":
             return False
         cell = ref.target_name.split("/")[-1 if query == "cells" else -2]
-        if any(
-            self.definitions.get((NodeKind.INSTANCE, name))
-            for name in (cell, drop_bit_select(cell))
+        base = drop_bit_select(cell)
+        if self.definitions.get((NodeKind.INSTANCE, cell)) or any(
+            _indexes_array(self.node_obj[i].attrs.get("array"), cell[len(base) :])
+            for i in self.definitions.get((NodeKind.INSTANCE, base), ())
+            if base != cell
         ):
             return False  # an instance (or an instance array's element) of that name
         leaf = net.rsplit("/", 1)[-1]
-        candidates = [
-            target for kind in _SIGNAL_KINDS for target in self.definitions.get((kind, leaf), ())
-        ]
-        confidence = CONFIDENCE_RESOLVED if len(candidates) == 1 else CONFIDENCE_AMBIGUOUS
+        glob = _is_glob(leaf)
+        if glob:
+            candidates = self._glob_targets(_SIGNAL_KINDS, leaf)
+        else:
+            candidates = [
+                t for kind in _SIGNAL_KINDS for t in self.definitions.get((kind, leaf), ())
+            ]
+        match = register_cell(cell)
+        assert match is not None  # register_net read it
+        if match["dc"]:
+            candidates = [t for t in candidates if _is_vector(self.node_obj[t].attrs)]
+        if len(candidates) == 1:
+            confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
+        else:
+            confidence = CONFIDENCE_AMBIGUOUS
         for target in candidates:
             self._emit(ref, target, confidence, extra={"query": REGISTER_QUERY})
-        return True
+        # A cell glob matches the instances it names too (#328).
+        return not (glob and query == "cells")
 
     def _resolve_constrains(self, ref: UnresolvedRef) -> None:
         """Resolve a CONSTRAINS ref (an SDC object query) to design nodes.
