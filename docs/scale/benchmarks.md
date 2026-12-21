@@ -2651,6 +2651,33 @@ Per task, median of 4 repetitions:
   (by `reader_instance`), so each is a real waiver. Clock-domains row
   30 489 · 29 445 graph tokens.
 
+  **A joint false path's `-from` output port names no launch (#342).**
+  Same build and benchmark, without and with the sky130 SDC at the root of
+  a scratch copy, no defines and `-D SYNTHESIS`; "main" is c4ef32d. Every
+  `-from [get_ports ...]` of the sky130 SDC names an input port and every
+  `-to [get_ports ...]` an output port, and its false paths with several
+  options are not read or name no port (#324's note above), so all four
+  `clock_domains` payloads are byte-identical to main's (`cmp`): 1 191 /
+  312 · 771 / 212 suspects / unsynchronized without the SDC, 463 / 288 ·
+  295 / 196 with it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84;
+  `rdc_count` 15 · 15 (34 suppressed with the SDC); `unmatched_name_count`
+  3 · 3 with the SDC; clock-domains row 19 496 · 18 649 graph tokens
+  without the SDC, 30 563 · 29 501 with it (grep 22 160). `ext_irq`,
+  `timer_irq` and `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as on
+  main.
+
+  To exercise the note, a second scratch copy appends `set_false_path
+  -from [get_ports apb_paddr_o] -to [get_clocks core_clk]` (an output port
+  of the APB bridge) and `set_false_path -from [get_ports soc_out] -to
+  [get_clocks core_clk]` (no such port). Main waives nothing and adds a
+  `sdc_port` entry (`apb_paddr_o` matches only a sub-module port) and a
+  `set_false_path` entry (`soc_out`). The branch gives the same suspects
+  (463 / 288, 728 suppressed, `rdc_count` 15) and adds one
+  `sdc_port_direction` entry for `apb_paddr_o`, last:
+  `unmatched_name_count` 6 against 5. Clock-domains row 30 685 graph
+  tokens against 30 647.
+
   **Cell paths and elements in false paths (#343).** Same build and
   benchmark, "main" c4ef32d. The sky130 SDC names no cell by a path, so
   all four `clock_domains` payloads (no SDC and sky130 SDC; no defines

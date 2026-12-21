@@ -194,6 +194,7 @@ _OWN_NOTE_SOURCES = (
     "sdc_half_false_path",
     "sdc_undecided_false_path",
     "sdc_generated_clock",
+    "sdc_port_direction",
 )
 
 
@@ -209,7 +210,9 @@ def _cdc_unmatched_note(payload: dict) -> str:
     the graph cannot match to a crossing (#314, #327); one naming the SDC
     guard objects that fail, so the commands under them are not read
     (#283, #295); and one naming the generated clocks whose master is not
-    known (#311), each with the build warning's reason (#330)."""
+    known (#311), each with the build warning's reason (#330); and one
+    naming the false paths' ``get_ports`` objects of the wrong direction
+    (#342)."""
     every = payload.get("unmatched_names", [])
     guards = [r for r in every if r["source"] == "sdc_guard" and not r.get("negate")]
     guard_note = (
@@ -244,6 +247,18 @@ def _cdc_unmatched_note(payload: dict) -> str:
         )
         + "."
         if generated
+        else ""
+    )
+    # A -from output port or -to input port (#342).
+    directions = [r for r in every if r["source"] == "sdc_port_direction"]
+    direction_note = (
+        "note: set_false_path get_ports object of the wrong direction (a -from output "
+        "port or a -to input port), so that match waives nothing: "
+        + ", ".join(
+            f"{r['name']} (-{r.get('role')}, {r.get('file')}:{r.get('line')})" for r in directions
+        )
+        + "."
+        if directions
         else ""
     )
     halves = [r for r in every if r["source"] == "sdc_half_false_path"]
@@ -310,6 +325,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             half_note,
             undecided_note,
             generated_note,
+            direction_note,
         )
         if n
     )

@@ -82,6 +82,7 @@ matched, take their place in this order too (#322):
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
 | `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net on only some of the combinational paths into the crossing (#327), or an instance object it cannot match (#329) | `name`, `file`, `line` |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
+| `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342) | `file`, `line`, `role` (`from` / `to`) |
 
 A bare name that matches nets only outside the top-level units also
 carries `declared_in`. See [names that match no net](#unmatched-names) and
@@ -95,7 +96,9 @@ commands under it are not read: nope (get_ports, c.sdc:5).`, its
 it absent are not read: ...`, and `note: generated clock's master is
 not known, so -include_generated_clocks does not add it: cdiv (c.sdc:3;
 its -source objects carry no clock).`, whose reason is the build
-warning's. Every one of these decisions is made when the
+warning's, and since #342 `note: set_false_path get_ports object of the
+wrong direction (a -from output port or a -to input port), so that match
+waives nothing: qb (-from, c.sdc:3).` Every one of these decisions is made when the
 summaries are computed, so `update` gives what `build` gives after an HDL
 or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc)).
 
@@ -181,6 +184,22 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   capturing register drives), whether or not `qb` is also a port's net,
   and so do a `-from` input port (no register drives it, so it matches no
   launch) and a `-from [get_pins qb_reg/Q]` (the flop that drives `qb`).
+  A `-from` output port is no path startpoint either (#342): a timing
+  tool warns and ignores it, so `-from [get_ports qb] -to [get_clocks a]`
+  waives no crossing launched by the flop that drives `qb` (name that flop
+  instead: `-from [get_pins qb_reg/Q]` or `-from [get_cells qb_reg]`).
+  Each such `-from` output port, and each `-to` input port (no path
+  endpoint, so it matched nothing already), is said: a `sdc_port_direction`
+  entry of `unmatched_names`, last in the source order, with `file`,
+  `line` and `role`, and a warning that reads `SDC set_false_path -from
+  object 'qb' (c.sdc:3) matches an output port, which is no path
+  startpoint; as in a timing tool, that match waives nothing` (`-to ...
+  matches an input port, which is no path endpoint; ...`). The other
+  objects of the command still match: `-from [list [get_clocks b]
+  [get_ports qb]] -to [get_clocks a]` waives the crossings launched on
+  `b`. Inout ports, ports of no known direction and `-through` ports are
+  read as before, and so is a single-option `-from [get_ports qb]` or
+  `-to [get_ports d]` (the crossings on the port's net, below).
   So `-from [get_clocks b] -through [get_nets a_q]` waives no crossing of
   `a_q` launched on clock `a`, `-through [get_nets a_q] -to [get_clocks
   b]` only its crossing into `b`, and `-from [get_ports d] -to [get_nets
@@ -1117,8 +1136,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `master_clock`, both present only when given. While some object that is
   read carries the flag (not one in a group or command a failed guard
   turns off, #325), a generated clock whose master is not known adds nothing and
-  is a `sdc_generated_clock` entry of `unmatched_names`, last in the source
-  order, with `file` / `line` and `reason`: `source` (its `-source`
+  is a `sdc_generated_clock` entry of `unmatched_names`, after
+  `sdc_undecided_false_path` in the source order, with `file` / `line` and `reason`: `source` (its `-source`
   objects carry no clock, or it has none), `master_clock` (it names no
   clock) or `chain` (its masters are generated clocks whose chain never
   reaches a `create_clock`, a loop); the warning reads `SDC generated
