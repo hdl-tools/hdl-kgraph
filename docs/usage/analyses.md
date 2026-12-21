@@ -82,7 +82,7 @@ matched, take their place in this order too (#322):
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
 | `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object it cannot match (#329) | `name`, `file`, `line` |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
-| `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342) | `file`, `line`, `role` (`from` / `to`) |
+| `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port | `file`, `line`, `role` (`from` / `to`) |
 
 A bare name that matches nets only outside the top-level units also
 carries `declared_in`. See [names that match no net](#unmatched-names) and
@@ -198,8 +198,19 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   objects of the command still match: `-from [list [get_clocks b]
   [get_ports qb]] -to [get_clocks a]` waives the crossings launched on
   `b`. Inout ports, ports of no known direction and `-through` ports are
-  read as before, and so is a single-option `-from [get_ports qb]` or
-  `-to [get_ports d]` (the crossings on the port's net, below).
+  read as before. Alone too, a `-from [get_ports qb]` (or a bare `-from
+  qb`) whose match is a top-level output port, of a configured `[build]
+  top` or a unit nothing instantiates, waives nothing and is said the same
+  way (#347): the crossings launched by the flop that drives `qb` stay
+  listed. A sub-module port that carries that port (bound to it by name,
+  `sub u_b(.qb(qb))`, as #294 counts it) waives nothing either, in any
+  instance, and no other match of the object waives them through the net
+  it shares with that port. Every other sub-module match keeps the
+  block-level reading of its net (#271, #294):
+  with `side u_s(.qb(s))`, `-from [get_ports qb]` still waives the
+  crossings on `s` (and the `sdc_port_waiver` entry says so). A lone `-to
+  [get_ports d]` on an input port, top-level or not, is read as before
+  (the crossings on the port's net, below), and is not said.
   So `-from [get_clocks b] -through [get_nets a_q]` waives no crossing of
   `a_q` launched on clock `a`, `-through [get_nets a_q] -to [get_clocks
   b]` only its crossing into `b`, and `-from [get_ports d] -to [get_nets

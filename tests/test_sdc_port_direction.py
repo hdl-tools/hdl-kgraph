@@ -8,10 +8,16 @@ launched by the flop that drives ``qb``, in the CDC report and the RDC view.
 With several options, such a match is now left out of its option, like a
 ``-to`` port (#324), and each is noted: a ``sdc_port_direction`` entry of
 ``unmatched_names`` and a build warning (a ``-to`` input port matched nothing
-already, but said nothing). The other objects of the option still match. A
-single-option false path keeps the net reading, and ``-from`` input ports,
-Q pins, cells, nets, ``-to`` output ports and ``-through`` ports are read as
-before. NetworkX == stored == SQL.
+already, but said nothing). The other objects of the option still match.
+``-from`` input ports, Q pins, cells, nets, ``-to`` output ports and
+``-through`` ports are read as before. NetworkX == stored == SQL.
+
+A single-option false path (#347): a ``-from`` output port that is a
+top-level port (of a configured or inferred top) is dropped and noted the
+same way, and so is a sub-module port bound to it (#294's reading), with the
+net any other match shares with it.
+A sub-module port keeps the block-level net reading (#271, #294), and so does
+a lone ``-to`` input port.
 """
 
 from __future__ import annotations
@@ -50,21 +56,27 @@ _TO = (
 
 
 def _built(
-    root: Path, fixtures_dir: Path, sv: str, sdc: str, sdc_name: str = "clocks.sdc"
+    root: Path,
+    fixtures_dir: Path,
+    sv: str,
+    sdc: str,
+    sdc_name: str = "clocks.sdc",
+    tops: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], list[str]]:
     """The clock payload and false-path warnings of *sv* with *sdc_name*
-    plus *sdc*, checked NetworkX == stored == SQL."""
+    plus *sdc* (and the configured *tops*), checked NetworkX == stored ==
+    SQL."""
     root.mkdir(parents=True, exist_ok=True)
     shutil.copy(fixtures_dir / _DIR / sv, root / sv)
     text = (fixtures_dir / _DIR / sdc_name).read_text()
     (root / "c.sdc").write_text(text + sdc)
-    report = run_build(root, options=BuildOptions())
+    report = run_build(root, options=BuildOptions(top=list(tops)))
     db = default_db_path(root)
     graph, _f, _m = SqliteStore(db).load()
-    payload = summary.clock_summary(graph)
+    payload = summary.clock_summary(graph, tops)
     assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == payload
     with SqliteStore(db)._connect() as conn:
-        assert clock_summary_sql(conn) == payload
+        assert clock_summary_sql(conn, tops) == payload
     return payload, [w for w in report.warnings if "set_false_path" in w]
 
 
@@ -133,9 +145,22 @@ _PD = "sdc_port_direction"
         # is read as its net.
         ("-from [get_clocks a] -to [get_ports qb]", _ALL, []),
         ("-through [get_ports qb] -to [get_clocks a]", [_AB], []),
-        # Unchanged: one option, the crossings on the port's net (qb -> y).
-        ("-from [get_ports qb]", [_AB], []),
+        # Alone too (#347), the top-level output port qb is no startpoint:
+        # qb -> y stays listed, said once (not also as a half false path).
+        ("-from [get_ports qb]", _ALL, [(_PD, "qb", "from")]),
+        ("-from qb", _ALL, [(_PD, "qb", "from")]),
+        ("-from [get_ports {qb y}]", _ALL, [(_PD, "qb", "from"), (_PD, "y", "from")]),
+        ("-setup -from [get_ports qb]", _ALL, [(_PD, "qb", "from")]),
+        ("-fall_from [get_ports qb]", _ALL, [(_PD, "qb", "from")]),
+        # The clock of the option is still read: clock-level, it leaves the
+        # unsynchronized qb -> y listed (declared_async, #276).
+        ("-from [list [get_clocks b] [get_ports qb]]", _ALL, [(_PD, "qb", "from")]),
+        # Unchanged: a lone -from input port, and a lone -to input port (the
+        # net reading of #271 / #294).
+        ("-from [get_ports d]", _ALL, []),
         ("-to [get_ports d]", _ALL, []),
+        # Unchanged: a lone -to output port waives the crossings on its net.
+        ("-to [get_ports qb]", [_AB], []),
     ],
     ids=[
         "none",
@@ -157,7 +182,14 @@ _PD = "sdc_port_direction"
         "to-output",
         "through-port",
         "lone-from-output",
+        "lone-from-bare-name",
+        "lone-from-output-glob",
+        "lone-from-output-half",
+        "lone-from-output-one-edge",
+        "lone-from-output-or-clock",
+        "lone-from-input",
         "lone-to-input",
+        "lone-to-output",
     ],
 )
 def test_port_direction_cdc(
@@ -209,11 +241,21 @@ _RB = [("ca", "cb")]
         ("", _RB, []),
         ("-from [get_ports r] -to [get_cells qb_reg]", _RB, [(_PD, "r", "from")]),
         ("-from [get_ports r] -to [get_clocks b]", _RB, [(_PD, "r", "from")]),
-        # Unchanged: the launcher by its Q pin, and a single option.
+        # Unchanged: the launcher by its Q pin.
         ("-from [get_pins r_reg/Q] -to [get_clocks b]", [], []),
-        ("-from [get_ports r]", [], []),
+        # Alone too (#347): the output port r is no startpoint.
+        ("-from [get_ports r]", _RB, [(_PD, "r", "from")]),
+        # Unchanged: the launcher's net, alone.
+        ("-from [get_nets r]", [], []),
     ],
-    ids=["none", "from-output-to-cell", "from-output-to-clock", "from-q-pin", "lone-from-output"],
+    ids=[
+        "none",
+        "from-output-to-cell",
+        "from-output-to-clock",
+        "from-q-pin",
+        "lone-from-output",
+        "lone-from-net",
+    ],
 )
 def test_port_direction_rdc(
     tmp_path: Path,
@@ -236,6 +278,108 @@ def test_rdc_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     payload, warnings = _built(tmp_path, fixtures_dir, "rdc.sv", "", "rdc.sdc")
     assert len(payload["rdc_crossings"]) == 1
     assert warnings == [_warning("from", "r", 4)]
+
+
+def test_rdc_lone_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
+    payload, warnings = _built(tmp_path, fixtures_dir, "rdc.sv", "", "rlone.sdc")
+    assert len(payload["rdc_crossings"]) == 1
+    assert _said(payload) == [(_PD, "r", "from")]
+    assert warnings == [_warning("from", "r", 5)]
+
+
+# -- #347: hier.sv, a lone -from get_ports object and sub-module ports --------
+
+#: The crossings of hier.sv, as ``(net, launch, capture)``: a_q into u_b and
+#: u_s (one net, two captures), u_b's qb (the top-level port's net) into y,
+#: u_s's qb (s) into z.
+_HI = [("i", "ca", "cb"), ("i", "ca", "cb")]
+_HQB = ("qb", "cb", "ca")  # htop.qb
+_HS = ("qb", "cb", "ca")  # side.qb, on s
+_WAIVER = (
+    "SDC set_false_path object 'qb' (c.sdc:3): get_ports matches a top-level port and "
+    "also a port of side; only the sub-module match waives 1 crossing (qb), not the "
+    "top-level port (if intended, name it with get_pins <instance>/qb)"
+)
+
+
+def _ids(payload: dict[str, Any]) -> list[str]:
+    """The signal ids of the listed suspects, sorted."""
+    return sorted(
+        str(e["signal_id"]).split("::")[-1]
+        for e in payload["cdc_suspects"]
+        if not e.get("declared_safe")
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "tops", "listed", "said", "warned"),
+    [
+        ("", (), ["port:htop.qb", "port:side.i", "port:side.i", "port:side.qb"], [], []),
+        # The top-level port qb and u_b's port qb on its net are no
+        # startpoint: htop.qb -> y stays listed. side's port qb, a sub-module
+        # port, still waives s -> z (#294 says so).
+        (
+            "-from [get_ports qb]",
+            (),
+            ["port:htop.qb", "port:side.i", "port:side.i"],
+            [("sdc_port_waiver", "qb", ""), (_PD, "qb", "from")],
+            [_WAIVER, _warning("from", "qb")],
+        ),
+        # With side a configured top, its port qb is top-level too.
+        (
+            "-from [get_ports qb]",
+            ("htop", "side"),
+            ["port:htop.qb", "port:side.i", "port:side.i", "port:side.qb"],
+            [(_PD, "qb", "from")],
+            [_warning("from", "qb")],
+        ),
+        # Unchanged: sub-module ports only (#271), as their nets.
+        (
+            "-to [get_ports i]",
+            (),
+            ["port:htop.qb", "port:side.qb"],
+            [("sdc_port", "i", "")],
+            [
+                "SDC set_false_path object 'i' (c.sdc:3): get_ports matches no top-level "
+                "port, only ports of side, sub; the false path is applied to it"
+            ],
+        ),
+        # Unchanged: u_b's pin, the net it shares with the top-level port.
+        (
+            "-from [get_pins u_b/qb]",
+            (),
+            ["port:side.i", "port:side.i", "port:side.qb"],
+            [],
+            [],
+        ),
+    ],
+    ids=["none", "lone-from-output", "configured-top", "sub-module-only", "pin"],
+)
+def test_lone_port_hierarchy(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    options: str,
+    tops: tuple[str, ...],
+    listed: list[str],
+    said: list[tuple[str, str, str]],
+    warned: list[str],
+) -> None:
+    sdc = f"set_false_path {options}\n" if options else ""
+    payload, warnings = _built(tmp_path, fixtures_dir, "hier.sv", sdc, tops=tops)
+    assert _ids(payload) == listed
+    assert sorted(_listed(payload)) == sorted(
+        {"port:htop.qb": _HQB, "port:side.qb": _HS, "port:side.i": _HI[0]}[i] for i in listed
+    )
+    assert _said(payload) == said
+    assert warnings == warned
+
+
+def test_hier_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
+    # Line 5 waives only s -> z (through side's port); line 7 is read as before.
+    payload, warnings = _built(tmp_path, fixtures_dir, "hier.sv", "", "hier.sdc")
+    assert _ids(payload) == ["port:htop.qb", "port:side.i", "port:side.i"]
+    assert _said(payload) == [("sdc_port_waiver", "qb", ""), (_PD, "qb", "from")]
+    assert warnings == [_WAIVER.replace("c.sdc:3", "c.sdc:5"), _warning("from", "qb", 5)]
 
 
 def test_query_note(tmp_path: Path, fixtures_dir: Path) -> None:

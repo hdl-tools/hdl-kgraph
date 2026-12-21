@@ -793,6 +793,28 @@ the major version, and schema changes ship with a migration.
   unchanged. No schema or IR codec change. The caveat is removed from
   `docs/usage/merge-design.md`.
 
+- **A lone `set_false_path -from [get_ports X]` on a top-level output port
+  no longer waives the crossings launched by the flop that drives `X`
+  (#347).** #342 fixed this for false paths with several options; a
+  single-option one still read the port as its net, so `-from [get_ports
+  qb]` (or `-from qb`, `-fall_from [get_ports qb]`) silently waived
+  `qb -> y` in the CDC report, and `-from [get_ports r]` the reset crossing
+  out of `r_reg` in the RDC view. Now a `-from` match that is a top-level
+  output port (of a configured `[build].top` or a unit nothing
+  instantiates) names no net, nor does a sub-module port that carries it
+  (bound to it by name, `sub u_b(.qb(qb))`, as #294 counts it), in any
+  instance; no other match of the object names the net it shares with that
+  port either. It is said like #342's: a build warning, a `query cdc` /
+  `query rdc` note line and a `sdc_port_direction` entry (`role: "from"`);
+  a half (`-setup -from [get_ports qb]`) is said once, by that entry.
+  Unchanged: other sub-module matches keep the block-level net reading of
+  #271 / #294 (with `side u_s(.qb(s))`, the crossings on `s` are still
+  waived, and `sdc_port_waiver` says so), and a lone `-to [get_ports d]`
+  on an input port is still read as its net and not said. Two rows of
+  `tests/test_sdc_port_direction.py` that pinned the old single-option
+  reading (`lone-from-output`, CDC and RDC) now expect the new one. No
+  schema bump; no SoC payload changes.
+
 - **A joint `set_false_path -from [get_ports X]` on an output port no longer
   waives the crossings launched by the flop that drives `X` (#342).** A
   `-from` output port is no path startpoint (and a `-to` input port no path
