@@ -23,8 +23,9 @@ The ``[build] top``, ``[cdc] static``, ``[cdc] same_clock`` and ``[cdc]
 async_groups`` (#276) settings each source was built with (its ``top`` /
 ``cdc_static`` / ``cdc_same_clock`` / ``cdc_async_groups`` meta) are combined,
 fed to the link (the tops decide the SDC guards of the ``create_clock``
-evidence, #331) and the summaries and written to the merged meta, so the merged
-CDC/RDC view keeps them (#263): see :func:`combine_cdc_settings`.
+evidence, #331, and the DUT of each cocotb testbench, #341) and the summaries
+and written to the merged meta, so the merged CDC/RDC view keeps them (#263):
+see :func:`combine_cdc_settings`.
 
 Out of scope: enrichment (whole-design; enriched sources are refused) and
 ``update`` on a merged database (it falls back to a full rebuild).
@@ -36,7 +37,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
@@ -45,6 +46,7 @@ from hdl_kgraph.graph.builder import link_graph
 from hdl_kgraph.graph.clocks import same_clock_groups
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.parser.base import FileIR
+from hdl_kgraph.parser.python import retarget_duts
 from hdl_kgraph.pipeline import unmatched_warnings
 from hdl_kgraph.schema import Edge, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
@@ -353,6 +355,19 @@ def _resolve_conflict(
         report.conflicts_resolved.append(f"{path} (kept {existing.source})")
 
 
+def _retarget_cocotb(kept: dict[str, _Kept], tops: list[str]) -> None:
+    """Expand each kept cocotb IR's refs over the merged *tops*
+    (:func:`retarget_duts`), in the linked IR and in its stored ``file_irs``
+    row, so both match a build with those tops (#341). A unit whose refs
+    already match keeps its stored JSON byte for byte."""
+    for rec in kept.values():
+        ir = retarget_duts(rec.ir, tops)
+        if ir == rec.ir:
+            continue
+        rec.ir = ir
+        rec.unit = replace(rec.unit, ir=ir_codec.ir_to_json(ir))
+
+
 def run_merge(
     sources: list[Path],
     db_path: Path,
@@ -442,11 +457,6 @@ def run_merge(
     if not kept:
         raise MergeError("no compilation units found in the source databases")
 
-    # Combined IR list: parser IRs first, adapter IR last, so the parser's rich
-    # FILE nodes win the linker's first-occurrence dedup over adapter stubs (the
-    # same ordering contract as a monolithic build).
-    parser_node_ids = {node.id for rec in kept.values() for node in rec.ir.nodes}
-    combined_irs = [rec.ir for rec in kept.values()] + [adapters.to_ir(parser_node_ids)]
     # The settings first: the link needs their tops (#331). Their warnings
     # still follow the linker's in the report.
     settings_warnings: list[str] = []
@@ -459,6 +469,16 @@ def run_merge(
             same_clock=same_clock_groups(cdc.same_clock),
             async_groups=cdc.async_groups,
         )
+    # A cocotb testbench's DUT was fixed at parse time from its source's tops;
+    # re-target it to the merged ones, as a build with them parses it (#341).
+    if settings.top:
+        _retarget_cocotb(kept, settings.top)
+
+    # Combined IR list: parser IRs first, adapter IR last, so the parser's rich
+    # FILE nodes win the linker's first-occurrence dedup over adapter stubs (the
+    # same ordering contract as a monolithic build).
+    parser_node_ids = {node.id for rec in kept.values() for node in rec.ir.nodes}
+    combined_irs = [rec.ir for rec in kept.values()] + [adapters.to_ir(parser_node_ids)]
 
     emit(f"linking {len(combined_irs)} unit(s) into the graph")
     _t_link = time.perf_counter()
