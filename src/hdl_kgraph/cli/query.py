@@ -19,6 +19,7 @@ from hdl_kgraph.cli._options import (
 )
 from hdl_kgraph.cli.render import emit_json as _emit_json
 from hdl_kgraph.graph import uvm
+from hdl_kgraph.graph.clocks import GENERATED_REASONS
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
 from hdl_kgraph.schema import NodeKind
 from hdl_kgraph.storage.query import GraphQuery
@@ -184,6 +185,18 @@ def _cdc_same_clock_note(payload: dict) -> str:
     return f"note: {hidden} crossing(s) NOT listed: between clocks {who} one domain ({named})."
 
 
+#: The ``unmatched_names`` sources with a note line of their own, left out
+#: of the generic "matches no net" one (#330).
+_OWN_NOTE_SOURCES = (
+    "sdc_port",
+    "sdc_guard",
+    "sdc_port_waiver",
+    "sdc_half_false_path",
+    "sdc_undecided_false_path",
+    "sdc_generated_clock",
+)
+
+
 def _cdc_unmatched_note(payload: dict) -> str:
     """One line naming the ``[cdc] static`` / ``same_clock`` names and SDC
     case-analysis / generated-clock (#254), clock (#264) and false-path
@@ -193,8 +206,46 @@ def _cdc_unmatched_note(payload: dict) -> str:
     paths' ``get_ports`` objects that also match a top-level port but waive
     crossings only through sub-module ports (#294); a fourth one naming the
     half false paths no other completes (#307); one naming the false paths
-    the graph cannot match to a crossing (#314, #327)."""
+    the graph cannot match to a crossing (#314, #327); one naming the SDC
+    guard objects that fail, so the commands under them are not read
+    (#283, #295); and one naming the generated clocks whose master is not
+    known (#311), each with the build warning's reason (#330)."""
     every = payload.get("unmatched_names", [])
+    guards = [r for r in every if r["source"] == "sdc_guard" and not r.get("negate")]
+    guard_note = (
+        "note: SDC guard object does not exist, so the commands under it are not read: "
+        + ", ".join(
+            f"{r['name']} (get_{r.get('query')}, {r.get('file')}:{r.get('line')})" for r in guards
+        )
+        + "."
+        if guards
+        else ""
+    )
+    # An absence test or ``else`` branch whose object exists (#295).
+    present = [r for r in every if r["source"] == "sdc_guard" and r.get("negate")]
+    present_note = (
+        "note: SDC guard object exists, so the commands that need it absent are not read: "
+        + ", ".join(
+            f"{r['name']} (get_{r.get('query')}, {r.get('file')}:{r.get('line')})" for r in present
+        )
+        + "."
+        if present
+        else ""
+    )
+    generated = [r for r in every if r["source"] == "sdc_generated_clock"]
+    generated_note = (
+        "note: generated clock's master is not known, so -include_generated_clocks does "
+        "not add it: "
+        + ", ".join(
+            f"{r['name']} ({r.get('file')}:{r.get('line')}; "
+            + GENERATED_REASONS.get(str(r.get("reason")), "its master is not known")
+            + ")"
+            for r in generated
+        )
+        + "."
+        if generated
+        else ""
+    )
     halves = [r for r in every if r["source"] == "sdc_half_false_path"]
     half_note = (
         "note: set_false_path with only one check, transition or edge, not completed "
@@ -249,13 +300,20 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if ports
         else ""
     )
-    port_note = "\n".join(n for n in (port_note, waiver_note, half_note, undecided_note) if n)
-    rows = [
-        r
-        for r in every
-        if r["source"]
-        not in ("sdc_port", "sdc_port_waiver", "sdc_half_false_path", "sdc_undecided_false_path")
-    ]
+    port_note = "\n".join(
+        n
+        for n in (
+            port_note,
+            guard_note,
+            present_note,
+            waiver_note,
+            half_note,
+            undecided_note,
+            generated_note,
+        )
+        if n
+    )
+    rows = [r for r in every if r["source"] not in _OWN_NOTE_SOURCES]
     if not rows:
         return port_note
     label = {
