@@ -2619,6 +2619,38 @@ Per task, median of 4 repetitions:
   `dft_scan_mode` are listed without the SDC and suppressed with it, as
   on main.
 
+  **Instance objects in false paths (#329).** Same build and benchmark,
+  without and with the sky130 SDC at the root of a scratch copy, no
+  defines and `-D SYNTHESIS`; "main" is ea22934 (#325-#328 and #331
+  merged). The sky130 SDC names cells only through `get_cells
+  -of_objects` inside its `proc`s, which are not read, so no false path
+  has an INSTANCE object: all four `clock_domains` payloads are
+  byte-identical to main's (`cmp`). 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized without the SDC, 463 / 288 · 295 / 196 with it; groups
+  253 / 115 · 193 / 89 and 133 / 111 · 97 / 84; `rdc_count` 15 · 15 (34
+  suppressed with the SDC); `unmatched_name_count` 3 · 3 with the SDC;
+  nodes / edges unchanged; clock-domains row 19 496 · 18 649 graph tokens
+  without the SDC, 30 563 · 29 501 with it (grep 22 160). `ext_irq`,
+  `timer_irq` and `soft_rst_q` are listed in all four runs; `sw_rst_n`
+  and `dft_scan_mode` are listed without the SDC and suppressed with it,
+  as on main.
+
+  To exercise the reading, a second scratch copy appends to the sky130
+  SDC `set_false_path -to [get_cells u_ext_irq_sync]` and `set_false_path
+  -from [get_clocks core_clk] -to [get_cells u_timer_irq_sync]` (two of
+  the SoC's `cdc_sync` instances). Main waives nothing and says nothing
+  (463 / 288 · 295 / 196). The branch waives exactly the crossings whose
+  capturing flop is in those two instances, in each of the four tops
+  that elaborate `soc_top`: `ext_irq` and `timer_irq` into
+  `cpu_core_clk` (16 occurrences, 8 with `-D SYNTHESIS`) and, without
+  defines, the 8 `stage0_d` crossings of those synchronizers: 439 / 264 ·
+  287 / 188 suspects / unsynchronized, `cdc_suppressed_count` 752 · 484,
+  groups 127 / 105 · 95 / 82, no new `unmatched_names` entry, `rdc_count`
+  15 · 15. No crossing into another `cdc_sync` instance is waived. Every
+  waived crossing is captured in `u_ext_irq_sync` / `u_timer_irq_sync`
+  (by `reader_instance`), so each is a real waiver. Clock-domains row
+  30 489 · 29 445 graph tokens.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

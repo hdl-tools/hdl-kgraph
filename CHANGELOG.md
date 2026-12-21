@@ -779,6 +779,24 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `set_false_path` `get_cells` object naming a hierarchical instance
+  stands for the flops under it (#329).** Pass 2 bound `get_cells u_sync`
+  to the instance, but the analysis matched only nets and clocks, so
+  `set_false_path -to [get_cells u_sync]` (and `-from [get_clocks a] -to
+  [get_cells u_sync]`) waived nothing and said nothing. Now `-to` an
+  instance waives the crossings whose capturing flop is under it (its
+  data or its reset, so RDC too), `-from` those whose launching flop is,
+  and with other options it is one option of the joint match (#314). A
+  module analysed once for an instance named and one not is expanded per
+  instance (#279), so only the named one's crossings go. `-through` an
+  instance is a `sdc_undecided_false_path` entry. An instance with no flop
+  under it is a `set_false_path` entry with `query: "cells"` and the
+  warning `SDC set_false_path object 'u_comb' (c.sdc:3) names an instance
+  with no flop; it waives nothing`. The undecided-false-path warning and
+  `query cdc` note name instance objects among their reasons. `get_cells
+  u_nope`, a glob matching nothing and register names (`u_sync/q_reg`,
+  #316) are unchanged. NetworkX, stored and SQL alike; no schema bump.
+
 - **A `set_false_path -through` net between the launching flop and the
   crossing net matches the crossing (#327).** Since #314, a `-through`
   net was matched only against the crossing net and the net the launching

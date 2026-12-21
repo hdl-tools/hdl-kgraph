@@ -3996,3 +3996,61 @@ def test_incremental_matches_full_query_option_prefix(
     payload = json.loads(incremental or "{}")
     assert payload["cdc_suspect_count"] == listed
     assert sum(1 for s in payload.get("cdc_suspects", ()) if s.get("declared_async")) == declared
+
+
+# -- #329: a false-path object naming a hierarchical instance ---------------------
+
+
+def _edit_cells_rename_instance(p: Path) -> None:
+    # u_sync becomes u_sink: -to [get_cells u_sync] names nothing, d listed
+    # again and the object said.
+    _replace(p, "cells.sv", "sub u_sync(", "sub u_sink(")
+
+
+def _edit_cells_reset_to_comb(p: Path) -> None:
+    # -from ca -to u_rst becomes -to u_comb: the reset crossing (CDC and RDC)
+    # listed again, u_comb said as holding no flop.
+    _replace(p, "c.sdc", "-to [get_cells u_rst]", "-to [get_cells u_comb]")
+
+
+def _edit_split_rename_instance(p: Path) -> None:
+    # u_sync_a becomes u_sync_c: the object names nothing, the module is no
+    # longer expanded for it (#279) and its one crossing d is listed.
+    _replace(p, "split.sv", "sync1 u_sync_a(", "sync1 u_sync_c(")
+
+
+@pytest.mark.parametrize(
+    ("sv", "edit", "listed", "rdc", "said"),
+    [
+        ("cells", _edit_cells_rename_instance, {"d", "q"}, 0, ["u_comb", "u_sync", "u_comb"]),
+        ("cells", _edit_cells_reset_to_comb, {"q", "rst_n"}, 1, ["u_comb", "u_comb", "u_comb"]),
+        ("cells", _edit_unrelated, {"q"}, 0, ["u_comb", "u_comb"]),
+        ("split", _edit_split_rename_instance, {"d"}, 0, ["u_sync_a"]),
+        ("split", _edit_unrelated, {"b_q"}, 0, []),
+    ],
+    ids=["rename-instance", "reset-to-comb", "cells-unrelated", "split-rename", "split-unrelated"],
+)
+def test_incremental_matches_full_cell_instances(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sv: str,
+    edit: Callable[[Path], None],
+    listed: set[str],
+    rdc: int,
+    said: list[str],
+) -> None:
+    src = fixtures_dir / "sdc_cell_instances"
+    shutil.copy(src / f"{sv}.sv", tmp_path / f"{sv}.sv")
+    shutil.copy(src / f"{sv}.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {s["signal_name"] for s in payload["cdc_suspects"] if not s.get("declared_safe")} == (
+        listed
+    )
+    assert len(payload.get("rdc_crossings", [])) == rdc
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said

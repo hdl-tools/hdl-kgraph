@@ -141,6 +141,13 @@ you edited:
   edit that gives the process a single net makes the command decided (the
   crossing is waived and the entry goes away), and the reverse edit brings
   the entry back.
+- **Instance objects in false paths (#329).** Which flops a `get_cells
+  u_sync` object stands for depends on the RTL: renaming the instance
+  makes the object match nothing (its crossings listed again, the object
+  said), and an edit that adds or removes the module's other instances
+  adds or removes the per-instance expansion it needs (#279). `update`
+  re-resolves the SDC objects and re-reads the hierarchy, as `build`
+  does.
 - **`-through` nets on the combinational path (#327).** Whether a
   `-through` net is on every combinational path from the launching flop
   to the crossing net depends on the RTL: an HDL edit that routes the

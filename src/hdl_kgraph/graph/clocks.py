@@ -1103,8 +1103,10 @@ class SdcPaths:
     """The SDC objects that may need a per-instance expansion (#279): ``(net
     id, query, pattern)`` of every clock, ``set_false_path`` endpoint and
     net-tying ``set_case_analysis`` (#296) object with an instance path
-    (:func:`object_path`), and how to name an instance. Objects under a
-    failed guard (#283) are left out. Read by :func:`sdc_expansion_roots`."""
+    (:func:`object_path`), and how to name an instance; a ``set_false_path``
+    instance object (#329) is ``(instance id, INSTANCE_QUERY, pattern)``.
+    Objects under a failed guard (#283) are left out. Read by
+    :func:`sdc_expansion_roots`."""
 
     objects: tuple[tuple[str, str, str], ...]
     name_of: Callable[[str], str]
@@ -1129,7 +1131,14 @@ def sdc_expansion_roots(
     roots: set[str] = set()
     for target, query, pattern in sorted(set(sdc.objects)):
         path = object_path(query, pattern)
-        if path and (ctx is None or target not in ctx.owner):
+        if not path or (ctx is not None and target in ctx.owner):
+            continue
+        if query == INSTANCE_QUERY:
+            # An instance object (#329) names the instances of the modules it
+            # instantiates: those are told apart.
+            for unit in hierarchy.targets([target]).get(target, []):
+                roots |= chains.expansion_roots(target, path, unit)
+        else:
             roots |= chains.expansion_roots(target, path)
     return sorted(roots)
 
@@ -1864,6 +1873,13 @@ def drop_bit_select(name: str) -> str:
 #: the net ``a_q`` of ``u0``.
 REGISTER_QUERY = "registers"
 
+#: The query kind of a ``set_false_path`` object that names a hierarchical
+#: instance (#329; pass 2 binds ``get_cells u_sync`` to the INSTANCE node):
+#: it stands for the flops under that instance (:meth:`SdcObjects.processes`).
+#: Not stored on an edge; :class:`SdcPaths` reads it, with the instance as
+#: the target, to expand the instantiated module per instance path (#279).
+INSTANCE_QUERY = "instance"
+
 #: A synthesized register's cell name (#316): ``<signal>_reg``, as Vivado and
 #: Design Compiler name an inferred flop, with optional bit selects
 #: (``a_q_reg[3]``, ``mem_reg[1][2]``, every bit ``[*]``), or Design
@@ -1947,7 +1963,11 @@ def object_path(query: str, pattern: str) -> list[str]:
     ``[u0]``), a black-box pin (#271) less its cell too (``a/u_mmcm/CLKOUT0``
     -> ``[a]``: the net lives in the unit instantiating ``u_mmcm``), a
     register cell or pin (#316, :data:`REGISTER_QUERY`) less its cell and
-    pin (``u0/a_q_reg/D`` -> ``[u0]``), and no path for any other query."""
+    pin (``u0/a_q_reg/D`` -> ``[u0]``), an instance object (#329,
+    :data:`INSTANCE_QUERY`) its whole path, the instance included (``u_sync``
+    -> ``[u_sync]``), and no path for any other query."""
+    if query == INSTANCE_QUERY:
+        return pattern.split("/")
     if query in ("pins", "nets"):
         return pattern.split("/")[:-1]
     if query == BLACK_BOX_QUERY:
@@ -2119,10 +2139,12 @@ class _SdcChains:
                 miss |= self._tops_of(insts, unit)
         return bool(hit & miss)
 
-    def expansion_roots(self, target: str, path: list[str]) -> set[str]:
+    def expansion_roots(self, target: str, path: list[str], unit: str = "") -> set[str]:
         """The modules to analyse per instance path so that the copies of
         the unexpanded net *target* tell the instances *path* names from
         those it does not (#279); empty when the object is not ambiguous.
+        *unit*, when given, is the unit whose instances are told apart in
+        place of *target*'s (an instance object's module, #329).
 
         *target*'s unit is analysed once for every chain it stands for; when
         *path* names some of them and not others in one elaboration,
@@ -2132,7 +2154,7 @@ class _SdcChains:
         instantiated twice under a unique parent is expanded alone.
         """
         h, tops = self._lookup()
-        unit = tops.unit_of_instance(target)
+        unit = unit or tops.unit_of_instance(target)
         outside: list[InstancePath] = [(inst,) for inst in h.instances_of([unit]).get(unit, [])]
         chains = self._chains(outside, path) if outside else None
         if not chains or not self._split(chains, path, unit):
@@ -2190,6 +2212,110 @@ class SdcObjects(_SdcChains):
     ) -> None:
         super().__init__(hierarchy, name_of)
         self._view = view
+        self._contents: dict[str, tuple[list[str], list[str]]] = {}
+        self._processes: dict[frozenset[str], tuple[frozenset[str], frozenset[str]]] = {}
+
+    def processes(self, instances: Iterable[str]) -> tuple[frozenset[str], frozenset[str]]:
+        """The processes under the INSTANCE nodes *instances* (#329), as the
+        analyses name them (a per-instance copy where the module is
+        expanded, #180): ``(under, maybe)``. A process declared in the
+        modules they instantiate, transitively, is *under* them when every
+        instance chain it stands for in an elaboration passes through one of
+        them; *maybe* when only some do (a module analysed once for an
+        instance named and one not, past the #279 expansion), or the chains
+        are past :data:`MAX_SDC_CHAINS`. Memoised; shared by both
+        builders."""
+        insts = frozenset(instances)
+        if insts in self._processes:
+            return self._processes[insts]
+        h, _tops = self._lookup()
+        found: set[str] = set()
+        seen: set[str] = set()
+        todo = sorted(insts)
+        while todo:
+            inst = todo.pop()
+            if inst in seen:
+                continue
+            seen.add(inst)
+            for unit in h.targets([inst]).get(inst, []):
+                procs, kids = self._unit_contents(unit)
+                found.update(procs)
+                todo.extend(kids)
+        ctx = self._view.contexts
+        under: set[str] = set()
+        maybe: set[str] = set()
+        for proc in sorted(found):
+            for pid in ctx.copies(proc) if ctx is not None else [proc]:
+                state = self._inside(pid, insts)
+                if state == MATCH:
+                    under.add(pid)
+                elif state == UNDECIDED:
+                    maybe.add(pid)
+        out = (frozenset(under), frozenset(maybe))
+        self._processes[insts] = out
+        return out
+
+    def _unit_contents(self, unit: str) -> tuple[list[str], list[str]]:
+        """The processes and instances *unit* (with its architectures)
+        declares, through its generate blocks; memoised."""
+        if unit not in self._contents:
+            h, _tops = self._lookup()
+            scopes = [unit, *h.implementers([unit]).get(unit, [])]
+            visited = set(scopes)
+            procs: list[str] = []
+            insts: list[str] = []
+            level = scopes
+            while level:
+                kids = h.children(sorted(level))
+                fresh = sorted({k for scope in level for k in kids.get(scope, [])} - visited)
+                visited.update(fresh)
+                kinds = h.kinds(fresh)
+                level = []
+                for kid in fresh:
+                    kind = kinds.get(kid)
+                    if kind == NodeKind.PROCESS.value:
+                        procs.append(kid)
+                    elif kind == NodeKind.INSTANCE.value:
+                        insts.append(kid)
+                    elif kind not in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
+                        level.append(kid)  # a generate block, ...
+            self._contents[unit] = (procs, insts)
+        return self._contents[unit]
+
+    def _inside(self, pid: str, insts: frozenset[str]) -> int:
+        """Whether the process *pid* is under one of *insts* (#329):
+        :data:`MATCH` when every chain it stands for passes through one,
+        :data:`UNDECIDED` when, in one elaboration, only some do,
+        :data:`NO_MATCH` when none does."""
+        h, tops = self._lookup()
+        ctx = self._view.contexts
+        path = ctx_path(pid)
+        if path is not None:
+            if insts.intersection(path):
+                return MATCH
+            starts: list[InstancePath] = [path]
+        else:
+            unit = tops.unit_of_instance(pid)
+            starts = [
+                (inst,)
+                for inst in h.instances_of([unit]).get(unit, [])
+                if ctx is None or inst not in ctx.owner
+            ]
+        chains: list[InstancePath] = []
+        for start in starts:
+            self._up(start, MAX_CONTEXT_DEPTH, chains)
+            if len(chains) > MAX_SDC_CHAINS:
+                return UNDECIDED
+        hit: frozenset[str] = frozenset()
+        miss: frozenset[str] = frozenset()
+        for insts_up in chains:
+            if insts.intersection(insts_up):
+                hit |= tops.of_instance(insts_up[0])
+            else:
+                miss |= tops.of_instance(insts_up[0])
+        if not hit:
+            return NO_MATCH
+        return UNDECIDED if hit & miss else MATCH
 
     def roots(self, target: str, query: str, pattern: str) -> set[str]:
         """The alias-roots of the copies of *target* the object ``query
@@ -2374,8 +2500,9 @@ def _clock_net_roots(
 def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> SdcPaths | None:
     """:class:`SdcPaths` over a materialised graph (#279): the clock,
     ``set_false_path`` endpoint and net-tying ``set_case_analysis`` (#296)
-    objects with an instance path, black-box pins (#271, #282) included;
-    ``None`` when there are none. The objects of an SDC command whose guard
+    objects with an instance path, black-box pins (#271, #282) and
+    ``set_false_path`` instance objects (#329) included; ``None`` when
+    there are none. The objects of an SDC command whose guard
     fails (*inactive*, #283; decided here with no configured top when not
     given) are not read, so they expand nothing (#296)."""
     if inactive is None:
@@ -2383,10 +2510,15 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
     g = sdc_active(g, inactive)
     objects: list[tuple[str, str, str]] = []
     for src, target, data in _edges(g, EdgeKind.CONSTRAINS):
-        if g.nodes[target]["kind"] not in (NodeKind.PORT, NodeKind.SIGNAL):
+        kind = g.nodes[target]["kind"]
+        attrs = data["attrs"]
+        if kind is NodeKind.INSTANCE:
+            if is_false_path(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
+                objects.append((target, INSTANCE_QUERY, str(attrs.get("pattern", ""))))  # #329
+            continue
+        if kind not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
         if expands_for(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
-            attrs = data["attrs"]
             objects.append((target, str(attrs.get("query", "")), str(attrs.get("pattern", ""))))
     black_box = graph_black_box_nets(g)
     objects.extend(
@@ -2400,6 +2532,13 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
         for _tc, pattern, net in graph_black_box_constraint_objects(g, black_box)
     )
     return sdc_paths(objects, lambda n: str(g.nodes[n]["name"]))
+
+
+def is_false_path(kind: NodeKind, attrs: Mapping[str, Any]) -> bool:
+    """True for a ``set_false_path`` node: its instance objects (#329) can
+    expand a module per instance (:class:`SdcPaths`). Shared by both
+    builders."""
+    return kind is NodeKind.TIMING_CONSTRAINT and attrs.get("set_type") == "false_path"
 
 
 def expands_for(kind: NodeKind, attrs: Mapping[str, Any]) -> bool:
@@ -3087,7 +3226,11 @@ class CrossingEnds:
     not be told (the walk found no path from the launching register, or
     *through_cut*: it stopped at :data:`MAX_THROUGH_STEPS`): *through_nets*
     is then every net the walk reached, and a ``-through`` net among them
-    is undecided, as is any ``-through`` net when the walk was cut."""
+    is undecided, as is any ``-through`` net when the walk was cut.
+
+    *launcher* and *capturers* (#329) are the launching and capturing
+    register processes themselves: an instance object (``get_cells u_sync``)
+    is matched against them (:meth:`SdcObjects.processes`)."""
 
     net: str
     launch_root: str
@@ -3099,6 +3242,8 @@ class CrossingEnds:
     through_edges: frozenset[tuple[str, str]] = frozenset()
     through_known: bool = False
     through_cut: bool = False
+    launcher: str = ""
+    capturers: frozenset[str] = frozenset()
 
 
 #: Cap on the read edges :func:`comb_paths` examines per crossing (#327):
@@ -3188,10 +3333,21 @@ def crossing_ends(
     :attr:`FalsePaths.through`), the combinational paths between them too
     (:func:`comb_paths`, #327). Shared by the CDC and RDC builders."""
     launched = frozenset(r for r, _c, _s in index.drives.get(launcher, ()))
+    capturers = list(capturers)
     captured = frozenset(r for p in capturers for r, _c, _s in index.drives.get(p, ()))
     launch_nets = frozenset({net}) if net in launched or not launched else launched
+    procs = frozenset(capturers)
     if not through or net in launch_nets:
-        return CrossingEnds(net, launch_root, capture_root, launch_nets, captured, reset)
+        return CrossingEnds(
+            net,
+            launch_root,
+            capture_root,
+            launch_nets,
+            captured,
+            reset,
+            launcher=launcher,
+            capturers=procs,
+        )
     cone, nets, edges, known, cut = comb_paths(index, net, launch_nets)
     return CrossingEnds(
         net,
@@ -3204,6 +3360,8 @@ def crossing_ends(
         edges,
         known,
         cut,
+        launcher,
+        procs,
     )
 
 
@@ -3285,6 +3443,32 @@ def _net_state(role: str, roots: frozenset[str], ends: CrossingEnds) -> int:
     return state
 
 
+#: The processes an instance object of a false path stands for (#329,
+#: :meth:`SdcObjects.processes`): ``(pattern, under, maybe)``, *under* the
+#: register processes surely in the instance's subtree, *maybe* those that
+#: also stand for instances outside it.
+InstanceObject = tuple[str, frozenset[str], frozenset[str]]
+
+
+def _instance_state(role: str, objs: Iterable[InstanceObject], ends: CrossingEnds) -> int:
+    """How the instance objects *objs* of one option meet a crossing's
+    *ends* (#329): a ``-to`` instance matches when every capturing process
+    is under it, a ``-from`` one when the launching process is, undecided
+    when only some are or one may be; a ``-through`` instance is undecided
+    (the paths through its cells are not modelled)."""
+    objs = list(objs)
+    if not objs:
+        return NO_MATCH
+    if role == "through":
+        return UNDECIDED
+    ends_procs = ends.capturers if role == "to" else frozenset({ends.launcher} - {""})
+    under = frozenset().union(*(u for _p, u, _m in objs))
+    maybe = frozenset().union(*(m for _p, _u, m in objs))
+    if ends_procs and ends_procs <= under:
+        return MATCH
+    return UNDECIDED if ends_procs & (under | maybe) else NO_MATCH
+
+
 @dataclass(frozen=True)
 class JointFalsePath:
     """A ``set_false_path`` whose objects span several options and include a
@@ -3307,15 +3491,31 @@ class JointFalsePath:
     #: The ``-through`` register output pins (``a_q_reg/Q``, #328): matched
     #: as the launch, as a ``-from`` one is.
     launch_pins: frozenset[str] = frozenset()
+    #: The instance objects of each option, in :attr:`options` order
+    #: (:data:`InstanceObject`, #329); empty when it names no instance.
+    instances: tuple[tuple[InstanceObject, ...], ...] = ()
 
     def reads_through(self) -> bool:
         """True when some option is a ``-through`` (#327)."""
         return any(role == "through" for role, _objs in self.options)
 
     def named_roots(self) -> set[str]:
-        """Every root its objects name: a crossing it matches has one of
-        them as an end."""
-        return {r for _role, objs in self.options for _p, roots, _c in objs for r in roots}
+        """Every root its objects name, and every process its instance
+        objects stand for (#329): a crossing it matches has one of them as
+        an end."""
+        out = {r for _role, objs in self.options for _p, roots, _c in objs for r in roots}
+        for objs in self.instances:
+            for _p, under, maybe in objs:
+                out |= under | maybe
+        return out
+
+    def through_instance(self) -> bool:
+        """True when a ``-through`` option names an instance (#329): it may
+        meet any crossing."""
+        return any(
+            role == "through" and insts
+            for (role, _objs), insts in zip(self.options, self.instances, strict=False)
+        )
 
     def match(self, ends: CrossingEnds) -> tuple[int, EdgePattern | None]:
         """``(state, pattern)``: :data:`MATCH` / :data:`UNDECIDED` /
@@ -3323,7 +3523,8 @@ class JointFalsePath:
         the :data:`EdgePattern` of the objects that match or may."""
         state = MATCH
         hits: list[tuple[str, str]] = []
-        for role, objs in self.options:
+        for i, (role, objs) in enumerate(self.options):
+            insts = self.instances[i] if self.instances else ()
             clock = _clock_end(role, ends)
             clocks_hit = [p for p, roots, is_clock in objs if is_clock and clock in roots]
             if clocks_hit:
@@ -3343,11 +3544,14 @@ class JointFalsePath:
             if launch:
                 union = frozenset().union(*(roots for _p, roots in launch))
                 best = max(best, _net_state("from", union, ends))
+            # An instance stands for the flops under it (#329).
+            best = max(best, _instance_state(role, insts, ends))
             if best == NO_MATCH:
                 return NO_MATCH, None
             near = _net_ends(role, ends)
             hits.extend((role, p) for p, roots in nets if roots & near)
             hits.extend((role, p) for p, roots in launch if roots & ends.launch_nets)
+            hits.extend((role, o[0]) for o in insts if _instance_state(role, [o], ends))
             state = min(state, best)
         return state, edge_pattern(self.attrs, *hits)
 
@@ -3395,6 +3599,9 @@ class FalsePaths:
         #: ends then carry their combinational paths (:func:`crossing_ends`,
         #: #327).
         self.through = False
+        #: The joint false paths with a ``-through`` instance (#329): matched
+        #: against every crossing.
+        self._any: list[JointFalsePath] = []
 
     def covered(self, uncovered: set[str] | None = None) -> tuple[set[tuple[str, str]], set[str]]:
         """``(clock-root pairs, net roots)`` the clock-level and single-option
@@ -3416,6 +3623,7 @@ class FalsePaths:
         objects: Iterable[FalsePathObject],
         registers: Container[tuple[str, str]] = (),
         ports: Container[tuple[str, str]] = (),
+        instances: Mapping[tuple[str, str], tuple[frozenset[str], frozenset[str]]] | None = None,
     ) -> None:
         """Record the ``set_false_path`` *tc_id* with *attrs* and its resolved
         *objects*. The ``(role, pattern)`` objects in *registers* name a flop
@@ -3425,14 +3633,20 @@ class FalsePaths:
         crossing on. Those in *ports* are ``get_ports`` objects (#324): a
         port is a path endpoint of its own, so with other options a ``-to``
         port covers no flop-to-flop crossing (not the one into the flop that
-        drives it); alone it waives the crossings on its net, as before."""
+        drives it); alone it waives the crossings on its net, as before.
+        *instances* maps each ``(role, pattern)`` object naming a
+        hierarchical instance (#329) to the ``(under, maybe)`` processes it
+        stands for (:meth:`SdcObjects.processes`): in any option, alone too,
+        it is matched at the flop's end of a crossing (:func:`_instance_state`),
+        with the other options as a joint one."""
         objs = list(objects)
+        inst_objs = sorted((instances or {}).items())
         clock_objects = [(role, pat, set(roots)) for role, pat, roots, clock in objs if clock]
         nets = [(role, pat, roots) for role, pat, roots, clock in objs if not clock]
         options = false_path_options(attrs)
         half = half_false_path(attrs)
         self.through |= any(role == "through" for role, _p, _r in nets)
-        if not nets or len(options) < 2:
+        if not (nets or inst_objs) or len(options) < 2:
             # Clock-to-clock (#276), or a net in one option (#297, #305).
             for role, pat, roots in nets:
                 if (role, pat) not in registers:
@@ -3448,10 +3662,22 @@ class FalsePaths:
                 for role, pat, roots in nets
                 if (role, pat) in registers or role == "through"
             ]
-            if not objs:
+            if not objs and not inst_objs:
                 return
-        if half and (len(options) > 1 or any(o[:2] in registers for o in objs)):
+        if half and (len(options) > 1 or bool(inst_objs) or any(o[:2] in registers for o in objs)):
             self.joint_halves.add(tc_id)
+        data_pins, reset_pins, launch_pins = (
+            frozenset(
+                pat
+                for o_role, pat in (o[:2] for o in objs)
+                if o_role == role and (role, pat) in registers and register_pin(pat) in pins
+            )
+            for role, pins in (
+                ("to", REGISTER_DATA_PINS),
+                ("to", REGISTER_RESET_PINS),
+                ("through", REGISTER_PINS["through"]),
+            )
+        )
         joint = JointFalsePath(
             tc_id,
             attrs,
@@ -3468,20 +3694,23 @@ class FalsePaths:
                 )
                 for role, patterns in options
             ),
-            *(
-                frozenset(
-                    pat
-                    for o_role, pat in (o[:2] for o in objs)
-                    if o_role == role and (role, pat) in registers and register_pin(pat) in pins
+            data_pins,
+            reset_pins,
+            launch_pins,
+            tuple(
+                tuple(
+                    (pat, under, maybe)
+                    for (o_role, pat), (under, maybe) in inst_objs
+                    if o_role == role and pat in patterns
                 )
-                for role, pins in (
-                    ("to", REGISTER_DATA_PINS),
-                    ("to", REGISTER_RESET_PINS),
-                    ("through", REGISTER_PINS["through"]),
-                )
-            ),
+                for role, patterns in options
+            )
+            if inst_objs
+            else (),
         )
         self.joint.append(joint)
+        if joint.through_instance():
+            self._any.append(joint)
         for key in joint.named_roots():
             self._by_key[key].append(joint)
 
@@ -3506,7 +3735,9 @@ class FalsePaths:
         """:meth:`waives` past the single-option cover."""
         ends_keys = {ends.net, ends.launch_root, ends.capture_root}
         ends_keys |= ends.launch_nets | ends.capture_nets | ends.through_nets
+        ends_keys |= ends.capturers | {ends.launcher}  # instance objects (#329)
         candidates = {j.tc_id: j for k in sorted(ends_keys) for j in self._by_key.get(k, ())}
+        candidates.update((j.tc_id, j) for j in self._any)
         if ends.through_cut:
             # Past the walk's bound any -through net may be on the paths (#327).
             candidates.update((j.tc_id, j) for j in self.joint if j.reads_through())
@@ -3598,7 +3829,9 @@ def _declared_safe_crossings(
     transition or edge (:class:`EdgeCover`, #297, #305). A false path whose
     objects span several options (``-from`` / each ``-through`` / ``-to``)
     and include a net waives only the crossings matching all of them
-    together (:class:`FalsePaths`, #314). A net of a module expanded per
+    together (:class:`FalsePaths`, #314). An object naming a hierarchical
+    instance stands for the flops under it (:func:`instance_objects`,
+    #329). A net of a module expanded per
     instance path (#180) stands for one copy per path: a clock or endpoint
     reaches only the copies its SDC object's path names (:class:`SdcObjects`,
     #262). The SDC facts whose guard fails (*inactive*, #283) are not read,
@@ -3651,12 +3884,15 @@ def _declared_safe_crossings(
             flagged = false_path_generated(attrs)
             registers: set[tuple[str, str]] = set()
             ports: set[tuple[str, str]] = set()
+            cells: dict[tuple[str, str], set[str]] = defaultdict(set)
             for _, tgt, data in g.out_edges(tc_id, data=True):
                 if data["kind"] is not EdgeKind.CONSTRAINS:
                     continue
                 role = str(data["attrs"].get("role"))
                 pattern = str(data["attrs"].get("pattern", ""))
-                if g.nodes[tgt]["kind"] is NodeKind.CLOCK:
+                if g.nodes[tgt]["kind"] is NodeKind.INSTANCE:
+                    cells[(role, pattern)].add(tgt)  # #329
+                elif g.nodes[tgt]["kind"] is NodeKind.CLOCK:
                     roots = frozenset(clock_roots.get(tgt, ()))
                     if (role, pattern) in flagged:
                         roots |= generated.roots_from([tgt])  # #311
@@ -3674,8 +3910,17 @@ def _declared_safe_crossings(
             for pattern, net in box_objects.get(tc_id, ()):
                 roots = frozenset(objects.roots(net, BLACK_BOX_QUERY, pattern))
                 found.extend(black_box_false_path_objects(attrs, pattern, roots))
-            paths.add(tc_id, attrs, found, registers, ports)
+            paths.add(tc_id, attrs, found, registers, ports, instance_objects(objects, cells))
     return DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
+
+
+def instance_objects(
+    objects: SdcObjects, cells: Mapping[tuple[str, str], Iterable[str]]
+) -> dict[tuple[str, str], tuple[frozenset[str], frozenset[str]]]:
+    """The ``(under, maybe)`` processes of each ``(role, pattern)`` instance
+    object of a false path, from the INSTANCE nodes in *cells* (#329,
+    :meth:`SdcObjects.processes`). Shared by both builders."""
+    return {key: objects.processes(insts) for key, insts in sorted(cells.items())}
 
 
 def _graph_generated(
@@ -4319,6 +4564,7 @@ def false_path_misses(
     black_box: Iterable[tuple[str, str, str]] = (),
     skip: Container[ClockDecl] = (),
     flops: Container[str] = frozenset(),
+    clocked: Container[str] = frozenset(),
 ) -> list[ClockDecl]:
     """The ``set_false_path`` objects that waive nothing (#281): a
     ``-from`` / ``-to`` / ``-through`` pattern with no clock or cell match
@@ -4331,8 +4577,17 @@ def false_path_misses(
     those in *skip* (already said as a ``sdc_port`` entry) are left out.
     A synthesized register name (:data:`REGISTER_QUERY`, #316) names a net
     only when a clocked process drives it (one of *flops*,
-    :func:`register_roots`). Shared by both builders."""
+    :func:`register_roots`). An object naming a hierarchical instance
+    (#329) names something when a clocked process (one of *clocked*,
+    :func:`clocked_processes`) is under it (:meth:`SdcObjects.processes`),
+    or it is a ``-through`` object (undecided, not waiving nothing); else
+    it is a ``("get_cells", ...)`` entry. Shared by both builders."""
+    constraints = list(constraints)
+    through = {
+        (tc_id, str(p)) for tc_id, attrs, _f, _l in constraints for p in attrs.get("through") or ()
+    }
     named: set[tuple[str, str]] = set()
+    cells: dict[tuple[str, str], set[str]] = defaultdict(set)
     for tc_id, query, pattern, target, kind in edges:
         if kind in (NodeKind.PORT, NodeKind.SIGNAL):
             roots = objects.roots(target, query, pattern)
@@ -4340,8 +4595,17 @@ def false_path_misses(
                 roots = {r for r in roots if r in flops}
             if roots:
                 named.add((tc_id, pattern))
-        else:  # a clock or a cell: not a net object, not checked here
+        elif kind is NodeKind.INSTANCE:
+            cells[(tc_id, pattern)].add(target)
+        else:  # a clock: not a net object, not checked here
             named.add((tc_id, pattern))
+    instances: set[tuple[str, str]] = set()
+    for key, insts in sorted(cells.items()):
+        under, maybe = objects.processes(insts)
+        if key in through or any(p in clocked for p in sorted(under | maybe)):
+            named.add(key)
+        else:
+            instances.add(key)  # an instance with no flop (#329)
     for tc_id, pattern, net in black_box:
         if objects.roots(net, BLACK_BOX_QUERY, pattern):
             named.add((tc_id, pattern))
@@ -4357,8 +4621,16 @@ def false_path_misses(
                     continue
                 if str(pattern) in clock_objects:
                     decl = ("get_clocks", *decl[1:])
+                elif (tc_id, str(pattern)) in instances:
+                    decl = ("get_cells", *decl[1:])
                 out.add(decl)
     return sorted(out)
+
+
+def clocked_processes(index: CdcIndex) -> set[str]:
+    """The clocked processes of *index* (ambiguous ones included): the flops
+    an instance object (#329) may stand for."""
+    return {*index.proc_domain, *index.ambiguous}
 
 
 def register_roots(index: CdcIndex) -> set[str]:
@@ -4613,6 +4885,8 @@ def unmatched_names(
     for command, pattern, file, line in path_misses:
         if command == "get_clocks":
             add("set_false_path", pattern, file=file, line=line, query="clocks")
+        elif command == "get_cells":
+            add("set_false_path", pattern, file=file, line=line, query="cells")
         else:
             add("set_false_path", pattern, file=file, line=line)
     for query, name, file, line, negate in guard_misses:
@@ -4753,6 +5027,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             where = f"{row.get('file')}:{row.get('line')}"
             if row.get("query") == "clocks":
                 miss = "names no clock"  # a get_clocks object (#298)
+            elif row.get("query") == "cells":
+                miss = "names an instance with no flop"  # #329
             lines.append(f"SDC set_false_path object {name!r} ({where}) {miss}; it waives nothing")
         else:
             where = f"{row.get('file')}:{row.get('line')}"
@@ -4784,9 +5060,10 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         lines.append(
             f"{file}: {len(numbers)} set_false_path command(s) the graph cannot match to a "
             f"crossing (line {', '.join(map(str, sorted(numbers)))}): a -from or -to net is one "
-            "of several nets its register process drives, or a -through net is on only some of "
-            "the combinational paths into the crossing net, so the crossings they may waive stay "
-            "listed"
+            "of several nets its register process drives, a -through net is on only some of "
+            "the combinational paths into the crossing net, or an instance object is a -through "
+            "one or stands for flops it cannot tell from those of other instances, so the "
+            "crossings they may waive stay listed"
         )
     more = int(payload.get("unmatched_name_count", len(rows))) - len(rows)
     if more > 0:
@@ -6473,6 +6750,7 @@ def cdc_report(
         graph_black_box_constraint_objects(sdc, black_box),
         set(constraint_notes),
         register_roots(index),
+        clocked_processes(index),
     )
     # The crossings waived only through the sub-module matches of a get_ports
     # object that also matches a top-level port (#294).

@@ -1076,6 +1076,7 @@ def _declared_safe_crossings(
             flagged = clocks.false_path_generated(attrs)
             registers: set[tuple[str, str]] = set()
             ports: set[tuple[str, str]] = set()
+            cells: dict[tuple[str, str], set[str]] = defaultdict(set)
             for dst, dkind, role, query, pattern in conn.execute(
                 "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
                 "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern') "
@@ -1083,7 +1084,9 @@ def _declared_safe_crossings(
                 (EdgeKind.CONSTRAINS.value, tc_id),
             ):
                 obj = (str(role), str(pattern or ""))
-                if dkind == NodeKind.CLOCK.value:
+                if dkind == NodeKind.INSTANCE.value:
+                    cells[obj].add(str(dst))  # #329
+                elif dkind == NodeKind.CLOCK.value:
                     clock_set = frozenset(id_roots.get(dst, ()))
                     if obj in flagged:
                         clock_set |= generated.roots_from([dst])  # #311
@@ -1100,7 +1103,9 @@ def _declared_safe_crossings(
             for box_pattern, net in box_objects.get(tc_id, ()):
                 box_roots = frozenset(objects.roots(net, clocks.BLACK_BOX_QUERY, box_pattern))
                 found.extend(clocks.black_box_false_path_objects(attrs, box_pattern, box_roots))
-            paths.add(tc_id, attrs, found, registers, ports)
+            paths.add(
+                tc_id, attrs, found, registers, ports, clocks.instance_objects(objects, cells)
+            )
     return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
 
@@ -1449,7 +1454,8 @@ def _sql_black_box_objects(
 def _sql_sdc_paths(
     conn: sqlite3.Connection, inactive: clocks.SdcInactive | None = None
 ) -> clocks.SdcPaths | None:
-    """SQL twin of :func:`hdl_kgraph.graph.clocks.graph_sdc_paths` (#279, #296)."""
+    """SQL twin of :func:`hdl_kgraph.graph.clocks.graph_sdc_paths` (#279, #296,
+    #329)."""
     if inactive is None:
         inactive = _sql_sdc_inactive(conn)
     skip = inactive.nodes
@@ -1473,6 +1479,16 @@ def _sql_sdc_paths(
         attrs = json.loads(src_attrs) if src_attrs else {}
         if clocks.expands_for(NodeKind(kind), attrs):
             objects.append((str(dst), str(query or ""), str(pattern or "")))
+    # The instance objects of the false paths (#329).
+    for src, dst, pattern in conn.execute(
+        "SELECT e.src, e.dst, json_extract(e.attrs, '$.pattern') "
+        "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
+        "WHERE e.kind = ? AND dn.kind = ? AND sn.kind = ? "
+        "AND json_extract(sn.attrs, '$.set_type') = 'false_path'",
+        (EdgeKind.CONSTRAINS.value, NodeKind.INSTANCE.value, NodeKind.TIMING_CONSTRAINT.value),
+    ):
+        if src not in skip:
+            objects.append((str(dst), clocks.INSTANCE_QUERY, str(pattern or "")))
     black_box = _sql_black_box_nets(conn)
     objects.extend(
         (net, clocks.BLACK_BOX_QUERY, pattern)
@@ -1663,6 +1679,7 @@ def _cdc_suspects(
         _sql_black_box_constraint_objects(conn, black_box, skip),
         set(constraint_notes),
         clocks.register_roots(index),
+        clocks.clocked_processes(index),
     )
     # The crossings waived only through the sub-module matches of a get_ports
     # object that also matches a top-level port (#294).

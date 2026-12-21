@@ -558,3 +558,16 @@ register `w` (only when a flop `w` exists beside an instance array named
 `w_reg`, and an SDC names that element) until its file is re-parsed:
 `update` re-parses what changed; run one `build` to refresh the rest.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Instance false-path objects need no bump (#329)
+
+#329 reads the CONSTRAINS edge pass 2 already stored from a
+`set_false_path` `get_cells` object to an INSTANCE node: the analysis
+takes the flops under that instance (from the stored DECLARES /
+INSTANTIATES / IMPLEMENTS edges) as the object, and adds those instances'
+modules to the per-instance expansion (#279). No node, edge, attr, table,
+column or IR encoding changes, so an older graph reads the same way on its
+next summary. The payload gains one value, `query: "cells"`, on a
+`set_false_path` entry of `unmatched_names` (an instance with no flop);
+the key exists since #298. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay
+put.
