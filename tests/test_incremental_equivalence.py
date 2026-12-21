@@ -4264,6 +4264,89 @@ def test_incremental_matches_full_cell_paths(
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #352: a get_cells path through a VHDL generate statement ---------------
+
+
+def _edit_vhdl_rename_loop(p: Path) -> None:
+    # GEN_BLK becomes gen_x: -to u_mid/gen_blk[*]/u_sync names nothing.
+    _replace(p, "gen.vhd", "GEN_BLK : for", "gen_x : for")
+
+
+def _edit_vhdl_rename_if(p: Path) -> None:
+    # g_if becomes g_iz: -to g_if/u_si names nothing.
+    _replace(p, "gen.vhd", "g_if : if", "g_iz : if")
+
+
+def _edit_vhdl_unnest(p: Path) -> None:
+    # The nested if generate becomes a block: outer[0]/inner/u_sn is no
+    # longer a loop iteration of an if generate, but the path still names
+    # it (a block is a step too), so it stays undecided.
+    _replace(p, "gen.vhd", "inner : if j = 0 generate", "inner : block begin")
+    _replace(p, "gen.vhd", "    end generate;\n  end generate;", "    end block;\n  end generate;")
+
+
+def _edit_vhdl_retarget(p: Path) -> None:
+    # The SDC alone changes (the HDL is clean): g_if/u_si -> g_case/u_sc.
+    _replace(p, "c.sdc", "[get_cells g_if/u_si]", "[get_cells g_case/u_sc]")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "said"),
+    [
+        (
+            _edit_vhdl_rename_loop,
+            ["process@10"],
+            ["nope_blk[0]/u_sync", "u_mid/gen_blk[*]/u_sync", "outer[0]/inner/u_sn"],
+        ),
+        (
+            _edit_vhdl_rename_if,
+            ["process@4"],
+            ["g_if/u_si", "nope_blk[0]/u_sync", "outer[0]/inner/u_sn"],
+        ),
+        (
+            _edit_vhdl_unnest,
+            ["process@10", "process@4"],
+            ["nope_blk[0]/u_sync", "outer[0]/inner/u_sn"],
+        ),
+        (
+            _edit_vhdl_retarget,
+            ["process@16", "process@4"],
+            ["nope_blk[0]/u_sync", "outer[0]/inner/u_sn"],
+        ),
+        (
+            _edit_unrelated,
+            ["process@10", "process@4"],
+            ["nope_blk[0]/u_sync", "outer[0]/inner/u_sn"],
+        ),
+    ],
+    ids=["rename-loop", "rename-if", "unnest", "retarget", "unrelated"],
+)
+def test_incremental_matches_full_vhdl_generate_cells(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    said: list[str],
+) -> None:
+    """#352: update == build when an edit renames a VHDL generate label,
+    turns a generate into a block, or retargets the SDC alone."""
+    src = fixtures_dir / "vhdl_generate_cells"
+    shutil.copy(src / "gen.vhd", tmp_path / "gen.vhd")
+    shutil.copy(src / "gen.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(str(e["reader_id"]).rsplit(".", 1)[-1] for e in payload.get("cdc_suppressed", ()))
+        == waived
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #340: -through get_cells, the paths through the instance's pins ----------
 
 

@@ -556,6 +556,19 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **`merge` with no tops re-targets a topped cocotb testbench to its
+  filename DUT (#353).** When the merged tops are empty (for example
+  `merge --config` with a config that sets no `top`) but a testbench's
+  source was built with tops, the test kept that source's DUTs (a source
+  built with `top = ["other"]` kept `test_en -> other`), while a build with
+  no tops takes the DUT from the test file's name (`test_dut.py` ->
+  `dut`). `merge` now re-targets such a testbench to its filename DUT
+  through `retarget_duts`, so the merged `TEST_COVERS`, `READS` and
+  `DRIVES` edges and the stored `file_irs` row equal the no-tops build's.
+  This changes the merged edges in that case. A testbench whose source was
+  built without tops keeps its stored IR byte for byte, and merges with
+  tops (#341) are unchanged. No schema or IR codec change.
+
 - **Asynchronous clock groups keep unsynchronized crossings listed
   (#276).** An SDC `set_clock_groups -asynchronous` (or `-exclusive`) or a
   clock-to-clock `set_false_path` now suppresses only the crossings it
@@ -789,8 +802,8 @@ the major version, and schema changes ship with a migration.
   the merged tops are not empty, `merge` now collapses the per-DUT copies
   of each cocotb ref and expands them over the merged tops
   (`parser/python.py` `retarget_duts`). The linked refs and the stored
-  `file_irs` row then equal the build's. A merge with no tops is
-  unchanged. No schema or IR codec change. The caveat is removed from
+  `file_irs` row then equal the build's. A merge with no tops was
+  unchanged here (see #353 under Changed). No schema or IR codec change. The caveat is removed from
   `docs/usage/merge-design.md`.
 
 - **A lone `set_false_path -from [get_ports X]` on a top-level output port
@@ -856,6 +869,20 @@ the major version, and schema changes ship with a migration.
   in #329, and one that matches nothing still matches no net. An
   element of a combinational instance array beside a register name
   (`v_reg[1]`, #328) is now said as an instance with no flop. NetworkX,
+  stored and SQL alike; no schema bump.
+
+- **A `get_cells` path through a VHDL generate statement names its
+  instance (#352).** #343 read SV generate blocks into a `get_cells`
+  path, but VHDL instances recorded none, so `{gen_blk[*]/u_sync}` on a
+  VHDL design was said to match no net and waived nothing. The VHDL
+  parser now records the `INSTANCE` attr `generate` in the SV shape: the
+  labels of the enclosing `for` / `if` / `case ... generate` and `block`
+  statements, outermost first, `[]` on a `for ... generate`. Pass 2
+  matches VHDL labels in any case and also reads a VHDL loop index
+  written as `gen_blk(0)` / `gen_blk(*)`. `{gen_blk[*]/u_sync}`,
+  `g_if/u_si` and `{outer[*]/inner/u_sn}` now waive their crossings;
+  `{gen_blk[0]/u_sync}` is undecided, as in SV. A VHDL path that skips a
+  generate label (`u_mid/u_sync`) now matches no net, as in SV. NetworkX,
   stored and SQL alike; no schema bump.
 
 - **`set_false_path -through [get_cells U]` covers the paths through the
