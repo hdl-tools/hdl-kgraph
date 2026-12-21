@@ -1323,6 +1323,7 @@ class _Walker(_WalkerBase[_Scope]):
         # whole-net copies of a module instantiated only that way.
         cond_generate = True if self._in_conditional_generate(node) else None
         genvars = self._loop_genvars(node)
+        generate = self._generate_scopes(node)
         for hier in self._children(node, "hierarchical_instance"):
             name_node = self._child(hier, "name_of_instance")
             inst_name = self._identifier(name_node) if name_node is not None else ""
@@ -1342,6 +1343,7 @@ class _Walker(_WalkerBase[_Scope]):
                 target=target,
                 cond_generate=cond_generate,
                 array=dims or None,
+                generate=generate,
             )
             self.ir.unresolved_refs.append(
                 UnresolvedRef(
@@ -1390,6 +1392,23 @@ class _Walker(_WalkerBase[_Scope]):
                 )
                 position += 1
         return overrides
+
+    def _generate_scopes(self, node: TSNode) -> list[str] | None:
+        """The generate blocks enclosing *node* in its unit, outermost first
+        (the INSTANCE ``generate`` attr): each block's label (``""`` when
+        unnamed), with ``[]`` appended for the body of a generate ``for``
+        loop, so an SDC cell path (``gen_blk[0].u_sync``) can be checked
+        against it in pass 2. ``None`` outside any generate block."""
+        out: list[str] = []
+        parent = node.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "generate_block":
+                ident = self._child(parent, *_IDENTIFIER_TYPES)
+                label = self._text(ident).strip() if ident is not None else ""
+                loop = parent.parent is not None and parent.parent.type == "loop_generate_construct"
+                out.append(label + ("[]" if loop else ""))
+            parent = parent.parent
+        return out[::-1] or None
 
     def _loop_genvars(self, node: TSNode) -> frozenset[str]:
         """Loop variables of the generate ``for`` loops enclosing *node* (#224)."""

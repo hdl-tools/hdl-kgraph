@@ -2172,6 +2172,38 @@ class _SdcChains:
         return {module for inst in starts for module in targets.get(inst, [])}
 
 
+#: A ``set_false_path`` instance object (#329, #343): ``(instance id, via,
+#: element)``, *via* the instances above it that a ``get_cells`` path names
+#: (outermost first; empty for a leaf name), *element* when the path names
+#: only some elements of an instance array or iterations of a generate loop
+#: (the CONSTRAINS edge's ``via`` / ``element`` attrs, from pass 2).
+CellObject = tuple[str, tuple[str, ...], bool]
+
+
+def cell_object(target: str, attrs: Mapping[str, Any]) -> CellObject:
+    """The :data:`CellObject` of a CONSTRAINS edge to the INSTANCE *target*
+    with edge *attrs* (#343)."""
+    return (target, tuple(str(v) for v in attrs.get("via") or ()), bool(attrs.get("element")))
+
+
+def cell_object_path(pattern: str, obj: CellObject, name_of: Callable[[str], str]) -> str:
+    """The instance-name path an instance object stands for, as
+    :func:`object_path` reads it for the expansion (#279): its *pattern*
+    for a leaf name (``u_sync``, ``u_s*``), else the names of its ``via``
+    instances and its own (``u_top/u_sync`` for ``u_top/gen_blk[0].u_sync``
+    or ``u_arr[1]`` -> ``u_arr``, #343)."""
+    target, via, part = obj
+    if not via and not part:
+        return pattern
+    return "/".join(name_of(inst) for inst in (*via, target))
+
+
+def _passes(chain: InstancePath, inst: str, via: tuple[str, ...]) -> bool:
+    """*chain* (top down) passes *inst* right below the instances *via*."""
+    n = len(via)
+    return any(here == inst and k >= n and chain[k - n : k] == via for k, here in enumerate(chain))
+
+
 class SdcObjects(_SdcChains):
     """The per-instance copies (#180) an SDC object names (#262).
 
@@ -2213,9 +2245,11 @@ class SdcObjects(_SdcChains):
         super().__init__(hierarchy, name_of)
         self._view = view
         self._contents: dict[str, tuple[list[str], list[str]]] = {}
-        self._processes: dict[frozenset[str], tuple[frozenset[str], frozenset[str]]] = {}
+        self._processes: dict[frozenset[CellObject], tuple[frozenset[str], frozenset[str]]] = {}
 
-    def processes(self, instances: Iterable[str]) -> tuple[frozenset[str], frozenset[str]]:
+    def processes(
+        self, instances: Iterable[str | CellObject]
+    ) -> tuple[frozenset[str], frozenset[str]]:
         """The processes under the INSTANCE nodes *instances* (#329), as the
         analyses name them (a per-instance copy where the module is
         expanded, #180): ``(under, maybe)``. A process declared in the
@@ -2223,15 +2257,18 @@ class SdcObjects(_SdcChains):
         instance chain it stands for in an elaboration passes through one of
         them; *maybe* when only some do (a module analysed once for an
         instance named and one not, past the #279 expansion), or the chains
-        are past :data:`MAX_SDC_CHAINS`. Memoised; shared by both
-        builders."""
-        insts = frozenset(instances)
+        are past :data:`MAX_SDC_CHAINS`. An instance named by a path
+        (:data:`CellObject`, #343) is passed only on the chains that reach
+        it through its ``via`` instances; one named as an element of an
+        array or loop makes its processes *maybe* at best. Memoised; shared
+        by both builders."""
+        insts = frozenset(i if isinstance(i, tuple) else (i, (), False) for i in instances)
         if insts in self._processes:
             return self._processes[insts]
         h, _tops = self._lookup()
         found: set[str] = set()
         seen: set[str] = set()
-        todo = sorted(insts)
+        todo = sorted({inst for inst, _via, _part in insts})
         while todo:
             inst = todo.pop()
             if inst in seen:
@@ -2282,16 +2319,30 @@ class SdcObjects(_SdcChains):
             self._contents[unit] = (procs, insts)
         return self._contents[unit]
 
-    def _inside(self, pid: str, insts: frozenset[str]) -> int:
-        """Whether the process *pid* is under one of *insts* (#329):
-        :data:`MATCH` when every chain it stands for passes through one,
-        :data:`UNDECIDED` when, in one elaboration, only some do,
-        :data:`NO_MATCH` when none does."""
+    def _inside(self, pid: str, objs: frozenset[CellObject]) -> int:
+        """Whether the process *pid* is under one of the instance objects
+        *objs* (#329): :data:`MATCH` when every chain it stands for passes
+        through one, :data:`UNDECIDED` when, in one elaboration, only some
+        do or it is under an element object (#343), :data:`NO_MATCH` when
+        none does."""
+        whole = [(inst, via) for inst, via, part in objs if not part]
+        state = self._inside_of(pid, whole) if whole else NO_MATCH
+        part = [(inst, via) for inst, via, part in objs if part]
+        if state != MATCH and part and self._inside_of(pid, part) != NO_MATCH:
+            return UNDECIDED
+        return state
+
+    def _inside_of(self, pid: str, objs: list[tuple[str, tuple[str, ...]]]) -> int:
+        """:meth:`_inside` for ``(instance, via)`` objects, as one set."""
         h, tops = self._lookup()
         ctx = self._view.contexts
         path = ctx_path(pid)
+
+        def passes(chain: InstancePath) -> bool:
+            return any(_passes(chain, inst, via) for inst, via in objs)
+
         if path is not None:
-            if insts.intersection(path):
+            if passes(path):
                 return MATCH
             starts: list[InstancePath] = [path]
         else:
@@ -2309,7 +2360,7 @@ class SdcObjects(_SdcChains):
         hit: frozenset[str] = frozenset()
         miss: frozenset[str] = frozenset()
         for insts_up in chains:
-            if insts.intersection(insts_up):
+            if passes(insts_up):
                 hit |= tops.of_instance(insts_up[0])
             else:
                 miss |= tops.of_instance(insts_up[0])
@@ -2514,7 +2565,12 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
         attrs = data["attrs"]
         if kind is NodeKind.INSTANCE:
             if is_false_path(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
-                objects.append((target, INSTANCE_QUERY, str(attrs.get("pattern", ""))))  # #329
+                path = cell_object_path(
+                    str(attrs.get("pattern", "")),
+                    cell_object(target, attrs),
+                    lambda n: str(g.nodes[n]["name"]),
+                )
+                objects.append((target, INSTANCE_QUERY, path))  # #329, #343
             continue
         if kind not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
@@ -3884,14 +3940,14 @@ def _declared_safe_crossings(
             flagged = false_path_generated(attrs)
             registers: set[tuple[str, str]] = set()
             ports: set[tuple[str, str]] = set()
-            cells: dict[tuple[str, str], set[str]] = defaultdict(set)
+            cells: dict[tuple[str, str], set[CellObject]] = defaultdict(set)
             for _, tgt, data in g.out_edges(tc_id, data=True):
                 if data["kind"] is not EdgeKind.CONSTRAINS:
                     continue
                 role = str(data["attrs"].get("role"))
                 pattern = str(data["attrs"].get("pattern", ""))
                 if g.nodes[tgt]["kind"] is NodeKind.INSTANCE:
-                    cells[(role, pattern)].add(tgt)  # #329
+                    cells[(role, pattern)].add(cell_object(tgt, data["attrs"]))  # #329, #343
                 elif g.nodes[tgt]["kind"] is NodeKind.CLOCK:
                     roots = frozenset(clock_roots.get(tgt, ()))
                     if (role, pattern) in flagged:
@@ -3915,11 +3971,11 @@ def _declared_safe_crossings(
 
 
 def instance_objects(
-    objects: SdcObjects, cells: Mapping[tuple[str, str], Iterable[str]]
+    objects: SdcObjects, cells: Mapping[tuple[str, str], Iterable[CellObject]]
 ) -> dict[tuple[str, str], tuple[frozenset[str], frozenset[str]]]:
     """The ``(under, maybe)`` processes of each ``(role, pattern)`` instance
-    object of a false path, from the INSTANCE nodes in *cells* (#329,
-    :meth:`SdcObjects.processes`). Shared by both builders."""
+    object of a false path, from the :data:`CellObject` in *cells* (#329,
+    #343, :meth:`SdcObjects.processes`). Shared by both builders."""
     return {key: objects.processes(insts) for key, insts in sorted(cells.items())}
 
 

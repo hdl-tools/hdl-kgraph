@@ -304,6 +304,50 @@ def _indexes_array(dims: object, selects: str) -> bool:
     return True
 
 
+def _part_of_array(dims: object, selects: str) -> bool:
+    """Whether the bit selects *selects* that index the instance array with
+    dimensions *dims* (:func:`_indexes_array`) name only some of its
+    elements: a select other than ``*`` on a dimension of more than one
+    element, or of a size that is a parameter."""
+    found = _SELECT_RE.findall(selects)
+    dim_text = str(dims)
+    numeric = [m.groups() for m in _DIM_RE.finditer(dim_text)]
+    if "".join(m.group(0) for m in _DIM_RE.finditer(dim_text)) != dim_text:
+        return any(s != "*" for s in found)
+    sizes = [int(lo) if hi is None else abs(int(lo) - int(hi)) + 1 for lo, hi in numeric]
+    return any(s != "*" and size > 1 for s, size in zip(found, sizes, strict=True))
+
+
+#: A ``get_cells`` path's separators (#343): ``/`` between instances, ``.``
+#: after a generate block (``gen_blk[0].u_sync``, as Vivado names a cell in
+#: a generate loop; ``gen_blk[0]/u_sync`` reads the same).
+_CELL_STEP_SEP_RE = re.compile(r"[/.]")
+#: The index of a generate loop's block in a cell path: one plain select.
+_LOOP_SELECT_RE = re.compile(r"\[\s*(\d+|\*)\s*\]")
+#: An unnamed generate block's name in a cell path (LRM 27.6: ``genblk<n>``).
+_UNNAMED_BLOCK_RE = re.compile(r"genblk\d+")
+#: Cap on the instance chains one ``get_cells`` path resolves to (#343);
+#: past it, the rest are left out (the object waives less, never more).
+MAX_CELL_PATHS = 256
+
+
+def _cell_steps(pattern: str) -> list[tuple[str, str]] | None:
+    """The steps of a hierarchical ``get_cells`` path (#343), each ``(name,
+    selects)``: ``u_a/u_arr[1]/gen_blk[0].u_sync`` -> ``[("u_a", ""),
+    ("u_arr", "[1]"), ("gen_blk", "[0]"), ("u_sync", "")]``. ``None`` for a
+    name that is neither a path nor an indexed name, or has an empty step."""
+    tokens = _CELL_STEP_SEP_RE.split(pattern)
+    steps: list[tuple[str, str]] = []
+    for token in tokens:
+        name = drop_bit_select(token)
+        if not name:
+            return None
+        steps.append((name, token[len(name) :]))
+    if len(steps) < 2 and not steps[0][1]:
+        return None
+    return steps
+
+
 #: Port directions → derived instance dataflow ("buffer" is a VHDL output).
 _PORT_DIRECTION_FLOW: dict[str, tuple[EdgeKind, ...]] = {
     "input": (EdgeKind.READS,),
@@ -1047,6 +1091,111 @@ class _Linker:
         # A cell glob matches the instances it names too (#328).
         return not (glob and query == "cells")
 
+    def _instances_named(self, name: str) -> list[str]:
+        """INSTANCE ids whose name matches *name* (an SDC glob or exact)."""
+        if _is_glob(name):
+            return sorted(self._glob_targets((NodeKind.INSTANCE,), name))
+        return sorted(set(self.definitions.get((NodeKind.INSTANCE, name), ())))
+
+    def _unit_name(self, inst_id: str) -> tuple[str, bool]:
+        """The name of the design unit declaring *inst_id* (an architecture's
+        entity), and whether it is VHDL (case-insensitive); ``""`` if none."""
+        unit_id = self._enclosing_unit_id(inst_id)
+        unit = self.node_obj.get(unit_id) if unit_id is not None else None
+        if unit is None:
+            return "", False
+        name = unit.name
+        if unit.kind is NodeKind.ARCHITECTURE:
+            name = str(unit.attrs.get("of_entity") or "")
+        return name, unit.language is Language.VHDL
+
+    def _cell_chains(
+        self, inst_id: str, steps: list[tuple[str, str]], k: int
+    ) -> list[tuple[tuple[str, ...], bool]]:
+        """How the instance *inst_id*, named by ``steps[k]``, and the steps
+        above it match a design path (#343): one ``(via, part)`` per way,
+        *via* the instances above it (outermost first), *part* when a step
+        selects only some elements of an instance array or some iterations
+        of a generate loop. The generate blocks enclosing an instance in its
+        unit (its ``generate`` attr) are steps of the path; the path's first
+        step is an instance or block of any unit (SDC paths are relative to
+        the current design, as :class:`~hdl_kgraph.graph.clocks.SdcObjects`
+        reads one)."""
+        node = self.node_obj[inst_id]
+        _name, selects = steps[k]
+        part = False
+        if selects:
+            dims = node.attrs.get("array")
+            if not _indexes_array(dims, selects):
+                return []
+            part = _part_of_array(dims, selects)
+        j = k - 1
+        for scope in reversed(node.attrs.get("generate") or ()):
+            if j < 0:
+                return []  # the path starts inside a generate block
+            label = str(scope).removesuffix("[]")
+            block, block_selects = steps[j]
+            named = (
+                fnmatch.fnmatchcase(label, block)
+                if label
+                else _UNNAMED_BLOCK_RE.fullmatch(block) is not None
+            )
+            if not named:
+                return []
+            if str(scope).endswith("[]"):
+                if block_selects and not _LOOP_SELECT_RE.fullmatch(block_selects):
+                    return []
+                part = part or block_selects.replace(" ", "") not in ("", "[*]")
+            elif block_selects:
+                return []
+            j -= 1
+        if j < 0:
+            return [((), part)]
+        unit, vhdl = self._unit_name(inst_id)
+        out: list[tuple[tuple[str, ...], bool]] = []
+        for parent in self._instances_named(steps[j][0]):
+            target = str(self.node_obj[parent].attrs.get("target", ""))
+            if not unit or (target != unit and not (vhdl and target.lower() == unit.lower())):
+                continue
+            for via, above in self._cell_chains(parent, steps, j):
+                out.append(((*via, parent), above or part))
+                if len(out) >= MAX_CELL_PATHS:
+                    return out
+        return out
+
+    def _resolve_cell_path(self, ref: UnresolvedRef) -> None:
+        """Resolve a ``get_cells`` object that names an instance by a
+        hierarchical path or an element (#343): ``u_top/u_sync``,
+        ``u_a/u_b/u_sync`` (``-hierarchical`` too), ``u_arr[1]``,
+        ``u_arr[1]/u_sync``, ``gen_blk[0].u_sync``, ``gen_blk[0]/u_sync``.
+        Each instance the path's last step names, whose generate blocks and
+        parent instances (by the units they instantiate) match the steps
+        above it, gets one edge per matching chain: ``via``, the parent
+        instances (outermost first), when there are any, and ``element``
+        when a step names only some elements of an array or loop. A path
+        that matches nothing emits nothing, as before."""
+        steps = _cell_steps(ref.target_name)
+        if steps is None:
+            return
+        found: list[tuple[str, tuple[str, ...], bool]] = []
+        for inst in self._instances_named(steps[-1][0]):
+            for via, part in self._cell_chains(inst, steps, len(steps) - 1):
+                found.append((inst, via, part))
+            if len(found) >= MAX_CELL_PATHS:
+                break
+        glob = _is_glob(ref.target_name.replace("[*]", ""))
+        if len(found) == 1:
+            confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
+        else:
+            confidence = CONFIDENCE_AMBIGUOUS
+        for inst, via, part in found[:MAX_CELL_PATHS]:
+            extra: dict[str, Any] = {}
+            if via:
+                extra["via"] = list(via)
+            if part:
+                extra["element"] = True
+            self._emit(ref, inst, confidence, extra=extra or None)
+
     def _resolve_constrains(self, ref: UnresolvedRef) -> None:
         """Resolve a CONSTRAINS ref (an SDC object query) to design nodes.
 
@@ -1068,6 +1217,8 @@ class _Linker:
         if _is_glob(name):
             matches = self._glob_targets(kinds, name)
             if not matches:
+                if query == "cells":
+                    self._resolve_cell_path(ref)  # #343
                 return
             confidence = CONFIDENCE_UNIQUE_MATCH if len(matches) == 1 else CONFIDENCE_AMBIGUOUS
             for target in matches:
@@ -1077,6 +1228,8 @@ class _Linker:
         for kind in kinds:
             candidates.extend(self.definitions.get((kind, name), ()))
         if not candidates:
+            if query == "cells":
+                self._resolve_cell_path(ref)  # a hierarchical path (#343)
             return  # constraint names an object absent from this design: skip
         confidence = CONFIDENCE_RESOLVED if len(candidates) == 1 else CONFIDENCE_AMBIGUOUS
         for target in candidates:

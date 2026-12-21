@@ -2651,6 +2651,39 @@ Per task, median of 4 repetitions:
   (by `reader_instance`), so each is a real waiver. Clock-domains row
   30 489 · 29 445 graph tokens.
 
+  **Cell paths and elements in false paths (#343).** Same build and
+  benchmark, "main" c4ef32d. The sky130 SDC names no cell by a path, so
+  all four `clock_domains` payloads (no SDC and sky130 SDC; no defines
+  and `-D SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191 / 312 ·
+  771 / 212 suspects / unsynchronized without the SDC, 463 / 288 · 295 /
+  196 with it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84;
+  `rdc_count` 15 · 15; `unmatched_name_count` 3 · 3 with the SDC;
+  clock-domains row 19 496 · 18 649 graph tokens without the SDC, 30 563
+  · 29 501 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as
+  on main.
+
+  To exercise the reading, a scratch copy appends five lines to the
+  sky130 SDC: `-to [get_cells u_soc/u_ext_irq_sync]`, `-to [get_cells
+  -hierarchical u_uart/u_uart_rx_sync]`, `-to [get_cells
+  {u_gpio/g_in_sync[*].u_gpio_in_sync}]` (a generate loop),
+  `-to [get_cells {u_i2c/g_nope[0].u_scl_sync}]` (no such block) and
+  `-to [get_cells {u_gpio/g_in_sync[0].u_gpio_in_sync}]` (one
+  iteration). On main all five match no net (`unmatched_name_count` 8 ·
+  8) and nothing more is waived (463 / 288 · 295 / 196). On the branch,
+  `u_i2c/g_nope[0].u_scl_sync` alone still matches no net
+  (`unmatched_name_count` 4 · 4). The one-iteration line is not said:
+  the `[*]` line already waives every crossing it could match. Suspects /
+  unsynchronized are 447 / 273 · 290 / 191, groups 128 / 106 · 95 / 82,
+  `cdc_suppressed_count` 744 · 481, `rdc_count` 15 · 15. Every group that
+  leaves the list (from an uncapped payload) is captured in one of the
+  named instances: `ext_irq` and its `stage0_d` into `u_ext_irq_sync`
+  (each top elaborates `soc_top` as `u_soc`), `d_i` / `stage0_d` into
+  `u_gpio_in_sync`, and `stage0_d` into `u_uart_rx_sync` (no defines
+  only). No group is added. Clock-domains row 30 428 · 29 454 graph
+  tokens (main 30 741 · 29 678, with the five extra entries).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

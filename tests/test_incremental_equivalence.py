@@ -4054,3 +4054,75 @@ def test_incremental_matches_full_cell_instances(
     )
     assert len(payload.get("rdc_crossings", [])) == rdc
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #343: a get_cells path or element names an instance ----------------------
+
+
+def _edit_paths_rename_parent(p: Path) -> None:
+    # u_b becomes u_c: -to u_a/u_b/u_sync names nothing, said, and the copy
+    # in u_a/u_c is listed again.
+    _replace(p, "paths.sv", "mid u_b(", "mid u_c(")
+
+
+def _edit_paths_rename_block(p: Path) -> None:
+    # gen_blk becomes gen_x: -to gen_blk[*].u_sync names nothing.
+    _replace(p, "paths.sv", "begin : gen_blk", "begin : gen_x")
+
+
+def _edit_paths_retarget(p: Path) -> None:
+    # The SDC alone changes (the HDL is clean): u_top/u_sync -> u_m[*]/u_sync.
+    _replace(p, "c.sdc", "[get_cells u_top/u_sync]", "[get_cells {u_m[*]/u_sync}]")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "said"),
+    [
+        (
+            _edit_paths_rename_parent,
+            ["top.u_sync", "top.u_top.u_sync"],
+            ["u_a/u_b/u_sync", "u_nope/u_sync", "u_top/u_comb", "u_arr[0]"],
+        ),
+        (
+            _edit_paths_rename_block,
+            ["outer.u_b.u_sync", "top.u_top.u_sync"],
+            ["gen_blk[*].u_sync", "u_nope/u_sync", "u_top/u_comb", "u_arr[0]"],
+        ),
+        (
+            _edit_paths_retarget,
+            ["outer.u_b.u_sync", "top.u_m.u_sync", "top.u_sync"],
+            ["u_nope/u_sync", "u_top/u_comb", "u_arr[0]"],
+        ),
+        (
+            _edit_unrelated,
+            ["outer.u_b.u_sync", "top.u_sync", "top.u_top.u_sync"],
+            ["u_nope/u_sync", "u_top/u_comb", "u_arr[0]"],
+        ),
+    ],
+    ids=["rename-parent", "rename-block", "retarget", "unrelated"],
+)
+def test_incremental_matches_full_cell_paths(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    said: list[str],
+) -> None:
+    """#343: update == build when an edit changes what a get_cells path
+    names: a parent instance or generate block renamed, or the SDC alone
+    retargeted (the HDL clean, read through the stored indexes)."""
+    src = fixtures_dir / "sdc_cell_paths"
+    shutil.copy(src / "paths.sv", tmp_path / "paths.sv")
+    shutil.copy(src / "paths.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(i for e in payload.get("cdc_suppressed", ()) for i in e.get("instances", ()))
+        == waived
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
