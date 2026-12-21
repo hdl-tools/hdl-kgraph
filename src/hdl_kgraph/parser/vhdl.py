@@ -94,6 +94,18 @@ DEFAULT_LIBRARY = "work"
 _CLOCK_NAME_RE = re.compile(r"(?:^|_)(?:clk|clock)(?:_?n|_?b)?$", re.IGNORECASE)
 
 
+#: The concurrent statements that open a level of the design hierarchy
+#: inside an architecture (#352): a ``for ... generate`` (its body is one
+#: block per iteration), an ``if`` / ``case ... generate`` and a ``block``.
+#: Each is labelled (the label is mandatory in VHDL).
+_LOOP_GENERATE = "for_generate_statement"
+_SCOPE_STATEMENTS = frozenset(
+    {_LOOP_GENERATE, "if_generate_statement", "case_generate_statement", "block_statement"}
+)
+#: Where the upward climb for those statements stops.
+_SCOPE_STOP = frozenset({"architecture_definition", "design_unit"})
+
+
 def _line_span(node: TSNode) -> tuple[int, int]:
     return (node.start_point[0] + 1, node.end_point[0] + 1)
 
@@ -579,6 +591,7 @@ class _Walker(_WalkerBase[_Scope]):
             style=style,
             library=library,
             architecture=architecture,
+            generate=self._generate_scopes(node),
         )
         self._ref(
             EdgeKind.INSTANTIATES,
@@ -591,6 +604,27 @@ class _Walker(_WalkerBase[_Scope]):
         )
         self._collect_map(node, "generic_map_aspect", EdgeKind.PARAMETERIZES, inst, target)
         self._collect_map(node, "port_map_aspect", EdgeKind.CONNECTS, inst, target)
+
+    def _generate_scopes(self, node: TSNode) -> list[str] | None:
+        """The labelled statements enclosing the instantiation *node* in its
+        architecture, outermost first (the INSTANCE ``generate`` attr, #352,
+        in the shape the SV parser records, #343): each generate statement's
+        or block's label, lowercased, with ``[]`` appended for a ``for ...
+        generate``, so an SDC cell path (``gen_blk[0]/u_sync``) can be checked
+        against it in pass 2. An ``if`` / ``case`` generate is named by its
+        statement label; the VHDL-2008 alternative labels are not path
+        steps. ``None`` outside any such statement."""
+        out: list[str] = []
+        parent = node.parent
+        while parent is not None and parent.type not in _SCOPE_STOP:
+            if parent.type in _SCOPE_STATEMENTS:
+                decl = self._child(parent, "label_declaration")
+                label = self._child(decl, "label") if decl is not None else None
+                if label is not None:
+                    loop = "[]" if parent.type == _LOOP_GENERATE else ""
+                    out.append(self._norm(label).strip() + loop)
+            parent = parent.parent
+        return out[::-1] or None
 
     def _instantiated_unit(self, node: TSNode) -> tuple[str, str, str | None, str | None]:
         """Classify an instantiation: (style, target, library, architecture)."""
@@ -744,7 +778,10 @@ def _validate_vhdl_grammar() -> None:
         return
     validate_grammar(
         VHDL_LANGUAGE,
-        set(_Walker._DISPATCH) | {"identifier"},
+        set(_Walker._DISPATCH)
+        | {"identifier", "label", "label_declaration"}
+        | _SCOPE_STATEMENTS
+        | _SCOPE_STOP,
         grammar="tree-sitter-vhdl grammar",
     )
     _grammar_validated = True
