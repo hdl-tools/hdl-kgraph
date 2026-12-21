@@ -3180,6 +3180,37 @@ def black_box_false_path_objects(
 #: (per instance path, #262) for a port, signal or black-box pin (#282).
 FalsePathObject = tuple[str, str, frozenset[str], bool]
 
+#: The port directions a ``set_false_path`` ``get_ports`` object cannot have
+#: in each role (#342): an output port is no path startpoint (``-from``), an
+#: input port no path endpoint (``-to``). Inout ports, ports of no known
+#: direction and ``-through`` ports are read as before.
+MISDIRECTED_PORTS: Mapping[str, frozenset[str]] = {
+    "from": frozenset({"output", "out", "buffer"}),
+    "to": frozenset({"input", "in"}),
+}
+
+
+#: What a ``sdc_port_direction`` entry's warning says of its object, by role
+#: (#342).
+PORT_DIRECTION_MISS: Mapping[str, str] = {
+    "from": (
+        "matches an output port, which is no path startpoint; "
+        "as in a timing tool, that match waives nothing"
+    ),
+    "to": (
+        "matches an input port, which is no path endpoint; "
+        "as in a timing tool, that match waives nothing"
+    ),
+}
+
+
+def misdirected_port(role: str, direction: object) -> bool:
+    """True when a ``get_ports`` match with *direction* names no valid
+    startpoint (``-from``) or endpoint (``-to``) in *role* (#342): a timing
+    tool warns and ignores it, so it names no net. Shared by both builders."""
+    return str(direction or "").lower() in MISDIRECTED_PORTS.get(role, frozenset())
+
+
 #: How one option of a false path, or the whole command, meets a crossing
 #: (#314): it matches, it cannot be decided on the graph, or it does not.
 MATCH, UNDECIDED, NO_MATCH = 2, 1, 0
@@ -3602,6 +3633,10 @@ class FalsePaths:
         #: The joint false paths with a ``-through`` instance (#329): matched
         #: against every crossing.
         self._any: list[JointFalsePath] = []
+        #: ``(constraint id, role, pattern)`` of each ``get_ports`` object
+        #: with a match of the wrong direction (:func:`misdirected_port`,
+        #: #342): noted as a ``sdc_port_direction`` entry.
+        self.misdirected: set[tuple[str, str, str]] = set()
 
     def covered(self, uncovered: set[str] | None = None) -> tuple[set[tuple[str, str]], set[str]]:
         """``(clock-root pairs, net roots)`` the clock-level and single-option
@@ -3624,6 +3659,7 @@ class FalsePaths:
         registers: Container[tuple[str, str]] = (),
         ports: Container[tuple[str, str]] = (),
         instances: Mapping[tuple[str, str], tuple[frozenset[str], frozenset[str]]] | None = None,
+        misdirected: Iterable[tuple[str, str]] = (),
     ) -> None:
         """Record the ``set_false_path`` *tc_id* with *attrs* and its resolved
         *objects*. The ``(role, pattern)`` objects in *registers* name a flop
@@ -3638,7 +3674,13 @@ class FalsePaths:
         hierarchical instance (#329) to the ``(under, maybe)`` processes it
         stands for (:meth:`SdcObjects.processes`): in any option, alone too,
         it is matched at the flop's end of a crossing (:func:`_instance_state`),
-        with the other options as a joint one."""
+        with the other options as a joint one. The ``(role, pattern)``
+        objects in *misdirected* match a ``get_ports`` port of the wrong
+        direction (:func:`misdirected_port`, #342): with other options, a
+        ``-from`` output port names no launch (not the flop that drives it),
+        so it is left out of its option like a ``-to`` port, and both are
+        noted (:attr:`misdirected`); alone they waive the crossings on their
+        net, as before."""
         objs = list(objects)
         inst_objs = sorted((instances or {}).items())
         clock_objects = [(role, pat, set(roots)) for role, pat, roots, clock in objs if clock]
@@ -3666,6 +3708,8 @@ class FalsePaths:
                 return
         if half and (len(options) > 1 or bool(inst_objs) or any(o[:2] in registers for o in objs)):
             self.joint_halves.add(tc_id)
+        wrong = set(misdirected) if len(options) > 1 else set()
+        self.misdirected.update((tc_id, role, pat) for role, pat in sorted(wrong))
         data_pins, reset_pins, launch_pins = (
             frozenset(
                 pat
@@ -3690,6 +3734,7 @@ class FalsePaths:
                         if o_role == role
                         and pat in patterns
                         and not (role == "to" and (role, pat) in ports)  # #324
+                        and (role, pat) not in wrong  # #342
                     ),
                 )
                 for role, patterns in options
@@ -3884,6 +3929,7 @@ def _declared_safe_crossings(
             flagged = false_path_generated(attrs)
             registers: set[tuple[str, str]] = set()
             ports: set[tuple[str, str]] = set()
+            wrong: set[tuple[str, str]] = set()
             cells: dict[tuple[str, str], set[str]] = defaultdict(set)
             for _, tgt, data in g.out_edges(tc_id, data=True):
                 if data["kind"] is not EdgeKind.CONSTRAINS:
@@ -3902,6 +3948,10 @@ def _declared_safe_crossings(
                     if query == "ports" and (tc_id, pattern, tgt) in drop:
                         continue  # a sub-module match left out (#294)
                     roots = frozenset(objects.roots(tgt, query, pattern))
+                    if query == "ports" and misdirected_port(
+                        role, g.nodes[tgt]["attrs"].get("direction")
+                    ):
+                        wrong.add((role, pattern))  # #342
                     found.append((role, pattern, roots, False))
                     if query == REGISTER_QUERY:
                         registers.add((role, pattern))  # #316
@@ -3910,7 +3960,9 @@ def _declared_safe_crossings(
             for pattern, net in box_objects.get(tc_id, ()):
                 roots = frozenset(objects.roots(net, BLACK_BOX_QUERY, pattern))
                 found.extend(black_box_false_path_objects(attrs, pattern, roots))
-            paths.add(tc_id, attrs, found, registers, ports, instance_objects(objects, cells))
+            paths.add(
+                tc_id, attrs, found, registers, ports, instance_objects(objects, cells), wrong
+            )
     return DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
 
@@ -4640,6 +4692,18 @@ def register_roots(index: CdcIndex) -> set[str]:
     return {root for proc in clocked for root, _c, _s in index.drives.get(proc, ())}
 
 
+def port_direction_notes(
+    constraints: Iterable[ConstraintRow], misdirected: Iterable[tuple[str, str, str]]
+) -> list[tuple[str, str, int, str]]:
+    """The ``set_false_path`` ``get_ports`` objects with a match of the
+    wrong direction (:attr:`FalsePaths.misdirected`, #342), each
+    ``(pattern, file, line, role)``. Shared by both builders."""
+    rows = {tc_id: (file, line) for tc_id, _attrs, file, line in constraints}
+    return sorted(
+        (pattern, *rows[tc_id], role) for tc_id, role, pattern in misdirected if tc_id in rows
+    )
+
+
 def half_false_path_notes(
     constraints: Iterable[ConstraintRow], uncovered: Container[str]
 ) -> list[tuple[str, str, int]]:
@@ -4708,6 +4772,7 @@ UNMATCHED_SOURCES = (
     "sdc_half_false_path",
     "sdc_undecided_false_path",
     "sdc_generated_clock",
+    "sdc_port_direction",
 )
 
 
@@ -4779,6 +4844,7 @@ def unmatched_names(
     port_waivers: Mapping[ClockDecl, PortWaiver] | None = None,
     half_paths: Iterable[tuple[str, str, int]] = (),
     generated: Iterable[GeneratedMiss] = (),
+    port_directions: Iterable[tuple[str, str, int, str]] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -4822,7 +4888,11 @@ def unmatched_names(
     #311: a generated clock whose master is not known, while some
     ``get_clocks -include_generated_clocks`` object is read) is a
     ``sdc_generated_clock`` entry named by the clock, with ``file`` /
-    ``line`` and ``reason`` (:data:`GENERATED_REASONS`). Shared by both
+    ``line`` and ``reason`` (:data:`GENERATED_REASONS`). Each
+    *port_directions* entry (:func:`port_direction_notes`, #342: a
+    ``set_false_path`` ``-from`` object matching an output port, or ``-to``
+    object matching an input port) is a ``sdc_port_direction`` entry with
+    ``file`` / ``line`` and ``role`` (``from`` / ``to``). Shared by both
     builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
@@ -4907,6 +4977,8 @@ def unmatched_names(
         add("sdc_half_false_path", objects, file=file, line=line)
     for name, file, line, reason in generated:
         add("sdc_generated_clock", name, file=file, line=line, reason=reason)
+    for name, file, line, role in port_directions:
+        add("sdc_port_direction", name, file=file, line=line, role=role)
     return [rows[k] for k in sorted(rows)]
 
 
@@ -5022,6 +5094,12 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             lines.append(
                 f"SDC generated clock {name!r} ({where}): {why}; "
                 "get_clocks -include_generated_clocks does not add it"
+            )
+        elif source == "sdc_port_direction":
+            where = f"{row.get('file')}:{row.get('line')}"
+            role = str(row.get("role"))
+            lines.append(
+                f"SDC set_false_path -{role} object {name!r} ({where}) {PORT_DIRECTION_MISS[role]}"
             )
         elif source == "set_false_path":
             where = f"{row.get('file')}:{row.get('line')}"
@@ -6853,6 +6931,7 @@ def cdc_report(
         port_waivers(mixed, objects, sub_waived),
         half_false_path_notes(constraints, safe.paths.settle(half_ids)),
         graph_generated_misses(sdc, view, sources, inactive),
+        port_direction_notes(constraints, safe.paths.misdirected),
     )
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)

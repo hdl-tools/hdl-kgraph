@@ -3675,6 +3675,75 @@ def test_incremental_matches_full_port_endpoint(
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #342: a joint false path's -from output port names no launch -------------
+
+
+def _edit_output_to_input(p: Path) -> None:
+    # qb becomes an input port (driven by nothing here): -from qb is a valid
+    # startpoint, its port note goes, and qb -> y (now from no flop) goes too.
+    _replace(
+        p,
+        "ports.sv",
+        "input logic ca, cb, d, output logic qb, po, y",
+        ("input logic ca, cb, d, qb, output logic qo, po, y"),
+    )
+    _replace(
+        p, "ports.sv", "always_ff @(posedge cb) qb <= a_q;", "always_ff @(posedge cb) qo <= a_q;"
+    )
+
+
+def _edit_pin_to_output(p: Path) -> None:
+    # -from qb_reg's Q pin becomes -from the output port qb: qb -> y is
+    # listed again, and the port is noted.
+    _replace(p, "c.sdc", "-from [get_pins qb_reg/Q]", "-from [get_ports y]")
+
+
+def _edit_port_to_pin_q(p: Path) -> None:
+    # -from the output port qb becomes qb_reg's Q pin: still waived by line 7.
+    _replace(p, "c.sdc", "-from [get_ports qb] -to", "-from [get_cells qb_reg] -to")
+
+
+_PD = "sdc_port_direction"
+_D = (_PD, "d")
+_QB = (_PD, "qb")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "said"),
+    [
+        # qb_reg is gone too: its Q pin names nothing.
+        (_edit_output_to_input, {("a_q", "cb")}, [("set_false_path", "qb_reg/Q"), _D]),
+        (_edit_pin_to_output, {("a_q", "cb"), ("qb", "ca")}, [_D, _QB, (_PD, "y")]),
+        (_edit_port_to_pin_q, {("a_q", "cb")}, [_D]),
+        (_edit_unrelated, {("a_q", "cb")}, [_D, _QB]),
+    ],
+    ids=["output-to-input", "pin-to-output", "port-to-cell", "unrelated"],
+)
+def test_incremental_matches_full_port_direction(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[tuple[str, str]],
+    said: list[tuple[str, str]],
+) -> None:
+    src = fixtures_dir / "sdc_port_direction"
+    shutil.copy(src / "ports.sv", tmp_path / "ports.sv")
+    shutil.copy(src / "joint.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        (s["signal_name"], s["reader_domain"])
+        for s in payload["cdc_suspects"]
+        if not s.get("declared_safe")
+    } == listed
+    assert [(r["source"], r["name"]) for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #327: a -through net on the combinational path into the crossing ---------
 
 

@@ -268,6 +268,10 @@ _FIXTURE_SETS = [
     ["sdc_port_endpoint/ports.sv", "sdc_port_endpoint/ports.sdc"],
     ["sdc_port_endpoint/rdc.sv", "sdc_port_endpoint/rdc.sdc"],
     ["sdc_port_endpoint/hier.sv", "sdc_port_endpoint/hier.sdc"],
+    # #342: a joint false path's -from output port (or -to input port) is
+    # no startpoint (endpoint): it waives nothing and is noted. CDC and RDC.
+    ["sdc_port_direction/ports.sv", "sdc_port_direction/joint.sdc"],
+    ["sdc_port_direction/rdc.sv", "sdc_port_direction/rdc.sdc"],
     # #327: a -through net on the combinational path between the launching
     # flop and the crossing net: waived, undecided on a reconvergent path,
     # inside an instance, and a reset tree (RDC).

@@ -127,6 +127,11 @@ you edited:
   same holds for a Design Compiler bit (`a_q_reg_3_`: turning `a_q` into a
   vector or a scalar), a glob stem, and `w_reg[0]` beside an instance
   `w_reg` (making `w_reg` an instance array, or no longer one).
+- **Port directions of joint false paths (#342).** Whether a
+  `get_ports` object of a false path with several options is a `-from`
+  output port or a `-to` input port is read from the port's current
+  declaration. Turning an `input` into an `output` in an HDL file flips the
+  waiver and the object's `sdc_port_direction` entry on the next `update`.
 - **The half false path warning is said after linking (#307).** A
   `set_false_path` with only `-setup` / `-hold`, `-rise` / `-fall` or a
   one-edge object is checked against the false paths of every SDC file of
