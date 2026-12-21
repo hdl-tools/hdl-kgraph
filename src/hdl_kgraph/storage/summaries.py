@@ -141,6 +141,7 @@ def clock_summary_sql(
         rdc_undecided,
         index.generated_sources,
         rdc_passed,
+        index.sdc_top_ports,
     )
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
@@ -845,13 +846,16 @@ def _rdc_keys(
     undecided: set[str] | None = None,
     generated_sources: clocks.GeneratedSources | None = None,
     passed: set[tuple[str, str]] | None = None,
+    top_ports: Container[tuple[str, str, str]] = (),
 ) -> dict[str, Any]:
     """The reset-domain-crossing keys (#225), mirroring
     :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite;
     *sdc_inactive* are the SDC facts whose guard fails (#283); *undecided*
     collects the false paths it cannot match (#314); *generated_sources*
     are the generated clocks' source nets (#311); *passed* collects the
-    ``-through`` instance objects some crossing passes through (#340)."""
+    ``-through`` instance objects some crossing passes through (#340);
+    *top_ports* are the false paths' top-level ``get_ports`` matches
+    (#347)."""
     resets = conn.execute(
         "SELECT e.src, e.dst, e.confidence, json_extract(e.attrs, '$.is_async'), n.kind "
         "FROM edges e JOIN nodes n ON n.id = e.src WHERE e.kind = ?",
@@ -893,7 +897,7 @@ def _rdc_keys(
         )
 
     safe = _declared_safe_crossings(
-        conn, view, names, sdc_inactive, sources=generated_sources or {}
+        conn, view, names, sdc_inactive, sources=generated_sources or {}, top=top_ports
     )
     keys = rdc.finish_rdc(
         index,
@@ -1039,6 +1043,7 @@ def _declared_safe_crossings(
     drop: Container[tuple[str, str, str]] = (),
     sources: clocks.GeneratedSources | None = None,
     uncovered: set[str] | None = None,
+    top: Container[tuple[str, str, str]] = (),
 ) -> clocks.DeclaredSafe:
     """SDC-declared safe crossings from SQLite (M10), mirroring
     :func:`hdl_kgraph.graph.clocks._declared_safe_crossings`: ``(async clock-root
@@ -1051,8 +1056,11 @@ def _declared_safe_crossings(
     objects (#297) count only when false paths on the same objects cover
     both checks, transitions and edges (#305). The SDC facts whose
     guard fails (*inactive*, #283) are not read, nor the ``get_ports``
-    matches in *drop* (#294). A ``get_clocks -include_generated_clocks``
-    object also names the clocks generated from its clocks (#311).
+    matches in *drop* (#294), nor the misdirected ones of a joint option,
+    nor a lone ``-from`` output port in *top*
+    (:func:`hdl_kgraph.graph.clocks.port_direction_state`, #342, #347). A
+    ``get_clocks -include_generated_clocks`` object also names the clocks
+    generated from its clocks (#311).
     *uncovered*, when given, collects the half false paths no other
     completes (#307)."""
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
@@ -1101,6 +1109,8 @@ def _declared_safe_crossings(
             registers: set[tuple[str, str]] = set()
             ports: set[tuple[str, str]] = set()
             wrong: set[tuple[str, str]] = set()
+            joint = len(clocks.false_path_options(attrs)) > 1
+            lost: dict[tuple[str, str], set[str]] = defaultdict(set)
             cells: dict[tuple[str, str], set[clocks.CellObject]] = defaultdict(set)
             elements: set[tuple[str, str]] = set()
             for dst, dkind, role, query, pattern, via, element, direction in conn.execute(
@@ -1122,11 +1132,21 @@ def _declared_safe_crossings(
                 elif dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
                     if query == "ports" and (tc_id, obj[1], dst) in drop:
                         continue  # a sub-module match left out (#294)
+                    state = (
+                        clocks.port_direction_state(
+                            obj[0], direction, joint, top, (tc_id, obj[1], dst)
+                        )
+                        if query == "ports"
+                        else clocks.PORT_KEPT
+                    )
                     obj_roots = frozenset(
                         objects.roots(dst, str(query or ""), obj[1], _register_via(query, via))
                     )
-                    if query == "ports" and clocks.misdirected_port(obj[0], direction):
-                        wrong.add(obj)  # #342
+                    if state != clocks.PORT_KEPT:
+                        wrong.add(obj)  # #342, #347
+                        if state == clocks.PORT_DROPPED:
+                            lost[obj] |= obj_roots
+                            continue
                     found.append((*obj, obj_roots, False))
                     if query == clocks.REGISTER_QUERY:
                         registers.add(obj)  # #316
@@ -1140,7 +1160,7 @@ def _declared_safe_crossings(
             paths.add(
                 tc_id,
                 attrs,
-                found,
+                clocks.drop_port_nets(found, lost),
                 registers,
                 ports,
                 clocks.instance_objects(objects, cells),
@@ -1629,8 +1649,18 @@ def _cdc_suspects(
     # The generated clocks' source nets, for -include_generated_clocks (#311).
     sources = _sql_generated_sources(conn, inactive, tops)
     half_ids: set[str] = set()
+    constraints, constraint_edges = _constraint_objects(conn, skip)
+    # The top-level get_ports matches, for a lone misdirected one (#347).
+    top = clocks.top_ports(
+        constraints,
+        constraint_edges,
+        lambda: _SqlHierarchy(conn),
+        names.name,
+        tops,
+        _sql_port_bindings(conn),
+    )
     safe = _declared_safe_crossings(
-        conn, view, names, inactive, sources=sources, uncovered=half_ids
+        conn, view, names, inactive, sources=sources, uncovered=half_ids, top=top
     )
     facts = _SqlSyncFacts(conn)
     black_box = _sql_black_box_nets(conn)
@@ -1719,7 +1749,6 @@ def _cdc_suspects(
         set(clock_misses),
     )
     case_decls = _case_decls(conn, skip)
-    constraints, constraint_edges = _constraint_objects(conn, skip)
     constraint_notes = clocks.port_object_notes(
         clocks.constraint_port_refs(constraints, constraint_edges),
         objects,
@@ -1749,7 +1778,7 @@ def _cdc_suspects(
     )
     sub_safe = (
         _declared_safe_crossings(
-            conn, view, names, inactive, clocks.mixed_port_drops(mixed), sources
+            conn, view, names, inactive, clocks.mixed_port_drops(mixed), sources, top=top
         )
         if mixed
         else safe
@@ -1757,6 +1786,7 @@ def _cdc_suspects(
     sub_waived: list[tuple[str, str]] = []
     index.sdc_inactive = inactive
     index.generated_sources = sources
+    index.sdc_top_ports = top
 
     # A crossing between two domains of one `[cdc] same_clock` group (#248) is
     # not listed, unless declared safe: kept in the index, after the

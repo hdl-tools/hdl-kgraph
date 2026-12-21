@@ -717,6 +717,7 @@ def graph_rdc_keys(
     undecided: set[str] | None = None,
     generated_sources: clocks.GeneratedSources | None = None,
     passed: set[tuple[str, str]] | None = None,
+    top_ports: Container[tuple[str, str, str]] = (),
 ) -> dict[str, Any]:
     """The RDC payload keys over a materialised graph (the NetworkX oracle);
     *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_values`),
@@ -727,7 +728,9 @@ def graph_rdc_keys(
     *generated_sources* are the generated clocks' source nets
     (:attr:`clocks.CdcIndex.generated_sources`, #311); *passed* collects
     the ``-through`` instance objects some crossing passes through (#340,
-    :attr:`clocks.FalsePaths.passed`)."""
+    :attr:`clocks.FalsePaths.passed`); *top_ports* are the false paths'
+    top-level ``get_ports`` matches (:attr:`clocks.CdcIndex.sdc_top_ports`,
+    #347)."""
     from hdl_kgraph.schema import EdgeKind, NodeKind
 
     def edges(kind: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
@@ -775,7 +778,9 @@ def graph_rdc_keys(
         if g.nodes[u]["kind"] is NodeKind.PROCESS
     ]
     tops_of = clocks.elaboration_tops(clocks.GraphHierarchy(g))
-    safe = clocks._declared_safe_crossings(g, view, sdc_inactive, sources=generated_sources or {})
+    safe = clocks._declared_safe_crossings(
+        g, view, sdc_inactive, sources=generated_sources or {}, top=top_ports
+    )
     keys = finish_rdc(
         index,
         view,
