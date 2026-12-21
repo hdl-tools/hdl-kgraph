@@ -793,6 +793,27 @@ the major version, and schema changes ship with a migration.
   unchanged. No schema or IR codec change. The caveat is removed from
   `docs/usage/merge-design.md`.
 
+- **A joint `set_false_path -from [get_ports X]` on an output port no longer
+  waives the crossings launched by the flop that drives `X` (#342).** A
+  `-from` output port is no path startpoint (and a `-to` input port no path
+  endpoint): a timing tool warns and ignores it. Since #314, a false path
+  with several options read a `-from` port's net as "the net the launching
+  register drives", so `-from [get_ports qb] -to [get_clocks a]`, `-from qb
+  -to [get_pins y_reg/D]` or `-from [get_ports r] -to [get_cells qb_reg]`
+  suppressed the crossings out of `qb_reg` (or the reset crossing out of
+  `r_reg`), with no warning, in the CDC report and the RDC view. Such a match
+  is now left out of its option, like a `-to` port (#324); the other objects
+  of the option still match. Each `-from` output port and `-to` input port
+  of a joint false path is said: a build warning (`SDC set_false_path -from
+  object 'qb' (c.sdc:3) matches an output port, which is no path
+  startpoint; as in a timing tool, that match waives nothing`), a
+  `query cdc` / `query rdc` note line, and a `sdc_port_direction` entry of
+  `unmatched_names` (`file`, `line`, `role`), last in the source order.
+  Unchanged: single-option false paths (the crossings on the port's net),
+  inout ports, `-through` ports, `-from` input ports, `-to` output ports
+  and `-from [get_pins qb_reg/Q]` / `get_cells qb_reg`. No schema bump;
+  no SoC payload changes.
+
 - **`query cdc` / `query rdc` notes for SDC guards and generated clocks
   (#330).** An `sdc_guard` or `sdc_generated_clock` entry of
   `unmatched_names` was printed on the generic `note: matches no net, so

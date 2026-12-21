@@ -1076,10 +1076,12 @@ def _declared_safe_crossings(
             flagged = clocks.false_path_generated(attrs)
             registers: set[tuple[str, str]] = set()
             ports: set[tuple[str, str]] = set()
+            wrong: set[tuple[str, str]] = set()
             cells: dict[tuple[str, str], set[str]] = defaultdict(set)
-            for dst, dkind, role, query, pattern in conn.execute(
+            for dst, dkind, role, query, pattern, direction in conn.execute(
                 "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
-                "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern') "
+                "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern'), "
+                "json_extract(dn.attrs, '$.direction') "
                 "FROM edges e JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND e.src = ?",
                 (EdgeKind.CONSTRAINS.value, tc_id),
             ):
@@ -1095,6 +1097,8 @@ def _declared_safe_crossings(
                     if query == "ports" and (tc_id, obj[1], dst) in drop:
                         continue  # a sub-module match left out (#294)
                     obj_roots = frozenset(objects.roots(dst, str(query or ""), obj[1]))
+                    if query == "ports" and clocks.misdirected_port(obj[0], direction):
+                        wrong.add(obj)  # #342
                     found.append((*obj, obj_roots, False))
                     if query == clocks.REGISTER_QUERY:
                         registers.add(obj)  # #316
@@ -1104,7 +1108,13 @@ def _declared_safe_crossings(
                 box_roots = frozenset(objects.roots(net, clocks.BLACK_BOX_QUERY, box_pattern))
                 found.extend(clocks.black_box_false_path_objects(attrs, box_pattern, box_roots))
             paths.add(
-                tc_id, attrs, found, registers, ports, clocks.instance_objects(objects, cells)
+                tc_id,
+                attrs,
+                found,
+                registers,
+                ports,
+                clocks.instance_objects(objects, cells),
+                wrong,
             )
     return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
@@ -1762,6 +1772,7 @@ def _cdc_suspects(
         clocks.port_waivers(mixed, objects, sub_waived),
         clocks.half_false_path_notes(constraints, safe.paths.settle(half_ids)),
         _sql_generated_misses(conn, view, names, inactive, sources),
+        clocks.port_direction_notes(constraints, safe.paths.misdirected),
     )
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)
