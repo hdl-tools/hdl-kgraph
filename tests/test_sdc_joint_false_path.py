@@ -267,9 +267,9 @@ def test_black_box_pin_in_a_joint_false_path(
 _UNDECIDED_LINE = (
     "c.sdc: 1 set_false_path command(s) the graph cannot match to a crossing (line 3): a "
     "-from or -to net is one of several nets its register process drives, a -through net "
-    "is on only some of the combinational paths into the crossing net, or an instance object "
-    "is a -through one or stands for flops it cannot tell from those of other instances, so "
-    "the crossings they may waive stay listed"
+    "or instance is on only some of the combinational paths into the crossing net, or an "
+    "instance object stands for flops it cannot tell from those of other instances, so the "
+    "crossings they may waive stay listed"
 )
 
 

@@ -1,0 +1,8 @@
+create_clock -name ca -period 10 [get_ports clk_a]
+create_clock -name cb -period 7 [get_ports clk_b]
+set_false_path -through [get_cells u_buf]
+set_false_path -through [get_cells u_dst]
+set_false_path -from [get_clocks ca] -through [get_cells u_wrap/u_in] -to [get_clocks cb]
+set_false_path -through [get_cells u_rst]
+set_false_path -through [get_cells u_alt]
+set_false_path -through [get_cells u_tap]

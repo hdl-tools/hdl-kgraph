@@ -836,6 +836,31 @@ the major version, and schema changes ship with a migration.
   (`v_reg[1]`, #328) is now said as an instance with no flop. NetworkX,
   stored and SQL alike; no schema bump.
 
+- **`set_false_path -through [get_cells U]` covers the paths through the
+  instance's pins (#340).** Since #329 a `-through` instance object was
+  always a `sdc_undecided_false_path` entry and waived nothing, even on a
+  crossing whose only path runs through the instance. It is now read as
+  timing tools read a hierarchical cell given to `-through`. A crossing
+  passes through it when one end is under the instance and the other is
+  not (launched by a flop under it, or captured, data or reset, by one),
+  or, between two flops outside it, when every combinational path from
+  the launching register to the crossing net (the #327 walk) takes a step
+  of a process under it: `-through [get_cells u_buf]` now waives what
+  `-through [get_pins u_buf/po]` and `-through [get_nets x]` waive. Only
+  some paths, or paths that cannot be followed, stay undecided; a
+  crossing between two flops under the instance, or on a net that only
+  feeds it, is not matched. With other options it is one option of the
+  joint match. An instance no crossing (CDC or RDC) passes through is a
+  `set_false_path` entry with `query: "cells"` and a new `role:
+  "through"` (warning `... names an instance no crossing passes through;
+  it waives nothing`, `query cdc` note `an instance no crossing passes
+  through`). A `-setup` / `-hold` half of a `-through` instance is now
+  said as a half false path (it was silent). The undecided warning reads
+  "a -through net or instance is on only some of the combinational paths
+  ..., or an instance object stands for flops it cannot tell from those
+  of other instances". Element objects (`{u_arr[0]}`) stay undecided.
+  NetworkX, stored and SQL alike; no schema bump; no SoC payload changes.
+
 - **`query cdc` / `query rdc` notes for SDC guards and generated clocks
   (#330).** An `sdc_guard` or `sdc_generated_clock` entry of
   `unmatched_names` was printed on the generic `note: matches no net, so

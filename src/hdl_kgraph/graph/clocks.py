@@ -3317,7 +3317,13 @@ class CrossingEnds:
 
     *launcher* and *capturers* (#329) are the launching and capturing
     register processes themselves: an instance object (``get_cells u_sync``)
-    is matched against them (:meth:`SdcObjects.processes`)."""
+    is matched against them (:meth:`SdcObjects.processes`).
+
+    *through_hops* (#340) are the ``(read, process, driven)`` steps of the
+    combinational processes behind *through_edges* (every step the walk
+    reached when the paths are not known; none when it was cut): a
+    ``-through`` instance is matched against the processes under it
+    (:func:`_through_instance_state`)."""
 
     net: str
     launch_root: str
@@ -3331,6 +3337,7 @@ class CrossingEnds:
     through_cut: bool = False
     launcher: str = ""
     capturers: frozenset[str] = frozenset()
+    through_hops: frozenset[tuple[str, str, str]] = frozenset()
 
 
 #: Cap on the read edges :func:`comb_paths` examines per crossing (#327):
@@ -3403,6 +3410,21 @@ def comb_paths(
     return frozenset(cone - {net}), nets, edges, known, truncated
 
 
+def comb_hops(index: CdcIndex, net: str, nets: frozenset[str]) -> frozenset[tuple[str, str, str]]:
+    """The ``(read, process, driven)`` steps of the combinational processes
+    (no clock) that carry a net of *nets* into another, or into the crossing
+    net *net* (#340): :func:`comb_paths`' edges with the process that makes
+    each. Visits drivers in sorted order; shared by both builders."""
+    clocked = index.proc_domain.keys() | index.ambiguous
+    out: set[tuple[str, str, str]] = set()
+    for dst in sorted(nets | {net}):
+        for proc in index.drivers.get(dst, ()):
+            if proc in clocked:
+                continue
+            out.update((src, proc, dst) for src, _c, _s in index.reads.get(proc, ()) if src in nets)
+    return frozenset(out)
+
+
 def crossing_ends(
     index: CdcIndex,
     net: str,
@@ -3436,6 +3458,7 @@ def crossing_ends(
             capturers=procs,
         )
     cone, nets, edges, known, cut = comb_paths(index, net, launch_nets)
+    reach = nets if known else cone
     return CrossingEnds(
         net,
         launch_root,
@@ -3443,12 +3466,13 @@ def crossing_ends(
         launch_nets,
         captured,
         reset,
-        nets if known else cone,
+        reach,
         edges,
         known,
         cut,
         launcher,
         procs,
+        frozenset() if cut else comb_hops(index, net, reach),
     )
 
 
@@ -3537,23 +3561,86 @@ def _net_state(role: str, roots: frozenset[str], ends: CrossingEnds) -> int:
 InstanceObject = tuple[str, frozenset[str], frozenset[str]]
 
 
+def _end_state(procs: frozenset[str], under: frozenset[str], maybe: frozenset[str]) -> int:
+    """Whether the crossing end *procs* (its launching or capturing register
+    processes) is under an instance (#329): :data:`MATCH` when every one is
+    in *under*, :data:`UNDECIDED` when some are or may be, else
+    :data:`NO_MATCH`."""
+    if procs and procs <= under:
+        return MATCH
+    return UNDECIDED if procs & (under | maybe) else NO_MATCH
+
+
+def _avoids(ends: CrossingEnds, blocked: Container[tuple[str, str, str]]) -> bool:
+    """True when some combinational path of *ends* from a launch net reaches
+    the crossing net without a step in *blocked* (#340)."""
+    forward: dict[str, list[str]] = defaultdict(list)
+    for hop in sorted(ends.through_hops):
+        if hop not in blocked:
+            forward[hop[0]].append(hop[2])
+    reached = set(ends.launch_nets & ends.through_nets)
+    stack = sorted(reached)
+    while stack:
+        for nxt in forward.get(stack.pop(), ()):
+            if nxt == ends.net:
+                return True
+            if nxt not in reached:
+                reached.add(nxt)
+                stack.append(nxt)
+    return False
+
+
+def _through_instance_state(
+    under: frozenset[str], maybe: frozenset[str], ends: CrossingEnds
+) -> int:
+    """How a ``-through`` instance, with the processes *under* it and those
+    *maybe* under it (:meth:`SdcObjects.processes`), meets a crossing's
+    *ends* (#340), as a path through the instance's pins:
+
+    * a crossing from a flop under it to one outside, or from outside into
+      one under it, passes through them: :data:`MATCH`;
+    * one between two flops under it does not (:data:`NO_MATCH`);
+    * one between two flops outside passes when every combinational path
+      from the launch to the crossing net takes a step of a process under
+      it (:attr:`CrossingEnds.through_hops`): it enters the instance and
+      leaves it. Only some paths, or paths that could not be told, are
+      :data:`UNDECIDED`, as for a ``-through`` net (#327);
+    * an end or a step that is only *maybe* under it is :data:`UNDECIDED`."""
+    launch = _end_state(frozenset({ends.launcher} - {""}), under, maybe)
+    capture = _end_state(ends.capturers, under, maybe)
+    if {launch, capture} == {MATCH, NO_MATCH}:
+        return MATCH
+    if launch == MATCH and capture == MATCH:
+        return NO_MATCH
+    if UNDECIDED in (launch, capture):
+        return UNDECIDED
+    inside = {hop for hop in ends.through_hops if hop[1] in under}
+    doubt = {hop for hop in ends.through_hops if hop[1] in maybe}
+    if ends.through_cut:
+        return UNDECIDED if under or maybe else NO_MATCH
+    if not inside and not doubt:
+        return NO_MATCH
+    if ends.through_known and not _avoids(ends, inside):
+        return MATCH
+    return UNDECIDED
+
+
 def _instance_state(role: str, objs: Iterable[InstanceObject], ends: CrossingEnds) -> int:
     """How the instance objects *objs* of one option meet a crossing's
     *ends* (#329): a ``-to`` instance matches when every capturing process
     is under it, a ``-from`` one when the launching process is, undecided
-    when only some are or one may be; a ``-through`` instance is undecided
-    (the paths through its cells are not modelled)."""
+    when only some are or one may be; a ``-through`` instance when the
+    crossing's paths pass through its pins (:func:`_through_instance_state`,
+    #340)."""
     objs = list(objs)
     if not objs:
         return NO_MATCH
-    if role == "through":
-        return UNDECIDED
-    ends_procs = ends.capturers if role == "to" else frozenset({ends.launcher} - {""})
     under = frozenset().union(*(u for _p, u, _m in objs))
     maybe = frozenset().union(*(m for _p, _u, m in objs))
-    if ends_procs and ends_procs <= under:
-        return MATCH
-    return UNDECIDED if ends_procs & (under | maybe) else NO_MATCH
+    if role == "through":
+        return _through_instance_state(under, maybe, ends)
+    ends_procs = ends.capturers if role == "to" else frozenset({ends.launcher} - {""})
+    return _end_state(ends_procs, under, maybe)
 
 
 @dataclass(frozen=True)
@@ -3689,6 +3776,11 @@ class FalsePaths:
         #: The joint false paths with a ``-through`` instance (#329): matched
         #: against every crossing.
         self._any: list[JointFalsePath] = []
+        #: ``(constraint id, pattern)`` of each ``-through`` instance object,
+        #: and those some crossing's paths pass through (:meth:`passes`,
+        #: #340): the others waive nothing (:meth:`idle_through`).
+        self.through_cells: set[tuple[str, str]] = set()
+        self.passed: set[tuple[str, str]] = set()
         #: ``(constraint id, role, pattern)`` of each ``get_ports`` object
         #: with a match of the wrong direction (:func:`misdirected_port`,
         #: #342): noted as a ``sdc_port_direction`` entry.
@@ -3744,6 +3836,10 @@ class FalsePaths:
         options = false_path_options(attrs)
         half = half_false_path(attrs)
         self.through |= any(role == "through" for role, _p, _r in nets)
+        # A -through instance is matched on the crossings' paths too (#340).
+        through_cells = {(tc_id, pat) for (role, pat), _procs in inst_objs if role == "through"}
+        self.through |= bool(through_cells)
+        self.through_cells |= through_cells
         if not (nets or inst_objs) or len(options) < 2:
             # Clock-to-clock (#276), or a net in one option (#297, #305).
             for role, pat, roots in nets:
@@ -3814,6 +3910,24 @@ class FalsePaths:
             self._any.append(joint)
         for key in joint.named_roots():
             self._by_key[key].append(joint)
+
+    def passes(self, ends: CrossingEnds) -> None:
+        """Record in :attr:`passed` the ``-through`` instance objects the
+        crossing with *ends* may pass through (#340), whatever the other
+        options of their commands and whether it is waived."""
+        for joint in self._any:
+            for (role, _objs), insts in zip(joint.options, joint.instances, strict=False):
+                if role != "through":
+                    continue
+                for obj in insts:
+                    key = (joint.tc_id, obj[0])
+                    if key not in self.passed and _instance_state(role, [obj], ends) != NO_MATCH:
+                        self.passed.add(key)
+
+    def idle_through(self) -> set[tuple[str, str]]:
+        """The ``-through`` instance objects no crossing :meth:`passes`
+        through so far (#340)."""
+        return self.through_cells - self.passed
 
     def waives(
         self, ends: CrossingEnds, covered: Container[str], undecided: set[str] | None = None
@@ -4143,6 +4257,8 @@ def sdc_verdict(
     `` `ifdef `` alternative whose selected branch synchronizes the crossing.
     """
     async_pairs, false_path_pairs, false_path_roots, paths = safe
+    if ends is not None and paths.through_cells:
+        paths.passes(ends)  # #340
     if net in false_path_roots:
         return True, False
     if paths.joint and paths.waives(
@@ -4735,6 +4851,49 @@ def false_path_misses(
     return sorted(out)
 
 
+#: The ``path_misses`` command (:func:`false_path_misses`) of a ``-through``
+#: instance object no crossing passes through (#340).
+IDLE_THROUGH = "through_cells"
+
+
+def idle_through_misses(
+    index: CdcIndex, constraints: Iterable[ConstraintRow], idle: Iterable[tuple[str, str]]
+) -> list[ClockDecl]:
+    """The ``-through`` instance objects *idle* (:meth:`FalsePaths.idle_through`,
+    #340) as ``(IDLE_THROUGH, pattern, file, line)`` misses, recorded in
+    *index* (:attr:`CdcIndex.sdc_idle_through`) for :func:`note_through_passed`.
+    Shared by both builders."""
+    rows = {tc_id: (file, line) for tc_id, _attrs, file, line in constraints}
+    index.sdc_idle_through = {
+        (tc_id, pattern): (pattern, *rows[tc_id])
+        for tc_id, pattern in sorted(idle)
+        if tc_id in rows
+    }
+    return sorted({(IDLE_THROUGH, *v) for v in index.sdc_idle_through.values()})
+
+
+def note_through_passed(index: CdcIndex, passed: Iterable[tuple[str, str]]) -> None:
+    """Drop from *index*'s ``unmatched_names`` the entries of the ``-through``
+    instance objects no CDC crossing passes through (#340) that an RDC
+    crossing, in the RDC view, does (*passed*, :attr:`FalsePaths.passed`).
+    Shared by both builders."""
+    passed = set(passed)
+    idle = index.sdc_idle_through
+    still = {v for k, v in idle.items() if k not in passed}
+    drop = {v for k, v in idle.items() if k in passed} - still
+    if not drop:
+        return
+    index.unmatched = [
+        r
+        for r in index.unmatched
+        if not (
+            r["source"] == "set_false_path"
+            and r.get("role") == "through"
+            and (r["name"], r.get("file"), r.get("line")) in drop
+        )
+    ]
+
+
 def clocked_processes(index: CdcIndex) -> set[str]:
     """The clocked processes of *index* (ambiguous ones included): the flops
     an instance object (#329) may stand for."""
@@ -5013,6 +5172,8 @@ def unmatched_names(
             add("set_false_path", pattern, file=file, line=line, query="clocks")
         elif command == "get_cells":
             add("set_false_path", pattern, file=file, line=line, query="cells")
+        elif command == IDLE_THROUGH:  # #340
+            add("set_false_path", pattern, file=file, line=line, query="cells", role="through")
         else:
             add("set_false_path", pattern, file=file, line=line)
     for query, name, file, line, negate in guard_misses:
@@ -5161,6 +5322,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             where = f"{row.get('file')}:{row.get('line')}"
             if row.get("query") == "clocks":
                 miss = "names no clock"  # a get_clocks object (#298)
+            elif row.get("query") == "cells" and row.get("role") == "through":
+                miss = "names an instance no crossing passes through"  # #340
             elif row.get("query") == "cells":
                 miss = "names an instance with no flop"  # #329
             lines.append(f"SDC set_false_path object {name!r} ({where}) {miss}; it waives nothing")
@@ -5194,10 +5357,10 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         lines.append(
             f"{file}: {len(numbers)} set_false_path command(s) the graph cannot match to a "
             f"crossing (line {', '.join(map(str, sorted(numbers)))}): a -from or -to net is one "
-            "of several nets its register process drives, a -through net is on only some of "
-            "the combinational paths into the crossing net, or an instance object is a -through "
-            "one or stands for flops it cannot tell from those of other instances, so the "
-            "crossings they may waive stay listed"
+            "of several nets its register process drives, a -through net or instance is on "
+            "only some of the combinational paths into the crossing net, or an instance object "
+            "stands for flops it cannot tell from those of other instances, so the crossings "
+            "they may waive stay listed"
         )
     more = int(payload.get("unmatched_name_count", len(rows))) - len(rows)
     if more > 0:
@@ -5506,6 +5669,11 @@ class CdcIndex:
     false_path_notes: dict[str, tuple[str, str, int]] = field(default_factory=dict)
     #: The false paths noted as undecided so far (:func:`note_undecided`).
     sdc_undecided: set[str] = field(default_factory=set)
+    #: The ``-through`` instance objects no CDC crossing passes through
+    #: (#340, :func:`idle_through_misses`), ``(constraint id, pattern) ->
+    #: (pattern, file, line)``: their ``set_false_path`` entries are dropped
+    #: again for those an RDC crossing passes (:func:`note_through_passed`).
+    sdc_idle_through: dict[tuple[str, str], tuple[str, str, int]] = field(default_factory=dict)
     #: The source nets of the generated clocks (#311,
     #: :func:`generated_source_nets`), resolved with the configured tops
     #: when some ``-include_generated_clocks`` object is read, so the RDC
@@ -6969,6 +7137,7 @@ def cdc_report(
                 declared_async=declared_async,
             )
         )
+    path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())
     index.unmatched = unmatched_names(
         static,
         case_decls_,

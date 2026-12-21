@@ -353,9 +353,14 @@ def _cdc_unmatched_note(payload: dict) -> str:
             if r["source"] == "set_false_path" and r.get("query") == "clocks"
             else ""
         )
-        # One naming an instance holds no flop (#329).
+        # One naming an instance holds no flop (#329), or no crossing passes
+        # through it, for a -through one (#340).
         + (
-            ", an instance with no flop"
+            (
+                ", an instance no crossing passes through"
+                if r.get("role") == "through"
+                else ", an instance with no flop"
+            )
             if r["source"] == "set_false_path" and r.get("query") == "cells"
             else ""
         )

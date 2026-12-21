@@ -9,7 +9,9 @@ nothing, silently. Now an instance stands for the flops under it
   in that instance's subtree, ``-from`` those whose launching process is;
 * with other options (clocks, nets) it is one option of a joint false path
   (#314);
-* ``-through`` with an instance is undecided (``sdc_undecided_false_path``);
+* ``-through`` with an instance is matched on the paths through its pins
+  (#340, ``tests/test_sdc_through_cells.py``): u_comb is on no crossing's
+  path (said), the crossing into u_sync passes into it;
 * an instance with no flop under it is said: it waives nothing;
 * a module analysed once for an instance named and one not is expanded per
   instance (#279), so only the named one's crossings are waived.
@@ -79,13 +81,10 @@ def _no_flop(name: str, line: int = 3) -> str:
     )
 
 
-def _undecided(line: int = 3) -> str:
+def _no_crossing(name: str, line: int = 3) -> str:
     return (
-        f"c.sdc: 1 set_false_path command(s) the graph cannot match to a crossing (line {line}): "
-        "a -from or -to net is one of several nets its register process drives, a -through "
-        "net is on only some of the combinational paths into the crossing net, or an instance "
-        "object is a -through one or stands for flops it cannot tell from those of other "
-        "instances, so the crossings they may waive stay listed"
+        f"SDC set_false_path object {name!r} (c.sdc:{line}) names an instance no crossing "
+        "passes through; it waives nothing"
     )
 
 
@@ -115,9 +114,10 @@ def _undecided(line: int = 3) -> str:
         # No flop under it: said (the #329 gap: silent before).
         ("set_false_path -to [get_cells u_comb]", _ALL, 1, [_no_flop("u_comb")]),
         ("set_false_path -from [get_cells u_comb]", _ALL, 1, [_no_flop("u_comb")]),
-        # -through an instance: undecided.
-        ("set_false_path -through [get_cells u_comb]", _ALL, 1, [_undecided()]),
-        ("set_false_path -through [get_cells u_sync] -to [get_clocks cb]", _ALL, 1, [_undecided()]),
+        # -through an instance (#340; undecided before): u_comb is on no
+        # crossing's path, the crossing into u_sync passes into it.
+        ("set_false_path -through [get_cells u_comb]", _ALL, 1, [_no_crossing("u_comb")]),
+        ("set_false_path -through [get_cells u_sync] -to [get_clocks cb]", [_Q, _R], 1, []),
     ],
     ids=[
         "none",
@@ -182,11 +182,11 @@ def test_half_instance_false_path(tmp_path: Path, fixtures_dir: Path) -> None:
 
 def test_cells_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     """cells.sdc (a parity fixture): u_sync and u_rst waive theirs, u_comb is
-    said twice (no flop, then undecided)."""
+    said twice (no flop, then no crossing passes through it, #340)."""
     payload, warnings = _built(tmp_path, fixtures_dir, "cells.sv", "", "cells.sdc")
     assert _listed(payload) == [_Q]
     assert payload.get("rdc_crossings", []) == []
-    assert warnings == [_no_flop("u_comb", 5), _undecided(6)]
+    assert warnings == [_no_flop("u_comb", 5), _no_crossing("u_comb", 6)]
 
 
 @pytest.mark.parametrize(

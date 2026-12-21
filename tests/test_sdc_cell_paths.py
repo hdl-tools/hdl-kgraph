@@ -99,9 +99,9 @@ def _undecided(line: int = 3, count: int = 1) -> str:
         f"c.sdc: {count} set_false_path command(s) the graph cannot match to a crossing "
         f"(line {line}): "
         "a -from or -to net is one of several nets its register process drives, a -through "
-        "net is on only some of the combinational paths into the crossing net, or an instance "
-        "object is a -through one or stands for flops it cannot tell from those of other "
-        "instances, so the crossings they may waive stay listed"
+        "net or instance is on only some of the combinational paths into the crossing net, or "
+        "an instance object stands for flops it cannot tell from those of other instances, so "
+        "the crossings they may waive stay listed"
     )
 
 
@@ -133,8 +133,11 @@ def _undecided(line: int = 3, count: int = 1) -> str:
         # Options that do not meet, or a path that launches nothing: silent.
         ("-from [get_clocks cb] -to [get_cells u_top/u_sync]", [], []),
         ("-from [get_cells u_top/u_sync]", [], []),
-        # -through an instance stays undecided (#329).
-        ("-through [get_cells u_top/u_sync]", [], [_undecided()]),
+        # -through an instance: the paths through its pins (#340), so the
+        # crossing into the flop under u_top/u_sync only; an element stays
+        # undecided.
+        ("-through [get_cells u_top/u_sync]", [_TOP], []),
+        ("-through [get_cells {u_arr[0]}]", [], [_undecided()]),
         # A path to an instance with no flop (#329).
         ("-to [get_cells u_top/u_comb]", [], [_no_flop("u_top/u_comb")]),
         # Boundaries: a path that matches nothing still matches no net.
@@ -172,6 +175,7 @@ def _undecided(line: int = 3, count: int = 1) -> str:
         "joint-wrong-clock",
         "from-launching-nothing",
         "through",
+        "through-element",
         "no-flop",
         "no-such-parent",
         "no-such-leaf",
