@@ -50,7 +50,7 @@ constraint has one of four effects on a crossing:
 | `set_clock_groups -asynchronous` / `-logically_exclusive` / `-physically_exclusive` (also the bare form: every clock) | declared_async; `[cdc] async_groups = "all"` makes it suppress | [clock groups](#sdc-async-groups) |
 | `set_false_path` naming only clocks: `-from` and `-to`, or one side only (the other side is every SDC clock) | declared_async, as clock groups | [clock groups](#sdc-async-groups) |
 | `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `a_q_reg_3_`, `a_*_reg`; `get_pins a_q_reg/D`, `/CE`, `/CLR`, `-through a_q_reg/Q`) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
-| `set_false_path` on a hierarchical instance (`get_cells u_sync`), alone or with other options | suppress the crossings whose capturing (`-to`) or launching (`-from`) flop is under the instance, in CDC and RDC alike; `-through` an instance suppresses the crossings whose paths pass through its pins (one end under it, or every combinational path through a process under it), and is a `sdc_undecided_false_path` entry when only some paths do; an instance with no flop under it (`-from` / `-to`), or no crossing passes through (`-through`), is a `set_false_path` entry | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
+| `set_false_path` on a hierarchical instance (`get_cells u_sync`, a path `u_top/u_sync`, `gen_blk[0].u_sync`, or a flattened netlist name `gen_blk_0__u_sync`, #343, #351), alone or with other options | suppress the crossings whose capturing (`-to`) or launching (`-from`) flop is under the instance, in CDC and RDC alike; `-through` an instance suppresses the crossings whose paths pass through its pins (one end under it, or every combinational path through a process under it), and is a `sdc_undecided_false_path` entry when only some paths do; an instance with no flop under it (`-from` / `-to`), or no crossing passes through (`-through`), is a `set_false_path` entry | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
 | `set_false_path -through` a net on the combinational path (assigns, combinational `always`) from the launching flop to the crossing net, in one option or several | suppress when every path from the launching flop passes through the option's nets; when only some do, or the path cannot be followed, the crossing stays listed and the command is a `sdc_undecided_false_path` entry | [false paths](#sdc-async-groups) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
@@ -417,10 +417,29 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   is one step, named by its statement label; the VHDL-2008 alternative
   labels (`when alt: ...`) are not steps. Since the labels are now
   recorded, a VHDL path that skips one (`u_mid/u_sync` for an instance
-  in `u_mid`'s `gen_blk`) matches no net, as in SV. Other tool forms are
-  not read: Quartus's `gen_blk:0:u_sync` and the flattened
-  `gen_blk_0_u_sync` names some synthesis flows write (the latter is
-  ambiguous with a real instance name).
+  in `u_mid`'s `gen_blk`) matches no net, as in SV. Quartus's
+  `gen_blk:0:u_sync` form is not read.
+
+  A flattened netlist name is read too (#351). Design Compiler and other
+  flows that flatten the hierarchy fold a path into one name:
+  `gen_blk[0].u_sync` becomes `gen_blk_0__u_sync`, `u_top/u_sync`
+  becomes `u_top_u_sync` and `u_arr[1]` becomes `u_arr_1_`. When no
+  instance has the name and the path reading above finds nothing, pass 2
+  splits each plain step (between `/`) into instance names and generate
+  labels of the design joined by `_`, reading `_<n>_` after a name as the
+  index `[n]`, and resolves the path those steps spell. So
+  `get_cells u_top_u_sync` reads as `u_top/u_sync`, `gen_if_u_gi` as
+  `gen_if/u_gi`, `u_g/g_on_u_h` and `u_g_g_on_u_h` as `u_g/g_on/u_h`, and
+  `gen_blk_0__u_sync` as `gen_blk[0].u_sync`, with the same verdicts (the
+  last is undecided, as its path form is). A real instance with the name
+  wins: with `rsync u_p_u_q` beside `u_p/u_q`, `get_cells u_p_u_q` names
+  `u_p_u_q`. A name that more than one reading matches names none of
+  them: with `xa u_x` holding `y_z` and `xb u_x_y` holding `z`,
+  `get_cells u_x_y_z` still matches no net, and pass 2 adds the warning
+  `SDC get_cells name 'u_x_y_z' (c.sdc:3) reads as 2 flattened instance
+  paths (u_x/y_z, u_x_y/z); it names none of them, so name one by its
+  path` (listing at most three). At most 256 readings are tried per name.
+  A step with a glob (`gen_blk_*__u_sync`) is not split.
 
   A register name under such a path (#350) is read the same way:
   `get_cells {u_arr[*]/q_reg}`, `{u_m[*]/u_sync/q_reg}`,
@@ -437,7 +456,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `{u_arr[1]}` is. A plain instance path (`u_top/u_sync/q_reg`) is read
   by its names as before (#316). A path that matches no instance, or an
   instance whose module has no such register, still matches no net.
-  Before #350 every such name matched no net and waived nothing.
+  Before #350 every such name matched no net and waived nothing. The
+  instance part may be a flattened name (#351): `gen_blk_0__u_sync/q_reg`
+  reads as `{gen_blk[0].u_sync/q_reg}` and `u_top_u_sync/q_reg` as
+  `u_top/u_sync/q_reg`. A register folded into its instance's name
+  (`u_sync_q_reg`) is not read.
   Reset-domain
   crossings follow the same rule: each is
   unsynchronized in its reset domain by construction, so clock groups no

@@ -334,7 +334,17 @@ _PAREN_SELECT_RE = re.compile(r"\(\s*(?:\d+|\*)\s*\)$")
 _UNNAMED_BLOCK_RE = re.compile(r"genblk\d+")
 #: Cap on the instance chains one ``get_cells`` path resolves to (#343);
 #: past it, the rest are left out (the object waives less, never more).
+#: It also caps the flattened readings of one name (#351).
 MAX_CELL_PATHS = 256
+#: A loop index or array element in a flattened netlist name (#351): Design
+#: Compiler writes ``gen_blk[0].u_sync`` as ``gen_blk_0__u_sync`` and
+#: ``u_arr[1]`` as ``u_arr_1_``.
+_FLAT_SELECT_RE = re.compile(r"_(\d+)_")
+#: A ``get_cells`` path step a flattening tool may have folded (#351): one
+#: plain identifier (no select, generate dot or glob).
+_FLAT_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+#: The readings an ambiguous flattened name's warning lists (#351).
+MAX_FLAT_LISTED = 3
 
 
 def _cell_steps(pattern: str) -> list[tuple[str, str]] | None:
@@ -558,6 +568,11 @@ class _Linker:
         self._scope_indices: dict[str, dict[str, list[Node]]] = {}
         # Edge endpoints no parser emitted as nodes (materialized as stubs).
         self.warnings: list[str] = []
+        # Instance names and generate labels, by name and lowercased name,
+        # built on first use for reading flattened cell names (#351).
+        self._step_names: dict[str, str] | None = None
+        # The flattened cell names already warned about as ambiguous (#351).
+        self._flat_warned: set[tuple[str, str]] = set()
         # One record per pass-2 ref, keyed by owning unit, for the ref_index.
         self.ref_records: list[RefRecord] = []
 
@@ -1117,21 +1132,22 @@ class _Linker:
         and warned about as before."""
         parts = ref.target_name.split("/")
         inst_path = "/".join(parts[: -1 if query == "cells" else -2])
-        steps = _cell_steps(inst_path) if inst_path else None
+        if not inst_path:
+            return False  # no path
+        steps = _cell_steps(inst_path)
         if steps is None:
-            return False  # one plain instance name, or no path
+            steps = [(inst_path, "")]
         if (
             "." not in inst_path
             and not any(selects for _name, selects in steps)
             and all(self._instances_named(name) for name, _selects in steps)
         ):
             return False  # a plain instance path: matched by name (#316)
-        found: list[tuple[str, tuple[str, ...], bool]] = []
-        for inst in self._instances_named(steps[-1][0]):
-            for via, part in self._cell_chains(inst, steps, len(steps) - 1):
-                found.append((inst, via, part))
-            if len(found) >= MAX_CELL_PATHS:
-                break
+        found = self._path_chains(steps) if len(steps) > 1 or steps[0][1] else []
+        if not found:
+            found = self._flat_chains(ref, inst_path)  # a flattened name (#351)
+        if not found:
+            return False
         if _is_glob(leaf):
             signals = self._glob_targets(_SIGNAL_KINDS, leaf)
         else:
@@ -1237,6 +1253,121 @@ class _Linker:
                     return out
         return out
 
+    def _path_chains(self, steps: list[tuple[str, str]]) -> list[tuple[str, tuple[str, ...], bool]]:
+        """``(instance, via, part)`` for each instance chain the cell path
+        *steps* names (:meth:`_cell_chains`), at most :data:`MAX_CELL_PATHS`."""
+        found: list[tuple[str, tuple[str, ...], bool]] = []
+        for inst in self._instances_named(steps[-1][0]):
+            for via, part in self._cell_chains(inst, steps, len(steps) - 1):
+                found.append((inst, via, part))
+            if len(found) >= MAX_CELL_PATHS:
+                break
+        return found[:MAX_CELL_PATHS]
+
+    def _known_steps(self) -> dict[str, str]:
+        """Every instance name and generate-block label of the design, keyed
+        by itself and by its lowercased form (VHDL, #352), for reading a
+        flattened cell name (#351)."""
+        if self._step_names is None:
+            names: set[str] = set()
+            for (_kind, name), ids in _definition_items(self.definitions, {NodeKind.INSTANCE}):
+                if not ids:
+                    continue
+                names.add(name)
+                for inst in ids:
+                    node = self.node_obj.get(inst)
+                    for scope in (node.attrs.get("generate") or ()) if node else ():
+                        label = str(scope).removesuffix("[]")
+                        if label:
+                            names.add(label)
+            known = {name.lower(): name for name in sorted(names)}
+            known.update((name, name) for name in names)
+            self._step_names = known
+        return self._step_names
+
+    def _flat_steps(self, token: str) -> list[list[tuple[str, str]]]:
+        """The ways the flattened name *token* splits into cell path steps
+        (#351): each step an instance name or generate label of the design
+        (or an unnamed ``genblk<n>``), followed by any loop indices
+        ``_<n>_`` (``[n]``), the steps joined by ``_``. ``gen_blk_0__u_sync``
+        -> ``[("gen_blk", "[0]"), ("u_sync", "")]``; ``u_top_u_sync`` ->
+        ``[("u_top", ""), ("u_sync", "")]`` (and ``[("u_top_u_sync", "")]``
+        where an instance has that name). At most :data:`MAX_CELL_PATHS`."""
+        known = self._known_steps()
+        out: list[list[tuple[str, str]]] = []
+
+        def walk(start: int, above: list[tuple[str, str]]) -> None:
+            for end in range(start + 1, len(token) + 1):
+                text = token[start:end]
+                name = known.get(text)
+                if name is None and _UNNAMED_BLOCK_RE.fullmatch(text):
+                    name = text
+                if name is None:
+                    continue
+                at, selects = end, ""
+                while len(out) < MAX_CELL_PATHS:
+                    if at == len(token):
+                        out.append([*above, (name, selects)])
+                    elif token[at] == "_":
+                        walk(at + 1, [*above, (name, selects)])
+                    index = _FLAT_SELECT_RE.match(token, at)
+                    if index is None:
+                        break
+                    at, selects = index.end(), f"{selects}[{index.group(1)}]"
+
+        walk(0, [])
+        return out[:MAX_CELL_PATHS]
+
+    def _flat_readings(self, path: str) -> list[list[tuple[str, str]]]:
+        """The cell path steps *path* may stand for when a flattening tool
+        folded some of its ``/`` steps (#351): each plain step is read by
+        :meth:`_flat_steps`, any other as :func:`_cell_steps` reads it. The
+        plain reading (every step one name, as :func:`_cell_steps` gives
+        it) is left out: it is tried first. At most :data:`MAX_CELL_PATHS`."""
+        readings: list[list[tuple[str, str]]] = [[]]
+        for token in path.split("/"):
+            if _FLAT_TOKEN_RE.fullmatch(token):
+                options = self._flat_steps(token)
+            elif token:
+                options = [_cell_steps(token) or [(token, "")]]
+            else:
+                return []
+            readings = [[*r, *o] for r in readings for o in options][:MAX_CELL_PATHS]
+        plain = [(token, "") for token in path.split("/")]
+        return [r for r in readings if r not in (plain, _cell_steps(path))]
+
+    def _flat_chains(
+        self, ref: UnresolvedRef, path: str
+    ) -> list[tuple[str, tuple[str, ...], bool]]:
+        """The instance chains (:meth:`_path_chains`) the ``get_cells`` name
+        *path* names when read as a flattened netlist name (#351), when
+        exactly one reading (:meth:`_flat_readings`) names any. A name more
+        than one reading matches names none of them, with a warning listing
+        the readings; ``[]`` then, and when none matches."""
+        matched: dict[frozenset[tuple[str, tuple[str, ...], bool]], list[tuple[str, str]]] = {}
+        found: list[tuple[str, tuple[str, ...], bool]] = []
+        for steps in self._flat_readings(path):
+            chains = self._path_chains(steps)
+            if chains and frozenset(chains) not in matched:
+                matched[frozenset(chains)] = steps
+                found = chains
+        if len(matched) <= 1:
+            return found
+        key = (ref.src_id, path)
+        if key not in self._flat_warned:
+            self._flat_warned.add(key)
+            node = self.node_obj.get(ref.src_id)
+            where = f"{node.file if node else ''}:{ref.line_span[0]}"
+            paths = sorted("/".join(n + sel for n, sel in steps) for steps in matched.values())
+            listed = ", ".join(paths[:MAX_FLAT_LISTED])
+            if len(paths) > MAX_FLAT_LISTED:
+                listed += f", +{len(paths) - MAX_FLAT_LISTED} more"
+            self.warnings.append(
+                f"SDC get_cells name {path!r} ({where}) reads as {len(paths)} flattened "
+                f"instance paths ({listed}); it names none of them, so name one by its path"
+            )
+        return []
+
     def _resolve_cell_path(self, ref: UnresolvedRef) -> None:
         """Resolve a ``get_cells`` object that names an instance by a
         hierarchical path or an element (#343): ``u_top/u_sync``,
@@ -1249,14 +1380,9 @@ class _Linker:
         when a step names only some elements of an array or loop. A path
         that matches nothing emits nothing, as before."""
         steps = _cell_steps(ref.target_name)
-        if steps is None:
-            return
-        found: list[tuple[str, tuple[str, ...], bool]] = []
-        for inst in self._instances_named(steps[-1][0]):
-            for via, part in self._cell_chains(inst, steps, len(steps) - 1):
-                found.append((inst, via, part))
-            if len(found) >= MAX_CELL_PATHS:
-                break
+        found = self._path_chains(steps) if steps is not None else []
+        if not found:
+            found = self._flat_chains(ref, ref.target_name)  # a flattened name (#351)
         glob = _is_glob(ref.target_name.replace("[*]", "").replace("(*)", ""))
         if len(found) == 1:
             confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED

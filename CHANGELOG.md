@@ -792,6 +792,31 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `set_false_path` `get_cells` name flattened by synthesis names its
+  instance (#351).** Design Compiler and other flows that flatten the
+  hierarchy fold an instance path into one name: `gen_blk[0].u_sync` is
+  written `gen_blk_0__u_sync`, `u_top/u_sync` `u_top_u_sync` and
+  `u_arr[1]` `u_arr_1_`. An SDC written against the netlist uses those
+  names, alone or as the instance part of a register name
+  (`gen_blk_0__u_sync/q_reg`), and they matched no net and waived nothing.
+  Now, when no instance has the name and the #343 / #350 path reading
+  finds nothing, pass 2 splits each plain step of the name into the
+  instance names and generate labels of the design, joined by `_`, with
+  `_<n>_` read as a loop or array index, and resolves the path those
+  steps spell when exactly one such reading names an instance. The edge
+  is the one the path form gets (`via`, `element`), so the verdicts
+  match: `u_top_u_sync` and `gen_if_u_gi` waive their crossings,
+  `gen_blk_0__u_sync` and `gen_blk_0__u_sync/q_reg` are undecided as
+  `{gen_blk[0].u_sync}` is. A real instance of that name wins over the
+  flattened reading. A name two readings match (`u_x_y_z` with both
+  `u_x/y_z` and `u_x_y/z`) names neither: it still matches no net, and
+  pass 2 warns `SDC get_cells name 'u_x_y_z' (c.sdc:3) reads as 2
+  flattened instance paths (u_x/y_z, u_x_y/z); it names none of them, so
+  name one by its path`. At most 256 readings are tried per name. Not
+  read: globs inside a flattened step (`gen_blk_*__u_sync`) and a
+  register folded into its instance's name (`u_sync_q_reg`). NetworkX,
+  stored and SQL alike; no schema bump; no SoC payload changes.
+
 - **A `set_false_path -through [get_ports X]` on an output port no longer
   waives the crossing launched by the flop behind `X` (#348).** A path
   through an output port ends there: no path between two flops passes

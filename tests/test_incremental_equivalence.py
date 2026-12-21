@@ -4478,6 +4478,88 @@ def test_incremental_matches_full_register_paths(
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #351: flattened netlist names (gen_blk_0__u_sync, u_top_u_sync) ---------
+
+
+def _edit_flat_rename_instance(p: Path) -> None:
+    # u_x_y becomes u_w: u_x_y_z reads one way only (u_x/y_z), waived.
+    _replace(p, "flat.sv", "xb u_x_y(", "xb u_w(")
+
+
+def _edit_flat_rename_block(p: Path) -> None:
+    # gen_if becomes gen_x: gen_if_u_gi names nothing.
+    _replace(p, "flat.sv", "begin : gen_if", "begin : gen_x")
+
+
+def _edit_flat_add_real_instance(p: Path) -> None:
+    # A real instance named u_top_u_sync wins over the flattened reading.
+    _replace(
+        p,
+        "flat.sv",
+        "  rsync u_p_u_q(",
+        "  sync u_top_u_sync(.clk(clk_b), .d(1'b0), .q());\n  rsync u_p_u_q(",
+    )
+
+
+def _edit_flat_retarget(p: Path) -> None:
+    # The SDC alone changes (the HDL is clean): u_top_u_sync -> u_top_u_nope.
+    _replace(p, "c.sdc", "[get_cells u_top_u_sync]", "[get_cells u_top_u_nope]")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "said"),
+    [
+        (
+            _edit_flat_rename_instance,
+            ["csync", "isync", "msync", "rsync"],
+            ["gen_blk_0__u_sync/q_reg"],
+        ),
+        (
+            _edit_flat_rename_block,
+            ["msync", "rsync"],
+            ["gen_if_u_gi", "u_x_y_z", "gen_blk_0__u_sync/q_reg"],
+        ),
+        (_edit_flat_add_real_instance, ["isync", "rsync"], ["u_x_y_z", "gen_blk_0__u_sync/q_reg"]),
+        (
+            _edit_flat_retarget,
+            ["isync", "rsync"],
+            ["u_top_u_nope", "u_x_y_z", "gen_blk_0__u_sync/q_reg"],
+        ),
+        (_edit_unrelated, ["isync", "msync", "rsync"], ["u_x_y_z", "gen_blk_0__u_sync/q_reg"]),
+    ],
+    ids=["rename-instance", "rename-block", "real-instance", "retarget", "unrelated"],
+)
+def test_incremental_matches_full_flattened_names(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    said: list[str],
+) -> None:
+    """#351: update == build when an edit changes what a flattened
+    ``get_cells`` name names: an instance or generate block renamed (one
+    reading left, or none), a real instance of that name added, or the SDC
+    alone retargeted."""
+    src = fixtures_dir / "sdc_flattened_names"
+    shutil.copy(src / "flat.sv", tmp_path / "flat.sv")
+    shutil.copy(src / "flat.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(
+            str(e["reader_id"]).split("::process:")[1].split(".")[0]
+            for e in payload.get("cdc_suppressed", ())
+        )
+        == waived
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #340: -through get_cells, the paths through the instance's pins ----------
 
 

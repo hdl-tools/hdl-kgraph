@@ -2801,6 +2801,16 @@ Per task, median of 4 repetitions:
   (34 suppressed with the SDC); `unmatched_name_count` 3 · 3 with the
   SDC; clock-domains row 19 496 · 18 649 graph tokens without the SDC,
   30 563 · 29 501 with it (grep 22 160). `ext_irq`, `timer_irq` and
+
+  **Flattened netlist names (#351).** Same build and benchmark, "main"
+  231ae7d. The sky130 SDC names no instance by a flattened name, so all
+  four `clock_domains` payloads (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191 / 312 ·
+  771 / 212 suspects / unsynchronized without the SDC, 463 / 288 · 295 /
+  196 with it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84;
+  `rdc_count` 15 · 15; `unmatched_name_count` 3 · 3 with the SDC;
+  clock-domains row 19 496 · 18 649 graph tokens without the SDC, 30 563
+  · 29 501 with it (grep 22 160). `ext_irq`, `timer_irq` and
   `soft_rst_q` are listed in all four runs; `sw_rst_n` and
   `dft_scan_mode` are listed without the SDC and suppressed with it, as
   on main.
@@ -2820,6 +2830,24 @@ Per task, median of 4 repetitions:
   It adds a `sdc_port_direction` entry for each (`unmatched_name_count`
   3 · 3 against 1 · 1). Clock-domains row 19 785 · 18 940 graph tokens
   (main 20 173 · 19 308).
+
+  To exercise the reading, a scratch copy appends the #350 lines in
+  their flattened forms to the sky130 SDC: `-to [get_cells
+  u_gpio/g_in_sync_0__u_gpio_in_sync]` (one iteration, under a path),
+  `{u_gpio_g_in_sync_0__u_gpio_in_sync/sync_q_reg[0]}` (one iteration,
+  all folded), `{u_gpio_g_in_sync_u_gpio_in_sync/sync_q_reg[*]}` (every
+  iteration) and `u_i2c/g_nope_0__u_scl_sync` (no such block). On main
+  all four match no net (`unmatched_name_count` 7 · 7) and nothing more
+  is waived (463 / 288 · 295 / 196). On the branch only the `g_nope`
+  line still matches no net; without defines the one-iteration instance
+  is a `sdc_undecided_false_path` entry (`unmatched_name_count` 5 · 4).
+  Suspects / unsynchronized are 461 / 286 · 294 / 195, groups 132 / 110
+  · 96 / 83, `cdc_suppressed_count` 730 · 477, `rdc_count` 15 · 15: the
+  figures #350's path forms give. The crossings that leave the list are
+  the same: `d_i` captured in `u_gpio.u_gpio_in_sync` (both runs) and,
+  without defines, that instance's copy of `stage0_d`. No crossing is
+  added. Clock-domains row 30 559 · 29 522 graph tokens (main 30 716 ·
+  29 654, with the extra entries).
 
   **A `-through` output port waives nothing (#348).** Same build and
   benchmark, "main" 0e1ed76. The sky130 SDC names no `-through` port, so
