@@ -779,6 +779,20 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`merge` re-targets cocotb testbenches to the merged tops (#341).** A
+  cocotb test's DUT is fixed at parse time by the tops its source was built
+  with (or by the filename when there were none), and `merge` reused that
+  IR. So when the merged tops differed from a source's tops (blocks built
+  with different tops, or `merge --config` tops), the test's
+  `TEST_COVERS`, `READS` and `DRIVES` edges followed the source's tops, and
+  the merged DB had fewer edges than a build with the merged tops. When
+  the merged tops are not empty, `merge` now collapses the per-DUT copies
+  of each cocotb ref and expands them over the merged tops
+  (`parser/python.py` `retarget_duts`). The linked refs and the stored
+  `file_irs` row then equal the build's. A merge with no tops is
+  unchanged. No schema or IR codec change. The caveat is removed from
+  `docs/usage/merge-design.md`.
+
 - **A joint `set_false_path -from [get_ports X]` on an output port no longer
   waives the crossings launched by the flop that drives `X` (#342).** A
   `-from` output port is no path startpoint (and a `-to` input port no path

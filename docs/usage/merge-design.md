@@ -47,11 +47,15 @@
   other keys are ignored). Like `build`, `merge` then prints a `warning:`
   for each name that matches no net in the merged graph (#254) — a
   block's pattern can match nothing elsewhere, but a bare name can match
-  in more places once the blocks are linked. One input `merge` cannot
-  redo: a cocotb testbench's DUT is resolved at parse time from the tops
-  its source was built with, so when the merged tops differ from a
-  source's, its TEST_COVERS edges follow the source's tops, not the
-  merged ones.
+  in more places once the blocks are linked. A cocotb testbench's DUT is
+  fixed in its pass-1 IR by the tops its source was built with (or by its
+  filename when there were none). When the merged tops are not empty,
+  `merge` re-targets the testbench to them (#341): it collapses the
+  per-DUT copies of each `TEST_COVERS` / `READS` / `DRIVES` ref and
+  expands them over the merged tops (`parser/python.py`
+  `retarget_duts`). The refs and the stored `file_irs` row are then the
+  ones a build with those tops writes. With no merged tops, the
+  testbench keeps its source's DUT, as before.
 - **Merged DB does not support `update`:** the merged `options_hash` is a
   `merged:` sentinel, and `update` detects it and falls back to a full rebuild.
 - The implementation lives in `src/hdl_kgraph/merge.py` (`run_merge`) and

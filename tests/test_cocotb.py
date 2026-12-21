@@ -10,7 +10,8 @@ import pytest
 
 from hdl_kgraph.discovery import check_file
 from hdl_kgraph.graph.builder import build_graph
-from hdl_kgraph.parser.python import PythonParser, _dut_from_filename
+from hdl_kgraph.parser.base import FileIR
+from hdl_kgraph.parser.python import PythonParser, _dut_from_filename, retarget_duts
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 
@@ -107,6 +108,38 @@ def test_configured_top_overrides_filename(cocotb_dir: Path) -> None:
     g = build_graph(irs)
     covers = _edges(g, EdgeKind.TEST_COVERS, "function:test_count_up")
     assert "module:counter" in covers
+
+
+# -- re-targeting the DUT (merge, #341) -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("built", "tops"),
+    [
+        ((), ["counter", "other"]),
+        (["counter"], ["other"]),
+        (["a", "b"], ["counter"]),
+        (["counter", "other"], ["other", "counter"]),
+    ],
+)
+def test_retarget_duts_equals_a_parse_with_the_tops(
+    cocotb_dir: Path, built: list[str], tops: list[str]
+) -> None:
+    """Re-targeting an IR parsed with *built* gives the IR a parse with
+    *tops* gives, refs and their order included."""
+    src = (cocotb_dir / "test_counter.py").read_text()
+    path = Path("test_counter.py")
+    retargeted = retarget_duts(PythonParser().parse(path, src, tops=built), tops)
+    assert retargeted == PythonParser().parse(path, src, tops=tops)
+    assert retarget_duts(retargeted, tops) == retargeted
+
+
+def test_retarget_duts_without_tops_or_cocotb_refs_is_a_no_op(cocotb_dir: Path) -> None:
+    src = (cocotb_dir / "test_counter.py").read_text()
+    ir = PythonParser().parse(Path("test_counter.py"), src)
+    assert retarget_duts(ir, []) is ir
+    plain = FileIR(path="x.py")
+    assert retarget_duts(plain, ["counter"]) is plain
 
 
 # -- discovery content-sniff ------------------------------------------------------
