@@ -3744,6 +3744,63 @@ def test_incremental_matches_full_port_direction(
     assert [(r["source"], r["name"]) for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #348: a -through output port -------------------------------------------
+
+
+def _edit_through_port_to_net(p: Path) -> None:
+    # Line 6 names qb's net instead of the port: qb_reg -> y is waived.
+    _replace(
+        p, "c.sdc", "-through [get_ports qb] -to [get_pins", "-through [get_nets qb] -to [get_pins"
+    )
+
+
+def _edit_through_port_to_other_net(p: Path) -> None:
+    # The lone -through output port po becomes the net a_q it is on: a_q ->
+    # qb_reg is waived, and po is no longer said.
+    _replace(p, "c.sdc", "-through [get_ports po]", "-through [get_nets a_q]")
+
+
+def _edit_po_on_qb(p: Path) -> None:
+    # The output port po moves to qb's net: still no flop-to-flop path
+    # passes through it, so both crossings stay listed and po is said.
+    _replace(p, "ports.sv", "assign po = a_q;", "assign po = qb;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "said"),
+    [
+        (_edit_through_port_to_net, {("a_q", "cb")}, [(_PD, "po"), _QB]),
+        (_edit_through_port_to_other_net, {("qb", "ca")}, [_QB, _QB]),
+        (_edit_po_on_qb, {("a_q", "cb"), ("qb", "ca")}, [(_PD, "po"), _QB, _QB]),
+        (_edit_unrelated, {("a_q", "cb"), ("qb", "ca")}, [(_PD, "po"), _QB, _QB]),
+    ],
+    ids=["port-to-net", "port-to-other-net", "port-moved", "unrelated"],
+)
+def test_incremental_matches_full_through_port_direction(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[tuple[str, str]],
+    said: list[tuple[str, str]],
+) -> None:
+    src = fixtures_dir / "sdc_port_direction"
+    shutil.copy(src / "ports.sv", tmp_path / "ports.sv")
+    shutil.copy(src / "through.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        (s["signal_name"], s["reader_domain"])
+        for s in payload["cdc_suspects"]
+        if not s.get("declared_safe")
+    } == listed
+    assert [(r["source"], r["name"]) for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #347: a lone -from output port, top-level or not --------------------------
 
 

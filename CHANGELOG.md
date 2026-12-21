@@ -849,6 +849,35 @@ the major version, and schema changes ship with a migration.
   register folded into its instance's name (`u_sync_q_reg`). NetworkX,
   stored and SQL alike; no schema bump; no SoC payload changes.
 
+- **A `set_false_path -through [get_ports X]` on an output port no longer
+  waives the crossing launched by the flop behind `X` (#348).** A path
+  through an output port ends there: no path between two flops passes
+  through it (a timing tool times `qb_reg/Q -> y_reg/D` through the net,
+  not the port object). #314's joint matcher read the port as its net, so
+  `-through [get_ports qb] -to [get_pins y_reg/D]`, `-from [get_clocks b]
+  -through [get_ports qb] -to [get_clocks a]` or a lone `-through
+  [get_ports qb]` silently waived `qb -> y` in the CDC report (and
+  `-through [get_ports r]` the reset crossing out of `r_reg` in the RDC
+  view). Such a match now waives nothing and is said like #342's: a build
+  warning (`SDC set_false_path -through object 'qb' (c.sdc:3) matches an
+  output port, through which no path between two flops passes; as in a
+  timing tool, that match waives nothing`), the `query cdc` / `query rdc`
+  note line (now `a -from or -through output port or a -to input port`)
+  and a `sdc_port_direction` entry with `role: "through"`. With other
+  options any output port match is left out (as a joint `-from`, #342);
+  alone, a top-level one and a sub-module port bound to it (as a lone
+  `-from`, #347). Only the port match is left out now: a `get_nets` object
+  of the same name in the option still waives, for `-from` too, where
+  #342 dropped the whole pattern (`-from [list [get_ports qb] [get_nets
+  qb]] -to [get_clocks a]` waives `qb -> y` again). Unchanged: `-through`
+  nets and pins (`-through [get_nets qb]`, `-through [get_pins
+  qb_reg/Q]`), and `-through` input and inout ports, read as their nets.
+  Two rows of `tests/test_sdc_port_direction.py` that pinned the old
+  reading (`through-port`, now `through-output-to-clock`, and
+  `misdirected_port("through", "output")`) and the note text of
+  `test_query_note` now expect the new one. No schema or IR codec change;
+  no SoC payload changes (its SDC has no `-through` port).
+
 - **`merge` re-targets cocotb testbenches to the merged tops (#341).** A
   cocotb test's DUT is fixed at parse time by the tops its source was built
   with (or by the filename when there were none), and `merge` reused that
