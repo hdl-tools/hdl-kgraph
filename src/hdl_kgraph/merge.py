@@ -23,7 +23,7 @@ The ``[build] top``, ``[cdc] static``, ``[cdc] same_clock`` and ``[cdc]
 async_groups`` (#276) settings each source was built with (its ``top`` /
 ``cdc_static`` / ``cdc_same_clock`` / ``cdc_async_groups`` meta) are combined,
 fed to the link (the tops decide the SDC guards of the ``create_clock``
-evidence, #331, and the DUT of each cocotb testbench, #341) and the summaries
+evidence, #331, and the DUT of each cocotb testbench, #341/#353) and the summaries
 and written to the merged meta, so the merged CDC/RDC view keeps them (#263):
 see :func:`combine_cdc_settings`.
 
@@ -46,7 +46,7 @@ from hdl_kgraph.graph.builder import link_graph
 from hdl_kgraph.graph.clocks import same_clock_groups
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.parser.base import FileIR
-from hdl_kgraph.parser.python import retarget_duts
+from hdl_kgraph.parser.python import cocotb_duts, retarget_duts
 from hdl_kgraph.pipeline import unmatched_warnings
 from hdl_kgraph.schema import Edge, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
@@ -203,6 +203,9 @@ class _Kept:
     unit: StoredUnit
     meta: FileMeta
     source: Path
+    #: Whether the source was built with ``[build] top`` (its ``top`` meta is
+    #: a non-empty list): its cocotb DUTs are those tops, not the filename's.
+    built_with_tops: bool = False
 
 
 def _node_from_graph(graph: object, node_id: str) -> Node:
@@ -356,12 +359,18 @@ def _resolve_conflict(
 
 
 def _retarget_cocotb(kept: dict[str, _Kept], tops: list[str]) -> None:
-    """Expand each kept cocotb IR's refs over the merged *tops*
-    (:func:`retarget_duts`), in the linked IR and in its stored ``file_irs``
-    row, so both match a build with those tops (#341). A unit whose refs
-    already match keeps its stored JSON byte for byte."""
+    """Expand each kept cocotb IR's refs over the DUTs a build with the
+    merged *tops* parses it against (:func:`cocotb_duts`, through
+    :func:`retarget_duts`), in the linked IR and in its stored ``file_irs``
+    row, so both match that build: the merged tops (#341) or, with none,
+    the testbench's filename DUT (#353). With no merged tops, a unit whose
+    source was built without tops already has its filename DUT and is
+    skipped. A unit whose refs already match keeps its stored JSON byte for
+    byte."""
     for rec in kept.values():
-        ir = retarget_duts(rec.ir, tops)
+        if not tops and not rec.built_with_tops:
+            continue
+        ir = retarget_duts(rec.ir, cocotb_duts(rec.ir.path, tops))
         if ir == rec.ir:
             continue
         rec.ir = ir
@@ -421,6 +430,8 @@ def run_merge(
             )
         units = store.load_units()
         meta_by_path = {m.path: m for m in files}
+        # Its own list: a malformed `top` meta is warned about once, above.
+        built_with_tops = bool(source_cdc_settings(meta, src, []).top)
 
         for path, unit in units.items():
             file_meta = meta_by_path.get(path)
@@ -431,6 +442,7 @@ def run_merge(
                 unit=unit,
                 meta=file_meta,
                 source=src,
+                built_with_tops=built_with_tops,
             )
             _resolve_conflict(kept, path, incoming, on_conflict, report)
 
@@ -470,9 +482,9 @@ def run_merge(
             async_groups=cdc.async_groups,
         )
     # A cocotb testbench's DUT was fixed at parse time from its source's tops;
-    # re-target it to the merged ones, as a build with them parses it (#341).
-    if settings.top:
-        _retarget_cocotb(kept, settings.top)
+    # re-target it to the merged ones (#341), or to its filename DUT when there
+    # are none (#353), as a build with them parses it.
+    _retarget_cocotb(kept, settings.top)
 
     # Combined IR list: parser IRs first, adapter IR last, so the parser's rich
     # FILE nodes win the linker's first-occurrence dedup over adapter stubs (the

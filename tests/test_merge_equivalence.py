@@ -844,3 +844,117 @@ def test_merge_with_the_source_tops_keeps_the_stored_ir(tmp_path: Path, fixtures
 
     assert _stored_ir(out, _COCOTB_TB) == _stored_ir(src, _COCOTB_TB)
     _assert_cocotb_build(out, src)
+
+
+# -- #353: with no merged tops, a testbench takes its filename DUT ------------
+
+
+def _topped_and_plain(root: Path, tmp_path: Path, tops: list[str]) -> tuple[Path, Path, Path]:
+    """The issue's sources: `p0` holds the testbench and both modules, built
+    with *tops*; `p1` holds `dut.sv`, built without tops. `mono` is the
+    build of all three with no tops."""
+    p0, p1, mono = (tmp_path / n for n in ("p0.db", "p1.db", "mono.db"))
+    run_build(
+        root, db_path=p0, options=BuildOptions(sources=["dut.sv", "other.sv", _COCOTB_TB], top=tops)
+    )
+    run_build(root, db_path=p1, options=BuildOptions(sources=["dut.sv"]))
+    run_build(root, db_path=mono, options=BuildOptions(sources=["dut.sv", "other.sv", _COCOTB_TB]))
+    return p0, p1, mono
+
+
+def test_merge_without_tops_retargets_a_topped_testbench(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """The issue's repro: the testbench's source was built with top `other`,
+    and the merge sets no tops (`cdc` override with `top = []`). The test
+    covers its filename DUT `dut`, as the build with no tops does (main kept
+    `test_en -> other`)."""
+    from hdl_kgraph.merge import CdcSettings
+
+    root = _cocotb_root(tmp_path, fixtures_dir)
+    p0, p1, mono = _topped_and_plain(root, tmp_path, ["other"])
+    assert _cocotb_edges(p0) == [("reads", "other.clk"), ("test_covers", "other")]
+    out = tmp_path / "m.db"
+    report = run_merge([p0, p1], out, OnConflict.FIRST, cdc=CdcSettings(top=[]))
+
+    assert report.warnings == []
+    assert _cocotb_edges(out) == [
+        ("drives", "dut.en"),
+        ("reads", "dut.clk"),
+        ("reads", "dut.q"),
+        ("test_covers", "dut"),
+    ]
+    _assert_cocotb_build(out, mono)
+
+
+def test_merge_config_without_tops_retargets_a_topped_testbench(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """`merge --config` with a config that sets no `top`, over a testbench
+    built with two tops: the two per-DUT copies of each ref collapse to the
+    one filename DUT, and the merge equals the build with no tops."""
+    from click.testing import CliRunner
+
+    from hdl_kgraph.cli.main import main
+
+    root = _cocotb_root(tmp_path, fixtures_dir)
+    p0, p1, mono = _topped_and_plain(root, tmp_path, ["dut", "other"])
+    assert ("test_covers", "other") in _cocotb_edges(p0)
+    config = tmp_path / "merge.toml"
+    config.write_text("[cdc]\nstatic = []\n")
+
+    out = tmp_path / "m.db"
+    result = CliRunner().invoke(
+        main, ["merge", str(p0), str(p1), "--db", str(out), "--config", str(config)]
+    )
+    assert result.exit_code == 0, result.output
+    assert _cocotb_edges(out) == [
+        ("drives", "dut.en"),
+        ("reads", "dut.clk"),
+        ("reads", "dut.q"),
+        ("test_covers", "dut"),
+    ]
+    _assert_cocotb_build(out, mono)
+
+
+def test_merge_without_tops_keeps_an_untopped_testbench_ir(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """Boundary: with no merged tops, a testbench whose source was built
+    without tops keeps its stored IR byte for byte, even when another
+    source was built with tops."""
+    from hdl_kgraph.merge import CdcSettings
+
+    root = _cocotb_root(tmp_path, fixtures_dir)
+    p0, p1, mono = (tmp_path / n for n in ("p0.db", "p1.db", "mono.db"))
+    run_build(root, db_path=p0, options=BuildOptions(sources=["dut.sv", _COCOTB_TB]))
+    run_build(root, db_path=p1, options=BuildOptions(sources=["other.sv"], top=["other"]))
+    run_build(root, db_path=mono)
+    out = tmp_path / "m.db"
+    run_merge([p0, p1], out, cdc=CdcSettings(top=[]))
+
+    assert _stored_ir(out, _COCOTB_TB) == _stored_ir(p0, _COCOTB_TB)
+    assert ("test_covers", "dut") in _cocotb_edges(out)
+    _assert_cocotb_build(out, mono)
+
+
+def test_merge_with_tops_still_follows_them_over_a_topped_testbench(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """Boundary (#341 unchanged): with merged tops, a topped testbench is
+    re-targeted to them, not to its filename DUT."""
+    from hdl_kgraph.merge import CdcSettings
+
+    root = _cocotb_root(tmp_path, fixtures_dir)
+    p0, p1, _ = _topped_and_plain(root, tmp_path, ["other"])
+    topped = tmp_path / "topped.db"
+    run_build(
+        root,
+        db_path=topped,
+        options=BuildOptions(sources=["dut.sv", "other.sv", _COCOTB_TB], top=["dut"]),
+    )
+    out = tmp_path / "m.db"
+    run_merge([p0, p1], out, OnConflict.FIRST, cdc=CdcSettings(top=["dut"]))
+
+    assert ("test_covers", "other") not in _cocotb_edges(out)
+    _assert_cocotb_build(out, topped)

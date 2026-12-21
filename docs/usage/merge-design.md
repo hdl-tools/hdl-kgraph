@@ -54,8 +54,14 @@
   per-DUT copies of each `TEST_COVERS` / `READS` / `DRIVES` ref and
   expands them over the merged tops (`parser/python.py`
   `retarget_duts`). The refs and the stored `file_irs` row are then the
-  ones a build with those tops writes. With no merged tops, the
-  testbench keeps its source's DUT, as before.
+  ones a build with those tops writes. With no merged tops (for example
+  `merge --config` with a config that sets no `top`), a testbench whose
+  source was built with tops is re-targeted the same way to the DUT its
+  filename names (`test_dut.py` -> `dut`), as a build with no tops parses
+  it (#353). A testbench whose source was built without tops already has
+  that DUT, and its stored IR is kept byte for byte. Note that a build
+  with tops makes every cocotb test cover every configured top, whatever
+  its filename suggests; `merge` reproduces that reading.
 - **Merged DB does not support `update`:** the merged `options_hash` is a
   `merged:` sentinel, and `update` detects it and falls back to a full rebuild.
 - The implementation lives in `src/hdl_kgraph/merge.py` (`run_merge`) and

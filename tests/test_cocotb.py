@@ -11,7 +11,12 @@ import pytest
 from hdl_kgraph.discovery import check_file
 from hdl_kgraph.graph.builder import build_graph
 from hdl_kgraph.parser.base import FileIR
-from hdl_kgraph.parser.python import PythonParser, _dut_from_filename, retarget_duts
+from hdl_kgraph.parser.python import (
+    PythonParser,
+    _dut_from_filename,
+    cocotb_duts,
+    retarget_duts,
+)
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 
@@ -140,6 +145,27 @@ def test_retarget_duts_without_tops_or_cocotb_refs_is_a_no_op(cocotb_dir: Path) 
     assert retarget_duts(ir, []) is ir
     plain = FileIR(path="x.py")
     assert retarget_duts(plain, ["counter"]) is plain
+
+
+def test_cocotb_duts_are_the_tops_or_the_filename_dut() -> None:
+    """#353: the DUTs a build parses a testbench against: its tops, or with
+    none the module its filename names."""
+    assert cocotb_duts("tb/test_fifo.py", ["b", "a", "b"]) == ["b", "a"]
+    assert cocotb_duts("tb/test_fifo.py", []) == ["fifo"]
+    assert cocotb_duts("fifo_tb.py", ()) == ["fifo"]
+
+
+@pytest.mark.parametrize("built", [["counter"], ["a", "b"], ["counter", "other"]])
+def test_retarget_duts_to_the_filename_dut_equals_a_parse_without_tops(
+    cocotb_dir: Path, built: list[str]
+) -> None:
+    """#353: re-targeting an IR parsed with *built* to its filename DUT
+    gives the IR a parse with no tops gives."""
+    src = (cocotb_dir / "test_counter.py").read_text()
+    path = Path("test_counter.py")
+    ir = PythonParser().parse(path, src, tops=built)
+    retargeted = retarget_duts(ir, cocotb_duts(ir.path, []))
+    assert retargeted == PythonParser().parse(path, src)
 
 
 # -- discovery content-sniff ------------------------------------------------------
