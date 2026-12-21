@@ -589,6 +589,20 @@ through a generate block matches no instance until the HDL file is
 re-parsed: `update` re-parses what changed, and one `build` refreshes
 the rest. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
+### VHDL generate labels on instances need no bump (#352)
+
+#352 records the same optional `generate` attr on a VHDL `INSTANCE`, in
+the #343 shape: the labels of the `for ... generate` (with `[]`
+appended), `if ... generate`, `case ... generate` and `block` statements
+around the instance in its architecture, outermost first and lowercased
+(`["outer[]", "inner"]`). An `if` / `case` generate is its statement
+label; alternative labels are not recorded. It is present only inside
+such a statement. No table, column, edge attr or IR encoding changes.
+An older IR blob lacks the attr on VHDL instances, so a VHDL path
+through a generate label matches no instance until the file is
+re-parsed (`update` re-parses what changed; one `build` refreshes the
+rest). `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### `-through` instance objects need no bump (#340)
 
 #340 reads a `set_false_path -through [get_cells U]` as the paths through

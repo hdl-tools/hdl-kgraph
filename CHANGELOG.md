@@ -836,6 +836,20 @@ the major version, and schema changes ship with a migration.
   (`v_reg[1]`, #328) is now said as an instance with no flop. NetworkX,
   stored and SQL alike; no schema bump.
 
+- **A `get_cells` path through a VHDL generate statement names its
+  instance (#352).** #343 read SV generate blocks into a `get_cells`
+  path, but VHDL instances recorded none, so `{gen_blk[*]/u_sync}` on a
+  VHDL design was said to match no net and waived nothing. The VHDL
+  parser now records the `INSTANCE` attr `generate` in the SV shape: the
+  labels of the enclosing `for` / `if` / `case ... generate` and `block`
+  statements, outermost first, `[]` on a `for ... generate`. Pass 2
+  matches VHDL labels in any case and also reads a VHDL loop index
+  written as `gen_blk(0)` / `gen_blk(*)`. `{gen_blk[*]/u_sync}`,
+  `g_if/u_si` and `{outer[*]/inner/u_sn}` now waive their crossings;
+  `{gen_blk[0]/u_sync}` is undecided, as in SV. A VHDL path that skips a
+  generate label (`u_mid/u_sync`) now matches no net, as in SV. NetworkX,
+  stored and SQL alike; no schema bump.
+
 - **`set_false_path -through [get_cells U]` covers the paths through the
   instance's pins (#340).** Since #329 a `-through` instance object was
   always a `sdc_undecided_false_path` entry and waived nothing, even on a
