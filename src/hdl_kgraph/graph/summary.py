@@ -899,6 +899,7 @@ def clock_summary(
         rdc_undecided,
         index.generated_sources,
         rdc_passed,
+        index.sdc_top_ports,
     )
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340

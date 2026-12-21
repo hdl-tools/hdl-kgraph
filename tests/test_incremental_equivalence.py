@@ -3744,6 +3744,71 @@ def test_incremental_matches_full_port_direction(
     assert [(r["source"], r["name"]) for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #347: a lone -from output port, top-level or not --------------------------
+
+
+def _edit_wrap_top(p: Path) -> None:
+    # A wrapper instantiates htop: its port qb is a sub-module port now, read
+    # as its net (#271), so qb -> y is waived again and the note goes.
+    (p / "wrap.sv").write_text(
+        "module wrap(input logic ca, cb, d, output logic y, z);\n"
+        "  logic qb;\n"
+        "  htop u_h(.ca(ca), .cb(cb), .d(d), .qb(qb), .y(y), .z(z));\n"
+        "endmodule\n"
+    )
+
+
+def _edit_lone_port_to_pin(p: Path) -> None:
+    # -from the port qb becomes u_b's pin: htop.qb -> y is waived, s -> z
+    # (side's qb, no longer named) is listed.
+    _replace(p, "c.sdc", "-from [get_ports qb]", "-from [get_pins u_b/qb]")
+
+
+def _edit_qb_internal(p: Path) -> None:
+    # htop's qb becomes an internal net and qo the output port: -from qb
+    # matches sub-module ports only (#271), both qb crossings are waived.
+    _replace(p, "hier.sv", "output logic qb, y, z", "output logic qo, y, z")
+    _replace(p, "hier.sv", "logic a_q, s;", "logic a_q, s, qb;\n  assign qo = qb;")
+
+
+_HIER_I = {("i", "cb")}
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "said"),
+    [
+        (_edit_wrap_top, _HIER_I, [("sdc_port", "qb")]),
+        (_edit_lone_port_to_pin, _HIER_I | {("qb", "ca")}, []),  # s -> z
+        (_edit_qb_internal, _HIER_I, [("sdc_port", "qb")]),
+        (_edit_unrelated, _HIER_I | {("qb", "ca")}, [("sdc_port_waiver", "qb"), _QB]),
+    ],
+    ids=["wrapped", "port-to-pin", "port-to-net", "unrelated"],
+)
+def test_incremental_matches_full_lone_port_direction(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[tuple[str, str]],
+    said: list[tuple[str, str]],
+) -> None:
+    src = fixtures_dir / "sdc_port_direction"
+    shutil.copy(src / "hier.sv", tmp_path / "hier.sv")
+    shutil.copy(src / "hier.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        (s["signal_name"], s["reader_domain"])
+        for s in payload["cdc_suspects"]
+        if not s.get("declared_safe")
+    } == listed
+    assert [(r["source"], r["name"]) for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #327: a -through net on the combinational path into the crossing ---------
 
 

@@ -288,6 +288,11 @@ _FIXTURE_SETS = [
     # no startpoint (endpoint): it waives nothing and is noted. CDC and RDC.
     ["sdc_port_direction/ports.sv", "sdc_port_direction/joint.sdc"],
     ["sdc_port_direction/rdc.sv", "sdc_port_direction/rdc.sdc"],
+    # #347: alone too, a top-level -from output port (and a sub-module port
+    # on its net) waives nothing and is noted; another sub-module port still
+    # waives its own net. CDC and RDC.
+    ["sdc_port_direction/hier.sv", "sdc_port_direction/hier.sdc"],
+    ["sdc_port_direction/rdc.sv", "sdc_port_direction/rlone.sdc"],
     # #327: a -through net on the combinational path between the launching
     # flop and the crossing net: waived, undecided on a reconvergent path,
     # inside an instance, and a reset tree (RDC).
