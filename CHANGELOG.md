@@ -779,6 +779,23 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`query cdc` / `query rdc` notes for SDC guards and generated clocks
+  (#330).** An `sdc_guard` or `sdc_generated_clock` entry of
+  `unmatched_names` was printed on the generic `note: matches no net, so
+  it ties or merges nothing:` line, which is true of neither. A guard
+  object that does not exist now has its own line (`note: SDC guard object
+  does not exist, so the commands under it are not read: nope (get_ports,
+  c.sdc:5).`), as does one an absence test needs absent that exists, and
+  a generated clock whose master is not known says why, with the build
+  warning's reason (`note: generated clock's master is not known, so
+  -include_generated_clocks does not add it: cdiv (c.sdc:3; its -source
+  objects carry no clock).`). `docs/usage/analyses.md` no longer calls the
+  `sdc_half_false_path`, `sdc_undecided_false_path`, `sdc_clock`,
+  `sdc_port_waiver` and `set_false_path` entries "last in the source
+  order" (only `sdc_generated_clock` is): they point to the source table,
+  and a docs test keeps the phrase on the last source. CLI text only: the
+  payload, NetworkX/SQL parity and `update` are unchanged.
+
 - **A `set_false_path` `get_cells` object naming a hierarchical instance
   stands for the flops under it (#329).** Pass 2 bound `get_cells u_sync`
   to the instance, but the analysis matched only nets and clocks, so

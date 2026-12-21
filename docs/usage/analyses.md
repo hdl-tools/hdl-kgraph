@@ -85,7 +85,17 @@ matched, take their place in this order too (#322):
 
 A bare name that matches nets only outside the top-level units also
 carries `declared_in`. See [names that match no net](#unmatched-names) and
-the sections linked above. Every one of these decisions is made when the
+the sections linked above. In `query cdc` / `query rdc`, the `static`,
+`same_clock`, `set_case_analysis`, `sdc_same_clock`, `sdc_clock` and
+`set_false_path` entries share one `note: matches no net, so it ties or
+merges nothing:` line; every other source has a line of its own. Since
+#330 these include `note: SDC guard object does not exist, so the
+commands under it are not read: nope (get_ports, c.sdc:5).`, its
+`negate` twin `note: SDC guard object exists, so the commands that need
+it absent are not read: ...`, and `note: generated clock's master is
+not known, so -include_generated_clocks does not add it: cdiv (c.sdc:3;
+its -source objects carry no clock).`, whose reason is the build
+warning's. Every one of these decisions is made when the
 summaries are computed, so `update` gives what `build` gives after an HDL
 or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc)).
 
@@ -144,8 +154,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   false paths of all SDC files of the build, by any name of the same net
   (`get_nets a_q` and `get_pins u_sub/x`), leave uncovered, one line per
   SDC file, and each is a `sdc_half_false_path` entry of `unmatched_names`
-  (`name`: the command's objects; `file`, `line`), last in the source
-  order. A half whose objects match no net or clock pair at all (only
+  (`name`: the command's objects; `file`, `line`), in the order of the
+  [source table](#sdcxdc-support-at-a-glance). A half whose objects match no net or clock pair at all (only
   cells, or names that match nothing, said on their own) is not said: a
   plain false path there would waive nothing either; a half whose
   objects span several options (#314, below) is said when some crossing
@@ -221,7 +231,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   cannot tell from another instance's), the
   crossing stays listed and the command is a `sdc_undecided_false_path`
   entry of `unmatched_names` (`name` the command's objects, `file`,
-  `line`; last in the source order), with the warning `c.sdc: 1
+  `line`; in the order of the source table above), with the warning `c.sdc: 1
   set_false_path command(s) the graph cannot match to a crossing (line
   3): a -from or -to net is one of several nets its register process
   drives, a -through net is on only some of the combinational paths
@@ -898,8 +908,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   ratio (`-divide_by 2 [get_pins u_nodiv/clk_o]`, with no `u_nodiv`):
   pass 2 resolves a clock's object by its leaf name alone, so a typo in an
   instance path still landed on some net, and a port typo left a clock on
-  nothing, both without a word. Each is a `sdc_clock` entry, last in the
-  source order, with `clock` (the clock's name) and `file` / `line`, and
+  nothing, both without a word. Each is a `sdc_clock` entry, in the order of
+  the [source table](#sdcxdc-support-at-a-glance), with `clock` (the clock's name) and `file` / `line`, and
   the warning reads `SDC clock 'div_clk' object 'u_nodiv/clk_o'
   (clocks.sdc:7) matches no net`. An object a same-clock group already
   names (#250 or `[cdc] same_clock`) is named once, under that group.
@@ -948,8 +958,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   top-level port and also other modules' ports still applies to all of
   them; since #294 a `set_false_path` object whose sub-module matches
   alone waive some crossing (no top-level match of that object, and no
-  other SDC declaration, waives it) is a `sdc_port_waiver` entry, last in
-  the source order, with `file` / `line`, `declared_in` (the sub-modules
+  other SDC declaration, waives it) is a `sdc_port_waiver` entry, in the
+  order of the [source table](#sdcxdc-support-at-a-glance), with `file` / `line`, `declared_in` (the sub-modules
   whose ports waive), `command`, `waived` (the signals, first 5;
   `waived_signal_count` past that) and `waived_count` (the crossings),
   and the warning `SDC set_false_path object 'x' (c.sdc:3): get_ports
@@ -963,8 +973,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `note: get_ports matches no top-level port:` line (#271, #281) and a
   `note: waived only through a sub-module port, ...` line (#294). A `set_false_path`
   object that waives nothing (a port typo, a wrong instance path, a
-  black-box pin bound to an expression) is a `set_false_path` entry, last
-  in the source order, with `file` / `line`, and the warning `SDC
+  black-box pin bound to an expression) is a `set_false_path` entry, in
+  the order of the [source table](#sdcxdc-support-at-a-glance), with
+  `file` / `line`, and the warning `SDC
   set_false_path object 'nosuch' (c.sdc:3) matches no net; it waives
   nothing`: a pattern counts when some PORT / SIGNAL it matches names a
   net copy as the false path applies it (#262), when it is a black-box
