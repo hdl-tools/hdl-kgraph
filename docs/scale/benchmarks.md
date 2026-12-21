@@ -2744,6 +2744,21 @@ Per task, median of 4 repetitions:
   undecided on others). Clock-domains row 30 489 · 29 445 graph tokens
   (main 30 703 · 29 640, with the four extra entries).
 
+  **VHDL generate labels in cell paths (#352).** Same build and
+  benchmark, "main" 9a30e2b. The SoC has no VHDL file, so the change
+  cannot move it: node and edge counts are unchanged and all four
+  `clock_domains` payloads (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191 / 312 ·
+  771 / 212 suspects / unsynchronized without the SDC, 463 / 288 · 295 /
+  196 with it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84;
+  `rdc_count` 15 · 15; `unmatched_name_count` 3 · 3 with the SDC;
+  clock-domains row 19 496 · 18 649 graph tokens without the SDC, 30 563
+  · 29 501 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as
+  on main. The reading is exercised by the `vhdl_generate_cells`
+  fixture instead.
+
   **Register names under an indexed path (#350).** Same build and
   benchmark, "main" 9a30e2b. The sky130 SDC names no register under an
   indexed or generate-scoped path, so all four `clock_domains` payloads

@@ -324,6 +324,12 @@ def _part_of_array(dims: object, selects: str) -> bool:
 _CELL_STEP_SEP_RE = re.compile(r"[/.]")
 #: The index of a generate loop's block in a cell path: one plain select.
 _LOOP_SELECT_RE = re.compile(r"\[\s*(\d+|\*)\s*\]")
+#: The same for a VHDL ``for ... generate`` (#352), which also takes the
+#: VHDL path-name form ``gen_blk(0)`` (``'PATH_NAME``, simulators).
+_VHDL_LOOP_SELECT_RE = re.compile(r"\[\s*(\d+|\*)\s*\]|\(\s*(\d+|\*)\s*\)")
+#: A trailing VHDL-style loop index on a cell path step (``gen_blk(0)``,
+#: ``gen_blk(*)``), split off as its selects like a ``[0]`` (#352).
+_PAREN_SELECT_RE = re.compile(r"\(\s*(?:\d+|\*)\s*\)$")
 #: An unnamed generate block's name in a cell path (LRM 27.6: ``genblk<n>``).
 _UNNAMED_BLOCK_RE = re.compile(r"genblk\d+")
 #: Cap on the instance chains one ``get_cells`` path resolves to (#343);
@@ -334,12 +340,14 @@ MAX_CELL_PATHS = 256
 def _cell_steps(pattern: str) -> list[tuple[str, str]] | None:
     """The steps of a hierarchical ``get_cells`` path (#343), each ``(name,
     selects)``: ``u_a/u_arr[1]/gen_blk[0].u_sync`` -> ``[("u_a", ""),
-    ("u_arr", "[1]"), ("gen_blk", "[0]"), ("u_sync", "")]``. ``None`` for a
+    ("u_arr", "[1]"), ("gen_blk", "[0]"), ("u_sync", "")]``; a VHDL loop
+    index ``gen_blk(0)`` is a step's selects too (#352). ``None`` for a
     name that is neither a path nor an indexed name, or has an empty step."""
     tokens = _CELL_STEP_SEP_RE.split(pattern)
     steps: list[tuple[str, str]] = []
     for token in tokens:
-        name = drop_bit_select(token)
+        paren = _PAREN_SELECT_RE.search(token)
+        name = token[: paren.start()] if paren is not None else drop_bit_select(token)
         if not name:
             return None
         steps.append((name, token[len(name) :]))
@@ -1192,6 +1200,10 @@ class _Linker:
             if not _indexes_array(dims, selects):
                 return []
             part = _part_of_array(dims, selects)
+        unit, vhdl = self._unit_name(inst_id)
+        # VHDL (#352): labels are lowercased in pass 1 and match in any case,
+        # and a loop index may be written gen_blk(0).
+        loop_select = _VHDL_LOOP_SELECT_RE if vhdl else _LOOP_SELECT_RE
         j = k - 1
         for scope in reversed(node.attrs.get("generate") or ()):
             if j < 0:
@@ -1199,22 +1211,21 @@ class _Linker:
             label = str(scope).removesuffix("[]")
             block, block_selects = steps[j]
             named = (
-                fnmatch.fnmatchcase(label, block)
+                fnmatch.fnmatchcase(label, block.lower() if vhdl else block)
                 if label
                 else _UNNAMED_BLOCK_RE.fullmatch(block) is not None
             )
             if not named:
                 return []
             if str(scope).endswith("[]"):
-                if block_selects and not _LOOP_SELECT_RE.fullmatch(block_selects):
+                if block_selects and not loop_select.fullmatch(block_selects):
                     return []
-                part = part or block_selects.replace(" ", "") not in ("", "[*]")
+                part = part or block_selects.replace(" ", "") not in ("", "[*]", "(*)")
             elif block_selects:
                 return []
             j -= 1
         if j < 0:
             return [((), part)]
-        unit, vhdl = self._unit_name(inst_id)
         out: list[tuple[tuple[str, ...], bool]] = []
         for parent in self._instances_named(steps[j][0]):
             target = str(self.node_obj[parent].attrs.get("target", ""))
@@ -1246,7 +1257,7 @@ class _Linker:
                 found.append((inst, via, part))
             if len(found) >= MAX_CELL_PATHS:
                 break
-        glob = _is_glob(ref.target_name.replace("[*]", ""))
+        glob = _is_glob(ref.target_name.replace("[*]", "").replace("(*)", ""))
         if len(found) == 1:
             confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
         else:

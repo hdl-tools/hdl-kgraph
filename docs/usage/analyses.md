@@ -379,9 +379,22 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   entry. A path to an instance with no flop is said as above. A path
   that matches no instance (a wrong parent, a level skipped, an index
   out of range or on a non-array, a generate block that is not there)
-  still matches no net. The generate blocks come from the SV parser. A
-  VHDL generate block is not recorded, so a VHDL path names an instance
-  without its generate labels.
+  still matches no net. VHDL designs read the same way (#352): the
+  labels of the `for ... generate`, `if ... generate` and `case ...
+  generate` statements and of the `block` statements around an instance
+  are its steps, matched in any case (VHDL is case-insensitive), and a
+  loop index may also be written in the VHDL path-name form
+  `gen_blk(0)` / `gen_blk(*)` that simulators print (VHDL only). So
+  `{gen_blk[*]/u_sync}`, `{u_mid/gen_blk[*].u_sync}`, `{gen_blk(*)/u_sync}`,
+  `g_if/u_si` and `{outer[*]/inner/u_sn}` name their instances, and
+  `{gen_blk[0]/u_sync}` is undecided as in SV. An `if` / `case` generate
+  is one step, named by its statement label; the VHDL-2008 alternative
+  labels (`when alt: ...`) are not steps. Since the labels are now
+  recorded, a VHDL path that skips one (`u_mid/u_sync` for an instance
+  in `u_mid`'s `gen_blk`) matches no net, as in SV. Other tool forms are
+  not read: Quartus's `gen_blk:0:u_sync` and the flattened
+  `gen_blk_0_u_sync` names some synthesis flows write (the latter is
+  ambiguous with a real instance name).
 
   A register name under such a path (#350) is read the same way:
   `get_cells {u_arr[*]/q_reg}`, `{u_m[*]/u_sync/q_reg}`,
