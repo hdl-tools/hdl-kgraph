@@ -264,6 +264,33 @@ def _flip_bit(value: str) -> str:
     return "1" if value == "0" else "0"
 
 
+#: A generate ``for`` loop header with literal bounds and a unit step
+#: (#349): ``for (genvar i = 0; i < 4; i++)``.
+_LOOP_HEAD_RE = re.compile(
+    r"for\s*\(\s*(?:genvar\s+)?(?P<v>\w+)\s*=\s*(?P<a>\d+)\s*;"
+    r"\s*(?P=v)\s*(?P<op><=|>=|<|>)\s*(?P<b>\d+)\s*;"
+    r"\s*(?:(?P=v)\s*(?P<p1>\+\+|--)|(?P<p2>\+\+|--)\s*(?P=v)"
+    r"|(?P=v)\s*(?P<p3>[+-])=\s*1|(?P=v)\s*=\s*(?P=v)\s*(?P<p4>[+-])\s*1)\s*\)\s*$"
+)
+
+
+def _loop_range(head: str) -> list[int] | None:
+    """The index range ``[low, high]`` of the generate ``for`` loop whose
+    header (``for (...)``, up to its block) is *head* (#349), or ``None``."""
+    m = _LOOP_HEAD_RE.search(head)
+    if m is None:
+        return None
+    a, b, op = int(m["a"]), int(m["b"]), m["op"]
+    up = (m["p1"] or m["p2"] or m["p3"] or m["p4"])[0] == "+"
+    if up and op in ("<", "<="):
+        lo, hi = a, b - 1 if op == "<" else b
+    elif not up and op in (">", ">="):
+        lo, hi = b + 1 if op == ">" else b, a
+    else:
+        return None
+    return [lo, hi] if lo <= hi else None
+
+
 @dataclass
 class _Subroutine:
     """A function or task a process may call (#239).
@@ -1324,6 +1351,7 @@ class _Walker(_WalkerBase[_Scope]):
         cond_generate = True if self._in_conditional_generate(node) else None
         genvars = self._loop_genvars(node)
         generate = self._generate_scopes(node)
+        loop_ranges = self._loop_ranges(node) if generate else None
         for hier in self._children(node, "hierarchical_instance"):
             name_node = self._child(hier, "name_of_instance")
             inst_name = self._identifier(name_node) if name_node is not None else ""
@@ -1344,6 +1372,7 @@ class _Walker(_WalkerBase[_Scope]):
                 cond_generate=cond_generate,
                 array=dims or None,
                 generate=generate,
+                loop_ranges=loop_ranges,
             )
             self.ir.unresolved_refs.append(
                 UnresolvedRef(
@@ -1409,6 +1438,28 @@ class _Walker(_WalkerBase[_Scope]):
                 out.append(label + ("[]" if loop else ""))
             parent = parent.parent
         return out[::-1] or None
+
+    def _loop_ranges(self, node: TSNode) -> list[list[int] | None] | None:
+        """The index range ``[low, high]`` of each generate ``for`` loop
+        enclosing *node* in its unit, outermost first, one per ``[]`` scope
+        of its ``generate`` attr (the INSTANCE ``loop_ranges`` attr, #349):
+        ``None`` for a loop that is not ``i = A; i < B; i++`` (or ``<=``,
+        ``>``, ``>=``, ``--``, ``+= 1``, ``= i + 1``) with integer literals
+        ``A`` and ``B``, or that runs no iteration. ``None`` when no loop's
+        bounds are known."""
+        out: list[list[int] | None] = []
+        parent = node.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            loop = parent.parent
+            if (
+                parent.type == "generate_block"
+                and loop is not None
+                and loop.type == "loop_generate_construct"
+            ):
+                head = self._text(loop)[: parent.start_byte - loop.start_byte]
+                out.append(_loop_range(head))
+            parent = parent.parent
+        return out[::-1] if any(out) else None
 
     def _loop_genvars(self, node: TSNode) -> frozenset[str]:
         """Loop variables of the generate ``for`` loops enclosing *node* (#224)."""

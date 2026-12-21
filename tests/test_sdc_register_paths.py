@@ -13,9 +13,11 @@ instance) and a partial index (``element``) on the register edge, so the
 analysis picks the copy the chain names:
 
 * ``[*]``, no index, or a generate scope: every element's flop is waived;
-* one element or iteration (``[1]``): found but not told apart from the
-  others, so the crossing stays listed and the command is undecided, as
-  ``{u_arr[1]}`` is (per-element expansion is #349);
+* one element or iteration (``[1]``): since #349 the array or loop is
+  analysed per element, so the element's flop is waived where its net is
+  its own (``.q(qg[i])``); where every element's output is bound to one
+  net (``.q(qa)``), the elements share it, the crossing stays listed and
+  the command is undecided;
 * a plain instance path (``u_top/u_sync/q_reg``) is read by name as before.
 
 NetworkX == stored == SQL.
@@ -47,6 +49,8 @@ _GEN = "gsync"  # ag into gen_blk[*].u_sync
 _IF = "isync"  # ai into gen_if.u_gi
 _TOP = "msync@top.u_top.u_sync"  # a1 into u_top/u_sync
 _M = "msync@top.u_m.u_sync"  # am into u_m[*]/u_sync
+#: The same, with u_m analysed per element (#349: an object names u_m[1]).
+_M_SPLIT = "msync@top.u_m[0].u_sync@top.u_m[1].u_sync"
 
 
 def _built(
@@ -115,12 +119,15 @@ def _undecided(line: int = 3) -> str:
         ("-to [get_cells gen_blk.u_sync/q_reg]", [_GEN], []),
         ("-to [get_cells gen_if/u_gi/q_reg]", [_IF], []),
         ("-to [get_cells gen_if.u_gi/q_reg]", [_IF], []),
-        # One element or iteration: found, not told apart (#349): undecided.
+        # One element whose output every element shares (.q(qa)): the
+        # element's flop is not told apart (#349): undecided.
         ("-to [get_cells {u_arr[1]/q_reg}]", [], [_undecided()]),
         ("-to [get_pins {u_arr[0]/q_reg/D}]", [], [_undecided()]),
         ("-to [get_cells {u_m[1]/u_sync/q_reg}]", [], [_undecided()]),
-        ("-to [get_cells {gen_blk[0].u_sync/q_reg}]", [], [_undecided()]),
-        ("-to [get_cells {gen_blk[1]/u_sync/q_reg}]", [], [_undecided()]),
+        # One iteration whose output is its own (.q(qg[i])): that
+        # iteration's flop is waived (#349; undecided before).
+        ("-to [get_cells {gen_blk[0].u_sync/q_reg}]", [f"{_GEN}@top.gen_blk[0].u_sync"], []),
+        ("-to [get_cells {gen_blk[1]/u_sync/q_reg}]", [f"{_GEN}@top.gen_blk[1].u_sync"], []),
         # Options that do not meet: silent.
         ("-from [get_clocks cb] -to [get_cells {u_arr[*]/q_reg}]", [], []),
         # Boundaries: a path or register that names nothing, as before.
@@ -134,7 +141,8 @@ def _undecided(line: int = 3) -> str:
         ("-to [get_cells u_top/u_sync/q_reg]", [_TOP], []),
         ("-to [get_cells u_m/u_sync/q_reg]", [_M], []),
         ("-to [get_cells u_top/u_sync]", [_TOP], []),
-        ("-to [get_cells {u_arr[1]}]", [], [_undecided()]),
+        # An element instance object: that element's flop (#349).
+        ("-to [get_cells {u_arr[1]}]", [f"{_ARR}@top.u_arr[1]"], []),
     ],
     ids=[
         "none",
@@ -197,7 +205,7 @@ def test_paths_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     """paths.sdc (a parity fixture)."""
     payload, warnings, _g = _built(tmp_path, fixtures_dir, "", "paths.sdc")
     assert _waived(payload) == [_GEN, _IF, _ARR]
-    assert _listed(payload) == [_M, _TOP]
+    assert _listed(payload) == [_M_SPLIT, _TOP]
     assert warnings == [_no_net("u_nope[*]/q_reg", 7), _undecided(4)]
 
 

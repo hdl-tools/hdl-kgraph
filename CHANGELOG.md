@@ -792,6 +792,38 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `set_false_path` object naming one element of an instance array or
+  generate loop waives that element (#349).** Since #343 a `get_cells`
+  path naming one element (`{u_arr[1]}`, `gen_blk[0].u_sync`, its VHDL
+  form `gen_blk(0)` and flattened form `gen_blk_0__u_sync`, #351 / #352)
+  resolved to the instance with `element: true`, but the analysis ran the
+  instantiated module once for every element, so the command was
+  `sdc_undecided_false_path` and waived nothing. Now pass 2 records the
+  element each path names on the edge (`selects`: key, label and index
+  ranges, one per instance of the chain), pass 1 records each generate
+  loop's literal index range on the instances inside it (`loop_ranges`,
+  SV and VHDL), and the analysis expands the array or loop per element,
+  as #279 expands a module per instance path. An array of constant size
+  or a loop with literal bounds gets one copy per element
+  (`top.u_arr[0]`, `top.u_arr[1]`), so `-to [get_cells {u_arr[1]}]`
+  waives element 1's crossing and leaves element 0's listed; a loop
+  bounded by a parameter gets one copy per iteration named plus one for
+  the others (`top.gen_p[others].u_sync`). `-through` an element, and a
+  register name under one (`{gen_blk[0].u_sync/q_reg}`, #350) whose net
+  is the element's own, are matched the same way. It stays undecided
+  past 64 elements, when two indexes may name one element (loops of
+  unknown bounds), past the per-instance expansion budget, and for a
+  register name whose net the elements share (`.q(qa)` on an array).
+  Changed rows: one element or iteration was undecided and is now
+  waived alone (`tests/test_sdc_cell_paths.py`,
+  `test_sdc_register_paths.py`, `test_vhdl_generate_cells.py`,
+  `test_sdc_flattened_names.py`, and their update == build cases); an
+  index past a loop's literal bounds (`gen_blk[2].u_sync` on two
+  iterations) now matches no net, as one past an array does (it was
+  undecided). `[*]` and leaf names are unchanged. NetworkX, stored and
+  SQL alike; no schema bump (one optional instance attr, one optional
+  edge attr).
+
 - **A `set_false_path` `get_cells` name flattened by synthesis names its
   instance (#351).** Design Compiler and other flows that flatten the
   hierarchy fold an instance path into one name: `gen_blk[0].u_sync` is

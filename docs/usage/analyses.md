@@ -50,7 +50,7 @@ constraint has one of four effects on a crossing:
 | `set_clock_groups -asynchronous` / `-logically_exclusive` / `-physically_exclusive` (also the bare form: every clock) | declared_async; `[cdc] async_groups = "all"` makes it suppress | [clock groups](#sdc-async-groups) |
 | `set_false_path` naming only clocks: `-from` and `-to`, or one side only (the other side is every SDC clock) | declared_async, as clock groups | [clock groups](#sdc-async-groups) |
 | `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `a_q_reg_3_`, `a_*_reg`; `get_pins a_q_reg/D`, `/CE`, `/CLR`, `-through a_q_reg/Q`) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
-| `set_false_path` on a hierarchical instance (`get_cells u_sync`, a path `u_top/u_sync`, `gen_blk[0].u_sync`, or a flattened netlist name `gen_blk_0__u_sync`, #343, #351), alone or with other options | suppress the crossings whose capturing (`-to`) or launching (`-from`) flop is under the instance, in CDC and RDC alike; `-through` an instance suppresses the crossings whose paths pass through its pins (one end under it, or every combinational path through a process under it), and is a `sdc_undecided_false_path` entry when only some paths do; an instance with no flop under it (`-from` / `-to`), or no crossing passes through (`-through`), is a `set_false_path` entry | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
+| `set_false_path` on a hierarchical instance (`get_cells u_sync`, a path `u_top/u_sync`, `gen_blk[0].u_sync`, or a flattened netlist name `gen_blk_0__u_sync`, #343, #351), alone or with other options | suppress the crossings whose capturing (`-to`) or launching (`-from`) flop is under the instance, in CDC and RDC alike (one element of an array or loop: that element's copy, #349); `-through` an instance suppresses the crossings whose paths pass through its pins (one end under it, or every combinational path through a process under it), and is a `sdc_undecided_false_path` entry when only some paths do; an instance with no flop under it (`-from` / `-to`), or no crossing passes through (`-through`), is a `set_false_path` entry | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
 | `set_false_path -through` a net on the combinational path (assigns, combinational `always`) from the launching flop to the crossing net, in one option or several | suppress when every path from the launching flop passes through the option's nets; when only some do, or the path cannot be followed, the crossing stays listed and the command is a `sdc_undecided_false_path` entry | [false paths](#sdc-async-groups) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
@@ -80,7 +80,7 @@ matched, take their place in this order too (#322):
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
-| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object or a register name under one element of an array or loop it cannot match (#329, #343, #350) | `name`, `file`, `line` |
+| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object or a register name under one element of an array or loop it cannot match (#329, #343, #350; past the element cap, or a register net the elements share, #349) | `name`, `file`, `line` |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 | `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port, and since #348 a `-through` object that matches an output port (no flop-to-flop path passes through it): with other options any output port, alone a top-level one | `file`, `line`, `role` (`from` / `through` / `to`) |
 
@@ -375,8 +375,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   and `role: "through"`, and the warning `SDC set_false_path object
   'u_tap' (c.sdc:3) names an instance no crossing passes through; it
   waives nothing` (`query cdc` adds `an instance no crossing passes
-  through`). An element of an instance array or generate loop (#343
-  below) is undecided at best, as for `-from` / `-to`. An instance with no flop under it (`-to [get_cells u_comb]`, a
+  through`). An element of an instance array or generate loop (#343,
+  #349 below) is read as for `-from` / `-to`. An instance with no flop under it (`-to [get_cells u_comb]`, a
   purely combinational block, or a black box) is a `set_false_path`
   entry with `query: "cells"`, and the warning `SDC set_false_path object
   'u_comb' (c.sdc:3) names an instance with no flop; it waives nothing`
@@ -397,15 +397,31 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   with `mid u_top (...);` and `outer u_a (...);` (holding `mid u_b`),
   `-to [get_cells u_top/u_sync]` waives the crossing into
   `u_top/u_sync`, not the one into `u_a/u_b/u_sync`, because `mid` is
-  analysed per instance path (#279). The analysis does not tell apart
-  the elements of an instance array or the iterations of a generate
-  loop. So `[*]`, or no index at all, names all of them, while an index
-  that names only some (`u_arr[0]`, `gen_blk[1].u_sync`) leaves the
-  crossings listed, and the command is a `sdc_undecided_false_path`
-  entry. A path to an instance with no flop is said as above. A path
+  analysed per instance path (#279). `[*]`, or no index at all, names
+  every element of an instance array or iteration of a generate loop.
+  An index that names only some (`u_arr[1]`, `gen_blk[0].u_sync`) names
+  that element alone (#349): pass 2 records the element on the edge
+  (`selects`), and the analysis expands the array or loop per element,
+  as #279 expands a module per instance path. An array of constant size
+  (`u_arr [1:0]`), or a loop with literal bounds (`for (genvar i = 0; i
+  < 2; i++)`, VHDL `for i in 0 to 1`), gets one copy per element: with
+  `sync u_arr [1:0] (...)`, `-to [get_cells {u_arr[1]}]` waives the
+  crossing into `top.u_arr[1]` and leaves the one into `top.u_arr[0]`
+  listed, and `-to [get_cells gen_blk[0].u_sync]` waives
+  `top.gen_blk[0].u_sync` and leaves `top.gen_blk[1].u_sync`. A loop
+  whose bounds are not literals (`i < N`) gets one copy per iteration
+  named and one for the others, listed as `top.gen_p[others].u_sync`.
+  The copies are listed under `instance_contexts` with the other
+  per-instance contexts. The command stays a `sdc_undecided_false_path`
+  entry, the crossings listed, past 64 elements (an array of constant
+  size, or the loop's elements), when two indexes of one instance may
+  name the same element (`gen_o[0].gen_i[*]` and `gen_o[*].gen_i[1]`,
+  loops of unknown bounds), and past the per-instance expansion budget
+  (#180). A path to an instance with no flop is said as above. A path
   that matches no instance (a wrong parent, a level skipped, an index
-  out of range or on a non-array, a generate block that is not there)
-  still matches no net. VHDL designs read the same way (#352): the
+  out of range or on a non-array, an index past a loop's literal bounds
+  (#349; undecided before), a generate block that is not there) still
+  matches no net. VHDL designs read the same way (#352): the
   labels of the `for ... generate`, `if ... generate` and `case ...
   generate` statements and of the `block` statements around an instance
   are its steps, matched in any case (VHDL is case-insensitive), and a
@@ -413,7 +429,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `gen_blk(0)` / `gen_blk(*)` that simulators print (VHDL only). So
   `{gen_blk[*]/u_sync}`, `{u_mid/gen_blk[*].u_sync}`, `{gen_blk(*)/u_sync}`,
   `g_if/u_si` and `{outer[*]/inner/u_sn}` name their instances, and
-  `{gen_blk[0]/u_sync}` is undecided as in SV. An `if` / `case` generate
+  `{gen_blk[0]/u_sync}` names iteration 0 as in SV. An `if` / `case` generate
   is one step, named by its statement label; the VHDL-2008 alternative
   labels (`when alt: ...`) are not steps. Since the labels are now
   recorded, a VHDL path that skips one (`u_mid/u_sync` for an instance
@@ -431,7 +447,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `get_cells u_top_u_sync` reads as `u_top/u_sync`, `gen_if_u_gi` as
   `gen_if/u_gi`, `u_g/g_on_u_h` and `u_g_g_on_u_h` as `u_g/g_on/u_h`, and
   `gen_blk_0__u_sync` as `gen_blk[0].u_sync`, with the same verdicts (the
-  last is undecided, as its path form is). A real instance with the name
+  last names iteration 0, as its path form does). A real instance with the name
   wins: with `rsync u_p_u_q` beside `u_p/u_q`, `get_cells u_p_u_q` names
   `u_p_u_q`. A name that more than one reading matches names none of
   them: with `xa u_x` holding `y_z` and `xb u_x_y` holding `z`,
@@ -451,9 +467,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   and a partial index (`element`), and the analysis keeps the copy of
   the net that chain reaches. `[*]`, no index, or an if-generate block
   names every element's flop, so the crossings into them are waived. One
-  index (`{u_arr[1]/q_reg}`, `{gen_blk[0].u_sync/q_reg}`) leaves the
-  crossing listed and the command a `sdc_undecided_false_path` entry, as
-  `{u_arr[1]}` is. A plain instance path (`u_top/u_sync/q_reg`) is read
+  index (`{gen_blk[0].u_sync/q_reg}`, `{u_r[0]/m_reg}`) names that
+  element's flop, on its own copy (#349), when the flop's net is that
+  element's own: an internal net, or an output bound to the element's
+  own net (`.q(q[i])` in a loop). When every element's output is bound
+  to one net (`sync u_arr [1:0] (.q(qa))`, read as the whole vector), the
+  elements share that net and their flops are not told apart, so
+  `{u_arr[1]/q_reg}` leaves the crossing listed and the command a
+  `sdc_undecided_false_path` entry. A plain instance path (`u_top/u_sync/q_reg`) is read
   by its names as before (#316). A path that matches no instance, or an
   instance whose module has no such register, still matches no net.
   Before #350 every such name matched no net and waived nothing. The

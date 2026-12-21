@@ -104,6 +104,12 @@ _SCOPE_STATEMENTS = frozenset(
 )
 #: Where the upward climb for those statements stops.
 _SCOPE_STOP = frozenset({"architecture_definition", "design_unit"})
+#: A ``for ... generate`` header with literal bounds (#349):
+#: ``gen_blk : for i in 0 to 3 generate``.
+_LOOP_RANGE_RE = re.compile(
+    r"\s*[A-Za-z]\w*\s*:\s*for\s+\w+\s+in\s+(\d+)\s+(to|downto)\s+(\d+)\s+generate\b",
+    re.IGNORECASE,
+)
 
 
 def _line_span(node: TSNode) -> tuple[int, int]:
@@ -592,6 +598,7 @@ class _Walker(_WalkerBase[_Scope]):
             library=library,
             architecture=architecture,
             generate=self._generate_scopes(node),
+            loop_ranges=self._loop_ranges(node),
         )
         self._ref(
             EdgeKind.INSTANTIATES,
@@ -625,6 +632,25 @@ class _Walker(_WalkerBase[_Scope]):
                     out.append(self._norm(label).strip() + loop)
             parent = parent.parent
         return out[::-1] or None
+
+    def _loop_ranges(self, node: TSNode) -> list[list[int] | None] | None:
+        """The index range ``[low, high]`` of each ``for ... generate``
+        enclosing the instantiation *node* in its architecture, outermost
+        first, one per ``[]`` scope of its ``generate`` attr (the INSTANCE
+        ``loop_ranges`` attr, #349): ``None`` for a loop whose bounds are
+        not integer literals (``0 to N - 1``) or that runs no iteration.
+        ``None`` when no loop's bounds are known."""
+        out: list[list[int] | None] = []
+        parent = node.parent
+        while parent is not None and parent.type not in _SCOPE_STOP:
+            if parent.type == _LOOP_GENERATE and self._child(parent, "label_declaration"):
+                m = _LOOP_RANGE_RE.match(self._text(parent))
+                lo, hi = (int(m.group(1)), int(m.group(3))) if m else (0, -1)
+                if m and m.group(2).lower() == "downto":
+                    lo, hi = hi, lo
+                out.append([lo, hi] if lo <= hi else None)
+            parent = parent.parent
+        return out[::-1] if any(out) else None
 
     def _instantiated_unit(self, node: TSNode) -> tuple[str, str, str | None, str | None]:
         """Classify an instantiation: (style, target, library, architecture)."""

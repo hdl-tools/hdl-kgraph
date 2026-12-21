@@ -4273,23 +4273,23 @@ def _edit_paths_retarget(p: Path) -> None:
     [
         (
             _edit_paths_rename_parent,
-            ["top.u_sync", "top.u_top.u_sync"],
-            ["u_a/u_b/u_sync", "u_nope/u_sync", "u_top/u_comb", "u_arr[0]"],
+            ["top.u_arr[0]", "top.u_sync", "top.u_top.u_sync"],
+            ["u_a/u_b/u_sync", "u_nope/u_sync", "u_top/u_comb"],
         ),
         (
             _edit_paths_rename_block,
-            ["outer.u_b.u_sync", "top.u_top.u_sync"],
-            ["gen_blk[*].u_sync", "u_nope/u_sync", "u_top/u_comb", "u_arr[0]"],
+            ["outer.u_b.u_sync", "top.u_arr[0]", "top.u_top.u_sync"],
+            ["gen_blk[*].u_sync", "u_nope/u_sync", "u_top/u_comb"],
         ),
         (
             _edit_paths_retarget,
-            ["outer.u_b.u_sync", "top.u_m.u_sync", "top.u_sync"],
-            ["u_nope/u_sync", "u_top/u_comb", "u_arr[0]"],
+            ["outer.u_b.u_sync", "top.u_arr[0]", "top.u_m.u_sync", "top.u_sync"],
+            ["u_nope/u_sync", "u_top/u_comb"],
         ),
         (
             _edit_unrelated,
-            ["outer.u_b.u_sync", "top.u_sync", "top.u_top.u_sync"],
-            ["u_nope/u_sync", "u_top/u_comb", "u_arr[0]"],
+            ["outer.u_b.u_sync", "top.u_arr[0]", "top.u_sync", "top.u_top.u_sync"],
+            ["u_nope/u_sync", "u_top/u_comb"],
         ),
     ],
     ids=["rename-parent", "rename-block", "retarget", "unrelated"],
@@ -4337,7 +4337,7 @@ def _edit_vhdl_rename_if(p: Path) -> None:
 def _edit_vhdl_unnest(p: Path) -> None:
     # The nested if generate becomes a block: outer[0]/inner/u_sn is no
     # longer a loop iteration of an if generate, but the path still names
-    # it (a block is a step too), so it stays undecided.
+    # it (a block is a step too), so iteration 0 stays waived (#349).
     _replace(p, "gen.vhd", "inner : if j = 0 generate", "inner : block begin")
     _replace(p, "gen.vhd", "    end generate;\n  end generate;", "    end block;\n  end generate;")
 
@@ -4352,28 +4352,28 @@ def _edit_vhdl_retarget(p: Path) -> None:
     [
         (
             _edit_vhdl_rename_loop,
-            ["process@10"],
-            ["nope_blk[0]/u_sync", "u_mid/gen_blk[*]/u_sync", "outer[0]/inner/u_sn"],
+            ["process@10", "process@22"],
+            ["nope_blk[0]/u_sync", "u_mid/gen_blk[*]/u_sync"],
         ),
         (
             _edit_vhdl_rename_if,
-            ["process@4"],
-            ["g_if/u_si", "nope_blk[0]/u_sync", "outer[0]/inner/u_sn"],
+            ["process@22", "process@4"],
+            ["g_if/u_si", "nope_blk[0]/u_sync"],
         ),
         (
             _edit_vhdl_unnest,
-            ["process@10", "process@4"],
-            ["nope_blk[0]/u_sync", "outer[0]/inner/u_sn"],
+            ["process@10", "process@22", "process@4"],
+            ["nope_blk[0]/u_sync"],
         ),
         (
             _edit_vhdl_retarget,
-            ["process@16", "process@4"],
-            ["nope_blk[0]/u_sync", "outer[0]/inner/u_sn"],
+            ["process@16", "process@22", "process@4"],
+            ["nope_blk[0]/u_sync"],
         ),
         (
             _edit_unrelated,
-            ["process@10", "process@4"],
-            ["nope_blk[0]/u_sync", "outer[0]/inner/u_sn"],
+            ["process@10", "process@22", "process@4"],
+            ["nope_blk[0]/u_sync"],
         ),
     ],
     ids=["rename-loop", "rename-if", "unnest", "retarget", "unrelated"],
@@ -4511,21 +4511,21 @@ def _edit_flat_retarget(p: Path) -> None:
     [
         (
             _edit_flat_rename_instance,
-            ["csync", "isync", "msync", "rsync"],
-            ["gen_blk_0__u_sync/q_reg"],
+            ["csync", "gsync", "isync", "msync", "rsync"],
+            [],
         ),
         (
             _edit_flat_rename_block,
-            ["msync", "rsync"],
-            ["gen_if_u_gi", "u_x_y_z", "gen_blk_0__u_sync/q_reg"],
+            ["gsync", "msync", "rsync"],
+            ["gen_if_u_gi", "u_x_y_z"],
         ),
-        (_edit_flat_add_real_instance, ["isync", "rsync"], ["u_x_y_z", "gen_blk_0__u_sync/q_reg"]),
+        (_edit_flat_add_real_instance, ["gsync", "isync", "rsync"], ["u_x_y_z"]),
         (
             _edit_flat_retarget,
-            ["isync", "rsync"],
-            ["u_top_u_nope", "u_x_y_z", "gen_blk_0__u_sync/q_reg"],
+            ["gsync", "isync", "rsync"],
+            ["u_top_u_nope", "u_x_y_z"],
         ),
-        (_edit_unrelated, ["isync", "msync", "rsync"], ["u_x_y_z", "gen_blk_0__u_sync/q_reg"]),
+        (_edit_unrelated, ["gsync", "isync", "msync", "rsync"], ["u_x_y_z"]),
     ],
     ids=["rename-instance", "rename-block", "real-instance", "retarget", "unrelated"],
 )
@@ -4553,6 +4553,102 @@ def test_incremental_matches_full_flattened_names(
     assert (
         sorted(
             str(e["reader_id"]).split("::process:")[1].split(".")[0]
+            for e in payload.get("cdc_suppressed", ())
+        )
+        == waived
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #349: one element of an array or loop, analysed per element ------------
+
+
+def _edit_elements_resize_array(p: Path) -> None:
+    # u_arr gains an element: three copies, u_arr[1] still waived alone.
+    _replace(p, "elements.sv", "sync u_arr [1:0]", "sync u_arr [2:0]")
+    _replace(p, "elements.sv", "output logic [1:0] qa", "output logic [2:0] qa")
+
+
+def _edit_elements_loop_bound(p: Path) -> None:
+    # gen_blk's bound becomes the parameter: iteration 0 and the others.
+    _replace(p, "elements.sv", "i < 2; i++) begin : gen_blk", "i < N; i++) begin : gen_blk")
+
+
+def _edit_elements_shrink_loop(p: Path) -> None:
+    # gen_p's bound becomes a literal 1: gen_p[1] is past it, names nothing.
+    _replace(p, "elements.sv", "i < N; i++) begin : gen_p", "i < 1; i++) begin : gen_p")
+
+
+def _edit_elements_retarget(p: Path) -> None:
+    # The SDC alone changes (the HDL is clean): u_arr[1] -> u_arr[0].
+    _replace(p, "c.sdc", "[get_cells {u_arr[1]}]", "[get_cells {u_arr[0]}]")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "said"),
+    [
+        (
+            _edit_elements_resize_array,
+            [
+                "gsync@top.gen_blk[0].u_sync",
+                "psync@top.gen_p[1].u_sync",
+                "rsync@top.u_r[0]",
+                "sync@top.u_arr[1]",
+            ],
+            ["u_nope[0]", "u_big[3]"],
+        ),
+        (
+            _edit_elements_loop_bound,
+            [
+                "gsync@top.gen_blk[0].u_sync",
+                "psync@top.gen_p[1].u_sync",
+                "rsync@top.u_r[0]",
+                "sync@top.u_arr[1]",
+            ],
+            ["u_nope[0]", "u_big[3]"],
+        ),
+        (
+            _edit_elements_shrink_loop,
+            ["gsync@top.gen_blk[0].u_sync", "rsync@top.u_r[0]", "sync@top.u_arr[1]"],
+            ["gen_p[1].u_sync", "u_nope[0]", "u_big[3]"],
+        ),
+        (
+            _edit_elements_retarget,
+            [
+                "gsync@top.gen_blk[0].u_sync",
+                "psync@top.gen_p[1].u_sync",
+                "rsync@top.u_r[0]",
+                "sync@top.u_arr[0]",
+            ],
+            ["u_nope[0]", "u_big[3]"],
+        ),
+    ],
+    ids=["resize-array", "loop-bound", "shrink-loop", "retarget"],
+)
+def test_incremental_matches_full_element_expansion(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    said: list[str],
+) -> None:
+    """#349: update == build when an edit changes how an array or loop an
+    SDC object names one element of is split: the array resized, a loop's
+    bound made a parameter or a literal the element is past, or the SDC
+    alone retargeted to another element."""
+    src = fixtures_dir / "sdc_element_expansion"
+    shutil.copy(src / "elements.sv", tmp_path / "elements.sv")
+    shutil.copy(src / "elements.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(
+            "@".join([str(e["reader_id"]).split("::process:")[1].split(".")[0], *e["instances"]])
             for e in payload.get("cdc_suppressed", ())
         )
         == waived

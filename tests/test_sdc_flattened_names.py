@@ -13,8 +13,9 @@ the design, ``_<n>_`` loop indices, joined by ``_``) and resolves it as the
 path those steps spell, when exactly one such reading names an instance:
 
 * a flattened path reads as its hierarchical form, with the same verdicts
-  (``u_top_u_sync`` waives as ``u_top/u_sync``; ``gen_blk_0__u_sync`` is
-  undecided as ``gen_blk[0].u_sync``);
+  (``u_top_u_sync`` waives as ``u_top/u_sync``; ``gen_blk_0__u_sync``
+  waives iteration 0 as ``gen_blk[0].u_sync`` does since #349, and was
+  undecided before);
 * a real instance with the name wins over the flattened reading;
 * a name two readings match names neither, with a pass-2 warning.
 
@@ -111,6 +112,19 @@ def _ambiguous(name: str, paths: str, count: int = 2, line: int = 3) -> str:
 
 
 _ALL = sorted([_TOP, _ARR, _GEN, _IF, _XA, _XB, _P, _R, _H])
+#: The copies of gen_blk and u_arr once an object names one element and
+#: the loop or array is analysed per element (#349).
+_GEN0, _GEN1 = f"{_GEN}@top.gen_blk[0].u_sync", f"{_GEN}@top.gen_blk[1].u_sync"
+_ARR0, _ARR1 = f"{_ARR}@top.u_arr[0]", f"{_ARR}@top.u_arr[1]"
+#: The crossings listed in place of _GEN / _ARR, by the row's line.
+_SPLIT_LISTED = {
+    "-to [get_cells gen_blk_0__u_sync]": [_GEN1],
+    "-to [get_cells gen_blk_0__u_sync/q_reg]": [_GEN1],
+    "-to [get_pins gen_blk_1__u_sync/q_reg/D]": [_GEN0],
+    "-to [get_cells u_arr_1_]": [_ARR0],
+    "-to [get_cells u_arr_0_/q_reg]": [f"{_ARR}@top.u_arr[0]@top.u_arr[1]"],
+    "-to [get_cells {gen_blk[0].u_sync}]": [_GEN1],
+}
 
 
 @pytest.mark.parametrize(
@@ -118,11 +132,12 @@ _ALL = sorted([_TOP, _ARR, _GEN, _IF, _XA, _XB, _P, _R, _H])
     [
         ("", [], []),
         # The issue's rows (#351): a loop iteration, alone and as a register
-        # name's instance part, is found and undecided as its path form is.
-        # These fail before #351 ("matches no net").
-        ("-to [get_cells gen_blk_0__u_sync]", [], [_undecided()]),
-        ("-to [get_cells gen_blk_0__u_sync/q_reg]", [], [_undecided()]),
-        ("-to [get_pins gen_blk_1__u_sync/q_reg/D]", [], [_undecided()]),
+        # name's instance part, is found and matched as its path form is:
+        # that iteration's copy since #349 (undecided before). These fail
+        # before #351 ("matches no net").
+        ("-to [get_cells gen_blk_0__u_sync]", [_GEN0], []),
+        ("-to [get_cells gen_blk_0__u_sync/q_reg]", [_GEN0], []),
+        ("-to [get_pins gen_blk_1__u_sync/q_reg/D]", [_GEN1], []),
         # A parent and child folded into one name: waived as u_top/u_sync.
         ("-to [get_cells u_top_u_sync]", [_TOP], []),
         ("-to [get_cells u_top_u_sync/q_reg]", [_TOP], []),
@@ -134,11 +149,12 @@ _ALL = sorted([_TOP, _ARR, _GEN, _IF, _XA, _XB, _P, _R, _H])
         ("-to [get_cells u_g/g_on_u_h]", [_H], []),
         ("-to [get_cells u_g_g_on_u_h]", [_H], []),
         ("-to [get_cells u_g/g_on_u_h/q_reg]", [_H], []),
-        # An array element: found, not told apart (#349).
-        ("-to [get_cells u_arr_1_]", [], [_undecided()]),
+        # An array element: that element (#349); a register whose net
+        # every element shares (.q(qa)): not told apart, undecided.
+        ("-to [get_cells u_arr_1_]", [_ARR1], []),
         ("-to [get_cells u_arr_0_/q_reg]", [], [_undecided()]),
-        # Boundaries. The path forms (#343, #350): unchanged.
-        ("-to [get_cells {gen_blk[0].u_sync}]", [], [_undecided()]),
+        # Boundaries. The path forms (#343, #350, #349).
+        ("-to [get_cells {gen_blk[0].u_sync}]", [_GEN0], []),
         ("-to [get_cells {gen_blk[*].u_sync/q_reg}]", [_GEN], []),
         ("-to [get_cells u_top/u_sync]", [_TOP], []),
         # A real instance with the flattened name of another path wins.
@@ -151,10 +167,11 @@ _ALL = sorted([_TOP, _ARR, _GEN, _IF, _XA, _XB, _P, _R, _H])
             [_ambiguous("u_x_y_z", "u_x/y_z, u_x_y/z"), _no_net("u_x_y_z")],
         ),
         ("-to [get_cells u_x/y_z]", [_XA], []),
-        # A loop index past the loop's bounds reads as its path form does
-        # (#343 does not check them).
-        ("-to [get_cells gen_blk_2__u_sync]", [], [_undecided()]),
-        ("-to [get_cells {gen_blk[2].u_sync}]", [], [_undecided()]),
+        # A loop index past the loop's literal bounds reads as its path form
+        # does: since #349 it names no instance, as an array index past the
+        # array does (undecided before).
+        ("-to [get_cells gen_blk_2__u_sync]", [], [_no_net("gen_blk_2__u_sync")]),
+        ("-to [get_cells {gen_blk[2].u_sync}]", [], [_no_net("gen_blk[2].u_sync")]),
         # No reading matches: as before.
         ("-to [get_cells gen_nope_0__u_sync]", [], [_no_net("gen_nope_0__u_sync")]),
         ("-to [get_cells u_top_u_nope]", [], [_no_net("u_top_u_nope")]),
@@ -198,22 +215,27 @@ def test_flattened_names(
     sdc = f"set_false_path {line}\n" if line else ""
     payload, warnings, _g = _built(tmp_path, fixtures_dir, sdc)
     assert _waived(payload) == waived
-    assert _listed(payload) == [e for e in _ALL if e not in waived]
+    split = _SPLIT_LISTED.get(line, [])
+    whole = {e.split("@")[0] for e in [*waived, *split]}
+    assert _listed(payload) == sorted([*(e for e in _ALL if e not in whole), *split])
     assert warnings == said
 
 
 def test_unmatched_entries(tmp_path: Path, fixtures_dir: Path) -> None:
-    """A flattened loop iteration is undecided, not "matches no net"; an
-    ambiguous one stays a ``set_false_path`` entry."""
+    """A flattened element register every element shares is undecided, not
+    "matches no net"; a flattened loop iteration is matched (#349); an
+    ambiguous name stays a ``set_false_path`` entry."""
     sdc = (
-        "set_false_path -to [get_cells gen_blk_0__u_sync]\nset_false_path -to [get_cells u_x_y_z]\n"
+        "set_false_path -to [get_cells u_arr_0_/q_reg]\n"
+        "set_false_path -to [get_cells u_x_y_z]\n"
+        "set_false_path -to [get_cells gen_blk_0__u_sync]\n"
     )
     payload, _w, _g = _built(tmp_path, fixtures_dir, sdc)
     assert payload["unmatched_names"] == [
         {"source": "set_false_path", "name": "u_x_y_z", "file": "c.sdc", "line": 4},
         {
             "source": "sdc_undecided_false_path",
-            "name": "gen_blk_0__u_sync",
+            "name": "u_arr_0_/q_reg",
             "file": "c.sdc",
             "line": 3,
         },
@@ -223,12 +245,11 @@ def test_unmatched_entries(tmp_path: Path, fixtures_dir: Path) -> None:
 def test_flat_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     """flat.sdc (a parity fixture)."""
     payload, warnings, _g = _built(tmp_path, fixtures_dir, "", "flat.sdc")
-    assert _waived(payload) == sorted([_TOP, _IF, _R])
-    assert _listed(payload) == sorted([_ARR, _GEN, _XA, _XB, _P, _H])
+    assert _waived(payload) == sorted([_TOP, _IF, _R, _GEN0])
+    assert _listed(payload) == sorted([_ARR, _GEN1, _XA, _XB, _P, _H])
     assert warnings == [
         _ambiguous("u_x_y_z", "u_x/y_z, u_x_y/z", line=6),
         _no_net("u_x_y_z", 6),
-        _undecided(4),
     ]
 
 
