@@ -716,3 +716,131 @@ def test_merge_settings_warnings_follow_the_link_warnings(
     ]
     assert _tck_evidence(out) == (0.4, "ambiguous_sensitivity")
     _assert_same_db(out, mono)
+
+
+# -- #341: a cocotb testbench's DUT follows the merged tops --------------------
+
+_COCOTB_DIR = "merge_cocotb"
+_COCOTB_TB = "test_dut.py"
+
+
+def _cocotb_root(tmp_path: Path, fixtures_dir: Path) -> Path:
+    """`test_dut.py` drives `en` and reads `clk` and `q` of its DUT; `dut`
+    has all three, `other` only `clk`."""
+    root = tmp_path / "cocotb"
+    root.mkdir()
+    for name in ("dut.sv", "other.sv", _COCOTB_TB):
+        (root / name).write_text((fixtures_dir / _COCOTB_DIR / name).read_text())
+    return root
+
+
+def _cocotb_edges(db: Path) -> list[tuple[str, str]]:
+    """The edges out of the cocotb test, as (kind, target qualified name)."""
+    graph = _graph(db)
+    return sorted(
+        (d["kind"].value, graph.nodes[v]["qualified_name"])
+        for u, v, d in graph.edges(data=True)
+        if graph.nodes[u]["attrs"].get("is_cocotb_test")
+    )
+
+
+def _stored_ir(db: Path, path: str) -> str:
+    return SqliteStore(db).load_units()[path].ir
+
+
+def _assert_cocotb_build(merged: Path, built: Path) -> None:
+    """The merged database is the build, the testbench's stored IR included."""
+    _assert_same_db(merged, built)
+    assert _stored_ir(merged, _COCOTB_TB) == _stored_ir(built, _COCOTB_TB)
+
+
+def test_merge_retargets_cocotb_to_the_union_of_differing_tops(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """The issue's repro: the testbench's block was built with top `dut`,
+    the other block with `other`; the merge links the test against both
+    merged tops, as the build with both does (main kept `dut` only and lost
+    the TEST_COVERS and READS edges to `other`)."""
+    root = _cocotb_root(tmp_path, fixtures_dir)
+    db0, db1, mono, out = (tmp_path / n for n in ("p0.db", "p1.db", "mono.db", "out.db"))
+    run_build(root, db_path=db0, options=BuildOptions(sources=["dut.sv", _COCOTB_TB], top=["dut"]))
+    run_build(root, db_path=db1, options=BuildOptions(sources=["other.sv"], top=["other"]))
+    run_build(root, db_path=mono, options=BuildOptions(top=["dut", "other"]))
+    report = run_merge([db0, db1], out)
+
+    assert report.warnings == [
+        f"sources were built with different [build] top ({db0}: ['dut']; {db1}: ['other']); "
+        "the merged summaries use their union ['dut', 'other']. Pass `merge --config` to set it."
+    ]
+    assert _cocotb_edges(out) == [
+        ("drives", "dut.en"),
+        ("reads", "dut.clk"),
+        ("reads", "dut.q"),
+        ("reads", "other.clk"),
+        ("test_covers", "dut"),
+        ("test_covers", "other"),
+    ]
+    _assert_cocotb_build(out, mono)
+
+
+def test_merge_config_tops_retarget_a_filename_dut(tmp_path: Path, fixtures_dir: Path) -> None:
+    """A testbench built without tops (DUT `dut` from its filename), merged
+    with `merge --config` `top = ["other"]` or the *cdc* override, covers
+    `other` only, as the build with that top does."""
+    from click.testing import CliRunner
+
+    from hdl_kgraph.cli.main import main
+    from hdl_kgraph.merge import CdcSettings
+
+    root = _cocotb_root(tmp_path, fixtures_dir)
+    plain, topped = tmp_path / "plain.db", tmp_path / "topped.db"
+    run_build(root, db_path=plain)
+    run_build(root, db_path=topped, options=BuildOptions(top=["other"]))
+    assert ("test_covers", "dut") in _cocotb_edges(plain)
+    config = tmp_path / "merge.toml"
+    config.write_text('[build]\ntop = ["other"]\n')
+
+    out = tmp_path / "out.db"
+    result = CliRunner().invoke(
+        main, ["merge", str(plain), "--db", str(out), "--config", str(config)]
+    )
+    assert result.exit_code == 0, result.output
+    assert _cocotb_edges(out) == [("reads", "other.clk"), ("test_covers", "other")]
+    _assert_cocotb_build(out, topped)
+
+    api = tmp_path / "api.db"
+    run_merge([plain], api, cdc=CdcSettings(top=["other"]))
+    _assert_cocotb_build(api, topped)
+
+
+def test_merge_without_tops_keeps_the_filename_dut(tmp_path: Path, fixtures_dir: Path) -> None:
+    """Boundary: with no tops anywhere the DUT stays the filename's `dut`,
+    and the testbench's stored IR is kept byte for byte."""
+    root = _cocotb_root(tmp_path, fixtures_dir)
+    db0, db1, mono, out = (tmp_path / n for n in ("p0.db", "p1.db", "mono.db", "out.db"))
+    run_build(root, db_path=db0, options=BuildOptions(sources=["dut.sv", _COCOTB_TB]))
+    run_build(root, db_path=db1, options=BuildOptions(sources=["other.sv"]))
+    run_build(root, db_path=mono)
+    report = run_merge([db0, db1], out)
+
+    assert report.warnings == []
+    assert _cocotb_edges(out) == [
+        ("drives", "dut.en"),
+        ("reads", "dut.clk"),
+        ("reads", "dut.q"),
+        ("test_covers", "dut"),
+    ]
+    assert _stored_ir(out, _COCOTB_TB) == _stored_ir(db0, _COCOTB_TB)
+    _assert_cocotb_build(out, mono)
+
+
+def test_merge_with_the_source_tops_keeps_the_stored_ir(tmp_path: Path, fixtures_dir: Path) -> None:
+    """Boundary: merged tops equal to the testbench's own leave its stored
+    IR untouched."""
+    root = _cocotb_root(tmp_path, fixtures_dir)
+    src, out = tmp_path / "src.db", tmp_path / "out.db"
+    run_build(root, db_path=src, options=BuildOptions(top=["dut", "other"]))
+    run_merge([src], out)
+
+    assert _stored_ir(out, _COCOTB_TB) == _stored_ir(src, _COCOTB_TB)
+    _assert_cocotb_build(out, src)
