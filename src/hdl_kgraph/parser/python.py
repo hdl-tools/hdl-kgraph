@@ -28,7 +28,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import tree_sitter_python
 from tree_sitter import Language as TSLanguage
@@ -70,6 +70,13 @@ def _dut_from_filename(stem: str) -> str:
     name = _TEST_PREFIX_RE.sub("", stem)
     name = _TEST_SUFFIX_RE.sub("", name)
     return name or stem
+
+
+def cocotb_duts(path: str, tops: Sequence[str]) -> list[str]:
+    """The DUT modules a cocotb testbench at *path* is parsed against: the
+    configured *tops* (deduplicated, in order) or, with none, the module its
+    filename names (:func:`_dut_from_filename`)."""
+    return list(dict.fromkeys(tops)) if tops else [_dut_from_filename(PurePosixPath(path).stem)]
 
 
 class _Walker:
@@ -258,9 +265,11 @@ def retarget_duts(ir: FileIR, tops: Sequence[str]) -> FileIR:
     differ only in the DUT. Collapsing them by :func:`_access_key` (first
     occurrence keeps its place) and expanding each over *tops* gives the
     refs ``PythonParser.parse(..., tops=tops)`` emits for the same source,
-    in the same order. `merge` uses it so a testbench built with other tops
-    (or with none) links against the merged tops, as a build with them does.
-    *ir* is returned unchanged when it has no cocotb refs or *tops* is empty.
+    in the same order. `merge` uses it, with *tops* from :func:`cocotb_duts`,
+    so a testbench built with other tops (or with none) links against the
+    merged tops, or its filename DUT when the merge has no tops (#353), as a
+    build with them does. *ir* is returned unchanged when it has no cocotb
+    refs or *tops* is empty.
     """
     duts = list(dict.fromkeys(tops))
     if not duts or not any(ref.attrs.get("cocotb") for ref in ir.unresolved_refs):
@@ -305,7 +314,7 @@ class PythonParser:
                 language=Language.PYTHON,
             )
         )
-        dut_modules = list(dict.fromkeys(tops)) if tops else [_dut_from_filename(path.stem)]
+        dut_modules = cocotb_duts(relpath, tops)
         source = text.encode()
         try:
             tree = self._parser.parse(source)

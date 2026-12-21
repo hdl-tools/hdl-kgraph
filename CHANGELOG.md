@@ -556,6 +556,19 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **`merge` with no tops re-targets a topped cocotb testbench to its
+  filename DUT (#353).** When the merged tops are empty (for example
+  `merge --config` with a config that sets no `top`) but a testbench's
+  source was built with tops, the test kept that source's DUTs (a source
+  built with `top = ["other"]` kept `test_en -> other`), while a build with
+  no tops takes the DUT from the test file's name (`test_dut.py` ->
+  `dut`). `merge` now re-targets such a testbench to its filename DUT
+  through `retarget_duts`, so the merged `TEST_COVERS`, `READS` and
+  `DRIVES` edges and the stored `file_irs` row equal the no-tops build's.
+  This changes the merged edges in that case. A testbench whose source was
+  built without tops keeps its stored IR byte for byte, and merges with
+  tops (#341) are unchanged. No schema or IR codec change.
+
 - **Asynchronous clock groups keep unsynchronized crossings listed
   (#276).** An SDC `set_clock_groups -asynchronous` (or `-exclusive`) or a
   clock-to-clock `set_false_path` now suppresses only the crossings it
@@ -789,8 +802,8 @@ the major version, and schema changes ship with a migration.
   the merged tops are not empty, `merge` now collapses the per-DUT copies
   of each cocotb ref and expands them over the merged tops
   (`parser/python.py` `retarget_duts`). The linked refs and the stored
-  `file_irs` row then equal the build's. A merge with no tops is
-  unchanged. No schema or IR codec change. The caveat is removed from
+  `file_irs` row then equal the build's. A merge with no tops was
+  unchanged here (see #353 under Changed). No schema or IR codec change. The caveat is removed from
   `docs/usage/merge-design.md`.
 
 - **A joint `set_false_path -from [get_ports X]` on an output port no longer
