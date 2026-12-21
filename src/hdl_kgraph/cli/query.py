@@ -212,7 +212,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
     (#283, #295); and one naming the generated clocks whose master is not
     known (#311), each with the build warning's reason (#330); and one
     naming the false paths' ``get_ports`` objects of the wrong direction
-    (#342)."""
+    (#342, #348)."""
     every = payload.get("unmatched_names", [])
     guards = [r for r in every if r["source"] == "sdc_guard" and not r.get("negate")]
     guard_note = (
@@ -249,11 +249,11 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if generated
         else ""
     )
-    # A -from output port or -to input port (#342).
+    # A -from or -through output port, or a -to input port (#342, #348).
     directions = [r for r in every if r["source"] == "sdc_port_direction"]
     direction_note = (
-        "note: set_false_path get_ports object of the wrong direction (a -from output "
-        "port or a -to input port), so that match waives nothing: "
+        "note: set_false_path get_ports object of the wrong direction (a -from or "
+        "-through output port or a -to input port), so that match waives nothing: "
         + ", ".join(
             f"{r['name']} (-{r.get('role')}, {r.get('file')}:{r.get('line')})" for r in directions
         )

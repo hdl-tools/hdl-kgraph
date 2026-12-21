@@ -10,7 +10,7 @@ With several options, such a match is now left out of its option, like a
 ``unmatched_names`` and a build warning (a ``-to`` input port matched nothing
 already, but said nothing). The other objects of the option still match.
 ``-from`` input ports, Q pins, cells, nets, ``-to`` output ports and
-``-through`` ports are read as before. NetworkX == stored == SQL.
+``-through`` input ports are read as before. NetworkX == stored == SQL.
 
 A single-option false path (#347): a ``-from`` output port that is a
 top-level port (of a configured or inferred top) is dropped and noted the
@@ -18,6 +18,14 @@ same way, and so is a sub-module port bound to it (#294's reading), with the
 net any other match shares with it.
 A sub-module port keeps the block-level net reading (#271, #294), and so does
 a lone ``-to`` input port.
+
+A ``-through`` output port (#348): a path through it ends there, so no path
+between two flops passes through it (a timing tool times ``qb_reg/Q ->
+y_reg/D`` through the net, not the port object). #314's joint matcher read it
+as its net, so ``-through [get_ports qb] -to [get_pins y_reg/D]`` silently
+waived the crossing launched by the flop behind the port. It is now noted and
+waives nothing, joint, or alone (a top-level port, as a ``-from`` one, #347);
+only that match is left out, not a ``get_nets`` object of the same name.
 """
 
 from __future__ import annotations
@@ -53,6 +61,11 @@ _TO = (
     "matches an input port, which is no path endpoint; "
     "as in a timing tool, that match waives nothing"
 )
+_THROUGH = (
+    "matches an output port, through which no path between two flops "
+    "passes; as in a timing tool, that match waives nothing"
+)
+_MISS = {"from": _FROM, "through": _THROUGH, "to": _TO}
 
 
 def _built(
@@ -97,9 +110,7 @@ def _said(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
 
 
 def _warning(role: str, name: str, line: int = 3) -> str:
-    return f"SDC set_false_path -{role} object {name!r} (c.sdc:{line}) " + (
-        _FROM if role == "from" else _TO
-    )
+    return f"SDC set_false_path -{role} object {name!r} (c.sdc:{line}) " + _MISS[role]
 
 
 _PD = "sdc_port_direction"
@@ -141,10 +152,41 @@ _PD = "sdc_port_direction"
         ("-from [get_pins qb_reg/Q] -to [get_clocks a]", [_AB], []),
         ("-from [get_cells qb_reg] -to [get_clocks a]", [_AB], []),
         ("-from [get_nets qb] -to [get_clocks a]", [_AB], []),
-        # Unchanged: a -to output port is an endpoint (#324), a -through port
-        # is read as its net.
+        # Unchanged: a -to output port is an endpoint (#324).
         ("-from [get_clocks a] -to [get_ports qb]", _ALL, []),
-        ("-through [get_ports qb] -to [get_clocks a]", [_AB], []),
+        # #348: no flop-to-flop path passes through the output port qb, so
+        # qb_reg -> y (launched behind it) stays listed. Was waived, unsaid;
+        # this row pinned that reading before #348.
+        ("-through [get_ports qb] -to [get_clocks a]", _ALL, [(_PD, "qb", "through")]),
+        (
+            "-from [get_clocks b] -through [get_ports qb] -to [get_clocks a]",
+            _ALL,
+            [(_PD, "qb", "through")],
+        ),
+        ("-through [get_ports qb] -to [get_pins y_reg/D]", _ALL, [(_PD, "qb", "through")]),
+        ("-through [get_ports qb] -to [get_cells y_reg]", _ALL, [(_PD, "qb", "through")]),
+        ("-through qb -to [get_clocks a]", _ALL, [(_PD, "qb", "through")]),
+        # a_q's own output port po: a_q -> qb_reg stays listed.
+        ("-through [get_ports po] -to [get_clocks b]", _ALL, [(_PD, "po", "through")]),
+        ("-setup -through [get_ports qb] -to [get_clocks a]", _ALL, [(_PD, "qb", "through")]),
+        # Only the port match is left out: a net of the same name still
+        # waives (the -from twin was dropped with the port before #348).
+        (
+            "-through [list [get_ports qb] [get_nets qb]] -to [get_clocks a]",
+            [_AB],
+            [(_PD, "qb", "through")],
+        ),
+        (
+            "-from [list [get_ports qb] [get_nets qb]] -to [get_clocks a]",
+            [_AB],
+            [(_PD, "qb", "from")],
+        ),
+        # Unchanged: the net and the Q pin behind the port, and a -through
+        # input port (its net; on no crossing here).
+        ("-through [get_nets qb] -to [get_pins y_reg/D]", [_AB], []),
+        ("-through [get_pins qb_reg/Q] -to [get_pins y_reg/D]", [_AB], []),
+        ("-through [get_nets qb] -to [get_clocks a]", [_AB], []),
+        ("-through [get_ports d] -to [get_clocks b]", _ALL, []),
         # Alone too (#347), the top-level output port qb is no startpoint:
         # qb -> y stays listed, said once (not also as a half false path).
         ("-from [get_ports qb]", _ALL, [(_PD, "qb", "from")]),
@@ -161,6 +203,15 @@ _PD = "sdc_port_direction"
         ("-to [get_ports d]", _ALL, []),
         # Unchanged: a lone -to output port waives the crossings on its net.
         ("-to [get_ports qb]", [_AB], []),
+        # #348: alone too, no flop-to-flop path passes through the top-level
+        # output port qb (or po): their crossings stay listed.
+        ("-through [get_ports qb]", _ALL, [(_PD, "qb", "through")]),
+        ("-through [get_ports po]", _ALL, [(_PD, "po", "through")]),
+        ("-through [get_ports {qb po}]", _ALL, [(_PD, "po", "through"), (_PD, "qb", "through")]),
+        ("-hold -through [get_ports qb]", _ALL, [(_PD, "qb", "through")]),
+        # Unchanged: a lone -through net, and a lone -through input port.
+        ("-through [get_nets qb]", [_AB], []),
+        ("-through [get_ports d]", _ALL, []),
     ],
     ids=[
         "none",
@@ -180,7 +231,19 @@ _PD = "sdc_port_direction"
         "from-cell",
         "from-net",
         "to-output",
-        "through-port",
+        "through-output-to-clock",
+        "through-output-from-clock",
+        "through-output-to-pin",
+        "through-output-to-cell",
+        "through-bare-name",
+        "through-other-output",
+        "through-output-half",
+        "through-output-or-net",
+        "from-output-or-net",
+        "through-net",
+        "through-q-pin",
+        "through-net-to-clock",
+        "through-input",
         "lone-from-output",
         "lone-from-bare-name",
         "lone-from-output-glob",
@@ -190,6 +253,12 @@ _PD = "sdc_port_direction"
         "lone-from-input",
         "lone-to-input",
         "lone-to-output",
+        "lone-through-output",
+        "lone-through-other-output",
+        "lone-through-output-glob",
+        "lone-through-output-half",
+        "lone-through-net",
+        "lone-through-input",
     ],
 )
 def test_port_direction_cdc(
@@ -232,6 +301,22 @@ def test_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     assert warnings == [_warning("to", "d", 6), _warning("from", "qb", 4)]
 
 
+def test_through_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
+    # #348: lines 5, 6 and 8 waive nothing and are said; line 10 (an input
+    # port) is read as its net.
+    payload, warnings = _built(tmp_path, fixtures_dir, "ports.sv", "", "through.sdc")
+    assert _listed(payload) == _ALL
+    assert payload["unmatched_names"] == [
+        {"source": _PD, "name": name, "file": "c.sdc", "line": line, "role": "through"}
+        for name, line in (("po", 8), ("qb", 5), ("qb", 6))
+    ]
+    assert warnings == [
+        _warning("through", "po", 8),
+        _warning("through", "qb", 5),
+        _warning("through", "qb", 6),
+    ]
+
+
 _RB = [("ca", "cb")]
 
 
@@ -247,6 +332,12 @@ _RB = [("ca", "cb")]
         ("-from [get_ports r]", _RB, [(_PD, "r", "from")]),
         # Unchanged: the launcher's net, alone.
         ("-from [get_nets r]", [], []),
+        # #348: the reset crossing is on the net r, not through the output
+        # port r: it stays listed, joint or alone.
+        ("-through [get_ports r] -to [get_cells qb_reg]", _RB, [(_PD, "r", "through")]),
+        ("-through [get_ports r]", _RB, [(_PD, "r", "through")]),
+        # Unchanged: the net r.
+        ("-through [get_nets r] -to [get_cells qb_reg]", [], []),
     ],
     ids=[
         "none",
@@ -255,6 +346,9 @@ _RB = [("ca", "cb")]
         "from-q-pin",
         "lone-from-output",
         "lone-from-net",
+        "through-output-to-cell",
+        "lone-through-output",
+        "through-net-to-cell",
     ],
 )
 def test_port_direction_rdc(
@@ -278,6 +372,13 @@ def test_rdc_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     payload, warnings = _built(tmp_path, fixtures_dir, "rdc.sv", "", "rdc.sdc")
     assert len(payload["rdc_crossings"]) == 1
     assert warnings == [_warning("from", "r", 4)]
+
+
+def test_rdc_through_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
+    payload, warnings = _built(tmp_path, fixtures_dir, "rdc.sv", "", "rthrough.sdc")
+    assert len(payload["rdc_crossings"]) == 1
+    assert _said(payload) == [(_PD, "r", "through"), (_PD, "r", "through")]
+    assert warnings == [_warning("through", "r", 5), _warning("through", "r", 6)]
 
 
 def test_rdc_lone_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -333,6 +434,32 @@ def _ids(payload: dict[str, Any]) -> list[str]:
             [(_PD, "qb", "from")],
             [_warning("from", "qb")],
         ),
+        # #348: a lone -through reads the same way: the top-level port qb
+        # (and u_b's on its net) waives nothing, side's port qb still
+        # waives s -> z (#294).
+        (
+            "-through [get_ports qb]",
+            (),
+            ["port:htop.qb", "port:side.i", "port:side.i"],
+            [("sdc_port_waiver", "qb", ""), (_PD, "qb", "through")],
+            [_WAIVER, _warning("through", "qb")],
+        ),
+        (
+            "-through [get_ports qb]",
+            ("htop", "side"),
+            ["port:htop.qb", "port:side.i", "port:side.i", "port:side.qb"],
+            [(_PD, "qb", "through")],
+            [_warning("through", "qb")],
+        ),
+        # Joint, every output port match is left out, sub-module ones too
+        # (as a joint -from, #342).
+        (
+            "-through [get_ports qb] -to [get_clocks a]",
+            (),
+            ["port:htop.qb", "port:side.i", "port:side.i", "port:side.qb"],
+            [(_PD, "qb", "through")],
+            [_warning("through", "qb")],
+        ),
         # Unchanged: sub-module ports only (#271), as their nets.
         (
             "-to [get_ports i]",
@@ -353,7 +480,16 @@ def _ids(payload: dict[str, Any]) -> list[str]:
             [],
         ),
     ],
-    ids=["none", "lone-from-output", "configured-top", "sub-module-only", "pin"],
+    ids=[
+        "none",
+        "lone-from-output",
+        "configured-top",
+        "lone-through-output",
+        "lone-through-configured-top",
+        "through-output-to-clock",
+        "sub-module-only",
+        "pin",
+    ],
 )
 def test_lone_port_hierarchy(
     tmp_path: Path,
@@ -394,9 +530,9 @@ def test_query_note(tmp_path: Path, fixtures_dir: Path) -> None:
         assert result.exit_code == 0, result.output
         notes = [line for line in result.output.splitlines() if line.startswith("note:")]
         assert notes == [
-            "note: set_false_path get_ports object of the wrong direction (a -from output "
-            "port or a -to input port), so that match waives nothing: d (-to, c.sdc:6), "
-            "qb (-from, c.sdc:4)."
+            "note: set_false_path get_ports object of the wrong direction (a -from or "
+            "-through output port or a -to input port), so that match waives nothing: "
+            "d (-to, c.sdc:6), qb (-from, c.sdc:4)."
         ]
 
 
@@ -415,8 +551,14 @@ def test_query_note(tmp_path: Path, fixtures_dir: Path) -> None:
         ("to", "output", False),
         ("to", "inout", False),
         ("to", "", False),
-        ("through", "output", False),
+        # #348: no flop-to-flop path passes through an output port.
+        ("through", "output", True),
+        ("through", "out", True),  # VHDL
+        ("through", "buffer", True),  # VHDL
         ("through", "input", False),
+        ("through", "in", False),
+        ("through", "inout", False),
+        ("through", None, False),
     ],
 )
 def test_misdirected_port(role: str, direction: str | None, wrong: bool) -> None:
