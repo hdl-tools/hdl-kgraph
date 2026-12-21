@@ -129,6 +129,7 @@ def clock_summary_sql(
     )
     ambiguous = clocks.shape_ambiguous(index, names.qual, names.name)
     rdc_undecided: set[str] = set()
+    rdc_passed: set[tuple[str, str]] = set()
     rdc_keys = _rdc_keys(
         conn,
         clocked,
@@ -139,8 +140,10 @@ def clock_summary_sql(
         index.sdc_inactive,
         rdc_undecided,
         index.generated_sources,
+        rdc_passed,
     )
     clocks.note_undecided(index, rdc_undecided)  # #314
+    clocks.note_through_passed(index, rdc_passed)  # #340
     names.prefetch({clocks.base_id(n) for roots in index.same_clock_roots for n in roots})
     return summary.assemble_clock_payload(
         summary.analysis_status(bool(view.collapses), ambiguous[0]),
@@ -835,12 +838,14 @@ def _rdc_keys(
     sdc_inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
     undecided: set[str] | None = None,
     generated_sources: clocks.GeneratedSources | None = None,
+    passed: set[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """The reset-domain-crossing keys (#225), mirroring
     :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite;
     *sdc_inactive* are the SDC facts whose guard fails (#283); *undecided*
     collects the false paths it cannot match (#314); *generated_sources*
-    are the generated clocks' source nets (#311)."""
+    are the generated clocks' source nets (#311); *passed* collects the
+    ``-through`` instance objects some crossing passes through (#340)."""
     resets = conn.execute(
         "SELECT e.src, e.dst, e.confidence, json_extract(e.attrs, '$.is_async'), n.kind "
         "FROM edges e JOIN nodes n ON n.id = e.src WHERE e.kind = ?",
@@ -881,12 +886,15 @@ def _rdc_keys(
             }
         )
 
-    return rdc.finish_rdc(
+    safe = _declared_safe_crossings(
+        conn, view, names, sdc_inactive, sources=generated_sources or {}
+    )
+    keys = rdc.finish_rdc(
         index,
         view,
         facts,
         process_resets,
-        _declared_safe_crossings(conn, view, names, sdc_inactive, sources=generated_sources or {}),
+        safe,
         names.qual,
         names.name,
         facts.prefetch,
@@ -897,6 +905,9 @@ def _rdc_keys(
         async_groups,
         undecided,
     )
+    if passed is not None:
+        passed |= safe.paths.passed
+    return keys
 
 
 # --------------------------------------------------------------------------- #
@@ -1766,6 +1777,7 @@ def _cdc_suspects(
             )[0]
         ):
             sub_waived.append((sig, attrs[base(sig)][0]))
+    path_misses += clocks.idle_through_misses(index, constraints, safe.paths.idle_through())
     index.unmatched = clocks.unmatched_names(
         static or [],
         case_decls,

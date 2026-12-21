@@ -588,3 +588,15 @@ re-linked on `update`. An older IR blob lacks `generate`, so a path
 through a generate block matches no instance until the HDL file is
 re-parsed: `update` re-parses what changed, and one `build` refreshes
 the rest. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### `-through` instance objects need no bump (#340)
+
+#340 reads a `set_false_path -through [get_cells U]` as the paths through
+the instance's pins: the analysis matches the processes under the
+instance (#329) against each crossing's ends and the combinational steps
+the #327 walk already follows. No node, edge, attr, table, column or IR
+encoding changes. The payload gains one key on a `set_false_path` entry of
+`unmatched_names`: `role: "through"`, last, on an entry with
+`query: "cells"` for a `-through` instance no crossing passes through.
+It is present only then, so other payloads stay byte-identical.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

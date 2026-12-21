@@ -50,7 +50,7 @@ constraint has one of four effects on a crossing:
 | `set_clock_groups -asynchronous` / `-logically_exclusive` / `-physically_exclusive` (also the bare form: every clock) | declared_async; `[cdc] async_groups = "all"` makes it suppress | [clock groups](#sdc-async-groups) |
 | `set_false_path` naming only clocks: `-from` and `-to`, or one side only (the other side is every SDC clock) | declared_async, as clock groups | [clock groups](#sdc-async-groups) |
 | `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `a_q_reg_3_`, `a_*_reg`; `get_pins a_q_reg/D`, `/CE`, `/CLR`, `-through a_q_reg/Q`) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
-| `set_false_path` on a hierarchical instance (`get_cells u_sync`), alone or with other options | suppress the crossings whose capturing (`-to`) or launching (`-from`) flop is under the instance, in CDC and RDC alike; `-through` an instance is a `sdc_undecided_false_path` entry; an instance with no flop under it is a `set_false_path` entry | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
+| `set_false_path` on a hierarchical instance (`get_cells u_sync`), alone or with other options | suppress the crossings whose capturing (`-to`) or launching (`-from`) flop is under the instance, in CDC and RDC alike; `-through` an instance suppresses the crossings whose paths pass through its pins (one end under it, or every combinational path through a process under it), and is a `sdc_undecided_false_path` entry when only some paths do; an instance with no flop under it (`-from` / `-to`), or no crossing passes through (`-through`), is a `set_false_path` entry | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
 | `set_false_path -through` a net on the combinational path (assigns, combinational `always`) from the launching flop to the crossing net, in one option or several | suppress when every path from the launching flop passes through the option's nets; when only some do, or the path cannot be followed, the crossing stays listed and the command is a `sdc_undecided_false_path` entry | [false paths](#sdc-async-groups) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
@@ -76,11 +76,11 @@ matched, take their place in this order too (#322):
 | `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net | `group` |
 | `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net | `clock`, `file`, `line` |
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
-| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329) | `file`, `line` |
+| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340) | `file`, `line` |
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
-| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net on only some of the combinational paths into the crossing (#327), or an instance object it cannot match (#329) | `name`, `file`, `line` |
+| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object it cannot match (#329) | `name`, `file`, `line` |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 | `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342) | `file`, `line`, `role` (`from` / `to`) |
 
@@ -245,16 +245,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   When the graph cannot tell whether a crossing matches (its capturing
   register process drives several nets and `-to` names only some of
   them; likewise a `-from` net of a launching process; a `-through` net
-  on only some of the combinational paths into the crossing, #327; or an
-  instance object, #329 below, in `-through` or standing for flops it
-  cannot tell from another instance's), the
+  or instance on only some of the combinational paths into the
+  crossing, #327, #340; or an instance object, #329 below, standing for
+  flops it cannot tell from another instance's), the
   crossing stays listed and the command is a `sdc_undecided_false_path`
   entry of `unmatched_names` (`name` the command's objects, `file`,
   `line`; in the order of the source table above), with the warning `c.sdc: 1
   set_false_path command(s) the graph cannot match to a crossing (line
   3): a -from or -to net is one of several nets its register process
-  drives, a -through net is on only some of the combinational paths
-  into the crossing net, or an instance object is a -through one or
+  drives, a -through net or instance is on only some of the
+  combinational paths into the crossing net, or an instance object
   stands for flops it cannot tell from those of other instances, so the
   crossings they may waive stay listed`.
   Two lone `-through` commands that each cover some of the paths are each
@@ -324,10 +324,33 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (...);`, `-to [get_cells u_a]`), the module is analysed per instance
   path, as for a net object (#279), so only `u_a`'s crossings are
   waived; if it still cannot be told (past the expansion bounds), the
-  crossing stays listed and the command is undecided. A `-through`
-  instance is undecided too: the paths through its cells are not
-  modelled. Before #329 an instance object waived nothing and said
-  nothing. An instance with no flop under it (`-to [get_cells u_comb]`, a
+  crossing stays listed and the command is undecided. Before #329 an
+  instance object waived nothing and said nothing.
+
+  A `-through` instance (#340; undecided before) stands for the paths
+  through its pins, as timing tools read a hierarchical cell given to
+  `-through`. A crossing passes through them when one end is under the
+  instance and the other is not: launched by a flop under it and
+  captured outside, or launched outside and captured (data or reset) by a
+  flop under it. A crossing between two flops outside passes through
+  when every combinational path from the launching register to the
+  crossing net (the #327 walk above) takes a step of a combinational
+  process under the instance: with `pass u_buf(.pi(a_q), .po(x));` (`assign
+  po = pi;`) and `x` captured on clock `b`, `-through [get_cells u_buf]`
+  waives the crossing, as `-through [get_pins u_buf/po]` and `-through
+  [get_nets x]` do. When only some paths do (`assign m = z ^ c_q;` with
+  `z` from the instance), or the paths cannot be followed, the crossing
+  stays listed and the command is undecided. A crossing between two
+  flops under the instance does not pass through its pins and is not
+  waived; nor is one on a net that only feeds the instance (captured
+  outside it). With other options a `-through` instance is one option
+  of the joint match, as a `-through` net. An instance no crossing, CDC or
+  RDC, passes through is a `set_false_path` entry with `query: "cells"`
+  and `role: "through"`, and the warning `SDC set_false_path object
+  'u_tap' (c.sdc:3) names an instance no crossing passes through; it
+  waives nothing` (`query cdc` adds `an instance no crossing passes
+  through`). An element of an instance array or generate loop (#343
+  below) is undecided at best, as for `-from` / `-to`. An instance with no flop under it (`-to [get_cells u_comb]`, a
   purely combinational block, or a black box) is a `set_false_path`
   entry with `query: "cells"`, and the warning `SDC set_false_path object
   'u_comb' (c.sdc:3) names an instance with no flop; it waives nothing`
@@ -1025,7 +1048,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   net copy as the false path applies it (#262), when it is a black-box
   pin bound to a net (#282), or when it matches a clock (not checked
   here) or an instance with a flop under it (#329; one with none is said,
-  above, and a `-through` instance is undecided). A `get_ports` pattern with a trailing bus bit
+  above, and a `-through` instance is said when no crossing passes
+  through it, #340). A `get_ports` pattern with a trailing bus bit
   select (`[get_ports {sw[*]}]`, `[get_ports led[3]]`, as a Vivado XDC
   names the bits of a bus) names the bus port, as `get_pins` / `get_nets`
   already dropped the bit select. Only a bit select is dropped (#298): a

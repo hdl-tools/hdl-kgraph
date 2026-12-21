@@ -4091,7 +4091,9 @@ def _edit_split_rename_instance(p: Path) -> None:
 @pytest.mark.parametrize(
     ("sv", "edit", "listed", "rdc", "said"),
     [
-        ("cells", _edit_cells_rename_instance, {"d", "q"}, 0, ["u_comb", "u_sync", "u_comb"]),
+        # -through u_comb is a set_false_path entry since #340 (no crossing
+        # passes through it), sorted by name with the others.
+        ("cells", _edit_cells_rename_instance, {"d", "q"}, 0, ["u_comb", "u_comb", "u_sync"]),
         ("cells", _edit_cells_reset_to_comb, {"q", "rst_n"}, 1, ["u_comb", "u_comb", "u_comb"]),
         ("cells", _edit_unrelated, {"q"}, 0, ["u_comb", "u_comb"]),
         ("split", _edit_split_rename_instance, {"d"}, 0, ["u_sync_a"]),
@@ -4194,4 +4196,66 @@ def test_incremental_matches_full_cell_paths(
         sorted(i for e in payload.get("cdc_suppressed", ()) for i in e.get("instances", ()))
         == waived
     )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #340: -through get_cells, the paths through the instance's pins ----------
+
+
+def _edit_through_rename_instance(p: Path) -> None:
+    # u_buf becomes u_bux: -through u_buf names nothing, said, and po is
+    # listed again.
+    _replace(p, "through.sv", "pass u_buf(", "pass u_bux(")
+
+
+def _edit_through_every_path(p: Path) -> None:
+    # m no longer reads c_q around u_alt: every path passes through it.
+    _replace(p, "through.sv", "assign m = z ^ c_q;", "assign m = ~z;")
+
+
+def _edit_through_retarget(p: Path) -> None:
+    # The SDC alone changes (the HDL is clean): u_tap -> u_src.
+    _replace(p, "c.sdc", "[get_cells u_tap]", "[get_cells u_src]")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "rdc", "said"),
+    [
+        (
+            _edit_through_rename_instance,
+            {"bm", "dd", "m", "po", "sq", "y"},
+            0,
+            ["u_buf", "u_tap", "u_alt"],
+        ),
+        (_edit_through_every_path, {"bm", "dd", "sq", "y"}, 0, ["u_tap"]),
+        (_edit_through_retarget, {"bm", "dd", "m", "y"}, 0, ["u_alt"]),
+        (_edit_unrelated, {"bm", "dd", "m", "sq", "y"}, 0, ["u_tap", "u_alt"]),
+    ],
+    ids=["rename-instance", "every-path", "retarget", "unrelated"],
+)
+def test_incremental_matches_full_through_cells(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[str],
+    rdc: int,
+    said: list[str],
+) -> None:
+    """#340: update == build when an edit changes which crossings pass
+    through a -through instance: the instance renamed, a path around it
+    removed, or the SDC alone retargeted."""
+    src = fixtures_dir / "sdc_through_cells"
+    shutil.copy(src / "through.sv", tmp_path / "through.sv")
+    shutil.copy(src / "through.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {s["signal_name"] for s in payload["cdc_suspects"] if not s.get("declared_safe")} == (
+        listed
+    )
+    assert len(payload.get("rdc_crossings", [])) == rdc
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said

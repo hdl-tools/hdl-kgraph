@@ -258,7 +258,7 @@ _FIXTURE_SETS = [
     ["sdc_register_forms/inst.sv", "sdc_register_forms/inst.sdc"],
     # #329: get_cells naming a hierarchical instance stands for the flops
     # under it (-to, a nested -from, a joint one, a reset and its RDC); one
-    # with no flop is said, -through one is undecided, and a module
+    # with no flop is said, -through one is matched (#340), and a module
     # instantiated twice is expanded for the one named.
     ["sdc_cell_instances/cells.sv", "sdc_cell_instances/cells.sdc"],
     ["sdc_cell_instances/split.sv", "sdc_cell_instances/split.sdc"],
@@ -266,6 +266,10 @@ _FIXTURE_SETS = [
     # array element (undecided), a generate loop (gen_blk[*].u_sync), a path
     # to an instance with no flop and one that matches nothing.
     ["sdc_cell_paths/paths.sv", "sdc_cell_paths/paths.sdc"],
+    # #340: -through get_cells, the paths through the instance's pins: a
+    # comb pass-through, a capture under it (and an RDC), a nested path in a
+    # joint command, some paths only (undecided), one on no crossing's path.
+    ["sdc_through_cells/through.sv", "sdc_through_cells/through.sdc"],
     # #324: a joint false path's -to get_ports object ends at the port, not
     # at the flop that drives it: it waives no crossing. CDC and RDC, and a
     # block-level port.

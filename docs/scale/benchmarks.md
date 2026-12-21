@@ -2711,6 +2711,39 @@ Per task, median of 4 repetitions:
   only). No group is added. Clock-domains row 30 428 · 29 454 graph
   tokens (main 30 741 · 29 678, with the five extra entries).
 
+  **`-through` an instance (#340).** Same build and benchmark, "main"
+  1031b9d. The sky130 SDC names no cell in `-through`, so all four
+  `clock_domains` payloads (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191 / 312 ·
+  771 / 212 suspects / unsynchronized without the SDC, 463 / 288 · 295 /
+  196 with it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84;
+  `rdc_count` 15 · 15; `unmatched_name_count` 3 · 3 with the SDC;
+  clock-domains row 19 496 · 18 649 graph tokens without the SDC, 30 563
+  · 29 501 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as
+  on main.
+
+  To exercise the reading, a scratch copy appends four lines to the
+  sky130 SDC: `-through [get_cells u_ext_irq_sync]` (a synchroniser:
+  crossings captured under it), `-through [get_cells u_timer]` (crossings
+  launched under it), `-from [get_clocks core_clk] -through [get_cells
+  u_irq_ctrl] -to [get_clocks cpu_clk]` and `-through [get_cells
+  u_boot_rom]`. On main all four are `sdc_undecided_false_path` entries
+  (`unmatched_name_count` 7 · 7) and nothing more is waived (463 / 288 ·
+  295 / 196). On the branch none is said (`unmatched_name_count` 3 · 3)
+  and suspects / unsynchronized are 439 / 264 · 287 / 188, groups 127 /
+  105 · 95 / 82, `cdc_suppressed_count` 752 · 484, `rdc_count` 15 · 15.
+  Every crossing the lines add to the waived ones (24 · 8, from the
+  uncapped report) is `ext_irq`, `timer_irq` or their `stage0_d`,
+  captured in `u_ext_irq_sync` / `u_timer_irq_sync` and launched in
+  `u_irq_ctrl.u_regbank` / `u_timer`, in each of the four tops that
+  elaborate `soc_top`; none is lost. `u_boot_rom` passes only crossings
+  the sky130 SDC already waives (alone, with just the two clocks, it
+  waives the four `bus_rom_wlast` crossings into its flop and is
+  undecided on others). Clock-domains row 30 489 · 29 445 graph tokens
+  (main 30 703 · 29 640, with the four extra entries).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
