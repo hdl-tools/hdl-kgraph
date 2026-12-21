@@ -804,6 +804,20 @@ the major version, and schema changes ship with a migration.
   `build`. No change on the validation SoC, whose constraint files spell
   every query option out.
 
+- **`merge` links with the configured tops (#331).** `merge` linked the
+  combined IRs without the `[build] top` modules (from the sources or
+  `merge --config`), which it worked out only afterwards for the
+  summaries. A `create_clock` under an SDC guard that holds only for a
+  configured top (`if {[llength [get_ports -quiet tck]] > 0}`, #283 /
+  #295) was then not read at link time: its CLOCKED_BY edges stayed at
+  the 0.4 heuristic instead of `sdc_create_clock` / 1.0, and the stored
+  `clock_domains` payload (`min_confidence`, `query clock-domains`'s
+  `[~0.4]`) differed from a `build` with the same tops. `merge` now
+  combines the settings first and passes their tops to the link, so the
+  merged database equals the build again; its warnings keep their order.
+  A merge with no tops is unchanged. `docs/usage/merge-design.md` says
+  so, and that a cocotb testbench's DUT still follows its source's tops.
+
 - **`unmatched_names` keeps its source order with undecided false paths
   (#322).** The `sdc_undecided_false_path` entries (#314), found while the
   crossings are matched, were appended after every other entry, so a
