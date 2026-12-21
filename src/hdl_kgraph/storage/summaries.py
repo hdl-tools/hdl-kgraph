@@ -1034,7 +1034,7 @@ def _declared_safe_crossings(
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
     skip = inactive.nodes
     id_roots, id_name = _sdc_clock_roots(conn, objects, skip)
-    generated = _sql_generated(conn, view, names, id_roots, skip, sources)
+    generated = _sql_generated(conn, view, names, id_roots, inactive, sources)
     name_roots: dict[str, set[str]] = defaultdict(set)
     for cid, roots in id_roots.items():
         name_roots[id_name[cid]] |= roots
@@ -1104,12 +1104,15 @@ def _declared_safe_crossings(
     return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
 
-def _includes_generated(conn: sqlite3.Connection, skip: Container[str] = ()) -> bool:
-    """Whether an active constraint names ``-include_generated_clocks`` (#311)."""
+def _includes_generated(
+    conn: sqlite3.Connection, inactive: clocks.SdcInactive = clocks.NO_INACTIVE
+) -> bool:
+    """Whether a constraint that is read names ``-include_generated_clocks``
+    (#311, #325), mirroring :func:`hdl_kgraph.graph.clocks.graph_includes_generated`."""
     return any(
-        tc_id not in skip
-        for (tc_id,) in conn.execute(
-            "SELECT id FROM nodes WHERE kind = ? "
+        clocks.includes_generated(str(tc_id), json.loads(attrs_json), inactive)
+        for tc_id, attrs_json in conn.execute(
+            "SELECT id, attrs FROM nodes WHERE kind = ? "
             "AND json_extract(attrs, '$.include_generated_clocks') IS NOT NULL",
             (NodeKind.TIMING_CONSTRAINT.value,),
         )
@@ -1131,12 +1134,15 @@ def _sql_clock_rows(
 
 
 def _sql_generated_sources(
-    conn: sqlite3.Connection, skip: Container[str] = (), tops: Iterable[str] = ()
+    conn: sqlite3.Connection,
+    inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
+    tops: Iterable[str] = (),
 ) -> clocks.GeneratedSources:
     """The generated clocks' source nets (#311), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_generated_sources`."""
-    if not _includes_generated(conn, skip):
+    if not _includes_generated(conn, inactive):
         return {}
+    skip = inactive.nodes
     names = _Names(conn)
     return clocks.generated_source_nets(
         ((cid, attrs) for cid, _n, attrs, _f, _l in _sql_clock_rows(conn, skip)),
@@ -1153,17 +1159,17 @@ def _sql_generated(
     view: clocks.AliasView,
     names: _Names,
     id_roots: Mapping[str, set[str]],
-    skip: Container[str] = (),
+    inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
     sources: clocks.GeneratedSources | None = None,
 ) -> clocks.GeneratedClocks:
     """The generated-clock chains (#311), mirroring
     :func:`hdl_kgraph.graph.clocks._graph_generated`."""
-    if not _includes_generated(conn, skip):
+    if not _includes_generated(conn, inactive):
         return clocks.NO_GENERATED
     if sources is None:
-        sources = _sql_generated_sources(conn, skip)
+        sources = _sql_generated_sources(conn, inactive)
     return clocks.generated_clocks(
-        [(cid, name, attrs) for cid, name, attrs, _f, _l in _sql_clock_rows(conn, skip)],
+        [(cid, name, attrs) for cid, name, attrs, _f, _l in _sql_clock_rows(conn, inactive.nodes)],
         id_roots,
         clocks.generated_source_roots(sources, view, names.name),
     )
@@ -1173,16 +1179,16 @@ def _sql_generated_misses(
     conn: sqlite3.Connection,
     view: clocks.AliasView,
     names: _Names,
-    skip: Container[str],
+    inactive: clocks.SdcInactive,
     sources: clocks.GeneratedSources,
 ) -> list[clocks.GeneratedMiss]:
     """The generated clocks whose master is not known (#311), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_generated_misses`."""
-    if not _includes_generated(conn, skip):
+    if not _includes_generated(conn, inactive):
         return []
     objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
-    id_roots, _id_name = _sdc_clock_roots(conn, objects, skip)
-    gen = _sql_generated(conn, view, names, id_roots, skip, sources)
+    id_roots, _id_name = _sdc_clock_roots(conn, objects, inactive.nodes)
+    gen = _sql_generated(conn, view, names, id_roots, inactive, sources)
     decl = {cid: (name, file, int(line)) for cid, name, _a, file, line in _sql_clock_rows(conn)}
     return clocks.generated_misses(gen, decl.__getitem__)
 
@@ -1549,7 +1555,7 @@ def _cdc_suspects(
         inactive = _sql_sdc_inactive(conn, tops)
     skip = inactive.nodes
     # The generated clocks' source nets, for -include_generated_clocks (#311).
-    sources = _sql_generated_sources(conn, skip, tops)
+    sources = _sql_generated_sources(conn, inactive, tops)
     half_ids: set[str] = set()
     safe = _declared_safe_crossings(
         conn, view, names, inactive, sources=sources, uncovered=half_ids
@@ -1738,7 +1744,7 @@ def _cdc_suspects(
         inactive.misses,
         clocks.port_waivers(mixed, objects, sub_waived),
         clocks.half_false_path_notes(constraints, safe.paths.settle(half_ids)),
-        _sql_generated_misses(conn, view, names, skip, sources),
+        _sql_generated_misses(conn, view, names, inactive, sources),
     )
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)

@@ -57,7 +57,7 @@ constraint has one of four effects on a crossing:
 | `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
 | Tcl `set`, `lappend`, `foreach` / `if` over known values, `{*}` and `[list ...]` | Evaluated; a command with an argument that cannot be evaluated is not read, with a warning | [control flow](#sdc-control-flow), [lists](#sdc-tcl-lists) |
 | `if {[llength [get_ports -quiet p]] > 0}`, absence tests, `else`, `\|\|`, `get_nets` / `get_pins` / `get_cells`, `foreach v [get_ports -quiet p]` | The guarded commands are read under a guard that the analysis decides from the design | [guards](#sdc-guards), [wider](#sdc-wider-guards), [foreach](#sdc-foreach-guards) |
-| Query flags `-quiet`, `-verbose`, `-hierarchical` / `-hier`, `-nocase`; `-include_generated_clocks` | Not object names: the first four are dropped, and `-include_generated_clocks` adds the generated clocks. Any other flag (`-filter`, `-regexp`, `-of_objects`, ...): the command is not read, with a warning | [query flags](#sdc-query-flags) |
+| Query flags `-quiet`, `-verbose`, `-hierarchical` / `-hier`, `-nocase`; `-include_generated_clocks` | Not object names: the first four are dropped, and `-include_generated_clocks` adds the generated clocks. Any other flag (`-filter`, `-regexp`, `-of_objects`, ...): the command is not read, with a warning. A unique prefix of an option (`-include`, `-q`) is that option; an ambiguous one is not known | [query flags](#sdc-query-flags), [prefixes](#sdc-query-option-prefixes) |
 
 What the analysis cannot apply is never dropped silently. Each name or
 command that does nothing, or does less than it seems to, is a build
@@ -974,6 +974,22 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `a_q`: `-quiet` was stored, listed in `unmatched_names` and warned as
   a net that matches nothing (and named an unnamed clock), and a
   `-filter` value was read as a name.
+- <a id="sdc-query-option-prefixes"></a>**Abbreviated query options (#326).** As in Vivado, DC/PrimeTime
+  and OpenSTA, a flag may be any unique prefix of a query option:
+  `[get_clocks -include ca]` (or `-include_gen`, `-i`) is
+  `[get_clocks -include_generated_clocks ca]`, `-q` is `-quiet`, `-hi`
+  is `-hierarchical`. A prefix is judged against every option those tools
+  document for that query, modelled or not, so one shared by two options
+  (`get_nets -h`: `-hierarchical` or `-hsc`), one naming an option not
+  modelled (`-reg` for `-regexp`; `get_cells -include` is
+  `-include_replicated_objects`) or one of no option still makes the
+  command not read, and the warning names the flag as written:
+  `c.sdc: 1 SDC command(s) with an object query option not modelled
+  (-h; line 4); they constrain nothing`. The `-quiet` of an existence
+  guard (`if {[llength [get_ports -q d]] > 0}`, #283/#304) is read the
+  same way. Before #326, any abbreviation dropped the command, so
+  `set_clock_groups -asynchronous -group [get_clocks -include ca] -group
+  [get_clocks cb]` declared nothing.
 - <a id="sdc-generated-clocks"></a>**`get_clocks -include_generated_clocks` (#311).** `set_clock_groups
   -asynchronous -group [get_clocks -include_generated_clocks clk_a] -group
   [get_clocks clk_b]`, the usual XDC idiom, groups `clk_a` and every clock
@@ -998,8 +1014,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   records the flagged patterns in an `include_generated_clocks` attr (per
   group of a `set_clock_groups`, `[role, pattern]` pairs of a
   `set_false_path`) and a generated clock's `-master_clock` in
-  `master_clock`, both present only when given. While some object carries
-  the flag, a generated clock whose master is not known adds nothing and
+  `master_clock`, both present only when given. While some object that is
+  read carries the flag (not one in a group or command a failed guard
+  turns off, #325), a generated clock whose master is not known adds nothing and
   is a `sdc_generated_clock` entry of `unmatched_names`, last in the source
   order, with `file` / `line` and `reason`: `source` (its `-source`
   objects carry no clock, or it has none), `master_clock` (it names no
