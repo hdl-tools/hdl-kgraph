@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import tree_sitter_python
@@ -233,6 +234,49 @@ class _Walker:
             if method is not None and self._text(method) in _WRITE_METHODS:
                 return EdgeKind.DRIVES
         return EdgeKind.READS
+
+
+def _access_key(ref: UnresolvedRef) -> tuple[object, ...]:
+    """A cocotb ref's identity without its DUT: the test, the access and
+    (for READS/DRIVES) the signal; the DUT is ``target_name`` of a
+    TEST_COVERS ref and ``attrs["dut_module"]`` of a signal ref."""
+    signal = "" if ref.edge_kind is EdgeKind.TEST_COVERS else ref.target_name
+    return (ref.edge_kind, ref.src_id, ref.line_span, ref.attrs.get("evidence"), signal)
+
+
+def _for_dut(ref: UnresolvedRef, dut: str) -> UnresolvedRef:
+    if ref.edge_kind is EdgeKind.TEST_COVERS:
+        return replace(ref, target_name=dut, attrs=dict(ref.attrs))
+    return replace(ref, attrs={**ref.attrs, "dut_module": dut})
+
+
+def retarget_duts(ir: FileIR, tops: Sequence[str]) -> FileIR:
+    """*ir* with its cocotb refs expanded over *tops* instead of the DUT
+    modules it was parsed with (#341).
+
+    The parser emits each cocotb ref once per DUT module, and the copies
+    differ only in the DUT. Collapsing them by :func:`_access_key` (first
+    occurrence keeps its place) and expanding each over *tops* gives the
+    refs ``PythonParser.parse(..., tops=tops)`` emits for the same source,
+    in the same order. `merge` uses it so a testbench built with other tops
+    (or with none) links against the merged tops, as a build with them does.
+    *ir* is returned unchanged when it has no cocotb refs or *tops* is empty.
+    """
+    duts = list(dict.fromkeys(tops))
+    if not duts or not any(ref.attrs.get("cocotb") for ref in ir.unresolved_refs):
+        return ir
+    seen: set[tuple[object, ...]] = set()
+    refs: list[UnresolvedRef] = []
+    for ref in ir.unresolved_refs:
+        if not ref.attrs.get("cocotb"):
+            refs.append(ref)
+            continue
+        key = _access_key(ref)
+        if key in seen:
+            continue
+        seen.add(key)
+        refs.extend(_for_dut(ref, dut) for dut in duts)
+    return replace(ir, unresolved_refs=refs)
 
 
 class PythonParser:
