@@ -274,6 +274,11 @@ _FIXTURE_SETS = [
     # element (undecided), a generate loop and an if-generate block, and a
     # path that matches nothing.
     ["sdc_register_paths/paths.sv", "sdc_register_paths/paths.sdc"],
+    # #351: flattened netlist names: a loop iteration (alone and as a
+    # register's instance, undecided), a parent and child folded together
+    # and an if-generate block (waived), a real instance of a flattened
+    # name, and a name two readings match (named by neither).
+    ["sdc_flattened_names/flat.sv", "sdc_flattened_names/flat.sdc"],
     # #340: -through get_cells, the paths through the instance's pins: a
     # comb pass-through, a capture under it (and an RDC), a nested path in a
     # joint command, some paths only (undecided), one on no crossing's path.
