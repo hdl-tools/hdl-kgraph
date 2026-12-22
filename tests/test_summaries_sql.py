@@ -284,6 +284,12 @@ _FIXTURE_SETS = [
     # parameter-resolved bounds (every element), a register under an element,
     # one past the element cap (undecided) and one that names nothing.
     ["sdc_element_expansion/elements.sv", "sdc_element_expansion/elements.sdc"],
+    # #366: {u_arr[*]} and {gen_blk[*].u_sync} expand a shared module per
+    # instance path (#279) instead of staying undecided.
+    ["sdc_array_wildcard/shared.sv", "sdc_array_wildcard/wildcard.sdc"],
+    # #367: register/pin/net path into a module that #180 already expands
+    # under another parent still expands along the path's own parent.
+    ["sdc_expansion_overlap/overlap.sv", "sdc_expansion_overlap/overlap.sdc"],
     # #370: parameter, localparam, generic and instantiation-override bounds
     # for generate loops and instance arrays (SV and VHDL), plus unknown
     # bounds staying undecided.
@@ -315,6 +321,9 @@ _FIXTURE_SETS = [
     # #368: a lone dropped get_ports match in [list ...] keeps a same-name
     # get_nets object in the same option.
     ["sdc_port_direction/ports.sv", "sdc_port_direction/lone_list.sdc"],
+    # #365: lone -to [get_ports d] on a sub-module (inferred top here; configured
+    # top parity checked in test_sql_clock_summary_matches_oracle_configured_sub_top).
+    ["sdc_port_direction/sub_top.sv", "sdc_port_direction/sub_top.sdc"],
     # #327: a -through net on the combinational path between the launching
     # flop and the crossing net: waived, undecided on a reconvergent path,
     # inside an instance, and a reset tree (RDC).
@@ -578,6 +587,25 @@ def test_sql_clock_summary_matches_oracle_with_a_configured_top(
     with SqliteStore(db)._connect() as conn:
         assert clock_summary_sql(conn) == oracle
         assert clock_summary_sql(conn, ["mt_soc", "rp_bank"]) == oracle
+    assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == oracle
+
+
+@pytest.mark.parametrize("tops", [["blk"], ["soc", "blk"]], ids=["blk", "soc+blk"])
+def test_sql_clock_summary_matches_oracle_configured_sub_top(
+    tmp_path: Path, fixtures_dir: Path, tops: list[str]
+) -> None:
+    """#365: NetworkX == stored == SQL for lone -to [get_ports <input>] on a
+    configured top that is also instantiated by another unit."""
+    src = fixtures_dir / "sdc_port_direction"
+    (tmp_path / "sub_top.sv").write_text((src / "sub_top.sv").read_text())
+    (tmp_path / "sub_top.sdc").write_text((src / "sub_top.sdc").read_text())
+    run_build(tmp_path, options=BuildOptions(top=tops))
+    db = default_db_path(tmp_path)
+    graph, _f, _m = SqliteStore(db).load()
+    oracle = summary.clock_summary(graph, tops)
+    with SqliteStore(db)._connect() as conn:
+        assert clock_summary_sql(conn) == oracle
+        assert clock_summary_sql(conn, tops) == oracle
     assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == oracle
 
 
