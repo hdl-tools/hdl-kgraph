@@ -483,7 +483,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `flattened_count` past three) and `query cdc` / `query rdc` print them
   on the note line (`u_x_y_z (set_false_path, c.sdc:3; reads as 2
   flattened instance paths: u_x/y_z, u_x_y/z)`). At most 256 readings are
-  tried per name. A step with a glob (`gen_blk_*__u_sync`) is not split.
+  tried per name. Since #373 a flattened step may also carry shell globs
+  (`*`, `?`, `[..]`): `gen_blk_*__u_sync` and `{gen_blk_[01]__u_sync}`
+  match the design's flattened instance spellings across `_<n>_` indices
+  and `_` joins (collapsing to `[*]` when every element of a loop or array
+  matches, and waiving only the matched subset otherwise), staying capped
+  at 256 and warning with the same ambiguity hint when a matched spelling
+  reads as several different instance paths (such as `u_x_?_z` for
+  `u_x/y_z` and `u_x_y/z`).
 
   A register name under such a path (#350) is read the same way:
   `get_cells {u_arr[*]/q_reg}`, `{u_m[*]/u_sync/q_reg}`,

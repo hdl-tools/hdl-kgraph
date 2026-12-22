@@ -558,6 +558,8 @@ _FIXTURE_SETS = [
     # #372: ambiguous flattened get_cells name carries flattened readings in
     # unmatched_names.
     ["sdc_flattened_ambiguous/ambig.sv", "sdc_flattened_ambiguous/ambig.sdc"],
+    # #373.1: globs inside flattened get_cells steps.
+    ["sdc_flattened_globs/globs.sv", "sdc_flattened_globs/globs.sdc"],
 ]
 
 

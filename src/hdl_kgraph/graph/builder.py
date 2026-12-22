@@ -362,6 +362,18 @@ _FLAT_SELECT_RE = re.compile(r"_(\d+)_")
 #: A ``get_cells`` path step a flattening tool may have folded (#351): one
 #: plain identifier (no select, generate dot or glob).
 _FLAT_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+#: A ``get_cells`` path step with a glob that a flattening tool may have
+#: folded (#373): identifier characters plus shell-glob metacharacters.
+_FLAT_GLOB_TOKEN_RE = re.compile(r"[A-Za-z0-9_$*?\[\]\-!^]+")
+#: Sentinel index probed against unknown-bound loops/arrays to detect wildcards
+#: such as ``*`` that match arbitrary indices (#373).
+_GLOB_WILD_SENTINEL = 99999
+
+
+def _glob_literal_suffix(token: str) -> str:
+    """Literal tail of *token* after its rightmost glob metacharacter."""
+    pos = max(token.rfind("*"), token.rfind("?"), token.rfind("]"), token.rfind("["))
+    return token[pos + 1 :] if pos >= 0 else token
 
 
 #: The element of an instance array or generate loop a ``get_cells`` path
@@ -1784,14 +1796,314 @@ class _Linker:
         plain = [(token, "") for token in path.split("/")]
         return [r for r in readings if r not in (plain, _cell_steps(path))]
 
+    def _record_flat_ambiguous(self, ref: UnresolvedRef, path: str, paths: list[str]) -> None:
+        """Record an ambiguous flattened ``get_cells`` reading on both warnings
+        (#351) and the constraint's ``flat_ambiguous`` attr (#372)."""
+        key = (ref.src_id, path)
+        if key not in self._flat_warned:
+            self._flat_warned.add(key)
+            node = self.node_obj.get(ref.src_id)
+            where = f"{node.file if node else ''}:{ref.line_span[0]}"
+            self.flat_ambiguous[ref.src_id][path] = paths
+            listed = ", ".join(paths[:MAX_FLAT_LISTED])
+            if len(paths) > MAX_FLAT_LISTED:
+                listed += f", +{len(paths) - MAX_FLAT_LISTED} more"
+            self.warnings.append(
+                f"SDC get_cells name {path!r} ({where}) reads as {len(paths)} flattened "
+                f"instance paths ({listed}); it names none of them, so name one by its path"
+            )
+
+    def _inst_flat_segments(
+        self, inst_id: str, via: tuple[str, ...]
+    ) -> tuple[list[tuple[str, list[tuple[str, str]], bool]], list[tuple[str, str]], bool, bool]:
+        """Flattened spelling options for one instance *inst_id* under *via*
+        (#373): ``(options, wild_steps, indexed, complete)``. Each option is
+        ``(flat_str, steps, is_sentinel)``."""
+        node = self.node_obj[inst_id]
+        unit_id = self._enclosing_unit_id(inst_id)
+        _unit, vhdl = self._unit_name(inst_id)
+        env = self._chain_env(unit_id, via)
+        gen = [str(s) for s in (node.attrs.get("generate") or ())]
+        dims = node.attrs.get("array")
+        arr_parts = split_array_dims(dims) or []
+        arr_ranges = parse_array_dims(dims, env, ci=vhdl) if dims else None
+        loop_count = sum(1 for s in gen if s.endswith("[]"))
+        wild_steps: list[tuple[str, str]] = []
+        for scope in gen:
+            label = scope.removesuffix("[]")
+            wild_steps.append((label, "[*]" if scope.endswith("[]") else ""))
+        wild_steps.append((node.name, "[*]" * len(arr_parts) if arr_parts else ""))
+        if loop_count == 0 and not arr_parts:
+            seg = "_".join(n for n, _ in wild_steps if n)
+            return [(seg, wild_steps, False)], wild_steps, False, True
+
+        resolved_bounds = self._resolve_loop_bounds(node, loop_count, env, vhdl)
+        # Collect active (loop_tup, arr_tup, is_sentinel) combinations.
+        all_known = all(b is not None for b in resolved_bounds) and (
+            arr_ranges is None or all(r is not None for r in arr_ranges)
+        )
+        combos: list[tuple[tuple[int, ...], tuple[int, ...], bool]] = []
+        complete = False
+        if all_known:
+            loop_b = [b for b in resolved_bounds if b is not None]
+            arr_b = [r for r in (arr_ranges or ()) if r is not None]
+            total = 1
+            for lo, hi in (*loop_b, *arr_b):
+                total *= max(0, hi - lo + 1)
+            if total <= MAX_ELEMENT_STEPS:
+                cond_status, valid_tuples = self._eval_loop_conds(
+                    node, resolved_bounds, ["*"] * loop_count, arr_ranges, env, vhdl
+                )
+                if cond_status == "absent":
+                    return [], wild_steps, True, True
+                if cond_status == "filtered" and valid_tuples is not None:
+                    for tup in valid_tuples:
+                        combos.append((tup[:loop_count], tup[loop_count:], False))
+                    complete = True
+                else:
+                    loop_tups = (
+                        list(product(*(range(lo, hi + 1) for lo, hi in loop_b))) if loop_b else [()]
+                    )
+                    arr_tups = (
+                        list(product(*(range(lo, hi + 1) for lo, hi in arr_b))) if arr_b else [()]
+                    )
+                    for lt in loop_tups:
+                        for at in arr_tups:
+                            combos.append((lt, at, False))
+                    complete = cond_status != "unknown"
+        if not complete and not combos:
+            n_dims = loop_count + len(arr_parts)
+            probe_vals = (
+                (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, _GLOB_WILD_SENTINEL)
+                if n_dims == 1
+                else (0, 1, _GLOB_WILD_SENTINEL)
+            )
+            dim_vals: list[tuple[int, ...]] = []
+            for b in (*resolved_bounds, *(arr_ranges or ())):
+                if b is not None and b[1] - b[0] + 1 <= 10:
+                    dim_vals.append(tuple(range(b[0], b[1] + 1)))
+                else:
+                    dim_vals.append(probe_vals)
+            for tup in product(*dim_vals):
+                if len(combos) >= MAX_ELEMENT_STEPS:
+                    break
+                is_sent = _GLOB_WILD_SENTINEL in tup
+                combos.append((tup[:loop_count], tup[loop_count:], is_sent))
+
+        options: list[tuple[str, list[tuple[str, str]], bool]] = []
+        for lt, at, is_sent in combos:
+            parts: list[str] = []
+            steps: list[tuple[str, str]] = []
+            li = 0
+            for scope in gen:
+                label = scope.removesuffix("[]")
+                if scope.endswith("[]"):
+                    v = lt[li]
+                    li += 1
+                    parts.append(f"{label}_{v}_")
+                    steps.append((label, f"[{v}]"))
+                else:
+                    if label:
+                        parts.append(label)
+                    steps.append((label, ""))
+            if at:
+                parts.append(node.name + "".join(f"_{v}_" for v in at))
+                steps.append((node.name, "".join(f"[{v}]" for v in at)))
+            else:
+                parts.append(node.name)
+                steps.append((node.name, ""))
+            options.append(("_".join(parts), steps, is_sent))
+        return options, wild_steps, True, complete
+
+    def _flat_glob_token_matches(
+        self, token: str
+    ) -> tuple[
+        dict[str, set[tuple[str, tuple[str, ...], str]]],
+        list[tuple[str, list[tuple[str, str]]]],
+    ]:
+        """Match a flattened glob *token* (e.g. ``gen_blk_*__u_sync``) against
+        design instance chains (#373). Returns ``(by_spelling, step_entries)``,
+        where *by_spelling* maps each matched concrete flattened spelling to
+        the ``(inst_id, via, display_path)`` chains that spell it, and
+        *step_entries* are ``(flat_str, steps)`` pairs (collapsed to ``[*]``
+        when every element of an indexed step matched), capped at
+        :data:`MAX_CELL_PATHS`."""
+        rx = re.compile(fnmatch.translate(token))
+        rx_ci = re.compile(fnmatch.translate(token.lower()))
+        suffix = _glob_literal_suffix(token)
+        suffix_low = suffix.lower()
+        by_spelling: dict[str, set[tuple[str, tuple[str, ...], str]]] = defaultdict(set)
+        step_entries: list[tuple[str, list[tuple[str, str]]]] = []
+        seen_steps: set[tuple[tuple[str, str], ...]] = set()
+
+        all_insts: list[str] = []
+        for _key, ids in _definition_items(self.definitions, {NodeKind.INSTANCE}):
+            all_insts.extend(ids)
+        for inst_id in sorted(set(all_insts)):
+            if len(step_entries) >= MAX_CELL_PATHS:
+                break
+            node = self.node_obj.get(inst_id)
+            if node is None:
+                continue
+            unit, vhdl = self._unit_name(inst_id)
+            dims = node.attrs.get("array")
+            if suffix and not dims:
+                nm = node.name.lower() if vhdl else node.name
+                sf = suffix_low if vhdl else suffix
+                if not (nm.endswith(sf) or sf.endswith(nm)):
+                    continue
+            # Climb parent chains (BFS, outermost first in via, depth <= 12).
+            vias: list[tuple[str, ...]] = [()]
+            frontier: list[tuple[tuple[str, ...], str, bool]] = [((), unit, vhdl)]
+            for _depth in range(12):
+                if not frontier or len(vias) >= MAX_CELL_PATHS:
+                    break
+                nxt: list[tuple[tuple[str, ...], str, bool]] = []
+                for via, cur_unit, cur_vhdl in frontier:
+                    if not cur_unit:
+                        continue
+                    for parent in sorted(set(self._instances_of_unit(cur_unit, cur_vhdl))):
+                        if parent == inst_id or parent in via:
+                            continue
+                        new_via = (parent, *via)
+                        vias.append(new_via)
+                        p_unit, p_vhdl = self._unit_name(parent)
+                        nxt.append((new_via, p_unit, p_vhdl))
+                        if len(vias) >= MAX_CELL_PATHS:
+                            break
+                frontier = nxt
+
+            for via in vias:
+                if len(step_entries) >= MAX_CELL_PATHS:
+                    break
+                if not via and not node.attrs.get("generate") and not dims:
+                    continue  # bare leaf instance: handled by _glob_targets
+                chain = (*via, inst_id)
+                per_inst = [self._inst_flat_segments(m, chain[:idx]) for idx, m in enumerate(chain)]
+                if any(not opts for opts, _w, _ix, _c in per_inst):
+                    continue
+                any_indexed = any(ix for _o, _w, ix, _c in per_inst)
+                all_complete = all(c for _o, _w, _ix, c in per_inst)
+                wild_all = [step for _o, w, _ix, _c in per_inst for step in w]
+                concrete_total = 0
+                concrete_matched: list[tuple[str, list[tuple[str, str]]]] = []
+                sentinel_matched = False
+                pat = rx_ci if vhdl else rx
+                for combo in product(*(opts for opts, _w, _ix, _c in per_inst)):
+                    flat_str = "_".join(seg for seg, _st, _s in combo)
+                    is_sent = any(s for _seg, _st, s in combo)
+                    if not is_sent:
+                        concrete_total += 1
+                    test_str = flat_str.lower() if vhdl else flat_str
+                    if pat.match(test_str):
+                        if is_sent:
+                            sentinel_matched = True
+                        else:
+                            full_steps = [step for _seg, st, _s in combo for step in st]
+                            concrete_matched.append((flat_str, full_steps))
+                            disp = "/".join(n + sel for n, sel in full_steps)
+                            by_spelling[flat_str].add((inst_id, via, disp))
+                    if len(concrete_matched) >= MAX_CELL_PATHS:
+                        break
+                if not concrete_matched and not sentinel_matched:
+                    continue
+                if any_indexed and (
+                    sentinel_matched
+                    or (
+                        all_complete
+                        and concrete_total > 0
+                        and len(concrete_matched) == concrete_total
+                    )
+                ):
+                    key = tuple(wild_all)
+                    if key not in seen_steps:
+                        seen_steps.add(key)
+                        rep = concrete_matched[0][0] if concrete_matched else token
+                        step_entries.append((rep, wild_all))
+                else:
+                    for flat_str, full_steps in concrete_matched:
+                        key = tuple(full_steps)
+                        if key not in seen_steps:
+                            seen_steps.add(key)
+                            step_entries.append((flat_str, full_steps))
+                            if len(step_entries) >= MAX_CELL_PATHS:
+                                break
+        return by_spelling, step_entries[:MAX_CELL_PATHS]
+
+    def _flat_glob_chains(
+        self, ref: UnresolvedRef, path: str
+    ) -> list[tuple[str, tuple[str, ...], _Selects]]:
+        """Resolve a flattened ``get_cells`` *path* containing at least one
+        glob token (#373)."""
+        tokens = path.split("/")
+        if len(tokens) == 1:
+            by_spelling, step_entries = self._flat_glob_token_matches(tokens[0])
+            colliding = [
+                entries
+                for entries in by_spelling.values()
+                if len({(i, v) for i, v, _ in entries}) > 1
+            ]
+            if colliding:
+                paths = sorted({disp for entries in colliding for _i, _v, disp in entries})
+                self._record_flat_ambiguous(ref, path, paths)
+                return []
+            out: list[tuple[str, tuple[str, ...], _Selects]] = []
+            seen: set[tuple[str, tuple[str, ...], _Selects]] = set()
+            for _rep, steps in step_entries:
+                for ch in self._path_chains(steps):
+                    if ch not in seen:
+                        seen.add(ch)
+                        out.append(ch)
+                        if len(out) >= MAX_CELL_PATHS:
+                            return out
+            return out
+
+        # Multi-step `/` path where at least one step is a flattened glob.
+        readings: list[tuple[str, list[tuple[str, str]]]] = [("", [])]
+        for token in tokens:
+            if not token:
+                return []
+            if _is_glob(token) and _FLAT_GLOB_TOKEN_RE.fullmatch(token):
+                _by_sp, opts = self._flat_glob_token_matches(token)
+            elif _FLAT_TOKEN_RE.fullmatch(token):
+                opts = [(token, s) for s in self._flat_steps(token)]
+            else:
+                opts = [(token, _cell_steps(token) or [(token, "")])]
+            readings = [
+                (f"{rp}/{op}" if rp else op, [*rs, *os]) for rp, rs in readings for op, os in opts
+            ][:MAX_CELL_PATHS]
+        by_flat: dict[str, dict[frozenset[tuple[str, tuple[str, ...], _Selects]], str]] = (
+            defaultdict(dict)
+        )
+        out = []
+        seen = set()
+        for flat_key, steps in readings:
+            chains = self._path_chains(steps)
+            if not chains:
+                continue
+            disp = "/".join(n + sel for n, sel in steps)
+            by_flat[flat_key].setdefault(frozenset(chains), disp)
+            for ch in chains:
+                if ch not in seen:
+                    seen.add(ch)
+                    out.append(ch)
+        colliding_multi = [d for d in by_flat.values() if len(d) > 1]
+        if colliding_multi:
+            paths = sorted({disp for d in colliding_multi for disp in d.values()})
+            self._record_flat_ambiguous(ref, path, paths)
+            return []
+        return out[:MAX_CELL_PATHS]
+
     def _flat_chains(
         self, ref: UnresolvedRef, path: str
     ) -> list[tuple[str, tuple[str, ...], _Selects]]:
         """The instance chains (:meth:`_path_chains`) the ``get_cells`` name
-        *path* names when read as a flattened netlist name (#351), when
+        *path* names when read as a flattened netlist name (#351, #373), when
         exactly one reading (:meth:`_flat_readings`) names any. A name more
         than one reading matches names none of them, with a warning listing
         the readings; ``[]`` then, and when none matches."""
+        if any(_is_glob(t) and _FLAT_GLOB_TOKEN_RE.fullmatch(t) for t in path.split("/")):
+            return self._flat_glob_chains(ref, path)
         matched: dict[frozenset[tuple[str, tuple[str, ...], _Selects]], list[tuple[str, str]]] = {}
         found: list[tuple[str, tuple[str, ...], _Selects]] = []
         for steps in self._flat_readings(path):
@@ -1801,20 +2113,8 @@ class _Linker:
                 found = chains
         if len(matched) <= 1:
             return found
-        key = (ref.src_id, path)
-        if key not in self._flat_warned:
-            self._flat_warned.add(key)
-            node = self.node_obj.get(ref.src_id)
-            where = f"{node.file if node else ''}:{ref.line_span[0]}"
-            paths = sorted("/".join(n + sel for n, sel in steps) for steps in matched.values())
-            self.flat_ambiguous[ref.src_id][path] = paths
-            listed = ", ".join(paths[:MAX_FLAT_LISTED])
-            if len(paths) > MAX_FLAT_LISTED:
-                listed += f", +{len(paths) - MAX_FLAT_LISTED} more"
-            self.warnings.append(
-                f"SDC get_cells name {path!r} ({where}) reads as {len(paths)} flattened "
-                f"instance paths ({listed}); it names none of them, so name one by its path"
-            )
+        paths = sorted("/".join(n + sel for n, sel in steps) for steps in matched.values())
+        self._record_flat_ambiguous(ref, path, paths)
         return []
 
     def _resolve_cell_path(self, ref: UnresolvedRef) -> None:

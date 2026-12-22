@@ -5338,3 +5338,72 @@ def test_incremental_matches_full_flattened_ambiguous(
     assert incremental == _clock_summary(tmp_path)
     payload = json.loads(incremental or "{}")
     assert payload.get("unmatched_names") == expected_unmatched
+
+
+# -- #373.1: globs inside flattened get_cells steps --------------------------
+
+
+def _edit_flat_glob_shrink_tri(p: Path) -> None:
+    # Shrinking gen_tri from 3 -> 2 makes gen_tri_[01]__u_sync cover all iterations.
+    _replace(p, "globs.sv", "for (genvar k = 0; k < 3; k++)", "for (genvar k = 0; k < 2; k++)")
+
+
+def _edit_flat_glob_disambiguate(p: Path) -> None:
+    # Renaming u_x_y -> u_w makes u_x_?_z unambiguous (u_x/y_z).
+    _replace(p, "globs.sv", "xb u_x_y(", "xb u_w(")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "unmatched_names"),
+    [
+        (_edit_flat_glob_shrink_tri, ["gsync", "tsync"], ["u_x_?_z"]),
+        (
+            _edit_flat_glob_disambiguate,
+            ["csync", "gsync", "tsync@top.gen_tri[0].u_sync@top.gen_tri[1].u_sync"],
+            [],
+        ),
+        (
+            _edit_unrelated,
+            ["gsync", "tsync@top.gen_tri[0].u_sync@top.gen_tri[1].u_sync"],
+            ["u_x_?_z"],
+        ),
+    ],
+    ids=["shrink-tri", "disambiguate-glob", "unrelated"],
+)
+def test_incremental_matches_full_flattened_globs(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    unmatched_names: list[str],
+) -> None:
+    """#373.1: update == build when an HDL edit changes loop bounds or
+    ambiguity matched by a flattened get_cells glob."""
+    src = fixtures_dir / "sdc_flattened_globs"
+    sv = (src / "globs.sv").read_text()
+    (tmp_path / "globs.sv").write_text(sv)
+    shutil.copy(src / "globs.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    (tmp_path / "globs.sv").write_text(sv)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(
+            "@".join(
+                [
+                    str(e["reader_id"]).split("::process:")[1].split(".")[0],
+                    *e.get("instances", ()),
+                ]
+            )
+            for e in payload.get("cdc_suppressed", ())
+        )
+        == waived
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == unmatched_names

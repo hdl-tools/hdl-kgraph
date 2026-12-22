@@ -11,6 +11,17 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Globs inside flattened `get_cells` names (#373).** Flattened netlist
+  names containing shell globs (`*`, `?`, `[..]`) such as
+  `gen_blk_*__u_sync`, `{gen_blk_[01]__u_sync}`, `gen_blk_*__u_sync/q_reg`,
+  `u_arr_*_`, and `u_top_*sync` now match the design's flattened instance
+  spellings across `_<n>_` indices and `_` joins (capped at `MAX_CELL_PATHS`),
+  waiving the full loop/array when all elements match or only the matched
+  subset otherwise. A glob whose matched spelling reads as several distinct
+  instance paths (e.g. `u_x_?_z` for `u_x/y_z` and `u_x_y/z`) stays unmatched
+  with the ambiguity warning and `unmatched_names` `flattened` hint. NetworkX
+  and SQL, `update` equals `build`.
+
 - **Ambiguous flattened `get_cells` hints in `unmatched_names` and `query cdc` / `query rdc` (#372).**
   When a flattened `get_cells` name splits into several matching instance paths
   (`u_x_y_z` -> `u_x/y_z`, `u_x_y/z`), pass 2 now records the readings on the
