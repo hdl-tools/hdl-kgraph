@@ -802,6 +802,19 @@ the major version, and schema changes ship with a migration.
   path whenever the pattern is not a plain leaf name or leaf glob matching
   the target instance. NetworkX and SQL, `update` equals `build`.
 
+- **A lone `set_false_path -to [get_ports <input>]` on a configured top that
+  is also a sub-module now warns instead of waiving silently (#365).** When
+  a configured `[build] top` is also instantiated by another unit (so its
+  input port carries a crossing), a lone `-to [get_ports d]` keeps the
+  #271 / #294 net reading and still waives the crossings on `d`'s net, but
+  is no longer silent: the build emits a warning (`matches an input port of
+  configured top <name>, which is also a sub-module; it is read as its net,
+  waiving crossings on it`), records a `sdc_port_direction` entry in
+  `unmatched_names` with `role: "to"`, `applied: true` and `declared_in`,
+  and prints a dedicated note in `query cdc` / `query rdc`. Joint forms
+  keep the #342 drop; configured tops that nothing instantiates are
+  unaffected. CDC and RDC, NetworkX and SQL, `update` equals `build`.
+
 - **A lone dropped `get_ports` match no longer drops a same-name `get_nets`
   object in the same `[list ...]` (#368).** When a single-option
   `set_false_path -from` or `-through` dropped a top-level output port
