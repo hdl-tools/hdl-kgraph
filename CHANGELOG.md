@@ -9,6 +9,26 @@ the major version, and schema changes ship with a migration.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A Quartus-form `get_nets` on one array element or generate iteration
+  waived every element (#387).** `set_false_path -through [get_nets
+  {u:1:a_q}]` (or `-from` / `-to`) on `leaf u [2:0]` now waives `u[1]`'s
+  crossing only, and `{g:2:on:u:a_q}` only `g[2].on.u`'s: every SDC net
+  object that pass 2 binds through an instance chain with `selects` (a
+  `set_false_path`, a net-tying `set_case_analysis` or a clock's object)
+  splits the array or loop per element, as `get_cells` / `get_pins` did
+  since #349, in the CDC and RDC views. Where the analysis cannot tell the
+  element's net apart (past the element cap, unknown bounds, or a net
+  every element shares), the false path is a `sdc_undecided_false_path`
+  entry and the crossings stay listed, never the module net. A
+  `set_case_analysis` on such a net ties only that element (and a Quartus
+  path through a plain instance, `{p1:sel}`, only that instance), or ties
+  nothing with a `set_case_analysis` entry; a clock on it names only that
+  element's copy, or no net. `{u:*:a_q}`, out-of-range indices and the
+  `get_cells` / `get_pins` forms are unchanged. NetworkX and SQL, `update`
+  equals `build`; no schema change.
+
 ## [2.6.0] - 2026-12-22
 
 ### Added

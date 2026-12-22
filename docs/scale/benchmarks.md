@@ -2919,6 +2919,38 @@ Per task, median of 4 repetitions:
   (`unmatched_name_count` 3 against 1). Clock-domains row 19 786 graph
   tokens (main 20 173).
 
+  **A Quartus-form `get_nets` on one array element (#387).** Same build
+  and benchmark, "main" e2c8f05 (v2.6.0). The sky130 SDC names no single
+  element by a net, so all four `clock_domains` payloads (no SDC and
+  sky130 SDC; no defines and `-D SYNTHESIS`) are byte-identical to main's
+  (`cmp`): 1 191 / 312 · 771 / 212 suspects / unsynchronized without the
+  SDC, 463 / 288 · 295 / 196 with it; groups 253 / 115 · 193 / 89 and
+  133 / 111 · 97 / 84; `cdc_suppressed_count` 728 · 476 with the SDC;
+  `rdc_count` 15 · 15 (34 suppressed with the SDC); `unmatched_name_count`
+  3 · 3 with the SDC; clock-domains row 19 496 · 18 649 graph tokens
+  without the SDC, 30 563 · 29 501 with it (grep 22 160). `ext_irq`,
+  `timer_irq` and `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as on
+  main.
+
+  To exercise the reading, a scratch copy appends two Quartus-form lines
+  to the sky130 SDC (no defines): `-to [get_nets
+  {u_gpio:g_in_sync:1:u_gpio_in_sync:stage0_d}]` and `-through [get_nets
+  {u_gpio:g_in_sync:2:u_gpio_in_sync:d_i}]`, one iteration each of the
+  32-pin `g_in_sync` loop. Main waives the gpio synchronizer's crossings
+  in every iteration (460 / 285, groups 131 / 109, 731 suppressed): the
+  other 30 pins' asynchronous inputs are hidden though the SDC names
+  none of them. The branch
+  splits the loop per iteration and waives only `stage0_d` of iterations
+  1 and 2 and `d_i` into iteration 2 (732 suppressed, as entries per
+  iteration); the other iterations' crossings stay listed, one entry per
+  iteration copy (552 / 377, groups 133 / 111 as without the lines). Those
+  are the real per-pin crossings of `gpio_in_i`, and the count is the one
+  main gives for the `get_cells` form of the same element (`-to
+  [get_cells {u_gpio/g_in_sync[1].u_gpio_in_sync}]`: 553 / 378, groups
+  133 / 111). `unmatched_name_count` 3 on both; no `sdc_undecided_false_path`
+  entry. Clock-domains row 30 591 graph tokens (main 30 448).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

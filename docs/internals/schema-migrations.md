@@ -710,3 +710,14 @@ stay put.
 
 
 
+
+### Per-element `get_nets` / `get_pins` objects need no bump (#387)
+
+#387 changes no node, edge or attr. The analyses now read the `via`,
+`element` and `selects` attrs that pass 2 already writes on `pins` / `nets`
+`CONSTRAINS` edges (#373) for every `set_false_path`, net-tying
+`set_case_analysis` and clock object, as they did for register names
+(#349, #350). No payload key is added; payloads change only for designs
+whose SDC names one element of an array or loop by such an object. No
+table, column, or IR encoding changes. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.

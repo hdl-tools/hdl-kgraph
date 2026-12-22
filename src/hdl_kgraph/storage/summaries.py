@@ -1000,15 +1000,22 @@ def _sdc_clock_roots(
     clocks in *skip* (guard fails, #283) are not read."""
     id_roots: dict[str, set[str]] = defaultdict(set)
     id_name: dict[str, str] = {}
-    for cid, name, dst, dkind, query, pattern in conn.execute(
+    for cid, name, dst, dkind, query, pattern, via, selects in conn.execute(
         "SELECT e.src, sn.name, e.dst, dn.kind, json_extract(e.attrs, '$.query'), "
-        "json_extract(e.attrs, '$.pattern') FROM edges e "
+        "json_extract(e.attrs, '$.pattern'), json_extract(e.attrs, '$.via'), "
+        "json_extract(e.attrs, '$.selects') FROM edges e "
         "JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
         "WHERE e.kind = ? AND sn.kind = ?",
         (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
     ):
         if dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value) and cid not in skip:
-            id_roots[cid] |= objects.roots(dst, str(query or ""), str(pattern or ""))
+            id_roots[cid] |= objects.roots(
+                dst,
+                str(query or ""),
+                str(pattern or ""),
+                _register_via(query, via, selects),
+                strict=True,
+            )  # #387
             id_name[cid] = name
     bb = _sql_black_box_objects(conn, skip=skip)
     if bb:
@@ -1165,10 +1172,10 @@ def _declared_safe_crossings(
                     found.append(((*obj, obj_roots, False), query == "ports"))
                     if query == clocks.REGISTER_QUERY:
                         registers.add(obj)  # #316
-                        if element and not objects.element_exact(dst, reg_via):
-                            elements.add(obj)  # #350, #349
                     elif query == "ports":
                         ports.add(obj)  # #324
+                    if element and not objects.element_exact(dst, reg_via):
+                        elements.add(obj)  # #350, #349, #387
             for box_pattern, net in box_objects.get(tc_id, ()):
                 box_roots = frozenset(objects.roots(net, clocks.BLACK_BOX_QUERY, box_pattern))
                 found.extend(
@@ -1382,14 +1389,22 @@ def _case_analysis_refs(
         if not clocks.ties_net(attrs) or tc_id in skip:
             continue
         value = attrs.get("value", "")
-        for dst, query, pattern in conn.execute(
-            "SELECT e.dst, json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern') "
+        for dst, query, pattern, via, selects in conn.execute(
+            "SELECT e.dst, json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern'), "
+            "json_extract(e.attrs, '$.via'), json_extract(e.attrs, '$.selects') "
             "FROM edges e JOIN nodes dn ON dn.id = e.dst "
             "WHERE e.kind = ? AND e.src = ? AND dn.kind IN (?, ?)",
             (EdgeKind.CONSTRAINS.value, tc_id, NodeKind.PORT.value, NodeKind.SIGNAL.value),
         ):
             refs.append(
-                (tc_id, str(query or ""), str(pattern or ""), dst, clocks.case_value(value))
+                (
+                    tc_id,
+                    str(query or ""),
+                    str(pattern or ""),
+                    dst,
+                    clocks.case_value(value),
+                    _register_via(query, via, selects),  # #387
+                )
             )
     return refs + clocks.black_box_case_refs(
         _sql_black_box_constraint_objects(conn, black_box, skip),
@@ -1561,9 +1576,8 @@ def _sql_sdc_paths(
             continue
         attrs = json.loads(src_attrs) if src_attrs else {}
         if clocks.expands_for(NodeKind(kind), attrs):
-            if clocks.is_false_path(NodeKind(kind), attrs):
-                edge = {"query": query, "via": _json(via), "selects": _json(selects)}
-                elements += clocks.register_elements(edge)  # #349
+            edge = {"query": query, "via": _json(via), "selects": _json(selects)}
+            elements += clocks.via_elements(edge)  # #349, #387
             path = clocks.register_via_pattern(
                 str(pattern or ""), _register_via(query, via), names.name, str(query or "")
             )  # #350, #373

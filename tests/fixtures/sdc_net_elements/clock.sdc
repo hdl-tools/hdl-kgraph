@@ -1,0 +1,5 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+create_clock -name z -period 3 [get_nets {u:1:div}]
+create_clock -name y -period 3 [get_nets {ub:3:div}]
+set_false_path -from [get_clocks {z y}] -to [get_clocks b]

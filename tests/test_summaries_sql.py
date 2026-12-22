@@ -564,6 +564,15 @@ _FIXTURE_SETS = [
     ["sdc_flattened_folded_reg/folded.sv", "sdc_flattened_folded_reg/folded.sdc"],
     # #373.3: Quartus `:` loop/hierarchy form and `set_hierarchy_separator`.
     ["sdc_hierarchy_separators/sep.sv", "sdc_hierarchy_separators/sep.sdc"],
+    # #387: Quartus-form get_nets on one array element or loop iteration:
+    # the element alone (false path, case analysis, clock; CDC and RDC), and
+    # elements not told apart (undecided, tying nothing, naming no net).
+    ["sdc_net_elements/array.sv", "sdc_net_elements/array.sdc"],
+    ["sdc_net_elements/generate.sv", "sdc_net_elements/generate.sdc"],
+    ["sdc_net_elements/bounds.sv", "sdc_net_elements/bounds.sdc"],
+    ["sdc_net_elements/case.sv", "sdc_net_elements/case.sdc"],
+    ["sdc_net_elements/clock.sv", "sdc_net_elements/clock.sdc"],
+    ["sdc_net_elements/rdc.sv", "sdc_net_elements/rdc.sdc"],
 ]
 
 
