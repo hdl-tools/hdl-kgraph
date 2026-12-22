@@ -95,6 +95,7 @@ from hdl_kgraph.graph.clocks import (
     drop_bit_select,
     register_cell,
     register_net,
+    split_sdc_path,
 )
 from hdl_kgraph.graph.const_expr import (
     array_element_count,
@@ -337,10 +338,6 @@ def _part_of_array(
     )
 
 
-#: A ``get_cells`` path's separators (#343): ``/`` between instances, ``.``
-#: after a generate block (``gen_blk[0].u_sync``, as Vivado names a cell in
-#: a generate loop; ``gen_blk[0]/u_sync`` reads the same).
-_CELL_STEP_SEP_RE = re.compile(r"[/.]")
 #: The index of a generate loop's block in a cell path: one plain select.
 _LOOP_SELECT_RE = re.compile(r"\[\s*(\d+|\*)\s*\]")
 #: The same for a VHDL ``for ... generate`` (#352), which also takes the
@@ -442,17 +439,54 @@ def _element_attrs(sels: _Selects) -> dict[str, Any]:
     return {"element": True, "selects": encoded}
 
 
-def _cell_steps(pattern: str) -> list[tuple[str, str]] | None:
+def _cell_steps(pattern: str, sep: str = "/") -> list[tuple[str, str]] | None:
     """The steps of a hierarchical ``get_cells`` path (#343), each ``(name,
     selects)``: ``u_a/u_arr[1]/gen_blk[0].u_sync`` -> ``[("u_a", ""),
     ("u_arr", "[1]"), ("gen_blk", "[0]"), ("u_sync", "")]``; a VHDL loop
-    index ``gen_blk(0)`` is a step's selects too (#352). ``None`` for a
-    name that is neither a path nor an indexed name, or has an empty step."""
-    tokens = _CELL_STEP_SEP_RE.split(pattern)
+    index ``gen_blk(0)`` is a step's selects too (#352); Quartus ``:``
+    (``gen_blk:0:u_sync``, ``u_top:u_sync``, ``u_arr:1``) and a configured
+    hierarchy separator *sep* (``set_hierarchy_separator`` or ``[sdc]
+    hierarchy_separator``, #373) are split outside ``[...]`` and ``(...)``.
+    ``None`` for a name that is neither a path nor an indexed name, or has
+    an empty step."""
+    seps = {"/", ".", ":"}
+    if sep and sep != "/":
+        seps.add(sep)
+    parts: list[tuple[str, str]] = []  # (leading_delim, token)
+    buf: list[str] = []
+    delim = ""
+    bracket = paren = 0
+    for ch in pattern:
+        if ch == "[":
+            bracket += 1
+            buf.append(ch)
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+            buf.append(ch)
+        elif ch == "(":
+            paren += 1
+            buf.append(ch)
+        elif ch == ")":
+            paren = max(0, paren - 1)
+            buf.append(ch)
+        elif bracket == 0 and paren == 0 and ch in seps:
+            parts.append((delim, "".join(buf)))
+            buf = []
+            delim = ch
+        else:
+            buf.append(ch)
+    parts.append((delim, "".join(buf)))
+
     steps: list[tuple[str, str]] = []
-    for token in tokens:
-        paren = _PAREN_SELECT_RE.search(token)
-        name = token[: paren.start()] if paren is not None else drop_bit_select(token)
+    for leading, token in parts:
+        # Quartus loop/array index ``gen_blk:0:u_sync`` / ``gen_blk:*:u_sync``
+        # / ``u_arr:1`` folds onto the preceding step (#373).
+        if leading == ":" and steps and (token.isdigit() or token == "*"):
+            prev_name, prev_sel = steps[-1]
+            steps[-1] = (prev_name, f"{prev_sel}[{token}]")
+            continue
+        paren_m = _PAREN_SELECT_RE.search(token)
+        name = token[: paren_m.start()] if paren_m is not None else drop_bit_select(token)
         if not name:
             return None
         steps.append((name, token[len(name) :]))
@@ -635,12 +669,20 @@ def _definition_items(
 
 
 class _Linker:
-    def __init__(self, file_irs: list[FileIR], root: Path | None = None) -> None:
+    def __init__(
+        self,
+        file_irs: list[FileIR],
+        root: Path | None = None,
+        hierarchy_separator: str = "/",
+    ) -> None:
         # The build root (the dir relpaths are taken against), so a script's
         # in-tree *absolute* file-ref can be canonicalized onto the relpath
         # keyspace before lookup (#164). None preserves the legacy behavior:
         # an absolute target stays verbatim and resolves to an out-of-tree stub.
         self.root: Path | None = root
+        # Default SDC hierarchy separator from `[sdc] hierarchy_separator` (#373);
+        # overridden per constraint by a file's `set_hierarchy_separator`.
+        self.hierarchy_separator: str = hierarchy_separator or "/"
         self.graph = nx.MultiDiGraph()
         # (kind, name) -> definition node ids, across all files
         self.definitions: defaultdict[tuple[NodeKind, str], list[str]] = defaultdict(list)
@@ -1170,6 +1212,11 @@ class _Linker:
                 out.extend(ids)
         return out
 
+    def _ref_sep(self, ref: UnresolvedRef) -> str:
+        """Effective SDC hierarchy separator for *ref* (#373): the file's
+        ``set_hierarchy_separator`` when set, else ``[sdc] hierarchy_separator``."""
+        return str(ref.attrs.get("hierarchy_separator") or self.hierarchy_separator)
+
     def _resolve_register(self, ref: UnresolvedRef, query: str) -> bool:
         """Resolve a ``set_false_path`` object naming a synthesized register
         (``get_cells a_q_reg``, ``get_pins u0/a_q_reg/D``, ``get_cells
@@ -1186,11 +1233,13 @@ class _Linker:
         whether or not the net exists (one that does not is left unresolved,
         and warned about as before)."""
         role = str(ref.attrs.get("role", ""))
-        net = register_net(query, ref.target_name, role)
+        sep = self._ref_sep(ref)
+        net = register_net(query, ref.target_name, role, sep=sep)
         src = self.node_obj.get(ref.src_id)
         if net is None or src is None or src.attrs.get("set_type") != "false_path":
             return False
-        cell = ref.target_name.split("/")[-1 if query == "cells" else -2]
+        parts = split_sdc_path(ref.target_name, sep)
+        cell = parts[-1 if query == "cells" else -2]
         base = drop_bit_select(cell)
         if self.definitions.get((NodeKind.INSTANCE, cell)) or any(
             _indexes_array(
@@ -1203,7 +1252,7 @@ class _Linker:
         ):
             return False  # an instance (or an instance array's element) of that name
         leaf = net.rsplit("/", 1)[-1]
-        if self._resolve_register_path(ref, query, leaf):
+        if self._resolve_register_path(ref, query, leaf, sep=sep):
             return not (_is_glob(leaf) and query == "cells")
         glob = _is_glob(leaf)
         if glob:
@@ -1216,7 +1265,14 @@ class _Linker:
         assert match is not None  # register_net read it
         if match["dc"]:
             candidates = [t for t in candidates if _is_vector(self.node_obj[t].attrs)]
-        if not candidates and self._resolve_folded_register(ref, query, cell, match):
+        if not candidates and self._resolve_folded_register(ref, query, cell, match, sep=sep):
+            return not (glob and query == "cells")
+        has_non_slash_path = len(parts) > (1 if query == "cells" else 2) and (
+            (sep != "/" and sep in ref.target_name) or ":" in ref.target_name
+        )
+        if has_non_slash_path:
+            # A hierarchical path using a non-`/` separator failed to match any
+            # instance chain; never fall back to bare-leaf edges without `via`.
             return not (glob and query == "cells")
         if len(candidates) == 1:
             confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
@@ -1266,6 +1322,7 @@ class _Linker:
         query: str,
         cell: str,
         match: re.Match[str],
+        sep: str = "/",
     ) -> bool:
         """Resolve a register folded into its instance's flattened name (#373):
         ``u_top_u_sync_q_reg``, ``gen_blk_0__u_sync_q_reg``, ``u_arr_0__q_reg``,
@@ -1276,7 +1333,7 @@ class _Linker:
         stem = match["stem"]
         if "_" not in stem:
             return False
-        parts = ref.target_name.split("/")
+        parts = split_sdc_path(ref.target_name, sep)
         prefix = "/".join(parts[: -1 if query == "cells" else -2])
         pin_suffix = f"/{parts[-1]}" if query == "pins" else ""
         reg_suffix = cell[len(stem) :]
@@ -1338,7 +1395,7 @@ class _Linker:
                         matched_glob = True
                 continue
             cand_steps: list[list[tuple[str, str]]] = []
-            direct = _cell_steps(inst_path) or [(inst_path, "")]
+            direct = _cell_steps(inst_path, sep=sep) or [(inst_path, "")]
             cand_steps.append(direct)
             cand_steps.extend(self._flat_readings(inst_path))
             for steps in cand_steps:
@@ -1364,7 +1421,9 @@ class _Linker:
         self._emit_register_pairs(ref, matched_pairs, matched_glob)
         return True
 
-    def _resolve_register_path(self, ref: UnresolvedRef, query: str, leaf: str) -> bool:
+    def _resolve_register_path(
+        self, ref: UnresolvedRef, query: str, leaf: str, sep: str = "/"
+    ) -> bool:
         """Resolve a register name whose instance path only #343's reading
         of a ``get_cells`` path matches (#350): one with an indexed step
         (``u_arr[1]/q_reg``, ``u_arr[*]/q_reg``), a generate scope
@@ -1378,20 +1437,29 @@ class _Linker:
         (nothing emitted) for a plain instance path, read by name as before
         (#316), and when no chain or signal matches, so the object is read
         and warned about as before."""
-        parts = ref.target_name.split("/")
-        inst_path = "/".join(parts[: -1 if query == "cells" else -2])
-        if not inst_path:
+        parts = split_sdc_path(ref.target_name, sep)
+        cell_part = parts[-1 if query == "cells" else -2]
+        raw_parts = parts[: -1 if query == "cells" else -2]
+        if not raw_parts:
             return False  # no path
-        steps = _cell_steps(inst_path)
+        # Preserve original separator in inst_path so Quartus `gen_blk:0:u_sync`
+        # retains its `:` delimiter for `_cell_steps`.
+        tail_len = len(cell_part) + (len(parts[-1]) + 1 if query == "pins" else 0)
+        inst_path = ref.target_name[: -(tail_len + 1)]
+        if not inst_path:
+            return False
+        steps = _cell_steps(inst_path, sep=sep)
         if steps is None:
             steps = [(inst_path, "")]
+        non_slash = (sep != "/" and sep in ref.target_name) or ":" in inst_path
         if (
-            "." not in inst_path
+            not non_slash
+            and "." not in inst_path
             and not any(selects for _name, selects in steps)
             and all(self._instances_named(name) for name, _selects in steps)
         ):
             return False  # a plain instance path: matched by name (#316)
-        found = self._path_chains(steps) if len(steps) > 1 or steps[0][1] else []
+        found = self._path_chains(steps) if len(steps) > 1 or steps[0][1] or non_slash else []
         if not found:
             found = self._flat_chains(ref, inst_path)  # a flattened name (#351)
         if not found:
@@ -1400,7 +1468,7 @@ class _Linker:
             signals = self._glob_targets(_SIGNAL_KINDS, leaf)
         else:
             signals = [t for kind in _SIGNAL_KINDS for t in self.definitions.get((kind, leaf), ())]
-        match = register_cell(parts[-1 if query == "cells" else -2])
+        match = register_cell(cell_part)
         assert match is not None  # register_net read it
         if match["dc"]:
             signals = [t for t in signals if _is_vector(self.node_obj[t].attrs)]
@@ -2246,14 +2314,17 @@ class _Linker:
         """Resolve a ``get_cells`` object that names an instance by a
         hierarchical path or an element (#343): ``u_top/u_sync``,
         ``u_a/u_b/u_sync`` (``-hierarchical`` too), ``u_arr[1]``,
-        ``u_arr[1]/u_sync``, ``gen_blk[0].u_sync``, ``gen_blk[0]/u_sync``.
+        ``u_arr[1]/u_sync``, ``gen_blk[0].u_sync``, ``gen_blk[0]/u_sync``,
+        Quartus ``gen_blk:0:u_sync``, or a path using ``set_hierarchy_separator``
+        / ``[sdc] hierarchy_separator`` (#373).
         Each instance the path's last step names, whose generate blocks and
         parent instances (by the units they instantiate) match the steps
         above it, gets one edge per matching chain: ``via``, the parent
         instances (outermost first), when there are any, and ``element``
         when a step names only some elements of an array or loop. A path
         that matches nothing emits nothing, as before."""
-        steps = _cell_steps(ref.target_name)
+        sep = self._ref_sep(ref)
+        steps = _cell_steps(ref.target_name, sep=sep)
         found = self._path_chains(steps) if steps is not None else []
         if not found:
             found = self._flat_chains(ref, ref.target_name)  # a flattened name (#351)
@@ -2269,6 +2340,43 @@ class _Linker:
             extra.update(_element_attrs(sels))
             self._emit(ref, inst, confidence, extra=extra or None)
 
+    def _resolve_sep_pin_path(
+        self, ref: UnresolvedRef, kinds: tuple[NodeKind, ...], sep: str
+    ) -> bool:
+        """Resolve a ``get_pins`` / ``get_nets`` object written with a
+        configured non-``/`` hierarchy separator or Quartus ``:`` (#373) by
+        binding the leaf signal/port under the resolved instance chain ``via``."""
+        parts = split_sdc_path(ref.target_name, sep)
+        if len(parts) < 2:
+            return False
+        leaf_raw = parts[-1]
+        inst_path = ref.target_name[: -(len(leaf_raw) + 1)]
+        if not inst_path:
+            return False
+        steps = _cell_steps(inst_path, sep=sep) or [(inst_path, "")]
+        found = self._path_chains(steps)
+        if not found:
+            return False
+        leaf = _pin_leaf(leaf_raw)
+        if _is_glob(leaf):
+            signals = self._glob_targets(kinds, leaf)
+        else:
+            signals = [t for kind in kinds for t in self.definitions.get((kind, leaf), ())]
+        pairs = self._bind_register_chains(found, signals)
+        if not pairs:
+            return False
+        glob = _is_glob(leaf) or _is_glob(inst_path.replace("[*]", ""))
+        confidence = (
+            (CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED)
+            if len(pairs) == 1
+            else CONFIDENCE_AMBIGUOUS
+        )
+        for sig, inst, via, sels in pairs:
+            extra: dict[str, Any] = {"via": [*via, inst]}
+            extra.update(_element_attrs(sels))
+            self._emit(ref, sig, confidence, extra=extra)
+        return True
+
     def _resolve_constrains(self, ref: UnresolvedRef) -> None:
         """Resolve a CONSTRAINS ref (an SDC object query) to design nodes.
 
@@ -2281,7 +2389,13 @@ class _Linker:
         if self._resolve_register(ref, query):
             return
         kinds = _CONSTRAINS_QUERY_KINDS.get(query, _CONSTRAINS_DEFAULT_KINDS)
+        sep = self._ref_sep(ref)
         if query in ("pins", "nets"):
+            if (sep != "/" and sep in ref.target_name) or ":" in ref.target_name:
+                if self._resolve_sep_pin_path(ref, kinds, sep):
+                    return
+                if len(split_sdc_path(ref.target_name, sep)) >= 2:
+                    return
             name = _pin_leaf(ref.target_name)
         elif query == "ports":
             name = _port_name(ref.target_name)
@@ -2590,6 +2704,7 @@ def link_graph(
     warnings: list[str] | None = None,
     root: Path | None = None,
     tops: Iterable[str] = (),
+    hierarchy_separator: str = "/",
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Link per-file IRs into the global knowledge graph (pass 2).
 
@@ -2601,7 +2716,7 @@ def link_graph(
     *tops* are the configured tops, which decide the SDC guards of the
     ``create_clock`` evidence (#295).
     """
-    linker = _Linker(file_irs, root)
+    linker = _Linker(file_irs, root, hierarchy_separator=hierarchy_separator)
     linker.link(file_irs)
     for edge in derive_test_covers(linker.graph):
         # The guarded path, so a derived edge can never reintroduce the
@@ -2648,6 +2763,7 @@ def link_incremental(
     affected_srcs: set[str],
     warnings: list[str] | None = None,
     root: Path | None = None,
+    hierarchy_separator: str = "/",
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Pass-2 link that re-resolves only the dirty closure + its neighborhood (#64).
 
@@ -2674,7 +2790,7 @@ def link_incremental(
     :func:`link_graph` for cases this does not model (VHDL, binds/config,
     enrichment).
     """
-    linker = _Linker([], root)  # initialize the resolution indexes against an empty graph
+    linker = _Linker([], root, hierarchy_separator=hierarchy_separator)  # initialize indexes
     linker.graph = prior_graph  # ...then bind and mutate the prior graph in place
 
     # 1. Drop the changed surface: dirty/removed-file nodes (with their edges),

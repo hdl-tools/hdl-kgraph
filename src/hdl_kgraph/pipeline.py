@@ -325,6 +325,8 @@ def options_hash(base: Path, options: BuildOptions, inputs: _Inputs) -> str:
         "enrich": options.enrich,
         "enrich_backends": sorted(options.enrich_backends),
     }
+    if options.hierarchy_separator != "/":
+        payload["hierarchy_separator"] = options.hierarchy_separator
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -656,7 +658,13 @@ def _link_pass2(
     is threaded to the linker for in-tree absolute file-ref canonicalization (#164).
     """
     if not incremental or dirty_files is None:
-        return link_graph(irs, warnings=report.warnings, root=root, tops=options.top)
+        return link_graph(
+            irs,
+            warnings=report.warnings,
+            root=root,
+            tops=options.top,
+            hierarchy_separator=options.hierarchy_separator,
+        )
     has_vhdl = any(f.language is Language.VHDL for f in (discovered or []))
     has_binds = any(ref.edge_kind is EdgeKind.BINDS for ir in irs for ref in ir.unresolved_refs)
     reason = incremental_link_safe(options.enrich, has_vhdl, has_binds)
@@ -682,7 +690,13 @@ def _link_pass2(
             report.bounded_link = True
             report.affected_srcs = affected
             graph, ref_records = link_incremental_bounded(
-                db_path, irs, dirty_files, affected, warnings=report.warnings, root=root
+                db_path,
+                irs,
+                dirty_files,
+                affected,
+                warnings=report.warnings,
+                root=root,
+                hierarchy_separator=options.hierarchy_separator,
             )
             report.refs_total = len(ref_records)
             report.refs_reresolved = sum(
@@ -697,7 +711,13 @@ def _link_pass2(
             report.incremental_link = True
             report.affected_srcs = affected
             graph, ref_records = link_incremental(
-                irs, prior_graph, dirty_files, affected, warnings=report.warnings, root=root
+                irs,
+                prior_graph,
+                dirty_files,
+                affected,
+                warnings=report.warnings,
+                root=root,
+                hierarchy_separator=options.hierarchy_separator,
             )
             # Re-apply the design-wide SDC create_clock upgrade (#90). Every
             # previously upgraded src was re-resolved above, so this both upgrades
@@ -713,7 +733,13 @@ def _link_pass2(
             )
             return graph, ref_records
     report.incremental_link_skipped = reason
-    return link_graph(irs, warnings=report.warnings, root=root, tops=options.top)
+    return link_graph(
+        irs,
+        warnings=report.warnings,
+        root=root,
+        tops=options.top,
+        hierarchy_separator=options.hierarchy_separator,
+    )
 
 
 def _script_live(
@@ -806,6 +832,8 @@ def _selective_link(
     clean_set: set[str],
     report: BuildReport,
     root: Path | None = None,
+    *,
+    hierarchy_separator: str = "/",
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Bounded re-link for the selective-decode path: decode only the *affected*
     clean units' IRs (the rest were macro-replayed only), then re-resolve the
@@ -856,7 +884,13 @@ def _selective_link(
     report.bounded_link = True
     report.affected_srcs = affected
     graph, ref_records = link_incremental_bounded(
-        db_path, irs, dirty_files, affected, warnings=report.warnings, root=root
+        db_path,
+        irs,
+        dirty_files,
+        affected,
+        warnings=report.warnings,
+        root=root,
+        hierarchy_separator=hierarchy_separator,
     )
     # Telemetry (the #64 scoping invariant). `ref_records` only covers the decoded
     # subset (dirty + affected), so the whole-design total comes from the prior
@@ -1348,7 +1382,14 @@ def _execute(
     if selective:
         assert db_path is not None and dirty_files is not None  # update path only
         graph, ref_records = _selective_link(
-            db_path, irs, dirty_files, discovered, clean_set, report, root=base
+            db_path,
+            irs,
+            dirty_files,
+            discovered,
+            clean_set,
+            report,
+            root=base,
+            hierarchy_separator=options.hierarchy_separator,
         )
     else:
         graph, ref_records = _link_pass2(

@@ -855,6 +855,9 @@ class _SdcScript:
         self.group_guards: dict[int, _Guard] = {}
         #: The line of the ``if`` whose condition is being read (#283).
         self._cond_line = 0
+        #: Active hierarchy separator set by ``set_hierarchy_separator`` in
+        #: this SDC file (#373); ``None`` when never set in this file.
+        self.hierarchy_separator: str | None = None
 
     def _forget(self, name: str) -> None:
         """Forget a variable (and what a condition may have appended to it);
@@ -955,6 +958,14 @@ class _SdcScript:
             self.variables[words[1]] = words[2]
         elif words[0] == "lappend" and len(words) >= 2:
             self._lappend(words)
+        elif words[0] == "set_hierarchy_separator" and len(words) >= 2:
+            raw_sep = words[1]
+            if (raw_sep.startswith("{") and raw_sep.endswith("}")) or (
+                raw_sep.startswith('"') and raw_sep.endswith('"')
+            ):
+                raw_sep = raw_sep[1:-1]
+            if len(raw_sep) == 1 and not raw_sep.isspace():
+                self.hierarchy_separator = raw_sep
         elif words[0] in _SDC_FACT_COMMANDS:
             if (
                 _unevaluated_objects(words)
@@ -1817,6 +1828,7 @@ class SdcParser(_TclConstraintParser):
         used_ids: set[str] = set()
 
         def emit(line: int, words: list[str]) -> None:
+            ref_start = len(ir.unresolved_refs)
             command = words[0]
             if command in ("create_clock", "create_generated_clock"):
                 self._clock(ir, relpath, file_id, used_ids, command, words, line)
@@ -1834,6 +1846,12 @@ class SdcParser(_TclConstraintParser):
             if script.guard:
                 # Read only when the objects the guard names exist (#283).
                 ir.nodes[-1].attrs["guard"] = guard_attr(script.guard)
+            if script.hierarchy_separator is not None:
+                # File-scoped ``set_hierarchy_separator`` (#373): present only
+                # when explicitly set before this command in the same file.
+                ir.nodes[-1].attrs["hierarchy_separator"] = script.hierarchy_separator
+                for ref in ir.unresolved_refs[ref_start:]:
+                    ref.attrs["hierarchy_separator"] = script.hierarchy_separator
 
         text = text.replace("\r\n", "\n")
         script = _SdcScript(emit)

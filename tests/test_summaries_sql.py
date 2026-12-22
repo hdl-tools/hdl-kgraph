@@ -562,6 +562,8 @@ _FIXTURE_SETS = [
     ["sdc_flattened_globs/globs.sv", "sdc_flattened_globs/globs.sdc"],
     # #373.2: registers folded into their instance's flattened name.
     ["sdc_flattened_folded_reg/folded.sv", "sdc_flattened_folded_reg/folded.sdc"],
+    # #373.3: Quartus `:` loop/hierarchy form and `set_hierarchy_separator`.
+    ["sdc_hierarchy_separators/sep.sv", "sdc_hierarchy_separators/sep.sdc"],
 ]
 
 

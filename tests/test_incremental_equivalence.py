@@ -5484,3 +5484,116 @@ def test_incremental_matches_full_flattened_folded_reg(
         == waived_mods
     )
     assert [r["name"] for r in payload.get("unmatched_names", [])] == unmatched
+
+
+# -- #373.3: Quartus `:` and custom hierarchy separators ---------------------
+
+
+def _edit_sep_remove_reset(p: Path) -> None:
+    # Removing `set_hierarchy_separator /` keeps `|` active so `gen_if|u_gi` resolves.
+    _replace(p, "sep.sdc", "set_hierarchy_separator /\n", "")
+
+
+def _edit_sep_rename_utop(p: Path) -> None:
+    # Renaming u_top -> u_top2 breaks both `u_top:u_sync` and `u_top|u_sync|q_reg|D`.
+    _replace(p, "sep.sv", "mid u_top(", "mid u_top2(")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived_mods", "unmatched"),
+    [
+        (
+            _edit_sep_remove_reset,
+            ["gsync@top.gen_blk[0].u_sync", "hsync", "isync", "msync"],
+            [],
+        ),
+        (
+            _edit_sep_rename_utop,
+            ["gsync@top.gen_blk[0].u_sync", "hsync"],
+            ["gen_if|u_gi", "u_top:u_sync", "u_top|u_sync|q_reg|D"],
+        ),
+        (
+            _edit_unrelated,
+            ["gsync@top.gen_blk[0].u_sync", "hsync", "msync"],
+            ["gen_if|u_gi"],
+        ),
+    ],
+    ids=["remove-sep-reset", "rename-utop", "unrelated"],
+)
+def test_incremental_matches_full_hierarchy_separators(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived_mods: list[str],
+    unmatched: list[str],
+) -> None:
+    """#373.3: update == build when editing set_hierarchy_separator or HDL targets."""
+    src = fixtures_dir / "sdc_hierarchy_separators"
+    sv = (src / "sep.sv").read_text()
+    sdc = (src / "sep.sdc").read_text()
+    (tmp_path / "sep.sv").write_text(sv)
+    (tmp_path / "sep.sdc").write_text(sdc)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    (tmp_path / "sep.sv").write_text(sv)
+    (tmp_path / "sep.sdc").write_text(sdc)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(
+            "@".join(
+                [
+                    str(e["reader_id"]).split("::process:")[1].split(".")[0],
+                    *e.get("instances", ()),
+                ]
+            )
+            for e in payload.get("cdc_suppressed", ())
+        )
+        == waived_mods
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == unmatched
+
+
+def test_incremental_matches_full_config_hierarchy_separator(
+    tmp_path: Path,
+    fixtures_dir: Path,
+) -> None:
+    """#373.3: changing [sdc] hierarchy_separator invalidates and re-links cleanly."""
+    src = fixtures_dir / "sdc_hierarchy_separators"
+    shutil.copy(src / "sep.sv", tmp_path / "sep.sv")
+    shutil.copy(src / "clocks.sdc", tmp_path / "clocks.sdc")
+    (tmp_path / "c.sdc").write_text("set_false_path -to [get_cells u_top|u_sync]\n")
+
+    run_build(tmp_path, options=BuildOptions(hierarchy_separator="/"))
+    run_update(
+        tmp_path,
+        options=BuildOptions(bounded_link=_BOUNDED_LINK, hierarchy_separator="|"),
+    )
+    inc_pipe = _clock_summary(tmp_path)
+    run_build(tmp_path, options=BuildOptions(hierarchy_separator="|"))
+    full_pipe = _clock_summary(tmp_path)
+    assert inc_pipe == full_pipe
+    pipe_payload = json.loads(inc_pipe or "{}")
+    assert [
+        str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        for e in pipe_payload.get("cdc_suppressed", ())
+    ] == ["msync"]
+    assert pipe_payload.get("unmatched_names", []) == []
+
+    # Switching back to "/" drops the waiver and re-reports u_top|u_sync.
+    run_update(
+        tmp_path,
+        options=BuildOptions(bounded_link=_BOUNDED_LINK, hierarchy_separator="/"),
+    )
+    inc_slash = _clock_summary(tmp_path)
+    run_build(tmp_path, options=BuildOptions(hierarchy_separator="/"))
+    assert inc_slash == _clock_summary(tmp_path)
+    slash_payload = json.loads(inc_slash or "{}")
+    assert slash_payload.get("cdc_suppressed", ()) == []
+    assert [r["name"] for r in slash_payload.get("unmatched_names", [])] == ["u_top|u_sync"]

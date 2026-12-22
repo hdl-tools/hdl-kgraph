@@ -1565,8 +1565,8 @@ def _sql_sdc_paths(
                 edge = {"query": query, "via": _json(via), "selects": _json(selects)}
                 elements += clocks.register_elements(edge)  # #349
             path = clocks.register_via_pattern(
-                str(pattern or ""), _register_via(query, via), names.name
-            )  # #350
+                str(pattern or ""), _register_via(query, via), names.name, str(query or "")
+            )  # #350, #373
             objects.append((str(dst), str(query or ""), path))
     # The instance objects of the false paths (#329), by name path (#343).
     for src, dst, pattern, via, element, selects in conn.execute(
