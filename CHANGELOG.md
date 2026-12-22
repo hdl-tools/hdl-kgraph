@@ -792,6 +792,16 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`get_cells {u_arr[*]}` and `{gen_blk[*].u_sync}` now expand shared
+  modules per instance path (#366).** `cell_object_path` returned the raw
+  pattern for an instance object with no `via` and no `part`, so a select
+  naming every element (`{u_arr[*]}`) or a generate-scoped name
+  (`{gen_blk[*].u_sync}`) never matched the instance name during #279
+  expansion and stayed `sdc_undecided_false_path` when the module was also
+  instantiated elsewhere. `cell_object_path` now returns the instance name
+  path whenever the pattern is not a plain leaf name or leaf glob matching
+  the target instance. NetworkX and SQL, `update` equals `build`.
+
 - **A lone `set_false_path -to [get_ports <input>]` on a configured top that
   is also a sub-module now warns instead of waiving silently (#365).** When
   a configured `[build] top` is also instantiated by another unit (so its

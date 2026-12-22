@@ -410,7 +410,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `-to [get_cells u_top/u_sync]` waives the crossing into
   `u_top/u_sync`, not the one into `u_a/u_b/u_sync`, because `mid` is
   analysed per instance path (#279). `[*]`, or no index at all, names
-  every element of an instance array or iteration of a generate loop.
+  every element of an instance array or iteration of a generate loop (and
+  still triggers #279 per-instance expansion when the instantiated module is
+  shared with other instances, e.g. `{u_arr[*]}` or `{gen_blk[*].u_sync}`,
+  #366).
   An index that names only some (`u_arr[1]`, `gen_blk[0].u_sync`) names
   that element alone (#349): pass 2 records the element on the edge
   (`selects`), and the analysis expands the array or loop per element,

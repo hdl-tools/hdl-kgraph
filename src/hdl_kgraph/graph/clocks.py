@@ -2448,11 +2448,20 @@ def register_via_pattern(pattern: str, via: tuple[str, ...], name_of: Callable[[
 def cell_object_path(pattern: str, obj: CellObject, name_of: Callable[[str], str]) -> str:
     """The instance-name path an instance object stands for, as
     :func:`object_path` reads it for the expansion (#279): its *pattern*
-    for a leaf name (``u_sync``, ``u_s*``), else the names of its ``via``
-    instances and its own (``u_top/u_sync`` for ``u_top/gen_blk[0].u_sync``
-    or ``u_arr[1]`` -> ``u_arr``, #343)."""
+    for a plain leaf name or leaf glob matching the target's name
+    (``u_sync``, ``u_s*``, ``u_[ab]``), else the names of its ``via``
+    instances and its own (``u_top/u_sync`` for ``u_top/gen_blk[0].u_sync``,
+    ``u_arr`` for ``u_arr[*]`` / ``u_arr[1]``, ``u_sync`` for
+    ``gen_blk[*].u_sync``, #343, #366)."""
     target, via, part = obj
-    if not via and not part:
+    leaf = name_of(step_id(target))
+    if (
+        not via
+        and not part
+        and not any(ch in pattern for ch in "/.")
+        and drop_bit_select(pattern) == pattern
+        and fnmatch.fnmatchcase(leaf, pattern)
+    ):
         return pattern
     return "/".join(name_of(step_id(inst)) for inst in (*via, target))
 

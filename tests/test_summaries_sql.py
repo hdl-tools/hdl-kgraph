@@ -285,6 +285,9 @@ _FIXTURE_SETS = [
     # others), a register under an element, one past the element cap
     # (undecided) and one that names nothing.
     ["sdc_element_expansion/elements.sv", "sdc_element_expansion/elements.sdc"],
+    # #366: {u_arr[*]} and {gen_blk[*].u_sync} expand a shared module per
+    # instance path (#279) instead of staying undecided.
+    ["sdc_array_wildcard/shared.sv", "sdc_array_wildcard/wildcard.sdc"],
     # #340: -through get_cells, the paths through the instance's pins: a
     # comb pass-through, a capture under it (and an RDC), a nested path in a
     # joint command, some paths only (undecided), one on no crossing's path.
