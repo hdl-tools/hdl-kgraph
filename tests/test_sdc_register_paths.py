@@ -119,15 +119,15 @@ def _undecided(line: int = 3) -> str:
         ("-to [get_cells gen_blk.u_sync/q_reg]", [_GEN], []),
         ("-to [get_cells gen_if/u_gi/q_reg]", [_IF], []),
         ("-to [get_cells gen_if.u_gi/q_reg]", [_IF], []),
-        # One element whose output every element shares (.q(qa)): the
-        # element's flop is not told apart (#349): undecided.
-        ("-to [get_cells {u_arr[1]/q_reg}]", [], [_undecided()]),
-        ("-to [get_pins {u_arr[0]/q_reg/D}]", [], [_undecided()]),
-        ("-to [get_cells {u_m[1]/u_sync/q_reg}]", [], [_undecided()]),
+        # One element whose output slices per array element (.q(qa) / .q(qm)
+        # on [1:0] arrays, #369): that element's flop is waived.
+        ("-to [get_cells {u_arr[1]/q_reg}]", [f"{_ARR}@top.u_arr[1]"], []),
+        ("-to [get_pins {u_arr[0]/q_reg/D}]", [f"{_ARR}@top.u_arr[0]"], []),
+        ("-to [get_cells {u_m[1]/u_sync/q_reg}]", ["msync@top.u_m[1].u_sync"], []),
         # One iteration whose output is its own (.q(qg[i])): that
         # iteration's flop is waived (#349; undecided before).
         ("-to [get_cells {gen_blk[0].u_sync/q_reg}]", [f"{_GEN}@top.gen_blk[0].u_sync"], []),
-        ("-to [get_cells {gen_blk[1]/u_sync/q_reg}]", [f"{_GEN}@top.gen_blk[1].u_sync"], []),
+        ("-to [get_cells {gen_blk[1].u_sync/q_reg}]", [f"{_GEN}@top.gen_blk[1].u_sync"], []),
         # Options that do not meet: silent.
         ("-from [get_clocks cb] -to [get_cells {u_arr[*]/q_reg}]", [], []),
         # Boundaries: a path or register that names nothing, as before.
@@ -183,8 +183,9 @@ def test_register_paths(
 
 
 def test_unmatched_entries(tmp_path: Path, fixtures_dir: Path) -> None:
-    """An element register is undecided, not "matches no net"; a path to no
-    instance is a ``set_false_path`` entry as before."""
+    """An element register whose array port slices per element (#369) is
+    matched (no unmatched entry); a path to no instance is a
+    ``set_false_path`` entry as before."""
     sdc = (
         "set_false_path -to [get_cells {u_arr[1]/q_reg}]\n"
         "set_false_path -to [get_cells {u_x[*]/q_reg}]\n"
@@ -192,21 +193,15 @@ def test_unmatched_entries(tmp_path: Path, fixtures_dir: Path) -> None:
     payload, _w, _g = _built(tmp_path, fixtures_dir, sdc)
     assert payload["unmatched_names"] == [
         {"source": "set_false_path", "name": "u_x[*]/q_reg", "file": "c.sdc", "line": 4},
-        {
-            "source": "sdc_undecided_false_path",
-            "name": "u_arr[1]/q_reg",
-            "file": "c.sdc",
-            "line": 3,
-        },
     ]
 
 
 def test_paths_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     """paths.sdc (a parity fixture)."""
     payload, warnings, _g = _built(tmp_path, fixtures_dir, "", "paths.sdc")
-    assert _waived(payload) == [_GEN, _IF, _ARR]
-    assert _listed(payload) == [_M_SPLIT, _TOP]
-    assert warnings == [_no_net("u_nope[*]/q_reg", 7), _undecided(4)]
+    assert _waived(payload) == [_GEN, _IF, "msync@top.u_m[1].u_sync", _ARR]
+    assert _listed(payload) == ["msync@top.u_m[0].u_sync", _TOP]
+    assert warnings == [_no_net("u_nope[*]/q_reg", 7)]
 
 
 def _register_edges(graph: Any) -> dict[str, list[tuple[str, dict[str, Any], float]]]:

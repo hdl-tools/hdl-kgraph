@@ -4480,23 +4480,23 @@ def _edit_register_paths_retarget(p: Path) -> None:
     [
         (
             _edit_register_paths_rename_array,
-            ["gsync", "isync"],
-            ["u_arr[*]/q_reg", "u_nope[*]/q_reg", "u_m[1]/u_sync/q_reg"],
+            ["gsync", "isync", "msync"],
+            ["u_arr[*]/q_reg", "u_nope[*]/q_reg"],
         ),
         (
             _edit_register_paths_rename_block,
-            ["isync", "sync"],
-            ["gen_blk[*].u_sync/q_reg", "u_nope[*]/q_reg", "u_m[1]/u_sync/q_reg"],
+            ["isync", "msync", "sync"],
+            ["gen_blk[*].u_sync/q_reg", "u_nope[*]/q_reg"],
         ),
         (
             _edit_register_paths_retarget,
-            ["gsync", "isync"],
-            ["u_nope[*]/q_reg", "u_arr[1]/q_reg", "u_m[1]/u_sync/q_reg"],
+            ["gsync", "isync", "msync", "sync"],
+            ["u_nope[*]/q_reg"],
         ),
         (
             _edit_unrelated,
-            ["gsync", "isync", "sync"],
-            ["u_nope[*]/q_reg", "u_m[1]/u_sync/q_reg"],
+            ["gsync", "isync", "msync", "sync"],
+            ["u_nope[*]/q_reg"],
         ),
     ],
     ids=["rename-array", "rename-block", "retarget", "unrelated"],
