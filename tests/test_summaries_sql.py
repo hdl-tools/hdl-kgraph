@@ -280,11 +280,15 @@ _FIXTURE_SETS = [
     # name, and a name two readings match (named by neither).
     ["sdc_flattened_names/flat.sv", "sdc_flattened_names/flat.sdc"],
     # #349: one element of an array or iteration of a loop, analysed per
-    # element: an array of constant size and a loop with literal bounds
-    # (every element), a loop bounded by a parameter (the iteration and the
-    # others), a register under an element, one past the element cap
-    # (undecided) and one that names nothing.
+    # element: an array of constant size and a loop with literal or
+    # parameter-resolved bounds (every element), a register under an element,
+    # one past the element cap (undecided) and one that names nothing.
     ["sdc_element_expansion/elements.sv", "sdc_element_expansion/elements.sdc"],
+    # #370: parameter, localparam, generic and instantiation-override bounds
+    # for generate loops and instance arrays (SV and VHDL), plus unknown
+    # bounds staying undecided.
+    ["sdc_param_bounds/params.sv", "sdc_param_bounds/params.sdc"],
+    ["sdc_param_bounds/vparams.vhd", "sdc_param_bounds/vparams.sdc"],
     # #340: -through get_cells, the paths through the instance's pins: a
     # comb pass-through, a capture under it (and an RDC), a nested path in a
     # joint command, some paths only (undecided), one on no crossing's path.

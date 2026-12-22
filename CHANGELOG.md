@@ -11,6 +11,18 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Parameter-resolved generate-loop and array bounds for SDC false paths (#370).**
+  Pass 1 now records non-literal generate-loop bound expressions (`loop_exprs`)
+  and SV `#(...)` / VHDL `generic map (...)` parameter overrides
+  (`param_overrides`) as optional attrs on `INSTANCE` nodes (no schema or IR
+  codec bump). Pass 2 evaluates constant integer expressions over parameters,
+  localparams, generics and instantiation overrides so per-element false paths
+  on parameter-bounded loops and parameter-sized instance arrays expand to
+  their concrete elements and reject out-of-range indexes. Loops and arrays
+  whose bounds still cannot be evaluated (unknown parameter or conflicting
+  overrides) are no longer expanded into a synthetic `[others]` copy and stay
+  undecided rather than waiving a phantom element.
+
 - **Docs: SDC/XDC support at a glance, and what `update` re-evaluates.**
   `docs/usage/analyses.md` opens with a summary of the SDC/XDC commands
   and forms CDC and RDC read, the effect of each (suppress,

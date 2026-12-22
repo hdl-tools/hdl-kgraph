@@ -93,6 +93,12 @@ from hdl_kgraph.graph.clocks import (
     register_cell,
     register_net,
 )
+from hdl_kgraph.graph.const_expr import (
+    eval_const_int,
+    eval_loop_range,
+    parse_array_dims,
+    split_array_dims,
+)
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef, within_root
@@ -274,48 +280,56 @@ def _is_vector(attrs: Mapping[str, Any]) -> bool:
     return bool(_VECTOR_TYPE_RE.search(str(attrs.get("type_text") or "")))
 
 
-_DIM_RE = re.compile(r"\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]")
 _SELECT_RE = re.compile(r"\[\s*(\d+|\*)\s*\]")
 
 
-def _indexes_array(dims: object, selects: str) -> bool:
+def _indexes_array(
+    dims: object,
+    selects: str,
+    array_ranges: list[tuple[int, int] | None] | None = None,
+) -> bool:
     """Whether the bit selects *selects* of a cell name (``[0]``, ``[1][*]``)
     index an element of an instance array with the dimensions *dims*
-    (``[3:0]``, ``[4]``, the INSTANCE ``array`` attr, #328): one select per
-    dimension, each in range (``*``: any). Not an array: False. A dimension
-    that is not a plain number (a parameter) may hold any index."""
+    (``[3:0]``, ``[4]``, the INSTANCE ``array`` attr, #328, #370): one select
+    per dimension, each in range (``*``: any). Not an array: False. When
+    *array_ranges* is given (resolved from parameters), each known dimension
+    is checked against its range; an unknown dimension allows any index."""
     if not dims or not selects:
         return False
     dim_text = str(dims)
     found = _SELECT_RE.findall(selects)
     if "".join(f"[{s}]" for s in found) != selects.replace(" ", ""):
         return False
-    numeric = [m.groups() for m in _DIM_RE.finditer(dim_text)]
-    if "".join(m.group(0) for m in _DIM_RE.finditer(dim_text)) != dim_text:
-        return len(found) == dim_text.count("[")  # a parameter: any index
-    if len(found) != len(numeric):
+    ranges = array_ranges if array_ranges is not None else parse_array_dims(dim_text)
+    if ranges is None:
         return False
-    for select, (lo, hi) in zip(found, numeric, strict=True):
-        if select == "*":
+    if len(found) != len(ranges):
+        return False
+    for select, rng in zip(found, ranges, strict=True):
+        if select == "*" or rng is None:
             continue
-        a, b = (0, int(lo) - 1) if hi is None else sorted((int(lo), int(hi)))
-        if not a <= int(select) <= b:
+        if not rng[0] <= int(select) <= rng[1]:
             return False
     return True
 
 
-def _part_of_array(dims: object, selects: str) -> bool:
+def _part_of_array(
+    dims: object,
+    selects: str,
+    array_ranges: list[tuple[int, int] | None] | None = None,
+) -> bool:
     """Whether the bit selects *selects* that index the instance array with
     dimensions *dims* (:func:`_indexes_array`) name only some of its
     elements: a select other than ``*`` on a dimension of more than one
-    element, or of a size that is a parameter."""
+    element, or of an unknown size (#370)."""
     found = _SELECT_RE.findall(selects)
-    dim_text = str(dims)
-    numeric = [m.groups() for m in _DIM_RE.finditer(dim_text)]
-    if "".join(m.group(0) for m in _DIM_RE.finditer(dim_text)) != dim_text:
+    ranges = array_ranges if array_ranges is not None else parse_array_dims(dims)
+    if ranges is None or len(ranges) != len(found):
         return any(s != "*" for s in found)
-    sizes = [int(lo) if hi is None else abs(int(lo) - int(hi)) + 1 for lo, hi in numeric]
-    return any(s != "*" and size > 1 for s, size in zip(found, sizes, strict=True))
+    return any(
+        s != "*" and (rng is None or rng[1] - rng[0] + 1 > 1)
+        for s, rng in zip(found, ranges, strict=True)
+    )
 
 
 #: A ``get_cells`` path's separators (#343): ``/`` between instances, ``.``
@@ -352,11 +366,11 @@ MAX_FLAT_LISTED = 3
 #: loops outermost first, then the array dimensions; ``*`` for one not
 #: named), *label* how it reads (``gen_blk[0].u_sync``, ``u_arr[1]``),
 #: *ranges* the ``(low, high)`` index range of each index of the key when
-#: they are all known (the loops' from the INSTANCE ``loop_ranges`` attr,
-#: an array's constant dimensions), else empty. Recorded on the CONSTRAINS
-#: edge as its ``selects`` attr, one ``[key, label, [[low, high], ...]]``
-#: per instance of the chain (``None`` for an instance whose elements the
-#: path names all).
+#: they are all known (the loops' from the INSTANCE ``loop_ranges`` /
+#: resolved ``loop_exprs``, an array's constant or resolved dimensions), else
+#: empty. Recorded on the CONSTRAINS edge as its ``selects`` attr, one
+#: ``[key, label, [[low, high], ...]]`` per instance of the chain (``None``
+#: for an instance whose elements the path names all).
 _Select = tuple[str, str, tuple[tuple[int, int], ...]]
 _Selects = tuple["_Select | None", ...]
 
@@ -367,28 +381,29 @@ def _element_select(
     selects: str,
     loops: list[str],
     blocks: list[str],
-    bounds: list[Any] | None,
+    bounds: list[tuple[int, int]] | None,
+    array_ranges: list[tuple[int, int] | None] | None = None,
 ) -> _Select:
     """The :data:`_Select` of an instance *name* with array dimensions
     *dims* that a path names with *selects*, inside generate blocks named
-    *blocks* with loop indexes *loops* (both innermost first) whose literal
-    ranges are *bounds* (outermost first; ``None`` when one is not known,
-    the INSTANCE ``loop_ranges`` attr)."""
-    dim_text = str(dims or "")
-    rank = dim_text.count("[")
+    *blocks* with loop indexes *loops* (both innermost first) whose resolved
+    ranges are *bounds* (outermost first; ``None`` when any loop bound is
+    unknown) and whose resolved array dimensions are *array_ranges*."""
+    parts = split_array_dims(dims) or []
+    rank = len(parts)
     found = _SELECT_RE.findall(selects) if selects else ["*"] * rank
     key = "".join(f"[{i}]" for i in [*reversed(loops), *found])
     label = ".".join([*reversed(blocks), name + "".join(f"[{i}]" for i in found)])
     ranges: tuple[tuple[int, int], ...] = ()
-    numeric = [m.groups() for m in _DIM_RE.finditer(dim_text)]
-    literal = "".join(m.group(0) for m in _DIM_RE.finditer(dim_text)) == dim_text
-    if bounds is not None and literal:
+    resolved_arr = array_ranges if array_ranges is not None else (parse_array_dims(dims) or [])
+    if (
+        bounds is not None
+        and len(resolved_arr) == rank
+        and all(r is not None for r in resolved_arr)
+    ):
         ranges = (
             *((int(lo), int(hi)) for lo, hi in bounds),
-            *(
-                (0, int(lo) - 1) if hi is None else (min(int(lo), int(hi)), max(int(lo), int(hi)))
-                for lo, hi in numeric
-            ),
+            *((int(r[0]), int(r[1])) for r in resolved_arr if r is not None),
         )
     return key, label, ranges
 
@@ -630,6 +645,11 @@ class _Linker:
         self._step_names: dict[str, str] | None = None
         # The flattened cell names already warned about as ambiguous (#351).
         self._flat_warned: set[tuple[str, str]] = set()
+        # Unit parameter environments and target -> instance index, built lazily
+        # for resolving parameter-bounded loops and arrays (#370).
+        self._param_envs: dict[str, dict[str, int]] = {}
+        self._insts_by_target: dict[str, list[str]] | None = None
+        self._param_visiting: set[str] = set()
         # One record per pass-2 ref, keyed by owning unit, for the ref_index.
         self.ref_records: list[RefRecord] = []
 
@@ -1145,7 +1165,11 @@ class _Linker:
         cell = ref.target_name.split("/")[-1 if query == "cells" else -2]
         base = drop_bit_select(cell)
         if self.definitions.get((NodeKind.INSTANCE, cell)) or any(
-            _indexes_array(self.node_obj[i].attrs.get("array"), cell[len(base) :])
+            _indexes_array(
+                self.node_obj[i].attrs.get("array"),
+                cell[len(base) :],
+                self._array_ranges_of(i),
+            )
             for i in self.definitions.get((NodeKind.INSTANCE, base), ())
             if base != cell
         ):
@@ -1252,6 +1276,207 @@ class _Linker:
             name = str(unit.attrs.get("of_entity") or "")
         return name, unit.language is Language.VHDL
 
+    def _unit_params(self, unit_id: str) -> list[Node]:
+        """PARAMETER nodes declared in *unit_id* (and in its entity for a VHDL
+        architecture, #370)."""
+        params = [c for c in self.children.get(unit_id, ()) if c.kind is NodeKind.PARAMETER]
+        unit = self.node_obj.get(unit_id)
+        if unit is not None and unit.kind is NodeKind.ARCHITECTURE:
+            ent_name = str(unit.attrs.get("of_entity") or "")
+            if ent_name:
+                for ent_id in self.definitions_ci.get((NodeKind.ENTITY, ent_name.lower()), ()):
+                    params.extend(
+                        c for c in self.children.get(ent_id, ()) if c.kind is NodeKind.PARAMETER
+                    )
+        return params
+
+    def _instances_of_unit(self, unit_name: str, vhdl: bool) -> list[str]:
+        """All INSTANCE node ids whose ``target`` names *unit_name* (#370)."""
+        if self._insts_by_target is None:
+            by_target: dict[str, list[str]] = defaultdict(list)
+            for _key, ids in _definition_items(self.definitions, {NodeKind.INSTANCE}):
+                for inst_id in ids:
+                    node = self.node_obj.get(inst_id)
+                    if node is None:
+                        continue
+                    tgt = str(node.attrs.get("target") or "")
+                    if tgt:
+                        by_target[tgt].append(inst_id)
+                        low = tgt.lower()
+                        if low != tgt:
+                            by_target[low].append(inst_id)
+            self._insts_by_target = by_target
+        if vhdl:
+            return self._insts_by_target.get(unit_name.lower(), [])
+        return self._insts_by_target.get(unit_name, [])
+
+    def _eval_overrides(
+        self,
+        inst_id: str,
+        target_params: list[Node],
+        caller_env: Mapping[str, int],
+        vhdl: bool,
+    ) -> dict[str, int | None]:
+        """Evaluate *inst_id*'s ``param_overrides`` in *caller_env* against
+        *target_params* (#370): ``param_key -> int`` when constant, or ``None``
+        when explicitly overridden to an unknown expression."""
+        raw = self.node_obj[inst_id].attrs.get("param_overrides") or ()
+        if not raw:
+            return {}
+        by_pos = {
+            int(p.attrs["index"]): (p.name.lower() if vhdl else p.name)
+            for p in target_params
+            if isinstance(p.attrs.get("index"), int) and not p.attrs.get("is_localparam")
+        }
+        out: dict[str, int | None] = {}
+        pos = 0
+        for entry in raw:
+            if not isinstance(entry, list) or len(entry) != 2:
+                continue
+            pname, expr = entry[0], str(entry[1])
+            if pname is None:
+                key = by_pos.get(pos)
+                pos += 1
+            else:
+                key = str(pname).lower() if vhdl else str(pname)
+            if key is not None:
+                out[key] = eval_const_int(expr, caller_env, ci=vhdl)
+        return out
+
+    def _unit_param_env(
+        self,
+        unit_id: str,
+        overrides: Mapping[str, int | None] | None = None,
+    ) -> dict[str, int]:
+        """Constant integer values of *unit_id*'s parameters and localparams
+        (#370), applying *overrides* when given or unanimous instantiation
+        overrides otherwise."""
+        if overrides is None and unit_id in self._param_envs:
+            return self._param_envs[unit_id]
+        if unit_id in self._param_visiting:
+            return {}
+        unit = self.node_obj.get(unit_id)
+        if unit is None:
+            return {}
+        vhdl = unit.language is Language.VHDL
+        params = self._unit_params(unit_id)
+        if not params:
+            if overrides is None:
+                self._param_envs[unit_id] = {}
+            return {}
+        self._param_visiting.add(unit_id)
+        try:
+            eff_overrides: dict[str, int | None] = {}
+            if overrides is not None:
+                eff_overrides.update(overrides)
+            else:
+                uname = (
+                    str(unit.attrs.get("of_entity") or "")
+                    if unit.kind is NodeKind.ARCHITECTURE
+                    else unit.name
+                )
+                insts = self._instances_of_unit(uname, vhdl) if uname else []
+                if insts:
+                    per_param: dict[str, list[int | None]] = defaultdict(list)
+                    has_non_override: set[str] = set()
+                    for inst in insts:
+                        parent_unit = self._enclosing_unit_id(inst)
+                        caller_env = (
+                            self._unit_param_env(parent_unit) if parent_unit is not None else {}
+                        )
+                        ov = self._eval_overrides(inst, params, caller_env, vhdl)
+                        for p in params:
+                            if p.attrs.get("is_localparam"):
+                                continue
+                            key = p.name.lower() if vhdl else p.name
+                            if key in ov:
+                                per_param[key].append(ov[key])
+                            else:
+                                has_non_override.add(key)
+                    for key, vals in per_param.items():
+                        if key in has_non_override:
+                            # Some instances override this parameter, others use default.
+                            eff_overrides[key] = None
+                        elif len(set(vals)) == 1:
+                            eff_overrides[key] = vals[0]
+                        else:
+                            eff_overrides[key] = None
+            env: dict[str, int] = {k: v for k, v in eff_overrides.items() if v is not None}
+            blocked = {k for k, v in eff_overrides.items() if v is None}
+            for _ in range(len(params) + 1):
+                changed = False
+                for p in params:
+                    key = p.name.lower() if vhdl else p.name
+                    if key in env or key in blocked:
+                        continue
+                    default = p.attrs.get("default")
+                    if default is None:
+                        continue
+                    val = eval_const_int(str(default), env, ci=vhdl)
+                    if val is not None:
+                        env[key] = val
+                        changed = True
+                if not changed:
+                    break
+            if overrides is None:
+                self._param_envs[unit_id] = env
+            return env
+        finally:
+            self._param_visiting.discard(unit_id)
+
+    def _chain_env(self, unit_id: str | None, via: tuple[str, ...]) -> dict[str, int]:
+        """Constant integer parameter environment of *unit_id* when reached
+        through the parent instance chain *via* (outermost first, #370)."""
+        if unit_id is None:
+            return {}
+        if not via:
+            return self._unit_param_env(unit_id)
+        top_unit = self._enclosing_unit_id(via[0])
+        env = self._unit_param_env(top_unit) if top_unit is not None else {}
+        for idx, parent_inst in enumerate(via):
+            next_unit = self._enclosing_unit_id(via[idx + 1]) if idx + 1 < len(via) else unit_id
+            if next_unit is None:
+                return {}
+            target_node = self.node_obj.get(next_unit)
+            if target_node is None:
+                return {}
+            vhdl = target_node.language is Language.VHDL
+            ov = self._eval_overrides(parent_inst, self._unit_params(next_unit), env, vhdl)
+            env = self._unit_param_env(next_unit, overrides=ov)
+        return env
+
+    def _array_ranges_of(
+        self, inst_id: str, env: Mapping[str, int] | None = None
+    ) -> list[tuple[int, int] | None] | None:
+        """Resolved array dimensions of INSTANCE *inst_id* (#370)."""
+        node = self.node_obj[inst_id]
+        dims = node.attrs.get("array")
+        if not dims:
+            return None
+        vhdl = node.language is Language.VHDL
+        if env is None:
+            unit_id = self._enclosing_unit_id(inst_id)
+            env = self._unit_param_env(unit_id) if unit_id is not None else {}
+        return parse_array_dims(dims, env, ci=vhdl)
+
+    def _resolve_loop_bounds(
+        self, node: Node, loop_count: int, env: Mapping[str, int], vhdl: bool
+    ) -> list[tuple[int, int] | None]:
+        """Resolved ``(lo, hi)`` bounds (outermost first) for the enclosing
+        generate ``for`` loops of *node*, combining literal ``loop_ranges``
+        with parameter-evaluated ``loop_exprs`` (#370)."""
+        lit = list(node.attrs.get("loop_ranges") or ())
+        exprs = list(node.attrs.get("loop_exprs") or ())
+        out: list[tuple[int, int] | None] = []
+        for idx in range(loop_count):
+            bound: tuple[int, int] | None = None
+            if idx < len(lit) and lit[idx] is not None:
+                bound = (int(lit[idx][0]), int(lit[idx][1]))
+            elif idx < len(exprs) and exprs[idx] is not None:
+                bound = eval_loop_range(exprs[idx], env, ci=vhdl)
+            out.append(bound)
+        return out
+
     def _cell_chains(
         self, inst_id: str, steps: list[tuple[str, str]], k: int
     ) -> list[tuple[tuple[str, ...], _Selects]]:
@@ -1269,18 +1494,17 @@ class _Linker:
         node = self.node_obj[inst_id]
         _name, selects = steps[k]
         dims = node.attrs.get("array")
-        part = False
-        if selects:
-            if not _indexes_array(dims, selects):
-                return []
-            part = _part_of_array(dims, selects)
+        if selects and not _indexes_array(dims, selects):
+            return []
+        unit_id = self._enclosing_unit_id(inst_id)
         unit, vhdl = self._unit_name(inst_id)
         # VHDL (#352): labels are lowercased in pass 1 and match in any case,
         # and a loop index may be written gen_blk(0).
         loop_select = _VHDL_LOOP_SELECT_RE if vhdl else _LOOP_SELECT_RE
         blocks: list[str] = []  # the blocks' labels, innermost first (#349)
         loops: list[str] = []  # the loop indexes named, innermost first
-        bounds = list(node.attrs.get("loop_ranges") or ())  # outermost first
+        lit_bounds = list(node.attrs.get("loop_ranges") or ())  # outermost first
+        loop_part = False
         j = k - 1
         for scope in reversed(node.attrs.get("generate") or ()):
             if j < 0:
@@ -1299,10 +1523,10 @@ class _Linker:
                 if block_selects and index is None:
                     return []
                 at = (index.group(1) or index.group(index.lastindex or 1)) if index else "*"
-                bound = bounds[-1 - len(loops)] if len(bounds) > len(loops) else None
+                bound = lit_bounds[-1 - len(loops)] if len(lit_bounds) > len(loops) else None
                 if bound and at != "*" and not int(bound[0]) <= int(at) <= int(bound[1]):
                     return []  # past the loop's literal bounds (#349)
-                part = part or at != "*"
+                loop_part = loop_part or at != "*"
                 loops.append(at)
                 blocks.append(f"{label or block}[{at}]")
             else:
@@ -1310,24 +1534,51 @@ class _Linker:
                     return []
                 blocks.append(label or block)
             j -= 1
-        if part:
-            known = len(bounds) == len(loops) and all(bounds)
-            mine = _element_select(
-                node.name, dims, selects, loops, blocks, bounds if known else None
-            )
-        else:
-            mine = None
+        candidates: list[tuple[tuple[str, ...], _Selects]] = []
         if j < 0:
-            return [((), (mine,))]
+            candidates.append(((), ()))
+        else:
+            for parent in self._instances_named(steps[j][0]):
+                target = str(self.node_obj[parent].attrs.get("target", ""))
+                if not unit or (target != unit and not (vhdl and target.lower() == unit.lower())):
+                    continue
+                for via, above in self._cell_chains(parent, steps, j):
+                    candidates.append(((*via, parent), above))
+                    if len(candidates) >= MAX_CELL_PATHS:
+                        break
+                if len(candidates) >= MAX_CELL_PATHS:
+                    break
         out: list[tuple[tuple[str, ...], _Selects]] = []
-        for parent in self._instances_named(steps[j][0]):
-            target = str(self.node_obj[parent].attrs.get("target", ""))
-            if not unit or (target != unit and not (vhdl and target.lower() == unit.lower())):
+        for via, above in candidates:
+            env = self._chain_env(unit_id, via)
+            array_ranges = parse_array_dims(dims, env, ci=vhdl) if dims else None
+            if selects and not _indexes_array(dims, selects, array_ranges):
                 continue
-            for via, above in self._cell_chains(parent, steps, j):
-                out.append(((*via, parent), (*above, mine)))
-                if len(out) >= MAX_CELL_PATHS:
-                    return out
+            part = loop_part or (_part_of_array(dims, selects, array_ranges) if selects else False)
+            resolved_bounds = self._resolve_loop_bounds(node, len(loops), env, vhdl)
+            in_range = True
+            for idx, at in enumerate(loops):
+                rb = resolved_bounds[-1 - idx]
+                if rb is not None and at != "*" and not rb[0] <= int(at) <= rb[1]:
+                    in_range = False
+                    break
+            if not in_range:
+                continue
+            if part:
+                concrete_bounds: list[tuple[int, int]] | None = (
+                    [b for b in resolved_bounds if b is not None]
+                    if len(resolved_bounds) == len(loops)
+                    and all(b is not None for b in resolved_bounds)
+                    else None
+                )
+                mine: _Select | None = _element_select(
+                    node.name, dims, selects, loops, blocks, concrete_bounds, array_ranges
+                )
+            else:
+                mine = None
+            out.append((via, (*above, mine)))
+            if len(out) >= MAX_CELL_PATHS:
+                return out
         return out
 
     def _path_chains(
