@@ -830,6 +830,41 @@ the major version, and schema changes ship with a migration.
   matches no net with a warning, and an unevaluable condition stays undecided.
   NetworkX and SQL, `update` equals `build`.
 
+- **SDC register, pin and net paths into a module already expanded by #180
+  from another parent now expand along their own parent (#367).**
+  `sdc_expansion_roots` previously skipped every target net already owned by
+  #180's `InstanceContexts`, so when a shared leaf (such as `sync`) was
+  expanded under one parent (`other`) on two clocks while also instantiated
+  under another parent (`mid`) on one clock, paths like
+  `get_cells u_top/u_sync/q_reg`, `get_pins u_top/u_sync/q_reg/D`, and
+  `get_pins u_top/u_sync/d` matched no net. `sdc_expansion_roots` now checks
+  whether any root needed by the path is not yet fully expanded in `ctx` and
+  merges those roots into the expansion. NetworkX and SQL, `update` equals
+  `build`.
+
+- **`get_cells {u_arr[*]}` and `{gen_blk[*].u_sync}` now expand shared
+  modules per instance path (#366).** `cell_object_path` returned the raw
+  pattern for an instance object with no `via` and no `part`, so a select
+  naming every element (`{u_arr[*]}`) or a generate-scoped name
+  (`{gen_blk[*].u_sync}`) never matched the instance name during #279
+  expansion and stayed `sdc_undecided_false_path` when the module was also
+  instantiated elsewhere. `cell_object_path` now returns the instance name
+  path whenever the pattern is not a plain leaf name or leaf glob matching
+  the target instance. NetworkX and SQL, `update` equals `build`.
+
+- **A lone `set_false_path -to [get_ports <input>]` on a configured top that
+  is also a sub-module now warns instead of waiving silently (#365).** When
+  a configured `[build] top` is also instantiated by another unit (so its
+  input port carries a crossing), a lone `-to [get_ports d]` keeps the
+  #271 / #294 net reading and still waives the crossings on `d`'s net, but
+  is no longer silent: the build emits a warning (`matches an input port of
+  configured top <name>, which is also a sub-module; it is read as its net,
+  waiving crossings on it`), records a `sdc_port_direction` entry in
+  `unmatched_names` with `role: "to"`, `applied: true` and `declared_in`,
+  and prints a dedicated note in `query cdc` / `query rdc`. Joint forms
+  keep the #342 drop; configured tops that nothing instantiates are
+  unaffected. CDC and RDC, NetworkX and SQL, `update` equals `build`.
+
 - **A lone dropped `get_ports` match no longer drops a same-name `get_nets`
   object in the same `[list ...]` (#368).** When a single-option
   `set_false_path -from` or `-through` dropped a top-level output port

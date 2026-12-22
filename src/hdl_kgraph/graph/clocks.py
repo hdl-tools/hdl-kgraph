@@ -1245,23 +1245,30 @@ def sdc_expansion_roots(
     once for several instances in one elaboration, some named by the path
     and some not, has no such copy (:class:`SdcObjects` applies nothing):
     expand it per instance path, reusing the #180 machinery, so each
-    instance gets its own copy and its own constraint. Nets already expanded
-    (*ctx*) are left to :class:`SdcObjects`. Shared by the NetworkX and SQL
-    paths; the hierarchy is only read for objects with a path.
+    instance gets its own copy and its own constraint. When *target* is
+    already owned by *ctx* (#180 expanded it under another parent, #367),
+    any root that *ctx* does not already expand without a remaining real
+    copy is still returned so both expansions run together. Shared by the
+    NetworkX and SQL paths; the hierarchy is only read for objects with a
+    path.
     """
     chains = _SdcChains(lambda: hierarchy, sdc.name_of)
     roots: set[str] = set()
     for target, query, pattern in sorted(set(sdc.objects)):
         path = object_path(query, pattern)
-        if not path or (ctx is not None and target in ctx.owner):
+        if not path:
             continue
+        found: set[str] = set()
         if query == INSTANCE_QUERY:
             # An instance object (#329) names the instances of the modules it
             # instantiates: those are told apart.
             for unit in hierarchy.targets([target]).get(target, []):
-                roots |= chains.expansion_roots(target, path, unit)
+                found |= chains.expansion_roots(target, path, unit)
         else:
-            roots |= chains.expansion_roots(target, path)
+            found |= chains.expansion_roots(target, path)
+        if ctx is not None and target in ctx.owner:
+            found = {r for r in found if r not in ctx.paths or r in ctx.real}
+        roots |= found
     return sorted(roots)
 
 
@@ -2455,11 +2462,20 @@ def register_via_pattern(pattern: str, via: tuple[str, ...], name_of: Callable[[
 def cell_object_path(pattern: str, obj: CellObject, name_of: Callable[[str], str]) -> str:
     """The instance-name path an instance object stands for, as
     :func:`object_path` reads it for the expansion (#279): its *pattern*
-    for a leaf name (``u_sync``, ``u_s*``), else the names of its ``via``
-    instances and its own (``u_top/u_sync`` for ``u_top/gen_blk[0].u_sync``
-    or ``u_arr[1]`` -> ``u_arr``, #343)."""
+    for a plain leaf name or leaf glob matching the target's name
+    (``u_sync``, ``u_s*``, ``u_[ab]``), else the names of its ``via``
+    instances and its own (``u_top/u_sync`` for ``u_top/gen_blk[0].u_sync``,
+    ``u_arr`` for ``u_arr[*]`` / ``u_arr[1]``, ``u_sync`` for
+    ``gen_blk[*].u_sync``, #343, #366)."""
     target, via, part = obj
-    if not via and not part:
+    leaf = name_of(step_id(target))
+    if (
+        not via
+        and not part
+        and not any(ch in pattern for ch in "/.")
+        and drop_bit_select(pattern) == pattern
+        and fnmatch.fnmatchcase(leaf, pattern)
+    ):
         return pattern
     return "/".join(name_of(step_id(inst)) for inst in (*via, target))
 
@@ -3616,14 +3632,22 @@ def misdirected_port(role: str, direction: object) -> bool:
 
 
 #: What :func:`port_direction_state` makes of a ``get_ports`` match (#342,
-#: #347): read as before, noted (a joint option leaves its object out,
-#: :meth:`FalsePaths.add`), or noted and dropped (it names no net).
-PORT_KEPT, PORT_NOTED, PORT_DROPPED = 0, 1, 2
+#: #347, #365): read as before, noted (a joint option leaves its object out,
+#: :meth:`FalsePaths.add`), noted and dropped (it names no net), or kept as
+#: its net with a warning (a lone ``-to`` input port of a configured top that
+#: is also instantiated by another unit).
+PORT_KEPT, PORT_NOTED, PORT_DROPPED, PORT_WARNED = 0, 1, 2, 3
 
 
 #: The roles in which a lone misdirected top-level port is dropped
 #: (:func:`port_direction_state`, #347, #348).
 _DROPPED_ROLES = frozenset({"from", "through"})
+
+
+def sub_top_of(top: object, key: tuple[str, str, str]) -> str | None:
+    """The configured-top unit name when *key* matches a port of a configured
+    top that is also instantiated by another unit (#365), else ``None``."""
+    return top.sub_top(key) if isinstance(top, TopPorts) else None
 
 
 def port_direction_state(
@@ -3641,17 +3665,21 @@ def port_direction_state(
     bound to one (in *top*, :class:`TopPorts`, #347): as in a timing tool,
     it names no startpoint, and no flop-to-flop path passes through it, so
     it waives nothing (not the crossings launched by the flop that drives
-    it). Any other sub-module port keeps the
-    block-level reading of its net (#271, #294), less the dropped ports'
-    nets (:func:`drop_port_nets`), and so does a lone ``-to`` input port:
-    its net is the one a sub-module (or a configured top that is one)
-    reads its crossings on. Else :data:`PORT_KEPT`. Shared by both
-    builders."""
+    it). A lone ``-to`` input port of a configured top that is also
+    instantiated by another unit is :data:`PORT_WARNED` (#365): it keeps the
+    #271 / #294 net reading (waiving crossings on its net), but is no longer
+    silent. Any other sub-module port, or a ``-to`` input port of a top
+    nothing instantiates, keeps :data:`PORT_KEPT` (less dropped ports' nets,
+    :func:`drop_port_nets`). Shared by both builders."""
     if not misdirected_port(role, direction):
         return PORT_KEPT
     if joint:
         return PORT_NOTED
-    return PORT_DROPPED if role in _DROPPED_ROLES and match in top else PORT_KEPT
+    if role in _DROPPED_ROLES and match in top:
+        return PORT_DROPPED
+    if role == "to" and sub_top_of(top, match) is not None:
+        return PORT_WARNED
+    return PORT_KEPT
 
 
 #: How one option of a false path, or the whole command, meets a crossing
@@ -4189,6 +4217,10 @@ class FalsePaths:
         #: with a match of the wrong direction (:func:`misdirected_port`,
         #: #342): noted as a ``sdc_port_direction`` entry.
         self.misdirected: set[tuple[str, str, str]] = set()
+        #: ``(constraint id, role, pattern) -> configured-top names`` for a
+        #: lone ``-to`` input port of a configured top that is also a
+        #: sub-module (#365): keeps the net reading and warns.
+        self.misdirected_applied: dict[tuple[str, str, str], set[str]] = defaultdict(set)
 
     def covered(self, uncovered: set[str] | None = None) -> tuple[set[tuple[str, str]], set[str]]:
         """``(clock-root pairs, net roots)`` the clock-level and single-option
@@ -4213,6 +4245,7 @@ class FalsePaths:
         instances: Mapping[tuple[str, str], tuple[frozenset[str], frozenset[str]]] | None = None,
         misdirected: Iterable[tuple[str, str]] = (),
         elements: Container[tuple[str, str]] = (),
+        misdirected_applied: Mapping[tuple[str, str], Iterable[str]] | None = None,
     ) -> None:
         """Record the ``set_false_path`` *tc_id* with *attrs* and its resolved
         *objects*. The ``(role, pattern)`` objects in *registers* name a flop
@@ -4239,7 +4272,8 @@ class FalsePaths:
         only noted here (:func:`port_direction_state`, #347, #348); a
         sub-module port, or a
         ``-to`` input port, waives the crossings on its net, as before
-        (#271, #294). The *registers* in *elements* name a register under
+        (#271, #294), with *misdirected_applied* noting the configured-top
+        sub-module matches (#365). The *registers* in *elements* name a register under
         some elements of an array or loop (#350,
         :attr:`JointFalsePath.elements`)."""
         objs = list(objects)
@@ -4249,6 +4283,8 @@ class FalsePaths:
         options = false_path_options(attrs)
         half = half_false_path(attrs)
         self.misdirected.update((tc_id, role, pat) for role, pat in sorted(set(misdirected)))
+        for (role, pat), units in sorted((misdirected_applied or {}).items()):
+            self.misdirected_applied[(tc_id, role, pat)].update(units)
         self.through |= any(role == "through" for role, _p, _r in nets)
         # A -through instance is matched on the crossings' paths too (#340).
         through_cells = {(tc_id, pat) for (role, pat), _procs in inst_objs if role == "through"}
@@ -4516,6 +4552,7 @@ def _declared_safe_crossings(
             registers: set[tuple[str, str]] = set()
             ports: set[tuple[str, str]] = set()
             wrong: set[tuple[str, str]] = set()
+            applied_wrong: dict[tuple[str, str], set[str]] = defaultdict(set)
             joint = len(false_path_options(attrs)) > 1
             lost: dict[tuple[str, str], set[str]] = defaultdict(set)
             cells: dict[tuple[str, str], set[CellObject]] = defaultdict(set)
@@ -4549,7 +4586,11 @@ def _declared_safe_crossings(
                     )
                     via = register_via(data["attrs"])
                     roots = frozenset(objects.roots(tgt, query, pattern, via))
-                    if state != PORT_KEPT:
+                    if state == PORT_WARNED:
+                        unit = sub_top_of(top, (tc_id, pattern, tgt))
+                        if unit is not None:
+                            applied_wrong[(role, pattern)].add(unit)  # #365
+                    elif state != PORT_KEPT:
                         wrong.add((role, pattern))  # #342, #347
                         if state == PORT_DROPPED:
                             lost[(role, pattern)] |= roots
@@ -4578,6 +4619,7 @@ def _declared_safe_crossings(
                 instance_objects(objects, cells),
                 wrong,
                 elements,
+                applied_wrong,
             )
     return DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
@@ -5221,17 +5263,32 @@ class TopPorts:
     ``get_ports`` match that is a top-level port, or a sub-module port
     bound to one (:func:`_port_reach`, #294, #347), worked out on the first
     lookup: only a single-option false path with a match of the wrong
-    direction asks (:func:`port_direction_state`). Shared by both builders,
-    and by the RDC view after the CDC report (:attr:`CdcIndex.sdc_top_ports`)."""
+    direction asks (:func:`port_direction_state`). Also tracks which matches
+    belong to a configured top that is also instantiated by another unit
+    (:meth:`sub_top`, #365). Shared by both builders, and by the RDC view
+    after the CDC report (:attr:`CdcIndex.sdc_top_ports`)."""
 
-    def __init__(self, find: Callable[[], Iterable[tuple[str, str, str]]]) -> None:
+    def __init__(
+        self,
+        find: Callable[[], Iterable[tuple[str, str, str]]],
+        find_sub_tops: Callable[[], Mapping[tuple[str, str, str], str]] | None = None,
+    ) -> None:
         self._find = find
+        self._find_sub_tops = find_sub_tops
         self._found: frozenset[tuple[str, str, str]] | None = None
+        self._sub_tops: Mapping[tuple[str, str, str], str] | None = None
 
     def __contains__(self, key: object) -> bool:
         if self._found is None:
             self._found = frozenset(self._find())
         return key in self._found
+
+    def sub_top(self, key: tuple[str, str, str]) -> str | None:
+        """The configured-top unit name when *key* is a port of a configured
+        top that is also instantiated by another unit (#365), else ``None``."""
+        if self._sub_tops is None:
+            self._sub_tops = self._find_sub_tops() if self._find_sub_tops is not None else {}
+        return self._sub_tops.get(key)
 
 
 def top_ports(
@@ -5243,8 +5300,9 @@ def top_ports(
     bindings: Callable[[Iterable[str]], list[PortBinding]] | None = None,
 ) -> TopPorts:
     """The :class:`TopPorts` of the checked *constraints* and their *edges*
-    (#347), with the arguments of :func:`mixed_port_objects`."""
+    (#347, #365), with the arguments of :func:`mixed_port_objects`."""
     constraints, edges, tops = list(constraints), list(edges), list(tops)
+    top_names = frozenset(tops)
 
     def find() -> list[tuple[str, str, str]]:
         return [
@@ -5256,7 +5314,35 @@ def top_ports(
             if port in reached
         ]
 
-    return TopPorts(find)
+    def find_sub_tops() -> dict[tuple[str, str, str], str]:
+        if not top_names:
+            return {}
+        reach = _port_reach(constraints, edges, hierarchy, name_of, tops, bindings)
+        if not reach:
+            return {}
+        h = hierarchy()
+        cfg_units = sorted(
+            {
+                unit
+                for _decl, _refs, unit_of, _reached in reach
+                for unit in unit_of.values()
+                if name_of(unit) in top_names
+            }
+        )
+        if not cfg_units:
+            return {}
+        inst_map = h.instances_of(cfg_units)
+        instantiated = {u for u in cfg_units if inst_map.get(u)}
+        if not instantiated:
+            return {}
+        return {
+            (tc_id, decl[1], port): name_of(unit_of[port])
+            for decl, refs, unit_of, _reached in reach
+            for tc_id, port in refs
+            if unit_of[port] in instantiated
+        }
+
+    return TopPorts(find, find_sub_tops)
 
 
 def drop_port_nets(
@@ -5452,6 +5538,23 @@ def port_direction_notes(
     )
 
 
+def port_direction_applied_notes(
+    constraints: Iterable[ConstraintRow],
+    misdirected_applied: Mapping[tuple[str, str, str], Iterable[str]],
+) -> list[tuple[str, str, int, str, list[str]]]:
+    """The lone ``set_false_path -to [get_ports <input>]`` objects on a
+    configured top that is also a sub-module
+    (:attr:`FalsePaths.misdirected_applied`, #365), each
+    ``(pattern, file, line, role, sorted configured-top names)``. Shared by
+    both builders."""
+    rows = {tc_id: (file, line) for tc_id, _attrs, file, line in constraints}
+    return sorted(
+        (pattern, *rows[tc_id], role, sorted(set(units)))
+        for (tc_id, role, pattern), units in misdirected_applied.items()
+        if tc_id in rows and units
+    )
+
+
 def half_false_path_notes(
     constraints: Iterable[ConstraintRow], uncovered: Container[str]
 ) -> list[tuple[str, str, int]]:
@@ -5594,6 +5697,7 @@ def unmatched_names(
     half_paths: Iterable[tuple[str, str, int]] = (),
     generated: Iterable[GeneratedMiss] = (),
     port_directions: Iterable[tuple[str, str, int, str]] = (),
+    port_directions_applied: Iterable[tuple[str, str, int, str, list[str]]] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -5730,6 +5834,8 @@ def unmatched_names(
         add("sdc_generated_clock", name, file=file, line=line, reason=reason)
     for name, file, line, role in port_directions:
         add("sdc_port_direction", name, file=file, line=line, role=role)
+    for name, file, line, role, units in port_directions_applied:
+        add("sdc_port_direction", name, units, file=file, line=line, role=role, applied=True)
     return [rows[k] for k in sorted(rows)]
 
 
@@ -5849,9 +5955,27 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         elif source == "sdc_port_direction":
             where = f"{row.get('file')}:{row.get('line')}"
             role = str(row.get("role"))
-            lines.append(
-                f"SDC set_false_path -{role} object {name!r} ({where}) {PORT_DIRECTION_MISS[role]}"
-            )
+            if row.get("applied"):
+                top_units = list(row.get("declared_in") or [])
+                top_count = int(row.get("declared_in_count", len(top_units)))
+                top_more = (
+                    f", +{top_count - len(top_units)} more" if top_count > len(top_units) else ""
+                )
+                top_listed = ", ".join(top_units) + top_more
+                noun = "configured top" if top_count == 1 else "configured tops"
+                rel = (
+                    "which is also a sub-module" if top_count == 1 else "which are also sub-modules"
+                )
+                lines.append(
+                    f"SDC set_false_path -{role} object {name!r} ({where}) matches an input "
+                    f"port of {noun} {top_listed}, {rel}; it is read as its net, waiving crossings "
+                    "on it"
+                )
+            else:
+                lines.append(
+                    f"SDC set_false_path -{role} object {name!r} ({where}) "
+                    f"{PORT_DIRECTION_MISS[role]}"
+                )
         elif source == "set_false_path":
             where = f"{row.get('file')}:{row.get('line')}"
             if row.get("query") == "clocks":
@@ -7704,6 +7828,7 @@ def cdc_report(
         half_false_path_notes(constraints, safe.paths.settle(half_ids)),
         graph_generated_misses(sdc, view, sources, inactive),
         port_direction_notes(constraints, safe.paths.misdirected),
+        port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
     )
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)
