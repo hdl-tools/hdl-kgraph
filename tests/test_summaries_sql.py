@@ -573,6 +573,12 @@ _FIXTURE_SETS = [
     ["sdc_net_elements/case.sv", "sdc_net_elements/case.sdc"],
     ["sdc_net_elements/clock.sv", "sdc_net_elements/clock.sdc"],
     ["sdc_net_elements/rdc.sv", "sdc_net_elements/rdc.sdc"],
+    # #388: the same in the Vivado / SV form (u[1]/a_q, g[2].on.w/a_q), next
+    # to instances a glob reading of the index would match (u1, u7).
+    ["sdc_net_paths/named.sv", "sdc_net_paths/named.sdc"],
+    ["sdc_net_elements/case.sv", "sdc_net_paths/case.sdc"],
+    ["sdc_net_elements/clock.sv", "sdc_net_paths/clock.sdc"],
+    ["sdc_net_elements/rdc.sv", "sdc_net_paths/rdc.sdc"],
 ]
 
 

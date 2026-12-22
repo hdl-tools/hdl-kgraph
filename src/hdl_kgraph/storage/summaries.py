@@ -1426,6 +1426,31 @@ def _case_decls(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[clo
     )
 
 
+def _clock_object_refs(
+    conn: sqlite3.Connection, skip: Container[str] = ()
+) -> list[clocks.ClockObjectRef]:
+    """The PORT/SIGNAL objects of SDC clocks (#388), mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_clock_object_refs`; the clocks in
+    *skip* (guard fails, #283) are not read."""
+    return sorted(
+        (str(name), dst, str(query or ""), str(pattern or ""), _register_via(query, via, selects))
+        for cid, name, dst, query, pattern, via, selects in conn.execute(
+            "SELECT e.src, sn.name, e.dst, json_extract(e.attrs, '$.query'), "
+            "json_extract(e.attrs, '$.pattern'), json_extract(e.attrs, '$.via'), "
+            "json_extract(e.attrs, '$.selects') FROM edges e "
+            "JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
+            "WHERE e.kind = ? AND sn.kind = ? AND dn.kind IN (?, ?)",
+            (
+                EdgeKind.CONSTRAINS.value,
+                NodeKind.CLOCK.value,
+                NodeKind.PORT.value,
+                NodeKind.SIGNAL.value,
+            ),
+        )
+        if cid not in skip
+    )
+
+
 def _clock_decls(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[clocks.ClockDecl]:
     """The net objects SDC clocks are defined on (#264), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_clock_decls`."""
@@ -1781,6 +1806,7 @@ def _cdc_suspects(
         tops,
         black_box,
         clock_ambiguous,
+        clocks.chained_clock_objects(_clock_object_refs(conn, skip), objects),  # #388
     )
     port_notes = clocks.port_object_notes(
         _clock_port_refs(conn, skip),

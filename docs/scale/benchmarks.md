@@ -2951,6 +2951,44 @@ Per task, median of 4 repetitions:
   133 / 111). `unmatched_name_count` 3 on both; no `sdc_undecided_false_path`
   entry. Clock-domains row 30 591 graph tokens (main 30 448).
 
+  **A Vivado-form `get_nets` through an array element or generate scope
+  (#388).** Same build and benchmark, "main" 77b6f06 (#387 merged), run
+  again here. The sky130 SDC names no net through an element or a
+  generate scope, so all four `clock_domains` payloads (no SDC and sky130
+  SDC; no defines and `-D SYNTHESIS`) are byte-identical to main's
+  (`cmp`): 1 191 / 312 · 771 / 212 suspects / unsynchronized without the
+  SDC, 463 / 288 · 295 / 196 with it; groups 253 / 115 · 193 / 89 and
+  133 / 111 · 97 / 84; `cdc_suppressed_count` 728 · 476 with the SDC;
+  `rdc_count` 15 · 15 (34 suppressed with the SDC); `unmatched_name_count`
+  3 · 3 with the SDC; clock-domains row 19 496 · 18 649 graph tokens
+  without the SDC, 30 563 · 29 501 with it (grep 22 160). `ext_irq`,
+  `timer_irq` and `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as on
+  main.
+
+  To exercise the reading, scratch copies append the #387 lines in the
+  Vivado form to the sky130 SDC (no defines): `-to [get_nets
+  {u_gpio/g_in_sync[1].u_gpio_in_sync/stage0_d}]` and `-through [get_nets
+  {u_gpio/g_in_sync[2].u_gpio_in_sync/d_i}]`. Main matches no net for
+  either (463 / 288, 728 suppressed, `unmatched_name_count` 5). The branch
+  gives byte for byte the payload of the Quartus lines
+  (`{u_gpio:g_in_sync:1:u_gpio_in_sync:stage0_d}`, ...), which is also
+  main's for them: 552 / 377, groups 133 / 111, 732 suppressed,
+  `unmatched_name_count` 3, clock-domains row 30 591 graph tokens. The
+  flattened names (`u_gpio/g_in_sync_1__u_gpio_in_sync/stage0_d`, ...)
+  give the same. A second copy appends `-to [get_nets
+  {u_gpio/g_in_sync[*].u_gpio_in_sync/stage0_d}]` and `set_case_analysis
+  0 [get_nets {u_gpio/g_in_sync[3].u_gpio_in_sync/d_i}]`. Main matches
+  no net for either (`unmatched_name_count` 5, 11 static nets). The
+  branch gives byte for byte the Quartus lines' payload, main's too: every
+  iteration's `stage0_d` waived (524 / 349, 759 suppressed), iteration 3's
+  `d_i` tied (15 static nets, 1 crossing static-suppressed),
+  `unmatched_name_count` 3, row 30 700 graph tokens. A first cut that
+  bound the `[*]` net but kept main's reading of it matched no net here
+  (555 / 380): the `cdc_sync` copies under the loop are split by the other
+  SDC objects, and the `[*]` path read as one object naming two copies;
+  the fix reads a `[*]` step as naming every element, as `:*:` does.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

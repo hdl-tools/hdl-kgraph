@@ -2358,6 +2358,60 @@ class _Linker:
         if not found:
             return False
         leaf = _pin_leaf(leaf_raw)
+        glob = _is_glob(leaf) or _is_glob(inst_path.replace("[*]", ""))
+        return self._emit_net_pairs(ref, kinds, found, leaf, glob)
+
+    def _resolve_net_path(self, ref: UnresolvedRef, kinds: tuple[NodeKind, ...], sep: str) -> bool:
+        """Resolve a ``get_nets`` / ``get_pins`` object whose ``/`` instance
+        path only #343's reading of a ``get_cells`` path matches (#388): an
+        indexed step (``u[1]/a_q``, ``u[*]/a_q``), a generate scope
+        (``g[2].on.u/a_q``, ``g[*].on.u/a_q``) or a flattened name
+        (``g_2__on_u/a_q``, #351). The leaf binds the net (or pin) declared
+        in the unit each matching chain's last instance instantiates, through
+        :meth:`_emit_net_pairs`, as the Quartus ``u:1:a_q`` form does (#373,
+        #387). False for a plain instance path (``u1/a_q``), read by its
+        leaf name as before, and when no chain or net matches; True with
+        nothing emitted for an indexed path no chain matches (an index out
+        of range, an absent loop iteration), which names no net rather than
+        an instance whose name a glob reading of ``[1]`` happens to match."""
+        inst_path, _slash, leaf_raw = ref.target_name.rpartition("/")
+        if not inst_path or not leaf_raw:
+            return False
+        steps = _cell_steps(inst_path, sep=sep) or [(inst_path, "")]
+        indexed = any(selects for _name, selects in steps)
+        if (
+            "." not in inst_path
+            and not indexed
+            and all(self._instances_named(name) for name, _selects in steps)
+        ):
+            return False  # a plain instance path: matched by its leaf (#222)
+        found = self._path_chains(steps) if len(steps) > 1 or indexed else []
+        if not found:
+            found = self._flat_chains(ref, inst_path)  # a flattened name (#351)
+        if not found:
+            return indexed
+        leaf = _pin_leaf(leaf_raw)
+        # A step's index is not a glob, a ``*`` element is, as Quartus
+        # ``u:1`` / ``u:*`` read (#373).
+        glob = _is_glob(leaf) or any(
+            _is_glob(name) or "*" in selects or "?" in selects for name, selects in steps
+        )
+        return self._emit_net_pairs(ref, kinds, found, leaf, glob) or indexed
+
+    def _emit_net_pairs(
+        self,
+        ref: UnresolvedRef,
+        kinds: tuple[NodeKind, ...],
+        found: list[tuple[str, tuple[str, ...], _Selects]],
+        leaf: str,
+        glob: bool,
+    ) -> bool:
+        """Bind the leaf *leaf* of a ``get_nets`` / ``get_pins`` path to
+        the nets of *kinds* declared in the unit each instance chain in
+        *found* instantiates, one edge each with ``via`` the chain down to
+        that instance and ``element`` / ``selects`` when the path names only
+        some elements (#373, #387, #388); *glob* when the path is a glob,
+        for the confidence. False when none binds."""
         if _is_glob(leaf):
             signals = self._glob_targets(kinds, leaf)
         else:
@@ -2365,7 +2419,6 @@ class _Linker:
         pairs = self._bind_register_chains(found, signals)
         if not pairs:
             return False
-        glob = _is_glob(leaf) or _is_glob(inst_path.replace("[*]", ""))
         confidence = (
             (CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED)
             if len(pairs) == 1
@@ -2396,6 +2449,8 @@ class _Linker:
                     return
                 if len(split_sdc_path(ref.target_name, sep)) >= 2:
                     return
+            elif self._resolve_net_path(ref, kinds, sep):
+                return  # an element, generate scope or flattened path (#388)
             name = _pin_leaf(ref.target_name)
         elif query == "ports":
             name = _port_name(ref.target_name)
