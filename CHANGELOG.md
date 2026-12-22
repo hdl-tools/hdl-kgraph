@@ -11,6 +11,25 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **The flattened-ambiguity warning for a `get_nets` / `get_pins` /
+  register object named the wrong query and only the instance prefix,
+  and lost the `query cdc` hint (#392).** With `u_x/y_z` and `u_x_y/z` in
+  the design, `set_false_path -through [get_nets u_x_y_z/n]` now warns
+  `SDC get_nets name 'u_x_y_z/n' (c.sdc:3) reads as 2 flattened paths
+  (u_x/y_z/n, u_x_y/z/n); it names none of them, so name one by its path`
+  (before: `SDC get_cells name 'u_x_y_z' ... instance paths (u_x/y_z,
+  u_x_y/z)`); `get_pins u_x_y_z/q_reg/D` says `get_pins`, a register
+  `get_cells u_x_y_z/n_reg` quotes the register, and a folded register
+  (`u_x_y_z_q_reg`, `u_x_y_z_q_reg/D`) now says "flattened paths" and its
+  own query. The readings are recorded under the whole object, so the
+  object's `unmatched_names` entry carries `flattened` and `query cdc` /
+  `query rdc` print `reads as 2 flattened instance paths: ...` for it.
+  `set_case_analysis` and `sdc_clock` (`create_clock`) entries now carry
+  `flattened` the same way, `get_cells` instances included. The plain
+  `get_cells u_x_y_z` warning is unchanged. `update` now also clears and
+  re-sets a clock's `flat_ambiguous` attr, so it equals `build` for
+  `create_clock` objects. NetworkX and SQL; no schema change (an
+  additive optional payload key on two more sources).
 - **A Vivado / SV-form `get_nets` path through an array element or a
   generate scope matched no net (#388).** `{u[1]/a_q}`, `{u[*]/a_q}`,
   `g[2].on.u/a_q`, `g[*].on.u/a_q` and the flattened `g_2__on_u/a_q` (and

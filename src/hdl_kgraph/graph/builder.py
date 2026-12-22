@@ -1414,7 +1414,7 @@ class _Linker:
 
         if ambig_paths or len(matched_readings) > 1:
             paths = sorted(ambig_paths | set(matched_readings.values()))
-            self._record_flat_ambiguous(ref, ref.target_name, paths)
+            self._record_flat_ambiguous(ref, ref.target_name, paths, instance=False)
             return True
         if not matched_readings:
             return False
@@ -1460,8 +1460,8 @@ class _Linker:
         ):
             return False  # a plain instance path: matched by name (#316)
         found = self._path_chains(steps) if len(steps) > 1 or steps[0][1] or non_slash else []
-        if not found:
-            found = self._flat_chains(ref, inst_path)  # a flattened name (#351)
+        if not found:  # a flattened name (#351), warned about as the object (#392)
+            found = self._flat_chains(ref, inst_path, ref.target_name[len(inst_path) :])
         if not found:
             return False
         if _is_glob(leaf):
@@ -1989,9 +1989,16 @@ class _Linker:
         plain = [(token, "") for token in path.split("/")]
         return [r for r in readings if r not in (plain, _cell_steps(path))]
 
-    def _record_flat_ambiguous(self, ref: UnresolvedRef, path: str, paths: list[str]) -> None:
-        """Record an ambiguous flattened ``get_cells`` reading on both warnings
-        (#351) and the constraint's ``flat_ambiguous`` attr (#372)."""
+    def _record_flat_ambiguous(
+        self, ref: UnresolvedRef, path: str, paths: list[str], *, instance: bool = True
+    ) -> None:
+        """Record an ambiguous flattened name on both warnings (#351) and the
+        constraint's (or clock's) ``flat_ambiguous`` attr (#372), keyed by
+        the object *path* the constraint names, as its CONSTRAINS edges and
+        ``unmatched_names`` see it. The warning names the object's own query
+        (``get_cells`` / ``get_pins`` / ``get_nets``) and says "instance
+        paths" when the readings name instances, else "paths" (a net, pin
+        or register under one, #392)."""
         key = (ref.src_id, path)
         if key not in self._flat_warned:
             self._flat_warned.add(key)
@@ -2001,9 +2008,11 @@ class _Linker:
             listed = ", ".join(paths[:MAX_FLAT_LISTED])
             if len(paths) > MAX_FLAT_LISTED:
                 listed += f", +{len(paths) - MAX_FLAT_LISTED} more"
+            query = str(ref.attrs.get("query", "")) or "cells"
+            what = "instance paths" if instance else "paths"
             self.warnings.append(
-                f"SDC get_cells name {path!r} ({where}) reads as {len(paths)} flattened "
-                f"instance paths ({listed}); it names none of them, so name one by its path"
+                f"SDC get_{query} name {path!r} ({where}) reads as {len(paths)} flattened "
+                f"{what} ({listed}); it names none of them, so name one by its path"
             )
 
     def _inst_flat_segments(
@@ -2224,10 +2233,10 @@ class _Linker:
         return by_spelling, step_entries[:MAX_CELL_PATHS]
 
     def _flat_glob_chains(
-        self, ref: UnresolvedRef, path: str
+        self, ref: UnresolvedRef, path: str, suffix: str = ""
     ) -> list[tuple[str, tuple[str, ...], _Selects]]:
         """Resolve a flattened ``get_cells`` *path* containing at least one
-        glob token (#373)."""
+        glob token (#373); *suffix* as :meth:`_flat_chains` takes it."""
         tokens = path.split("/")
         if len(tokens) == 1:
             by_spelling, step_entries = self._flat_glob_token_matches(tokens[0])
@@ -2238,7 +2247,7 @@ class _Linker:
             ]
             if colliding:
                 paths = sorted({disp for entries in colliding for _i, _v, disp in entries})
-                self._record_flat_ambiguous(ref, path, paths)
+                self._record_flat_object(ref, path, suffix, paths)
                 return []
             out: list[tuple[str, tuple[str, ...], _Selects]] = []
             seen: set[tuple[str, tuple[str, ...], _Selects]] = set()
@@ -2283,20 +2292,24 @@ class _Linker:
         colliding_multi = [d for d in by_flat.values() if len(d) > 1]
         if colliding_multi:
             paths = sorted({disp for d in colliding_multi for disp in d.values()})
-            self._record_flat_ambiguous(ref, path, paths)
+            self._record_flat_object(ref, path, suffix, paths)
             return []
         return out[:MAX_CELL_PATHS]
 
     def _flat_chains(
-        self, ref: UnresolvedRef, path: str
+        self, ref: UnresolvedRef, path: str, suffix: str = ""
     ) -> list[tuple[str, tuple[str, ...], _Selects]]:
         """The instance chains (:meth:`_path_chains`) the ``get_cells`` name
         *path* names when read as a flattened netlist name (#351, #373), when
         exactly one reading (:meth:`_flat_readings`) names any. A name more
         than one reading matches names none of them, with a warning listing
-        the readings; ``[]`` then, and when none matches."""
+        the readings; ``[]`` then, and when none matches. *path* is the
+        instance prefix of a net, pin or register object when *suffix* (the
+        rest of the object, from its separator on: ``/n``, ``/q_reg/D``) is
+        given; the warning and ``flat_ambiguous`` then name the whole object
+        and its readings (#392)."""
         if any(_is_glob(t) and _FLAT_GLOB_TOKEN_RE.fullmatch(t) for t in path.split("/")):
-            return self._flat_glob_chains(ref, path)
+            return self._flat_glob_chains(ref, path, suffix)
         matched: dict[frozenset[tuple[str, tuple[str, ...], _Selects]], list[tuple[str, str]]] = {}
         found: list[tuple[str, tuple[str, ...], _Selects]] = []
         for steps in self._flat_readings(path):
@@ -2307,8 +2320,20 @@ class _Linker:
         if len(matched) <= 1:
             return found
         paths = sorted("/".join(n + sel for n, sel in steps) for steps in matched.values())
-        self._record_flat_ambiguous(ref, path, paths)
+        self._record_flat_object(ref, path, suffix, paths)
         return []
+
+    def _record_flat_object(
+        self, ref: UnresolvedRef, path: str, suffix: str, paths: list[str]
+    ) -> None:
+        """:meth:`_record_flat_ambiguous` for the instance *path* readings
+        *paths*, or, with a *suffix*, for the object below it (#392)."""
+        if suffix:
+            self._record_flat_ambiguous(
+                ref, path + suffix, [p + suffix for p in paths], instance=False
+            )
+        else:
+            self._record_flat_ambiguous(ref, path, paths)
 
     def _resolve_cell_path(self, ref: UnresolvedRef) -> None:
         """Resolve a ``get_cells`` object that names an instance by a
@@ -2386,8 +2411,8 @@ class _Linker:
         ):
             return False  # a plain instance path: matched by its leaf (#222)
         found = self._path_chains(steps) if len(steps) > 1 or indexed else []
-        if not found:
-            found = self._flat_chains(ref, inst_path)  # a flattened name (#351)
+        if not found:  # a flattened name (#351), warned about as the object (#392)
+            found = self._flat_chains(ref, inst_path, ref.target_name[len(inst_path) :])
         if not found:
             return indexed
         leaf = _pin_leaf(leaf_raw)
@@ -2926,7 +2951,10 @@ def link_incremental(
 
     # 3. Record every ref for the ref_index; re-resolve only the live ones.
     for src in affected_srcs:
-        if src in prior_graph and prior_graph.nodes[src]["kind"] is NodeKind.TIMING_CONSTRAINT:
+        if src in prior_graph and prior_graph.nodes[src]["kind"] in (
+            NodeKind.TIMING_CONSTRAINT,
+            NodeKind.CLOCK,  # a create_clock object's flat_ambiguous (#392)
+        ):
             prior_graph.nodes[src]["attrs"].pop("flat_ambiguous", None)
     for ir in file_irs:
         live_unit = ir.path in dirty_files

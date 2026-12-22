@@ -5114,9 +5114,9 @@ def clock_decls(clocks: Iterable[tuple[str, Mapping[str, Any], str, int]]) -> li
     return sorted(set(out))
 
 
-def graph_clock_decls(g: nx.MultiDiGraph) -> list[ClockDecl]:
-    """:func:`clock_decls` over a materialised graph."""
-    return clock_decls(
+def graph_clock_rows(g: nx.MultiDiGraph) -> list[tuple[str, Mapping[str, Any], str, int]]:
+    """The ``(name, attrs, file, line)`` of each CLOCK node of *g*."""
+    return [
         (
             str(data["name"]),
             data["attrs"],
@@ -5125,7 +5125,12 @@ def graph_clock_decls(g: nx.MultiDiGraph) -> list[ClockDecl]:
         )
         for _node, data in g.nodes(data=True)
         if data["kind"] is NodeKind.CLOCK
-    )
+    ]
+
+
+def graph_clock_decls(g: nx.MultiDiGraph) -> list[ClockDecl]:
+    """:func:`clock_decls` over a materialised graph."""
+    return clock_decls(graph_clock_rows(g))
 
 
 #: One net object of an SDC clock that pass 2 bound (#388): ``(the clock's
@@ -5883,16 +5888,16 @@ MAX_UNMATCHED_NAMES = 10
 MAX_FLAT_LISTED = 3
 
 
-def false_path_flat_ambiguous(
-    constraints: Iterable[ConstraintRow],
+def flat_ambiguous_readings(
+    rows: Iterable[tuple[str, Mapping[str, Any], str, int]],
 ) -> dict[tuple[str, str, int], list[str]]:
-    """Ambiguous flattened ``get_cells`` readings recorded on
-    ``set_false_path`` constraints in pass 2 (#372), keyed by
-    ``(pattern, file, line)``. Shared by both builders."""
+    """Ambiguous flattened readings recorded in pass 2 (#372) on the
+    ``(id, attrs, file, line)`` *rows* of constraints (``set_false_path``,
+    ``set_case_analysis``) and SDC clocks (#392), keyed by ``(pattern,
+    file, line)``: the object a ``get_cells`` / ``get_pins`` / ``get_nets``
+    query names, whole. Shared by both builders."""
     out: dict[tuple[str, str, int], list[str]] = {}
-    for _tc_id, attrs, file, line in constraints:
-        if attrs.get("set_type") != "false_path":
-            continue
+    for _id, attrs, file, line in rows:
         by_pat = attrs.get("flat_ambiguous")
         if not isinstance(by_pat, Mapping):
             continue
@@ -5951,10 +5956,13 @@ def unmatched_names(
     object that names no clock (#298), or ``flattened`` (at most
     :data:`MAX_FLAT_LISTED` readings, plus ``flattened_count`` past that)
     when a flattened ``get_cells`` name read as several instance paths
-    (*flat_ambiguous*, #372). Each object an SDC guard needs that
-    does not exist (*guard_misses*, :attr:`SdcInactive.misses`, #283) is a
-    ``sdc_guard`` entry with its ``query`` (``ports`` / ``cells``) and the
-    ``file`` / ``line`` of the ``if``: the commands under it are not read.
+    (*flat_ambiguous*, #372), or a ``get_nets`` / ``get_pins`` / register
+    object as several paths below them (#392); a ``set_case_analysis`` and
+    a ``sdc_clock`` entry carry ``flattened`` the same way (#392). Each
+    object an SDC guard needs that does not exist (*guard_misses*,
+    :attr:`SdcInactive.misses`, #283) is a ``sdc_guard`` entry with its
+    ``query`` (``ports`` / ``cells``) and the ``file`` / ``line`` of the
+    ``if``: the commands under it are not read.
     Each *port_waivers* entry (:func:`port_waivers`, #294: a ``set_false_path``
     ``get_ports`` object that matches a top-level port, but waives crossings
     only through sub-module ports of the same name) is a ``sdc_port_waiver``
@@ -6001,19 +6009,28 @@ def unmatched_names(
     group_ambiguous = group_ambiguous or {}
     clock_ambiguous = clock_ambiguous or {}
     flat_map = flat_ambiguous or {}
+
+    def flat(row: dict[str, Any], pattern: str, file: str, line: int) -> None:
+        readings = flat_map.get((pattern, file, line))
+        if readings:
+            row["flattened"] = readings[:MAX_FLAT_LISTED]
+            if len(readings) > MAX_FLAT_LISTED:
+                row["flattened_count"] = len(readings)
+
     for i, text in enumerate(static):
         key = (CONFIG_STATIC_ID.format(i), static_pattern(text))
         if key not in matched:
             add("static", text.strip(), case_ambiguous.get(key))
     for tc_id, pattern, file, line in decls:
         if (tc_id, pattern) not in matched:
-            add(
+            row = add(
                 "set_case_analysis",
                 pattern,
                 case_ambiguous.get((tc_id, pattern)),
                 file=file,
                 line=line,
             )
+            flat(row, pattern, file, line)
     for i, text in misses:
         units = group_ambiguous.get((i, text))
         if i < len(groups):
@@ -6022,7 +6039,10 @@ def unmatched_names(
             add("sdc_same_clock", text, units, group=sdc_groups[i - len(groups)])
     for decl in clock_misses:
         clock, pattern, file, line = decl
-        add("sdc_clock", pattern, clock_ambiguous.get(decl), clock=clock, file=file, line=line)
+        row = add(
+            "sdc_clock", pattern, clock_ambiguous.get(decl), clock=clock, file=file, line=line
+        )
+        flat(row, pattern, file, line)
     for (clock, pattern, file, line), (units, named) in sorted((port_notes or {}).items()):
         row = add("sdc_port", pattern, units, clock=clock, file=file, line=line)
         if not named:
@@ -6042,12 +6062,7 @@ def unmatched_names(
         elif command == IDLE_THROUGH:  # #340
             add("set_false_path", pattern, file=file, line=line, query="cells", role="through")
         else:
-            row = add("set_false_path", pattern, file=file, line=line)
-            readings = flat_map.get((pattern, file, line))
-            if readings:
-                row["flattened"] = readings[:MAX_FLAT_LISTED]
-                if len(readings) > MAX_FLAT_LISTED:
-                    row["flattened_count"] = len(readings)
+            flat(add("set_false_path", pattern, file=file, line=line), pattern, file, line)
     for query, name, file, line, negate in guard_misses:
         if negate:
             add("sdc_guard", name, query=query, file=file, line=line, negate=True)
@@ -8065,7 +8080,7 @@ def cdc_report(
         graph_generated_misses(sdc, view, sources, inactive),
         port_direction_notes(constraints, safe.paths.misdirected),
         port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
-        false_path_flat_ambiguous(constraints),
+        flat_ambiguous_readings([*constraints, *graph_clock_rows(sdc)]),
     )
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)

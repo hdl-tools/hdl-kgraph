@@ -1152,7 +1152,8 @@ def _apply_delta_scoped(
         for node_id, data in graph.nodes(data=True)
         if node_id in affected_srcs
         and node_id not in new_nodes
-        and data["kind"] is NodeKind.TIMING_CONSTRAINT
+        # Their pass-2 flat_ambiguous attr (#372; a create_clock's, #392).
+        and data["kind"] in (NodeKind.TIMING_CONSTRAINT, NodeKind.CLOCK)
     }
     if clean_affected_tc:
         stored_tc = {row[0]: row for row in _select_nodes_by_id(conn, set(clean_affected_tc))}

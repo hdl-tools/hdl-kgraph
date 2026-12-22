@@ -82,8 +82,9 @@ def _no_net(name: str, line: int = 3) -> str:
 
 
 def _ambiguous(name: str, paths: str, count: int = 2, line: int = 3) -> str:
+    # The readings name the register, not an instance: "paths" (#392).
     return (
-        f"SDC get_cells name {name!r} (c.sdc:{line}) reads as {count} flattened instance "
+        f"SDC get_cells name {name!r} (c.sdc:{line}) reads as {count} flattened "
         f"paths ({paths}); it names none of them, so name one by its path"
     )
 

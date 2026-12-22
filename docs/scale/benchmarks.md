@@ -2989,6 +2989,27 @@ Per task, median of 4 repetitions:
   SDC objects, and the `[*]` path read as one object naming two copies;
   the fix reads a `[*]` step as naming every element, as `:*:` does.
 
+  **Flattened-ambiguity warnings for `get_nets` / `get_pins` objects
+  (#392).** Same build and benchmark, "main" fa9c0be (#388 merged), run
+  again here. The sky130 SDC names no object by an ambiguous flattened
+  name, so all four `clock_domains` payloads (no SDC and sky130 SDC; no
+  defines and `-D SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191
+  / 312 · 771 / 212 suspects / unsynchronized without the SDC, 463 / 288
+  · 295 / 196 with it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 /
+  84; `cdc_suppressed_count` 728 · 476 with the SDC; `rdc_count` 15 · 15
+  (34 suppressed with the SDC); `unmatched_name_count` 3 · 3 with the
+  SDC; clock-domains row 19 496 · 18 649 graph tokens without the SDC,
+  30 563 · 29 501 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as
+  on main. A scratch copy appending unambiguous flattened `get_nets`
+  objects (`-to [get_nets u_gpio/g_in_sync_1__u_gpio_in_sync/stage0_d]`,
+  `set_case_analysis 0 [get_nets u_gpio_g_in_sync_3__u_gpio_in_sync/d_i]`,
+  no defines) also gives main's payload byte for byte (554 / 379, groups
+  133 / 111, 729 suppressed, `unmatched_name_count` 3, row 30 663 graph
+  tokens): the change touches only the warning and hint of an ambiguous
+  name.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

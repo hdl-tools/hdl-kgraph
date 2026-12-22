@@ -558,6 +558,9 @@ _FIXTURE_SETS = [
     # #372: ambiguous flattened get_cells name carries flattened readings in
     # unmatched_names.
     ["sdc_flattened_ambiguous/ambig.sv", "sdc_flattened_ambiguous/ambig.sdc"],
+    # #392: get_nets / get_pins objects under an ambiguous flattened prefix,
+    # on set_false_path, set_case_analysis and create_clock.
+    ["sdc_flattened_objects/objs.sv", "sdc_flattened_objects/objs.sdc"],
     # #373.1: globs inside flattened get_cells steps.
     ["sdc_flattened_globs/globs.sv", "sdc_flattened_globs/globs.sdc"],
     # #373.2: registers folded into their instance's flattened name.

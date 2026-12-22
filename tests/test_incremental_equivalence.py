@@ -5341,6 +5341,96 @@ def test_incremental_matches_full_flattened_ambiguous(
     assert payload.get("unmatched_names") == expected_unmatched
 
 
+# -- #392: get_nets / get_pins / clock objects under a flattened prefix -----
+
+
+def _edit_objs_disambiguate(p: Path) -> None:
+    # Renaming u_x_y -> u_w makes u_x_y_z/n read only as u_x/y_z/n.
+    _replace(p, "objs.sv", "mid_b u_x_y (", "mid_b u_w   (")
+
+
+def _edit_objs_introduce(p: Path) -> None:
+    # Starting from u_w, renaming it back to u_x_y makes the objects ambiguous.
+    _replace(p, "objs.sv", "mid_b u_w   (", "mid_b u_x_y (")
+
+
+_OBJS_FLAT = [
+    {
+        "source": "set_case_analysis",
+        "name": "u_x_y_z/n",
+        "file": "c.sdc",
+        "line": 5,
+        "flattened": ["u_x/y_z/n", "u_x_y/z/n"],
+    },
+    {
+        "source": "sdc_clock",
+        "name": "u_x_y_z/n",
+        "clock": "z",
+        "file": "c.sdc",
+        "line": 6,
+        "flattened": ["u_x/y_z/n", "u_x_y/z/n"],
+    },
+    {
+        "source": "set_false_path",
+        "name": "u_x_y_z/n",
+        "file": "c.sdc",
+        "line": 3,
+        "flattened": ["u_x/y_z/n", "u_x_y/z/n"],
+    },
+    {
+        "source": "set_false_path",
+        "name": "u_x_y_z/q_reg/D",
+        "file": "c.sdc",
+        "line": 4,
+        "flattened": ["u_x/y_z/q_reg/D", "u_x_y/z/q_reg/D"],
+    },
+]
+
+
+@pytest.mark.parametrize(
+    ("start_unambiguous", "edit", "expected_flat"),
+    [
+        (False, _edit_objs_disambiguate, {}),
+        (True, _edit_objs_introduce, {(r["source"], r["name"]): r for r in _OBJS_FLAT}),
+        (False, _edit_unrelated, {(r["source"], r["name"]): r for r in _OBJS_FLAT}),
+    ],
+    ids=["disambiguate", "introduce-ambiguity", "unrelated"],
+)
+def test_incremental_matches_full_flattened_objects(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start_unambiguous: bool,
+    edit: Callable[[Path], None],
+    expected_flat: dict[tuple[str, str], dict[str, object]],
+) -> None:
+    """#392: update == build (nodes, edges, clock_domains) when an HDL edit
+    clears or introduces the ambiguity of get_nets / get_pins objects under
+    a flattened prefix, on set_false_path, set_case_analysis and a
+    create_clock (whose CLOCK node's flat_ambiguous attr is cleared and
+    re-set on update too)."""
+    src = fixtures_dir / "sdc_flattened_objects"
+    sv = (src / "objs.sv").read_text()
+    if start_unambiguous:
+        sv = sv.replace("mid_b u_x_y (", "mid_b u_w   (", 1)
+    (tmp_path / "objs.sv").write_text(sv)
+    (tmp_path / "c.sdc").write_text((src / "objs.sdc").read_text())
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    (tmp_path / "objs.sv").write_text(sv)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    flat = {
+        (r["source"], r["name"]): r for r in payload.get("unmatched_names", []) if "flattened" in r
+    }
+    assert flat == expected_flat
+
+
 # -- #373.1: globs inside flattened get_cells steps --------------------------
 
 
