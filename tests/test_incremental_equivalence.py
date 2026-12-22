@@ -3854,6 +3854,64 @@ def test_incremental_matches_full_lone_port_list(
     assert [(r["source"], r["name"]) for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #365: lone -to [get_ports <input>] on configured top that is also a sub-module
+
+
+def _edit_sub_top_to_joint(p: Path) -> None:
+    # Add -from [get_clocks ca]: switches from applied net reading to #342 drop.
+    _replace(p, "c.sdc", "set_false_path -to", "set_false_path -from [get_clocks ca] -to")
+
+
+def _edit_sub_top_to_net(p: Path) -> None:
+    # Switch get_ports to get_nets: still waives, warning disappears.
+    _replace(p, "c.sdc", "[get_ports d]", "[get_nets d]")
+
+
+def _edit_sub_top_drop_inst(p: Path) -> None:
+    # Remove blk's instantiation from soc: blk is no longer a sub-module.
+    _replace(p, "sub_top.sv", "  blk u_blk(.clk_b(clk_b), .d(a_q), .q(q));", "  assign q = a_q;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "said"),
+    [
+        (_edit_sub_top_to_joint, {("d", "clk_b")}, [(_PD, "d", False)]),
+        (_edit_sub_top_to_net, set(), []),
+        (_edit_sub_top_drop_inst, set(), []),
+        (_edit_unrelated, set(), [(_PD, "d", True)]),
+    ],
+    ids=["to-joint", "to-net", "drop-inst", "unrelated"],
+)
+def test_incremental_matches_full_configured_sub_top(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[tuple[str, str]],
+    said: list[tuple[str, str, bool]],
+) -> None:
+    """#365: update == build when a lone -to [get_ports d] on a configured top
+    that is also a sub-module flips to joint, to get_nets, or loses its parent."""
+    src = fixtures_dir / "sdc_port_direction"
+    shutil.copy(src / "sub_top.sv", tmp_path / "sub_top.sv")
+    shutil.copy(src / "sub_top.sdc", tmp_path / "c.sdc")
+    opts = BuildOptions(top=["blk"], bounded_link=_BOUNDED_LINK)
+    run_build(tmp_path, options=BuildOptions(top=["blk"]))
+    edit(tmp_path)
+    run_update(tmp_path, options=opts)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path, options=BuildOptions(top=["blk"]))
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        (s["signal_name"], s["reader_domain"])
+        for s in payload["cdc_suspects"]
+        if not s.get("declared_safe")
+    } == listed
+    assert [
+        (r["source"], r["name"], bool(r.get("applied"))) for r in payload.get("unmatched_names", [])
+    ] == said
+
+
 # -- #347: a lone -from output port, top-level or not --------------------------
 
 
@@ -4768,6 +4826,80 @@ def test_incremental_matches_full_through_cells(
         listed
     )
     assert len(payload.get("rdc_crossings", [])) == rdc
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #366: {u_arr[*]} / {gen_blk[*].u_sync} on a shared module ----------------
+
+
+def _edit_wildcard_rename_array(p: Path) -> None:
+    # Rename u_arr -> u_bus: {u_arr[*]} matches nothing, so sync is no longer
+    # expanded and its crossing stays listed.
+    _replace(p, "shared.sv", "sync u_arr [1:0]", "sync u_bus [1:0]")
+
+
+def _edit_wildcard_drop_other(p: Path) -> None:
+    # Remove u_other: sync is only instantiated by u_arr, so all sync crossings
+    # are waived without needing expansion.
+    _replace(p, "shared.sv", "  sync u_other (.clk(clk_b), .d(a_r), .q(r));", "  assign r = a_r;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "listed", "said"),
+    [
+        (
+            _edit_wildcard_rename_array,
+            ["gsync@top.u_sync"],
+            ["gsync@top.u_gother", "sync"],
+            ["u_arr[*]"],
+        ),
+        (
+            _edit_wildcard_drop_other,
+            ["gsync@top.u_sync", "sync"],
+            ["gsync@top.u_gother"],
+            [],
+        ),
+        (
+            _edit_unrelated,
+            ["gsync@top.u_sync", "sync@top.u_arr"],
+            ["gsync@top.u_gother", "sync@top.u_other"],
+            [],
+        ),
+    ],
+    ids=["rename-array", "drop-other", "unrelated"],
+)
+def test_incremental_matches_full_array_wildcard(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    listed: list[str],
+    said: list[str],
+) -> None:
+    """#366: update == build when {u_arr[*]} / {gen_blk[*].u_sync} loses its
+    target or stops sharing a module with another instance."""
+    src = fixtures_dir / "sdc_array_wildcard"
+    shutil.copy(src / "shared.sv", tmp_path / "shared.sv")
+    shutil.copy(src / "wildcard.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def _ends(entries: list[dict[str, object]]) -> list[str]:
+        out = []
+        for e in entries:
+            module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+            insts = e.get("instances")
+            inst_list = [str(i) for i in insts] if isinstance(insts, list) else []
+            out.append("@".join([module, *inst_list]))
+        return sorted(out)
+
+    assert _ends(payload.get("cdc_suppressed", [])) == waived
+    assert _ends([e for e in payload["cdc_suspects"] if not e.get("declared_safe")]) == listed
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
