@@ -9,6 +9,8 @@ the major version, and schema changes ship with a migration.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-22
+
 ### Added
 
 - **Quartus `:` separator, `set_hierarchy_separator`, and `[sdc] hierarchy_separator` (#373).**
@@ -624,6 +626,24 @@ the major version, and schema changes ship with a migration.
   `clocks:` line.
 
 ### Changed
+
+- **`update` no longer falls back to a full re-link just because the design
+  contains flow scripts or cocotb tests** (part of #90). Any parsed SDC/XDC,
+  UPF, Tcl flow script, Perl generator, SLN scenario or cocotb test used to
+  force a full (still parse-incremental) re-link on every update — and since
+  almost every real tree carries at least one Tcl/SDC script, the incremental
+  link rarely ran. Those units' refs are now re-resolved on every incremental
+  update (they are few next to the HDL refs), a Perl generator's reversed
+  `GENERATED_FROM` edge is re-emitted from the generated file's side, cocotb/SLN
+  `TEST_COVERS` edges survive the out-of-core `TEST_COVERS` refresh, and the
+  SDC `create_clock` CLOCKED_BY upgrade is recomputed design-wide after the link
+  (previously upgraded srcs are re-resolved so a lost upgrade is dropped). On a
+  2000-file corpus with an SDC/UPF/Tcl/Perl set, a one-file `update` goes from
+  1.89 s to 1.00 s (8000 files: 9.5 s to 4.8 s, peak RSS 575 MB to 390 MB).
+  VHDL, VHDL configurations and `--enrich` still fall back, with
+  `incremental_link_skipped` naming the reason. The byte-identical gate now
+  covers a flow-script corpus (edit matrix + fuzz, both link paths) and asserts
+  the incremental path is taken.
 
 - **`merge` with no tops re-targets a topped cocotb testbench to its
   filename DUT (#353).** When the merged tops are empty (for example
@@ -1929,6 +1949,10 @@ the major version, and schema changes ship with a migration.
   collapsed design as complete. The migration drops the stale summary row so
   the reader recomputes it out-of-core.
 
+## [2.5.0] - 2026-08-08
+
+### Fixed
+
 - **Resets with a port suffix were classified as clocks.** The reset-name
   pattern anchored `$` immediately after the optional polarity, so `rst_n`
   matched but `rst_n_i` did not — and `_i`/`_o` port suffixes are a common
@@ -1963,24 +1987,6 @@ the major version, and schema changes ship with a migration.
   elaboration.
 
 ### Changed
-
-- **`update` no longer falls back to a full re-link just because the design
-  contains flow scripts or cocotb tests** (part of #90). Any parsed SDC/XDC,
-  UPF, Tcl flow script, Perl generator, SLN scenario or cocotb test used to
-  force a full (still parse-incremental) re-link on every update — and since
-  almost every real tree carries at least one Tcl/SDC script, the incremental
-  link rarely ran. Those units' refs are now re-resolved on every incremental
-  update (they are few next to the HDL refs), a Perl generator's reversed
-  `GENERATED_FROM` edge is re-emitted from the generated file's side, cocotb/SLN
-  `TEST_COVERS` edges survive the out-of-core `TEST_COVERS` refresh, and the
-  SDC `create_clock` CLOCKED_BY upgrade is recomputed design-wide after the link
-  (previously upgraded srcs are re-resolved so a lost upgrade is dropped). On a
-  2000-file corpus with an SDC/UPF/Tcl/Perl set, a one-file `update` goes from
-  1.89 s to 1.00 s (8000 files: 9.5 s to 4.8 s, peak RSS 575 MB to 390 MB).
-  VHDL, VHDL configurations and `--enrich` still fall back, with
-  `incremental_link_skipped` naming the reason. The byte-identical gate now
-  covers a flow-script corpus (edit matrix + fuzz, both link paths) and asserts
-  the incremental path is taken.
 
 - `clock_domains` now reports **where each domain's clock net is declared**
   (`qualified_name`, `file`, `line`). Domains are keyed by alias-root but were
@@ -2779,7 +2785,14 @@ Maintenance release — version bump only, no functional changes.
 Releases before `0.6.3` predate this changelog; their history lives in the git
 log.
 
-[Unreleased]: https://github.com/hdl-tools/hdl-kgraph/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/hdl-tools/hdl-kgraph/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/hdl-tools/hdl-kgraph/compare/v2.5.0...v2.6.0
+[2.5.0]: https://github.com/hdl-tools/hdl-kgraph/compare/v2.4.0...v2.5.0
+[2.4.0]: https://github.com/hdl-tools/hdl-kgraph/compare/v2.3.0...v2.4.0
+[2.3.0]: https://github.com/hdl-tools/hdl-kgraph/compare/v2.2.0...v2.3.0
+[2.2.0]: https://github.com/hdl-tools/hdl-kgraph/compare/v2.0.0...v2.2.0
+[2.0.0]: https://github.com/hdl-tools/hdl-kgraph/compare/v1.7.0...v2.0.0
+[1.7.0]: https://github.com/hdl-tools/hdl-kgraph/compare/v1.5.0...v1.7.0
 [1.6.0]: https://github.com/hdl-tools/hdl-kgraph/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/hdl-tools/hdl-kgraph/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/hdl-tools/hdl-kgraph/compare/v1.3.0...v1.4.0
