@@ -102,6 +102,24 @@ def link_incremental_bounded(
         # (they live in the lazy node_obj, not the graph) — hydrate those bare
         # endpoints so no attribute-less node reaches _gc_orphan_stubs / the write.
         _hydrate_bare_endpoints(conn, linker.graph)
+        # Sync pass-2 flat_ambiguous attrs on re-resolved TIMING_CONSTRAINT nodes (#372).
+        prior_flat_srcs: set[str] = set()
+        if affected_srcs:
+            for (nid,) in conn.execute(
+                "SELECT id FROM nodes WHERE kind = ? "
+                "AND json_extract(attrs, '$.flat_ambiguous') IS NOT NULL",
+                (NodeKind.TIMING_CONSTRAINT.value,),
+            ):
+                if nid in affected_srcs:
+                    prior_flat_srcs.add(nid)
+        for src in prior_flat_srcs | set(linker.flat_ambiguous):
+            _ensure_node(conn, linker.graph, src)
+            if src in linker.graph:
+                linker.graph.nodes[src]["attrs"].pop("flat_ambiguous", None)
+                if src in linker.flat_ambiguous:
+                    linker.graph.nodes[src]["attrs"]["flat_ambiguous"] = dict(
+                        sorted(linker.flat_ambiguous[src].items())
+                    )
         _gc_orphan_stubs(linker.graph)
     finally:
         conn.close()

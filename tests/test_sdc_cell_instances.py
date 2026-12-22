@@ -166,7 +166,7 @@ def test_no_flop_entry(tmp_path: Path, fixtures_dir: Path) -> None:
     out = CliRunner().invoke(main, ["query", "cdc", "--db", str(default_db_path(tmp_path))])
     assert out.exit_code == 0, out.output
     assert (
-        "note: matches no net, so it ties or merges nothing: "
+        "note: matches no net, so it waives nothing: "
         "u_comb (set_false_path, c.sdc:3, an instance with no flop)." in out.output
     )
 

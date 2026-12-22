@@ -339,6 +339,16 @@ def _cdc_unmatched_note(payload: dict) -> str:
         "sdc_same_clock": "SDC generated clock",
         "set_false_path": "set_false_path",
     }
+
+    def _flat_hint(row: dict) -> str:
+        flat = list(row.get("flattened") or [])
+        if not flat:
+            return ""
+        count = int(row.get("flattened_count", len(flat)))
+        extra = count - len(flat)
+        listed = ", ".join(flat) + (f", +{extra} more" if extra > 0 else "")
+        return f"; reads as {count} flattened instance paths: {listed}"
+
     named = ", ".join(
         f"{r['name']} ("
         + (
@@ -365,12 +375,21 @@ def _cdc_unmatched_note(payload: dict) -> str:
             else ""
         )
         + (", declared only outside the top-level units" if r.get("declared_in") else "")
+        + _flat_hint(r)
         + ")"
         for r in rows
     )
     more = payload.get("unmatched_name_count", len(every)) - len(every)
     named += f", +{more} more" if more > 0 else ""
-    note = f"note: matches no net, so it ties or merges nothing: {named}."
+    has_fp = any(r["source"] == "set_false_path" for r in rows)
+    has_other = any(r["source"] != "set_false_path" for r in rows)
+    if has_fp and not has_other:
+        effect = "waives nothing"
+    elif has_fp and has_other:
+        effect = "ties, merges or waives nothing"
+    else:
+        effect = "ties or merges nothing"
+    note = f"note: matches no net, so it {effect}: {named}."
     return f"{note}\n{port_note}" if port_note else note
 
 

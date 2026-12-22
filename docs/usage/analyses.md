@@ -76,7 +76,7 @@ matched, take their place in this order too (#322):
 | `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net | `group` |
 | `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net | `clock`, `file`, `line` |
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
-| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340) | `file`, `line` |
+| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372) | `file`, `line` |
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
@@ -88,8 +88,10 @@ A bare name that matches nets only outside the top-level units also
 carries `declared_in`. See [names that match no net](#unmatched-names) and
 the sections linked above. In `query cdc` / `query rdc`, the `static`,
 `same_clock`, `set_case_analysis`, `sdc_same_clock`, `sdc_clock` and
-`set_false_path` entries share one `note: matches no net, so it ties or
-merges nothing:` line; every other source has a line of its own. Since
+`set_false_path` entries share one `note: matches no net, so it ...:` line
+(`waives nothing` when every entry is `set_false_path`, `ties or merges
+nothing` when none is, and `ties, merges or waives nothing` when mixed,
+#372); every other source has a line of its own. Since
 #330 these include `note: SDC guard object does not exist, so the
 commands under it are not read: nope (get_ports, c.sdc:5).`, its
 `negate` twin `note: SDC guard object exists, so the commands that need
@@ -465,8 +467,13 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `get_cells u_x_y_z` still matches no net, and pass 2 adds the warning
   `SDC get_cells name 'u_x_y_z' (c.sdc:3) reads as 2 flattened instance
   paths (u_x/y_z, u_x_y/z); it names none of them, so name one by its
-  path` (listing at most three). At most 256 readings are tried per name.
-  A step with a glob (`gen_blk_*__u_sync`) is not split.
+  path` (listing at most three). Since #372 pass 2 also records those
+  readings on the constraint, so the `set_false_path` entry in
+  `unmatched_names` carries `flattened` (at most three readings, plus
+  `flattened_count` past three) and `query cdc` / `query rdc` print them
+  on the note line (`u_x_y_z (set_false_path, c.sdc:3; reads as 2
+  flattened instance paths: u_x/y_z, u_x_y/z)`). At most 256 readings are
+  tried per name. A step with a glob (`gen_blk_*__u_sync`) is not split.
 
   A register name under such a path (#350) is read the same way:
   `get_cells {u_arr[*]/q_reg}`, `{u_m[*]/u_sync/q_reg}`,

@@ -5000,3 +5000,136 @@ def test_incremental_matches_full_nested_generate(
         == waived
     )
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #372: ambiguous flattened get_cells hints -------------------------------
+
+
+def _edit_flat_rename_disambiguate(p: Path) -> None:
+    # Renaming u_x_y -> u_w makes u_x_y_z unambiguous (u_x/y_z) and clears flat_ambiguous.
+    _replace(p, "ambig.sv", "xb u_x_y   (", "xb u_w     (")
+
+
+def _edit_flat_drop_fourth(p: Path) -> None:
+    # Renaming u_a_b_c -> u_z_b_c drops 4-way u_a_b_c_d to 3-way (no flattened_count).
+    _replace(p, "ambig.sv", "mabc u_a_b_c(", "mabc u_z_b_c(")
+
+
+def _edit_flat_introduce_ambiguity(p: Path) -> None:
+    # Starting unambiguous (u_w), renaming u_w -> u_x_y introduces ambiguity on clean c.sdc.
+    _replace(p, "ambig.sv", "xb u_w     (", "xb u_x_y   (")
+
+
+@pytest.mark.parametrize(
+    ("start_unambiguous", "edit", "expected_unmatched"),
+    [
+        (
+            False,
+            _edit_flat_rename_disambiguate,
+            [
+                {
+                    "source": "set_false_path",
+                    "name": "u_a_b_c_d",
+                    "file": "c.sdc",
+                    "line": 4,
+                    "flattened": ["u_a/b/c_d", "u_a/b_c_d", "u_a_b/c_d"],
+                    "flattened_count": 4,
+                },
+            ],
+        ),
+        (
+            False,
+            _edit_flat_drop_fourth,
+            [
+                {
+                    "source": "set_false_path",
+                    "name": "u_a_b_c_d",
+                    "file": "c.sdc",
+                    "line": 4,
+                    "flattened": ["u_a/b/c_d", "u_a/b_c_d", "u_a_b/c_d"],
+                },
+                {
+                    "source": "set_false_path",
+                    "name": "u_x_y_z",
+                    "file": "c.sdc",
+                    "line": 3,
+                    "flattened": ["u_x/y_z", "u_x_y/z"],
+                },
+            ],
+        ),
+        (
+            True,
+            _edit_flat_introduce_ambiguity,
+            [
+                {
+                    "source": "set_false_path",
+                    "name": "u_a_b_c_d",
+                    "file": "c.sdc",
+                    "line": 4,
+                    "flattened": ["u_a/b/c_d", "u_a/b_c_d", "u_a_b/c_d"],
+                    "flattened_count": 4,
+                },
+                {
+                    "source": "set_false_path",
+                    "name": "u_x_y_z",
+                    "file": "c.sdc",
+                    "line": 3,
+                    "flattened": ["u_x/y_z", "u_x_y/z"],
+                },
+            ],
+        ),
+        (
+            False,
+            _edit_unrelated,
+            [
+                {
+                    "source": "set_false_path",
+                    "name": "u_a_b_c_d",
+                    "file": "c.sdc",
+                    "line": 4,
+                    "flattened": ["u_a/b/c_d", "u_a/b_c_d", "u_a_b/c_d"],
+                    "flattened_count": 4,
+                },
+                {
+                    "source": "set_false_path",
+                    "name": "u_x_y_z",
+                    "file": "c.sdc",
+                    "line": 3,
+                    "flattened": ["u_x/y_z", "u_x_y/z"],
+                },
+            ],
+        ),
+    ],
+    ids=["disambiguate", "drop-fourth", "introduce-ambiguity", "unrelated"],
+)
+def test_incremental_matches_full_flattened_ambiguous(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start_unambiguous: bool,
+    edit: Callable[[Path], None],
+    expected_unmatched: list[dict[str, object]],
+) -> None:
+    """#372: update == build (nodes, edges, and clock_domains) when an HDL edit
+    clears, shrinks, or introduces flattened-name ambiguity on a clean SDC file."""
+    src = fixtures_dir / "sdc_flattened_ambiguous"
+    sv = (src / "ambig.sv").read_text()
+    if start_unambiguous:
+        sv = sv.replace("xb u_x_y   (", "xb u_w     (", 1)
+    (tmp_path / "ambig.sv").write_text(sv)
+    (tmp_path / "c.sdc").write_text(
+        (src / "ambig.sdc").read_text() + "set_false_path -to [get_cells u_a_b_c_d]\n"
+    )
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    # Also verify incremental clock_domains summary equals full build.
+    # Re-run build-before-edit cycle so we capture the incremental summary directly.
+    (tmp_path / "ambig.sv").write_text(sv)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert payload.get("unmatched_names") == expected_unmatched

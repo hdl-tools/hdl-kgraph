@@ -5573,6 +5573,28 @@ MAX_DECLARED_IN = 5
 #: Cap on the ``unmatched_names`` the clock payload lists (#254);
 #: ``unmatched_name_count`` stays exact.
 MAX_UNMATCHED_NAMES = 10
+#: The readings an ambiguous flattened name lists in warnings and
+#: ``unmatched_names`` (#351, #372).
+MAX_FLAT_LISTED = 3
+
+
+def false_path_flat_ambiguous(
+    constraints: Iterable[ConstraintRow],
+) -> dict[tuple[str, str, int], list[str]]:
+    """Ambiguous flattened ``get_cells`` readings recorded on
+    ``set_false_path`` constraints in pass 2 (#372), keyed by
+    ``(pattern, file, line)``. Shared by both builders."""
+    out: dict[tuple[str, str, int], list[str]] = {}
+    for _tc_id, attrs, file, line in constraints:
+        if attrs.get("set_type") != "false_path":
+            continue
+        by_pat = attrs.get("flat_ambiguous")
+        if not isinstance(by_pat, Mapping):
+            continue
+        for pattern, paths in by_pat.items():
+            if paths:
+                out[(str(pattern), file, line)] = [str(p) for p in paths]
+    return out
 
 
 def unmatched_names(
@@ -5594,6 +5616,7 @@ def unmatched_names(
     half_paths: Iterable[tuple[str, str, int]] = (),
     generated: Iterable[GeneratedMiss] = (),
     port_directions: Iterable[tuple[str, str, int, str]] = (),
+    flat_ambiguous: Mapping[tuple[str, str, int], list[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -5619,7 +5642,10 @@ def unmatched_names(
     ``clock``, with ``command`` (the SDC command) last. Each *path_misses*
     entry (:func:`false_path_misses`, #281) is a ``set_false_path`` entry
     with ``file`` / ``line``, plus ``query: "clocks"`` for a ``get_clocks``
-    object that names no clock (#298). Each object an SDC guard needs that
+    object that names no clock (#298), or ``flattened`` (at most
+    :data:`MAX_FLAT_LISTED` readings, plus ``flattened_count`` past that)
+    when a flattened ``get_cells`` name read as several instance paths
+    (*flat_ambiguous*, #372). Each object an SDC guard needs that
     does not exist (*guard_misses*, :attr:`SdcInactive.misses`, #283) is a
     ``sdc_guard`` entry with its ``query`` (``ports`` / ``cells``) and the
     ``file`` / ``line`` of the ``if``: the commands under it are not read.
@@ -5668,6 +5694,7 @@ def unmatched_names(
     case_ambiguous = case_ambiguous or {}
     group_ambiguous = group_ambiguous or {}
     clock_ambiguous = clock_ambiguous or {}
+    flat_map = flat_ambiguous or {}
     for i, text in enumerate(static):
         key = (CONFIG_STATIC_ID.format(i), static_pattern(text))
         if key not in matched:
@@ -5709,7 +5736,12 @@ def unmatched_names(
         elif command == IDLE_THROUGH:  # #340
             add("set_false_path", pattern, file=file, line=line, query="cells", role="through")
         else:
-            add("set_false_path", pattern, file=file, line=line)
+            row = add("set_false_path", pattern, file=file, line=line)
+            readings = flat_map.get((pattern, file, line))
+            if readings:
+                row["flattened"] = readings[:MAX_FLAT_LISTED]
+                if len(readings) > MAX_FLAT_LISTED:
+                    row["flattened_count"] = len(readings)
     for query, name, file, line, negate in guard_misses:
         if negate:
             add("sdc_guard", name, query=query, file=file, line=line, negate=True)
@@ -7704,6 +7736,7 @@ def cdc_report(
         half_false_path_notes(constraints, safe.paths.settle(half_ids)),
         graph_generated_misses(sdc, view, sources, inactive),
         port_direction_notes(constraints, safe.paths.misdirected),
+        false_path_flat_ambiguous(constraints),
     )
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)
