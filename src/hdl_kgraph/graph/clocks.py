@@ -1230,7 +1230,9 @@ class SdcPaths:
     name_of: Callable[[str], str]
     #: ``(instance id, key, label, ranges)`` of each element of an instance
     #: array or generate loop a ``set_false_path`` object names (#349,
-    #: :func:`select_elements`), read by :func:`element_splits`.
+    #: :func:`select_elements`), or a net-tying ``set_case_analysis`` or
+    #: clock object bound through an instance chain (#387,
+    #: :func:`via_elements`), read by :func:`element_splits`.
     elements: tuple[ElementSelect, ...] = ()
 
 
@@ -1310,15 +1312,16 @@ def _every_step(
 
 def element_splits(sdc: SdcPaths | None) -> dict[str, list[str]]:
     """The steps (:func:`element_step`) each instance whose elements the
-    ``set_false_path`` objects of *sdc* name takes in an instance path
-    (#349, #370, #371). An instance whose index ranges are all known (constant
-    array dimensions and generate loop bounds, including parameter/generic
-    bounds resolved in pass 2 and nested ``if``/``case``-generate conditions)
-    takes one step per active element (``u_arr[0]``, ``gen_blk[1].u_sync``),
-    up to :data:`MAX_ELEMENT_STEPS`. An instance whose bounds or conditions
-    are unknown, conflicting, or exceed :data:`MAX_ELEMENT_STEPS` is not split:
-    an object naming an element of it stays undecided rather than expanding a
-    phantom copy. Shared by both builders."""
+    SDC objects of *sdc* name (:attr:`SdcPaths.elements`) takes in an
+    instance path (#349, #370, #371, #387). An instance whose index ranges
+    are all known (constant array dimensions and generate loop bounds,
+    including parameter/generic bounds resolved in pass 2 and nested
+    ``if``/``case``-generate conditions) takes one step per active element
+    (``u_arr[0]``, ``gen_blk[1].u_sync``), up to :data:`MAX_ELEMENT_STEPS`.
+    An instance whose bounds or conditions are unknown, conflicting, or
+    exceed :data:`MAX_ELEMENT_STEPS` is not split: an object naming an
+    element of it stays undecided rather than expanding a phantom copy.
+    Shared by both builders."""
     if sdc is None or not sdc.elements:
         return {}
     labels: dict[str, dict[str, str]] = defaultdict(dict)
@@ -2738,14 +2741,27 @@ class SdcObjects(_SdcChains):
             return NO_MATCH
         return UNDECIDED if hit & miss else MATCH
 
-    def roots(self, target: str, query: str, pattern: str, via: tuple[str, ...] = ()) -> set[str]:
+    def roots(
+        self,
+        target: str,
+        query: str,
+        pattern: str,
+        via: tuple[str, ...] = (),
+        strict: bool = False,
+    ) -> set[str]:
         """The alias-roots of the copies of *target* the object ``query
         pattern`` names. A register name pass 2 bound through an instance
         chain (#350: the edge's ``via``, the instances down to the one whose
         unit declares *target*) names the copies whose instance chain ends
-        with *via*, in place of reading the path's names."""
+        with *via*, in place of reading the path's names. Where *via* names
+        some elements of an array or loop the analysis does not split
+        (:meth:`decided`), it names every element's copies, for the caller
+        to leave undecided (#349), or nothing with *strict* (a clock's
+        object, #387)."""
         view = self._view
         if not self.decided(*via):
+            if strict and any(ELEM_SEP in inst for inst in via):
+                return set()
             via = tuple(map(step_id, via))  # an element not split (#349)
         path = list(via) if via else object_path(query, pattern)
         kept = self._kept(target, path, bool(via))
@@ -2776,7 +2792,7 @@ class SdcObjects(_SdcChains):
             find(copy) in named for copy in self._copies(target) if copy not in kept
         )
 
-    def tied(self, target: str, query: str, pattern: str) -> list[str]:
+    def tied(self, target: str, query: str, pattern: str, via: tuple[str, ...] = ()) -> list[str]:
         """The ids a ``set_case_analysis`` object ties (#296): the copies of
         the expanded net *target* its instance path names, each its own
         tie. A net not expanded, an object with no path, or one whose path
@@ -2784,8 +2800,23 @@ class SdcObjects(_SdcChains):
         also stands for an instance it does not name) ties *target*, every
         copy, as #222 does. Unlike :meth:`roots`, two named copies in one
         elaboration are both tied, as :func:`case_analysis_ties` reads a
-        path that matches under several parents."""
+        path that matches under several parents.
+
+        An object pass 2 bound through the instance chain *via* (a Quartus
+        ``u:1:sel`` path, #387) ties the copies whose chain ends with it. When
+        *via* names some elements of an array or loop (keyed, #349), only
+        those elements' copies are tied; where the analysis does not split
+        them (:meth:`decided`), or keeps no copy, it ties nothing rather
+        than every element's net."""
         ctx = self._view.contexts
+        if via:
+            keyed = any(ELEM_SEP in inst for inst in via)
+            if keyed and not self.decided(*via):
+                return []
+            if ctx is None or target not in ctx.owner:
+                return [] if keyed else [target]
+            kept_via = self._kept(target, list(via), True) or []
+            return sorted(copy for copy, _held in kept_via) or ([] if keyed else [target])
         path = object_path(query, pattern)
         if not path or ctx is None or target not in ctx.owner:
             return [target]
@@ -2937,7 +2968,11 @@ def _clock_net_roots(
         if g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL):
             attrs = data["attrs"]
             roots[clock_id] |= objects.roots(
-                target, str(attrs.get("query", "")), str(attrs.get("pattern", ""))
+                target,
+                str(attrs.get("query", "")),
+                str(attrs.get("pattern", "")),
+                register_via(attrs),  # #387
+                strict=True,
             )
     for clock_id, pattern, net in graph_black_box_objects(g, black_box):
         roots[clock_id] |= objects.roots(net, BLACK_BOX_QUERY, pattern)
@@ -2973,8 +3008,7 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
         if kind not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
         if expands_for(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
-            if is_false_path(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
-                elements += register_elements(attrs)  # #349
+            elements += via_elements(attrs)  # #349, #387
             pattern = register_via_pattern(
                 str(attrs.get("pattern", "")),
                 register_via(attrs),
@@ -2996,11 +3030,14 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
     return sdc_paths(objects, lambda n: str(g.nodes[n]["name"]), elements)
 
 
-def register_elements(attrs: Mapping[str, Any]) -> list[ElementSelect]:
-    """:func:`select_elements` of a register name's CONSTRAINS edge *attrs*
-    bound through an instance chain (#350, #349)."""
-    if attrs.get("query") != REGISTER_QUERY:
-        return []
+def via_elements(attrs: Mapping[str, Any]) -> list[ElementSelect]:
+    """:func:`select_elements` of the CONSTRAINS edge *attrs* of a net object
+    bound through an instance chain (its ``via``): a register name (#350,
+    #349) or a ``get_nets`` / ``get_pins`` path (#387) that names some
+    elements of an instance array or iterations of a generate loop (the
+    edge's ``selects``). Read for every object that can expand a module
+    (:func:`expands_for`): a ``set_false_path`` object, a net-tying
+    ``set_case_analysis`` object and a clock's. Shared by both builders."""
     return select_elements([str(v) for v in attrs.get("via") or ()], attrs)
 
 
@@ -4284,6 +4321,11 @@ class FalsePaths:
         #: lone ``-to`` input port of a configured top that is also a
         #: sub-module (#365): keeps the net reading and warns.
         self.misdirected_applied: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+        #: Net root -> ``(constraint id, edge pattern)`` of each single-option
+        #: ``-from`` / ``-to`` net object naming some elements of an array or
+        #: loop that the analysis cannot tell apart (#387): a crossing on
+        #: that net is undecided, not waived.
+        self.element_nets: dict[str, list[tuple[str, EdgePattern]]] = defaultdict(list)
 
     def covered(self, uncovered: set[str] | None = None) -> tuple[set[tuple[str, str]], set[str]]:
         """``(clock-root pairs, net roots)`` the clock-level and single-option
@@ -4336,9 +4378,14 @@ class FalsePaths:
         sub-module port, or a
         ``-to`` input port, waives the crossings on its net, as before
         (#271, #294), with *misdirected_applied* noting the configured-top
-        sub-module matches (#365). The *registers* in *elements* name a register under
-        some elements of an array or loop (#350,
-        :attr:`JointFalsePath.elements`)."""
+        sub-module matches (#365). The objects in *elements* name a register
+        (#350) or a net (#387) under some elements of an array or loop that
+        the analysis cannot tell from the other elements' (not split, or
+        sharing their net, :meth:`SdcObjects.element_exact`): a crossing
+        they alone match is undecided (:attr:`JointFalsePath.elements`;
+        alone, a ``-through`` is matched as a joint one and a ``-from`` /
+        ``-to`` net through :attr:`element_nets`), never waived on the net
+        every element shares."""
         objs = list(objects)
         inst_objs = sorted((instances or {}).items())
         clock_objects = [(role, pat, set(roots)) for role, pat, roots, clock in objs if clock]
@@ -4356,8 +4403,18 @@ class FalsePaths:
         if not (nets or inst_objs) or len(options) < 2:
             # Clock-to-clock (#276), or a net in one option (#297, #305).
             for role, pat, roots in nets:
-                if (role, pat) not in registers:
-                    self.root_cover.add(roots, edge_pattern(attrs, (role, pat)), tc_id)
+                if (role, pat) in registers:
+                    continue
+                if (role, pat) in elements:
+                    # An element net it cannot tell apart (#387): undecided
+                    # on the crossings on its net, never waived on it.
+                    if role != "through":  # a -through is matched as a joint one
+                        for root in sorted(roots):
+                            self.element_nets[root].append(
+                                (tc_id, edge_pattern(attrs, (role, pat)))
+                            )
+                    continue
+                self.root_cover.add(roots, edge_pattern(attrs, (role, pat)), tc_id)
             add_false_path_pairs(self.pair_cover, attrs, clock_objects, tc_id, self.every_clock)
             if half:
                 self.halves.append(tc_id)
@@ -4467,11 +4524,12 @@ class FalsePaths:
         if ends.through_cut:
             # Past the walk's bound any -through net may be on the paths (#327).
             candidates.update((j.tc_id, j) for j in self.joint if j.reads_through())
-        if not candidates:
+        elements = self.element_nets.get(ends.net, ())
+        if not candidates and not elements:
             return False
         sure = self.root_cover.patterns(ends.net)
-        maybe: set[EdgePattern] = set()
-        pending: list[str] = []
+        maybe: set[EdgePattern] = {pattern for _tc, pattern in elements}
+        pending: list[str] = [tc_id for tc_id, _pattern in elements]
         matched: list[str] = []
         for tc_id in sorted(candidates):
             state, pattern = candidates[tc_id].match(ends)
@@ -4664,10 +4722,10 @@ def _declared_safe_crossings(
                     found.append(((role, pattern, roots, False), query == "ports"))
                     if query == REGISTER_QUERY:
                         registers.add((role, pattern))  # #316
-                        if data["attrs"].get("element") and not objects.element_exact(tgt, via):
-                            elements.add((role, pattern))  # #350, #349
                     elif query == "ports":
                         ports.add((role, pattern))  # #324
+                    if data["attrs"].get("element") and not objects.element_exact(tgt, via):
+                        elements.add((role, pattern))  # #350, #349, #387
             for pattern, net in box_objects.get(tc_id, ()):
                 roots = frozenset(objects.roots(net, BLACK_BOX_QUERY, pattern))
                 found.extend(
@@ -4812,7 +4870,7 @@ def sdc_verdict(
         paths.passes(ends)  # #340
     if net in false_path_roots:
         return True, False
-    if paths.joint and paths.waives(
+    if (paths.joint or paths.element_nets) and paths.waives(
         ends or CrossingEnds(net, launch_root, capture_root, frozenset({net}), frozenset()),
         false_path_roots,
         undecided,
@@ -4847,8 +4905,10 @@ def case_value(value: object) -> str:
 #: kind, pattern, target net id, value)``, from a CONSTRAINS edge of a
 #: TIMING_CONSTRAINT whose ``set_type`` is ``case_analysis`` and whose value
 #: ties the net (:data:`CASE_ANALYSIS_VALUES`); the value as :func:`case_value`
-#: spells it (#236).
-CaseRef = tuple[str, str, str, str, str]
+#: spells it (#236). A ``get_nets`` / ``get_pins`` object pass 2 bound
+#: through an instance chain carries that chain last (:func:`register_via`,
+#: #387), keyed where it names some elements of an array or loop.
+CaseRef = tuple[str, str, str, str, str] | tuple[str, str, str, str, str, tuple[str, ...]]
 
 
 def ties_net(attrs: Mapping[str, Any]) -> bool:
@@ -4878,7 +4938,7 @@ def case_analysis_ties(
     matched: set[tuple[str, str]] | None = None,
     ambiguous: dict[tuple[str, str], list[str]] | None = None,
     roots: bool = False,
-    narrow: Callable[[str, str, str], Iterable[str]] | None = None,
+    narrow: Callable[[str, str, str, tuple[str, ...]], Iterable[str]] | None = None,
 ) -> dict[str, str]:
     """The nets SDC ``set_case_analysis`` ties (#222), real ids, sorted, each
     with the value it is tied to (``"0"`` / ``"1"``, #236; ``""`` when two
@@ -4909,16 +4969,23 @@ def case_analysis_ties(
     so the warning can say so rather than "matches no net" (#269). With
     *roots*, a unit nothing instantiates is top-level even when *tops* names
     others (an SDC clock of a board wrapper next to the configured SoC top,
-    #269). *narrow*, when given, maps each kept ``(net, query, pattern)``
-    to the ids it ties (:meth:`SdcObjects.tied`, #296): the copies of an
-    expanded net that the path names, so the keys may be copied ids.
+    #269). *narrow*, when given, maps each kept ``(net, query, pattern,
+    via)`` to the ids it ties (:meth:`SdcObjects.tied`, #296): the copies
+    of an expanded net that the path names, so the keys may be copied ids;
+    an object bound through an instance chain (*via*, #387) is narrowed
+    even with no ``/`` path, and one whose narrowing ties nothing (an
+    element the analysis does not split) counts as matching no net.
     Shared by the NetworkX and SQL paths.
     """
     groups: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     value_of: dict[str, str] = {}
-    for tc_id, query, pattern, target, value in refs:
+    via_of: dict[tuple[str, str, str, str], tuple[str, ...]] = {}
+    for ref in refs:
+        tc_id, query, pattern, target, value = ref[:5]
         groups[(tc_id, query, pattern)].add(target)
         value_of[tc_id] = value
+        if len(ref) > 5 and ref[5]:
+            via_of[(tc_id, query, pattern, target)] = ref[5]
     if not groups:
         return {}
     top_names = frozenset(tops)
@@ -4966,10 +5033,15 @@ def case_analysis_ties(
             if not kept and ambiguous is not None:
                 units = {name_of(unit_of(t)) for t in targets}
                 ambiguous.setdefault((tc, pattern), sorted(units))
+        if narrow is not None:
+            kept = {
+                n
+                for t in kept
+                if path or (tc, query, pattern, t) in via_of
+                for n in narrow(t, query, pattern, via_of.get((tc, query, pattern, t), ()))
+            } | {t for t in kept if not path and (tc, query, pattern, t) not in via_of}
         if kept and matched is not None:
             matched.add((tc, pattern))
-        if narrow is not None and path:
-            kept = {n for t in kept for n in narrow(t, query, pattern)}
         for t in sorted(kept):
             held = tied.setdefault(t, value_of[tc])
             if held != value_of[tc]:
@@ -6161,6 +6233,7 @@ def graph_case_analysis_refs(
                         str(attrs.get("pattern", "")),
                         target,
                         case_value(data["attrs"].get("value", "")),
+                        register_via(attrs),  # #387
                     )
                 )
     return refs + black_box_case_refs(

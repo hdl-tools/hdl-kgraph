@@ -80,7 +80,7 @@ matched, take their place in this order too (#322):
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
-| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object or a register name under one element of an array or loop it cannot match (#329, #343, #350; past the element cap, or a register net the elements share, #349) | `name`, `file`, `line` |
+| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object, a register name or a net under one element of an array or loop it cannot match (#329, #343, #350, #387; past the element cap, or a net the elements share, #349) | `name`, `file`, `line` |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 | `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port, and since #348 a `-through` object that matches an output port (no flop-to-flop path passes through it): with other options any output port, alone a top-level one. Since #365 also a lone `-to` input port of a configured top that is also instantiated by another unit (`applied: true`, `declared_in`): the net reading is kept and warned rather than silent | `file`, `line`, `role` (`from` / `through` / `to`), plus `applied` and `declared_in` when kept as its net (#365) |
 
@@ -467,6 +467,33 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `u_top|u_sync|q_reg|D`, or `u_top|u_sync|d`); undeclared separators
   still match no net.
 
+  A `get_nets` / `get_pins` object in that form that names one element of
+  an instance array or one iteration of a generate loop names that
+  element's net alone (#387): with `leaf u [2:0] (...)`, `-through
+  [get_nets {u:1:a_q}]` (or `-from`) waives `u[1]`'s crossing on `a_q`
+  and leaves `u[0]`'s and `u[2]`'s listed, and in a loop `g` whose
+  iteration 1 is an `if`-generate that is off, `{g:2:on:u:a_q}` waives
+  `g[2].on.u`'s only (`{g:1:on:u:a_q}` still matches no net). Pass 2
+  records the element on the edge (`via`, `element`, `selects`), and the
+  analysis splits the array or loop per element, as for `get_cells` /
+  `get_pins` (#349), in the CDC and RDC views. Where it cannot tell the
+  element's net from the others' (the array or loop is not split: past 64
+  elements, unknown bounds, past the expansion budget; or every element is
+  bound to one net, such as a broadcast `.d(a_top)`), the command is a
+  `sdc_undecided_false_path` entry and the crossings stay listed; it never
+  falls back to the module net, which stands for every element. Before
+  #387 every such object waived the crossing in every element. A
+  `set_case_analysis` on such a net ties only that element's copy, and one
+  the analysis does not split ties nothing (a `set_case_analysis` entry,
+  "matches no net; it ties nothing"); a Quartus path through a plain
+  instance (`{p1:sel}` with `p1` and `p2` both instantiating the module)
+  ties `p1`'s copy only. A clock on such a net (`create_clock [get_nets
+  {u:1:div}]`) names that element's copy for `set_clock_groups` and
+  clock-to-clock `set_false_path`; one the analysis does not split names
+  no net. The `sdc_clock` check still reads the object by its `/` path,
+  so it says such a clock "matches no net" though the clock is applied.
+  `{u:*:a_q}` names every element, as before.
+
   A flattened netlist name is read too (#351). Design Compiler and other
   flows that flatten the hierarchy fold a path into one name:
   `gen_blk[0].u_sync` becomes `gen_blk_0__u_sync`, `u_top/u_sync`
@@ -709,7 +736,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   a module analysed per instance path ties only those copies (#296):
   `set_case_analysis 0 [get_nets u0/sel]` on a module instantiated twice
   expands it (#279) and hides `u0`'s crossing only, and `static_nets`
-  names the copy (`ctop.u0.sel`). The objects are `get_ports`, `get_pins`,
+  names the copy (`ctop.u0.sel`). The Quartus form `{u0:sel}` reads the
+  same, and `{u:1:sel}` on an instance array ties only element 1 (#387,
+  [false paths](#sdc-async-groups)). The objects are `get_ports`, `get_pins`,
   `get_nets` or a bare name, resolved by name and then narrowed, so one
   pattern does not tie same-named nets all over an index:
   - a hierarchical path (`u_dft_ctrl/scan_mode_o`, globs allowed) keeps the

@@ -16,6 +16,7 @@ import random
 import shutil
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -5597,3 +5598,68 @@ def test_incremental_matches_full_config_hierarchy_separator(
     slash_payload = json.loads(inc_slash or "{}")
     assert slash_payload.get("cdc_suppressed", ()) == []
     assert [r["name"] for r in slash_payload.get("unmatched_names", [])] == ["u_top|u_sync"]
+
+
+# -- #387: Quartus-form get_nets on one array element ------------------------
+
+
+def _edit_net_elements_resize(p: Path) -> None:
+    # N = 3 -> 2: u:1 still names an element; u[2] is gone.
+    _replace(p, "array.sv", "parameter N = 3", "parameter N = 2")
+
+
+def _edit_net_elements_out_of_range(p: Path) -> None:
+    # N = 3 -> 1: u:1 is past the array, so it names no net.
+    _replace(p, "array.sv", "parameter N = 3", "parameter N = 1")
+
+
+def _edit_net_elements_retarget(p: Path) -> None:
+    # The SDC alone changes (the HDL is clean): u:1 -> u:2.
+    _replace(p, "c.sdc", "{u:1:a_q}", "{u:2:a_q}")
+
+
+def _edit_net_elements_past_cap(p: Path) -> None:
+    # N = 3 -> 65: past the element cap, so the array is not split.
+    _replace(p, "array.sv", "parameter N = 3", "parameter N = 65")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "listed", "said"),
+    [
+        (_edit_net_elements_resize, ["leaf@top.u[1]"], ["leaf@top.u[0]"], []),
+        (_edit_net_elements_out_of_range, [], ["leaf"], ["u:1:a_q"]),
+        (_edit_net_elements_retarget, ["leaf@top.u[2]"], ["leaf@top.u[0]@top.u[1]"], []),
+        (_edit_net_elements_past_cap, [], ["leaf"], ["u:1:a_q"]),
+    ],
+    ids=["resize-array", "out-of-range", "retarget", "past-cap"],
+)
+def test_incremental_matches_full_net_elements(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    listed: list[str],
+    said: list[str],
+) -> None:
+    """#387: update == build when an edit changes how an array a
+    Quartus-form get_nets object names one element of is split: resized,
+    the element past the array, past the element cap, or the SDC alone
+    retargeted to another element."""
+    src = fixtures_dir / "sdc_net_elements"
+    shutil.copy(src / "array.sv", tmp_path / "array.sv")
+    shutil.copy(src / "array.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
+    assert sorted(end(e) for e in payload["cdc_suspects"]) == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
