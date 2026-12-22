@@ -490,9 +490,26 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   ties `p1`'s copy only. A clock on such a net (`create_clock [get_nets
   {u:1:div}]`) names that element's copy for `set_clock_groups` and
   clock-to-clock `set_false_path`; one the analysis does not split names
-  no net. The `sdc_clock` check still reads the object by its `/` path,
-  so it says such a clock "matches no net" though the clock is applied.
-  `{u:*:a_q}` names every element, as before.
+  no net, and says so (an `sdc_clock` entry); since #388 one it names is
+  no longer reported as matching no net. `{u:*:a_q}` names every
+  element, as before.
+
+  The Vivado / SV form reads the same since #388: `{u[1]/a_q}`,
+  `{u[*]/a_q}`, `g[2].on.u/a_q`, `g[*].on.u/a_q` and the flattened
+  `g_2__on_u/a_q` (#351) are read with the `get_cells` step reader and
+  bind the leaf net (or pin) in the module the last instance instantiates,
+  with the same `via` / `element` / `selects` as the Quartus form, so each
+  gives exactly what `{u:1:a_q}`, `{u:*:a_q}`, `{g:2:on:u:a_q}` or
+  `{g:*:on:u:a_q}` gives, for `set_false_path`, `set_case_analysis` and
+  clocks, in the CDC and RDC views. Before, they matched no net, and
+  `{u[1]/a_q}` next to an instance `u1` waived `u1`'s crossing (a glob
+  reading of `[1]`). A plain instance path (`u1/a_q`, `u/sel`) is read by
+  name as before, an instance whose name the path's step spells exactly
+  wins over a flattened reading, and an index out of range (`{u[7]/a_q}`)
+  or an absent iteration (`g[1].on.u/a_q`) still matches no net. A `[*]`
+  step names every element's copy also when another object splits the
+  array or loop (before, that read as one object naming two copies and
+  matched no net; the register form `{u[*]/a_q_reg}` too).
 
   A flattened netlist name is read too (#351). Design Compiler and other
   flows that flatten the hierarchy fold a path into one name:
@@ -737,7 +754,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `set_case_analysis 0 [get_nets u0/sel]` on a module instantiated twice
   expands it (#279) and hides `u0`'s crossing only, and `static_nets`
   names the copy (`ctop.u0.sel`). The Quartus form `{u0:sel}` reads the
-  same, and `{u:1:sel}` on an instance array ties only element 1 (#387,
+  same, and `{u:1:sel}` (or `{u[1]/sel}`, #388) on an instance array ties only element 1 (#387,
   [false paths](#sdc-async-groups)). The objects are `get_ports`, `get_pins`,
   `get_nets` or a bare name, resolved by name and then narrowed, so one
   pattern does not tie same-named nets all over an index:

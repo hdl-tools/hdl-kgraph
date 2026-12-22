@@ -5663,3 +5663,63 @@ def test_incremental_matches_full_net_elements(
     assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
     assert sorted(end(e) for e in payload["cdc_suspects"]) == listed
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #388: Vivado-form get_nets through an array element / generate scope -----
+
+_NET_PATHS_SDC = (
+    "create_clock -name a -period 5 [get_ports ca]\n"
+    "create_clock -name b -period 7 [get_ports cb]\n"
+    "set_false_path -through [get_nets {u[1]/a_q}]\n"
+)
+
+
+def _edit_net_paths_retarget(p: Path) -> None:
+    # The SDC alone changes (the HDL is clean): u[1] -> u[2].
+    _replace(p, "c.sdc", "{u[1]/a_q}", "{u[2]/a_q}")
+
+
+def _edit_net_paths_every(p: Path) -> None:
+    # The SDC alone changes: one element -> every element.
+    _replace(p, "c.sdc", "{u[1]/a_q}", "{u[*]/a_q}")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "listed", "said"),
+    [
+        (_edit_net_elements_resize, ["leaf@top.u[1]"], ["leaf@top.u[0]"], []),
+        (_edit_net_elements_out_of_range, [], ["leaf"], ["u[1]/a_q"]),
+        (_edit_net_paths_retarget, ["leaf@top.u[2]"], ["leaf@top.u[0]@top.u[1]"], []),
+        (_edit_net_paths_every, ["leaf"], [], []),
+        (_edit_net_elements_past_cap, [], ["leaf"], ["u[1]/a_q"]),
+    ],
+    ids=["resize-array", "out-of-range", "retarget", "every", "past-cap"],
+)
+def test_incremental_matches_full_net_paths(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    listed: list[str],
+    said: list[str],
+) -> None:
+    """#388: update == build for a Vivado-form get_nets path naming one
+    element of an instance array when an edit resizes the array, moves the
+    element past it or past the element cap, or retargets the SDC alone."""
+    shutil.copy(fixtures_dir / "sdc_net_elements" / "array.sv", tmp_path / "array.sv")
+    (tmp_path / "c.sdc").write_text(_NET_PATHS_SDC)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
+    assert sorted(end(e) for e in payload["cdc_suspects"]) == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said

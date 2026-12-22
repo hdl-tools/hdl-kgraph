@@ -11,6 +11,21 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A Vivado / SV-form `get_nets` path through an array element or a
+  generate scope matched no net (#388).** `{u[1]/a_q}`, `{u[*]/a_q}`,
+  `g[2].on.u/a_q`, `g[*].on.u/a_q` and the flattened `g_2__on_u/a_q` (and
+  the same `get_pins` paths) now bind the net in the instantiated module
+  through the instance chain, as the Quartus form `{u:1:a_q}` does (#387),
+  and give exactly its result for `set_false_path`, `set_case_analysis`
+  and clocks, in the CDC and RDC views: one element alone, or every
+  element for `[*]`. Before, they matched no net, and `{u[1]/a_q}` next to
+  an instance `u1` waived `u1` (a glob reading of `[1]`). Plain instance
+  paths (`u1/a_q`) are unchanged; out-of-range indices and absent
+  iterations still match no net. Also: a clock on one element's net
+  (either form) is no longer reported as matching no net, and a `[*]`
+  step (`u[*]/a_q`, `{u[*]/a_q_reg}`) names every element's copy when
+  another object splits the array. NetworkX and SQL, `update` equals
+  `build`; no schema change.
 - **A Quartus-form `get_nets` on one array element or generate iteration
   waived every element (#387).** `set_false_path -through [get_nets
   {u:1:a_q}]` (or `-from` / `-to`) on `leaf u [2:0]` now waives `u[1]`'s

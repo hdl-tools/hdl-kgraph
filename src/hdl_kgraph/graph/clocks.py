@@ -2489,6 +2489,19 @@ def cell_object(target: str, attrs: Mapping[str, Any]) -> CellObject:
     return (chain[-1], tuple(chain[:-1]), bool(attrs.get("element")))
 
 
+def _every_element_step(query: str, pattern: str) -> bool:
+    """Whether the instance path of *pattern* has a ``[*]`` / ``(*)`` step
+    (``u[*]/a_q``, ``g[*].u/a_q``, ``u_arr[*]/q_reg``, #388): it names every
+    element of an array or iteration of a loop, as Quartus ``u:*:a_q`` does,
+    so several copies in one elaboration are all named. A ``[*]`` bit
+    select of the leaf (``q_reg[*]``) is no such step."""
+    parts = split_sdc_path(pattern)
+    tail = 1
+    if query == REGISTER_QUERY and register_cell(parts[-1]) is None:
+        tail = 2  # a pin: ``u_arr[*]/q_reg/D``
+    return any("[*]" in part or "(*)" in part for part in parts[:-tail])
+
+
 def register_via(attrs: Mapping[str, Any]) -> tuple[str, ...]:
     """The instance chain a CONSTRAINS edge's *attrs* name a net through
     (#350, #373): its ``via``, outermost first, down to the instance whose
@@ -2768,7 +2781,9 @@ class SdcObjects(_SdcChains):
         if kept is None:
             return {view.find(c) for c in self._copies(target)}
         text = pattern.replace("[*]", "") if via else "".join(path)
-        if not any(ch in text for ch in ("*?" if via else "*?[")):
+        if not any(ch in text for ch in ("*?" if via else "*?[")) and not (
+            via and _every_element_step(query, pattern)
+        ):
             seen: set[str] = set()
             for _copy, held in kept:
                 if seen & held:
@@ -5022,17 +5037,25 @@ def case_analysis_ties(
         return (roots or not top_names) and not instances(unit)
 
     tied: dict[str, str] = {}
-    for (tc, query, pattern), targets in groups.items():
-        path = object_path(query, pattern)
-        if path:
+    for (tc, query, pattern), all_targets in groups.items():
+        # A net pass 2 bound through an instance chain (#387, #388) was
+        # matched by that chain: its pattern is not read again by name
+        # (``u[1]`` is no glob for ``u1``).
+        chained = {t for t in all_targets if (tc, query, pattern, t) in via_of}
+        targets = all_targets - chained
+        path = object_path(query, pattern) if targets else []
+        if not targets:
+            kept = set()
+        elif path:
             kept = {t for t in targets if reaches(unit_of(t), path)}
-        elif len(targets) == 1:
+        elif len(all_targets) == 1:
             kept = targets
         else:
             kept = {t for t in targets if is_top(unit_of(t))}
             if not kept and ambiguous is not None:
                 units = {name_of(unit_of(t)) for t in targets}
                 ambiguous.setdefault((tc, pattern), sorted(units))
+        kept |= chained
         if narrow is not None:
             kept = {
                 n
@@ -5105,6 +5128,48 @@ def graph_clock_decls(g: nx.MultiDiGraph) -> list[ClockDecl]:
     )
 
 
+#: One net object of an SDC clock that pass 2 bound (#388): ``(the clock's
+#: name, the net id, query, pattern, the instance chain it was bound
+#: through, :func:`register_via`)``.
+ClockObjectRef = tuple[str, str, str, str, tuple[str, ...]]
+
+
+def chained_clock_objects(
+    refs: Iterable[ClockObjectRef], objects: SdcObjects
+) -> set[tuple[str, str]]:
+    """``(clock name, pattern)`` of each clock object pass 2 bound through an
+    instance chain (a Quartus ``u:1:div`` or a Vivado ``u[1]/div`` path,
+    #387, #388) that names some net (:meth:`SdcObjects.roots`, strict): the
+    chain matched it, so :func:`clock_object_misses` does not read its
+    pattern again by name. One whose elements the analysis does not split
+    names no net and stays a miss. Shared by both builders."""
+    out: set[tuple[str, str]] = set()
+    for clock, target, query, pattern, via in refs:
+        if (
+            via
+            and (clock, pattern) not in out
+            and objects.roots(target, query, pattern, via, strict=True)
+        ):
+            out.add((clock, pattern))
+    return out
+
+
+def graph_clock_object_refs(g: nx.MultiDiGraph) -> list[ClockObjectRef]:
+    """The :data:`ClockObjectRef` of every SDC clock's PORT/SIGNAL object."""
+    return sorted(
+        (
+            str(g.nodes[clock]["name"]),
+            target,
+            str(d["attrs"].get("query", "")),
+            str(d["attrs"].get("pattern", "")),
+            register_via(d["attrs"]),
+        )
+        for clock, target, d in _edges(g, EdgeKind.CONSTRAINS)
+        if g.nodes[clock]["kind"] is NodeKind.CLOCK
+        and g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL)
+    )
+
+
 def clock_object_misses(
     decls: Iterable[ClockDecl],
     checked: Iterable[Iterable[str]],
@@ -5114,6 +5179,7 @@ def clock_object_misses(
     tops: Iterable[str] = (),
     black_box: Callable[[str], Iterable[str]] | None = None,
     ambiguous: dict[ClockDecl, list[str]] | None = None,
+    chained: Container[tuple[str, str]] = (),
 ) -> list[ClockDecl]:
     """The SDC clock objects (*decls*) that match no net (#264), resolved
     like a ``[cdc] same_clock`` member (:func:`same_clock_nets`: the leaf by
@@ -5128,10 +5194,11 @@ def clock_object_misses(
     board wrapper's XDC next to the SoC top, #269), so a bare name also
     counts on a unit nothing instantiates. A pin of a black-box cell
     resolves through *black_box* (#271). *ambiguous*, when given, maps each
-    miss that only named nets outside a top-level unit to their units.
-    Shared by both builders."""
+    miss that only named nets outside a top-level unit to their units. An
+    object in *chained* (:func:`chained_clock_objects`, #388) matched its net
+    through an instance chain and is no miss. Shared by both builders."""
     seen = {static_pattern(m) for group in checked for m in group}
-    todo = [d for d in decls if static_pattern(d[1]) not in seen]
+    todo = [d for d in decls if static_pattern(d[1]) not in seen and d[:2] not in chained]
     if not todo:
         return []
     misses: list[tuple[int, str]] = []
@@ -7865,6 +7932,7 @@ def cdc_report(
         tops,
         black_box,
         clock_ambiguous,
+        chained_clock_objects(graph_clock_object_refs(sdc), objects),  # #388
     )
     port_notes = port_object_notes(
         graph_clock_port_refs(sdc),
