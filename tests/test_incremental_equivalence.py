@@ -4769,3 +4769,76 @@ def test_incremental_matches_full_through_cells(
     )
     assert len(payload.get("rdc_crossings", [])) == rdc
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #367: register/pin path into a module #180 expands from another parent ---
+
+
+def _edit_overlap_rename_parent(p: Path) -> None:
+    # Rename u_top -> u_alt: the SDC paths match nothing and mid stops expanding.
+    _replace(p, "overlap.sv", "mid   u_top(", "mid   u_alt(")
+
+
+def _edit_overlap_same_clock_other(p: Path) -> None:
+    # Put both other instances on clk_b so #180 no longer expands other; #279
+    # still expands mid on its own.
+    _replace(p, "overlap.sv", "other u_o0 (.clk(clk_a),", "other u_o0 (.clk(clk_b),")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "listed", "said"),
+    [
+        (
+            _edit_overlap_rename_parent,
+            [],
+            ["sync@mid.u_sync"],
+            ["u_top/u_sync/d", "u_top/u_sync/q_reg", "u_top/u_sync/q_reg/D"],
+        ),
+        (
+            _edit_overlap_same_clock_other,
+            ["sync@top.u_top.u_sync"],
+            ["sync@top.u_m.u_sync"],
+            [],
+        ),
+        (
+            _edit_unrelated,
+            ["sync@top.u_top.u_sync"],
+            ["sync@top.u_m.u_sync"],
+            [],
+        ),
+    ],
+    ids=["rename-parent", "drop-180-collapse", "unrelated"],
+)
+def test_incremental_matches_full_expansion_overlap(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    listed: list[str],
+    said: list[str],
+) -> None:
+    """#367: update == build when a register/pin path into a #180-expanded
+    module loses its parent instance or #180's collapse goes away."""
+    src = fixtures_dir / "sdc_expansion_overlap"
+    shutil.copy(src / "overlap.sv", tmp_path / "overlap.sv")
+    shutil.copy(src / "overlap.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def _ends(entries: list[dict[str, object]]) -> list[str]:
+        out = []
+        for e in entries:
+            module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+            insts = e.get("instances")
+            inst_list = [str(i) for i in insts] if isinstance(insts, list) else []
+            out.append("@".join([module, *inst_list]))
+        return sorted(out)
+
+    assert _ends(payload.get("cdc_suppressed", [])) == waived
+    assert _ends([e for e in payload["cdc_suspects"] if not e.get("declared_safe")]) == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said

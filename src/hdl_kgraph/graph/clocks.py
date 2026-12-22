@@ -1243,23 +1243,30 @@ def sdc_expansion_roots(
     once for several instances in one elaboration, some named by the path
     and some not, has no such copy (:class:`SdcObjects` applies nothing):
     expand it per instance path, reusing the #180 machinery, so each
-    instance gets its own copy and its own constraint. Nets already expanded
-    (*ctx*) are left to :class:`SdcObjects`. Shared by the NetworkX and SQL
-    paths; the hierarchy is only read for objects with a path.
+    instance gets its own copy and its own constraint. When *target* is
+    already owned by *ctx* (#180 expanded it under another parent, #367),
+    any root that *ctx* does not already expand without a remaining real
+    copy is still returned so both expansions run together. Shared by the
+    NetworkX and SQL paths; the hierarchy is only read for objects with a
+    path.
     """
     chains = _SdcChains(lambda: hierarchy, sdc.name_of)
     roots: set[str] = set()
     for target, query, pattern in sorted(set(sdc.objects)):
         path = object_path(query, pattern)
-        if not path or (ctx is not None and target in ctx.owner):
+        if not path:
             continue
+        found: set[str] = set()
         if query == INSTANCE_QUERY:
             # An instance object (#329) names the instances of the modules it
             # instantiates: those are told apart.
             for unit in hierarchy.targets([target]).get(target, []):
-                roots |= chains.expansion_roots(target, path, unit)
+                found |= chains.expansion_roots(target, path, unit)
         else:
-            roots |= chains.expansion_roots(target, path)
+            found |= chains.expansion_roots(target, path)
+        if ctx is not None and target in ctx.owner:
+            found = {r for r in found if r not in ctx.paths or r in ctx.real}
+        roots |= found
     return sorted(roots)
 
 
