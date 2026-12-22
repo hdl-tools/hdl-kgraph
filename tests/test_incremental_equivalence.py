@@ -3801,6 +3801,59 @@ def test_incremental_matches_full_through_port_direction(
     assert [(r["source"], r["name"]) for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #368: lone dropped get_ports alongside same-name get_nets in [list] ------
+
+
+def _edit_lone_list_drop_net(p: Path) -> None:
+    # Remove [get_nets qb] from both commands: only the dropped get_ports qb
+    # remains, so qb -> y is listed again.
+    text = (p / "c.sdc").read_text()
+    (p / "c.sdc").write_text(text.replace("[list [get_ports qb] [get_nets qb]]", "[get_ports qb]"))
+
+
+def _edit_lone_list_drop_port(p: Path) -> None:
+    # Remove [get_ports qb] from both commands: qb -> y stays waived and qb is
+    # no longer noted as misdirected.
+    text = (p / "c.sdc").read_text()
+    (p / "c.sdc").write_text(text.replace("[list [get_ports qb] [get_nets qb]]", "[get_nets qb]"))
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "said"),
+    [
+        (_edit_lone_list_drop_net, {("a_q", "cb"), ("qb", "ca")}, [_QB, _QB]),
+        (_edit_lone_list_drop_port, {("a_q", "cb")}, []),
+        (_edit_unrelated, {("a_q", "cb")}, [_QB, _QB]),
+    ],
+    ids=["drop-net", "drop-port", "unrelated"],
+)
+def test_incremental_matches_full_lone_port_list(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[tuple[str, str]],
+    said: list[tuple[str, str]],
+) -> None:
+    """#368: update == build when a lone [list [get_ports qb] [get_nets qb]]
+    loses either its net or its port."""
+    src = fixtures_dir / "sdc_port_direction"
+    shutil.copy(src / "ports.sv", tmp_path / "ports.sv")
+    shutil.copy(src / "lone_list.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        (s["signal_name"], s["reader_domain"])
+        for s in payload["cdc_suspects"]
+        if not s.get("declared_safe")
+    } == listed
+    assert [(r["source"], r["name"]) for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #347: a lone -from output port, top-level or not --------------------------
 
 

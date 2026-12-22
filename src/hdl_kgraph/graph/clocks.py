@@ -4504,7 +4504,7 @@ def _declared_safe_crossings(
                 for j in range(i + 1, len(groups)):
                     async_pairs.update(frozenset((a, b)) for a in groups[i] for b in groups[j])
         elif set_type == "false_path":
-            found: list[FalsePathObject] = []
+            found: list[tuple[FalsePathObject, bool]] = []
             flagged = false_path_generated(attrs)
             registers: set[tuple[str, str]] = set()
             ports: set[tuple[str, str]] = set()
@@ -4524,7 +4524,7 @@ def _declared_safe_crossings(
                     roots = frozenset(clock_roots.get(tgt, ()))
                     if (role, pattern) in flagged:
                         roots |= generated.roots_from([tgt])  # #311
-                    found.append((role, pattern, roots, True))
+                    found.append(((role, pattern, roots, True), False))
                 elif g.nodes[tgt]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL):
                     query = str(data["attrs"].get("query", ""))
                     if query == "ports" and (tc_id, pattern, tgt) in drop:
@@ -4550,7 +4550,7 @@ def _declared_safe_crossings(
                         # This match names no net, but a net of the same
                         # name in the option still does (#348).
                         roots = frozenset()
-                    found.append((role, pattern, roots, False))
+                    found.append(((role, pattern, roots, False), query == "ports"))
                     if query == REGISTER_QUERY:
                         registers.add((role, pattern))  # #316
                         if data["attrs"].get("element") and not objects.element_exact(tgt, via):
@@ -4559,7 +4559,9 @@ def _declared_safe_crossings(
                         ports.add((role, pattern))  # #324
             for pattern, net in box_objects.get(tc_id, ()):
                 roots = frozenset(objects.roots(net, BLACK_BOX_QUERY, pattern))
-                found.extend(black_box_false_path_objects(attrs, pattern, roots))
+                found.extend(
+                    (obj, False) for obj in black_box_false_path_objects(attrs, pattern, roots)
+                )
             paths.add(
                 tc_id,
                 attrs,
@@ -5251,20 +5253,23 @@ def top_ports(
 
 
 def drop_port_nets(
-    found: Iterable[FalsePathObject], lost: Mapping[tuple[str, str], Iterable[str]]
+    found: Iterable[tuple[FalsePathObject, bool]],
+    lost: Mapping[tuple[str, str], Iterable[str]],
 ) -> list[FalsePathObject]:
-    """*found* without the nets of the top-level ``get_ports`` matches
-    dropped from a lone false path (*lost*, ``(role, pattern) -> net
-    roots``, #347): the object's sub-module matches still name their own
-    nets (#271, #294), but not the dropped port's, which a sub-module port
-    bound to it shares. Shared by both builders."""
+    """*found* (each ``(object, is_port)``) without the nets of the
+    top-level ``get_ports`` matches dropped from a lone false path (*lost*,
+    ``(role, pattern) -> net roots``, #347): the object's sub-module
+    ``get_ports`` matches still name their own nets (#271, #294), but not
+    the dropped port's, which a sub-module port bound to it shares. Non-port
+    objects (``get_nets``, ``get_pins``, registers) of the same name in the
+    same option keep their own nets (#368). Shared by both builders."""
     if not lost:
-        return list(found)
+        return [obj for obj, _is_port in found]
     return [
         (role, pat, frozenset(roots) - frozenset(lost.get((role, pat), ())), clock)
-        if not clock
+        if is_port
         else (role, pat, roots, clock)
-        for role, pat, roots, clock in found
+        for (role, pat, roots, clock), is_port in found
     ]
 
 

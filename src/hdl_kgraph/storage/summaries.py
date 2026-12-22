@@ -1111,7 +1111,7 @@ def _declared_safe_crossings(
                 for j in range(i + 1, len(groups)):
                     async_pairs.update(frozenset((a, b)) for a in groups[i] for b in groups[j])
         elif set_type == "false_path":
-            found: list[clocks.FalsePathObject] = []
+            found: list[tuple[clocks.FalsePathObject, bool]] = []
             flagged = clocks.false_path_generated(attrs)
             registers: set[tuple[str, str]] = set()
             ports: set[tuple[str, str]] = set()
@@ -1135,7 +1135,7 @@ def _declared_safe_crossings(
                     clock_set = frozenset(id_roots.get(dst, ()))
                     if obj in flagged:
                         clock_set |= generated.roots_from([dst])  # #311
-                    found.append((*obj, clock_set, True))
+                    found.append(((*obj, clock_set, True), False))
                 elif dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
                     if query == "ports" and (tc_id, obj[1], dst) in drop:
                         continue  # a sub-module match left out (#294)
@@ -1156,7 +1156,7 @@ def _declared_safe_crossings(
                         # This match names no net, but a net of the same
                         # name in the option still does (#348).
                         obj_roots = frozenset()
-                    found.append((*obj, obj_roots, False))
+                    found.append(((*obj, obj_roots, False), query == "ports"))
                     if query == clocks.REGISTER_QUERY:
                         registers.add(obj)  # #316
                         if element and not objects.element_exact(dst, reg_via):
@@ -1165,7 +1165,10 @@ def _declared_safe_crossings(
                         ports.add(obj)  # #324
             for box_pattern, net in box_objects.get(tc_id, ()):
                 box_roots = frozenset(objects.roots(net, clocks.BLACK_BOX_QUERY, box_pattern))
-                found.extend(clocks.black_box_false_path_objects(attrs, box_pattern, box_roots))
+                found.extend(
+                    (obj, False)
+                    for obj in clocks.black_box_false_path_objects(attrs, box_pattern, box_roots)
+                )
             paths.add(
                 tc_id,
                 attrs,

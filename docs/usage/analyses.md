@@ -219,8 +219,13 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   way (#347): the crossings launched by the flop that drives `qb` stay
   listed. A lone `-through [get_ports qb]` is read the same way (#348). A sub-module port that carries that port (bound to it by name,
   `sub u_b(.qb(qb))`, as #294 counts it) waives nothing either, in any
-  instance, and no other match of the object waives them through the net
-  it shares with that port. Every other sub-module match keeps the
+  instance, and no other `get_ports` match of the object waives them through
+  the net it shares with that port. A non-port object (`get_nets`,
+  `get_pins`, or a register name) of the same name in the same `[list ...]`
+  keeps its own nets (#368), as in the joint case (`-from [list [get_ports
+  qb] [get_nets qb]]` and `-through [list [get_ports qb] [get_nets qb]]`
+  still waive through the net while noting the port match). Every other
+  sub-module match keeps the
   block-level reading of its net (#271, #294):
   with `side u_s(.qb(s))`, `-from [get_ports qb]` still waives the
   crossings on `s` (and the `sdc_port_waiver` entry says so). A lone `-to
