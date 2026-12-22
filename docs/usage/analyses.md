@@ -82,7 +82,7 @@ matched, take their place in this order too (#322):
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
 | `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object or a register name under one element of an array or loop it cannot match (#329, #343, #350; past the element cap, or a register net the elements share, #349) | `name`, `file`, `line` |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
-| `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port, and since #348 a `-through` object that matches an output port (no flop-to-flop path passes through it): with other options any output port, alone a top-level one | `file`, `line`, `role` (`from` / `through` / `to`) |
+| `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port, and since #348 a `-through` object that matches an output port (no flop-to-flop path passes through it): with other options any output port, alone a top-level one. Since #365 also a lone `-to` input port of a configured top that is also instantiated by another unit (`applied: true`, `declared_in`): the net reading is kept and warned rather than silent | `file`, `line`, `role` (`from` / `through` / `to`), plus `applied` and `declared_in` when kept as its net (#365) |
 
 A bare name that matches nets only outside the top-level units also
 carries `declared_in`. See [names that match no net](#unmatched-names) and
@@ -229,8 +229,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   block-level reading of its net (#271, #294):
   with `side u_s(.qb(s))`, `-from [get_ports qb]` still waives the
   crossings on `s` (and the `sdc_port_waiver` entry says so). A lone `-to
-  [get_ports d]` on an input port, top-level or not, is read as before
-  (the crossings on the port's net, below), and is not said.
+  [get_ports d]` on an input port keeps the #271 / #294 net reading
+  (waiving the crossings on the port's net, below). When the matched port
+  belongs to a configured `[build] top` that is also instantiated by another
+  unit (#365), that net reading is kept rather than dropped, but is no
+  longer silent: the build emits a warning and adds a `sdc_port_direction`
+  entry with `role: "to"`, `applied: true` and `declared_in` naming the
+  configured top(s), and `query cdc` / `query rdc` prints its own note.
+  The joint form (`-from ... -to [get_ports d]`) keeps the #342 drop, and a
+  configured top that no other unit instantiates is unaffected.
   So `-from [get_clocks b] -through [get_nets a_q]` waives no crossing of
   `a_q` launched on clock `a`, `-through [get_nets a_q] -to [get_clocks
   b]` only its crossing into `b`, and `-from [get_ports d] -to [get_nets
@@ -403,7 +410,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `-to [get_cells u_top/u_sync]` waives the crossing into
   `u_top/u_sync`, not the one into `u_a/u_b/u_sync`, because `mid` is
   analysed per instance path (#279). `[*]`, or no index at all, names
-  every element of an instance array or iteration of a generate loop.
+  every element of an instance array or iteration of a generate loop (and
+  still triggers #279 per-instance expansion when the instantiated module is
+  shared with other instances, e.g. `{u_arr[*]}` or `{gen_blk[*].u_sync}`,
+  #366).
   An index that names only some (`u_arr[1]`, `gen_blk[0].u_sync`) names
   that element alone (#349): pass 2 records the element on the edge
   (`selects`), and the analysis expands the array or loop per element,
@@ -543,7 +553,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   path, one that names no instance, one that names every instance (a glob
   such as `u*/clk_out0`), or one whose other instances are only under
   other tops (testbenches). The decision is made at analysis time from the
-  stored graph and the SDC, by both builders. If the expansion exceeds the
+  stored graph and the SDC, by both builders. Even when #180 already expands
+  the target module under a different parent (so the module keeps a real
+  copy for its other parents), a register, pin or net path into an
+  unexpanded parent still triggers #279 expansion along that parent (#367),
+  so both expansions run together. If the expansion exceeds the
   #180 budget, the module stays analysed once and the object declares
   nothing, as before. Since #296:
   - an object under an SDC guard that fails (#283) is not read, so it
