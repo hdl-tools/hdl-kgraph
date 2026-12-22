@@ -11,6 +11,19 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Ambiguous flattened `get_cells` hints in `unmatched_names` and `query cdc` / `query rdc` (#372).**
+  When a flattened `get_cells` name splits into several matching instance paths
+  (`u_x_y_z` -> `u_x/y_z`, `u_x_y/z`), pass 2 now records the readings on the
+  `TIMING_CONSTRAINT` node (`flat_ambiguous`, recomputed on `update` in both
+  in-memory and bounded link modes). The matching `set_false_path` entry in
+  `unmatched_names` carries `"flattened"` (capped at three readings, with
+  `"flattened_count"` past three), and `query cdc` / `query rdc` print them on
+  the note line (`u_x_y_z (set_false_path, c.sdc:3; reads as 2 flattened
+  instance paths: u_x/y_z, u_x_y/z)`). Notes whose entries are all
+  `set_false_path` now say `waives nothing` (or `ties, merges or waives
+  nothing` when mixed with `set_case_analysis` / `[cdc]` entries). NetworkX and
+  SQL, `update` equals `build`.
+
 - **Per-element slicing of SystemVerilog instance-array port connections (#369).**
   When an SV instance array's port connects to a bare signal or port whose
   resolved width equals `element_count * formal_width` (IEEE 1800 §23.3.3.5,

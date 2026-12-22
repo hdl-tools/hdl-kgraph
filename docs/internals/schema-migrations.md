@@ -682,5 +682,19 @@ simply lacks `loop_vars` / `loop_conds` until re-parsed (`update`
 re-parses what changed; one `build` refreshes the rest).
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
+### Ambiguous flattened-name hints need no bump (#372)
+
+#372 adds one optional pass-2 attr on `TIMING_CONSTRAINT` nodes:
+`flat_ambiguous` (`{pattern: [reading, ...]}`, present only when a flattened
+`get_cells` pattern splits into more than one matching instance path), and
+reconciles changed clean `TIMING_CONSTRAINT` rows in `_apply_delta_scoped` so
+incremental `update` adds, updates, or clears `flat_ambiguous` identically to
+a full `build`. On matching `set_false_path` entries of `unmatched_names`,
+the clock payload appends optional `flattened` (at most three readings) and
+`flattened_count` (when more than three), present only when ambiguous so all
+other payloads stay byte-identical. No table, column, or IR encoding changes.
+Older databases simply lack `flat_ambiguous` until re-linked (`update` or
+`build`). `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 
 

@@ -89,6 +89,7 @@ import networkx as nx
 
 from hdl_kgraph.graph.clocks import (
     MAX_ELEMENT_STEPS,
+    MAX_FLAT_LISTED,
     REGISTER_QUERY,
     apply_sdc_clock_evidence,
     drop_bit_select,
@@ -361,8 +362,6 @@ _FLAT_SELECT_RE = re.compile(r"_(\d+)_")
 #: A ``get_cells`` path step a flattening tool may have folded (#351): one
 #: plain identifier (no select, generate dot or glob).
 _FLAT_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
-#: The readings an ambiguous flattened name's warning lists (#351).
-MAX_FLAT_LISTED = 3
 
 
 #: The element of an instance array or generate loop a ``get_cells`` path
@@ -657,6 +656,8 @@ class _Linker:
         self._step_names: dict[str, str] | None = None
         # The flattened cell names already warned about as ambiguous (#351).
         self._flat_warned: set[tuple[str, str]] = set()
+        # Ambiguous flattened readings recorded per TIMING_CONSTRAINT (#372).
+        self.flat_ambiguous: defaultdict[str, dict[str, list[str]]] = defaultdict(dict)
         # Unit parameter environments and target -> instance index, built lazily
         # for resolving parameter-bounded loops and arrays (#370).
         self._param_envs: dict[str, dict[str, int]] = {}
@@ -740,6 +741,9 @@ class _Linker:
                     deferred.append(ref)
         for ref in deferred:
             self._resolve(ref)
+        for src, by_pat in self.flat_ambiguous.items():
+            if src in self.graph:
+                self.graph.nodes[src]["attrs"]["flat_ambiguous"] = dict(sorted(by_pat.items()))
 
     # -- language helpers ------------------------------------------------------
 
@@ -1803,6 +1807,7 @@ class _Linker:
             node = self.node_obj.get(ref.src_id)
             where = f"{node.file if node else ''}:{ref.line_span[0]}"
             paths = sorted("/".join(n + sel for n, sel in steps) for steps in matched.values())
+            self.flat_ambiguous[ref.src_id][path] = paths
             listed = ", ".join(paths[:MAX_FLAT_LISTED])
             if len(paths) > MAX_FLAT_LISTED:
                 listed += f", +{len(paths) - MAX_FLAT_LISTED} more"
@@ -2324,6 +2329,9 @@ def link_incremental(
                 linker.parent[edge.dst] = edge.src
 
     # 3. Record every ref for the ref_index; re-resolve only the live ones.
+    for src in affected_srcs:
+        if src in prior_graph and prior_graph.nodes[src]["kind"] is NodeKind.TIMING_CONSTRAINT:
+            prior_graph.nodes[src]["attrs"].pop("flat_ambiguous", None)
     for ir in file_irs:
         live_unit = ir.path in dirty_files
         for ref in ir.unresolved_refs:
@@ -2338,6 +2346,9 @@ def link_incremental(
             )
             if live_unit or ref.src_id in affected_srcs:
                 linker._resolve(ref)
+    for src, by_pat in linker.flat_ambiguous.items():
+        if src in linker.graph:
+            linker.graph.nodes[src]["attrs"]["flat_ambiguous"] = dict(sorted(by_pat.items()))
 
     # 4. GC orphaned stubs, then re-derive TEST_COVERS over the spliced graph.
     _gc_orphan_stubs(prior_graph)

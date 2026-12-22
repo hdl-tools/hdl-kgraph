@@ -1147,6 +1147,18 @@ def _apply_delta_scoped(
     }
     node_upserts = [row for node_id, row in new_nodes.items() if stored_nodes.get(node_id) != row]
     node_deletes = [(node_id,) for node_id in stored_nodes if node_id not in new_nodes]
+    clean_affected_tc = {
+        node_id: _node_row(node_id, data)
+        for node_id, data in graph.nodes(data=True)
+        if node_id in affected_srcs
+        and node_id not in new_nodes
+        and data["kind"] is NodeKind.TIMING_CONSTRAINT
+    }
+    if clean_affected_tc:
+        stored_tc = {row[0]: row for row in _select_nodes_by_id(conn, set(clean_affected_tc))}
+        node_upserts.extend(
+            row for node_id, row in clean_affected_tc.items() if stored_tc.get(node_id) != row
+        )
     conn.executemany(
         "INSERT OR REPLACE INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", node_upserts
     )
@@ -1229,6 +1241,13 @@ def _select_scoped_nodes(conn: sqlite3.Connection, files: set[str]) -> Iterator[
         placeholders = ", ".join("?" for _ in chunk)
         yield from conn.execute(f"SELECT * FROM nodes WHERE file IN ({placeholders})", tuple(chunk))
     yield from conn.execute("SELECT * FROM nodes WHERE file = ''")
+
+
+def _select_nodes_by_id(conn: sqlite3.Connection, ids: set[str]) -> Iterator[tuple[Any, ...]]:
+    """Stored ``nodes`` rows whose ``id`` is in *ids* (PK lookup)."""
+    for chunk in _chunked(ids):
+        placeholders = ", ".join("?" for _ in chunk)
+        yield from conn.execute(f"SELECT * FROM nodes WHERE id IN ({placeholders})", tuple(chunk))
 
 
 def _select_edges_by_src(conn: sqlite3.Connection, srcs: set[str]) -> Iterator[tuple[Any, ...]]:

@@ -232,7 +232,13 @@ def test_unmatched_entries(tmp_path: Path, fixtures_dir: Path) -> None:
     )
     payload, _w, _g = _built(tmp_path, fixtures_dir, sdc)
     assert payload["unmatched_names"] == [
-        {"source": "set_false_path", "name": "u_x_y_z", "file": "c.sdc", "line": 4},
+        {
+            "source": "set_false_path",
+            "name": "u_x_y_z",
+            "file": "c.sdc",
+            "line": 4,
+            "flattened": ["u_x/y_z", "u_x_y/z"],
+        },
     ]
 
 

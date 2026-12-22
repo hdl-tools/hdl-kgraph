@@ -148,7 +148,7 @@ def test_a_get_clocks_object_that_names_no_clock(tmp_path: Path, fixtures_dir: P
     out = CliRunner().invoke(main, ["query", "cdc", "--db", str(default_db_path(tmp_path))])
     assert out.exit_code == 0, out.output
     assert (
-        "note: matches no net, so it ties or merges nothing: "
+        "note: matches no net, so it waives nothing: "
         "nosuch (set_false_path, c.sdc:3, get_clocks names no clock), "
         "nosuch (set_false_path, c.sdc:4, get_clocks names no clock), "
         "nosuch_port (set_false_path, c.sdc:3)." in out.output

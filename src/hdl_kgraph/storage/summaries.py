@@ -1879,6 +1879,7 @@ def _cdc_suspects(
         _sql_generated_misses(conn, view, names, inactive, sources),
         clocks.port_direction_notes(constraints, safe.paths.misdirected),
         clocks.port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
+        clocks.false_path_flat_ambiguous(constraints),
     )
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)

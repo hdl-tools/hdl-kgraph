@@ -233,7 +233,7 @@ def test_query_cdc_notes_name_the_command(tmp_path: Path, fixtures_dir: Path) ->
     )
     assert out.exit_code == 0, out.output
     assert (
-        "note: matches no net, so it ties or merges nothing: nosuch (set_false_path, c.sdc:3), "
+        "note: matches no net, so it waives nothing: nosuch (set_false_path, c.sdc:3), "
         "u_nope/x (set_false_path, c.sdc:4)." in out.output
     )
 

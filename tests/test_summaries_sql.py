@@ -555,6 +555,9 @@ _FIXTURE_SETS = [
         "package_task_sync/refused.sv",
     ],
     ["package_task_sync/same_file.sv", "task_sync/task_sync.sv"],
+    # #372: ambiguous flattened get_cells name carries flattened readings in
+    # unmatched_names.
+    ["sdc_flattened_ambiguous/ambig.sv", "sdc_flattened_ambiguous/ambig.sdc"],
 ]
 
 
