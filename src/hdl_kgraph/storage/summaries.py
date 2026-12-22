@@ -1117,6 +1117,7 @@ def _declared_safe_crossings(
             registers: set[tuple[str, str]] = set()
             ports: set[tuple[str, str]] = set()
             wrong: set[tuple[str, str]] = set()
+            applied_wrong: dict[tuple[str, str], set[str]] = defaultdict(set)
             joint = len(clocks.false_path_options(attrs)) > 1
             lost: dict[tuple[str, str], set[str]] = defaultdict(set)
             cells: dict[tuple[str, str], set[clocks.CellObject]] = defaultdict(set)
@@ -1149,7 +1150,11 @@ def _declared_safe_crossings(
                     )
                     reg_via = _register_via(query, via, selects)
                     obj_roots = frozenset(objects.roots(dst, str(query or ""), obj[1], reg_via))
-                    if state != clocks.PORT_KEPT:
+                    if state == clocks.PORT_WARNED:
+                        unit = clocks.sub_top_of(top, (tc_id, obj[1], dst))
+                        if unit is not None:
+                            applied_wrong[obj].add(unit)  # #365
+                    elif state != clocks.PORT_KEPT:
                         wrong.add(obj)  # #342, #347
                         if state == clocks.PORT_DROPPED:
                             lost[obj] |= obj_roots
@@ -1179,6 +1184,7 @@ def _declared_safe_crossings(
                 clocks.instance_objects(objects, cells),
                 wrong,
                 elements,
+                applied_wrong,
             )
     return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
@@ -1872,6 +1878,7 @@ def _cdc_suspects(
         clocks.half_false_path_notes(constraints, safe.paths.settle(half_ids)),
         _sql_generated_misses(conn, view, names, inactive, sources),
         clocks.port_direction_notes(constraints, safe.paths.misdirected),
+        clocks.port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
         clocks.false_path_flat_ambiguous(constraints),
     )
     index.false_path_notes = clocks.false_path_notes(constraints)
