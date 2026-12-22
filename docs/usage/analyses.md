@@ -518,8 +518,13 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   Before #350 every such name matched no net and waived nothing. The
   instance part may be a flattened name (#351): `gen_blk_0__u_sync/q_reg`
   reads as `{gen_blk[0].u_sync/q_reg}` and `u_top_u_sync/q_reg` as
-  `u_top/u_sync/q_reg`. A register folded into its instance's name
-  (`u_sync_q_reg`) is not read.
+  `u_top/u_sync/q_reg`. Since #373 a register folded into its instance's
+  flattened name (`u_top_u_sync_q_reg`, `gen_blk_0__u_sync_q_reg`,
+  `u_arr_0__q_reg`, `u_g/g_on_u_h_q_reg`, with Vivado `[0]` / Design
+  Compiler `_0_` vector bit forms and `/D` pins) is read too when no real
+  signal has the full stem name, using the same element, undecided and
+  ambiguity rules (with readings such as `u_x/y_z/q_reg, u_x_y/z/q_reg`
+  listed when ambiguous).
   Reset-domain
   crossings follow the same rule: each is
   unsynchronized in its reset domain by construction, so clock groups no
