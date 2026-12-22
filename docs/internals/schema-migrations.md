@@ -632,3 +632,22 @@ encoding changes. The payload gains one key on a `set_false_path` entry of
 `query: "cells"` for a `-through` instance no crossing passes through.
 It is present only then, so other payloads stay byte-identical.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Parameter-resolved loop and array bounds need no bump (#370)
+
+#370 adds two optional pass-1 attrs on `INSTANCE` nodes (SV and VHDL):
+`loop_exprs` (one `[start_expr, op, end_expr, dir]` per enclosing
+generate `for` loop whose bounds are not integer literals, `null` for
+literal loops, present only when at least one non-literal loop bound is
+captured) and `param_overrides` (`[[formal_or_null, expr_text], ...]`
+from SV `#(...)` or VHDL `generic map (...)`, present only when an
+instantiation has parameter/generic overrides). Pass 2 evaluates
+parameter, localparam, generic and override expressions to populate the
+existing `selects` ranges and reject out-of-range indexes; unknown
+bounds are no longer expanded into a synthetic `[others]` copy and stay
+undecided. No table, column, edge attr or IR encoding changes. An older
+IR blob simply lacks `loop_exprs` and `param_overrides`, so non-literal
+loops read as unknown bounds (undecided, conservative) until the HDL
+file is re-parsed (`update` re-parses what changed; one `build`
+refreshes the rest). `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+

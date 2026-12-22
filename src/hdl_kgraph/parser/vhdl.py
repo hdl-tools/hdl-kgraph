@@ -110,6 +110,12 @@ _LOOP_RANGE_RE = re.compile(
     r"\s*[A-Za-z]\w*\s*:\s*for\s+\w+\s+in\s+(\d+)\s+(to|downto)\s+(\d+)\s+generate\b",
     re.IGNORECASE,
 )
+#: A ``for ... generate`` header with symbolic bounds (#370):
+#: ``gen_p : for i in 0 to N - 1 generate``.
+_LOOP_EXPR_RE = re.compile(
+    r"\s*[A-Za-z]\w*\s*:\s*for\s+\w+\s+in\s+(.+?)\s+(to|downto)\s+(.+?)\s+generate\b",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def _line_span(node: TSNode) -> tuple[int, int]:
@@ -599,6 +605,8 @@ class _Walker(_WalkerBase[_Scope]):
             architecture=architecture,
             generate=self._generate_scopes(node),
             loop_ranges=self._loop_ranges(node),
+            loop_exprs=self._loop_exprs(node),
+            param_overrides=self._generic_overrides(node),
         )
         self._ref(
             EdgeKind.INSTANTIATES,
@@ -611,6 +619,23 @@ class _Walker(_WalkerBase[_Scope]):
         )
         self._collect_map(node, "generic_map_aspect", EdgeKind.PARAMETERIZES, inst, target)
         self._collect_map(node, "port_map_aspect", EdgeKind.CONNECTS, inst, target)
+
+    def _generic_overrides(self, node: TSNode) -> list[list[str | None]] | None:
+        """Generic map overrides ``[[formal_or_None, expr_text], ...]`` on a
+        VHDL instantiation (#370), or ``None`` when there is no generic map."""
+        aspect = self._child(node, "generic_map_aspect")
+        assoc_list = self._child(aspect, "association_list") if aspect is not None else None
+        if assoc_list is None:
+            return None
+        out: list[list[str | None]] = []
+        for elem in self._children(assoc_list, "association_element"):
+            formal = self._child(elem, "name")
+            expr = self._child(elem, "conditional_expression")
+            if expr is None:
+                continue
+            fname = self._norm(formal).strip() if formal is not None else None
+            out.append([fname, self._text(expr).strip()])
+        return out or None
 
     def _generate_scopes(self, node: TSNode) -> list[str] | None:
         """The labelled statements enclosing the instantiation *node* in its
@@ -649,6 +674,32 @@ class _Walker(_WalkerBase[_Scope]):
                 if m and m.group(2).lower() == "downto":
                     lo, hi = hi, lo
                 out.append([lo, hi] if lo <= hi else None)
+            parent = parent.parent
+        return out[::-1] if any(out) else None
+
+    def _loop_exprs(self, node: TSNode) -> list[list[str] | None] | None:
+        """Symbolic bound specs ``[a_expr, op, b_expr, dir]`` for enclosing
+        VHDL ``for ... generate`` loops whose bounds are not plain integer
+        literals (#370), outermost first, parallel to ``loop_ranges``."""
+        out: list[list[str] | None] = []
+        parent = node.parent
+        while parent is not None and parent.type not in _SCOPE_STOP:
+            if parent.type == _LOOP_GENERATE and self._child(parent, "label_declaration"):
+                text = self._text(parent)
+                if _LOOP_RANGE_RE.match(text):
+                    out.append(None)
+                elif m := _LOOP_EXPR_RE.match(text):
+                    down = m.group(2).lower() == "downto"
+                    out.append(
+                        [
+                            m.group(1).strip(),
+                            ">=" if down else "<=",
+                            m.group(3).strip(),
+                            "-" if down else "+",
+                        ]
+                    )
+                else:
+                    out.append(None)
             parent = parent.parent
         return out[::-1] if any(out) else None
 

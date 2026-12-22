@@ -4974,3 +4974,100 @@ def test_incremental_matches_full_expansion_overlap(
     assert _ends(payload.get("cdc_suppressed", [])) == waived
     assert _ends([e for e in payload["cdc_suspects"] if not e.get("declared_safe")]) == listed
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #370: parameter-resolved loop and array bounds --------------------------
+
+
+def _edit_param_bounds_grow_n(p: Path) -> None:
+    # N = 2 -> N = 6: gen_p[5].u_sync moves from out-of-range to waived.
+    _replace(p, "params.sv", "parameter int N = 2", "parameter int N = 6")
+    _replace(p, "params.sv", "output logic [1:0] qp", "output logic [5:0] qp")
+
+
+def _edit_param_bounds_shrink_l(p: Path) -> None:
+    # L = 2 -> L = 1: gen_l[1].u_sync and u_pa[1] move past bounds (unmatched).
+    _replace(p, "params.sv", "localparam int L = 2;", "localparam int L = 1;")
+
+
+def _edit_param_bounds_shrink_override(p: Path) -> None:
+    # mid #(.M(3)) -> mid #(.M(2)): u_mid/gen_m[2].u_sync moves past bounds.
+    _replace(p, "params.sv", "mid #(.M(3)) u_mid", "mid #(.M(2)) u_mid")
+
+
+def _edit_param_bounds_define_u(p: Path) -> None:
+    # U = UNKNOWN_VAL -> U = 2: gen_u[1].u_sync moves from undecided to waived.
+    _replace(p, "params.sv", "parameter int U = UNKNOWN_VAL", "parameter int U = 2")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "said"),
+    [
+        (
+            _edit_param_bounds_grow_n,
+            [
+                "async_@top.u_pa[1]",
+                "lsync@top.gen_l[1].u_sync",
+                "msync@mid.gen_m[2].u_sync",
+                "psync@top.gen_p[1].u_sync@top.gen_p[5].u_sync",
+            ],
+            ["gen_u[1].u_sync"],
+        ),
+        (
+            _edit_param_bounds_shrink_l,
+            [
+                "msync@mid.gen_m[2].u_sync",
+                "psync@top.gen_p[1].u_sync",
+            ],
+            ["gen_l[1].u_sync", "gen_p[5].u_sync", "u_pa[1]", "gen_u[1].u_sync"],
+        ),
+        (
+            _edit_param_bounds_shrink_override,
+            [
+                "async_@top.u_pa[1]",
+                "lsync@top.gen_l[1].u_sync",
+                "psync@top.gen_p[1].u_sync",
+            ],
+            ["gen_p[5].u_sync", "u_mid/gen_m[2].u_sync", "gen_u[1].u_sync"],
+        ),
+        (
+            _edit_param_bounds_define_u,
+            [
+                "async_@top.u_pa[1]",
+                "lsync@top.gen_l[1].u_sync",
+                "msync@mid.gen_m[2].u_sync",
+                "psync@top.gen_p[1].u_sync",
+                "usync@top.gen_u[1].u_sync",
+            ],
+            ["gen_p[5].u_sync"],
+        ),
+    ],
+    ids=["grow-n", "shrink-l", "shrink-override", "define-u"],
+)
+def test_incremental_matches_full_param_bounds(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    said: list[str],
+) -> None:
+    """#370: update == build when an edit changes a parameter, localparam,
+    instantiation override, or unknown parameter bound."""
+    src = fixtures_dir / "sdc_param_bounds"
+    shutil.copy(src / "params.sv", tmp_path / "params.sv")
+    shutil.copy(src / "params.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(
+            "@".join([str(e["reader_id"]).split("::process:")[1].split(".")[0], *e["instances"]])
+            for e in payload.get("cdc_suppressed", ())
+        )
+        == waived
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said

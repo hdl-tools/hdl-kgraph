@@ -417,26 +417,26 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   An index that names only some (`u_arr[1]`, `gen_blk[0].u_sync`) names
   that element alone (#349): pass 2 records the element on the edge
   (`selects`), and the analysis expands the array or loop per element,
-  as #279 expands a module per instance path. An array of constant size
-  (`u_arr [1:0]`), or a loop with literal bounds (`for (genvar i = 0; i
-  < 2; i++)`, VHDL `for i in 0 to 1`), gets one copy per element: with
-  `sync u_arr [1:0] (...)`, `-to [get_cells {u_arr[1]}]` waives the
-  crossing into `top.u_arr[1]` and leaves the one into `top.u_arr[0]`
-  listed, and `-to [get_cells gen_blk[0].u_sync]` waives
-  `top.gen_blk[0].u_sync` and leaves `top.gen_blk[1].u_sync`. A loop
-  whose bounds are not literals (`i < N`) gets one copy per iteration
-  named and one for the others, listed as `top.gen_p[others].u_sync`.
+  as #279 expands a module per instance path.  An array of constant size (`u_arr [1:0]`, or sized by a parameter or
+  localparam, #370), or a loop whose bounds are integer literals or
+  constant expressions over parameters, localparams, generics and
+  instantiation overrides (`for (genvar i = 0; i < N; i++)`, VHDL `for i
+  in 0 to N - 1`, `mid #(.M(3)) u_mid`, #370), gets one copy per
+  element: with `sync u_arr [1:0] (...)`, `-to [get_cells {u_arr[1]}]`
+  waives the crossing into `top.u_arr[1]` and leaves the one into
+  `top.u_arr[0]` listed, and `-to [get_cells gen_blk[0].u_sync]` waives
+  `top.gen_blk[0].u_sync` and leaves `top.gen_blk[1].u_sync`.
   The copies are listed under `instance_contexts` with the other
-  per-instance contexts. The command stays a `sdc_undecided_false_path`
-  entry, the crossings listed, past 64 elements (an array of constant
-  size, or the loop's elements), when two indexes of one instance may
-  name the same element (`gen_o[0].gen_i[*]` and `gen_o[*].gen_i[1]`,
-  loops of unknown bounds), and past the per-instance expansion budget
-  (#180). A path to an instance with no flop is said as above. A path
+  per-instance contexts. When a loop or array bound cannot be evaluated
+  (an unknown parameter or conflicting overrides across instances), past
+  64 elements, or past the per-instance expansion budget (#180), the
+  array or loop is not expanded into a phantom copy: the command stays a
+  `sdc_undecided_false_path` entry and the crossings stay listed (#370).
+  A path to an instance with no flop is said as above. A path
   that matches no instance (a wrong parent, a level skipped, an index
-  out of range or on a non-array, an index past a loop's literal bounds
-  (#349; undecided before), a generate block that is not there) still
-  matches no net. VHDL designs read the same way (#352): the
+  out of range or on a non-array, an index past a loop's literal or
+  parameter-resolved bounds (#349, #370), a generate block that is not
+  there) still matches no net. VHDL designs read the same way (#352): the
   labels of the `for ... generate`, `if ... generate` and `case ...
   generate` statements and of the `block` statements around an instance
   are its steps, matched in any case (VHDL is case-insensitive), and a

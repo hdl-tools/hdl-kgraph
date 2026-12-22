@@ -10,16 +10,14 @@ element 1's flops from element 0's: the command was undecided
 element each path names (the edge's ``selects``) and the analysis expands
 the array or loop per element, as #279 expands a module per instance path:
 
-* an array of constant size, or a loop with literal bounds (the INSTANCE
-  ``loop_ranges`` attr), gets one copy per element (``top.u_arr[0]``,
-  ``top.u_arr[1]``), so the element named is waived and the others stay
-  listed; an index past the loop's bounds names no instance, as one past
-  the array's does;
-* a loop bounded by a parameter gets one copy per iteration named and one
-  for the others (``top.gen_p[others].u_sync``);
-* past the cap (:data:`~hdl_kgraph.graph.clocks.MAX_ELEMENT_STEPS`
-  elements), with keys that may name one element twice, or past the
-  expansion budget, the command stays undecided, as before;
+* an array of constant size, or a loop with literal or parameter-resolved
+  bounds (the INSTANCE ``loop_ranges`` / ``loop_exprs`` attrs, #370), gets
+  one copy per element (``top.u_arr[0]``, ``top.u_arr[1]``), so the element
+  named is waived and the others stay listed; an index past the loop's
+  bounds names no instance, as one past the array's does;
+* a loop whose bounds remain unknown, past the cap
+  (:data:`~hdl_kgraph.graph.clocks.MAX_ELEMENT_STEPS` elements), or past the
+  expansion budget stays undecided, never waiving a phantom copy;
 * a register name under an element whose net every element shares
   (``.q(qa)`` on an array) stays undecided: its flops are not told apart.
 
@@ -50,7 +48,7 @@ _ALL = sorted([_ARR, _GEN, _P, _R, _BIG, _O])
 #: The per-element copies, once an object names one element.
 _ARR0, _ARR1 = f"{_ARR}@top.u_arr[0]", f"{_ARR}@top.u_arr[1]"
 _GEN0, _GEN1 = f"{_GEN}@top.gen_blk[0].u_sync", f"{_GEN}@top.gen_blk[1].u_sync"
-_P1, _P_OTHERS = f"{_P}@top.gen_p[1].u_sync", f"{_P}@top.gen_p[others].u_sync"
+_P0, _P1 = f"{_P}@top.gen_p[0].u_sync", f"{_P}@top.gen_p[1].u_sync"
 _R0, _R1 = f"{_R}@top.u_r[0]", f"{_R}@top.u_r[1]"
 
 
@@ -124,8 +122,8 @@ def _undecided(lines: str = "3", count: int = 1) -> str:
             [],
             [],
         ),
-        # A loop bounded by a parameter: the iteration named, and the others.
-        (["-to [get_cells {gen_p[1].u_sync}]"], [_P1], [_P_OTHERS], []),
+        # A loop bounded by a parameter (N = 2): concrete iterations (#370).
+        (["-to [get_cells {gen_p[1].u_sync}]"], [_P1], [_P0], []),
         # A register name under an element: its own net (m) is told apart;
         # a loop iteration's own output (.q(qg[i])) too.
         (["-to [get_cells {u_r[0]/m_reg}]"], [_R0], [_R1], []),
@@ -143,18 +141,19 @@ def _undecided(lines: str = "3", count: int = 1) -> str:
         (["-to [get_cells gen_blk[2].u_sync]"], [], [], [_no_net("gen_blk[2].u_sync")]),
         # Past the element cap: undecided, as before.
         (["-to [get_cells {u_big[3]}]"], [], [], [_undecided()]),
-        # Keys that may name one element twice (unknown bounds): undecided.
+        # Overlapping wildcard keys on nested loops whose bounds resolve
+        # (N = 2 -> 0..1 x 0..1, #370): [0][0], [0][1], [1][1] waived; [1][0] listed.
         (
             ["-to [get_cells {gen_o[0].gen_i[*].u_s}]", "-to [get_cells {gen_o[*].gen_i[1].u_s}]"],
+            [f"{_O}@top.gen_o[0].gen_i[0].u_s@top.gen_o[0].gen_i[1].u_s@top.gen_o[1].gen_i[1].u_s"],
+            [f"{_O}@top.gen_o[1].gen_i[0].u_s"],
             [],
-            [],
-            [_undecided("3, 4", 2)],
         ),
-        # Disjoint keys of the same loops: each its own copy.
+        # Partial wildcard key on resolved nested loops (N = 2): [0][*] waived, [1][*] listed.
         (
             ["-to [get_cells {gen_o[0].gen_i[*].u_s}]"],
-            [f"{_O}@top.gen_o[0].gen_i[*].u_s"],
-            [f"{_O}@top.gen_o[others].gen_i[*].u_s"],
+            [f"{_O}@top.gen_o[0].gen_i[0].u_s@top.gen_o[0].gen_i[1].u_s"],
+            [f"{_O}@top.gen_o[1].gen_i[0].u_s@top.gen_o[1].gen_i[1].u_s"],
             [],
         ),
     ],
@@ -239,7 +238,7 @@ def test_instance_contexts(tmp_path: Path, fixtures_dir: Path) -> None:
         {
             "module": "psync",
             "instance_count": 2,
-            "instances": ["top.gen_p[1].u_sync", "top.gen_p[others].u_sync"],
+            "instances": ["top.gen_p[0].u_sync", "top.gen_p[1].u_sync"],
         },
     ]
 
@@ -248,7 +247,7 @@ def test_elements_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     """elements.sdc (a parity fixture)."""
     payload, warnings, _g = _built(tmp_path, fixtures_dir, "", "elements.sdc")
     assert _waived(payload) == sorted([_ARR1, _GEN0, _P1, _R0])
-    assert _listed(payload) == sorted([_ARR0, _GEN1, _P_OTHERS, _R1, _BIG, _O])
+    assert _listed(payload) == sorted([_ARR0, _GEN1, _P0, _R1, _BIG, _O])
     assert warnings == [_no_net("u_nope[0]", 8), _undecided("7")]
 
 
@@ -290,7 +289,11 @@ def test_pass2_selects(tmp_path: Path, fixtures_dir: Path) -> None:
         }
     ]
     assert edges["gen_p[1].u_sync"] == [
-        {"dst": "top.u_sync@48", "element": True, "selects": [["[1]", "gen_p[1].u_sync", []]]}
+        {
+            "dst": "top.u_sync@48",
+            "element": True,
+            "selects": [["[1]", "gen_p[1].u_sync", [[0, 1]]]],
+        }
     ]
     assert edges["u_r[0]/m_reg"] == [
         {
@@ -301,7 +304,11 @@ def test_pass2_selects(tmp_path: Path, fixtures_dir: Path) -> None:
         }
     ]
     assert edges["gen_o[0].gen_i[*].u_s"] == [
-        {"dst": "top.u_s", "element": True, "selects": [["[0][*]", "gen_o[0].gen_i[*].u_s", []]]}
+        {
+            "dst": "top.u_s",
+            "element": True,
+            "selects": [["[0][*]", "gen_o[0].gen_i[*].u_s", [[0, 1], [0, 1]]]],
+        }
     ]
     assert edges["u_arr[*]"] == [{"dst": "top.u_arr"}]
 
@@ -365,8 +372,8 @@ def test_loop_ranges_attr(tmp_path: Path) -> None:
 
 def test_element_splits_helpers() -> None:
     """The split of one instance (:func:`clocks.element_splits`): every
-    element of known ranges, the keys named plus the others otherwise,
-    nothing for overlapping keys or past the cap."""
+    element of known ranges; nothing when bounds are unknown, conflicting, or
+    past the cap (#370)."""
     name = str
 
     def split(*elements: clocks.ElementSelect) -> dict[str, list[str]]:
@@ -381,10 +388,11 @@ def test_element_splits_helpers() -> None:
     assert split(("i", "[1][*]", "g[1].u[*]", ((0, 1), (0, 1)))) == {
         "i": ["g[0].u[0]", "g[0].u[1]", "g[1].u[0]", "g[1].u[1]"]
     }
-    assert split(("i", "[1]", "g[1].u", ())) == {"i": ["g[1].u", "g[others].u"]}
-    assert split(("i", "[1]", "g[1].u", ()), ("i", "[0]", "g[0].u", ())) == {
-        "i": ["g[0].u", "g[1].u", "g[others].u"]
-    }
+    # Unknown bounds (#370): no split, never waives a phantom copy.
+    assert split(("i", "[1]", "g[1].u", ())) == {}
+    assert split(("i", "[1]", "g[1].u", ()), ("i", "[0]", "g[0].u", ())) == {}
+    # Conflicting ranges across different parent overrides: no split.
+    assert split(("i", "[1]", "g[1].u", ((0, 1),)), ("i", "[2]", "g[2].u", ((0, 2),))) == {}
     assert split(("i", "[0][*]", "a", ()), ("i", "[*][1]", "b", ())) == {}
     assert split(("i", "[0]", "u[0]", ((0, clocks.MAX_ELEMENT_STEPS),))) == {}
     many = [("i", f"[{n}]", f"g[{n}].u", ()) for n in range(clocks.MAX_ELEMENT_STEPS)]

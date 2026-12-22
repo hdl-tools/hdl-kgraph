@@ -1270,20 +1270,6 @@ def sdc_expansion_roots(
     return sorted(roots)
 
 
-#: A concrete index in an element label, read ``[others]`` on the step that
-#: stands for the elements not named (#349).
-_LABEL_INDEX_RE = re.compile(r"\[\d+\]")
-
-
-def _keys_overlap(a: str, b: str) -> bool:
-    """Two element keys (#349) may name one element: same rank, and on
-    every index equal or one of them ``*``."""
-    xs, ys = _KEY_INDEX_RE.findall(a), _KEY_INDEX_RE.findall(b)
-    if len(xs) != len(ys):
-        return True
-    return all(x == y or "*" in (x, y) for x, y in zip(xs, ys, strict=True))
-
-
 def _every_step(inst: str, label: str, ranges: tuple[tuple[int, int], ...]) -> list[str]:
     """One step per element of the instance *inst* (array elements and
     loop iterations) with index *ranges*, an element of which a path reads
@@ -1307,36 +1293,28 @@ def _every_step(inst: str, label: str, ranges: tuple[tuple[int, int], ...]) -> l
 def element_splits(sdc: SdcPaths | None) -> dict[str, list[str]]:
     """The steps (:func:`element_step`) each instance whose elements the
     ``set_false_path`` objects of *sdc* name takes in an instance path
-    (#349). An instance whose index ranges are all known (an array of
-    constant size, loops with literal bounds) takes one step per element
-    (``u_arr[0]``, ``gen_blk[1].u_sync``), up to :data:`MAX_ELEMENT_STEPS`.
-    Any other (a parameter size or bound) takes one per element key named,
-    plus one for the elements no object names (``gen_blk[others].u_sync``).
-    Such an instance whose keys may name one element twice (``[0][*]`` and
-    ``[*][1]``), and any instance past :data:`MAX_ELEMENT_STEPS` steps, is
-    not split: an object naming an element of it stays undecided. Shared by
-    both builders."""
+    (#349, #370). An instance whose index ranges are all known (constant
+    array dimensions and generate loop bounds, including parameter/generic
+    bounds resolved in pass 2) takes one step per element (``u_arr[0]``,
+    ``gen_blk[1].u_sync``), up to :data:`MAX_ELEMENT_STEPS`. An instance
+    whose bounds are still unknown or that exceeds :data:`MAX_ELEMENT_STEPS`
+    is not split: an object naming an element of it stays undecided rather
+    than expanding a phantom copy. Shared by both builders."""
     if sdc is None or not sdc.elements:
         return {}
     labels: dict[str, dict[str, str]] = defaultdict(dict)
-    sizes: dict[str, tuple[tuple[int, int], ...]] = {}
+    sizes: dict[str, set[tuple[tuple[int, int], ...]]] = defaultdict(set)
     for inst, key, label, ranges in sorted(set(sdc.elements)):
         labels[inst][key] = min(labels[inst].get(key, label), label)
-        sizes[inst] = max(sizes.get(inst, ()), ranges)
+        sizes[inst].add(ranges)
     out: dict[str, list[str]] = {}
     for inst, named in sorted(labels.items()):
         keys = sorted(named)
-        if sizes[inst]:
-            if steps := _every_step(inst, named[keys[0]], sizes[inst]):
+        rset = sizes[inst]
+        if len(rset) == 1:
+            (ranges,) = rset
+            if ranges and (steps := _every_step(inst, named[keys[0]], ranges)):
                 out[inst] = steps
-            continue
-        if len(keys) >= MAX_ELEMENT_STEPS:
-            continue
-        if any(_keys_overlap(a, b) for i, a in enumerate(keys) for b in keys[i + 1 :]):
-            continue
-        steps = [element_step(inst, key, named[key]) for key in keys]
-        other = _LABEL_INDEX_RE.sub("[others]", named[keys[0]])
-        out[inst] = [*steps, element_step(inst, OTHER_ELEMENTS, other)]
     return out
 
 

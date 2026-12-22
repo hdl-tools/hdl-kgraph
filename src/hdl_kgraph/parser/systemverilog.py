@@ -291,6 +291,32 @@ def _loop_range(head: str) -> list[int] | None:
     return [lo, hi] if lo <= hi else None
 
 
+#: A generate ``for`` loop header with symbolic bounds and a unit step (#370):
+#: ``for (genvar i = 0; i < N; i++)``.
+_LOOP_EXPR_HEAD_RE = re.compile(
+    r"for\s*\(\s*(?:genvar\s+)?(?P<v>\w+)\s*=\s*(?P<a>[^;]+?)\s*;"
+    r"\s*(?P=v)\s*(?P<op><=|>=|<|>)\s*(?P<b>[^;]+?)\s*;"
+    r"\s*(?:(?P=v)\s*(?P<p1>\+\+|--)|(?P<p2>\+\+|--)\s*(?P=v)"
+    r"|(?P=v)\s*(?P<p3>[+-])=\s*1|(?P=v)\s*=\s*(?P=v)\s*(?P<p4>[+-])\s*1)\s*\)\s*$"
+)
+
+
+def _loop_expr(head: str) -> list[str] | None:
+    """Symbolic bound specification ``[a_expr, op, b_expr, dir]`` of a
+    generate ``for`` loop whose bounds are not plain integer literals (#370),
+    or ``None`` when literal or not unit-step."""
+    if _LOOP_HEAD_RE.search(head) is not None:
+        return None
+    m = _LOOP_EXPR_HEAD_RE.search(head)
+    if m is None:
+        return None
+    op = m["op"]
+    up = (m["p1"] or m["p2"] or m["p3"] or m["p4"])[0] == "+"
+    if (up and op in ("<", "<=")) or (not up and op in (">", ">=")):
+        return [m["a"].strip(), op, m["b"].strip(), "+" if up else "-"]
+    return None
+
+
 @dataclass
 class _Subroutine:
     """A function or task a process may call (#239).
@@ -1352,6 +1378,12 @@ class _Walker(_WalkerBase[_Scope]):
         genvars = self._loop_genvars(node)
         generate = self._generate_scopes(node)
         loop_ranges = self._loop_ranges(node) if generate else None
+        loop_exprs = self._loop_exprs(node) if generate else None
+        inst_params = (
+            [[o["param_name"], str(o["value_text"])] for o in param_overrides]
+            if param_overrides
+            else None
+        )
         for hier in self._children(node, "hierarchical_instance"):
             name_node = self._child(hier, "name_of_instance")
             inst_name = self._identifier(name_node) if name_node is not None else ""
@@ -1373,6 +1405,8 @@ class _Walker(_WalkerBase[_Scope]):
                 array=dims or None,
                 generate=generate,
                 loop_ranges=loop_ranges,
+                loop_exprs=loop_exprs,
+                param_overrides=inst_params,
             )
             self.ir.unresolved_refs.append(
                 UnresolvedRef(
@@ -1458,6 +1492,24 @@ class _Walker(_WalkerBase[_Scope]):
             ):
                 head = self._text(loop)[: parent.start_byte - loop.start_byte]
                 out.append(_loop_range(head))
+            parent = parent.parent
+        return out[::-1] if any(out) else None
+
+    def _loop_exprs(self, node: TSNode) -> list[list[str] | None] | None:
+        """Symbolic bound specs ``[a_expr, op, b_expr, dir]`` for enclosing
+        generate ``for`` loops whose bounds are not plain integer literals
+        (#370), outermost first, parallel to ``loop_ranges``."""
+        out: list[list[str] | None] = []
+        parent = node.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            loop = parent.parent
+            if (
+                parent.type == "generate_block"
+                and loop is not None
+                and loop.type == "loop_generate_construct"
+            ):
+                head = self._text(loop)[: parent.start_byte - loop.start_byte]
+                out.append(_loop_expr(head))
             parent = parent.parent
         return out[::-1] if any(out) else None
 

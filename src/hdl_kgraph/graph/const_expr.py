@@ -1,0 +1,373 @@
+"""Safe constant integer expression evaluator for HDL parameter bounds (#370).
+
+Evaluates constant parameter, localparam, generic, loop-bound and array-dimension
+expressions in SystemVerilog and VHDL without executing arbitrary code. Returns
+``None`` whenever an expression contains an unknown identifier, unsupported
+syntax, or invalid arithmetic (e.g. division by zero).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+
+_TOKEN_RE = re.compile(
+    r"\s*(?:"
+    r"(?P<based>(?:\d[\d_]*)?'[sS]?(?:[dD][0-9_]+|[hH][0-9a-fA-F_]+|[bB][01_]+|[oO][0-7_]+))"
+    r"|(?P<int>\d[\d_]*)"
+    r"|(?P<clog2>\$clog2)\b"
+    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_$]*)"
+    r"|(?P<op>\*\*|<<|>>|<=|>=|==|!=|/=|&&|\|\||[+\-*/%&|^~!<>=?:()])"
+    r")"
+)
+_BASED_RE = re.compile(r"'(?:[sS])?([dDhHbBoO])([0-9a-fA-F_]+)$")
+_BASES = {"d": 10, "h": 16, "b": 2, "o": 8}
+_MAX_SHIFT = 64
+
+
+def _tokenize(expr: str, ci: bool) -> list[tuple[str, str]] | None:
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    n = len(expr)
+    while pos < n:
+        m = _TOKEN_RE.match(expr, pos)
+        if m is None:
+            return None
+        pos = m.end()
+        kind = m.lastgroup
+        if kind is None:
+            continue
+        text = m.group(kind)
+        if ci and kind == "ident":
+            low = text.lower()
+            if low == "mod":
+                tokens.append(("op", "%"))
+                continue
+            if low == "and":
+                tokens.append(("op", "&&"))
+                continue
+            if low == "or":
+                tokens.append(("op", "||"))
+                continue
+            if low == "not":
+                tokens.append(("op", "!"))
+                continue
+        if ci and kind == "op" and text == "=":
+            tokens.append(("op", "=="))
+            continue
+        if ci and kind == "op" and text == "/=":
+            tokens.append(("op", "!="))
+            continue
+        tokens.append((kind, text))
+    return tokens
+
+
+class _Parser:
+    def __init__(self, tokens: list[tuple[str, str]], env: Mapping[str, int], ci: bool) -> None:
+        self._toks = tokens
+        self._env = {k.lower(): v for k, v in env.items()} if ci else env
+        self._ci = ci
+        self._i = 0
+
+    def _peek(self) -> tuple[str, str] | None:
+        return self._toks[self._i] if self._i < len(self._toks) else None
+
+    def _eat(self, op: str) -> bool:
+        tok = self._peek()
+        if tok == ("op", op):
+            self._i += 1
+            return True
+        return False
+
+    def parse(self) -> int | None:
+        val = self._ternary()
+        return val if val is not None and self._i == len(self._toks) else None
+
+    def _ternary(self) -> int | None:
+        cond = self._or()
+        if cond is None or not self._eat("?"):
+            return cond
+        t_val = self._ternary()
+        if t_val is None or not self._eat(":"):
+            return None
+        f_val = self._ternary()
+        if f_val is None:
+            return None
+        return t_val if cond else f_val
+
+    def _or(self) -> int | None:
+        val = self._and()
+        while val is not None and self._eat("||"):
+            rhs = self._and()
+            if rhs is None:
+                return None
+            val = int(bool(val) or bool(rhs))
+        return val
+
+    def _and(self) -> int | None:
+        val = self._bitor()
+        while val is not None and self._eat("&&"):
+            rhs = self._bitor()
+            if rhs is None:
+                return None
+            val = int(bool(val) and bool(rhs))
+        return val
+
+    def _bitor(self) -> int | None:
+        val = self._bitxor()
+        while val is not None and self._eat("|"):
+            rhs = self._bitxor()
+            if rhs is None:
+                return None
+            val |= rhs
+        return val
+
+    def _bitxor(self) -> int | None:
+        val = self._bitand()
+        while val is not None and self._eat("^"):
+            rhs = self._bitand()
+            if rhs is None:
+                return None
+            val ^= rhs
+        return val
+
+    def _bitand(self) -> int | None:
+        val = self._eq()
+        while val is not None and self._eat("&"):
+            rhs = self._eq()
+            if rhs is None:
+                return None
+            val &= rhs
+        return val
+
+    def _eq(self) -> int | None:
+        val = self._rel()
+        while val is not None and (tok := self._peek()) in (("op", "=="), ("op", "!=")):
+            self._i += 1
+            rhs = self._rel()
+            if rhs is None:
+                return None
+            val = int(val == rhs if tok[1] == "==" else val != rhs)
+        return val
+
+    def _rel(self) -> int | None:
+        val = self._shift()
+        while (
+            val is not None
+            and (tok := self._peek()) is not None
+            and tok[0] == "op"
+            and tok[1] in ("<", "<=", ">", ">=")
+        ):
+            op = tok[1]
+            self._i += 1
+            rhs = self._shift()
+            if rhs is None:
+                return None
+            if op == "<":
+                val = int(val < rhs)
+            elif op == "<=":
+                val = int(val <= rhs)
+            elif op == ">":
+                val = int(val > rhs)
+            else:
+                val = int(val >= rhs)
+        return val
+
+    def _shift(self) -> int | None:
+        val = self._add()
+        while val is not None and (tok := self._peek()) in (("op", "<<"), ("op", ">>")):
+            op = tok[1]
+            self._i += 1
+            rhs = self._add()
+            if rhs is None or not 0 <= rhs <= _MAX_SHIFT:
+                return None
+            val = val << rhs if op == "<<" else val >> rhs
+        return val
+
+    def _add(self) -> int | None:
+        val = self._mul()
+        while val is not None and (tok := self._peek()) in (("op", "+"), ("op", "-")):
+            op = tok[1]
+            self._i += 1
+            rhs = self._mul()
+            if rhs is None:
+                return None
+            val = val + rhs if op == "+" else val - rhs
+        return val
+
+    def _mul(self) -> int | None:
+        val = self._pow()
+        while val is not None and (tok := self._peek()) in (("op", "*"), ("op", "/"), ("op", "%")):
+            op = tok[1]
+            self._i += 1
+            rhs = self._pow()
+            if rhs is None:
+                return None
+            if op == "*":
+                val *= rhs
+            elif rhs == 0:
+                return None
+            elif op == "/":
+                val = int(val / rhs)
+            else:
+                val %= rhs
+        return val
+
+    def _pow(self) -> int | None:
+        val = self._unary()
+        if val is not None and self._eat("**"):
+            exp = self._pow()
+            if exp is None or not 0 <= exp <= _MAX_SHIFT:
+                return None
+            return int(val**exp)
+        return val
+
+    def _unary(self) -> int | None:
+        tok = self._peek()
+        if tok is not None and tok[0] == "op" and tok[1] in ("+", "-", "~", "!"):
+            self._i += 1
+            val = self._unary()
+            if val is None:
+                return None
+            if tok[1] == "+":
+                return val
+            if tok[1] == "-":
+                return -val
+            if tok[1] == "~":
+                return ~val
+            return int(not val)
+        return self._primary()
+
+    def _primary(self) -> int | None:
+        tok = self._peek()
+        if tok is None:
+            return None
+        kind, text = tok
+        if kind == "int":
+            self._i += 1
+            return int(text.replace("_", ""))
+        if kind == "based":
+            self._i += 1
+            m = _BASED_RE.search(text)
+            if m is None:
+                return None
+            return int(m.group(2).replace("_", ""), _BASES[m.group(1).lower()])
+        if kind == "clog2":
+            self._i += 1
+            if not self._eat("("):
+                return None
+            arg = self._ternary()
+            if arg is None or arg < 0 or not self._eat(")"):
+                return None
+            return 0 if arg <= 1 else (arg - 1).bit_length()
+        if kind == "ident":
+            self._i += 1
+            key = text.lower() if self._ci else text
+            return self._env.get(key)
+        if self._eat("("):
+            val = self._ternary()
+            if val is None or not self._eat(")"):
+                return None
+            return val
+        return None
+
+
+def eval_const_int(
+    expr: str, env: Mapping[str, int] | None = None, *, ci: bool = False
+) -> int | None:
+    """Evaluate constant integer expression *expr* in *env*, or ``None``."""
+    if not expr or not expr.strip():
+        return None
+    tokens = _tokenize(expr.strip(), ci)
+    if not tokens:
+        return None
+    return _Parser(tokens, dict(env or {}), ci).parse()
+
+
+def eval_loop_range(
+    spec: Sequence[str], env: Mapping[str, int] | None = None, *, ci: bool = False
+) -> tuple[int, int] | None:
+    """Evaluate a symbolic loop bound ``[a_expr, op, b_expr, dir]`` in *env*
+    into ``(lo, hi)``, or ``None`` when unknown or empty."""
+    if len(spec) != 4:
+        return None
+    a = eval_const_int(spec[0], env, ci=ci)
+    b = eval_const_int(spec[2], env, ci=ci)
+    if a is None or b is None:
+        return None
+    op, direction = spec[1], spec[3]
+    if direction == "+" and op in ("<", "<="):
+        lo, hi = a, b - 1 if op == "<" else b
+    elif direction == "-" and op in (">", ">="):
+        lo, hi = b + 1 if op == ">" else b, a
+    else:
+        return None
+    return (lo, hi) if lo <= hi else None
+
+
+def split_array_dims(dims: object) -> list[str] | None:
+    """Split an ``array`` attr string like ``[N-1:0][3:0]`` into its bracket
+    contents (``["N-1:0", "3:0"]``), or ``None`` if malformed / empty."""
+    text = str(dims or "").strip()
+    if not text:
+        return None
+    out: list[str] = []
+    depth = 0
+    start = -1
+    for i, ch in enumerate(text):
+        if ch == "[":
+            if depth == 0:
+                start = i + 1
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth < 0:
+                return None
+            if depth == 0:
+                out.append(text[start:i])
+                start = -1
+        elif depth == 0 and not ch.isspace():
+            return None
+    return out if depth == 0 and out else None
+
+
+def _split_colon(text: str) -> tuple[str, str] | None:
+    """Split a dimension ``msb:lsb`` at a top-level ``:`` (not inside ``()``
+    or ``?:``), or ``None`` if there is no top-level range colon."""
+    paren = 0
+    ternary = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren -= 1
+        elif ch == "?" and paren == 0:
+            ternary += 1
+        elif ch == ":" and paren == 0:
+            if ternary > 0:
+                ternary -= 1
+            else:
+                return text[:i], text[i + 1 :]
+    return None
+
+
+def parse_array_dims(
+    dims: object, env: Mapping[str, int] | None = None, *, ci: bool = False
+) -> list[tuple[int, int] | None] | None:
+    """Resolve each dimension of an instance array ``array`` attr in *env* to
+    ``(lo, hi)`` (or ``None`` for a dimension whose value is unknown).
+    Returns ``None`` when *dims* is empty or malformed."""
+    parts = split_array_dims(dims)
+    if parts is None:
+        return None
+    out: list[tuple[int, int] | None] = []
+    for part in parts:
+        split = _split_colon(part)
+        if split is not None:
+            a = eval_const_int(split[0], env, ci=ci)
+            b = eval_const_int(split[1], env, ci=ci)
+            out.append((min(a, b), max(a, b)) if a is not None and b is not None else None)
+        else:
+            size = eval_const_int(part, env, ci=ci)
+            out.append((0, size - 1) if size is not None and size > 0 else None)
+    return out
