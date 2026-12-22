@@ -249,8 +249,9 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if generated
         else ""
     )
-    # A -from or -through output port, or a -to input port (#342, #348).
-    directions = [r for r in every if r["source"] == "sdc_port_direction"]
+    # A -from or -through output port, or a -to input port (#342, #348), and a
+    # lone -to input port of a configured top that is also a sub-module (#365).
+    directions = [r for r in every if r["source"] == "sdc_port_direction" and not r.get("applied")]
     direction_note = (
         "note: set_false_path get_ports object of the wrong direction (a -from or "
         "-through output port or a -to input port), so that match waives nothing: "
@@ -259,6 +260,22 @@ def _cdc_unmatched_note(payload: dict) -> str:
         )
         + "."
         if directions
+        else ""
+    )
+    applied_directions = [
+        r for r in every if r["source"] == "sdc_port_direction" and r.get("applied")
+    ]
+    applied_direction_note = (
+        "note: set_false_path -to get_ports object matches an input port of a configured top "
+        "that is also a sub-module, so it is read as its net: "
+        + ", ".join(
+            f"{r['name']} ({r.get('file')}:{r.get('line')}; "
+            + ", ".join(r.get("declared_in", []))
+            + ")"
+            for r in applied_directions
+        )
+        + "."
+        if applied_directions
         else ""
     )
     halves = [r for r in every if r["source"] == "sdc_half_false_path"]
@@ -326,6 +343,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             undecided_note,
             generated_note,
             direction_note,
+            applied_direction_note,
         )
         if n
     )
