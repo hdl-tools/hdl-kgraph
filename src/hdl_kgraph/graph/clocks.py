@@ -307,7 +307,7 @@ def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
     bindings: list[Binding] = []
     for inst_id, actual, data in _edges(g, EdgeKind.READS, EdgeKind.DRIVES):
         attrs = data["attrs"]
-        if attrs.get("derived") != "connects":
+        if attrs.get("derived") != "connects" or attrs.get("select") == "static":
             continue
         expr = str(attrs.get("expr_text", "")).strip()
         actual_name = g.nodes[actual]["name"]

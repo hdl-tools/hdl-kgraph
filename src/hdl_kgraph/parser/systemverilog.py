@@ -638,12 +638,14 @@ class _Walker(_WalkerBase[_Scope]):
         type_node = self._child(
             node, "net_port_header", "variable_port_header", "interface_port_header"
         )
+        unpacked = "".join(self._text(d) for d in self._children(node, "unpacked_dimension"))
         port = self._new_node(
             NodeKind.PORT,
             name,
             node,
             direction=direction or None,
             type_text=self._text(type_node) if type_node is not None else None,
+            unpacked_dims=unpacked or None,
             index=self.scope.port_index,
         )
         self.scope.port_index += 1
@@ -2116,12 +2118,14 @@ class _Walker(_WalkerBase[_Scope]):
             name = self._identifier(decl)
             if not name:
                 continue
+            unpacked = "".join(self._text(d) for d in self._children(decl, "unpacked_dimension"))
             self._new_node(
                 NodeKind.SIGNAL,
                 name,
                 decl,
                 net_type=self._text(net_type_node) if net_type_node is not None else None,
                 type_text=self._text(type_node) if type_node is not None else None,
+                unpacked_dims=unpacked or None,
                 is_net=True,
                 attributes=self._attribute_instances(node),
             )
@@ -2142,11 +2146,13 @@ class _Walker(_WalkerBase[_Scope]):
             name = self._identifier(decl)
             if not name:
                 continue
+            unpacked = "".join(self._text(d) for d in self._children(decl, "unpacked_dimension"))
             self._new_node(
                 NodeKind.SIGNAL,
                 name,
                 decl,
                 type_text=self._text(type_node) if type_node is not None else None,
+                unpacked_dims=unpacked or None,
                 is_net=False,
                 attributes=self._attribute_instances(node),
             )

@@ -18,8 +18,10 @@ the array or loop per element, as #279 expands a module per instance path:
 * a loop whose bounds remain unknown, past the cap
   (:data:`~hdl_kgraph.graph.clocks.MAX_ELEMENT_STEPS` elements), or past the
   expansion budget stays undecided, never waiving a phantom copy;
-* a register name under an element whose net every element shares
-  (``.q(qa)`` on an array) stays undecided: its flops are not told apart.
+* a register name under an element whose output port is sliced per array
+  element (``.q(qa)`` with ``qa`` of width ``N * formal_width``, #369) is
+  decided; an equal-width broadcast port that every element shares stays
+  undecided.
 
 NetworkX == stored == SQL.
 """
@@ -132,9 +134,9 @@ def _undecided(lines: str = "3", count: int = 1) -> str:
         (["-to [get_cells {u_arr[*]}]"], [_ARR], [], []),
         (["-to [get_cells u_arr]"], [_ARR], [], []),
         (["-to [get_cells {gen_blk[*].u_sync}]"], [_GEN], [], []),
-        # A register every element's output shares (.q(qa)): not told
-        # apart, undecided (the array is analysed per element all the same).
-        (["-to [get_cells {u_arr[1]/q_reg}]"], [], [_ARR0 + "@top.u_arr[1]"], [_undecided()]),
+        # A register whose output port slices per array element (.q(qa) on
+        # u_arr[1:0] with [1:0] qa, #369): element 1 waived, element 0 listed.
+        (["-to [get_cells {u_arr[1]/q_reg}]"], [_ARR1], [_ARR0], []),
         # Out of range: an array index, and (since #349) a loop index past
         # the loop's literal bounds, name no instance.
         (["-to [get_cells {u_arr[2]}]"], [], [], [_no_net("u_arr[2]")]),

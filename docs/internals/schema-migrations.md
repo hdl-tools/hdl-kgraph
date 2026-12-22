@@ -651,3 +651,19 @@ loops read as unknown bounds (undecided, conservative) until the HDL
 file is re-parsed (`update` re-parses what changed; one `build`
 refreshes the rest). `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
+### Per-element array port slicing needs no bump (#369)
+
+#369 adds one optional pass-1 attr on SV `PORT` and `SIGNAL` nodes:
+`unpacked_dims` (the concatenated unpacked array dimensions, e.g.
+`"[1:0]"`, present only when a port or signal has unpacked dimensions).
+In pass 2, `_derive_port_dataflow` stamps the existing `select: "static"`
+attr on a derived `READS`/`DRIVES` edge of an SV instance array when the
+actual's resolved width equals `element_count * formal_width`, and
+`alias_bindings` / `_alias_bindings` skip edges stamped `select: "static"`.
+No table, column, edge attr kind or IR encoding changes. An older IR blob
+lacks `unpacked_dims`, so unpacked array actuals stay shared aliases
+(undecided, conservative) until re-parsed, while packed vector actuals
+work immediately after re-link. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put.
+
+

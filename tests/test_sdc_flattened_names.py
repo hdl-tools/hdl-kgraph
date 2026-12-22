@@ -122,7 +122,7 @@ _SPLIT_LISTED = {
     "-to [get_cells gen_blk_0__u_sync/q_reg]": [_GEN1],
     "-to [get_pins gen_blk_1__u_sync/q_reg/D]": [_GEN0],
     "-to [get_cells u_arr_1_]": [_ARR0],
-    "-to [get_cells u_arr_0_/q_reg]": [f"{_ARR}@top.u_arr[0]@top.u_arr[1]"],
+    "-to [get_cells u_arr_0_/q_reg]": [_ARR1],
     "-to [get_cells {gen_blk[0].u_sync}]": [_GEN1],
 }
 
@@ -149,10 +149,10 @@ _SPLIT_LISTED = {
         ("-to [get_cells u_g/g_on_u_h]", [_H], []),
         ("-to [get_cells u_g_g_on_u_h]", [_H], []),
         ("-to [get_cells u_g/g_on_u_h/q_reg]", [_H], []),
-        # An array element: that element (#349); a register whose net
-        # every element shares (.q(qa)): not told apart, undecided.
+        # An array element: that element (#349), and its register when the
+        # output port slices per element (#369).
         ("-to [get_cells u_arr_1_]", [_ARR1], []),
-        ("-to [get_cells u_arr_0_/q_reg]", [], [_undecided()]),
+        ("-to [get_cells u_arr_0_/q_reg]", [_ARR0], []),
         # Boundaries. The path forms (#343, #350, #349).
         ("-to [get_cells {gen_blk[0].u_sync}]", [_GEN0], []),
         ("-to [get_cells {gen_blk[*].u_sync/q_reg}]", [_GEN], []),
@@ -222,9 +222,9 @@ def test_flattened_names(
 
 
 def test_unmatched_entries(tmp_path: Path, fixtures_dir: Path) -> None:
-    """A flattened element register every element shares is undecided, not
-    "matches no net"; a flattened loop iteration is matched (#349); an
-    ambiguous name stays a ``set_false_path`` entry."""
+    """A flattened element register whose array port slices per element (#369)
+    and a flattened loop iteration (#349) are matched; an ambiguous name stays
+    a ``set_false_path`` entry."""
     sdc = (
         "set_false_path -to [get_cells u_arr_0_/q_reg]\n"
         "set_false_path -to [get_cells u_x_y_z]\n"
@@ -233,12 +233,6 @@ def test_unmatched_entries(tmp_path: Path, fixtures_dir: Path) -> None:
     payload, _w, _g = _built(tmp_path, fixtures_dir, sdc)
     assert payload["unmatched_names"] == [
         {"source": "set_false_path", "name": "u_x_y_z", "file": "c.sdc", "line": 4},
-        {
-            "source": "sdc_undecided_false_path",
-            "name": "u_arr_0_/q_reg",
-            "file": "c.sdc",
-            "line": 3,
-        },
     ]
 
 

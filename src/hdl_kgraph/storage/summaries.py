@@ -490,6 +490,7 @@ def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
                  json_extract(e.attrs,'$.via_port')  via
           FROM edges e
           WHERE e.kind IN (?, ?) AND json_extract(e.attrs,'$.derived')='connects'
+            AND COALESCE(json_extract(e.attrs,'$.select'), '') != 'static'
         ),
         matched AS (
           SELECT a.inst, a.actual, a.via, a.conf, na.name actual_name
