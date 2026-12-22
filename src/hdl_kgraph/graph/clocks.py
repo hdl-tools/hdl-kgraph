@@ -2130,13 +2130,49 @@ REGISTER_PINS: dict[str, frozenset[str]] = {
 }
 
 
+def split_sdc_path(pattern: str, sep: str = "/") -> list[str]:
+    """Split an SDC object path *pattern* on ``/``, Quartus ``:``, and *sep*
+    (when ``sep != "/"``), ignoring any separator inside ``[...]`` or
+    ``(...)`` (#373)."""
+    seps = {"/", ":"}
+    if sep and sep != "/":
+        seps.add(sep)
+    out: list[str] = []
+    buf: list[str] = []
+    bracket = paren = 0
+    for ch in pattern:
+        if ch == "[":
+            bracket += 1
+            buf.append(ch)
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+            buf.append(ch)
+        elif ch == "(":
+            paren += 1
+            buf.append(ch)
+        elif ch == ")":
+            paren = max(0, paren - 1)
+            buf.append(ch)
+        elif bracket == 0 and paren == 0 and ch in seps:
+            out.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    out.append("".join(buf))
+    return out
+
+
+#: Every pin name a ``get_pins`` register object may end in (#316, #328).
+_ALL_REGISTER_PINS = REGISTER_PINS["from"] | REGISTER_PINS["to"] | REGISTER_PINS["through"]
+
+
 def register_cell(leaf: str) -> re.Match[str] | None:
     """The :data:`_REGISTER_CELL_RE` match of a register cell name *leaf*
     (``stem``; ``dc`` when its bits are Design Compiler's), or ``None``."""
     return _REGISTER_CELL_RE.match(leaf)
 
 
-def register_net(query: str, pattern: str, role: str) -> str | None:
+def register_net(query: str, pattern: str, role: str, sep: str = "/") -> str | None:
     """The net path a ``set_false_path`` object names through a synthesized
     register (#316), or ``None``: a ``get_cells`` cell (``-from`` / ``-to``)
     or ``get_pins`` pin (one of :data:`REGISTER_PINS` for *role*) whose cell
@@ -2149,7 +2185,7 @@ def register_net(query: str, pattern: str, role: str) -> str | None:
     pins = REGISTER_PINS.get(role)
     if pins is None or query not in ("cells", "pins") or (query, role) == ("cells", "through"):
         return None
-    parts = pattern.split("/")
+    parts = split_sdc_path(pattern, sep)
     if query == "pins":
         if len(parts) < 2 or parts[-1] not in pins:
             return None
@@ -2160,11 +2196,24 @@ def register_net(query: str, pattern: str, role: str) -> str | None:
     return "/".join([*parts[:-1], match["stem"]])
 
 
-def register_pin(pattern: str) -> str:
+def register_pin(pattern: str, sep: str = "/") -> str:
     """The pin of a ``get_pins`` register object (``a_q_reg/CLR`` ->
-    ``CLR``); ``""`` for a ``get_cells`` one (``a_q_reg``)."""
-    leaf = pattern.rsplit("/", 1)[-1]
-    return "" if "/" not in pattern or register_cell(leaf) is not None else leaf
+    ``CLR``); ``""`` for a ``get_cells`` one (``a_q_reg``). Also recognizes
+    Quartus ``:`` and custom hierarchy separators (#373)."""
+    parts = split_sdc_path(pattern, sep)
+    if len(parts) >= 2:
+        leaf = parts[-1]
+        return "" if register_cell(leaf) is not None else leaf
+    # Non-default separator (e.g. `u_top|u_sync|q_reg|D` from [sdc]): split
+    # at the rightmost non-identifier, non-bracket character.
+    for i in range(len(pattern) - 1, 0, -1):
+        ch = pattern[i]
+        if not (ch.isalnum() or ch in "_$[]()*?-"):
+            leaf = pattern[i + 1 :]
+            if leaf in _ALL_REGISTER_PINS:
+                return leaf
+            break
+    return ""
 
 
 def object_path(query: str, pattern: str) -> list[str]:
@@ -2438,25 +2487,38 @@ def cell_object(target: str, attrs: Mapping[str, Any]) -> CellObject:
 
 
 def register_via(attrs: Mapping[str, Any]) -> tuple[str, ...]:
-    """The instance chain a CONSTRAINS edge's *attrs* name a register net
-    through (#350): its ``via``, outermost first, down to the instance whose
+    """The instance chain a CONSTRAINS edge's *attrs* name a net through
+    (#350, #373): its ``via``, outermost first, down to the instance whose
     unit declares the net; empty for one read by name (#316). An instance
     the path names some elements of is keyed (#349)."""
-    if attrs.get("query") != REGISTER_QUERY:
+    if not attrs.get("via"):
         return ()
     return tuple(_keyed_chain([str(v) for v in attrs.get("via") or ()], attrs))
 
 
-def register_via_pattern(pattern: str, via: tuple[str, ...], name_of: Callable[[str], str]) -> str:
-    """The register object *pattern* with its instance path read as the
-    names of its *via* chain (#350), as :func:`object_path` reads it for
-    the expansion (#279): ``u_top/u_arr[1]/q_reg`` -> ``u_top/u_arr/q_reg``;
+def register_via_pattern(
+    pattern: str,
+    via: tuple[str, ...],
+    name_of: Callable[[str], str],
+    query: str = REGISTER_QUERY,
+) -> str:
+    """The object *pattern* with its instance path read as the names of its
+    *via* chain (#350, #373), as :func:`object_path` reads it for the
+    expansion (#279): ``u_top/u_arr[1]/q_reg`` -> ``u_top/u_arr/q_reg``;
     *pattern* itself when *via* is empty."""
     if not via:
         return pattern
-    parts = pattern.split("/")
-    cell = parts[-1] if register_cell(parts[-1]) is not None else "/".join(parts[-2:])
-    return "/".join([*(name_of(step_id(inst)) for inst in via), cell])
+    names = [name_of(step_id(inst)) for inst in via]
+    parts = split_sdc_path(pattern)
+    if query != REGISTER_QUERY:
+        return "/".join([*names, parts[-1]])
+    if register_cell(parts[-1]) is not None:
+        cell = parts[-1]
+    elif len(parts) >= 2:
+        cell = "/".join(parts[-2:])
+    else:
+        cell = "r_reg"
+    return "/".join([*names, cell])
 
 
 def cell_object_path(pattern: str, obj: CellObject, name_of: Callable[[str], str]) -> str:
@@ -2917,7 +2979,8 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
                 str(attrs.get("pattern", "")),
                 register_via(attrs),
                 lambda n: str(g.nodes[n]["name"]),
-            )  # #350
+                str(attrs.get("query", "")),
+            )  # #350, #373
             objects.append((target, str(attrs.get("query", "")), pattern))
     black_box = graph_black_box_nets(g)
     objects.extend(

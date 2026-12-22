@@ -456,8 +456,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   is one step, named by its statement label; the VHDL-2008 alternative
   labels (`when alt: ...`) are not steps. Since the labels are now
   recorded, a VHDL path that skips one (`u_mid/u_sync` for an instance
-  in `u_mid`'s `gen_blk`) matches no net, as in SV. Quartus's
-  `gen_blk:0:u_sync` form is not read.
+  in `u_mid`'s `gen_blk`) matches no net, as in SV. Since #373 Quartus's
+  `:` hierarchy and loop-index form (`gen_blk:0:u_sync`,
+  `gen_blk:*:u_sync`, `u_top:u_sync`, `u_arr:1`, and register paths such
+  as `gen_blk:0:u_sync:q_reg` / `u_top:u_sync:q_reg:D`) is read too.
+  Other hierarchy separators are honoured when declared with
+  `set_hierarchy_separator <char>` in the SDC file (scoped sequentially
+  to that file, overriding any default) or `[sdc] hierarchy_separator` in
+  `hdl-kgraph.toml` (for example `|` for `u_top|u_sync`,
+  `u_top|u_sync|q_reg|D`, or `u_top|u_sync|d`); undeclared separators
+  still match no net.
 
   A flattened netlist name is read too (#351). Design Compiler and other
   flows that flatten the hierarchy fold a path into one name:

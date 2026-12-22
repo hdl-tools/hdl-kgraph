@@ -75,6 +75,10 @@ _LINT_KEYS = frozenset({"waivers"})
 
 _CDC_KEYS = frozenset({"static", "same_clock", "async_groups"})
 
+_SDC_KEYS = frozenset({"hierarchy_separator"})
+#: Default ``[sdc] hierarchy_separator`` (#373).
+DEFAULT_HIERARCHY_SEPARATOR = "/"
+
 #: ``[cdc] async_groups`` values (#276). ``"synchronized"`` (the default): an
 #: SDC domain-level declaration (``set_clock_groups``, a clock-to-clock
 #: ``set_false_path``) suppresses only the crossings it covers that have a
@@ -137,6 +141,8 @@ class BuildConfig:
     cdc_same_clock: list[list[str]] = field(default_factory=list)
     # ``[cdc] async_groups``: what SDC clock groups suppress (#276).
     cdc_async_groups: str = DEFAULT_ASYNC_GROUPS
+    # ``[sdc] hierarchy_separator``: default SDC hierarchy separator (#373).
+    sdc_hierarchy_separator: str = DEFAULT_HIERARCHY_SEPARATOR
     warnings: list[str] = field(default_factory=list)
 
     @classmethod
@@ -206,6 +212,18 @@ class BuildConfig:
                 + ", ".join(f'"{m}"' for m in ASYNC_GROUPS_MODES)
             )
         config.cdc_async_groups = str(async_groups)
+
+        sdc = data.pop("sdc", {})
+        if not isinstance(sdc, dict):
+            raise ConfigError(f"{path}: [sdc] must be a table")
+        for key in sorted(set(sdc) - _SDC_KEYS):
+            config.warnings.append(f"unknown key [sdc].{key} ignored")
+        sep = sdc.get("hierarchy_separator", DEFAULT_HIERARCHY_SEPARATOR)
+        if not isinstance(sep, str) or len(sep) != 1 or sep.isspace():
+            raise ConfigError(
+                f"{path}: [sdc].hierarchy_separator must be a single non-whitespace character"
+            )
+        config.sdc_hierarchy_separator = sep
 
         for section in sorted(data):
             config.warnings.append(f"unknown section [{section}] ignored")
@@ -318,6 +336,9 @@ class BuildOptions:
     # false paths suppress. Stored in the ``cdc_async_groups`` meta key; a
     # change re-runs ``update``'s summaries like ``static``.
     async_groups: str = DEFAULT_ASYNC_GROUPS
+    # ``[sdc] hierarchy_separator`` (#373): default hierarchy separator for
+    # SDC object paths when the file does not set one via ``set_hierarchy_separator``.
+    hierarchy_separator: str = DEFAULT_HIERARCHY_SEPARATOR
     warnings: list[str] = field(default_factory=list)
     jobs: int | None = None  # pass-1 parse workers; None = auto, 1 = serial
     # Let filelists reference sources/+incdir+ dirs outside the build root,
@@ -377,6 +398,7 @@ def resolve_build_options(
         static=list(config.cdc_static),
         same_clock=same_clock_groups(config.cdc_same_clock),
         async_groups=config.cdc_async_groups,
+        hierarchy_separator=config.sdc_hierarchy_separator,
         warnings=list(config.warnings),
         enrich=config.enrich,
     )

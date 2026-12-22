@@ -696,5 +696,17 @@ other payloads stay byte-identical. No table, column, or IR encoding changes.
 Older databases simply lack `flat_ambiguous` until re-linked (`update` or
 `build`). `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
+### SDC `set_hierarchy_separator` and `[sdc] hierarchy_separator` need no bump (#373)
+
+#373 adds one optional pass-1 attr (`hierarchy_separator`) on SDC `CLOCK` /
+`TIMING_CONSTRAINT` nodes and their `CONSTRAINS` refs, present only when an
+SDC file calls `set_hierarchy_separator` before that command (all other SDC
+files stay byte-identical), and allows `via` on resolved `pins`/`nets`
+`CONSTRAINS` edges using a non-`/` separator or Quartus `:`. `[sdc]
+hierarchy_separator` is included in `options_hash` only when non-default
+(`!= "/"`), so toggling it triggers a clean rebuild on `update`. No table,
+column, or IR encoding changes. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put.
+
 
 

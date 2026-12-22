@@ -52,6 +52,7 @@ def link_incremental_bounded(
     affected_srcs: set[str],
     warnings: list[str] | None = None,
     root: Path | None = None,
+    hierarchy_separator: str = "/",
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Re-resolve the dirty closure without loading the prior graph.
 
@@ -61,7 +62,7 @@ def link_incremental_bounded(
     """
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
-        linker = _Linker([], root)
+        linker = _Linker([], root, hierarchy_separator=hierarchy_separator)
         linker.graph = nx.MultiDiGraph()
         linker.node_obj = _LazyNodeObj(conn, dirty_files)
         linker.definitions = _LazyDefs(conn, dirty_files, ci=False)  # type: ignore[assignment]

@@ -11,6 +11,16 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Quartus `:` separator, `set_hierarchy_separator`, and `[sdc] hierarchy_separator` (#373).**
+  `get_cells`, `get_pins`, and `get_nets` paths now read Quartus-style `:`
+  hierarchy and loop/array indices (`gen_blk:0:u_sync`, `gen_blk:*:u_sync`,
+  `u_top:u_sync`, `u_arr:1`, `u_top:u_sync:q_reg`, `u_top:u_sync:q_reg:D`),
+  honour file-scoped `set_hierarchy_separator <char>` commands in SDC files
+  (sequentially within each file, overriding any default), and accept a
+  default `[sdc] hierarchy_separator` key in `hdl-kgraph.toml` (included in
+  `options_hash` when non-default). Undeclared separators continue to match
+  no net. NetworkX and SQL, `update` equals `build`.
+
 - **Registers folded into flattened `get_cells` / `get_pins` names (#373).**
   Fully ungrouped register cell and pin names such as `u_top_u_sync_q_reg`,
   `gen_blk_0__u_sync_q_reg`, `gen_blk_*__u_sync_q_reg`, `u_arr_0__q_reg`,

@@ -99,6 +99,9 @@ same_clock = [["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]]
 # one, as before #276. A set_false_path on a net or pin suppresses either way
 async_groups = "synchronized"
 
+[sdc]                    # default SDC hierarchy separator (default "/", #373)
+hierarchy_separator = "/"
+
 [[lint.waivers]]         # acknowledge a known lint finding (see analyses.md)
 check  = "open-port"
 name   = "soc_top.u_dbg"
