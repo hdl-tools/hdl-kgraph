@@ -11,6 +11,15 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Registers folded into flattened `get_cells` / `get_pins` names (#373).**
+  Fully ungrouped register cell and pin names such as `u_top_u_sync_q_reg`,
+  `gen_blk_0__u_sync_q_reg`, `gen_blk_*__u_sync_q_reg`, `u_arr_0__q_reg`,
+  `u_g/g_on_u_h_q_reg`, and their Vivado `[0]` / Design Compiler `_0_` bit
+  and `/D` pin forms now split into their instance path plus register signal
+  when no real signal has the full stem name, resolving through the
+  `REGISTER_QUERY` route with the same per-element (#349, #369), undecided,
+  and ambiguity-hint (#372) rules. NetworkX and SQL, `update` equals `build`.
+
 - **Globs inside flattened `get_cells` names (#373).** Flattened netlist
   names containing shell globs (`*`, `?`, `[..]`) such as
   `gen_blk_*__u_sync`, `{gen_blk_[01]__u_sync}`, `gen_blk_*__u_sync/q_reg`,

@@ -1216,6 +1216,8 @@ class _Linker:
         assert match is not None  # register_net read it
         if match["dc"]:
             candidates = [t for t in candidates if _is_vector(self.node_obj[t].attrs)]
+        if not candidates and self._resolve_folded_register(ref, query, cell, match):
+            return not (glob and query == "cells")
         if len(candidates) == 1:
             confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
         else:
@@ -1224,6 +1226,143 @@ class _Linker:
             self._emit(ref, target, confidence, extra={"query": REGISTER_QUERY})
         # A cell glob matches the instances it names too (#328).
         return not (glob and query == "cells")
+
+    def _emit_register_pairs(
+        self,
+        ref: UnresolvedRef,
+        pairs: list[tuple[str, str, tuple[str, ...], _Selects]],
+        glob: bool,
+    ) -> None:
+        """Emit ``REGISTER_QUERY`` edges for resolved ``(sig, inst, via, sels)`` pairs."""
+        if len(pairs) == 1:
+            confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
+        else:
+            confidence = CONFIDENCE_AMBIGUOUS
+        for sig, inst, via, sels in pairs:
+            extra: dict[str, Any] = {"query": REGISTER_QUERY, "via": [*via, inst]}
+            extra.update(_element_attrs(sels))
+            self._emit(ref, sig, confidence, extra=extra)
+
+    def _bind_register_chains(
+        self,
+        found: list[tuple[str, tuple[str, ...], _Selects]],
+        signals: list[str],
+    ) -> list[tuple[str, str, tuple[str, ...], _Selects]]:
+        """Pair resolved instance chains with matching signals declared in each
+        instance's target unit."""
+        units = {t: self._unit_name(t) for t in signals}
+        pairs: list[tuple[str, str, tuple[str, ...], _Selects]] = []
+        for inst, via, sels in found[:MAX_CELL_PATHS]:
+            target = str(self.node_obj[inst].attrs.get("target", ""))
+            for sig in signals:
+                unit, vhdl = units[sig]
+                if unit and (unit == target or (vhdl and unit.lower() == target.lower())):
+                    pairs.append((sig, inst, via, sels))
+        return pairs
+
+    def _resolve_folded_register(
+        self,
+        ref: UnresolvedRef,
+        query: str,
+        cell: str,
+        match: re.Match[str],
+    ) -> bool:
+        """Resolve a register folded into its instance's flattened name (#373):
+        ``u_top_u_sync_q_reg``, ``gen_blk_0__u_sync_q_reg``, ``u_arr_0__q_reg``,
+        ``u_g/g_on_u_h_q_reg``, and their pin/bit forms. Splits ``match['stem']``
+        at ``_`` into an instance path and a signal name in the instantiated unit,
+        routing through the same ``REGISTER_QUERY`` + ``via`` + ``element`` edges
+        as :meth:`_resolve_register_path`."""
+        stem = match["stem"]
+        if "_" not in stem:
+            return False
+        parts = ref.target_name.split("/")
+        prefix = "/".join(parts[: -1 if query == "cells" else -2])
+        pin_suffix = f"/{parts[-1]}" if query == "pins" else ""
+        reg_suffix = cell[len(stem) :]
+        dc = bool(match["dc"])
+        matched_readings: dict[frozenset[tuple[str, str, tuple[str, ...], _Selects]], str] = {}
+        matched_pairs: list[tuple[str, str, tuple[str, ...], _Selects]] = []
+        matched_glob = False
+        ambig_paths: set[str] = set()
+
+        for pos, ch in enumerate(stem):
+            if ch != "_" or pos == 0 or pos + 1 >= len(stem):
+                continue
+            inst_token = stem[:pos]
+            sig_leaf = stem[pos + 1 :]
+            leaf_glob = _is_glob(sig_leaf)
+            if leaf_glob:
+                signals = self._glob_targets(_SIGNAL_KINDS, sig_leaf)
+            else:
+                signals = [
+                    t for kind in _SIGNAL_KINDS for t in self.definitions.get((kind, sig_leaf), ())
+                ]
+            if dc:
+                signals = [t for t in signals if _is_vector(self.node_obj[t].attrs)]
+            if not signals:
+                continue
+            inst_path = f"{prefix}/{inst_token}" if prefix else inst_token
+            # Candidate (display_steps, chains) readings for inst_path.
+            if (
+                "/" not in inst_path
+                and _is_glob(inst_path)
+                and _FLAT_GLOB_TOKEN_RE.fullmatch(inst_path)
+            ):
+                by_sp, step_entries = self._flat_glob_token_matches(inst_path)
+                colliding = [
+                    entries
+                    for entries in by_sp.values()
+                    if len({(i, v) for i, v, _ in entries}) > 1
+                ]
+                if colliding:
+                    for entries in colliding:
+                        for inst, via, disp in entries:
+                            if self._bind_register_chains([(inst, via, ())], signals):
+                                ambig_paths.add(f"{disp}/{sig_leaf}{reg_suffix}{pin_suffix}")
+                    continue
+                chains_all: list[tuple[str, tuple[str, ...], _Selects]] = []
+                seen_c: set[tuple[str, tuple[str, ...], _Selects]] = set()
+                for _rep, steps in step_entries:
+                    for c in self._path_chains(steps):
+                        if c not in seen_c:
+                            seen_c.add(c)
+                            chains_all.append(c)
+                pairs = self._bind_register_chains(chains_all, signals)
+                if pairs:
+                    disp = f"{inst_path}/{sig_leaf}{reg_suffix}{pin_suffix}"
+                    key = frozenset(pairs)
+                    if key not in matched_readings:
+                        matched_readings[key] = disp
+                        matched_pairs = pairs
+                        matched_glob = True
+                continue
+            cand_steps: list[list[tuple[str, str]]] = []
+            direct = _cell_steps(inst_path) or [(inst_path, "")]
+            cand_steps.append(direct)
+            cand_steps.extend(self._flat_readings(inst_path))
+            for steps in cand_steps:
+                chains = self._path_chains(steps)
+                if not chains:
+                    continue
+                pairs = self._bind_register_chains(chains, signals)
+                if not pairs:
+                    continue
+                key = frozenset(pairs)
+                if key not in matched_readings:
+                    inst_disp = "/".join(n + sel for n, sel in steps)
+                    matched_readings[key] = f"{inst_disp}/{sig_leaf}{reg_suffix}{pin_suffix}"
+                    matched_pairs = pairs
+                    matched_glob = leaf_glob or _is_glob(inst_path.replace("[*]", ""))
+
+        if ambig_paths or len(matched_readings) > 1:
+            paths = sorted(ambig_paths | set(matched_readings.values()))
+            self._record_flat_ambiguous(ref, ref.target_name, paths)
+            return True
+        if not matched_readings:
+            return False
+        self._emit_register_pairs(ref, matched_pairs, matched_glob)
+        return True
 
     def _resolve_register_path(self, ref: UnresolvedRef, query: str, leaf: str) -> bool:
         """Resolve a register name whose instance path only #343's reading
@@ -1265,25 +1404,11 @@ class _Linker:
         assert match is not None  # register_net read it
         if match["dc"]:
             signals = [t for t in signals if _is_vector(self.node_obj[t].attrs)]
-        units = {t: self._unit_name(t) for t in signals}
-        pairs: list[tuple[str, str, tuple[str, ...], _Selects]] = []
-        for inst, via, sels in found[:MAX_CELL_PATHS]:
-            target = str(self.node_obj[inst].attrs.get("target", ""))
-            for sig in signals:
-                unit, vhdl = units[sig]
-                if unit and (unit == target or (vhdl and unit.lower() == target.lower())):
-                    pairs.append((sig, inst, via, sels))
+        pairs = self._bind_register_chains(found, signals)
         if not pairs:
             return False
         glob = _is_glob(leaf) or _is_glob(inst_path.replace("[*]", ""))
-        if len(pairs) == 1:
-            confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
-        else:
-            confidence = CONFIDENCE_AMBIGUOUS
-        for sig, inst, via, sels in pairs:
-            extra: dict[str, Any] = {"query": REGISTER_QUERY, "via": [*via, inst]}
-            extra.update(_element_attrs(sels))
-            self._emit(ref, sig, confidence, extra=extra)
+        self._emit_register_pairs(ref, pairs, glob)
         return True
 
     def _instances_named(self, name: str) -> list[str]:

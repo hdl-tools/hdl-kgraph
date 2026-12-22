@@ -176,8 +176,10 @@ _SPLIT_LISTED = {
         ("-to [get_cells gen_nope_0__u_sync]", [], [_no_net("gen_nope_0__u_sync")]),
         ("-to [get_cells u_top_u_nope]", [], [_no_net("u_top_u_nope")]),
         ("-to [get_cells gen_blk_0__u_sync/x_reg]", [], [_no_net("gen_blk_0__u_sync/x_reg")]),
-        # A step skipped (u_sync sits in u_top's module, not the top's).
-        ("-to [get_cells u_sync_q_reg]", [], [_no_net("u_sync_q_reg")]),
+        # Folded register (#373): u_sync_q_reg reads as u_sync/q_reg (mid's u_sync).
+        ("-to [get_cells u_sync_q_reg]", [_TOP], []),
+        # A generate step skipped (u_h sits in g_on under u_g): still no net.
+        ("-to [get_cells u_g_u_h_q_reg]", [], [_no_net("u_g_u_h_q_reg")]),
     ],
     ids=[
         "none",
@@ -207,6 +209,7 @@ _SPLIT_LISTED = {
         "no-such-child",
         "no-such-register",
         "fully-flattened-register",
+        "skipped-step-folded-register",
     ],
 )
 def test_flattened_names(

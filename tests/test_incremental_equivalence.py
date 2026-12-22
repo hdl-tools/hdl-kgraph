@@ -5407,3 +5407,80 @@ def test_incremental_matches_full_flattened_globs(
         == waived
     )
     assert [r["name"] for r in payload.get("unmatched_names", [])] == unmatched_names
+
+
+# -- #373.2: registers folded into their instance's flattened name -----------
+
+
+def _edit_folded_rename_reg(p: Path) -> None:
+    # Renaming msync's flop q -> q2 makes u_top_u_sync_q_reg match no net.
+    _replace(
+        p,
+        "folded.sv",
+        "output logic q, output logic [1:0] qv",
+        "output logic q2, output logic [1:0] qv",
+    )
+    _replace(
+        p,
+        "folded.sv",
+        "always_ff @(posedge clk) q <= d;\n  always_ff @(posedge clk) qv",
+        "always_ff @(posedge clk) q2 <= d;\n  always_ff @(posedge clk) qv",
+    )
+    _replace(p, "folded.sv", ".q(q), .qv(qv)", ".q2(q), .qv(qv)")
+
+
+def _edit_folded_disambiguate(p: Path) -> None:
+    # Renaming u_x_y -> u_w makes u_x_y_z_q_reg unambiguous (u_x/y_z/q_reg).
+    _replace(p, "folded.sv", "xb u_x_y(", "xb u_w(")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived_mods", "unmatched"),
+    [
+        (
+            _edit_folded_rename_reg,
+            ["gsync@top.gen_blk[0].u_sync"],
+            ["u_top_u_sync_q_reg", "u_x_y_z_q_reg"],
+        ),
+        (_edit_folded_disambiguate, ["csync", "gsync@top.gen_blk[0].u_sync", "msync"], []),
+        (_edit_unrelated, ["gsync@top.gen_blk[0].u_sync", "msync"], ["u_x_y_z_q_reg"]),
+    ],
+    ids=["rename-reg", "disambiguate-folded-reg", "unrelated"],
+)
+def test_incremental_matches_full_flattened_folded_reg(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived_mods: list[str],
+    unmatched: list[str],
+) -> None:
+    """#373.2: update == build when an HDL edit renames a folded register or
+    disambiguates a folded register name on a clean SDC file."""
+    src = fixtures_dir / "sdc_flattened_folded_reg"
+    sv = (src / "folded.sv").read_text()
+    (tmp_path / "folded.sv").write_text(sv)
+    shutil.copy(src / "folded.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    (tmp_path / "folded.sv").write_text(sv)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(
+            "@".join(
+                [
+                    str(e["reader_id"]).split("::process:")[1].split(".")[0],
+                    *e.get("instances", ()),
+                ]
+            )
+            for e in payload.get("cdc_suppressed", ())
+        )
+        == waived_mods
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == unmatched

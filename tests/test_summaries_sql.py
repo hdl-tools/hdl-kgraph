@@ -560,6 +560,8 @@ _FIXTURE_SETS = [
     ["sdc_flattened_ambiguous/ambig.sv", "sdc_flattened_ambiguous/ambig.sdc"],
     # #373.1: globs inside flattened get_cells steps.
     ["sdc_flattened_globs/globs.sv", "sdc_flattened_globs/globs.sdc"],
+    # #373.2: registers folded into their instance's flattened name.
+    ["sdc_flattened_folded_reg/folded.sv", "sdc_flattened_folded_reg/folded.sdc"],
 ]
 
 
