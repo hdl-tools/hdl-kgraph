@@ -121,12 +121,36 @@ def test_a_top_level_port_or_a_clock_says_nothing(tmp_path: Path, fixtures_dir: 
 
 
 def test_a_configured_top_counts_as_top_level(tmp_path: Path, fixtures_dir: Path) -> None:
-    """With ``top = ["sub"]``, ``x`` is a top-level port: nothing to say."""
+    """With ``top = ["sub"]``, ``x`` is a top-level port (no ``sdc_port``);
+    ``set_case_analysis`` says nothing, while a lone ``set_false_path -to``
+    on the configured top's input port keeps the net reading and emits the
+    #365 warning because ``sub`` is also instantiated by ``top``."""
     warnings, payload = _build(
-        tmp_path, fixtures_dir, "sub_port.sv", "fp_sub.sdc", BuildOptions(top=["sub"])
+        tmp_path / "case", fixtures_dir, "sub_port.sv", "case_sub.sdc", BuildOptions(top=["sub"])
     )
     assert warnings == []
     assert "unmatched_names" not in payload
+    warnings, payload = _build(
+        tmp_path / "fp", fixtures_dir, "sub_port.sv", "fp_sub.sdc", BuildOptions(top=["sub"])
+    )
+    assert _listed(payload) == []
+    assert _suppressed(payload) == ["x"]
+    assert payload["unmatched_names"] == [
+        {
+            "source": "sdc_port_direction",
+            "name": "x",
+            "file": "c.sdc",
+            "line": 3,
+            "role": "to",
+            "applied": True,
+            "declared_in": ["sub"],
+        }
+    ]
+    assert warnings == [
+        "SDC set_false_path -to object 'x' (c.sdc:3) matches an input port of "
+        "configured top sub, which is also a sub-module; it is read as its net, "
+        "waiving crossings on it"
+    ]
 
 
 def test_false_path_on_a_per_instance_port_names_nothing(

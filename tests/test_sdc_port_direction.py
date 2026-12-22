@@ -610,3 +610,181 @@ def test_query_note(tmp_path: Path, fixtures_dir: Path) -> None:
 )
 def test_misdirected_port(role: str, direction: str | None, wrong: bool) -> None:
     assert misdirected_port(role, direction) is wrong
+
+
+# -- #365: lone -to [get_ports <input>] on a configured top that is also a sub-module
+
+
+def _sub_top_warning(name: str, tops: str, line: int = 3, plural: bool = False) -> str:
+    verb = "tops" if plural else "top"
+    rel = "which are also sub-modules" if plural else "which is also a sub-module"
+    return (
+        f"SDC set_false_path -to object {name!r} (c.sdc:{line}) matches an input port "
+        f"of configured {verb} {tops}, {rel}; it is read as its net, waiving crossings on it"
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "tops", "listed", "said", "warned"),
+    [
+        ("", ("blk",), [("d", "clk_a", "clk_b")], [], []),
+        # #365: configured top blk is also instantiated by soc: lone -to on its
+        # input port d keeps the net reading (waives d) and warns.
+        (
+            "-to [get_ports d]",
+            ("blk",),
+            [],
+            [
+                {
+                    "source": _PD,
+                    "name": "d",
+                    "file": "c.sdc",
+                    "line": 3,
+                    "role": "to",
+                    "applied": True,
+                    "declared_in": ["blk"],
+                }
+            ],
+            [_sub_top_warning("d", "blk")],
+        ),
+        (
+            "-to [get_ports d]",
+            ("soc", "blk"),
+            [],
+            [
+                {
+                    "source": _PD,
+                    "name": "d",
+                    "file": "c.sdc",
+                    "line": 3,
+                    "role": "to",
+                    "applied": True,
+                    "declared_in": ["blk"],
+                }
+            ],
+            [_sub_top_warning("d", "blk")],
+        ),
+        # Joint form keeps the #342 drop (d stays listed, plain sdc_port_direction).
+        (
+            "-from [get_clocks ca] -to [get_ports d]",
+            ("blk",),
+            [("d", "clk_a", "clk_b")],
+            [{"source": _PD, "name": "d", "file": "c.sdc", "line": 3, "role": "to"}],
+            [_warning("to", "d")],
+        ),
+        # No configured top (inferred top soc): keeps #271 sdc_port note.
+        (
+            "-to [get_ports d]",
+            (),
+            [],
+            [
+                {
+                    "source": "sdc_port",
+                    "name": "d",
+                    "file": "c.sdc",
+                    "line": 3,
+                    "declared_in": ["blk"],
+                    "command": "set_false_path",
+                }
+            ],
+            [
+                "SDC set_false_path object 'd' (c.sdc:3): get_ports matches no top-level port, "
+                "only a port of blk; the false path is applied to it"
+            ],
+        ),
+        # Configured top soc is not instantiated by any other unit: unaffected.
+        ("-to [get_ports din]", ("soc",), [("d", "clk_a", "clk_b")], [], []),
+    ],
+    ids=[
+        "none",
+        "configured-sub-top",
+        "configured-soc-and-blk",
+        "joint-still-drops",
+        "inferred-top-sdc-port",
+        "uninstantiated-configured-top",
+    ],
+)
+def test_lone_to_configured_sub_top(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    options: str,
+    tops: tuple[str, ...],
+    listed: list[tuple[str, str, str]],
+    said: list[dict[str, Any]],
+    warned: list[str],
+) -> None:
+    sdc = f"set_false_path {options}\n" if options else ""
+    payload, warnings = _built(
+        tmp_path, fixtures_dir, "sub_top.sv", sdc, "sub_top_clocks.sdc", tops=tops
+    )
+    assert _listed(payload) == listed
+    assert payload.get("unmatched_names", []) == said
+    assert warnings == warned
+
+
+def test_lone_to_configured_sub_top_query_note(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#365: query cdc and query rdc print the applied -to note separately from
+    dropped direction notes."""
+    root = tmp_path / "r"
+    root.mkdir()
+    shutil.copy(fixtures_dir / _DIR / "sub_top.sv", root / "sub_top.sv")
+    shutil.copy(fixtures_dir / _DIR / "sub_top.sdc", root / "c.sdc")
+    (root / "hdl-kgraph.toml").write_text('[build]\ntop = ["blk"]\n')
+    assert CliRunner().invoke(main, ["build", str(root)]).exit_code == 0
+    db = str(default_db_path(root))
+    for command in ("cdc", "rdc"):
+        result = CliRunner().invoke(main, ["query", command, "--db", db])
+        assert result.exit_code == 0, result.output
+        notes = [line for line in result.output.splitlines() if line.startswith("note:")]
+        assert notes == [
+            "note: set_false_path -to get_ports object matches an input port of a "
+            "configured top that is also a sub-module, so it is read as its net: "
+            "d (c.sdc:3; blk)."
+        ]
+
+
+def test_lone_to_multiple_configured_sub_tops(tmp_path: Path) -> None:
+    """#365: when two configured tops are both sub-modules with input port d,
+    the warning lists both in plural form."""
+    (tmp_path / "multi.sv").write_text(
+        "module blk_a(input logic clk_b, input logic d, output logic q);\n"
+        "  always_ff @(posedge clk_b) q <= d;\n"
+        "endmodule\n"
+        "module blk_b(input logic clk_b, input logic d, output logic q);\n"
+        "  always_ff @(posedge clk_b) q <= d;\n"
+        "endmodule\n"
+        "module soc(input logic clk_a, input logic clk_b, input logic din,\n"
+        "           output logic qa, output logic qb);\n"
+        "  logic a_q;\n"
+        "  always_ff @(posedge clk_a) a_q <= din;\n"
+        "  blk_a u_a(.clk_b(clk_b), .d(a_q), .q(qa));\n"
+        "  blk_b u_b(.clk_b(clk_b), .d(a_q), .q(qb));\n"
+        "endmodule\n"
+    )
+    (tmp_path / "c.sdc").write_text(
+        "create_clock -name ca -period 10 [get_ports clk_a]\n"
+        "create_clock -name cb -period 7 [get_ports clk_b]\n"
+        "set_false_path -to [get_ports d]\n"
+    )
+    report = run_build(tmp_path, options=BuildOptions(top=["blk_a", "blk_b"]))
+    db = default_db_path(tmp_path)
+    graph, _f, _m = SqliteStore(db).load()
+    payload = summary.clock_summary(graph, ("blk_a", "blk_b"))
+    assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == payload
+    with SqliteStore(db)._connect() as conn:
+        assert clock_summary_sql(conn, ("blk_a", "blk_b")) == payload
+    assert _listed(payload) == []
+    assert payload["unmatched_names"] == [
+        {
+            "source": _PD,
+            "name": "d",
+            "file": "c.sdc",
+            "line": 3,
+            "role": "to",
+            "applied": True,
+            "declared_in": ["blk_a", "blk_b"],
+        }
+    ]
+    assert [w for w in report.warnings if "set_false_path" in w] == [
+        _sub_top_warning("d", "blk_a, blk_b", plural=True)
+    ]

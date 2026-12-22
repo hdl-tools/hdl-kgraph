@@ -3854,6 +3854,64 @@ def test_incremental_matches_full_lone_port_list(
     assert [(r["source"], r["name"]) for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #365: lone -to [get_ports <input>] on configured top that is also a sub-module
+
+
+def _edit_sub_top_to_joint(p: Path) -> None:
+    # Add -from [get_clocks ca]: switches from applied net reading to #342 drop.
+    _replace(p, "c.sdc", "set_false_path -to", "set_false_path -from [get_clocks ca] -to")
+
+
+def _edit_sub_top_to_net(p: Path) -> None:
+    # Switch get_ports to get_nets: still waives, warning disappears.
+    _replace(p, "c.sdc", "[get_ports d]", "[get_nets d]")
+
+
+def _edit_sub_top_drop_inst(p: Path) -> None:
+    # Remove blk's instantiation from soc: blk is no longer a sub-module.
+    _replace(p, "sub_top.sv", "  blk u_blk(.clk_b(clk_b), .d(a_q), .q(q));", "  assign q = a_q;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "said"),
+    [
+        (_edit_sub_top_to_joint, {("d", "clk_b")}, [(_PD, "d", False)]),
+        (_edit_sub_top_to_net, set(), []),
+        (_edit_sub_top_drop_inst, set(), []),
+        (_edit_unrelated, set(), [(_PD, "d", True)]),
+    ],
+    ids=["to-joint", "to-net", "drop-inst", "unrelated"],
+)
+def test_incremental_matches_full_configured_sub_top(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: set[tuple[str, str]],
+    said: list[tuple[str, str, bool]],
+) -> None:
+    """#365: update == build when a lone -to [get_ports d] on a configured top
+    that is also a sub-module flips to joint, to get_nets, or loses its parent."""
+    src = fixtures_dir / "sdc_port_direction"
+    shutil.copy(src / "sub_top.sv", tmp_path / "sub_top.sv")
+    shutil.copy(src / "sub_top.sdc", tmp_path / "c.sdc")
+    opts = BuildOptions(top=["blk"], bounded_link=_BOUNDED_LINK)
+    run_build(tmp_path, options=BuildOptions(top=["blk"]))
+    edit(tmp_path)
+    run_update(tmp_path, options=opts)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path, options=BuildOptions(top=["blk"]))
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert {
+        (s["signal_name"], s["reader_domain"])
+        for s in payload["cdc_suspects"]
+        if not s.get("declared_safe")
+    } == listed
+    assert [
+        (r["source"], r["name"], bool(r.get("applied"))) for r in payload.get("unmatched_names", [])
+    ] == said
+
+
 # -- #347: a lone -from output port, top-level or not --------------------------
 
 
