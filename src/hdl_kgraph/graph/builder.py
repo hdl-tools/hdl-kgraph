@@ -81,12 +81,14 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 from typing import Any
 
 import networkx as nx
 
 from hdl_kgraph.graph.clocks import (
+    MAX_ELEMENT_STEPS,
     REGISTER_QUERY,
     apply_sdc_clock_evidence,
     drop_bit_select,
@@ -373,7 +375,7 @@ MAX_FLAT_LISTED = 3
 #: empty. Recorded on the CONSTRAINS edge as its ``selects`` attr, one
 #: ``[key, label, [[low, high], ...]]`` per instance of the chain (``None``
 #: for an instance whose elements the path names all).
-_Select = tuple[str, str, tuple[tuple[int, int], ...]]
+_Select = tuple[str, str, tuple[tuple[int, int], ...], tuple[tuple[int, ...], ...] | None]
 _Selects = tuple["_Select | None", ...]
 
 
@@ -385,12 +387,15 @@ def _element_select(
     blocks: list[str],
     bounds: list[tuple[int, int]] | None,
     array_ranges: list[tuple[int, int] | None] | None = None,
+    valid: tuple[tuple[int, ...], ...] | None = None,
 ) -> _Select:
     """The :data:`_Select` of an instance *name* with array dimensions
     *dims* that a path names with *selects*, inside generate blocks named
     *blocks* with loop indexes *loops* (both innermost first) whose resolved
     ranges are *bounds* (outermost first; ``None`` when any loop bound is
-    unknown) and whose resolved array dimensions are *array_ranges*."""
+    unknown) and whose resolved array dimensions are *array_ranges*. *valid*
+    is the sorted tuple of active index tuples when nested ``if``/``case``-
+    generate conditions filter iterations (#371)."""
     parts = split_array_dims(dims) or []
     rank = len(parts)
     found = _SELECT_RE.findall(selects) if selects else ["*"] * rank
@@ -407,18 +412,23 @@ def _element_select(
             *((int(lo), int(hi)) for lo, hi in bounds),
             *((int(r[0]), int(r[1])) for r in resolved_arr if r is not None),
         )
-    return key, label, ranges
+    return key, label, ranges, valid if ranges else None
 
 
 def _element_attrs(sels: _Selects) -> dict[str, Any]:
     """The CONSTRAINS edge attrs of a chain whose path names only some
-    elements of an instance (#343, #349): ``element`` and ``selects``."""
+    elements of an instance (#343, #349, #371): ``element`` and ``selects``."""
     if not any(sels):
         return {}
-    return {
-        "element": True,
-        "selects": [[s[0], s[1], [list(r) for r in s[2]]] if s else None for s in sels],
-    }
+    encoded: list[list[Any] | None] = []
+    for s in sels:
+        if not s:
+            encoded.append(None)
+        elif s[3] is not None:
+            encoded.append([s[0], s[1], [list(r) for r in s[2]], [list(v) for v in s[3]]])
+        else:
+            encoded.append([s[0], s[1], [list(r) for r in s[2]]])
+    return {"element": True, "selects": encoded}
 
 
 def _cell_steps(pattern: str) -> list[tuple[str, str]] | None:
@@ -1566,15 +1576,28 @@ class _Linker:
                     break
             if not in_range:
                 continue
+            cond_status, valid_tuples = self._eval_loop_conds(
+                node, resolved_bounds, list(reversed(loops)), array_ranges, env, vhdl
+            )
+            if cond_status == "absent":
+                continue
             if part:
                 concrete_bounds: list[tuple[int, int]] | None = (
                     [b for b in resolved_bounds if b is not None]
-                    if len(resolved_bounds) == len(loops)
+                    if cond_status != "unknown"
+                    and len(resolved_bounds) == len(loops)
                     and all(b is not None for b in resolved_bounds)
                     else None
                 )
                 mine: _Select | None = _element_select(
-                    node.name, dims, selects, loops, blocks, concrete_bounds, array_ranges
+                    node.name,
+                    dims,
+                    selects,
+                    loops,
+                    blocks,
+                    concrete_bounds,
+                    array_ranges,
+                    valid_tuples,
                 )
             else:
                 mine = None
@@ -1582,6 +1605,94 @@ class _Linker:
             if len(out) >= MAX_CELL_PATHS:
                 return out
         return out
+
+    @staticmethod
+    def _eval_loop_conds(
+        node: Node,
+        resolved_bounds: list[tuple[int, int] | None],
+        loop_ats: list[str],
+        array_ranges: list[tuple[int, int] | None] | None,
+        env: Mapping[str, int],
+        vhdl: bool,
+    ) -> tuple[str, tuple[tuple[int, ...], ...] | None]:
+        """Evaluate nested ``if``/``case``-generate conditions on *node* across
+        its enclosing ``for``-generate iterations (#371).
+
+        Returns ``(status, valid_tuples)`` where *status* is:
+        - ``"all"``: no conditions, or every iteration satisfies every condition;
+        - ``"filtered"``: *valid_tuples* lists the exact active index tuples
+          (loop indexes + any array indexes) and at least one matches *loop_ats*;
+        - ``"absent"``: no active iteration matches *loop_ats* (skip chain);
+        - ``"unknown"``: some condition or bound could not be evaluated (leave
+          element expansion undecided so no phantom copy is waived).
+        """
+        conds = node.attrs.get("loop_conds")
+        loop_vars = node.attrs.get("loop_vars")
+        if not conds or not loop_vars or len(loop_vars) != len(loop_ats):
+            return "all", None
+        var_names = [str(v).lower() if vhdl else str(v) for v in loop_vars]
+        if any(not v for v in var_names):
+            return "unknown", None
+        base_env = {k.lower() if vhdl else k: val for k, val in env.items()}
+
+        def _holds(idx_vals: tuple[int, ...]) -> bool | None:
+            iter_env = {**base_env, **dict(zip(var_names, idx_vals, strict=True))}
+            unknown = False
+            for expr in conds:
+                res = eval_const_int(str(expr), iter_env, ci=vhdl)
+                if res is None:
+                    unknown = True
+                elif res == 0:
+                    return False
+            return None if unknown else True
+
+        if all(b is not None for b in resolved_bounds):
+            bounds = [b for b in resolved_bounds if b is not None]
+            total = 1
+            for lo, hi in bounds:
+                total *= hi - lo + 1
+            if total <= MAX_ELEMENT_STEPS:
+                active: list[tuple[int, ...]] = []
+                any_unknown = False
+                for tup in product(*(range(lo, hi + 1) for lo, hi in bounds)):
+                    verdict = _holds(tup)
+                    if verdict is None:
+                        any_unknown = True
+                    elif verdict:
+                        active.append(tup)
+                if not any_unknown:
+                    matches = [
+                        t
+                        for t in active
+                        if all(
+                            at == "*" or int(at) == val for at, val in zip(loop_ats, t, strict=True)
+                        )
+                    ]
+                    if not matches:
+                        return "absent", None
+                    if len(active) == total:
+                        return "all", None
+                    if array_ranges:
+                        if any(r is None for r in array_ranges):
+                            return "unknown", None
+                        arr_dims = [r for r in array_ranges if r is not None]
+                        arr_size = 1
+                        for lo, hi in arr_dims:
+                            arr_size *= hi - lo + 1
+                        if len(active) * arr_size > MAX_ELEMENT_STEPS:
+                            return "unknown", None
+                        full = tuple(
+                            (*t, *a)
+                            for t in active
+                            for a in product(*(range(lo, hi + 1) for lo, hi in arr_dims))
+                        )
+                        return "filtered", full
+                    return "filtered", tuple(active)
+        # Bounds unknown, past cap, or some iteration's condition was unknown:
+        # still reject an explicitly named iteration whose condition is False.
+        if all(at != "*" for at in loop_ats) and _holds(tuple(int(at) for at in loop_ats)) is False:
+            return "absent", None
+        return "unknown", None
 
     def _path_chains(
         self, steps: list[tuple[str, str]]

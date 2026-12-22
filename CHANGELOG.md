@@ -818,6 +818,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **Nested `if`/`case`-generate blocks inside `for`-generate loops no longer
+  create phantom element copies for absent iterations (#371).** Pass 1 records
+  optional `loop_vars` and `loop_conds` attrs on SV and VHDL `INSTANCE` nodes
+  inside a conditional generate inside a `for`-generate (no schema or IR codec
+  bump). Pass 2 evaluates each enclosing `if` / `elsif` / `else` and `case`
+  (`default` / `when others` / ranges) condition per loop iteration so
+  per-element expansion emits copies only where every condition holds: naming
+  the active iteration (`outer[0]/inner/u_sn`) waives it without leaving a
+  phantom copy listed, naming an absent iteration (`outer[1]/inner/u_sn`)
+  matches no net with a warning, and an unevaluable condition stays undecided.
+  NetworkX and SQL, `update` equals `build`.
+
 - **SDC register, pin and net paths into a module already expanded by #180
   from another parent now expand along their own parent (#367).**
   `sdc_expansion_roots` previously skipped every target net already owned by

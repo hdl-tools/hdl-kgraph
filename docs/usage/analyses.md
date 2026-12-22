@@ -432,6 +432,12 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   64 elements, or past the per-instance expansion budget (#180), the
   array or loop is not expanded into a phantom copy: the command stays a
   `sdc_undecided_false_path` entry and the crossings stay listed (#370).
+  When an `if ... generate` or `case ... generate` is nested inside a
+  `for ... generate` loop (SV or VHDL, #371), its conditions are
+  evaluated per iteration: per-element expansion creates copies only for
+  iterations where every enclosing condition holds, naming an absent
+  iteration matches no net (`it waives nothing`), and an unevaluable
+  condition stays undecided.
   A path to an instance with no flop is said as above. A path
   that matches no instance (a wrong parent, a level skipped, an index
   out of range or on a non-array, an index past a loop's literal or

@@ -171,10 +171,12 @@ def _ends(entries: Any) -> list[str]:
             [f"{_F}@rtl.gen_blk[1].u_sync"],
             [f"{_F}@rtl.gen_blk[0].u_sync"],
         ),
+        # inner : if j = 0 generate exists for j = 0 only (#371): no phantom
+        # outer[1].inner.u_sn copy is created.
         (
             "-to [get_cells {outer(0)/inner/u_sn}]",
             [f"{_N}@rtl.outer[0].inner.u_sn"],
-            [f"{_N}@rtl.outer[1].inner.u_sn"],
+            [],
         ),
     ],
     ids=["loop-iteration", "loop-iteration-vhdl-index", "nested-iteration"],
@@ -191,13 +193,11 @@ def test_vhdl_iterations(
 
 def test_gen_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     """gen.sdc (a parity fixture): two paths and one iteration waive (the
-    iteration alone since #349), a block that is not there matches no
-    net."""
+    iteration alone since #349, with no phantom outer[1] copy since #371),
+    a block that is not there matches no net."""
     payload, warnings, _g = _built(tmp_path, fixtures_dir, "", "gen.sdc")
     assert _waived(payload) == [_I, _N, _F]
-    assert _ends(e for e in payload["cdc_suspects"] if e.get("instances")) == [
-        f"{_N}@rtl.outer[1].inner.u_sn"
-    ]
+    assert _ends(e for e in payload["cdc_suspects"] if e.get("instances")) == []
     assert warnings == [_no_net("nope_blk[0]/u_sync", 6)]
     assert payload["unmatched_names"] == [
         {"source": "set_false_path", "name": "nope_blk[0]/u_sync", "file": "c.sdc", "line": 6},
