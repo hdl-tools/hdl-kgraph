@@ -4769,3 +4769,77 @@ def test_incremental_matches_full_through_cells(
     )
     assert len(payload.get("rdc_crossings", [])) == rdc
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #366: {u_arr[*]} / {gen_blk[*].u_sync} on a shared module ----------------
+
+
+def _edit_wildcard_rename_array(p: Path) -> None:
+    # Rename u_arr -> u_bus: {u_arr[*]} matches nothing, so sync is no longer
+    # expanded and its crossing stays listed.
+    _replace(p, "shared.sv", "sync u_arr [1:0]", "sync u_bus [1:0]")
+
+
+def _edit_wildcard_drop_other(p: Path) -> None:
+    # Remove u_other: sync is only instantiated by u_arr, so all sync crossings
+    # are waived without needing expansion.
+    _replace(p, "shared.sv", "  sync u_other (.clk(clk_b), .d(a_r), .q(r));", "  assign r = a_r;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "listed", "said"),
+    [
+        (
+            _edit_wildcard_rename_array,
+            ["gsync@top.u_sync"],
+            ["gsync@top.u_gother", "sync"],
+            ["u_arr[*]"],
+        ),
+        (
+            _edit_wildcard_drop_other,
+            ["gsync@top.u_sync", "sync"],
+            ["gsync@top.u_gother"],
+            [],
+        ),
+        (
+            _edit_unrelated,
+            ["gsync@top.u_sync", "sync@top.u_arr"],
+            ["gsync@top.u_gother", "sync@top.u_other"],
+            [],
+        ),
+    ],
+    ids=["rename-array", "drop-other", "unrelated"],
+)
+def test_incremental_matches_full_array_wildcard(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    listed: list[str],
+    said: list[str],
+) -> None:
+    """#366: update == build when {u_arr[*]} / {gen_blk[*].u_sync} loses its
+    target or stops sharing a module with another instance."""
+    src = fixtures_dir / "sdc_array_wildcard"
+    shutil.copy(src / "shared.sv", tmp_path / "shared.sv")
+    shutil.copy(src / "wildcard.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def _ends(entries: list[dict[str, object]]) -> list[str]:
+        out = []
+        for e in entries:
+            module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+            insts = e.get("instances")
+            inst_list = [str(i) for i in insts] if isinstance(insts, list) else []
+            out.append("@".join([module, *inst_list]))
+        return sorted(out)
+
+    assert _ends(payload.get("cdc_suppressed", [])) == waived
+    assert _ends([e for e in payload["cdc_suspects"] if not e.get("declared_safe")]) == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
