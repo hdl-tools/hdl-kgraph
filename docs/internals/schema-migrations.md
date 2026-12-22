@@ -666,4 +666,21 @@ lacks `unpacked_dims`, so unpacked array actuals stay shared aliases
 work immediately after re-link. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Nested `if`/`case`-generate conditions inside `for`-generate need no bump (#371)
+
+#371 adds two optional pass-1 attrs on SV and VHDL `INSTANCE` nodes
+enclosed in both a `for`-generate loop and an `if`/`case`-generate:
+`loop_vars` (loop variable names outermost first) and `loop_conds`
+(constant boolean condition expressions outermost first); neither is
+present outside that combination. Pass 2 evaluates `loop_conds` per
+iteration, skipping absent iterations (`matches no net`) and recording
+an optional 4th item `valid` (`[[i, ...], ...]`) on a `CONSTRAINS`
+edge's `selects` entry only when conditions filter at least one
+iteration; `select_elements` / `_every_step` read the 4th item when
+present. No table, column or IR encoding changes. An older IR blob
+simply lacks `loop_vars` / `loop_conds` until re-parsed (`update`
+re-parses what changed; one `build` refreshes the rest).
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+
 

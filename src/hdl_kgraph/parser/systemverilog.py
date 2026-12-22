@@ -1381,6 +1381,7 @@ class _Walker(_WalkerBase[_Scope]):
         generate = self._generate_scopes(node)
         loop_ranges = self._loop_ranges(node) if generate else None
         loop_exprs = self._loop_exprs(node) if generate else None
+        loop_vars, loop_conds = self._loop_conds(node) if generate else (None, None)
         inst_params = (
             [[o["param_name"], str(o["value_text"])] for o in param_overrides]
             if param_overrides
@@ -1408,6 +1409,8 @@ class _Walker(_WalkerBase[_Scope]):
                 generate=generate,
                 loop_ranges=loop_ranges,
                 loop_exprs=loop_exprs,
+                loop_vars=loop_vars,
+                loop_conds=loop_conds,
                 param_overrides=inst_params,
             )
             self.ir.unresolved_refs.append(
@@ -1468,6 +1471,18 @@ class _Walker(_WalkerBase[_Scope]):
         parent = node.parent
         while parent is not None and parent.type not in _UNIT_DECL_TYPES:
             if parent.type == "generate_block":
+                # IEEE 1800 §27.5: chained ``else if`` does not introduce an
+                # extra unnamed generate-block scope between the outer ``if``
+                # and the ``else if``'s own block.
+                named = [c for c in parent.children if c.is_named]
+                if (
+                    parent.parent is not None
+                    and parent.parent.type == "if_generate_construct"
+                    and len(named) == 1
+                    and named[0].type == "conditional_generate_construct"
+                ):
+                    parent = parent.parent
+                    continue
                 ident = self._child(parent, *_IDENTIFIER_TYPES)
                 label = self._text(ident).strip() if ident is not None else ""
                 loop = parent.parent is not None and parent.parent.type == "loop_generate_construct"
@@ -1514,6 +1529,54 @@ class _Walker(_WalkerBase[_Scope]):
                 out.append(_loop_expr(head))
             parent = parent.parent
         return out[::-1] if any(out) else None
+
+    def _loop_conds(self, node: TSNode) -> tuple[list[str] | None, list[str] | None]:
+        """Loop variables and enclosing ``if``/``case``-generate condition
+        expressions for an SV instantiation inside at least one ``for``-generate
+        loop (#371), outermost first. Both are ``None`` unless the instance is
+        inside both a ``for``-generate and a conditional generate."""
+        loop_vars: list[str] = []
+        conds: list[str] = []
+        child = node
+        parent = node.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "loop_generate_construct":
+                init = self._child(parent, "genvar_initialization")
+                ident = self._child(init, *_IDENTIFIER_TYPES) if init is not None else None
+                loop_vars.append(self._text(ident).strip() if ident is not None else "")
+            elif parent.type == "if_generate_construct":
+                cond = self._child(parent, "constant_expression")
+                if cond is not None:
+                    arms = [
+                        c for c in parent.children if c.is_named and c.start_byte > cond.end_byte
+                    ]
+                    ctext = self._text(cond).strip()
+                    if arms and child == arms[0]:
+                        conds.append(f"({ctext})")
+                    elif len(arms) >= 2 and child == arms[1]:
+                        conds.append(f"!({ctext})")
+            elif parent.type == "case_generate_construct":
+                sel = self._child(parent, "constant_expression")
+                if sel is not None and child.type == "case_generate_item":
+                    stext = self._text(sel).strip()
+                    exprs = self._children(child, "constant_expression")
+                    if exprs:
+                        parts = [f"(({stext}) == ({self._text(e).strip()}))" for e in exprs]
+                        conds.append(" || ".join(parts))
+                    else:
+                        other_parts: list[str] = []
+                        for item in self._children(parent, "case_generate_item"):
+                            if item == child:
+                                continue
+                            for e in self._children(item, "constant_expression"):
+                                other_parts.append(f"(({stext}) == ({self._text(e).strip()}))")
+                        if other_parts:
+                            conds.append(f"!({' || '.join(other_parts)})")
+            child = parent
+            parent = parent.parent
+        if not loop_vars or not conds:
+            return None, None
+        return loop_vars[::-1], conds[::-1]
 
     def _loop_genvars(self, node: TSNode) -> frozenset[str]:
         """Loop variables of the generate ``for`` loops enclosing *node* (#224)."""

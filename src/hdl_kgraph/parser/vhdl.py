@@ -595,6 +595,7 @@ class _Walker(_WalkerBase[_Scope]):
         style, target, library, architecture = self._instantiated_unit(node)
         if not target:
             return
+        loop_vars, loop_conds = self._loop_conds(node)
         inst = self._new_node(
             NodeKind.INSTANCE,
             self._text(label),
@@ -606,6 +607,8 @@ class _Walker(_WalkerBase[_Scope]):
             generate=self._generate_scopes(node),
             loop_ranges=self._loop_ranges(node),
             loop_exprs=self._loop_exprs(node),
+            loop_vars=loop_vars,
+            loop_conds=loop_conds,
             param_overrides=self._generic_overrides(node),
         )
         self._ref(
@@ -702,6 +705,103 @@ class _Walker(_WalkerBase[_Scope]):
                     out.append(None)
             parent = parent.parent
         return out[::-1] if any(out) else None
+
+    def _vhdl_choice_cond(self, sel_text: str, alt: TSNode) -> str | None:
+        """Boolean condition for a VHDL ``case ... generate`` alternative."""
+        choices = self._child(alt, "choices")
+        items = (
+            [c for c in choices.children if c.is_named]
+            if choices is not None
+            else [
+                c
+                for c in alt.children
+                if c.is_named
+                and c.type not in ("case_generate_body", "OTHERS", "label_declaration")
+            ]
+        )
+        if not items:
+            return None
+        parts: list[str] = []
+        for ch in items:
+            if ch.type == "simple_range":
+                m = re.fullmatch(
+                    r"(.+?)\s+(to|downto)\s+(.+)",
+                    self._text(ch).strip(),
+                    re.IGNORECASE | re.DOTALL,
+                )
+                if m:
+                    a, b = m.group(1).strip(), m.group(3).strip()
+                    lo, hi = (b, a) if m.group(2).lower() == "downto" else (a, b)
+                    parts.append(f"(({sel_text}) >= ({lo}) and ({sel_text}) <= ({hi}))")
+                    continue
+            parts.append(f"(({sel_text}) = ({self._text(ch).strip()}))")
+        return " or ".join(parts) if parts else None
+
+    def _loop_conds(self, node: TSNode) -> tuple[list[str] | None, list[str] | None]:
+        """Loop variables and enclosing ``if``/``case``-generate condition
+        expressions for a VHDL instantiation inside at least one ``for``-generate
+        loop (#371), outermost first. Both are ``None`` unless the instance is
+        inside both a ``for``-generate and a conditional generate."""
+        loop_vars: list[str] = []
+        conds: list[str] = []
+        child = node
+        parent = node.parent
+        while parent is not None and parent.type not in _SCOPE_STOP:
+            if parent.type == _LOOP_GENERATE and self._child(parent, "label_declaration"):
+                fl = self._child(parent, "for_loop")
+                ps = self._child(fl, "parameter_specification") if fl is not None else None
+                ident = self._child(ps, "identifier") if ps is not None else None
+                loop_vars.append(self._norm(ident).strip() if ident is not None else "")
+            elif parent.type in ("if_generate", "elsif_generate"):
+                body = self._child(parent, "generate_body")
+                cond = next(
+                    (
+                        c
+                        for c in parent.children
+                        if c.is_named
+                        and c.type not in ("generate_body", "elsif_generate", "else_generate")
+                    ),
+                    None,
+                )
+                if cond is not None:
+                    ctext = self._text(cond).strip()
+                    if body is not None and child == body:
+                        conds.append(f"({ctext})")
+                    else:
+                        conds.append(f"not ({ctext})")
+            elif parent.type == "case_generate_alternative":
+                blk = parent.parent
+                stmt = blk.parent if blk is not None else None
+                if stmt is not None and stmt.type == "case_generate_statement":
+                    sel = next(
+                        (
+                            c
+                            for c in stmt.children
+                            if c.is_named
+                            and c.type
+                            not in ("label_declaration", "case_generate_block", "end_generate")
+                        ),
+                        None,
+                    )
+                    if sel is not None:
+                        stext = self._text(sel).strip()
+                        alt_cond = self._vhdl_choice_cond(stext, parent)
+                        if alt_cond is not None:
+                            conds.append(alt_cond)
+                        elif self._child(parent, "OTHERS") is not None and blk is not None:
+                            other_parts = [
+                                c
+                                for sib in self._children(blk, "case_generate_alternative")
+                                if sib != parent
+                                and (c := self._vhdl_choice_cond(stext, sib)) is not None
+                            ]
+                            if other_parts:
+                                conds.append(f"not ({' or '.join(other_parts)})")
+            child = parent
+            parent = parent.parent
+        if not loop_vars or not conds:
+            return None, None
+        return loop_vars[::-1], conds[::-1]
 
     def _instantiated_unit(self, node: TSNode) -> tuple[str, str, str | None, str | None]:
         """Classify an instantiation: (style, target, library, architecture)."""

@@ -4923,3 +4923,80 @@ def test_incremental_matches_full_array_port_slice(
         == waived
     )
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #371: if/case-generate nested inside for-generate -----------------------
+
+
+def _edit_nested_flip_cond(p: Path) -> None:
+    # Flip if (j == 0) -> if (j == 1): outer[0] becomes absent, outer[1] becomes waived.
+    _replace(p, "nested.sv", "if (j == 0) begin : inner", "if (j == 1) begin : inner")
+
+
+def _edit_nested_define_unk(p: Path) -> None:
+    # UNK = UNKNOWN_VAL -> UNK = 0: outer[0].unk_if.u_su flips from undecided to waived.
+    _replace(p, "nested.sv", "parameter int UNK = UNKNOWN_VAL", "parameter int UNK = 0")
+
+
+def _edit_nested_drop_case_arm(p: Path) -> None:
+    # case (k) 0, 2 -> 1, 2: couter[0].cg.u_sc becomes absent.
+    _replace(p, "nested.sv", "0, 2: begin : cg", "1, 2: begin : cg")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "said"),
+    [
+        (
+            _edit_nested_flip_cond,
+            ["sync_c@top.couter[0].cg.u_sc", "sync_n@top.outer[1].inner.u_sn"],
+            ["outer[0].inner.u_sn", "outer[0].unk_if.u_su"],
+        ),
+        (
+            _edit_nested_define_unk,
+            [
+                "sync_c@top.couter[0].cg.u_sc",
+                "sync_n@top.outer[0].inner.u_sn",
+                "sync_u@top.outer[0].unk_if.u_su",
+            ],
+            ["outer[1].inner.u_sn"],
+        ),
+        (
+            _edit_nested_drop_case_arm,
+            ["sync_n@top.outer[0].inner.u_sn"],
+            ["couter[0].cg.u_sc", "outer[1].inner.u_sn", "outer[0].unk_if.u_su"],
+        ),
+        (
+            _edit_unrelated,
+            ["sync_c@top.couter[0].cg.u_sc", "sync_n@top.outer[0].inner.u_sn"],
+            ["outer[1].inner.u_sn", "outer[0].unk_if.u_su"],
+        ),
+    ],
+    ids=["flip-cond", "define-unk", "drop-case-arm", "unrelated"],
+)
+def test_incremental_matches_full_nested_generate(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    said: list[str],
+) -> None:
+    """#371: update == build when an edit flips an enclosing if/case-generate
+    condition inside a for-generate loop."""
+    src = fixtures_dir / "sdc_nested_generate"
+    shutil.copy(src / "nested.sv", tmp_path / "nested.sv")
+    shutil.copy(src / "nested_sv.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(
+            "@".join([str(e["reader_id"]).split("::process:")[1].split(".")[0], *e["instances"]])
+            for e in payload.get("cdc_suppressed", ())
+        )
+        == waived
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said

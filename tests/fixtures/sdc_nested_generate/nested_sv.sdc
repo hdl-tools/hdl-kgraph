@@ -1,0 +1,6 @@
+create_clock -name ca -period 10 [get_ports clk_a]
+create_clock -name cb -period 7 [get_ports clk_b]
+set_false_path -to [get_cells {outer[0].inner.u_sn}]
+set_false_path -to [get_cells {outer[1].inner.u_sn}]
+set_false_path -to [get_cells {couter[0].cg.u_sc}]
+set_false_path -to [get_cells {outer[0].unk_if.u_su}]

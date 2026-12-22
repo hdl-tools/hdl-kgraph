@@ -670,11 +670,13 @@ _KEY_INDEX_RE = re.compile(r"\[([^\]]*)\]")
 
 
 #: An element of an instance array or generate loop an SDC object names
-#: (#349): ``(instance id, key, label, ranges)``, as pass 2 records it on
-#: the CONSTRAINS edge (``selects``): *ranges* the ``(low, high)`` index
-#: range of each array dimension when known (an array of constant size
-#: outside any generate loop), else empty.
-ElementSelect = tuple[str, str, str, tuple[tuple[int, int], ...]]
+#: (#349): ``(instance id, key, label, ranges)`` or, when nested
+#: ``if``/``case``-generate conditions filter iterations (#371),
+#: ``(instance id, key, label, ranges, valid)``.
+ElementSelect = (
+    tuple[str, str, str, tuple[tuple[int, int], ...]]
+    | tuple[str, str, str, tuple[tuple[int, int], ...], tuple[tuple[int, ...], ...]]
+)
 
 
 def keyed_id(inst: str, key: str) -> str:
@@ -1263,20 +1265,36 @@ def sdc_expansion_roots(
     return sorted(roots)
 
 
-def _every_step(inst: str, label: str, ranges: tuple[tuple[int, int], ...]) -> list[str]:
+def _every_step(
+    inst: str,
+    label: str,
+    ranges: tuple[tuple[int, int], ...],
+    valid: tuple[tuple[int, ...], ...] | None = None,
+) -> list[str]:
     """One step per element of the instance *inst* (array elements and
     loop iterations) with index *ranges*, an element of which a path reads
-    as *label* (#349): each reads as *label* with its own indexes. Empty
-    past :data:`MAX_ELEMENT_STEPS` elements, or when *label* does not hold
-    one index per range."""
-    size = 1
-    for lo, hi in ranges:
-        size *= hi - lo + 1
+    as *label* (#349): each reads as *label* with its own indexes. When
+    *valid* is given (#371, nested ``if``/``case``-generate inside a loop),
+    only those exact index tuples are emitted. Empty past
+    :data:`MAX_ELEMENT_STEPS` elements, or when *label* does not hold one
+    index per range."""
     parts = _KEY_INDEX_RE.split(label)  # text, index, text, index, ..., text
-    if size > MAX_ELEMENT_STEPS or len(parts) != 2 * len(ranges) + 1:
+    if len(parts) != 2 * len(ranges) + 1:
         return []
+    indices: Iterable[tuple[int, ...]]
+    if valid is not None:
+        if not valid or len(valid) > MAX_ELEMENT_STEPS:
+            return []
+        indices = valid
+    else:
+        size = 1
+        for lo, hi in ranges:
+            size *= hi - lo + 1
+        if size > MAX_ELEMENT_STEPS:
+            return []
+        indices = product(*(range(lo, hi + 1) for lo, hi in ranges))
     out: list[str] = []
-    for index in product(*(range(lo, hi + 1) for lo, hi in ranges)):
+    for index in indices:
         key = "".join(f"[{i}]" for i in index)
         tails = zip(index, parts[2::2], strict=True)
         out.append(element_step(inst, key, parts[0] + "".join(f"[{i}]{t}" for i, t in tails)))
@@ -1286,27 +1304,32 @@ def _every_step(inst: str, label: str, ranges: tuple[tuple[int, int], ...]) -> l
 def element_splits(sdc: SdcPaths | None) -> dict[str, list[str]]:
     """The steps (:func:`element_step`) each instance whose elements the
     ``set_false_path`` objects of *sdc* name takes in an instance path
-    (#349, #370). An instance whose index ranges are all known (constant
+    (#349, #370, #371). An instance whose index ranges are all known (constant
     array dimensions and generate loop bounds, including parameter/generic
-    bounds resolved in pass 2) takes one step per element (``u_arr[0]``,
-    ``gen_blk[1].u_sync``), up to :data:`MAX_ELEMENT_STEPS`. An instance
-    whose bounds are still unknown or that exceeds :data:`MAX_ELEMENT_STEPS`
-    is not split: an object naming an element of it stays undecided rather
-    than expanding a phantom copy. Shared by both builders."""
+    bounds resolved in pass 2 and nested ``if``/``case``-generate conditions)
+    takes one step per active element (``u_arr[0]``, ``gen_blk[1].u_sync``),
+    up to :data:`MAX_ELEMENT_STEPS`. An instance whose bounds or conditions
+    are unknown, conflicting, or exceed :data:`MAX_ELEMENT_STEPS` is not split:
+    an object naming an element of it stays undecided rather than expanding a
+    phantom copy. Shared by both builders."""
     if sdc is None or not sdc.elements:
         return {}
     labels: dict[str, dict[str, str]] = defaultdict(dict)
-    sizes: dict[str, set[tuple[tuple[int, int], ...]]] = defaultdict(set)
-    for inst, key, label, ranges in sorted(set(sdc.elements)):
+    sizes: dict[
+        str, set[tuple[tuple[tuple[int, int], ...], tuple[tuple[int, ...], ...] | None]]
+    ] = defaultdict(set)
+    for elem in sorted(set(sdc.elements)):
+        inst, key, label, ranges = elem[0], elem[1], elem[2], elem[3]
+        valid = elem[4] if len(elem) == 5 else None
         labels[inst][key] = min(labels[inst].get(key, label), label)
-        sizes[inst].add(ranges)
+        sizes[inst].add((ranges, valid))
     out: dict[str, list[str]] = {}
     for inst, named in sorted(labels.items()):
         keys = sorted(named)
         rset = sizes[inst]
         if len(rset) == 1:
-            (ranges,) = rset
-            if ranges and (steps := _every_step(inst, named[keys[0]], ranges)):
+            ((ranges, valid),) = rset
+            if ranges and (steps := _every_step(inst, named[keys[0]], ranges, valid)):
                 out[inst] = steps
     return out
 
@@ -2376,16 +2399,22 @@ def _keyed_chain(chain: list[str], attrs: Mapping[str, Any]) -> list[str]:
 
 def select_elements(chain: list[str], attrs: Mapping[str, Any]) -> list[ElementSelect]:
     """The :data:`ElementSelect` of each element an edge's path names
-    (#349, :attr:`SdcPaths.elements`): *chain* the instances it names,
+    (#349, #371, :attr:`SdcPaths.elements`): *chain* the instances it names,
     outermost first."""
     selects = attrs.get("selects") or ()
     if len(selects) != len(chain):
         return []
-    return [
-        (inst, str(sel[0]), str(sel[1]), tuple((int(lo), int(hi)) for lo, hi in sel[2]))
-        for inst, sel in zip(chain, selects, strict=True)
-        if sel
-    ]
+    out: list[ElementSelect] = []
+    for inst, sel in zip(chain, selects, strict=True):
+        if not sel:
+            continue
+        ranges = tuple((int(lo), int(hi)) for lo, hi in sel[2])
+        if len(sel) >= 4 and sel[3] is not None:
+            valid = tuple(tuple(int(i) for i in row) for row in sel[3])
+            out.append((inst, str(sel[0]), str(sel[1]), ranges, valid))
+        else:
+            out.append((inst, str(sel[0]), str(sel[1]), ranges))
+    return out
 
 
 def cell_chain(target: str, attrs: Mapping[str, Any]) -> list[str]:
