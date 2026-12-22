@@ -792,6 +792,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **SDC register, pin and net paths into a module already expanded by #180
+  from another parent now expand along their own parent (#367).**
+  `sdc_expansion_roots` previously skipped every target net already owned by
+  #180's `InstanceContexts`, so when a shared leaf (such as `sync`) was
+  expanded under one parent (`other`) on two clocks while also instantiated
+  under another parent (`mid`) on one clock, paths like
+  `get_cells u_top/u_sync/q_reg`, `get_pins u_top/u_sync/q_reg/D`, and
+  `get_pins u_top/u_sync/d` matched no net. `sdc_expansion_roots` now checks
+  whether any root needed by the path is not yet fully expanded in `ctx` and
+  merges those roots into the expansion. NetworkX and SQL, `update` equals
+  `build`.
+
 - **`get_cells {u_arr[*]}` and `{gen_blk[*].u_sync}` now expand shared
   modules per instance path (#366).** `cell_object_path` returned the raw
   pattern for an instance object with no `via` and no `part`, so a select

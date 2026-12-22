@@ -550,7 +550,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   path, one that names no instance, one that names every instance (a glob
   such as `u*/clk_out0`), or one whose other instances are only under
   other tops (testbenches). The decision is made at analysis time from the
-  stored graph and the SDC, by both builders. If the expansion exceeds the
+  stored graph and the SDC, by both builders. Even when #180 already expands
+  the target module under a different parent (so the module keeps a real
+  copy for its other parents), a register, pin or net path into an
+  unexpanded parent still triggers #279 expansion along that parent (#367),
+  so both expansions run together. If the expansion exceeds the
   #180 budget, the module stays analysed once and the object declares
   nothing, as before. Since #296:
   - an object under an SDC guard that fails (#283) is not read, so it
