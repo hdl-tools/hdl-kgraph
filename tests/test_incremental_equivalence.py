@@ -4866,3 +4866,60 @@ def test_incremental_matches_full_param_bounds(
         == waived
     )
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #369: per-element slicing of SV instance-array port connections ---------
+
+
+def _edit_slice_narrow_qa(p: Path) -> None:
+    # qa [1:0] -> scalar qa: no longer N * formal_width, so u_arr[1]/q_reg becomes undecided.
+    _replace(p, "case_b.sv", "output logic [1:0] qa,", "output logic qa,")
+
+
+def _edit_slice_widen_qs(p: Path) -> None:
+    # scalar qs -> [1:0] qs: u_shared[1]/q_reg flips from undecided to waived.
+    _replace(p, "case_b.sv", "output logic qs)", "output logic [1:0] qs)")
+
+
+def _edit_slice_grow_array_mismatch(p: Path) -> None:
+    # u_arr [1:0] -> [2:0] with [1:0] qa: width mismatch (2 != 3*1), stays undecided.
+    _replace(p, "case_b.sv", "sync u_arr [1:0]", "sync u_arr [2:0]")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "said"),
+    [
+        (_edit_slice_narrow_qa, [], ["u_arr[1]/q_reg", "u_shared[1]/q_reg"]),
+        (_edit_slice_widen_qs, ["ssync@top.u_shared[1]", "sync@top.u_arr[1]"], []),
+        (_edit_slice_grow_array_mismatch, [], ["u_arr[1]/q_reg", "u_shared[1]/q_reg"]),
+        (_edit_unrelated, ["sync@top.u_arr[1]"], ["u_shared[1]/q_reg"]),
+    ],
+    ids=["narrow-qa", "widen-qs", "grow-array-mismatch", "unrelated"],
+)
+def test_incremental_matches_full_array_port_slice(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    said: list[str],
+) -> None:
+    """#369: update == build when an edit flips whether an instance array's
+    port actual width matches element_count * formal_width."""
+    src = fixtures_dir / "sdc_array_port_slice"
+    shutil.copy(src / "case_b.sv", tmp_path / "case_b.sv")
+    shutil.copy(src / "case_b.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(
+            "@".join([str(e["reader_id"]).split("::process:")[1].split(".")[0], *e["instances"]])
+            for e in payload.get("cdc_suppressed", ())
+        )
+        == waived
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said

@@ -472,14 +472,17 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   and a partial index (`element`), and the analysis keeps the copy of
   the net that chain reaches. `[*]`, no index, or an if-generate block
   names every element's flop, so the crossings into them are waived. One
-  index (`{gen_blk[0].u_sync/q_reg}`, `{u_r[0]/m_reg}`) names that
-  element's flop, on its own copy (#349), when the flop's net is that
-  element's own: an internal net, or an output bound to the element's
-  own net (`.q(q[i])` in a loop). When every element's output is bound
-  to one net (`sync u_arr [1:0] (.q(qa))`, read as the whole vector), the
-  elements share that net and their flops are not told apart, so
-  `{u_arr[1]/q_reg}` leaves the crossing listed and the command a
-  `sdc_undecided_false_path` entry. A plain instance path (`u_top/u_sync/q_reg`) is read
+  index (`{gen_blk[0].u_sync/q_reg}`, `{u_r[0]/m_reg}`,
+  `{u_arr[1]/q_reg}`) names that element's flop, on its own copy (#349,
+  #369), when the flop's net is that element's own: an internal net, an
+  output bound to a loop slice (`.q(q[i])`), or an instance-array port
+  whose actual's width equals `element_count * formal_width`
+  (`sync u_arr [1:0] (.q(qa))` with `logic [1:0] qa` or `logic qa [1:0]`,
+  per IEEE 1800 §23.3.3.5, #369). When an array port connects to an
+  equal-width actual replicated across every element (such as a 1-bit
+  broadcast input `.d(a1)` or 1-bit shared output `.q(qs)`), the
+  elements share that net and per-element net, pin, or register objects
+  on it stay `sdc_undecided_false_path`. A plain instance path (`u_top/u_sync/q_reg`) is read
   by its names as before (#316). A path that matches no instance, or an
   instance whose module has no such register, still matches no net.
   Before #350 every such name matched no net and waived nothing. The

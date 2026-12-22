@@ -11,6 +11,20 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **Per-element slicing of SystemVerilog instance-array port connections (#369).**
+  When an SV instance array's port connects to a bare signal or port whose
+  resolved width equals `element_count * formal_width` (IEEE 1800 §23.3.3.5,
+  for both packed vectors and unpacked arrays), pass 2 now stamps the derived
+  dataflow edge `select: "static"` so each element binds to its own slice as
+  a directed link rather than aliasing all elements to one shared net.
+  Per-element register and pin false paths such as
+  `set_false_path -to [get_cells {u_arr[1]/q_reg}]`, `-from`, and `-through`
+  are now decided instead of staying `sdc_undecided_false_path`. Equal-width
+  broadcast connections (such as a 1-bit input or shared output) remain
+  shared aliases and stay undecided for per-element net/pin/register objects.
+  Pass 1 records optional `unpacked_dims` on SV `PORT`/`SIGNAL` nodes (no
+  schema or IR codec bump). NetworkX and SQL, `update` equals `build`.
+
 - **Parameter-resolved generate-loop and array bounds for SDC false paths (#370).**
   Pass 1 now records non-literal generate-loop bound expressions (`loop_exprs`)
   and SV `#(...)` / VHDL `generic map (...)` parameter overrides

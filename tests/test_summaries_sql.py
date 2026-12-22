@@ -289,6 +289,10 @@ _FIXTURE_SETS = [
     # bounds staying undecided.
     ["sdc_param_bounds/params.sv", "sdc_param_bounds/params.sdc"],
     ["sdc_param_bounds/vparams.vhd", "sdc_param_bounds/vparams.sdc"],
+    # #369: per-element slicing of SV instance-array port connections (packed
+    # buses, multi-bit formals, parameter-sized arrays, broadcast boundaries).
+    ["sdc_array_port_slice/case_a.sv", "sdc_array_port_slice/case_a.sdc"],
+    ["sdc_array_port_slice/case_b.sv", "sdc_array_port_slice/case_b.sdc"],
     # #340: -through get_cells, the paths through the instance's pins: a
     # comb pass-through, a capture under it (and an RDC), a nested path in a
     # joint command, some paths only (undecided), one on no crossing's path.

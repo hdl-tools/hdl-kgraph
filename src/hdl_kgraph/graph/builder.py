@@ -94,10 +94,12 @@ from hdl_kgraph.graph.clocks import (
     register_net,
 )
 from hdl_kgraph.graph.const_expr import (
+    array_element_count,
     eval_const_int,
     eval_loop_range,
     parse_array_dims,
     split_array_dims,
+    sv_type_width,
 )
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
@@ -1818,6 +1820,11 @@ class _Linker:
             for name in identifiers
         ]
         static_base = None if vhdl else self._static_select_base(ref, actual_text, resolved)
+        array_sliced = (
+            None
+            if vhdl or static_base is not None
+            else self._array_sliced_base(ref, port, unit_id, actual_text, resolved)
+        )
         for name, targets, cap in resolved:
             for target in targets:
                 attrs: dict[str, Any] = {
@@ -1826,12 +1833,55 @@ class _Linker:
                     "expr_text": actual_text,
                     "line_span": ref.line_span,
                 }
-                if name == static_base:
+                if name == static_base or target == array_sliced:
                     attrs["select"] = "static"
                 for kind in flows:
                     self._emit_edge(
                         ref.src_id, target, kind, min(base, cap, ref.confidence), dict(attrs)
                     )
+
+    def _array_sliced_base(
+        self,
+        ref: UnresolvedRef,
+        port: Node,
+        unit_id: str,
+        actual_text: str,
+        resolved: list[tuple[str, list[str], float]],
+    ) -> str | None:
+        """The actual net id when an SV instance array port connection slices
+        the actual per element (IEEE 1800 §23.3.3.5, #369): the instance has a
+        known ``array`` element count ``N > 1``, the actual is a single bare
+        signal/port whose resolved width equals ``N * formal_width``. Equal-
+        width broadcasts (``actual_width == formal_width``) return ``None`` so
+        they stay shared net aliases."""
+        inst = self.node_obj.get(ref.src_id)
+        if inst is None or not inst.attrs.get("array") or len(resolved) != 1:
+            return None
+        name, targets, _cap = resolved[0]
+        if actual_text.strip() != name or len(targets) != 1:
+            return None
+        unit_env = self._unit_param_env(unit_id)
+        count = array_element_count(self._array_ranges_of(ref.src_id, unit_env))
+        if count is None or count <= 1:
+            return None
+        target_unit = self._enclosing_unit_id(port.id)
+        if target_unit is not None:
+            ov = self._eval_overrides(ref.src_id, self._unit_params(target_unit), unit_env, False)
+            port_env = self._unit_param_env(target_unit, overrides=ov)
+        else:
+            port_env = {}
+        formal_w = sv_type_width(
+            port.attrs.get("type_text"), port_env, port.attrs.get("unpacked_dims")
+        )
+        actual_node = self.node_obj.get(targets[0])
+        if formal_w is None or actual_node is None:
+            return None
+        actual_w = sv_type_width(
+            actual_node.attrs.get("type_text"), unit_env, actual_node.attrs.get("unpacked_dims")
+        )
+        if actual_w is not None and actual_w == count * formal_w:
+            return targets[0]
+        return None
 
     @staticmethod
     def _static_select_base(

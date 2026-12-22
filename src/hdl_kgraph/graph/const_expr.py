@@ -371,3 +371,84 @@ def parse_array_dims(
             size = eval_const_int(part, env, ci=ci)
             out.append((0, size - 1) if size is not None and size > 0 else None)
     return out
+
+
+_SV_TYPE_MODIFIERS = frozenset(
+    {
+        "input",
+        "output",
+        "inout",
+        "ref",
+        "wire",
+        "tri",
+        "wand",
+        "wor",
+        "uwire",
+        "tri0",
+        "tri1",
+        "trireg",
+        "supply0",
+        "supply1",
+        "var",
+        "signed",
+        "unsigned",
+        "const",
+        "automatic",
+        "static",
+    }
+)
+_SV_BASE_WIDTHS = {
+    "": 1,
+    "logic": 1,
+    "reg": 1,
+    "bit": 1,
+    "byte": 8,
+    "shortint": 16,
+    "int": 32,
+    "integer": 32,
+    "longint": 64,
+}
+
+
+def array_element_count(ranges: Sequence[tuple[int, int] | None] | None) -> int | None:
+    """Total number of elements in an instance array whose dimension ranges are
+    all known, or ``None`` when empty or any dimension is unknown (#369)."""
+    if not ranges:
+        return None
+    total = 1
+    for rng in ranges:
+        if rng is None:
+            return None
+        total *= rng[1] - rng[0] + 1
+    return total
+
+
+def sv_type_width(
+    type_text: object,
+    env: Mapping[str, int] | None = None,
+    unpacked: object = None,
+) -> int | None:
+    """Bit width of a SystemVerilog PORT or SIGNAL from its ``type_text`` and
+    optional ``unpacked_dims`` (#369), evaluated in *env*. Returns ``None`` for
+    user-defined / opaque types or unknown dimension expressions."""
+    text = str(type_text or "").strip()
+    # Split off any trailing/inline bracket dimensions from the type prefix.
+    idx = text.find("[")
+    prefix = text[:idx].strip() if idx >= 0 else text
+    packed = text[idx:].strip() if idx >= 0 else ""
+    tokens = [tok for tok in prefix.split() if tok not in _SV_TYPE_MODIFIERS]
+    if len(tokens) > 1:
+        return None
+    base = tokens[0] if tokens else ""
+    width = _SV_BASE_WIDTHS.get(base)
+    if width is None:
+        return None
+    for dim_text in (packed, str(unpacked or "").strip()):
+        if not dim_text:
+            continue
+        dims = parse_array_dims(dim_text, env, ci=False)
+        count = array_element_count(dims)
+        if count is None:
+            return None
+        width *= count
+    return width
