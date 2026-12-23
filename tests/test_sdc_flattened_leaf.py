@@ -37,11 +37,11 @@ _VIA = ["leaf.sv::instance:top.u_x", "leaf.sv::instance:mid_a.y_z"]
 
 
 def _built(
-    root: Path, fixtures_dir: Path, sdc: str, sv: str | None = None
+    root: Path, fixtures_dir: Path, sdc: str, sv: str | None = None, design: str = "leaf.sv"
 ) -> tuple[dict[str, Any], list[str], nx.MultiDiGraph, Path]:
     root.mkdir(parents=True, exist_ok=True)
     if sv is None:
-        shutil.copy(fixtures_dir / _DIR / "leaf.sv", root / "leaf.sv")
+        shutil.copy(fixtures_dir / _DIR / design, root / design)
     else:
         (root / "leaf.sv").write_text(sv)
     (root / "c.sdc").write_text((fixtures_dir / _DIR / "clocks.sdc").read_text() + sdc)
@@ -248,3 +248,68 @@ def test_real_name_wins(
         {"source": "set_false_path", "name": name, "file": "c.sdc", "line": 3}
     ]
     assert _edges(graph) == [edge]
+
+
+# -- the VHDL twin (#418) --------------------------------------------------------------
+
+_VHDL_N = "leaf.vhd::signal:rtl.n"
+
+
+@pytest.mark.parametrize(
+    ("obj", "confidence"),
+    [
+        ("-through [get_nets u_x_y_z/n]", 1.0),
+        ("-from [get_cells u_x_y_z/n_reg]", 1.0),
+        ("-through [get_pins u_x_y_z/n_reg/Q]", 1.0),
+        ("-from [get_cells u_x_y_z_n_reg]", 1.0),  # folded into the name (#373)
+        ("-through [get_nets {u_x_?_z/n}]", 0.8),
+    ],
+)
+def test_vhdl_single_reading(
+    tmp_path: Path, fixtures_dir: Path, obj: str, confidence: float
+) -> None:
+    payload, warnings, graph, _db = _built(
+        tmp_path, fixtures_dir, f"set_false_path {obj}\n", design="leaf.vhd"
+    )
+    assert warnings == []
+    assert "unmatched_names" not in payload
+    ((target, via, conf),) = _edges(graph)
+    assert [graph.nodes[v]["name"] for v in via] == ["u_x", "y_z"]
+    assert (target, conf) == (_VHDL_N, confidence)
+    assert [s["signal_name"] for s in payload["cdc_suppressed"]] == ["n"]
+    assert [s["signal_name"] for s in payload["cdc_suspects"]] == ["m"]
+
+
+@pytest.mark.parametrize(
+    ("query", "prefix", "tail"),
+    [("get_pins", "u_x_y_z/q_reg/D", "/q_reg/D"), ("get_cells", "u_x_y_z_q_reg", "/q_reg")],
+    ids=["pin", "folded"],
+)
+def test_vhdl_both_readings_ambiguous(
+    tmp_path: Path, fixtures_dir: Path, query: str, prefix: str, tail: str
+) -> None:
+    payload, warnings, graph, _db = _built(
+        tmp_path, fixtures_dir, f"set_false_path -to [{query} {prefix}]\n", design="leaf.vhd"
+    )
+    readings = [f"u_x/y_z{tail}", f"u_x_y/z{tail}"]
+    assert warnings[0] == (
+        f"SDC {query} name {prefix!r} (c.sdc:3) reads as 2 flattened paths "
+        f"({', '.join(readings)}); it names none of them, so name one by its path"
+    )
+    assert payload["unmatched_names"][0]["flattened"] == readings
+    assert _edges(graph) == []
+    assert not payload.get("cdc_suppressed")
+
+
+def test_vhdl_no_reading(tmp_path: Path, fixtures_dir: Path) -> None:
+    payload, warnings, graph, _db = _built(
+        tmp_path,
+        fixtures_dir,
+        "set_false_path -through [get_nets u_x_y_z/nosuch]\n",
+        design="leaf.vhd",
+    )
+    assert warnings == [
+        "SDC set_false_path object 'u_x_y_z/nosuch' (c.sdc:3) matches no net; it waives nothing"
+    ]
+    assert "flattened" not in payload["unmatched_names"][0]
+    assert _edges(graph) == []

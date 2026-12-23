@@ -413,8 +413,51 @@ in a skipped branch that starts without a direction the port before the
 conditional. Conditions are compared as written, so two conditionals on `DBG`
 go together, but not one on `(!DBG)` with the `` `else `` of one on `DBG`.
 
-A port that only a skipped branch lists stays `conditional` at 0.6, and takes
-an index: the ports behind it count one more than in a compile without defines.
+A port that only a skipped branch lists stays `conditional` at 0.6. It takes an
+`index`, so the ports behind it have a higher one than a compile without defines
+gives them. `index` is only the order of the list: an instance connected by
+position does not bind by it alone.
+
+**Connections by position (#487).** A connection list may have conditionals too.
+Ports and connections are *conditional* when a compile without defines skips
+the branch they stand in, and are matched like this:
+
+1. The n-th unconditional connection binds to the n-th unconditional port, as in
+   the compile.
+2. A conditional connection binds to a conditional port at the same place, at
+   0.6: one behind as many unconditional ports as there are unconditional
+   connections before it. Several at one place are matched in order.
+3. A conditional connection with no such port binds to none. As with one
+   connection too many, `port-map` and the graph show an edge to the module
+   itself.
+
+```systemverilog
+module cap(                      cap u_cap(
+`ifdef SCAN                      `ifdef SCAN
+  input logic scan_en,             scan,       // scan_en, at 0.6
+`endif                           `endif
+  input logic clk,                 clk_b,      // clk, with or without the
+  input logic d, ...);             a_q, ...);  // conditional on either side
+```
+
+Three cases need more than that:
+
+- **More unconditional connections than unconditional ports.** A compile without
+  defines rejects such an instance, so the design needs a define the build was
+  not given. As many conditional ports as are missing then count as
+  unconditional, the first ones first. If the list has more conditional ports
+  than that, this is a guess: pass the define.
+- **More conditional connections at a place than conditional ports.** Those that
+  repeat an unconditional connection of the list (`` `ifdef SCAN clk, scan_clk,
+  `else clk, `endif ``) bind to none first: `clk` is one port, however many
+  branches declare it.
+- **The whole instance, or the whole module, is in a skipped branch.** All its
+  connections, or ports, are conditional then, so they count as unconditional
+  here. A second conditional inside it cannot be told apart, and its ports or
+  connections still shift those behind them. Pass the define to read them right.
+
+Positional parameters (`#(8, 4)`) follow the same rules. Connections by name and
+`.*`, and builds with defines, do not depend on any of this.
 
 ## `hdl-kgraph.toml`
 

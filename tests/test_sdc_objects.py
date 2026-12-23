@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -27,6 +28,7 @@ from click.testing import CliRunner
 from hdl_kgraph.cli.main import main
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import clocks, summary
+from hdl_kgraph.graph.cell_paths import CellMatch
 from hdl_kgraph.pipeline import default_db_path, run_build
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 from hdl_kgraph.storage.summaries import clock_summary_sql, sdc_backed_clocks_sql
@@ -136,11 +138,29 @@ def test_black_box_pins_follow_the_connection_list() -> None:
         ("inst", "u_x", "R", "nope"),
     ]
     pins = clocks.black_box_pins(rows, lambda name, _glob: nets.get(name, []), _H())  # type: ignore[arg-type]
-    assert pins == [("u_x", "O", "n_gen"), ("u_x", "P", "n_top")]
-    lookup = clocks.BlackBoxNets(lambda: pins)
-    assert lookup("u_x/O") == ["n_gen"]
-    assert lookup("top/u_*/P[0]") == ["n_top"]
+    assert pins == [("inst", "O", "n_gen"), ("inst", "P", "n_top")]
+
+    class _Paths:
+        """The cell path reader (#416): ``u_*`` and ``u_x`` name inst."""
+
+        def is_vhdl(self, inst: str) -> bool:
+            return False
+
+        def matches(self, path: str, cells: Any, leaf: str, suffix: str) -> list[CellMatch]:
+            named = path.split("/")[-1] in ("u_x", "u_*")
+            return [CellMatch(inst, True, {}, None) for inst in cells if named]
+
+        def same_name(self, nets: Any) -> bool:
+            return False
+
+        def splits(self, inst: str, net: str, select: object) -> bool:
+            return False
+
+    lookup = clocks.BlackBoxNets(lambda: pins, lambda: _Paths())  # type: ignore[arg-type, return-value]
+    assert lookup("u_x/O") == [clocks.BlackBoxNet("n_gen")]
+    assert lookup("top/u_*/P[0]") == [clocks.BlackBoxNet("n_top")]
     assert lookup("O") == []
+    assert lookup("u_x/o") == []
     assert clocks.object_path(clocks.BLACK_BOX_QUERY, "a/u_x/O") == ["a"]
     assert clocks.object_path("pins", "a/u_x/O") == ["a", "u_x"]
     assert clocks.object_path("ports", "a/u_x/O") == []

@@ -7,8 +7,12 @@ The database is a derived cache that stays fresh as you edit.
 `update` re-parses only changed/added/removed files plus their dependents —
 files that `` `include `` an edited header or expand a macro it defines —
 and re-links everything else from stored parse results. One file edited in
-a 2000-file design updates in about 1.5 s (budget < 1.8 s); see
-[benchmarks.md](../scale/benchmarks.md).
+the synthetic 2000-file benchmark corpus updates in about 1.5 s (budget
+< 1.8 s). That corpus has no clocks. On a real SoC the time goes to the
+clock, CDC and RDC summaries, which cover the whole design: with 435 files,
+about 7 to 8 s for an edit that changes logic, and about 1 s for one that
+changes only comments. See
+[where the update time goes](../scale/benchmarks.md#where-the-update-time-goes).
 
 The database write is scoped to the change too: when the pass-2 link is
 incremental, `save_incremental` reads and rewrites only the dirty closure's
@@ -44,6 +48,29 @@ marks the database (meta `update_pending`) until the summaries refreshed
 after it are written too: if a step after the write fails, the next `update`
 rebuilds instead of reporting the database up to date.
 
+### When the summaries are kept (#454)
+
+The clock / CDC / RDC, subsystem, power, protocol and UVM summaries, the
+derived `TEST_COVERS` edges and the SDC `create_clock` upgrade are computed
+from the whole design. `update` recomputes them unless nothing they read has
+changed. It keeps them only when all of these hold:
+
+- **No row changed.** Every node and edge the update would write is the one
+  stored: ids, names, files, line numbers, confidences and attributes. SDC and
+  XDC commands, guards and objects are nodes and edges too. Comments and white
+  space change no row; an edit that moves a line does.
+- **The settings are the same:** `[build].top`, and `[cdc]` `static`,
+  `same_clock` and `async_groups`, in the same order.
+- **The tool is the same**, by version and by its installed sources, so a
+  checkout that was pulled does not keep an older version's summaries.
+- **The stored summaries are complete and current.** The transaction that
+  changes a row also withdraws the mark that says so (meta `summary_inputs`);
+  the end of the recompute puts it back. A schema migration withdraws it too.
+  After an interrupted or failed update, or two updates that overlapped, the
+  next `update` rebuilds.
+
+`update --full` always recomputes everything.
+
 ### When the link is not incremental
 
 The parse is always incremental; the pass-2 *link* re-resolves only the dirty
@@ -72,6 +99,8 @@ that continue the one before them, as `q` in `output reg [7:0] y, q` (#482).
 The same goes for one from before such a port continued no port of another
 `` `ifdef `` branch (#488), if it has a port that gives no direction in its
 header.
+So does one from before VHDL extended identifiers kept their case (#436), if
+it holds one.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save
@@ -101,11 +130,12 @@ you edited:
   `get_nets` / `get_cells` / `get_clocks` objects are linked again on every
   `update`, even when only an HDL file changed.
 - **The CDC/RDC summary is recomputed whole.** The `clock_domains`
-  payload is rebuilt once per `update` from the updated graph (from the
+  payload is rebuilt once per `update` that changes any row or setting (see
+  [above](#when-the-summaries-are-kept-454)) from the updated graph (from the
   database through the SQL twins on the default bounded path), never
   patched. All the SDC decisions below are made there, at analysis time,
   not in pass 1.
-- **Attributes derived design-wide are rebuilt once per update.** The SDC
+- **Attributes derived design-wide are rebuilt with it.** The SDC
   `create_clock` upgrade of CLOCKED_BY edges (confidence 1.0, `evidence:
   "sdc_create_clock"`) is applied again after the link, to the whole
   design, and every edge it upgraded before is re-resolved first. A clock
@@ -152,10 +182,19 @@ you edited:
   (checked when the reference is re-resolved) and a clocked process drives
   `a_q` (checked by the analysis). Turning `a_q` into a flop, renaming it or
   adding an instance `a_q_reg` in an HDL file flips the waiver, and the
-  object's `set_false_path` entry, on the next `update`. Since #328 the
-  same holds for a Design Compiler bit (`a_q_reg_3_`: turning `a_q` into a
-  vector or a scalar), a glob stem, and `w_reg[0]` beside an instance
-  `w_reg` (making `w_reg` an instance array, or no longer one).
+  object's `set_false_path` entry, on the next `update`; so does moving that
+  instance into a generate block, where it no longer has the plain name
+  (#415), or out of it. A Quartus path `m:leaf:s_reg` is read again when an
+  instance `s_reg` of the unit `leaf` comes or goes under `m` (#478).
+  Since #328 the same holds for a Design Compiler bit (`a_q_reg_3_`: turning
+  `a_q` into a vector or a scalar), a glob stem, and `w_reg[0]` beside an
+  instance `w_reg` (making `w_reg` an instance array, or no longer one). Since
+  #437 it holds for a glob path with a lower-case pin (`{u*/s_reg/d}`:
+  renaming the port `d` of the instance it names leaves the registers it
+  matches).
+  A net folded into its instance's name (`m_u_a_q`, #417) is read again
+  too: a real net or instance of that name takes it over, and a second
+  reading that holds the net makes it ambiguous.
 - **Port directions of joint false paths (#342).** Whether a
   `get_ports` object of a false path with several options is a `-from`
   output port or a `-to` input port is read from the port's current

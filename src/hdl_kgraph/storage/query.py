@@ -29,6 +29,7 @@ from typing import Any
 import networkx as nx
 
 from hdl_kgraph.graph import analysis
+from hdl_kgraph.names import vhdl_name, vhdl_name_matches
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
     EDGE_COLUMNS,
@@ -67,6 +68,18 @@ def _glob_is_sql_safe(pattern: str) -> bool:
     GLOB ``[^x]``), so a pattern with a ``[`` is finished in Python instead.
     """
     return "[" not in pattern
+
+
+def _name_glob(name: str) -> tuple[str, tuple[str, ...]]:
+    """An SQL condition true for every ``nodes`` row whose name may match the
+    SQL-safe glob *name*, and its parameters: a superset, as an extended VHDL
+    identifier (``\\N\\``, #436) is left to ``vhdl_name_matches``."""
+    vhdl = Language.VHDL.value
+    return (
+        "((language = ? AND (name GLOB ? OR instr(name, '\\'))) "
+        "OR (language != ? AND name GLOB ?))",
+        (vhdl, name.lower(), vhdl, name),
+    )
 
 
 class GraphQuery:
@@ -144,19 +157,19 @@ class GraphQuery:
     def _ids_by_name(self, conn: Any, kinds: tuple[str, ...], name: str) -> list[str]:
         """Node ids of the given *kinds* named *name*, honouring VHDL casing.
 
-        Uses ``idx_nodes_kind_name``. VHDL names are stored lowercase, so a
-        VHDL row matches the lowercased *name*; everything else matches as-is.
+        Uses ``idx_nodes_kind_name``. A VHDL row matches *name* as VHDL names
+        are stored (:func:`vhdl_name`); everything else matches as-is.
         """
         kind_ph = ", ".join("?" for _ in kinds)
-        # ``name IN (name, name.lower())`` is an indexed superset; the per-row
-        # check then enforces the rule (VHDL: lowercased; others: exact case).
+        # ``name IN (name, vhdl_name(name))`` is an indexed superset; the
+        # per-row check then enforces the rule.
         rows = conn.execute(
             f"SELECT id, language, name FROM nodes WHERE kind IN ({kind_ph}) AND name IN (?, ?)",
-            (*kinds, name, name.lower()),
+            (*kinds, name, vhdl_name(name)),
         )
         out: list[str] = []
         for node_id, language, row_name in rows:
-            wanted = name.lower() if Language(language) is Language.VHDL else name
+            wanted = vhdl_name(name) if Language(language) is Language.VHDL else name
             if row_name == wanted:
                 out.append(str(node_id))
         return out
@@ -262,10 +275,11 @@ class GraphQuery:
             if module is None:
                 drivers_of = sig_ids
             else:
+                names = (module, vhdl_name(module))  # by "is VHDL"
                 drivers_of = [
                     sid
                     for sid in sig_ids
-                    if (module.lower() if graph.nodes[sid]["language"] is Language.VHDL else module)
+                    if names[graph.nodes[sid]["language"] is Language.VHDL]
                     in analysis._signal_unit_names(graph, sid)[1]
                 ]
             # analysis.signal_drivers reads only one edge kind (READS iff readers,
@@ -551,26 +565,23 @@ class GraphQuery:
     def _glob_ids(self, conn: Any, kinds: tuple[str, ...], name: str) -> list[str]:
         """Instantiable-unit ids whose name matches the *name* glob (indexed).
 
-        Mirrors ``analysis.search_nodes`` name semantics: VHDL rows match the
-        lowercased pattern; ``*``/``?`` push to ``GLOB`` when safe, otherwise the
-        kind-narrowed rows are fnmatch-filtered in Python.
+        Mirrors ``analysis.search_nodes`` name semantics; ``*``/``?`` push to
+        ``GLOB`` when safe, and the rows left are matched in Python.
         """
         from fnmatch import fnmatchcase
 
         kind_ph = ", ".join("?" for _ in kinds)
         if _glob_is_sql_safe(name):
-            rows = conn.execute(
-                f"SELECT id FROM nodes WHERE kind IN ({kind_ph}) "
-                f"AND ((language = ? AND name GLOB ?) OR (language != ? AND name GLOB ?))",
-                (*kinds, Language.VHDL.value, name.lower(), Language.VHDL.value, name),
-            )
-            return [str(r[0]) for r in rows]
+            glob, params = _name_glob(name)
+        else:
+            glob, params = "1", ()
         out: list[str] = []
         for node_id, language, row_name in conn.execute(
-            f"SELECT id, language, name FROM nodes WHERE kind IN ({kind_ph})", kinds
+            f"SELECT id, language, name FROM nodes WHERE kind IN ({kind_ph}) AND {glob}",
+            (*kinds, *params),
         ):
-            pattern = name.lower() if Language(language) is Language.VHDL else name
-            if fnmatchcase(row_name, pattern):
+            vhdl = Language(language) is Language.VHDL
+            if (vhdl_name_matches if vhdl else fnmatchcase)(row_name, name):
                 out.append(str(node_id))
         return out
 
@@ -591,8 +602,9 @@ class GraphQuery:
         # A name glob without a '.' and SQL-safe can prefilter (search_nodes also
         # checks qualified_name when the pattern contains '.', so skip then).
         if name != "*" and "." not in name and _glob_is_sql_safe(name):
-            clauses.append("((language = ? AND name GLOB ?) OR (language != ? AND name GLOB ?))")
-            params.extend((Language.VHDL.value, name.lower(), Language.VHDL.value, name))
+            clause, args = _name_glob(name)
+            clauses.append(clause)
+            params.extend(args)
         if file is not None and _glob_is_sql_safe(file):
             clauses.append("file GLOB ?")
             params.append(file)

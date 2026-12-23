@@ -1902,7 +1902,9 @@ class SdcParser(_TclConstraintParser):
         """Emit a CLOCK node for ``create_clock``/``create_generated_clock`` and its source ref.
 
         The clock's net is the trailing positional object query (``-source`` only
-        names a generated clock's master); a query-less clock is virtual.
+        names a generated clock's master); a query-less clock is virtual. The
+        ``-source`` objects get refs too, under a role of their own, so pass 2
+        resolves them like the clock's own objects (#413).
         """
         opts = _options(words)
         generated = command == "create_generated_clock"
@@ -1941,17 +1943,19 @@ class SdcParser(_TclConstraintParser):
             ]
             or None,
         }
+        sources: list[tuple[str, str]] = []
         if generated:
             # What reads a generated clock as its source's own clock (#250):
             # the ``-source`` objects, and the options that change its
             # waveform or say it passes the source through. Present only when
             # given, so a clock without them stores what it did before.
             source = words[words.index("-source") + 1] if "-source" in words[:-1] else ""
-            attrs["sources"] = [
-                pat
+            sources = [
+                (kind, pat)
                 for kind, pat in _object_patterns(source, "pins")
                 if kind in ("ports", "pins", "nets")
-            ] or None
+            ]
+            attrs["sources"] = [pat for _kind, pat in sources] or None
             for flag in _GENERATED_WAVEFORM_OPTIONS:
                 if flag in words:
                     attrs[flag[1:]] = opts.get(flag) or True
@@ -1965,6 +1969,8 @@ class SdcParser(_TclConstraintParser):
         node = self._new_node(ir, relpath, file_id, used_ids, NodeKind.CLOCK, name, line, attrs)
         for query_kind, pattern in _object_patterns(target, "ports"):
             self._constrains(ir, node.id, query_kind, pattern, line, role="clock_source")
+        for query_kind, pattern in sources:
+            self._constrains(ir, node.id, query_kind, pattern, line, role="master_source")
 
     def _constraint(
         self,

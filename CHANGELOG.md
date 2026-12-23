@@ -70,6 +70,22 @@ the major version, and schema changes ship with a migration.
   register pins (`u/q_reg/D`) and names that match nothing read as
   before. No schema or IR change.
 
+- **`update` keeps the design-wide summaries when an edit changes nothing they
+  read (#454).** Recomputing the clock / CDC / RDC, subsystem, power, protocol
+  and UVM summaries was about 80% of a one-file `update` on a real SoC, however
+  small the edit. Now an edit that changes no stored node or edge (a comment,
+  white space) keeps them, with the derived `TEST_COVERS` edges and the SDC
+  `create_clock` evidence: about 8 s becomes about 0.7 s on a 435-file SoC. An
+  edit that moves a line, a change of the SDC, `[build].top` or a `[cdc]`
+  setting, another version of the tool and a migration all recompute them, and
+  an unfinished earlier update rebuilds as before. A recompute now builds the
+  clock view and its scans once instead of once per summary, which saves about
+  1 s of the 7 to 9 s an edit that changes logic takes there. The meta key
+  `summary_inputs` is new; no schema bump, and the first `update` of an older
+  database recomputes as before. An interrupted `update` for a `[cdc]` change
+  alone could leave the summaries of one setting in a database called up to
+  date with the other; the next `update` now recomputes them or rebuilds.
+
 - **`clock_domains` instance paths name each copy's generate scope
   (#393); a payload label change.** An instance inside an `if` / `case`
   generate block or an unnamed generate loop was labelled by its
@@ -123,6 +139,30 @@ the major version, and schema changes ship with a migration.
   parses a file again when a macro it tests moves between a skipped branch and
   selected code; a database built without defines before this change is rebuilt
   once.
+- **An instance connected by position binds as in the compile when a port or
+  a connection is in an `` `ifdef `` (#487); hidden crossings are listed.**
+  With no defines, a port that only a skipped branch declares took a place in
+  the list. With `` `ifdef SCAN input logic scan_en, `endif `` in front of
+  `clk, d, q`, `cap u_cap(clk_b, a_q, q);` bound `scan_en`=`clk_b`,
+  `clk`=`a_q` and `d`=`q`, all at 1.0. The crossing into the instance was
+  **missing from the CDC view**, with nothing said, and lint reported `q` as
+  undriven and unconnected. A conditional in the connection list
+  (`` `ifdef SIM clk_a, `else clk_b, `endif ``) shifted the others the same
+  way. Now the n-th unconditional connection binds to the n-th unconditional
+  port. A conditional connection binds, at 0.6, to a conditional port at the
+  same place between the unconditional ones, or to none (an edge to the
+  module, as for a connection too many). An instance with more connections
+  than a compile without defines has ports keeps the conditional ports it
+  needs. Positional parameters (`#(8)`) follow the same rules, and a
+  conditional one is now a 0.6 edge. The rules, and the cases that stay a
+  guess, are in
+  [build-inputs](docs/usage/build-inputs.md#both-branches-mode). The stored
+  `index` of a port is unchanged, as are connections by name, `.*`, builds
+  with defines, VHDL, and lists without conditionals. No schema or IR version
+  change. A database built from an unreleased commit before this one is rebuilt
+  once by `update` if it may hold such a binding; the SoC's graph is identical
+  (it connects nothing by position).
+
 - **An ANSI port continues no port of another `` `ifdef `` branch (#488);
   this can list crossings an earlier build missed.** With no defines every
   branch is parsed, and a port without a direction took that of the port
@@ -162,6 +202,222 @@ the major version, and schema changes ship with a migration.
   rebuilds it once if it has a SystemVerilog/Verilog port without one, whether
   or not a file changed; until then, treat its `n_flop` crossings of such
   ports as unchecked. No schema or IR change; the SoC's graph is identical.
+
+- **A `-to` input pin, or `-from` output pin, of a hierarchical instance
+  waives the crossing past logic behind it (#429).** `set_false_path -to
+  [get_pins u/d]` was read as the crossings on `u/d`'s own net (#391), so
+  with any logic between the pin and the flop in `u`, even `assign t = d;`,
+  it waived nothing and said nothing, alone and with other options, while
+  `-through [get_pins u/d]` waived the crossing. So did `-from [get_pins
+  u/q]` with logic between `u/q` and the capturing flop. Such a pin now
+  follows the path past it as `-through` does, keeping its role: `-to`
+  covers a crossing captured inside the instance, `-from` one launched
+  there. **Designs with such constraints list fewer crossings.** It is
+  judged by the pin, so it never waives more than `-through` on the same
+  pin: a crossing that only shares the source net, another copy of the
+  module, a crossing launched by the flop behind the pin, a path that only
+  feeds through the instance and a crossing into a reset stay listed; where
+  only some paths pass the pin, or a module analysed once hides which
+  instance it is, the command is a `sdc_undecided_false_path` entry. An
+  output pin in `-to` or an input pin in `-from` still waives nothing and
+  keeps its `sdc_pin_direction` note.
+- **A net whose instance path is folded into its name resolves (#417).** A
+  flattened netlist writes the net `a_q` of `m/u` as `m_u_a_q`.
+  `[get_nets m_u_a_q]`, `m/u_a_q` and `{m_u_a_*}` matched no net, while the
+  register `m_u_a_q_reg` and the path `m_u/a_q` resolved, so a
+  `set_false_path` waived nothing, a `set_case_analysis` tied nothing
+  (`p1_sel`) and a `create_clock` or `-source` found no net (`p1_div`), each
+  with a warning. Now the name is split at each `_` into an instance path and
+  a net below it, for `get_nets` and `get_pins`, with array elements
+  (`u_1__a_q`), generate scopes (`g_u_a_q`, `gen_blk_0__u_a_q`), globs,
+  Quartus `:` (`{m:u_a_q}`, and a flattened path before it, `{m_u:a_q}`) and
+  VHDL names in any case. One reading that holds the net resolves to that
+  copy; several are ambiguous, with the warning and the `flattened` hint, and
+  bind nothing. A real net, port or instance the name reaches as written
+  wins, so every object that resolved before resolves as it did. No schema or
+  IR change.
+
+- **A register pin in an SDC object matches in any case (#437).** Only the
+  upper-case names were read, so `set_false_path -to [get_pins u/q_reg/d]`,
+  as Quartus writes it, matched no net and waived nothing (with a warning)
+  where `u/q_reg/D` waived the crossing; so did `-from .../clk`,
+  `-through .../q`, a reset pin `q_reg/clrn`, a glob `{u/q_reg/[dD]}`, and
+  `set_case_analysis`, `create_clock` and `-source` on `sel_reg/q`. A pin
+  name is a library's, not an HDL identifier: it is now read in any case in
+  SV and VHDL, with every separator, element, glob and flattened path the
+  upper-case pin takes, and the messages keep the spelling written
+  (`name its output pin 'p1/sel_reg/q'`). Quartus's `ena` (as `CE`), `prn`
+  and `aclr` (as `PRE` and `CLR`) are read too, in any case; its synchronous
+  `sclr` is not. Every object that resolved before resolves as it did: a
+  net, port or black-box pin really called `d` under an instance called
+  `s_reg` keeps `u/s_reg/d`, also where a glob (`{u*/s_reg/d}`, `*_reg/d`)
+  matches registers too; in SV, `u/s_reg/D` does not name that port. No
+  schema or IR change.
+
+- **A Quartus `:` register path of one instance step resolves (#412).**
+  `{p1:a_q_reg}`, `{p1:a_q_reg:Q}`, `{p1:sel_reg/Q}` and `{p1:q_reg:D}`
+  matched no net, while `{m:p1:a_q_reg}` and `p1/a_q_reg` resolved, so a
+  `set_false_path`, `set_case_analysis`, `create_clock` or
+  `create_generated_clock -source` naming a register one level down did
+  nothing (with a warning). Such a path now names the register of `p1` alone,
+  as its `/` form does, also with a glob (`{p*:a_q_reg}`), a `:` after a `/`
+  path (`m/p1:a_q_reg`, `p1/q_reg:D`) and in VHDL. It keeps the rules of the
+  other forms: an array or generate-scope instance is not named without its
+  index or scope, a step that names no instance binds nothing, and a path
+  that fits several copies of one design (`{u:*_reg}` with `m1/u` and `m2/u`)
+  names none. Every object that resolved before resolves as it did: a glob
+  that names an instance called as the cell (`{[uv]:s_reg}`) still names
+  that instance only, and `{leaf:s_reg}`, Quartus's `entity:instance` name of
+  an instance `s_reg` of the unit `leaf`, still names no register. No schema
+  or IR change.
+
+- **Quartus's `entity:instance` name is no register at any depth (#478).**
+  Where `m` holds `leaf s_reg (...);` (an instance `s_reg` of the unit
+  `leaf`) beside an instance called `leaf` with a flop `s`, `{leaf:s_reg}`
+  matches no net (#412), but `set_false_path -to [get_cells
+  {m:leaf:s_reg}]` and `[get_pins {m:leaf:s_reg:D}]` waived the flop's
+  crossing, silently: the check covered a path of one or more plain `/`
+  steps only. It now covers every register path with a `:` before its cell,
+  so these match no net too, with the warning: several `:` steps, a generate
+  scope (`g:leaf:s_reg`), an array or loop index, a flattened path
+  (`w_m/leaf:s_reg`), a glob (`{m:le*:s_reg}`), a declared
+  `set_hierarchy_separator`, an element of an instance array
+  (`{leaf:s_reg[0]}`), a register folded into its instance's name
+  (`m:leaf:u_s_reg`), a unit whose name is also a flattened path
+  (`c_leaf:s_reg`, not `c/leaf`'s `s`), and VHDL in any case. A
+  `get_nets` / `get_pins` name that would be read as flattened or folded
+  (`{leaf:u_n}`, #417) is not either where it is such a name. Only an
+  instance the path above `leaf:s_reg` may reach counts: with a flop `s` in
+  `n/leaf` and no `s_reg` in `n`, `{n:leaf:s_reg}` still names the flop, and
+  `{n/leaf:s_reg}`, which any `s_reg` of the design blocked, now does too. A
+  path with a `/` before the cell (`m/leaf/s_reg`) has no such reading and is
+  unchanged. No schema or IR change.
+
+- **An instance in a generate block no longer hides a flop's register name
+  (#415).** With a flop `s` in `top` and `if (1) begin : g leaf s_reg (...);
+  end`, `set_false_path -to [get_cells s_reg]` and `[get_pins s_reg/D]`
+  matched no net: any instance called `s_reg` won, though a plain name
+  cannot name `g.s_reg` (#401), so the flop could not be named at all. Now
+  only an instance the written name reaches wins: `s_reg` is `top`'s flop
+  unless `s_reg` is an instance of a module's own scope, `u/s_reg` is `u`'s
+  flop unless `u` itself holds an instance `s_reg` (one of an unrelated
+  module hid it too), and `g.s_reg` / `g/s_reg` stay the instance. The same
+  with a bit select beside an instance array (`{s_reg[0]}`), under a
+  flattened or indexed path (`u_x_y/s_reg`, `{u[1]/s_reg}`), and for
+  `set_case_analysis`, `create_clock` and a `create_generated_clock
+  -source`, in SV and VHDL. A glob path names both kinds (`{[uv]/s_reg}`:
+  `u`'s flop and `v`'s instance). **Two flattened spellings change:**
+  `v_s_reg`, where `v` holds an instance `s_reg`, waived the flop `v/s` and
+  now names the instance, as `v/s_reg` does (`g_s_reg` for `g.s_reg` matched
+  nothing); and one that reads as an instance and as another register
+  (`u_x/s_reg`, `u/x_s_reg`) now names neither, with the ambiguity warning.
+  No schema or IR change.
+
+- **An SDC glob that matches a real instance is still read as a flattened
+  name (#418).** With `u_x/y_z` holding `n` and a real `u_x_y` that does
+  not, `set_false_path -through [get_nets {u_x_*/n}]` matched no net and kept
+  a CONSTRAINS edge by the bare name `n`: the glob was read as a real path
+  only, though `{u_x_*_z/n}` resolved. Only the readings that hold the object
+  count now (#397): the real instance paths first (all of them, and no
+  flattened name besides, so a glob that worked names what it named), then
+  the flattened names (through `via`; one that reads several ways is
+  ambiguous, with the warning and the `flattened` hint), else none, with no
+  edge. The same for register `get_cells` / `get_pins`, `set_case_analysis`,
+  `create_clock`, a `create_generated_clock -source` and black-box pins
+  (`{u_x_*/A}` for the cell `u_x/bb`), in SV and VHDL, for a glob in any step
+  of the path (`{u_c*/u_x_*/n}`), and for a real instance in a generate block
+  (`{*/u_h/n}` for `h.u_h`). An exact name keeps #351's rule: a real instance
+  of that name decides. No schema or IR
+  change.
+
+- **An SDC path with a step that names no instance no longer constrains
+  nets it does not name (#424).** `set_false_path -to [get_cells
+  nosuch/q_reg]` (and `g/s_reg/q_reg` where the generate block `g` holds no
+  `s_reg`, `[get_nets nosuch/a_q]`, `[get_pins nosuch/q_reg/D]`, a glob
+  `{nosuch*/a_q}` that matches no instance) was warned about (`matches no
+  net`) and waived nothing, but the graph still held a CONSTRAINS edge from
+  it to every net named `q`. Such an object of a `set_false_path`, a
+  `set_case_analysis`, a `create_clock` or a `create_generated_clock` now
+  has no edge, as `[get_cells nosuch]` and a refused flattened name (#397)
+  already had none. Warnings are as before, and so is a path whose steps all
+  name an instance, a generate label or a flattened name. One result
+  changes: a `create_clock [get_nets nosuch/div]`, which matches no net, no
+  longer marks the clock `div` as backed by the SDC (#223), so its domain's
+  `min_confidence` stays at 0.4 instead of 1.0. And a divide-by-1 generated
+  clock on such an object warns `SDC clock 'g' object 'nosuch/div' matches
+  no net` instead of naming its group (#250). No schema or IR change.
+
+- **VHDL extended identifiers are case-sensitive (#436).** `\N\` and `\n\`
+  are two names (IEEE 1076 §15.4.3), and pass 1 lowercased both. Two such
+  signals of an architecture became one name, every reference bound both,
+  and each seemed driven by both processes: a signal of one clock was
+  listed as a crossing, and `set_false_path -through [get_nets {u_x/\n\}]`
+  waived the crossing of `\N\`, silently. An SDC path matched an extended
+  name in any case. Pass 1 now stores an extended identifier as written,
+  backslashes included, wherever a VHDL name goes: signals, ports, records,
+  entities, architectures, packages, components, configurations, generics
+  and the labels of instances, processes and generate statements, with
+  their references and maps. Basic identifiers are lowercased and match in
+  any case as before. In an SDC path the extended step is exact and the
+  basic steps beside it are not (`{U_X/\N_Ext\}` and `{u_x/\N_Ext\}` name
+  the net, `{U_X/\N_EXT\}` matches no net and warns), for the objects of
+  clocks, generated-clock sources, exceptions, case analysis, guards and
+  black-box pins, for globs and flattened names, in pass 2 and in both
+  builders of the analyses. `search`, `drivers`, `instances-of` and their
+  MCP twins read a name the same way. Across languages a basic name still
+  binds in any case; an extended one binds a Verilog module only when its
+  escaped name is spelled the same. A `/` or `:` inside an extended name is
+  still read as a separator in an SDC path (no net, with the warning). The
+  first `update` of a database that holds an extended identifier is a full
+  rebuild; no schema change.
+
+- **The `-source` objects of a `create_generated_clock`, and both objects of
+  a same-clock one, are read like a clock's own objects (#413); a plain
+  `-source` path no longer hides the crossing of a cell in a generate
+  block.** The master chain of `get_clocks -include_generated_clocks`
+  (#311) and the same-clock groups (#250) compared the net's name and its
+  instance names only. With one `u` in the module and another in generate
+  block `g`, `create_generated_clock -source [get_nets u/div] -divide_by 1
+  [get_ports cg2]` also merged `g.u`'s `div` with `cg2` and hid its CDC and
+  RDC crossings, silently, as did an own object `u/div`; and `[get_pins
+  p1/div_reg/Q]`, `p1_div_reg/Q`, `{p1:div}`, `{u[1]/div}`, `g.u/div`,
+  `genblk1.u/div` matched no net. Now pass 2 binds the `-source` objects as
+  it binds the clock's own (a CONSTRAINS edge with `role: "master_source"`),
+  so all of these name their net, VHDL names in any case and black-box pins
+  by generate scope included, and a group holds only the net copies its
+  objects name. An object that fits several copies analysed apart (a bare
+  `div`, or `u/div` with a `u` under two instances) used to merge every one
+  of them; it now merges nothing, its crossings are listed, and it is
+  warned about: name one by its instance path, or all by a glob
+  (`*/u/div`). A path into a sub-instance written `p1.div` needs `[sdc]
+  hierarchy_separator`, as for a clock's own objects. `sdc_same_clock`
+  entries of `unmatched_names` gain the hints of the other sources
+  (`flattened`, `indexed`, a register's output pin in the warning), and a
+  `sdc_generated_clock` entry whose `-source` object has such a hint gains
+  `object` plus `flattened` / `indexed`, last. `[cdc] same_clock` patterns
+  read as before. No schema or IR change.
+
+- **An SDC pin of a black-box cell follows the path rules of every other
+  SDC object (#416); a plain name no longer waives the crossing of a cell
+  in a generate block.** `[get_pins u_bb/A]`, on a cell whose module is
+  not parsed, was looked up by the cell's name alone. With one `u_bb` in
+  the module and another in generate block `g`, `set_false_path -through
+  [get_pins u_bb/A]` waived the crossings of both, silently, and
+  `set_case_analysis` and clocks reached both, while `g/u_bb/A` matched no
+  net. Now `u_bb/A` names the module's own cell only (with none there, it
+  matches no net and warns), and `g/u_bb/A`, `{g.u_bb/A}`, `g_u_bb/A`,
+  `{g:u_bb:A}` and `genblk1.u_bb/A` name the scoped one; a loop or
+  instance array needs an index or a glob (`{g[*].u_bb/A}`,
+  `{u_arr[1]/A}`), else the warning shows the indexed form (#427); a cell
+  inside a scoped copy is named through it (`{g1.u/pll/CO}`); and VHDL
+  cells and pins match in any case (`U_BB/A` matched no net). This holds
+  for false paths, case analysis, clocks, generated clocks and their
+  `-source`, `[cdc] static` / `same_clock`, and RDC. A false path on a pin
+  whose net the graph cannot tell apart (one iteration of the loop that
+  declares it, or a name two scopes declare) is reported as undecided and
+  its crossings stay listed; a plain `u_bb/A` whose net name two scopes
+  declare waived both before. `set_case_analysis` with a glob that reaches
+  one net through several instances now ties each of them, not one.
 
 - **An edit of an included header no longer renames nodes of the file that
   includes it (#435).** The third and later same-named declaration on one

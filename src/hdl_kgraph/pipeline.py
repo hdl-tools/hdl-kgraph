@@ -50,6 +50,7 @@ from pathlib import Path
 
 import networkx as nx
 
+from hdl_kgraph import __version__
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS, BuildOptions
 from hdl_kgraph.discovery import (
     DEFAULT_MAX_FILE_SIZE_KB,
@@ -131,6 +132,7 @@ from hdl_kgraph.storage.sqlite_store import (
     SchemaVersionError,
     SqliteStore,
     StoredUnit,
+    summary_refresh_unfinished,
 )
 
 DB_DIRNAME = ".hdl-kgraph"
@@ -199,6 +201,9 @@ class BuildReport:
     # whole-design summaries are taken from the DB after the scoped write, not
     # from the in-memory graph.
     bounded_link: bool = False
+    # #454: an ``update`` changed nothing the design-wide summaries read, so it
+    # kept the stored ones instead of recomputing them.
+    summaries_kept: bool = False
     # Clean-file ref source ids the incremental link re-resolved (#64). Together
     # with the dirty files this bounds the scoped delta write to the changed rows.
     affected_srcs: set[str] = field(default_factory=set)
@@ -318,6 +323,14 @@ UPDATE_PENDING_META = "update_pending"
 #: database with another one, once, if it holds a port the change may concern.
 PORT_DECLS_META = "port_declarations"
 PORT_DECLS_READING = "per-branch"
+
+#: ``meta`` key: the stored parse results keep a VHDL extended identifier's
+#: case (#436). Absent from databases built before.
+VHDL_NAMES_META = "vhdl_extended_names"
+
+#: ``meta`` key: positional connections and overrides are bound with those of
+#: skipped branches apart (#487). Absent from databases built before.
+POSITIONAL_META = "positional_bindings"
 
 #: ``meta`` key: how the stored parse results read macros. Absent from
 #: databases built before a macro that only a skipped branch defines was open
@@ -440,6 +453,36 @@ def async_groups_meta(options: BuildOptions) -> str:
     async_groups`` mode as a JSON string. Not part of :func:`options_hash`;
     a change makes ``update`` recompute the summaries, like :func:`static_meta`."""
     return json.dumps(options.async_groups)
+
+
+@functools.lru_cache(maxsize=1)
+def _tool_fingerprint() -> str:
+    """The version and the sources of the installed tool: a checkout keeps its
+    version while the code that computes the summaries changes."""
+    digest = hashlib.sha256(__version__.encode())
+    package = Path(__file__).parent
+    for path in sorted(package.rglob("*.py")):
+        digest.update(path.relative_to(package).as_posix().encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def summary_inputs(options: BuildOptions) -> str:
+    """What the summaries, the derived TEST_COVERS edges and the SDC clock
+    evidence are computed from besides the ``nodes`` and ``edges`` rows (#454):
+    the tool, ``[build].top`` and the ``[cdc]`` settings, each as given (a new
+    order counts as a change). An ``update`` that changes no row keeps them
+    only if this is unchanged too."""
+    return json.dumps(
+        {
+            "tool": _tool_fingerprint(),
+            "top": list(options.top),
+            "static": list(options.static),
+            "same_clock": [list(group) for group in options.same_clock],
+            "async_groups": options.async_groups,
+        },
+        sort_keys=True,
+    )
 
 
 def unmatched_warnings(store: SqliteStore) -> list[str]:
@@ -1101,18 +1144,18 @@ def _refresh_test_covers_from_db(store: SqliteStore) -> None:
 
 
 def _refresh_summaries_and_counts_from_db(
-    store: SqliteStore,
-    report: BuildReport,
-    tops: Iterable[str] = (),
-    static: Iterable[str] = (),
-    same_clock: Iterable[Iterable[str]] = (),
-    async_groups: str = DEFAULT_ASYNC_GROUPS,
+    store: SqliteStore, report: BuildReport, options: BuildOptions
 ) -> None:
     """After a bounded-link scoped write, recompute the whole-design summaries
     out-of-core (M12.5 SQL scans) from the now-current DB and read back the graph
-    counts — the bounded path never had the whole graph in memory to do either."""
+    counts — the bounded path never had the whole graph in memory to do either.
+
+    Everything read here must be a ``nodes`` / ``edges`` row or part of
+    :func:`summary_inputs`: an ``update`` that changes neither keeps the stored
+    summaries (#454)."""
     from hdl_kgraph.storage.subsystems_sql import subsystem_summary_sql
     from hdl_kgraph.storage.summaries import (
+        SharedViews,
         clock_summary_sql,
         power_summary_sql,
         protocol_summary_sql,
@@ -1121,16 +1164,24 @@ def _refresh_summaries_and_counts_from_db(
 
     with store._connect() as conn:
         store._check_version(conn)
+        views = SharedViews(conn)
         summaries = {
             "clock_domains": json.dumps(
-                clock_summary_sql(conn, list(tops), list(static), list(same_clock), async_groups)
+                clock_summary_sql(
+                    conn,
+                    options.top,
+                    options.static,
+                    options.same_clock,
+                    options.async_groups,
+                    views,
+                )
             ),
             "power_domains": json.dumps(power_summary_sql(conn)),
             "protocols": json.dumps(protocol_summary_sql(conn)),
-            "subsystems": json.dumps(subsystem_summary_sql(conn)),
+            "subsystems": json.dumps(subsystem_summary_sql(conn, views)),
             "uvm_topology": json.dumps(uvm_summary_sql(conn)),
         }
-    store.save_summaries(summaries)
+    store.save_summaries(summaries, summary_inputs(options))
     report.node_count, report.edge_count, report.unresolved_count = store.graph_counts()
 
 
@@ -1668,6 +1719,7 @@ def _execute(
             ).items()
         }
     opts_hash = options_hash(base, options, inputs)
+    inputs_key = summary_inputs(options)
     if incremental:
         # Scope the delta write to the dirty closure only when the link was
         # incremental — a full re-link fallback can touch any clean edge, so
@@ -1687,8 +1739,12 @@ def _execute(
             summaries=summaries,
             touched_files=dirty_files if scoped else None,
             affected_srcs=report.affected_srcs if scoped else None,
+            summary_inputs=inputs_key,
         )
-        if scoped:
+        # #454: no node or edge changed, nor anything else the steps below
+        # read, so what they would compute is what the database holds.
+        report.summaries_kept = store.derived_kept
+        if scoped and not store.derived_kept:
             # TEST_COVERS edges are cross-file — a clean tb-top / uvm_test src
             # covers DUTs anywhere in the design — so the src-scoped delta write
             # cannot keep them consistent (the bounded path never derives them; the
@@ -1697,20 +1753,18 @@ def _execute(
             # out-of-core and reconcile, for BOTH incremental paths. Runs before the
             # summary/count refresh below so they read the corrected edges.
             _refresh_test_covers_from_db(store)
-        if report.bounded_link:
+        if store.derived_kept:
+            if report.bounded_link:
+                report.node_count, report.edge_count, report.unresolved_count = store.graph_counts()
+        elif report.bounded_link:
             # The partial graph never saw the whole-design SDC clock upgrade; apply
             # it to the written DB before the summaries below read CLOCKED_BY.
             _refresh_sdc_clock_evidence_from_db(store, options.top)
             # Now the DB reflects the delta: recompute the whole-design summaries
             # out-of-core (M12.5 SQL scans) and read the graph counts back.
-            _refresh_summaries_and_counts_from_db(
-                store,
-                report,
-                options.top,
-                options.static,
-                options.same_clock,
-                options.async_groups,
-            )
+            _refresh_summaries_and_counts_from_db(store, report, options)
+        else:
+            store.mark_summaries_current(inputs_key)
     else:
         store.save(
             graph,
@@ -1721,6 +1775,7 @@ def _execute(
             discrepancies=discrepancies,
             ref_records=ref_records,
             summaries=summaries,
+            summary_inputs=inputs_key,
         )
     # The configured tops, so a clock summary recomputed from this database
     # alone (a reader whose stored summary is missing) prefers them as the
@@ -1739,7 +1794,11 @@ def _execute(
     # Every stored unit has the ports a parse reads now: `update` rebuilt an
     # older database with any it would read differently (#450, #482, #488).
     store.set_meta(PORT_DECLS_META, PORT_DECLS_READING)
-    # Likewise for its macros (#493).
+    # And #436's extended identifiers, likewise.
+    store.set_meta(VHDL_NAMES_META, "as written")
+    # And #487's positional bindings.
+    store.set_meta(POSITIONAL_META, "per-branch")
+    # And #493's macros of skipped branches.
     store.set_meta(MACRO_READING_META, MACRO_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
@@ -1911,7 +1970,9 @@ def run_update(
         return full_rebuild(str(exc))
     if meta.get("root") != str(base):
         return full_rebuild(f"build root changed (was {meta.get('root')})")
-    if UPDATE_PENDING_META in meta:
+    # The second also says that a `[cdc]`-only recompute was cut off, or that two
+    # updates overlapped and the derived data may be a mix of both (#454).
+    if UPDATE_PENDING_META in meta or summary_refresh_unfinished(meta):
         return full_rebuild("the previous update did not finish")
     if meta.get("options_hash", "").startswith("merged:"):
         # A merged database has no single set of build inputs to diff against;
@@ -1938,6 +1999,20 @@ def run_update(
             return full_rebuild("database predates typed continued ANSI ports")
         # Built before #488: a port that continues one of a skipped branch.
         return full_rebuild("database predates ANSI ports continued per `ifdef branch")
+    if VHDL_NAMES_META not in meta and store.has_extended_vhdl_names():
+        # Built before #436: the stored units hold `\N\` and `\n\` as one
+        # lower-case name, so an SDC object naming one can waive the other.
+        return full_rebuild("database predates case-sensitive VHDL extended identifiers")
+
+    if (
+        POSITIONAL_META not in meta
+        and not inputs.defines
+        and store.has_conditional_positional_bindings()
+    ):
+        # Built before #487: a clean instance keeps the edges to the wrong
+        # ports, which hides crossings, and a stored unit does not say which
+        # positional parameter overrides are of a skipped branch.
+        return full_rebuild("database predates positional bindings per `ifdef branch")
     if (
         meta.get(MACRO_READING_META) != MACRO_READING
         and not inputs.defines
@@ -1978,17 +2053,13 @@ def run_update(
         report.build = BuildReport(
             root=root, db_path=db_path, parsed_files=units, reused_files=units
         )
-        _refresh_summaries_and_counts_from_db(
-            store,
-            report.build,
-            options.top,
-            options.static,
-            options.same_clock,
-            options.async_groups,
-        )
+        # Marked out of date until the last write below, so no interruption
+        # leaves the settings and the summaries of two runs side by side.
+        store.begin_summary_refresh()
         store.set_meta("cdc_static", static_meta(options))
         store.set_meta("cdc_same_clock", same_clock_meta(options))
         store.set_meta("cdc_async_groups", async_groups_meta(options))
+        _refresh_summaries_and_counts_from_db(store, report.build, options)
         report.build.warnings = [*options.warnings, *unmatched_warnings(store)]
         report.elapsed_s = time.perf_counter() - started
         return report

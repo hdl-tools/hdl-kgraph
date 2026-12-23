@@ -118,6 +118,7 @@ from hdl_kgraph.parser.base import (
     UnresolvedRef,
     _WalkerBase,
     error_snippet,
+    loop_nets,
     reset_test_term,
     validate_grammar,
 )
@@ -1691,11 +1692,11 @@ class _Walker(_WalkerBase[_Scope]):
         loop_ranges = self._loop_ranges(node) if generate else None
         loop_exprs = self._loop_exprs(node) if generate else None
         loop_vars, loop_conds = self._loop_conds(node) if generate else (None, None)
-        inst_params = (
-            [[o["param_name"], str(o["value_text"])] for o in param_overrides]
-            if param_overrides
-            else None
-        )
+        inst_params = [
+            # Marked when a compile without defines skips it (#487).
+            [attrs["param_name"], str(attrs["value_text"]), *([True] if skipped else [])]
+            for attrs, skipped in param_overrides
+        ] or None
         for hier in self._children(node, "hierarchical_instance"):
             name_node = self._child(hier, "name_of_instance")
             inst_name = self._identifier(name_node) if name_node is not None else ""
@@ -1722,6 +1723,7 @@ class _Walker(_WalkerBase[_Scope]):
                 loop_conds=loop_conds,
                 param_overrides=inst_params,
                 implicit_blocks=implicit,
+                loop_nets=self._loop_nets(hier, generate),
             )
             self.ir.unresolved_refs.append(
                 UnresolvedRef(
@@ -1732,7 +1734,7 @@ class _Walker(_WalkerBase[_Scope]):
                     confidence=self._ref_confidence(hier),
                 )
             )
-            for override in param_overrides:
+            for override, skipped in param_overrides:
                 self.ir.unresolved_refs.append(
                     UnresolvedRef(
                         edge_kind=EdgeKind.PARAMETERIZES,
@@ -1740,34 +1742,40 @@ class _Walker(_WalkerBase[_Scope]):
                         target_name=target,
                         line_span=self._span(hier),
                         attrs=dict(override),
-                        confidence=self._ref_confidence(hier),
+                        confidence=(
+                            CONFIDENCE_AMBIGUOUS if skipped else self._ref_confidence(hier)
+                        ),
                     )
                 )
             self._collect_connections(hier, inst, target, genvars)
 
-    def _collect_param_overrides(self, node: TSNode) -> list[dict[str, object]]:
+    def _collect_param_overrides(self, node: TSNode) -> list[tuple[dict[str, object], bool]]:
+        """The attrs of each parameter override of an instantiation, and whether
+        it is a positional one in a skipped `` `ifdef `` branch (#487)."""
         pva = self._child(node, "parameter_value_assignment")
         assignments = (
             self._child(pva, "list_of_parameter_value_assignments") if pva is not None else None
         )
         if assignments is None:
             return []
-        overrides: list[dict[str, object]] = []
+        overrides: list[tuple[dict[str, object], bool]] = []
         position = 0
         for child in assignments.children:
             if child.type == "named_parameter_assignment":
                 expr = self._child(child, "param_expression")
-                overrides.append(
-                    {
-                        "param_name": self._identifier(child),
-                        "position": None,
-                        "value_text": self._text(expr) if expr is not None else "",
-                    }
-                )
+                named: dict[str, object] = {
+                    "param_name": self._identifier(child),
+                    "position": None,
+                    "value_text": self._text(expr) if expr is not None else "",
+                }
+                overrides.append((named, False))
             elif child.type == "ordered_parameter_assignment":
-                overrides.append(
-                    {"param_name": None, "position": position, "value_text": self._text(child)}
-                )
+                ordered: dict[str, object] = {
+                    "param_name": None,
+                    "position": position,
+                    "value_text": self._text(child),
+                }
+                overrides.append((ordered, self._origin(child).ambiguous))
                 position += 1
         return overrides
 
@@ -1835,12 +1843,7 @@ class _Walker(_WalkerBase[_Scope]):
             scope = scope.parent
         if scope is None:
             return "genblk"
-        key = (scope.start_byte, scope.end_byte)
-        held = self._genblk_scopes.get(key)
-        if held is None:
-            held = self._genblk_scope(scope)
-            self._genblk_scopes[key] = held
-        starts, names = held
+        starts, names = self._genblk_scope_of(scope)
         number = (
             str(starts.index(construct.start_byte) + 1) if construct.start_byte in starts else ""
         )
@@ -1849,6 +1852,32 @@ class _Walker(_WalkerBase[_Scope]):
             number = f"0{number}"
             name = f"genblk{number}"
         return name
+
+    def _loop_nets(self, inst: TSNode, generate: list[str] | None) -> dict[str, int] | None:
+        """The names in the instance *inst*'s connections that a generate
+        block declares inside a ``for`` loop, each iteration its own (the
+        INSTANCE ``loop_nets`` attr, #416): each with the number of scopes
+        of its *generate* attr, outermost first, down to the declaring one.
+        ``None`` outside any loop, so an empty dict says there are none."""
+        if not generate or not any(scope.endswith("[]") for scope in generate):
+            return None
+        declared: list[frozenset[str]] = []  # per scope, innermost first
+        parent = inst.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "generate_block" and not _chain_block(parent):
+                declared.append(self._genblk_scope_of(parent)[1])
+            parent = parent.parent
+        connections = self._text(inst).partition("(")[2]  # not the instance's own name
+        return loop_nets(generate, declared[::-1], connections)
+
+    def _genblk_scope_of(self, scope: TSNode) -> tuple[list[int], frozenset[str]]:
+        """:meth:`_genblk_scope`, memoised."""
+        key = (scope.start_byte, scope.end_byte)
+        held = self._genblk_scopes.get(key)
+        if held is None:
+            held = self._genblk_scope(scope)
+            self._genblk_scopes[key] = held
+        return held
 
     def _genblk_scope(self, scope: TSNode) -> tuple[list[int], frozenset[str]]:
         """The generate constructs of the scope *scope* (a design unit or a
