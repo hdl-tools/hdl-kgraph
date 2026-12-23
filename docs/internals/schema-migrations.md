@@ -787,6 +787,20 @@ blob without the attr matches no unnamed block with such a step, and pass
 column, edge attr or IR encoding changes; `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### Black-box pins in generate scopes need no bump (#416)
+
+#416 adds one optional attr in pass 1: `loop_nets` on an SV or VHDL
+`INSTANCE` inside a generate `for` loop, the names in its connections that
+a block in a loop declares, each with the number of scopes of the
+instance's `generate` attr down to the declaring one (`{}` when there are
+none). The analyses read it for an SDC object on a black-box cell's pin
+that names some iterations only. A database from before the attr lacks it,
+so such a false path stays undecided (its crossings are listed) and such a
+case analysis or clock matches no net, until the file is parsed again; it
+hides nothing. The black-box lookup itself reads stored nodes and edges.
+No table, column, edge attr or IR encoding changes; `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
 ### Unindexed instance-array steps need no bump (#427)
 
 #427 makes pass 2 and the analyses read the existing `INSTANCE` `array`
@@ -797,6 +811,24 @@ names no element of an instance array, and (pass 2, from the existing
 only when non-empty; it is computed with the summary, not stored
 elsewhere. No table, column, edge attr or IR encoding changes;
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### `-source` objects of generated clocks need no bump (#413)
+
+#413 makes the SDC pass 1 emit a CONSTRAINS ref for each `-source` object of
+a `create_generated_clock`, with a new `role`, `master_source`, next to the
+`clock_source` refs of the clock's own objects; pass 2 resolves both the
+same way. The readers of the nets a clock is defined on skip the new role
+(`clocks.is_own_object`). The graph so gains CONSTRAINS edges from generated
+clocks to their sources. In the `clock_domains` payload, `sdc_same_clock`
+entries of `unmatched_names` gain optional `flattened` / `indexed` keys and
+`sdc_generated_clock` entries optional `object`, `flattened` and `indexed`
+keys, last and present only when non-empty. No table, column, node or edge
+kind, or IR encoding changes. An older v11 IR blob of an `.sdc` file lacks
+the refs: its `-source` objects then name no net, so the clock merges and
+inherits nothing and is warned about, which can only list a crossing, never
+hide one. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; one full `build`
+picks the refs up for the constraint files `update` does not touch (a
+database of a released version is rebuilt anyway, #446).
 
 ### Typed non-ANSI ports need no bump, but one rebuild (#450)
 
@@ -816,6 +848,21 @@ SIGNAL with a PORT's qualified name; the stored graph cannot tell a scalar
 dropped. A database with neither shape (every port typed in an ANSI header)
 updates incrementally as before. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put, so read-only commands still open an older database.
+
+### Case-sensitive extended identifiers need no bump, but one rebuild (#436)
+
+#436 makes the VHDL pass 1 keep an extended identifier as written (`\N\`)
+in names, qualified names, node ids, attrs and refs, where it lowercased
+it; basic identifiers are still stored in lowercase. No table, column or
+IR encoding changes. A stale IR blob has lost the case (`\N\` and `\n\`
+are one name in it) and would merge two signals, so `update` must not
+reuse one: every build and update writes the meta key
+`vhdl_extended_names` (`"as written"`), and an `update` of a database
+without it does a full rebuild once when the graph holds an extended
+identifier (`SqliteStore.has_extended_vhdl_names`: a backslash in a VHDL
+node's name or attrs, or in a map, configuration or use clause). A design
+without one, and an SV design with escaped names, updates incrementally as
+before. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
 ### Directives in comments need no bump (#434)
 
@@ -884,3 +931,61 @@ it is parsed again. As for #432 to #434, no released database can: each is v10
 or older and rebuilds once for v11 (same release). A v11 database built from
 an unreleased commit before #435 needs one `build`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### Positional bindings per branch need no bump, but one rebuild (#487)
+
+#487 makes pass 2 bind positional connections and parameter overrides with
+those of skipped `` `ifdef `` branches apart. The stored `index` and `position`
+values are unchanged. Pass 1 marks a positional override of a skipped branch
+with a third element in the INSTANCE attr `param_overrides`
+(`[null, "16", true]`; the others keep two), and gives its ref confidence 0.6.
+No table, column or IR encoding changes. But an `update` does not link a clean
+instance again, so it would keep its edges to the wrong ports, and an older IR
+blob lacks the mark. Every build and update writes a new meta key,
+`positional_bindings` (`"per-branch"`). An `update`, with or without a file
+change, of a database without it does a full rebuild once when the build has no
+defines and the graph holds a `conditional` PORT or PARAMETER, a positional
+`CONNECTS` edge at 0.6 or less, or a positional `PARAMETERIZES` edge (which did
+not say whether it was conditional). Other databases update incrementally as
+before. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Types of continued ANSI ports need no bump, but one rebuild (#482)
+
+#482 makes pass 1 give an ANSI port without direction and type (`q` in
+`output reg [7:0] y, q`) the `type_text` of the port before it. The attr is an
+existing one, and no table, column or IR encoding changes. As for #450, a
+stale IR blob is not conservative: its port has no width, so a multi-bit
+crossing reads as synchronized. The guard is #450's meta key,
+`port_declarations`, with a new value: it now names the reading of port
+declarations that every stored unit has.
+
+| Value | Written by builds | A stored port may be wrong when |
+|---|---|---|
+| absent | before #450 | it has no `type_text`, or one without a direction, or a SIGNAL has its name |
+| `merged` | from #450 to #482 | it has no `type_text`, or one without a direction |
+| `inherited` | from #482 to #488 | it is any port |
+| `per-branch` | since #488 | |
+
+An `update` that finds another value than its own does a full rebuild once if
+the graph holds a port the older reading may have wrong, with or without a file
+change, and otherwise goes on and writes its own value. One query serves the
+first two values, so a scalar non-ANSI `output q;`, or a SIGNAL with a port's
+name, costs a `merged` database one rebuild it did not need. A later change to
+how ports read adds a value, not a key. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put, so read-only commands still open an older database, with its old
+types.
+
+### Ports continued per branch need no bump, but share that rebuild (#488)
+
+#488 makes pass 1 give an ANSI port without a direction that of the port
+before it in the compile that reads it, not of one in a skipped `` `ifdef ``
+branch. No attr, table, column or IR encoding changes. A stale IR blob has the
+wrong direction, which can hide a crossing, so `port_declarations` gets the
+value `per-branch` (see the table above). Before #482 such a port has no
+`type_text`, or, with a type of its own (`logic q`), one that names no
+direction, which a non-ANSI port's never does either: again a false alarm that
+costs one rebuild. Between #482 and #488, which no release has, a continued
+port looks like one that is spelled out, so a database with any
+SystemVerilog/Verilog port is rebuilt. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put.
+

@@ -63,7 +63,14 @@ from hdl_kgraph.enrich.base import Discrepancy
 from hdl_kgraph.graph.builder import RefRecord
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE
 from hdl_kgraph.graph.summary import BUILDERS
-from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
+from hdl_kgraph.schema import (
+    CONFIDENCE_AMBIGUOUS,
+    CONFIDENCE_RESOLVED,
+    Edge,
+    EdgeKind,
+    Language,
+    NodeKind,
+)
 from hdl_kgraph.storage.ir_codec import IR_CODEC_VERSION
 
 # v9: clock summary carries cdc_analysis/alias_collapses (#176).
@@ -1000,18 +1007,32 @@ class SqliteStore:
             row = conn.execute("SELECT payload FROM summaries WHERE name = ?", (name,)).fetchone()
             return row[0] if row else None
 
-    def has_split_port_declarations(self) -> bool:
-        """Whether a database built before #450 may hold a Verilog port that a
-        parse now reads differently: one without a type (a non-ANSI port never
-        had one; neither has ``b`` of an ANSI ``input a, b``, a false alarm
-        that costs one rebuild), or one with a SIGNAL of the same name."""
+    def has_outdated_ports(self, reading: str | None) -> bool:
+        """Whether a database whose ports were read as *reading* (the meta key
+        ``port_declarations``, ``None`` before #450) may hold a Verilog port
+        that a parse now reads differently.
+
+        Up to #482 that is a port without a type (before #450 no non-ANSI port
+        had one; before #482 neither had ``q`` of an ANSI ``output reg [7:0] y,
+        q``) or with a type but no direction of its own (``logic q``, which
+        may have that of a skipped branch's port, #488), or one with a SIGNAL
+        of the same name. A non-ANSI port still reads so: a false alarm that
+        costs one rebuild. From #482 to #488 (``"inherited"``) a continued port
+        looks like one that is spelled out, so any port may be."""
+        directions = " AND ".join(
+            f"json_extract(attrs, '$.type_text') || ' ' NOT GLOB '{direction}[^A-Za-z0-9_$]*'"
+            for direction in ("input", "output", "inout", "ref")
+        )
+        outdated = f"json_extract(attrs, '$.type_text') IS NULL OR ({directions})"
+        if reading == "inherited":
+            outdated = "1"
         with self._connect() as conn:
             self._check_version(conn)
             row = conn.execute(
                 "SELECT 1 FROM nodes WHERE kind IN (?, ?) AND language IN (?, ?) "
                 "AND json_extract(attrs, '$.unresolved') IS NULL "
                 "GROUP BY file, qualified_name HAVING COUNT(DISTINCT kind) = 2 "
-                "OR SUM(kind = ? AND json_extract(attrs, '$.type_text') IS NULL) > 0 LIMIT 1",
+                f"OR SUM(kind = ? AND ({outdated})) > 0 LIMIT 1",
                 (
                     NodeKind.PORT.value,
                     NodeKind.SIGNAL.value,
@@ -1021,6 +1042,59 @@ class SqliteStore:
                 ),
             ).fetchone()
             return row is not None
+
+    def has_conditional_positional_bindings(self) -> bool:
+        """Whether a both-branches database built before #487 may bind a
+        positional connection or parameter override as no build does now: it
+        holds a port or parameter of a skipped branch, a positional connection
+        of one, or a positional override (which did not say; a false alarm
+        that costs one rebuild)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind IN (?, ?) "
+                "AND json_extract(attrs, '$.conditional') "
+                "UNION ALL SELECT 1 FROM edges WHERE kind = ? AND confidence <= ? "
+                "AND json_extract(attrs, '$.position') IS NOT NULL "
+                "UNION ALL SELECT 1 FROM edges WHERE kind = ? "
+                "AND json_extract(attrs, '$.position') IS NOT NULL LIMIT 1",
+                (
+                    NodeKind.PORT.value,
+                    NodeKind.PARAMETER.value,
+                    EdgeKind.CONNECTS.value,
+                    CONFIDENCE_AMBIGUOUS,
+                    EdgeKind.PARAMETERIZES.value,
+                ),
+            ).fetchone()
+            return row is not None
+
+    def has_extended_vhdl_names(self) -> bool:
+        """Whether a database built before #436 may hold a VHDL extended
+        identifier (``\\N\\``), which it stores in lower case: some VHDL node,
+        or stub a VHDL file may refer to, with a backslash in its name or
+        attrs, or a map, configuration or use clause with one. An SV escaped
+        name in a mixed design is a false alarm that costs one rebuild."""
+        # In the JSON of attrs a backslash is written twice.
+        with self._connect() as conn:
+            self._check_version(conn)
+            vhdl = Language.VHDL.value
+            row = conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM nodes WHERE language = ?) AND ("
+                "EXISTS (SELECT 1 FROM nodes WHERE (language = ? "
+                "OR json_extract(attrs, '$.unresolved')) "
+                "AND (instr(name, char(92)) OR instr(attrs, char(92, 92)))) "
+                "OR EXISTS (SELECT 1 FROM edges WHERE kind IN (?, ?, ?, ?) "
+                "AND instr(attrs, char(92, 92))))",
+                (
+                    vhdl,
+                    vhdl,
+                    EdgeKind.CONNECTS.value,
+                    EdgeKind.PARAMETERIZES.value,
+                    EdgeKind.BINDS.value,
+                    EdgeKind.USES_PACKAGE.value,
+                ),
+            ).fetchone()
+            return bool(row[0])
 
     def set_meta(self, key: str, value: str) -> None:
         """Upsert a single ``meta`` key/value — e.g. post-build telemetry written

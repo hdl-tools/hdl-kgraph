@@ -260,7 +260,9 @@ class UnresolvedRef:
     ================= ============================== ====================================
 
     Positional ``CONNECTS``/``PARAMETERIZES`` resolve against the target's
-    PORT/PARAMETER children via their declaration-order ``attrs["index"]``.
+    PORT/PARAMETER children via their declaration-order ``attrs["index"]``,
+    those of skipped `` `ifdef `` branches (``conditional`` children, refs below
+    1.0) apart from the others (#487).
     The M5 dataflow kinds (the last three rows) are **scoped**: ``target_name``
     resolves against the referring node's enclosing design unit's children,
     never globally — see :mod:`hdl_kgraph.graph.builder`. ``confidence`` on
@@ -277,6 +279,25 @@ class UnresolvedRef:
     # non-selected both-branches preprocessor regions. The linker emits
     # min(resolution confidence, this).
     confidence: float = CONFIDENCE_RESOLVED
+
+
+def loop_nets(
+    generate: list[str],
+    declared: list[frozenset[str]],
+    text: str,
+    words: list[str] | None = None,
+) -> dict[str, int]:
+    """The INSTANCE ``loop_nets`` attr (#416), for both HDL parsers: the
+    names in an instance's *text* that a generate scope inside a ``for``
+    loop declares, each with the number of scopes of its *generate* attr
+    down to the innermost one declaring it (*declared*, parallel to it).
+    *words*, when given, are the identifiers of *text*."""
+    out: dict[str, int] = {}
+    for name in sorted(set(re.findall(r"[A-Za-z_][\w$]*", text) if words is None else words)):
+        depth = max((i for i, names in enumerate(declared, 1) if name in names), default=0)
+        if any(scope.endswith("[]") for scope in generate[:depth]):
+            out[name] = depth
+    return out
 
 
 @dataclass
