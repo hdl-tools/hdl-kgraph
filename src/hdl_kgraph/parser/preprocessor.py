@@ -12,7 +12,8 @@ simulators carry ``+define+`` and earlier-file defines forward.
   then incdirs in order). Included text is spliced into the output so
   header-defined macros are visible. A directive may share a line with
   code or other directives: such a line is read as segments in order (#422,
-  #432).
+  #432). So are the directives in a macro's text: a use whose expansion holds
+  one is read as if the text stood in place of the use (#433).
 * One comment state runs through each file (:func:`_scan_lines`), in skipped
   branches too: nothing inside a ``/* */`` comment is a directive or a macro
   use, whichever line opened it (#434). A comment does not cross the end of
@@ -218,14 +219,22 @@ class MacroTable:
 
     def __init__(self, defines: dict[str, str | None] | None = None) -> None:
         self._defs: dict[str, MacroDef] = {}
+        #: The macros whose own text names a directive (#433). While there is
+        #: none, no expansion holds one and no line is looked at for it.
+        self.directive_names: set[str] = set()
         for name, value in (defines or {}).items():
             self.define(MacroDef(name=name, params=None, body=value or "", file="", line=0))
 
     def define(self, macro: MacroDef) -> None:
         self._defs[macro.name] = macro
+        if _names_directive(macro):
+            self.directive_names.add(macro.name)
+        else:
+            self.directive_names.discard(macro.name)
 
     def undef(self, name: str) -> None:
         self._defs.pop(name, None)
+        self.directive_names.discard(name)
 
     def apply(self, event: MacroEvent) -> None:
         """Replay one recorded mutation (M4 incremental update)."""
@@ -262,11 +271,12 @@ class MacroTable:
         Valid only while *pp* is the last unit preprocessed against it."""
         table = MacroTable()
         table._defs = dict(self._defs)
+        table.directive_names = set(self.directive_names)
         for name, prior in reversed(pp.prior_macros):
             if prior is None:
-                table._defs.pop(name, None)
+                table.undef(name)
             else:
-                table._defs[name] = prior
+                table.define(prior)
         return table
 
 
@@ -274,6 +284,16 @@ def macro_signature(macro: MacroDef) -> str:
     """A short fingerprint of what a use of *macro* expands to (#446)."""
     text = json.dumps([macro.file, macro.params, macro.body])
     return hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:16]
+
+
+def _names_directive(macro: MacroDef) -> bool:
+    """True if the text of *macro* names a preprocessor directive, or takes
+    the name behind a backtick from a parameter (#433)."""
+    if "`" not in macro.body:
+        return False
+    params = {name for name, _ in macro.params or ()}
+    words = _MACRO_USE_RE.findall(macro.body.replace("``", ""))
+    return any(word in _PREPROC_DIRECTIVES or word in params for word in words)
 
 
 @dataclass
@@ -384,7 +404,15 @@ class Preprocessor:
             match = None if carried else _DIRECTIVE_RE.match(raw)
             name = match.group(1) if match else None
             arg_start = _blank_end(raw, match.end()) if match else 0
-            segments = name != "define" and _needs_segments(raw, match, directives)
+            segments = name != "define" and (
+                _needs_segments(raw, match, directives)
+                or (
+                    name not in _PREPROC_DIRECTIVES
+                    and bool(self.macros.directive_names)
+                    and self._emitting()
+                    and self._holds_directive(raw, directives, stack=())
+                )
+            )
             has_define = name == "define" or (
                 segments and any(d == "define" for _, d in directives)
             )
@@ -394,13 +422,13 @@ class Preprocessor:
                 raw, consumed = _join_continued(raw, lines, i)
             if segments:
                 # #422, #432: a directive after code (or a comment), code after
-                # a directive, or several directives on one line. Lines without
-                # one never come here, so their output stays byte-identical.
-                self._process_segments(
+                # a directive, or several directives on one line; #433: a macro
+                # use that expands to a directive. Lines without one never
+                # come here, so their output stays byte-identical.
+                written = self._process_segments(
                     raw, directives, path, relpath, i + 1, include_stack, carried
                 )
                 self._emit_blanks(relpath, i + 2, consumed - 1)
-                written = not has_define  # a define takes the rest of the line
             elif name == "define":
                 if self._emitting():
                     self._handle_define(raw, relpath, i + 1)
@@ -439,13 +467,13 @@ class Preprocessor:
     def _process_segments(
         self,
         raw: str,
-        directives: Sequence[tuple[int, str]],
+        words: Sequence[tuple[int, str]],
         path: Path,
         relpath: str,
         line: int,
         include_stack: tuple[Path, ...],
         carried: str = _CODE,
-    ) -> None:
+    ) -> bool:
         """Evaluate one line as code / directive segments, in order (#422).
 
         A code segment is kept or dropped by the frame in force where it
@@ -454,25 +482,67 @@ class Preprocessor:
         per run of segments with the same ``ambiguous`` flag (all mapped to
         this source line), each padded to its source column; so code from a
         selected branch keeps full confidence next to an alternative.
-        *carried* is what the line starts inside of (:class:`_Scan`).
+        *carried* is what the line starts inside of (:class:`_Scan`), *words*
+        its backtick words.
+
+        A kept macro use whose expansion holds a directive is replaced by the
+        macro's text, and reading goes on at the start of that text (#433).
+        So its directives act in order, with the macro table as it stands
+        there, on whatever follows them: the rest of the text, of the line,
+        and of the file. False if a `` `define `` took the end of the line.
+
+        Replacing changes what is ahead, never what is behind a position, so
+        the places kept across it are given as characters left on the line.
         """
         pieces: list[tuple[int, str, bool]] = []  # (column, expanded text, ambiguous)
         emitted = 0
-        pos = 0
+        width = len(raw)
+        pos = 0  # *raw* is read up to here
+        # The current code segment: its text as read and as expanded, its
+        # source column, and what it starts inside of.
+        source = expanded = ""
+        column = 0
+        inside = carried
+        # The macros whose text is being read, innermost last: the name, and
+        # what is left behind that text; the column of the outermost one's use.
+        reading: list[tuple[str, int]] = []
+        used_at = 0
+
+        def read(end: int) -> None:
+            """Add the text up to *end* to the segment, expanding each part
+            inside the macros it stands in."""
+            nonlocal pos, source, expanded
+            origin = LineOrigin(file=relpath, line=line, ambiguous=self._ambiguous())
+            while True:
+                while reading and len(raw) - reading[-1][1] <= pos:
+                    reading.pop()
+                if pos >= end:
+                    return
+                stop = min(end, len(raw) - reading[-1][1]) if reading else end
+                part = raw[pos:stop]
+                if self._emitting():
+                    names = tuple(name for name, _ in reading)
+                    state = _CODE if source else inside
+                    expanded += self._expand(part, origin, stack=names, carried=state)
+                source += part
+                pos = stop
 
         def code(end: int) -> None:
-            text = raw[pos:end]
-            if text.strip() and self._emitting():
-                origin = LineOrigin(file=relpath, line=line, ambiguous=self._ambiguous())
-                state = carried if pos == 0 else _CODE
-                if origin.ambiguous:
-                    self._count_units(text, state)
-                expanded = self._expand(text, origin, stack=(), carried=state)
-                pieces.append((pos, expanded, origin.ambiguous))
+            """Close the segment at *end*."""
+            read(end)
+            if source.strip() and self._emitting():
+                ambiguous = self._ambiguous()
+                if ambiguous:
+                    self._count_units(source, inside)
+                pieces.append((column, expanded, ambiguous))
 
-        for start, name in directives:
-            if start < pos:  # inside an argument already consumed
+        ahead = [(width - start, name) for start, name in reversed(words)]  # next word last
+        unread = width  # the words before it are read
+        while ahead:
+            left, name = ahead.pop()
+            if left > unread:  # inside an argument already consumed
                 continue
+            start = len(raw) - left
             end = start + 1 + len(name)
             if name in _CONDITIONAL_DIRECTIVES:
                 code(start)
@@ -489,12 +559,18 @@ class Preprocessor:
                     end = found.end()
                     if self._emitting():
                         self._undef(found.group(1))
-            elif name == "define":  # the macro text runs to the end of the line
+            elif name == "define":
+                # The macro text runs to the end of the line: the source line,
+                # or one inside the text of the macro being read (#433).
                 code(start)
+                end = raw.find("\n", start, len(raw) - reading[0][1]) if reading else -1
+                if end < 0:
+                    end = len(raw)
                 if self._emitting():
-                    self._handle_define(raw[start:], relpath, line)
-                pos = len(raw)
-                break
+                    self._handle_define(raw[start:end], relpath, line)
+                if end == len(raw):
+                    self._emit_pieces(pieces, relpath, line, blank=emitted == 0)
+                    return False
             elif name == "include":
                 code(start)
                 arg, end = _include_token(raw, end)
@@ -503,10 +579,47 @@ class Preprocessor:
                     pieces = []
                     self._handle_include(arg, path, relpath, line, include_stack)
             else:  # a macro use or a standard directive: part of the code
+                if not (self.macros.directive_names and self._emitting()):
+                    continue
+                stack = tuple(outer for outer, rest in reading if rest < left)
+                macro = self._expandable(name, stack)
+                if macro is None or len(stack) >= self.max_expansion_depth:
+                    continue
+                body, stop, _ = _substitute(macro, raw, end)
+                rest = len(raw) - stop
+                if body is None or _directive_before(ahead, rest):
+                    continue  # its arguments are not readable, or hold a directive
+                if not self._holds_directive(body, _scan(body).words, (*stack, name)):
+                    unread = rest
+                    continue
+                read(start)
+                if not stack:
+                    used_at = width - left
+                self._note_expand(name, macro)
+                origin = LineOrigin(file=relpath, line=line, ambiguous=self._ambiguous())
+                self._expand_one(macro, raw, end, origin)
+                # A macro whose text ends in this one's name, with the
+                # arguments behind it, is read to its end.
+                reading = [(outer, behind) for outer, behind in reading if behind <= rest]
+                reading.append((name, rest))
+                while ahead and ahead[-1][0] > rest:
+                    ahead.pop()
+                raw, pos, unread = body + raw[stop:], 0, len(body) + rest
+                within = _scan(f"{body}`_").words
+                if within and within[-1][0] == len(body):
+                    within = within[:-1]
+                else:  # it ends inside a string: what follows reads differently
+                    ahead, within = [], _scan(raw).words
+                ahead.extend((len(raw) - at, word) for at, word in reversed(within))
                 continue
-            pos = end
+            pos, unread = end, len(raw) - end
+            source = expanded = ""
+            in_macro = any(behind < unread for _, behind in reading)
+            column = used_at if in_macro else width - unread
+            inside = _CODE
         code(len(raw))
         self._emit_pieces(pieces, relpath, line, blank=emitted == 0)
+        return True
 
     def _emit_pieces(
         self, pieces: list[tuple[int, str, bool]], relpath: str, line: int, *, blank: bool
@@ -538,6 +651,13 @@ class Preprocessor:
         """Record a test of a name this unit has not set itself (#446)."""
         if name not in self._touched:
             self._pp.macro_tests.setdefault(name, defined)
+
+    def _note_expand(self, name: str, macro: MacroDef | None) -> None:
+        """Record a use of a name this unit has not set itself (#446)."""
+        if name not in self._touched:
+            self._pp.macro_expands.setdefault(
+                name, None if macro is None else macro_signature(macro)
+            )
 
     def _undef(self, name: str) -> None:
         self._touched.add(name)
@@ -732,8 +852,9 @@ class Preprocessor:
 
         A cheap lexical scan, without expansion: directives in comments and
         strings are ignored, conditionals are not evaluated (a directive in
-        either branch counts), and `` `include `MACRO `` is skipped, as is
-        an `` `include `` in the text of a `` `define `` (#432). Each
+        either branch counts), and `` `include `MACRO `` is skipped. An
+        `` `include `` in the text of a `` `define `` counts: a use of the
+        macro includes the file (#433). Each
         target is resolved by the same search as :meth:`preprocess`; a
         target that does not resolve, or escapes the build root, is left out.
         Returned in order of first appearance, without duplicates."""
@@ -742,14 +863,8 @@ class Preprocessor:
             text = path.read_text(errors="replace")
         found: list[str] = []
         lines = text.splitlines()
-        macro_end = 0  # the lines before it are the text of a `define
-        for i, (raw, scan) in enumerate(zip(lines, _scan_lines(lines), strict=True)):
-            if i < macro_end:
-                continue
+        for raw, scan in zip(lines, _scan_lines(lines), strict=True):
             for column, name in scan.words:
-                if name == "define":  # the rest of the line is the macro's
-                    macro_end = i + _join_continued(raw, lines, i)[1]
-                    break
                 if name != "include":
                     continue
                 token, _ = _include_token(raw, column + len("`include"))
@@ -798,10 +913,16 @@ class Preprocessor:
         """Expand the macro uses of *text*, which starts inside *carried*.
 
         A ``/* */`` comment is copied as it is: a name in it is no use of the
-        macro, nor a dependency on it (#434)."""
+        macro, nor a dependency on it (#434). A directive in an expansion is
+        text here: :meth:`_process_segments` reads those that count (#433).
+        A use behind ``//`` whose expansion has several lines is copied too,
+        or all but the first of them would come out as code."""
+        if "`" not in text:
+            return text
         out: list[str] = []
         pos = 0
-        comments = _scan(text, carried).comments if carried or "/*" in text else ()
+        scan = _scan(text, carried) if carried or "/*" in text or "//" in text else _PLAIN_SCAN
+        comments = scan.comments
         while True:
             match = _MACRO_USE_RE.search(text, pos)
             if match is None:
@@ -825,10 +946,7 @@ class Preprocessor:
                 out.append(match.group(0))  # passthrough / recursion guard
                 continue
             macro = self.macros.get(name)
-            if name not in self._touched:
-                self._pp.macro_expands.setdefault(
-                    name, None if macro is None else macro_signature(macro)
-                )
+            self._note_expand(name, macro)
             if macro is None:
                 self._pp.macro_uses.append(
                     MacroUse(
@@ -848,68 +966,57 @@ class Preprocessor:
                 )
             else:
                 replacement = self._expand(replacement, origin, stack=(*stack, name))
+            if "\n" in replacement and any(b <= match.start() < e for b, e in scan.remarks):
+                replacement = text[match.start() : pos]
             out.append(replacement)
         return "".join(out)
+
+    def _expandable(self, name: str, stack: tuple[str, ...]) -> MacroDef | None:
+        """The macro a use of *name* expands, inside the macros of *stack*."""
+        if name in _STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
+            return None
+        return self.macros.get(name)
+
+    def _holds_directive(
+        self, text: str, words: Sequence[tuple[int, str]], stack: tuple[str, ...]
+    ) -> bool:
+        """True if *text* (its backtick *words*) names a preprocessor directive,
+        itself or through the macros it uses (#433). Records nothing."""
+        skip = 0
+        for start, name in words:
+            if name in _PREPROC_DIRECTIVES:
+                return True
+            if start < skip or len(stack) >= self.max_expansion_depth:
+                continue
+            macro = self._expandable(name, stack)
+            if macro is None:
+                continue
+            body, skip, _ = _substitute(macro, text, start + 1 + len(name))
+            if (
+                body is not None
+                and "`" in body
+                and self._holds_directive(body, _scan(body).words, (*stack, name))
+            ):
+                return True
+        return False
 
     def _expand_one(
         self, macro: MacroDef, text: str, pos: int, origin: LineOrigin
     ) -> tuple[str, int]:
         """Substitute one use of *macro* found at *pos*; returns (text, new pos)."""
-        body = macro.body
-        if macro.params is not None:
-            while pos < len(text) and text[pos] in " \t":
-                pos += 1
-            inner, length = _scan_parens(text[pos:]) if text[pos : pos + 1] == "(" else (None, 0)
-            if inner is None:
-                self._pp.warnings.append(
-                    f"{origin.file}:{origin.line}: `{macro.name} arguments must open and "
-                    "close on the invocation line; left unexpanded"
-                )
-                self._pp.macro_uses.append(
-                    MacroUse(
-                        name=macro.name,
-                        file=origin.file,
-                        line=origin.line,
-                        macro=None,
-                        ambiguous=origin.ambiguous,
-                    )
-                )
-                return f"`{macro.name}", pos
-            pos += length
-            args = [a.strip() for a in _split_top_commas(inner)] if inner.strip() else []
-            if len(args) > len(macro.params):
-                self._pp.warnings.append(
-                    f"{origin.file}:{origin.line}: too many arguments for `{macro.name}"
-                )
-                args = args[: len(macro.params)]
-            bindings: dict[str, str] = {}
-            for index, (pname, default) in enumerate(macro.params):
-                if index < len(args) and args[index]:
-                    bindings[pname] = args[index]
-                elif default is not None:
-                    bindings[pname] = default
-                else:
-                    self._pp.warnings.append(
-                        f"{origin.file}:{origin.line}: missing argument {pname!r} for `{macro.name}"
-                    )
-                    bindings[pname] = ""
-            if bindings:
-                # Substitute all parameters in one pass so an argument value that
-                # happens to contain another parameter's name is never re-expanded.
-                pattern = re.compile("|".join(rf"\b{re.escape(p)}\b" for p in bindings))
-                body = pattern.sub(lambda m: bindings[m.group(0)], body)
-        # Best-effort macro operators: stringification and token pasting.
-        body = body.replace('`\\`"', '\\"').replace('`"', '"').replace("``", "")
+        body, pos, problems = _substitute(macro, text, pos)
+        for problem in problems:
+            self._pp.warnings.append(f"{origin.file}:{origin.line}: {problem}")
         self._pp.macro_uses.append(
             MacroUse(
                 name=macro.name,
                 file=origin.file,
                 line=origin.line,
-                macro=macro,
+                macro=None if body is None else macro,
                 ambiguous=origin.ambiguous,
             )
         )
-        return body, pos
+        return f"`{macro.name}" if body is None else body, pos
 
     def _relpath(self, path: Path) -> str:
         """POSIX path relative to the build root; may contain ``..``."""
@@ -927,10 +1034,11 @@ class _Scan(NamedTuple):
     whole: bool  # nothing on the line is outside what it starts inside of
     words: Sequence[tuple[int, str]]  # (column of the backtick, name), in order
     comments: Sequence[tuple[int, int]]  # /* */ comments, as column ranges
+    remarks: Sequence[tuple[int, int]]  # // comments, likewise
     after: str
 
 
-_PLAIN_SCAN = _Scan(_CODE, 0, False, (), (), _CODE)
+_PLAIN_SCAN = _Scan(_CODE, 0, False, (), (), (), _CODE)
 
 
 def _scan(text: str, before: str = _CODE) -> _Scan:
@@ -938,11 +1046,12 @@ def _scan(text: str, before: str = _CODE) -> _Scan:
     comments, and what it ends inside of. *text* starts inside *before*."""
     words: list[tuple[int, str]] = []
     comments: list[tuple[int, int]] = []
+    remarks: list[tuple[int, int]] = []
     start = 0
     if before == _COMMENT:
         close = text.find("*/")
         if close < 0:
-            return _Scan(before, len(text), True, words, [(0, len(text))], _COMMENT)
+            return _Scan(before, len(text), True, words, [(0, len(text))], remarks, _COMMENT)
         start = close + 2
         comments.append((0, start))
     elif before == _STRING:
@@ -950,7 +1059,7 @@ def _scan(text: str, before: str = _CODE) -> _Scan:
         assert rest is not None  # it matches the empty string
         if not rest["close"]:
             after = _STRING if text.rstrip().endswith("\\") else _CODE
-            return _Scan(before, len(text), True, words, comments, after)
+            return _Scan(before, len(text), True, words, comments, remarks, after)
         start = rest.end()
     pos = start
     after = _CODE
@@ -960,6 +1069,7 @@ def _scan(text: str, before: str = _CODE) -> _Scan:
             words.append((token.start(), token["word"]))
         elif token[0] == "//":
             pos = text.find("\n", pos)
+            remarks.append((token.start(), len(text) if pos < 0 else pos))
             if pos < 0:
                 break
         elif token[0] == "/*":
@@ -973,7 +1083,7 @@ def _scan(text: str, before: str = _CODE) -> _Scan:
         ):  # a string literal continued on the next line
             pos = len(text)
             after = _STRING
-    return _Scan(before, start, False, words, comments, after)
+    return _Scan(before, start, False, words, comments, remarks, after)
 
 
 def _scan_lines(lines: Sequence[str]) -> list[_Scan]:
@@ -1082,6 +1192,57 @@ def _needs_segments(
         elif first == "undef":
             return False
     return bool(_strip_comments(raw[end:]).strip())
+
+
+def _directive_before(ahead: Sequence[tuple[int, str]], rest: int) -> bool:
+    """True if a preprocessor directive stands before the last *rest* characters
+    of the line whose words *ahead* holds, next one last (#433)."""
+    for left, word in reversed(ahead):
+        if left <= rest:
+            break
+        if word in _PREPROC_DIRECTIVES:
+            return True
+    return False
+
+
+def _substitute(macro: MacroDef, text: str, pos: int) -> tuple[str | None, int, list[str]]:
+    """The text one use of *macro* stands for: *pos* is just behind its name in
+    *text*. Returns that text (None: the arguments are not readable), where
+    the use ends, and what is wrong with it."""
+    body = macro.body
+    problems: list[str] = []
+    if macro.params is not None:
+        while pos < len(text) and text[pos] in " \t":
+            pos += 1
+        inner, length = _scan_parens(text[pos:]) if text[pos : pos + 1] == "(" else (None, 0)
+        if inner is None:
+            problems.append(
+                f"`{macro.name} arguments must open and "
+                "close on the invocation line; left unexpanded"
+            )
+            return None, pos, problems
+        pos += length
+        args = [a.strip() for a in _split_top_commas(inner)] if inner.strip() else []
+        if len(args) > len(macro.params):
+            problems.append(f"too many arguments for `{macro.name}")
+            args = args[: len(macro.params)]
+        bindings: dict[str, str] = {}
+        for index, (pname, default) in enumerate(macro.params):
+            if index < len(args) and args[index]:
+                bindings[pname] = args[index]
+            elif default is not None:
+                bindings[pname] = default
+            else:
+                problems.append(f"missing argument {pname!r} for `{macro.name}")
+                bindings[pname] = ""
+        if bindings:
+            # Substitute all parameters in one pass so an argument value that
+            # happens to contain another parameter's name is never re-expanded.
+            pattern = re.compile("|".join(rf"\b{re.escape(p)}\b" for p in bindings))
+            body = pattern.sub(lambda m: bindings[m.group(0)], body)
+    # Best-effort macro operators: stringification and token pasting.
+    body = body.replace('`\\`"', '\\"').replace('`"', '"').replace("``", "")
+    return body, pos, problems
 
 
 def _scan_parens(text: str) -> tuple[str | None, int]:

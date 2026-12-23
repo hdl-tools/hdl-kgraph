@@ -778,6 +778,13 @@ _FIXTURE_SETS = [
         for n in ("two", "ext", "names", "box", "loop", "div", "ports")
     ),
     ["sdc_vhdl_extended/mixed.vhd", "sdc_vhdl_extended/mixed.sv"],
+    # #433: directives in the text of a macro: a conditional that picks the
+    # unsynchronized reader of a crossing, one behind another macro, one the
+    # source closes, and an `include of an instance.
+    ["preproc_macro_body/cdc.sv"],
+    ["preproc_macro_body/nested.sv"],
+    ["preproc_macro_body/open.sv"],
+    ["preproc_macro_body/include.sv", "preproc_macro_body/body.svh"],
 ]
 
 
