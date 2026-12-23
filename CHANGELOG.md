@@ -128,6 +128,26 @@ the major version, and schema changes ship with a migration.
   declare waived both before. `set_case_analysis` with a glob that reaches
   one net through several instances now ties each of them, not one.
 
+- **Directives in the text of a macro are read where it is used (#433).** A
+  macro whose text holds a conditional (`` `define PICK `ifdef A … `else …
+  `endif ``) was expanded with the directives left in the text and never
+  read: every branch was kept, at full confidence, with and without
+  defines, and with no warning. A use is now read as if the macro's text
+  stood in its place: the conditional is evaluated with the macros defined
+  at the use, `-D A` keeps one branch, and both-branches mode marks the
+  alternative conditional. The same goes for a `` `define ``, `` `undef `` or
+  `` `include `` in the text, for texts of several lines, for conditionals
+  reached through nested macros or arguments, and for one that the text
+  leaves open for the source to close. `update` re-parses the file with the
+  use when a name that only the macro's text tests is set or unset
+  elsewhere, and the header order (#443) counts an `` `include `` in the text
+  of a `` `define ``, which a use of the macro includes. Lines whose macros hold no directive read as
+  before. No schema or IR change.
+
+- **A macro named behind `//` no longer adds code (#433).** When its text had
+  several lines, all but the first came out as live code. The comment now
+  stays as written.
+
 - **A `` `define ``, `` `undef `` or `` `include `` behind code on its line is
   read (#432).** Only a line that also held a conditional was read as code
   and directive segments (#422); on any other, a directive behind code,
@@ -141,10 +161,9 @@ the major version, and schema changes ship with a migration.
   behind an `` `undef `` or `` `include `` that starts its line, dropped
   before, is kept: a `;` in `` `include "ports.svh"; `` now reaches the
   parser, as it reaches a compiler. A directive word in an escaped
-  identifier (`` \a`ifdef ``) is part of the name. The header order (#443) no
-  longer counts an `` `include `` in the text of a `` `define ``, which the
-  preprocessor does not include. Lines with no directive behind code and no
-  code behind one read as before. No schema or IR change.
+  identifier (`` \a`ifdef ``) is part of the name. Lines with no
+  directive behind code and no code behind one read as before. No schema or
+  IR change.
 
 - **A directive inside a multi-line `/* */` comment is not read (#434).** A
   line that started with a directive was read whatever comment it stood in:

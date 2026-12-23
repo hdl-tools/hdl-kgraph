@@ -848,3 +848,11 @@ stay put.
 such a file parses to and its stored `macro_deps`, not how anything is
 stored, and every released database rebuilds once for v11 (same release).
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Directives in the text of a macro need no bump (#433)
+
+#433 makes the preprocessor read the directives in the text of a macro where
+the macro is used. As for #434 and #432, that changes what such a file parses
+to and its stored `macro_deps` (which now hold the names those directives
+test), not how anything is stored, and every released database rebuilds once
+for v11 (same release). `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
