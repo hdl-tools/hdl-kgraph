@@ -3201,6 +3201,34 @@ Per task, median of 4 repetitions:
   runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
   suppressed with it, as on main.
 
+  **Both-branches text that does not parse falls back to select mode
+  (#408).** Same build and benchmark, "main" b72ed29, run again here. With
+  `-D SYNTHESIS` nothing changes: both `clock_domains` payloads are
+  byte-identical to main's (`cmp`), 11 900 / 30 311 nodes / edges without
+  the SDC and 11 949 / 30 784 with it, clock-domains row 18 741 and 29 607
+  graph tokens. Without defines, two files whose both-branches text did not
+  parse now fall back (no file has a structural branch, so no other
+  warning): `rtl/periph/trng.sv` (`` `ifdef TRNG_RO_SKY130
+  trng_ro_sky130 u_entropy ( `else trng_lfsr_entropy u_entropy ( `endif ``)
+  and `rtl/soc/boot_rom.sv` (a parameter in both branches of a parameter
+  list, no comma between). Parse errors go from 7 in 3 files to 4 in 1 (a C
+  file); nodes / edges from 12 050 / 31 431 to 12 040 / 31 421 without the
+  SDC (12 099 / 31 904 to 12 089 / 31 894 with it), unresolved 346 to 337:
+  `trng`'s `u_entropy` was only the 0.6 `trng_ro_sky130` alternative (the
+  `trng_lfsr_entropy u_entropy (` line was misread: nine unresolved stubs);
+  it is now the `trng_lfsr_entropy` instance a compile without defines
+  builds, and, as the fallback keeps none of a file's alternatives, the
+  `trng_ro_sky130` one and the 0.6 copy of the `INSECURE` parameter go.
+  So `trng_lfsr_entropy` is no longer an orphan top with
+  its own domain: 65 to 64 domains, its 2 processes and 7 signals join
+  `tb_trng.clk` and the SoC clock, and without the SDC its 2 flops join the
+  RDC flop counts (`rdc_flop_count` 141 to 143, as with `-D SYNTHESIS`).
+  CDC is unchanged: 1 191 / 312 suspects / unsynchronized without the SDC,
+  463 / 288 with it; groups 253 / 115 and 133 / 111; `rdc_count` 15 · 15.
+  Clock-domains row 19 664 to 19 607 graph tokens without the SDC, 30 767
+  to 30 710 with it (grep 22 160). `ext_irq`, `timer_irq`, `soft_rst_q`,
+  `sw_rst_n` and `dft_scan_mode` are listed as on main in all four runs.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

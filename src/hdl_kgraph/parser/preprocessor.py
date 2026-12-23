@@ -83,6 +83,21 @@ _INCLUDE_TOKEN_RE = re.compile(r'[ \t]*(?:"[^"]*"|<[^>]*>|`\w+)')
 #: string literal (skipped), a comment opener, or a backtick word (#422).
 _LINE_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"?|//|/\*|`(\w+)')
 _MACRO_USE_RE = re.compile(r"`(\w+)")
+#: A string literal (skipped) or a plain word, for :func:`_unit_words` (#408).
+_WORD_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"?|\\\S+|[A-Za-z_]\w*')
+#: Design-unit (and class) keywords: each opener -> its closer (#408).
+_UNIT_OPENERS = {
+    "module": "endmodule",
+    "macromodule": "endmodule",
+    "interface": "endinterface",
+    "package": "endpackage",
+    "program": "endprogram",
+    "checker": "endchecker",
+    "primitive": "endprimitive",
+    "class": "endclass",
+    "config": "endconfig",
+}
+_UNIT_CLOSERS = {closer: opener for opener, closer in reversed(_UNIT_OPENERS.items())}
 _INCLUDE_ARG_RE = re.compile(r'"([^"]+)"|<([^>]+)>')
 
 DEFAULT_MAX_INCLUDE_DEPTH = 64
@@ -153,6 +168,15 @@ class PreprocessedFile:
     includes: list[IncludeEvent] = field(default_factory=list)
     included_relpaths: set[str] = field(default_factory=set)
     warnings: list[str] = field(default_factory=list)
+    #: Both-branches mode: every conditional that kept a branch normal
+    #: evaluation skips, as ``(file, line, "`ifdef NAME")`` in order (#408).
+    ambiguous_conditionals: list[tuple[str, int, str]] = field(default_factory=list)
+    #: The subset whose skipped branch opens or closes a design unit it does
+    #: not close or open (each also got a warning) (#408).
+    structural_conditionals: list[tuple[str, int, str]] = field(default_factory=list)
+    #: ``(name, definition before)`` per table mutation, in order: undoing
+    #: them gives the table this unit started from (#408).
+    prior_macros: list[tuple[str, MacroDef | None]] = field(default_factory=list)
 
 
 class MacroTable:
@@ -182,6 +206,19 @@ class MacroTable:
     def defined(self, name: str) -> bool:
         return name in self._defs
 
+    def before(self, pp: PreprocessedFile) -> MacroTable:
+        """A copy of this table as it was before *pp*'s unit ran (#408).
+
+        Valid only while *pp* is the last unit preprocessed against it."""
+        table = MacroTable()
+        table._defs = dict(self._defs)
+        for name, prior in reversed(pp.prior_macros):
+            if prior is None:
+                table._defs.pop(name, None)
+            else:
+                table._defs[name] = prior
+        return table
+
 
 @dataclass
 class _Frame:
@@ -191,6 +228,15 @@ class _Frame:
     selected: bool  # current branch is the one normal evaluation picks
     ever_selected: bool
     ambiguous: bool  # both-branches chain: non-selected branches still emit
+    # #408: where the chain starts, and the current branch's directive/line
+    file: str = ""
+    line: int = 0
+    directive: str = ""  # "`ifdef NAME" / "`ifndef NAME"
+    branch: str = ""  # "" for the first branch, else "`elsif NAME" / "`else"
+    branch_line: int = 0
+    # closer keyword -> openers minus closers seen in the current branch
+    units: dict[str, int] = field(default_factory=dict)
+    kept: bool = False  # a skipped branch of this chain emitted code
 
 
 class Preprocessor:
@@ -217,6 +263,23 @@ class Preprocessor:
         self.max_expansion_depth = max_expansion_depth
         # Memoize resolution so a header included from many files is stat'd once.
         self._include_cache: dict[tuple[Path, str], Path | None] = {}
+
+    def selecting(self, macros: MacroTable) -> Preprocessor:
+        """A select-mode twin of this preprocessor over *macros* (#408).
+
+        Shares the include search and cache; used to re-expand one unit whose
+        both-branches text does not parse."""
+        twin = Preprocessor(
+            base=self.base,
+            macros=macros,
+            branch_mode="select",
+            max_include_depth=self.max_include_depth,
+            max_expansion_depth=self.max_expansion_depth,
+        )
+        twin.incdirs = self.incdirs
+        twin.auto_incdirs = self.auto_incdirs
+        twin._include_cache = self._include_cache
+        return twin
 
     def preprocess(self, path: Path, text: str | None = None) -> PreprocessedFile:
         path = path.resolve()
@@ -245,6 +308,7 @@ class Preprocessor:
         while i < len(lines):
             raw = lines[i]
             consumed = 1
+            comment_before = in_comment
             match = _DIRECTIVE_RE.match(raw)
             name = match.group(1) if match else None
             arg_start = match.end() if match else 0
@@ -263,7 +327,9 @@ class Preprocessor:
                     raw = raw.rstrip()[:-1] + "\n" + lines[i + consumed]
                     consumed += 1
                     _, in_comment = _line_directives(lines[i + consumed - 1], in_comment)
-                self._process_segments(raw, directives, path, relpath, i + 1, include_stack)
+                self._process_segments(
+                    raw, directives, path, relpath, i + 1, include_stack, comment_before
+                )
                 self._emit_blanks(relpath, i + 2, consumed - 1)
             elif name == "define":
                 # Join backslash continuations even in dead branches so body
@@ -281,8 +347,7 @@ class Preprocessor:
             elif name == "undef" and self._emitting():
                 arg = _NAME_RE.search(raw[arg_start:])
                 if arg is not None:
-                    self.macros.undef(arg.group(0))
-                    self._pp.macro_events.append(MacroEvent(op="undef", name=arg.group(0)))
+                    self._undef(arg.group(0))
                 self._emit_blanks(relpath, i + 1, 1)
             elif name == "include" and self._emitting():
                 self._emit_blanks(relpath, i + 1, 1)
@@ -291,6 +356,8 @@ class Preprocessor:
                 self._emit_blanks(relpath, i + 1, 1)
             else:
                 origin = LineOrigin(file=relpath, line=i + 1, ambiguous=self._ambiguous())
+                if origin.ambiguous:
+                    self._count_units(raw, comment_before)
                 expanded = self._expand(raw, origin, stack=())
                 for out_line in expanded.split("\n"):
                     self._out.append(out_line)
@@ -305,6 +372,7 @@ class Preprocessor:
         relpath: str,
         line: int,
         include_stack: tuple[Path, ...],
+        in_comment: bool = False,
     ) -> None:
         """Evaluate one line as code / directive segments, in order (#422).
 
@@ -323,6 +391,8 @@ class Preprocessor:
             text = raw[pos:end]
             if text.strip() and self._emitting():
                 origin = LineOrigin(file=relpath, line=line, ambiguous=self._ambiguous())
+                if origin.ambiguous:
+                    self._count_units(text, in_comment and pos == 0)
                 pieces.append((pos, self._expand(text, origin, stack=()), origin.ambiguous))
 
         for start, name in directives:
@@ -343,8 +413,7 @@ class Preprocessor:
                 if found is not None:
                     end = found.end()
                     if self._emitting():
-                        self.macros.undef(found.group(1))
-                        self._pp.macro_events.append(MacroEvent(op="undef", name=found.group(1)))
+                        self._undef(found.group(1))
             elif name == "define":  # the macro text runs to the end of the line
                 code(start)
                 if self._emitting():
@@ -393,6 +462,58 @@ class Preprocessor:
                 count += 1
         return count
 
+    def _undef(self, name: str) -> None:
+        self._pp.prior_macros.append((name, self.macros.get(name)))
+        self.macros.undef(name)
+        self._pp.macro_events.append(MacroEvent(op="undef", name=name))
+
+    def _count_units(self, text: str, in_comment: bool) -> None:
+        """Count design-unit keywords of a kept line a compile skips (#408).
+
+        They go to the innermost frame on a branch normal evaluation skips:
+        that frame's branch holds the line whichever branches the frames
+        inside it pick."""
+        words = _unit_words(text, in_comment)
+        for frame in reversed(self._cond):
+            if not frame.selected:
+                if not frame.kept:
+                    frame.kept = True
+                    self._pp.ambiguous_conditionals.append(
+                        (frame.file, frame.line, frame.directive)
+                    )
+                for word in words:
+                    closer = _UNIT_OPENERS.get(word)
+                    if closer is not None:
+                        frame.units[closer] = frame.units.get(closer, 0) + 1
+                    else:
+                        frame.units[word] = frame.units.get(word, 0) - 1
+                return
+
+    def _end_branch(self, frame: _Frame) -> None:
+        """Warn if the branch closing now is a skipped one that a design unit
+        crosses: both-branches text then opens or closes a unit twice (#408)."""
+        units, frame.units = frame.units, {}
+        crossing = [(closer, count) for closer, count in units.items() if count]
+        if not crossing:
+            return
+        closer, count = crossing[0]
+        opener = _UNIT_CLOSERS[closer]
+        if count < 0:
+            what = f"closes a design unit it does not open (`{closer}` without `{opener}`)"
+        else:
+            what = f"opens a design unit it does not close (`{opener}` without `{closer}`)"
+        branch = (
+            f"the `{frame.directive.split()[0][1:]} branch"
+            if not frame.branch
+            else f"the {frame.branch} branch (line {frame.branch_line})"
+        )
+        self._pp.structural_conditionals.append((frame.file, frame.line, frame.directive))
+        self._pp.warnings.append(
+            f"{frame.file}:{frame.line}: {frame.directive}: both-branches mode keeps {branch}, "
+            f"which a compile without defines skips, and it {what}; pass the compile's "
+            "defines (-D NAME or +define+NAME) to pick one branch"
+        )
+
     def _emitting(self) -> bool:
         return all(not f.dead and (f.selected or f.ambiguous) for f in self._cond)
 
@@ -432,6 +553,7 @@ class Preprocessor:
         # of every line the macro is used on (the `;` after it, for one).
         body = _strip_comments(rest).strip()
         macro = MacroDef(name=name, params=params, body=body, file=relpath, line=line)
+        self._pp.prior_macros.append((name, self.macros.get(name)))
         self.macros.define(macro)
         self._pp.macro_defs.append(macro)
         self._pp.macro_events.append(MacroEvent(op="define", name=name, macro=macro))
@@ -446,22 +568,36 @@ class Preprocessor:
             selected = defined if name == "ifdef" else not defined
             ambiguous = self.branch_mode == "both" and not defined and not dead
             self._cond.append(
-                _Frame(dead=dead, selected=selected, ever_selected=selected, ambiguous=ambiguous)
+                _Frame(
+                    dead=dead,
+                    selected=selected,
+                    ever_selected=selected,
+                    ambiguous=ambiguous,
+                    file=relpath,
+                    line=line,
+                    directive=f"`{name} {tested.group(0) if tested is not None else ''}".rstrip(),
+                    branch_line=line,
+                )
             )
             return
         if not self._cond:
             self._pp.warnings.append(f"{relpath}:{line}: `{name} without matching `ifdef")
             return
         frame = self._cond[-1]
+        if frame.units:
+            self._end_branch(frame)
         if name == "elsif":
             tested = _NAME_RE.search(arg)
             defined = tested is not None and self.macros.defined(tested.group(0))
             frame.selected = not frame.ever_selected and defined
             frame.ever_selected |= frame.selected
             frame.ambiguous |= self.branch_mode == "both" and not defined and not frame.dead
+            frame.branch = f"`elsif {tested.group(0) if tested is not None else ''}".rstrip()
+            frame.branch_line = line
         elif name == "else":
             frame.selected = not frame.ever_selected
             frame.ever_selected = True
+            frame.branch, frame.branch_line = "`else", line
         else:  # endif
             self._cond.pop()
 
@@ -672,6 +808,33 @@ def _line_directives(raw: str, in_comment: bool) -> tuple[list[tuple[int, str]],
         if token.group(1) is not None:
             found.append((token.start(), token.group(1)))
         pos = token.end()
+
+
+def _unit_words(text: str, in_comment: bool) -> list[str]:
+    """The design-unit keywords of *text*, outside comments and strings (#408).
+
+    *in_comment* says *text* starts inside a ``/* */`` comment. Keywords that
+    open nothing are left out: ``virtual interface`` (a type), the
+    ``interface`` of ``interface class``, and ``typedef class`` / ``extern
+    module`` forward declarations."""
+    if in_comment:
+        close = text.find("*/")
+        if close < 0:
+            return []
+        text = text[close + 2 :]
+    words = [w for w in _WORD_TOKEN_RE.findall(_strip_comments(text)) if w[0] not in '"\\']
+    found: list[str] = []
+    for index, word in enumerate(words):
+        if word not in _UNIT_OPENERS and word not in _UNIT_CLOSERS:
+            continue
+        before = words[index - 1] if index else ""
+        after = words[index + 1] if index + 1 < len(words) else ""
+        if before in ("typedef", "extern") or (
+            word == "interface" and (before == "virtual" or after == "class")
+        ):
+            continue
+        found.append(word)
+    return found
 
 
 def _needs_segments(

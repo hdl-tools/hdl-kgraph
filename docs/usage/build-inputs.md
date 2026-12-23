@@ -76,6 +76,53 @@ on an earlier line) is not read. A `` `define `` takes the rest of its line
 as its macro text, so a `` `endif `` after it on the same line is part of the
 macro, not the end of the conditional.
 
+Keeping both branches can make text a compiler never sees (#408). A stub
+branch that closes its module early, two alternative module headers, or
+port lists whose branches end differently put two `endmodule`s, two
+headers or two lists side by side, which does not parse; before, the build
+reported a parse error a simulator does not, and lost what followed (a
+module ended at the stub's `endmodule`). Two things now happen:
+
+- **A warning names the branch.** When a branch a compile without defines
+  skips opens or closes a design unit it does not close or open
+  (`module` / `interface` / `package` / `program` / `checker` /
+  `primitive` / `class` / `config` and their `end` keywords, outside
+  comments and strings; `virtual interface`, `typedef class` and
+  `extern module` open nothing), the build says so, with the conditional
+  and its line:
+  `` top.sv:4: `ifdef TB_STUB: both-branches mode keeps the `ifdef branch,
+  which a compile without defines skips, and it closes a design unit it
+  does not open (`endmodule` without `module`); pass the compile's defines
+  (-D NAME or +define+NAME) to pick one branch ``. Whole units inside one
+  branch (a module per alternative) are balanced and do not warn.
+- **A unit that does not parse falls back to select mode.** When the
+  both-branches text of a file has parse errors and the text a compile
+  without defines sees (the selected branches only) parses, the file is
+  parsed from that text instead, with a warning naming the conditionals,
+  and the first error avoided:
+  `` top.sv: both-branches text does not parse (1 error(s): top.sv:9:
+  syntax error near `endmodule`); parsed the branches a compile without
+  defines selects instead (`ifdef TB_STUB at top.sv:4); pass the compile's
+  defines (-D NAME or +define+NAME) to choose the branches ``. If that text
+  does not parse either, the both-branches result and its errors stay.
+
+The fallback is per file (a file with its `` `include ``d headers spliced
+in), the unit the preprocessor and the parser work on; so a fallback file
+has none of its alternatives (nothing in it is conditional), not only the
+broken one. Only the parsed text changes: the file's macro definitions,
+macro uses and includes stay the both-branches ones, so later files see the
+same macro table, and `update` re-parses the file when a header in a
+skipped branch changes. Files whose both-branches text parses are
+unchanged, and so is every build with defines.
+
+A port list whose branches both declare a port (`` `ifdef SYNTHESIS input
+logic d, `else input logic d, input logic dbg, `endif ``) parses, but used to
+declare `d` twice, the second copy one index later and every later port
+shifted. The copy from the skipped branch now gives way to the other, and
+the ports keep the indices a compile without defines gives them. Two
+copies from skipped branches (an `` `elsif `` chain with no selected copy)
+stay, as do two copies outside conditionals.
+
 ## `hdl-kgraph.toml`
 
 Repeatable inputs can live in an `hdl-kgraph.toml` at the build root

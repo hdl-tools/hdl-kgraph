@@ -41,7 +41,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ProcessPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import networkx as nx
@@ -497,6 +497,42 @@ def _parse_sln_task(relpath: str, text: str) -> FileIR:
     return _WORKER_SLN_PARSER.parse(Path(relpath), text)
 
 
+def _select_fallback(
+    found: DiscoveredFile, ir: FileIR, pp: PreprocessedFile, twin: Preprocessor
+) -> tuple[FileIR, PreprocessedFile]:
+    """Parse *found* with the branches a compile without defines selects, if
+    its both-branches text (*ir*, *pp*) does not parse and that text does (#408).
+
+    The unit is a file with its headers spliced in, the granularity the
+    preprocessor and the parser work at. Only the parsed text changes: the
+    unit's preprocessor record (*pp*: macro table events, includes, macro
+    uses) stays the both-branches one the build applied, so later units, the
+    stored replay log and ``update``'s dependency closure are unchanged. A
+    warning names the conditionals and the first error the fallback avoids.
+    """
+    selected = twin.preprocess(found.path)
+    try:
+        fallback = _parse_sv_task(found.relpath, selected.text, selected.line_map)
+    except Exception:  # noqa: BLE001 — keep the both-branches result
+        return ir, pp
+    if fallback.parse_error_count:
+        return ir, pp
+    conditionals = list(dict.fromkeys(pp.structural_conditionals or pp.ambiguous_conditionals))
+    named = ", ".join(f"{d} at {f}:{line}" for f, line, d in conditionals[:3])
+    if len(conditionals) > 3:
+        named += f" and {len(conditionals) - 3} more"
+    count = ir.parse_error_count
+    first = f": {ir.parse_errors[0]}" if ir.parse_errors else ""
+    note = (
+        f"{found.relpath}: both-branches text does not parse ({count} error(s){first}); "
+        f"parsed the branches a compile without defines selects instead ({named}); "
+        "pass the compile's defines (-D NAME or +define+NAME) to choose the branches"
+    )
+    return fallback, replace(
+        pp, text=selected.text, line_map=selected.line_map, warnings=[*pp.warnings, note]
+    )
+
+
 def _effective_jobs(options: BuildOptions, candidates: int, candidate_bytes: int) -> int:
     """Parse workers for this run; explicit ``--jobs`` wins over the auto heuristic."""
     if options.jobs is not None:
@@ -516,6 +552,9 @@ class _PendingUnit:
     future: Future[FileIR] | None = None  # in-flight pool parse
     pp: PreprocessedFile | None = None  # SV fresh parse: PreprocEmitter input
     reused: bool = False
+    # SV unit that kept skipped branches: the macro table it started from,
+    # for the select-mode fallback (#408)
+    select_macros: MacroTable | None = None
 
     def ready(self) -> bool:
         return self.future is None or self.future.done()
@@ -1097,6 +1136,10 @@ def _execute(
         else:
             pp = entry.pp
             assert pp is not None
+            if ir.parse_error_count and entry.select_macros is not None:
+                ir, pp = _select_fallback(
+                    found, ir, pp, preprocessor.selecting(entry.select_macros)
+                )
             # One emitter per unit keeps each stored IR self-contained; the
             # linker dedupes repeats across units by first occurrence.
             PreprocEmitter().emit(pp, ir)
@@ -1325,6 +1368,9 @@ def _execute(
                 pp = preprocessor.preprocess(found.path)
                 processed.add(found.relpath)
                 consumed |= pp.included_relpaths - processed
+                select_macros = (
+                    preprocessor.macros.before(pp) if pp.ambiguous_conditionals else None
+                )
                 if executor is None:
                     pending.append(
                         _PendingUnit(
@@ -1333,6 +1379,7 @@ def _execute(
                                 _parse_sv_task, found.relpath, pp.text, pp.line_map
                             ),
                             pp=pp,
+                            select_macros=select_macros,
                         )
                     )
                 else:
@@ -1343,6 +1390,7 @@ def _execute(
                                 _parse_sv_task, found.relpath, pp.text, pp.line_map
                             ),
                             pp=pp,
+                            select_macros=select_macros,
                         )
                     )
             while pending and pending[0].ready():
