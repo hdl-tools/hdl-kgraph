@@ -11,6 +11,13 @@ rebuild. Paths are POSIX-style and relative to the build root.
   ``rtl/fifo.sv::module:fifo``, ``rtl/fifo.sv::port:fifo.clk``,
   ``rtl/top.v::instance:top.u_counter``
 * Duplicate names within one file are disambiguated with ``@{start_line}``.
+  Where that is taken too (SystemVerilog/Verilog: three or more on one source
+  line, or a header spliced more than twice), the source column follows:
+  ``@{start_line}:{start_column}``, 1-based and in characters. Text a macro
+  stands for is at the column of the (outermost) use in the file, so several
+  declarations may share it: each after the first then appends ``#2``, ``#3``,
+  … in the order they stand. All of it comes from the source, never from the
+  preprocessed text, so an edit to an included header leaves it alone (#435).
 * Unresolved stubs (created by the pass-2 linker, global so every referrer
   converges on the same node): ``unresolved:{kind}:{name}``, with stub ports
   ``unresolved:port:{module}.{port}``.
@@ -66,7 +73,7 @@ def parse_node_id(node_id: str) -> tuple[NodeKind, str] | None:
     that no parser ever emitted as a node, so the graph never carries the
     attribute-less nodes networkx would otherwise auto-create.
     """
-    if "::" in node_id:  # declaration: {relpath}::{kind}:{dotted_scope}[@line[.row]]
+    if "::" in node_id:  # declaration: {relpath}::{kind}:{dotted_scope}[@line[:column[#n]]]
         _, _, rest = node_id.partition("::")
         kind_text, sep, scope = rest.partition(":")
         if not sep:
