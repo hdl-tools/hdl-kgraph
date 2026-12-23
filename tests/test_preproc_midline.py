@@ -297,8 +297,8 @@ def test_directives_passed_through_are_not_split(tmp_path: Path) -> None:
 
 
 def test_include_scan_agrees_with_the_preprocessor(tmp_path: Path) -> None:
-    """#443: the scan that orders headers finds the mid-line ones, and not an
-    `` `include `` in the text of a `` `define ``, wherever that one stands."""
+    """#443: the scan that orders headers finds the mid-line ones, and those in
+    the text of a `` `define ``, which a use of the macro includes (#433)."""
     for n in range(1, 6):
         (tmp_path / f"h{n}.svh").write_text("\n")
     text = (
@@ -306,10 +306,12 @@ def test_include_scan_agrees_with_the_preprocessor(tmp_path: Path) -> None:
         '`define M1 `include "h3.svh"\n'
         'c; `define M2 x \\\n`include "h4.svh"\n'
         'd; /* `include "h4.svh" */ `include "h5.svh" // `include "h4.svh"\n'
+        "`M1 `M2\n"
     )
     pp = _preprocess(tmp_path, text, _X_SET)
     scanned = Preprocessor(base=tmp_path).include_targets(tmp_path / "unit.sv")
-    assert scanned == [e.resolved for e in pp.includes] == ["h1.svh", "h2.svh", "h5.svh"]
+    assert scanned == [f"h{n}.svh" for n in range(1, 6)]
+    assert [e.resolved for e in pp.includes] == [f"h{n}.svh" for n in (1, 2, 5, 3, 4)]
 
 
 def test_macro_state_behind_midline_directives(tmp_path: Path) -> None:
