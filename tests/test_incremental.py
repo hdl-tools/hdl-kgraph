@@ -35,7 +35,10 @@ def project(tmp_path: Path) -> Path:
         "endmodule\n"
     )
     report = run_build(tmp_path)
-    assert report.parsed_files == 5
+    # #443: defs.svh sorts before its includer leaf.sv, but it is spliced into
+    # leaf.sv and skipped, not parsed standalone first.
+    assert report.parsed_files == 4
+    assert report.skipped == {"included": 1}
     return tmp_path
 
 
@@ -56,8 +59,8 @@ def test_editing_one_file_reparses_only_that_file(project: Path) -> None:
     report = run_update(project)
     assert report.reparsed == {"mid.sv": "changed"}
     assert report.build is not None
-    assert report.build.reused_files == 4  # defs.svh, leaf, my_pkg, top
-    assert report.build.parsed_files == 5
+    assert report.build.reused_files == 3  # leaf, my_pkg, top (defs.svh is spliced)
+    assert report.build.parsed_files == 4
 
 
 def test_header_edit_dirties_includers(project: Path) -> None:
@@ -89,7 +92,9 @@ def test_removed_module_leaves_unresolved_stub_without_reparsing_parent(project:
     (project / "leaf.sv").unlink()
     report = run_update(project)
     assert report.removed == ["leaf.sv"]
-    assert report.reparsed == {}  # mid is re-linked from its stored IR
+    # mid is re-linked from its stored IR. #443: defs.svh lost its only
+    # includer, so it is a unit of its own again, parsed at its sorted place.
+    assert report.reparsed == {"defs.svh": "include order changed"}
     graph = _graph(project)
     stub = graph.nodes["unresolved:module:leaf"]
     assert stub["attrs"]["unresolved"] is True
@@ -101,7 +106,8 @@ def test_readded_module_resolves_without_reparsing_parent(project: Path) -> None
     run_update(project)
     (project / "leaf.sv").write_text(source)
     report = run_update(project)
-    assert report.reparsed == {"leaf.sv": "added"}
+    # #443: defs.svh is spliced into leaf.sv again, so it moves after it.
+    assert report.reparsed == {"leaf.sv": "added", "defs.svh": "include order changed"}
     graph = _graph(project)
     assert "unresolved:module:leaf" not in graph
     assert report.build is not None and report.build.unresolved_count == 0
@@ -138,7 +144,8 @@ def test_removed_module_relinks_parent_edge_incrementally(project: Path) -> None
 
     (project / "leaf.sv").unlink()
     report = run_update(project)
-    assert report.reparsed == {}  # mid is NOT reparsed
+    # mid is NOT reparsed; #443: defs.svh, no longer included, is.
+    assert report.reparsed == {"defs.svh": "include order changed"}
     assert report.full_rebuild_reason is None  # the incremental path was taken
 
     after = _graph(project)

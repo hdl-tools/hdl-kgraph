@@ -642,6 +642,37 @@ class Preprocessor:
             return
         self._process(resolved, header_rel, text, include_stack=(*include_stack, resolved))
 
+    def include_targets(self, path: Path, text: str | None = None) -> list[str]:
+        """The files that *path*'s `` `include `` directives name, as relpaths (#443).
+
+        A cheap lexical scan, without expansion: directives in comments and
+        strings are ignored, conditionals are not evaluated (a directive in
+        either branch counts), and `` `include `MACRO `` is skipped. Each
+        target is resolved by the same search as :meth:`preprocess`; a
+        target that does not resolve, or escapes the build root, is left out.
+        Returned in order of first appearance, without duplicates."""
+        path = path.resolve()
+        if text is None:
+            text = path.read_text(errors="replace")
+        found: list[str] = []
+        in_comment = False
+        for raw in text.splitlines():
+            directives, in_comment = _line_directives(raw, in_comment)
+            for column, name in directives:
+                if name != "include":
+                    continue
+                token = _INCLUDE_TOKEN_RE.match(raw, column + len("`include"))
+                match = _INCLUDE_ARG_RE.match(token.group().strip()) if token else None
+                if match is None:
+                    continue
+                resolved = self._resolve_include(match.group(1) or match.group(2), path.parent)
+                if resolved is None or not self._within_allowed(resolved):
+                    continue
+                relpath = self._relpath(resolved)
+                if relpath not in found:
+                    found.append(relpath)
+        return found
+
     def _resolve_include(self, path_text: str, includer_dir: Path) -> Path | None:
         key = (includer_dir, path_text)
         if key in self._include_cache:

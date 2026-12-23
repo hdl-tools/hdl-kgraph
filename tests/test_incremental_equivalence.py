@@ -114,7 +114,8 @@ def project(tmp_path: Path) -> Path:
         "  mid u_mid(.a(a), .y(y));\n"
         "endmodule\n"
     )
-    assert run_build(tmp_path).parsed_files == 5
+    # #443: defs.svh is spliced into leaf.sv and skipped, though it sorts first.
+    assert run_build(tmp_path).parsed_files == 4
     return tmp_path
 
 
@@ -6806,3 +6807,124 @@ def test_incremental_matches_full_nonansi_output_reg(
     assert _na_view(tmp_path) == ("output", ["top.u_child"])
     payload = json.loads(incremental[2] or "{}")
     assert [(s["signal_name"], s["reader_domain"]) for s in payload["cdc_suspects"]] == listed
+
+
+# -- #443: in discovery order, a header is parsed in its includer ---------------
+
+
+def _io_view(root: Path) -> tuple[list[str], list[tuple], str]:
+    """Instances, per-file outcome (skipped/errors/warnings), and the stored order."""
+    graph, files, meta = SqliteStore(default_db_path(root)).load()
+    instances = sorted(
+        d["qualified_name"] for _, d in graph.nodes(data=True) if d["kind"].name == "INSTANCE"
+    )
+    outcome = sorted(
+        (f.path, f.skipped_reason, f.parse_error_count, tuple(f.warnings)) for f in files
+    )
+    return instances, outcome, meta.get("include_order", "")
+
+
+def _io_write(p: Path, name: str, text: str) -> None:
+    (p / name).write_text(text)
+
+
+_IO_TOP = "module top(input logic ca, cb, d, output logic q);\n{body}endmodule\n"
+_IO_GUARDED = (
+    "`ifndef {guard}\n`define {guard}\n  leaf {inst} (.ca(ca), .cb(cb), .d(d), .q(q));\n`endif\n"
+)
+
+
+def _io_edit_header(p: Path) -> None:
+    _io_write(p, "body.svh", _IO_GUARDED.format(guard="BODY_SVH", inst="u2"))
+
+
+def _io_drop_include(p: Path) -> None:
+    _io_write(p, "guarded.sv", _IO_TOP.format(body=""))
+
+
+def _io_readd_include(p: Path) -> None:
+    _io_write(p, "guarded.sv", _IO_TOP.format(body='`include "body.svh"\n'))
+
+
+def _io_rename_to_late(p: Path) -> None:
+    (p / "body.svh").rename(p / "zbody.svh")
+    _io_write(p, "guarded.sv", _IO_TOP.format(body='`include "zbody.svh"\n'))
+
+
+def _io_rename_to_early(p: Path) -> None:
+    (p / "zbody.svh").rename(p / "body.svh")
+    _io_write(p, "guarded.sv", _IO_TOP.format(body='`include "body.svh"\n'))
+
+
+def _io_second_includer(p: Path) -> None:
+    _io_write(
+        p,
+        "other.sv",
+        'module other(input logic ca, cb, d, output logic q);\n`include "body.svh"\nendmodule\n',
+    )
+
+
+def _io_header_includes_header(p: Path) -> None:
+    _io_write(p, "aa_inner.svh", "  logic inner_w;\n")
+    _io_write(
+        p,
+        "body.svh",
+        '`ifndef BODY_SVH\n`define BODY_SVH\n`include "aa_inner.svh"\n'
+        "  leaf u (.ca(ca), .cb(cb), .d(d), .q(q));\n`endif\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        [_io_edit_header],
+        [_io_drop_include, _io_readd_include],
+        [_io_rename_to_late, _io_rename_to_early],
+        [_io_second_includer, _io_edit_header],
+        [_io_header_includes_header, _io_edit_header],
+    ],
+    ids=["edit-header", "drop-then-readd", "rename-across", "second-includer", "nested"],
+)
+def test_incremental_matches_full_include_order(
+    tmp_path: Path, fixtures_dir: Path, edits: list[Callable[[Path], None]]
+) -> None:
+    """#443: update == build when a header that sorts before its includer is
+    edited, loses and regains its include, is renamed across the sort
+    boundary (zbody.svh <-> body.svh), gains a second includer, or includes
+    a header of its own."""
+    for name in ("leaf.sv", "guarded.sv", "body.svh"):
+        shutil.copy(fixtures_dir / "include_order" / name, tmp_path / name)
+    run_build(tmp_path)
+    assert "top.u" in _io_view(tmp_path)[0]
+    for step, edit in enumerate(edits):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = (_signature(_graph(tmp_path)), _io_view(tmp_path))
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _io_view(tmp_path)), f"step {step}"
+
+
+def _io_macro_project(p: Path, include: bool) -> None:
+    """defs.svh sorts first and is used by name in a_user.sv, which does not
+    include it; z_inc.sv, sorting last, includes it or not."""
+    _io_write(p, "defs.svh", "`define DW 3\n")
+    _io_write(p, "a_user.sv", "module a_user(output logic [`DW-1:0] o);\nendmodule\n")
+    _io_write(
+        p, "z_inc.sv", ('`include "defs.svh"\n' if include else "") + "module z_inc;\nendmodule\n"
+    )
+
+
+@pytest.mark.parametrize("include_first", [False, True], ids=["add-include", "drop-include"])
+def test_incremental_matches_full_when_a_macro_header_moves(
+    tmp_path: Path, include_first: bool
+) -> None:
+    """#443: a header used by name in a file that sorts between it and its
+    includer: adding or dropping the include moves it across that file, which
+    must then be re-parsed (its `DW changes meaning) for update == build."""
+    _io_macro_project(tmp_path, include_first)
+    run_build(tmp_path)
+    _io_macro_project(tmp_path, not include_first)
+    _update(tmp_path)
+    incremental = (_signature(_graph(tmp_path)), _io_view(tmp_path))
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _io_view(tmp_path))

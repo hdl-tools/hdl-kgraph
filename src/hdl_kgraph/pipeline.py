@@ -13,9 +13,13 @@ order, keeping the linked graph identical to a serial build.
 
 A compilation unit whose content was already spliced into an earlier unit
 via ``\\`include`` is skipped (``skipped_reason="included"``) instead of
-being parsed a second time without its including context; a header that
-appears *before* its includer in compile order still parses standalone,
-exactly like a simulator compiling it as its own unit.
+being parsed a second time without its including context. In discovery
+order (no filelist) every file another discovered file includes is moved
+after the files nobody includes (:func:`_include_order`, #443), so a header
+is parsed in its includer and not standalone, whichever way it sorts; a
+header no unit consumes still parses standalone. With a filelist, a header
+listed *before* its includer still parses standalone, exactly like a
+simulator compiling it as its own unit.
 
 M4 — incremental updates: every standalone unit's pass-1 IR (plus its
 macro-event log and spliced-header list) is persisted at build time, and
@@ -286,6 +290,59 @@ def _discover(
             paths.extend(glob_sources(base, pattern))
         return discover_from_paths(paths, base, exclude=options.exclude, max_file_size_kb=max_kb)
     return discover(root, exclude=options.exclude, max_file_size_kb=max_kb)
+
+
+#: ``meta`` key: the discovered files moved after their includers (#443), as
+#: a JSON list in compile order. Absent from databases built before #443.
+INCLUDE_ORDER_META = "include_order"
+
+
+def _include_order(
+    discovered: list[DiscoveredFile], base: Path, options: BuildOptions, inputs: _Inputs
+) -> tuple[list[DiscoveredFile], list[str]]:
+    """Compile order with every file that another discovered file includes moved
+    last (#443), and the moved relpaths in their new order.
+
+    Discovery order (no filelist) is sorted by path, which is our order, not
+    the user's: no simulator compiles a ``.svh`` as a unit of its own. A
+    header that sorted before its includer used to be preprocessed standalone
+    first; its `` `define``s (an include guard above all) went into the shared
+    macro table, so its includer's `` `include `` came out empty. Moving the
+    included files after every includer lets the includer splice them; the
+    moved files are then skipped as ``included``, and one that no unit
+    consumed (an `` `include `` in a branch the compile skips) still parses
+    standalone, at the end. A filelist's order is the compile's and is kept.
+
+    Only SystemVerilog/Verilog files are scanned and moved (they share the
+    macro table); see :meth:`Preprocessor.include_targets` for the scan.
+    """
+    if inputs.filelists:
+        return discovered, []
+    hdl = [
+        f
+        for f in discovered
+        if f.skipped_reason is None and f.language in (Language.SYSTEMVERILOG, Language.VERILOG)
+    ]
+    if len(hdl) < 2:
+        return discovered, []
+    scanner = Preprocessor(
+        base=base,
+        incdirs=inputs.incdirs,
+        auto_incdirs=source_dirs(discovered, base) if options.auto_incdirs else [],
+    )
+    names = {f.relpath for f in hdl}
+    included: set[str] = set()
+    for found in hdl:
+        try:
+            targets = scanner.include_targets(found.path)
+        except OSError:
+            continue  # unreadable now: pass 0 reports it
+        included.update(t for t in targets if t != found.relpath and t in names)
+    if not included:
+        return discovered, []
+    ordered = [f for f in discovered if f.relpath not in included]
+    ordered += [f for f in discovered if f.relpath in included]
+    return ordered, [f.relpath for f in ordered if f.relpath in included]
 
 
 def options_hash(base: Path, options: BuildOptions, inputs: _Inputs) -> str:
@@ -1003,6 +1060,7 @@ def _execute(
     dirty_files: set[str] | None = None,
     macro_lite: dict[str, tuple[str, str]] | None = None,
     prior_errors: dict[str, tuple[int, list[str]]] | None = None,
+    include_order: list[str] | None = None,
 ) -> BuildReport:
     """One pipeline run; units named in *reuse* re-link from their stored IR.
 
@@ -1013,6 +1071,9 @@ def _execute(
     database), persistence writes only the changed rows via
     :meth:`SqliteStore.save_incremental`; otherwise the whole graph is
     rewritten via :meth:`SqliteStore.save`.
+
+    A caller that passes *discovered* passes it in compile order, with
+    *include_order* the files :func:`_include_order` moved.
     """
     progress = progress if progress is not None else lambda _line: None
     tick = tick if tick is not None else lambda _done, _total: None
@@ -1046,6 +1107,7 @@ def _execute(
         progress(f"discovering source files under {root}")
         _t0 = time.perf_counter()
         discovered = _discover(root, base, options, inputs, max_kb)
+        discovered, include_order = _include_order(discovered, base, options, inputs)
         report.discover_s = time.perf_counter() - _t0
 
     # Auto-discovered `include search dirs: every source directory in the tree,
@@ -1558,6 +1620,9 @@ def _execute(
     store.set_meta("cdc_same_clock", same_clock_meta(options))
     # The `[cdc] async_groups` mode (#276), likewise (see `async_groups_meta`).
     store.set_meta("cdc_async_groups", async_groups_meta(options))
+    # The files moved after their includers (#443), so `update` re-parses
+    # the ones whose position changes.
+    store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
     report.persist_s = time.perf_counter() - _t_persist
@@ -1727,6 +1792,7 @@ def run_update(
     discovered = _discover(root, base, options, inputs, max_kb)
     current = _current_hashes(base, inputs, discovered)
     changes = diff_hashes(stored_hashes, current)
+    discovered, include_order = _include_order(discovered, base, options, inputs)
     # A `[cdc] static` change (#237) is applied like an SDC edit: it changes
     # no node or edge, only the whole-design summaries. With file changes the
     # incremental path below recomputes them with the new list; without, they
@@ -1765,9 +1831,19 @@ def run_update(
         report.build.warnings = [*options.warnings, *unmatched_warnings(store)]
         report.elapsed_s = time.perf_counter() - started
         return report
+    stored_order = meta.get(INCLUDE_ORDER_META)
+    if stored_order is None and include_order:
+        # Built before #443 in plain sorted order: its stored units were
+        # preprocessed in another order than a build now uses.
+        return full_rebuild("database predates the include-aware discovery order")
+    prior_order = set(json.loads(stored_order)) if stored_order else set()
     dependencies = store.load_dependency_graph()
     seeds = {path: "changed" for path in changes.changed}
     seeds.update({path: "removed" for path in changes.removed})
+    # A file that moves after its includers, or back, changes where its
+    # macros enter the shared table (#443): re-parse it and its dependents.
+    for path in sorted(prior_order ^ set(include_order)):
+        seeds.setdefault(path, "include order changed")
     dirty = dirty_closure(dependencies, seeds)
     dirty.update(newly_resolvable_includes(dependencies, changes.added))
     dirty.update({path: "added" for path in changes.added})
@@ -1812,6 +1888,7 @@ def run_update(
                     dirty_files=dirty_files,
                     macro_lite=macro_lite,
                     prior_errors=prior_file_errors,
+                    include_order=include_order,
                 )
                 report.elapsed_s = time.perf_counter() - started
                 return report
@@ -1834,6 +1911,7 @@ def run_update(
             tick=tick,
             incremental=True,
             dirty_files=dirty_files,
+            include_order=include_order,
         )
         report.elapsed_s = time.perf_counter() - started
         return report

@@ -679,6 +679,12 @@ _FIXTURE_SETS = [
         "nonansi_ports/hier/clocks.sdc",
     ],
     ["nonansi_ports/sdc/t.v", "nonansi_ports/sdc/t.sdc"],
+    # #443: headers that sort before their includer, spliced into it (a
+    # guarded body, a port list, a stub branch's endmodule), and a late twin.
+    ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],
+    ["include_order/leaf.sv", "include_order/guarded_late.sv", "include_order/zbody.svh"],
+    ["include_order/leaf.sv", "include_order/ports_top.sv", "include_order/ports.svh"],
+    ["include_order/leaf.sv", "include_order/stub_top.sv", "include_order/stub.svh"],
 ]
 
 
