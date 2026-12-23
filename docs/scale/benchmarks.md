@@ -3348,6 +3348,22 @@ Per task, median of 4 repetitions:
   are listed without the SDC and suppressed with it, as on the base. Build
   times are the same within noise (10.9–14.4 s against 10.6–15.8 s).
 
+  **Directives in the text of a macro are read where it is used (#433).**
+  Same build and benchmark, "main" 7870707 with #446, #434 and #432
+  (1836a7a), run again here. None of the SoC's 204 HDL files defines a macro
+  whose text holds a directive, or names one with a text of several lines
+  behind `//`, so the preprocessor result of every file is identical to the
+  base's, as is every table of the database but the build date and times in
+  `meta`, in all four runs (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`): the node, edge, suspect, group and `rdc_count` numbers,
+  the clock-domains row (19 607 · 18 741 graph tokens without the SDC,
+  30 710 · 29 607 with it; grep 22 160) and the five signals are those given
+  for #432 above. Build times are the same within noise (10.9–13.0 s against
+  11.6–15.5 s); preprocessing the SoC's and the test fixtures' 576 files in
+  both modes takes 0.6 s of CPU against 0.7 s. A stress file, one macro text
+  with 8 000 uses of a macro that holds an `` `ifdef `` / `` `else ``, takes
+  0.4 s.
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in
