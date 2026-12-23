@@ -296,7 +296,8 @@ def test_last_in_the_source_order(tmp_path: Path, fixtures_dir: Path) -> None:
     # After a set_false_path miss (and every other source).
     sdc = "set_false_path -from [get_ports qb] -to [get_pins nosuch_reg/D]\n"
     payload, warnings = _built(tmp_path, fixtures_dir, "ports.sv", sdc)
-    assert UNMATCHED_SOURCES[-1] == _PD
+    # Only the hierarchical-pin notes (#391) follow it.
+    assert UNMATCHED_SOURCES[-2:] == (_PD, "sdc_pin_direction")
     assert _said(payload) == [("set_false_path", "nosuch_reg/D", ""), (_PD, "qb", "from")]
     assert warnings[-1] == _warning("from", "qb")
 

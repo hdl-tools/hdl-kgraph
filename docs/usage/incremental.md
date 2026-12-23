@@ -132,6 +132,12 @@ you edited:
   output port or a `-to` input port is read from the port's current
   declaration. Turning an `input` into an `output` in an HDL file flips the
   waiver and the object's `sdc_port_direction` entry on the next `update`.
+- **Pins of hierarchical instances (#391).** Whether a `set_false_path`
+  `get_pins u/q` object is a pin of an instance, its direction and the flop
+  its `sdc_pin_direction` entry names are read from the current HDL. Turning
+  `q_reg` into an assign, renaming the flop or the port, or adding and
+  removing the SDC line updates the entry and the warning on the next
+  `update`, as a build would.
 - **The half false path warning is said after linking (#307).** A
   `set_false_path` with only `-setup` / `-hold`, `-rise` / `-fall` or a
   one-edge object is checked against the false paths of every SDC file of

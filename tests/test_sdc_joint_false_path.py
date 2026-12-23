@@ -233,8 +233,10 @@ def test_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
 
 
 def test_per_instance_endpoints(tmp_path: Path, fixtures_dir: Path) -> None:
-    """With pleaf analysed per instance (#262), ``-to [get_pins u_b/q]`` is
-    u_b's capture only: the xa crossing into u_c stays."""
+    """With pleaf analysed per instance (#262), ``-to [get_pins
+    u_b/q_reg/D]`` is u_b's capture only: the xa crossing into u_c stays.
+    (The fixture named ``u_b/q``, u_b's output pin, until #391: that pin is
+    no path endpoint and now waives nothing in a joint form either.)"""
     payload, _w = _built(tmp_path, fixtures_dir, "perinst.sv", "", "perinst.sdc")
     assert _listed(payload) == {("xa", "ca", "cc"): False}
     payload, _w = _built(tmp_path / "plain", fixtures_dir, "perinst.sv", "")

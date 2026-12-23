@@ -19,7 +19,7 @@ from hdl_kgraph.cli._options import (
 )
 from hdl_kgraph.cli.render import emit_json as _emit_json
 from hdl_kgraph.graph import uvm
-from hdl_kgraph.graph.clocks import GENERATED_REASONS
+from hdl_kgraph.graph.clocks import GENERATED_REASONS, pin_flop_option
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
 from hdl_kgraph.schema import NodeKind
 from hdl_kgraph.storage.query import GraphQuery
@@ -195,6 +195,7 @@ _OWN_NOTE_SOURCES = (
     "sdc_undecided_false_path",
     "sdc_generated_clock",
     "sdc_port_direction",
+    "sdc_pin_direction",
 )
 
 
@@ -212,7 +213,9 @@ def _cdc_unmatched_note(payload: dict) -> str:
     (#283, #295); and one naming the generated clocks whose master is not
     known (#311), each with the build warning's reason (#330); and one
     naming the false paths' ``get_ports`` objects of the wrong direction
-    (#342, #348)."""
+    (#342, #348); and one naming the false paths' ``-from`` / ``-to``
+    objects that match a pin of a hierarchical instance, with the flop
+    behind it (#391)."""
     every = payload.get("unmatched_names", [])
     guards = [r for r in every if r["source"] == "sdc_guard" and not r.get("negate")]
     guard_note = (
@@ -276,6 +279,22 @@ def _cdc_unmatched_note(payload: dict) -> str:
         )
         + "."
         if applied_directions
+        else ""
+    )
+    # A -from / -to pin of a hierarchical instance (#391).
+    pins = [r for r in every if r["source"] == "sdc_pin_direction"]
+    pin_note = (
+        "note: set_false_path object matches a pin of a hierarchical instance, which is no "
+        "path startpoint or endpoint, so it is read as its net, not as the flop behind it: "
+        + ", ".join(
+            f"{r['name']} (-{r.get('role')} {r.get('direction')} pin, "
+            f"{r.get('file')}:{r.get('line')}"
+            + (f"; name {pin_flop_option(str(r.get('role')), r['flop'])}" if r.get("flop") else "")
+            + ")"
+            for r in pins
+        )
+        + "."
+        if pins
         else ""
     )
     halves = [r for r in every if r["source"] == "sdc_half_false_path"]
@@ -344,6 +363,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             generated_note,
             direction_note,
             applied_direction_note,
+            pin_note,
         )
         if n
     )

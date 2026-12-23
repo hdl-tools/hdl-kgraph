@@ -1170,6 +1170,7 @@ def _declared_safe_crossings(
             lost: dict[tuple[str, str], set[str]] = defaultdict(set)
             cells: dict[tuple[str, str], set[clocks.CellObject]] = defaultdict(set)
             elements: set[tuple[str, str]] = set()
+            pins: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
             for dst, dkind, role, query, pattern, via, element, selects, direction in conn.execute(
                 "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
                 "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern'), "
@@ -1211,6 +1212,11 @@ def _declared_safe_crossings(
                         # name in the option still does (#348).
                         obj_roots = frozenset()
                     found.append(((*obj, obj_roots, False), query == "ports"))
+                    pin = clocks.hier_pin(
+                        obj[0], str(query or ""), obj[1], NodeKind(dkind), direction
+                    )
+                    if pin and obj_roots:
+                        pins[obj].add((pin, str(dst)))  # #391
                     if query == clocks.REGISTER_QUERY:
                         registers.add(obj)  # #316
                     elif query == "ports":
@@ -1233,6 +1239,7 @@ def _declared_safe_crossings(
                 wrong,
                 elements,
                 applied_wrong,
+                pins,
             )
     return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
@@ -1922,7 +1929,11 @@ def _cdc_suspects(
     # The joint false paths (#314) read each crossing's ends; those they
     # cannot match are noted.
     joint = bool(safe.paths.joint)
-    resets = clocks.reset_reads(view, _process_edges(conn, EdgeKind.RESETS)) if joint else set()
+    resets = (
+        clocks.reset_reads(view, _process_edges(conn, EdgeKind.RESETS))
+        if joint or safe.paths.hier_pins  # #391: a pin note's flop
+        else set()
+    )
     undecided: set[str] = set()
     rows = []
     for row in zip(raw, syncs, unsyncs, branches, strict=True):
@@ -1980,6 +1991,9 @@ def _cdc_suspects(
         clocks.port_direction_notes(constraints, safe.paths.misdirected),
         clocks.port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
         clocks.flat_ambiguous_readings([*constraints, *_clock_flat_rows(conn)]),
+        clocks.pin_direction_notes(  # #391
+            constraints, safe.paths.hier_pins, index, names.name, raw, view, resets
+        ),
     )
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)

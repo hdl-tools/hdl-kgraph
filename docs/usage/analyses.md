@@ -83,6 +83,7 @@ matched, take their place in this order too (#322):
 | `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object, a register name or a net under one element of an array or loop it cannot match (#329, #343, #350, #387; past the element cap, or a net the elements share, #349) | `name`, `file`, `line` |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 | `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port, and since #348 a `-through` object that matches an output port (no flop-to-flop path passes through it): with other options any output port, alone a top-level one. Since #365 also a lone `-to` input port of a configured top that is also instantiated by another unit (`applied: true`, `declared_in`): the net reading is kept and warned rather than silent | `file`, `line`, `role` (`from` / `through` / `to`), plus `applied` and `declared_in` when kept as its net (#365) |
+| `sdc_pin_direction` | A `-to` object of a false path that matches an output pin of a hierarchical instance (`get_pins u/q`, a module port), or a `-from` object an input pin (`get_pins u/d`): no path endpoint or startpoint, so it is read as its net, alone and with other options, and waives no crossing into or out of the flop behind it (#391) | `file`, `line`, `role` (`from` / `to`), `direction` (`output` / `input`), plus `flop` (the object naming the flop behind the pin: `u/q_reg/D`, `u/q_reg` for a flop it captures only through its reset, `u/a_q_reg` for a `-from`) when one captures (`-to`) or launches (`-from`) a crossing |
 
 A bare name that matches nets only outside the top-level units also
 carries `declared_in`. See [names that match no net](#unmatched-names) and
@@ -101,7 +102,10 @@ its -source objects carry no clock).`, whose reason is the build
 warning's, and since #342 `note: set_false_path get_ports object of the
 wrong direction (a -from or -through output port or a -to input port), so
 that match waives nothing: qb (-from, c.sdc:3).` (the `-through` output
-port since #348) Every one of these decisions is made when the
+port since #348), and since #391 `note: set_false_path object matches a
+pin of a hierarchical instance, which is no path startpoint or endpoint,
+so it is read as its net, not as the flop behind it: u/q (-to output pin,
+c.sdc:3; name -to [get_pins u/q_reg/D]).` Every one of these decisions is made when the
 summaries are computed, so `update` gives what `build` gives after an HDL
 or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc)).
 
@@ -187,13 +191,48 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   capturing register drives), whether or not `qb` is also a port's net,
   and so do a `-from` input port (no register drives it, so it matches no
   launch) and a `-from [get_pins qb_reg/Q]` (the flop that drives `qb`).
+  A pin of a hierarchical instance (`get_pins u/q`, where `q` is a port
+  of the module `u` instantiates, not a cell pin) is no path endpoint or
+  startpoint either (#391): the path `a_q_reg/Q -> q_reg/D` ends at the
+  flop inside `u`, before it reaches `u/q`. It is a valid through point,
+  so in a `-from` or `-to` option it is read as its net, alone and with
+  other options alike: it waives the crossings on that net, never those
+  into or out of the flop behind it. So `-to [get_pins u/q]`, where
+  `q_reg` captures `a_q` and drives `q`, waives nothing, and so does
+  `-from [get_clocks a] -to [get_pins u/q]`, which #324 read as "a net the
+  capturing register drives" and so waived the crossing into `q_reg`
+  until #391. Array elements (`{u[1]/q}`, `{u[*]/q}`) are read the same
+  way. Where a crossing passes the pin (`src u(.q(m)); always_ff
+  @(posedge cb) y <= m;`), `-to [get_pins u/q]` and `-through [get_pins
+  u/q]` both waive the crossing on `m`, alone or joint. A `-to` input pin
+  (`-to [get_pins u_sync/d]`) waives the crossing on its net into the flop
+  it feeds, with other options too (#324's reading, the net the capturing
+  register drives, matched nothing there before #391). A `-to` output pin
+  and a `-from` input pin are said: a `sdc_pin_direction` entry of
+  `unmatched_names`, last in the source order, with `file`, `line`,
+  `role`, `direction` and, when a flop inside the instance on the pin's
+  port captures (`-to`) or launches (`-from`) a crossing, `flop`; and a
+  warning that reads `SDC set_false_path -to object 'u/q' (c.sdc:3)
+  matches an output pin of a hierarchical instance, which is no path
+  endpoint: it is read as its net, waiving only the crossings on that net,
+  not those into the flop behind it; name that flop (-to [get_pins
+  u/q_reg/D])`. The flop's object keeps the pattern's own spelling
+  (`{u:1:q_reg/D}`); a `-to` flop that captures only through its reset is
+  named by its cell (`-to [get_cells u/q_reg]`, a data pin would not cover
+  it, #316), and a `-from` one always is (`-from [get_cells u/a_q_reg]`,
+  the flop that reads `u/d`). A `-to [get_nets u/q]` names a net, not a
+  pin, and keeps the net readings above: alone the crossings on `q`'s net,
+  with other options the net its capturing register drives (it waives the
+  crossing into `q_reg`). Inout pins and pins of no known direction are
+  read as their nets and not said.
   A `-from` output port is no path startpoint either (#342): a timing
   tool warns and ignores it, so `-from [get_ports qb] -to [get_clocks a]`
   waives no crossing launched by the flop that drives `qb` (name that flop
   instead: `-from [get_pins qb_reg/Q]` or `-from [get_cells qb_reg]`).
   Each such `-from` output port, and each `-to` input port (no path
   endpoint, so it matched nothing already), is said: a `sdc_port_direction`
-  entry of `unmatched_names`, last in the source order, with `file`,
+  entry of `unmatched_names`, after every other source but
+  `sdc_pin_direction` (#391), with `file`,
   `line` and `role`, and a warning that reads `SDC set_false_path -from
   object 'qb' (c.sdc:3) matches an output port, which is no path
   startpoint; as in a timing tool, that match waives nothing` (`-to ...

@@ -11,6 +11,32 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A `set_false_path` `-from` / `-to` pin of a hierarchical instance is read
+  as its net in every form (#391); the joint form waives less.**
+  `get_pins u/q`, where `q` is an output port of the module `u`
+  instantiates (not a cell pin), is no path endpoint: the path into the flop
+  that drives `q` ends at that flop. Alone, `-to [get_pins u/q]` waived the
+  crossings on `q`'s net (usually none) and said nothing; with other
+  options, `-from [get_clocks a] -to [get_pins u/q]` read it as "a net the
+  capturing register drives" (#324) and **waived the crossing into
+  `q_reg`, which it no longer does**. A hierarchical pin in a `-from` or
+  `-to` option now matches only the crossings on its net, alone or joint
+  (a through point, as `-through [get_pins u/q]` always was), so the two
+  forms agree; array elements (`{u[1]/q}`, `{u[*]/q}`) likewise. A joint
+  `-to` input pin (`-from [get_clocks a] -to [get_pins u_sync/d]`) now
+  waives the crossing on its net into the flop it feeds, as the lone form
+  does. A `-to` output pin and a `-from` input pin are said: a build
+  warning (`SDC set_false_path -to object 'u/q' (c.sdc:3) matches an output
+  pin of a hierarchical instance, which is no path endpoint: it is read as
+  its net, waiving only the crossings on that net, not those into the flop
+  behind it; name that flop (-to [get_pins u/q_reg/D])`), a `query cdc` /
+  `query rdc` note and a new `unmatched_names` source,
+  `sdc_pin_direction` (last in the source order; `file`, `line`, `role`,
+  `direction`, and `flop` when a flop inside the instance captures or
+  launches a crossing). `get_nets u/q`, `-through [get_pins u/q]`,
+  register pins (`u/q_reg/D`) and names that match nothing read as
+  before. No schema or IR change.
+
 - **`clock_domains` instance paths name each copy's generate scope
   (#393); a payload label change.** An instance inside an `if` / `case`
   generate block or an unnamed generate loop was labelled by its
