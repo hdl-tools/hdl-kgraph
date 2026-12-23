@@ -44,17 +44,17 @@ constraint has one of four effects on a crossing:
 
 | SDC command or form | Effect on CDC / RDC | Details |
 |---|---|---|
-| `create_clock` on `get_ports` / `get_pins` / `get_nets`, a black-box pin, an instance path, or a register's output pin (`get_pins div_reg/Q`, `/QN`: the net the flop drives, #403) | Names an SDC clock for the commands below and upgrades CLOCKED_BY evidence; suppresses nothing itself | [objects](#sdc-objects), [instance paths](#sdc-instance-paths), [expansion](#sdc-instance-expansion) |
+| `create_clock` on `get_ports` / `get_pins` / `get_nets`, a black-box pin, an instance path, or a register's output pin (`get_pins div_reg/Q`, `/QN`, in any case: the net the flop drives, #403, #437) | Names an SDC clock for the commands below and upgrades CLOCKED_BY evidence; suppresses nothing itself | [objects](#sdc-objects), [instance paths](#sdc-instance-paths), [expansion](#sdc-instance-expansion) |
 | `create_generated_clock` with `-divide_by 1` / `-multiply_by 1` or `-combinational` | same clock as its `-source` | [same clock](#same-clock) |
 | `create_generated_clock`, any other ratio | Its own domain; a master for `get_clocks -include_generated_clocks` (`-master_clock`, else `-source`, chained across SDC files) | [generated clocks](#sdc-generated-clocks) |
 | `set_clock_groups -asynchronous` / `-logically_exclusive` / `-physically_exclusive` (also the bare form: every clock) | declared_async; `[cdc] async_groups = "all"` makes it suppress | [clock groups](#sdc-async-groups) |
 | `set_false_path` naming only clocks: `-from` and `-to`, or one side only (the other side is every SDC clock) | declared_async, as clock groups | [clock groups](#sdc-async-groups) |
-| `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `a_q_reg_3_`, `a_*_reg`; `get_pins a_q_reg/D`, `/CE`, `/CLR`, `-through a_q_reg/Q`) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
+| `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `a_q_reg_3_`, `a_*_reg`; `get_pins a_q_reg/D`, `/CE`, `/CLR`, `-through a_q_reg/Q`, the pin in any case, #437) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` on a hierarchical instance (`get_cells u_sync`, a path `u_top/u_sync`, `gen_blk[0].u_sync`, or a flattened netlist name `gen_blk_0__u_sync`, #343, #351), alone or with other options | suppress the crossings whose capturing (`-to`) or launching (`-from`) flop is under the instance, in CDC and RDC alike (one element of an array or loop: that element's copy, #349); `-through` an instance suppresses the crossings whose paths pass through its pins (one end under it, or every combinational path through a process under it), and is a `sdc_undecided_false_path` entry when only some paths do; an instance with no flop under it (`-from` / `-to`), or no crossing passes through (`-through`), is a `set_false_path` entry | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
 | `set_false_path -through` a net on the combinational path (assigns, combinational `always`) from the launching flop to the crossing net, in one option or several | suppress when every path from the launching flop passes through the option's nets; when only some do, or the path cannot be followed, the crossing stays listed and the command is a `sdc_undecided_false_path` entry | [false paths](#sdc-async-groups) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
-| `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`) on a net, port, pin or a register's output pin (`get_pins sel_reg/Q`, #403); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
+| `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`) on a net, port, pin or a register's output pin (`get_pins sel_reg/Q`, `/q`, #403, #437); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
 | `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
 | Tcl `set`, `lappend`, `foreach` / `if` over known values, `{*}` and `[list ...]` | Evaluated; a command with an argument that cannot be evaluated is not read, with a warning | [control flow](#sdc-control-flow), [lists](#sdc-tcl-lists) |
 | `if {[llength [get_ports -quiet p]] > 0}`, absence tests, `else`, `\|\|`, `get_nets` / `get_pins` / `get_cells`, `foreach v [get_ports -quiet p]` | The guarded commands are read under a guard that the analysis decides from the design | [guards](#sdc-guards), [wider](#sdc-wider-guards), [foreach](#sdc-foreach-guards) |
@@ -342,9 +342,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   name (#316), as Vivado and Design Compiler name an inferred flop:
   `get_cells a_q_reg` (a bus bit `a_q_reg[3]` or `a_q_reg[*]` names the
   whole register), or `get_pins a_q_reg/C` (also `CK`, `CP`, `CLK`, `Q`,
-  `QN`) in `-from` and `get_pins a_q_reg/D` in `-to`, with an instance
-  path `u0/a_q_reg` naming `u0`'s copy only (#262). It names the net
-  `a_q` when the name is not an instance's (an exact match wins) and a
+  `QN`) in `-from` and `get_pins a_q_reg/D` in `-to`, the pin in any case
+  (`a_q_reg/d`, `/clk`, #437; see below), with an instance path
+  `u0/a_q_reg` naming `u0`'s copy only (#262). It names the net `a_q` when
+  the name is not an instance's (an exact match wins) and a
   clocked process drives `a_q`. Only an instance the written name reaches
   counts (#415): one in a generate block is named with its scope (`g.a_q_reg`,
   `g/a_q_reg`), so it does not shadow the register `a_q_reg` of the module
@@ -386,6 +387,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - a register's output pin in `-through` (`-through [get_pins
     a_q_reg/Q]`, also `QN`), matched as the launch, as `-from [get_pins
     a_q_reg/Q]` is;
+  - any of these pins in lower or mixed case (#437; `a_q_reg/d`,
+    `a_q_reg/Clk`, `qr_reg/clrn`), or as a glob that names one pin in
+    either case (`{a_q_reg/[dD]}`), in SV and VHDL: a pin name is the
+    library's, not an HDL identifier. This holds for every separator and
+    path form, for `set_case_analysis`, clocks and `-source`, and the
+    messages keep the spelling written. Quartus's `ena` is read as `CE`,
+    and its `prn` and `aclr` as `PRE` and `CLR`; its `sclr` (a synchronous
+    clear, part of the logic into `D`) is not read, nor is a glob that may
+    name several pins (`a_q_reg/*`, `a_q_reg/[dr]`). A real net, port or
+    black-box pin of the name written keeps the object: where `u1` holds
+    an instance `s_reg` with a port `d`, `u1/s_reg/d` is that port (and in
+    SV `u1/s_reg/D` names nothing), and so is a glob that matches both it
+    and a register (`{u*/s_reg/d}`: the port alone, though `{u*/s_reg/D}`
+    names the registers). Beside a black-box cell the glob matches, a
+    lower-case glob path names the cell's pins only;
   - `w_reg[0]` beside an instance `w_reg` that is not an instance array:
     no element of it, so the register `w`. An element of an instance
     array (`sub w_reg[3:0] (...)`, index in range) still wins and names no

@@ -106,6 +106,23 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A register pin in an SDC object matches in any case (#437).** Only the
+  upper-case names were read, so `set_false_path -to [get_pins u/q_reg/d]`,
+  as Quartus writes it, matched no net and waived nothing (with a warning)
+  where `u/q_reg/D` waived the crossing; so did `-from .../clk`,
+  `-through .../q`, a reset pin `q_reg/clrn`, a glob `{u/q_reg/[dD]}`, and
+  `set_case_analysis`, `create_clock` and `-source` on `sel_reg/q`. A pin
+  name is a library's, not an HDL identifier: it is now read in any case in
+  SV and VHDL, with every separator, element, glob and flattened path the
+  upper-case pin takes, and the messages keep the spelling written
+  (`name its output pin 'p1/sel_reg/q'`). Quartus's `ena` (as `CE`), `prn`
+  and `aclr` (as `PRE` and `CLR`) are read too, in any case; its synchronous
+  `sclr` is not. Every object that resolved before resolves as it did: a
+  net, port or black-box pin really called `d` under an instance called
+  `s_reg` keeps `u/s_reg/d`, also where a glob (`{u*/s_reg/d}`, `*_reg/d`)
+  matches registers too; in SV, `u/s_reg/D` does not name that port. No
+  schema or IR change.
+
 - **A Quartus `:` register path of one instance step resolves (#412).**
   `{p1:a_q_reg}`, `{p1:a_q_reg:Q}`, `{p1:sel_reg/Q}` and `{p1:q_reg:D}`
   matched no net, while `{m:p1:a_q_reg}` and `p1/a_q_reg` resolved, so a

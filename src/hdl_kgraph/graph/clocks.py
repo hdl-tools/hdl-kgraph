@@ -2321,16 +2321,19 @@ _REGISTER_CELL_RE = re.compile(
 #: The data and enable inputs of a flop a ``-to`` pin may name (#316, #328):
 #: in RTL the enable is part of the logic into ``D``, so ``CE`` covers what
 #: ``D`` does. Neither covers a crossing into the flop's reset
-#: (:attr:`CrossingEnds.reset`).
-REGISTER_DATA_PINS = frozenset({"D", "CE", "E", "EN"})
+#: (:attr:`CrossingEnds.reset`). ``ENA`` is Quartus's (#437).
+REGISTER_DATA_PINS = frozenset({"D", "CE", "E", "EN", "ENA"})
 
 #: The set / reset / clear / preset inputs a ``-to`` pin may name (#328),
 #: as the common libraries call them (Xilinx ``R`` / ``S`` / ``CLR`` /
-#: ``PRE``, ``RN`` / ``CDN`` / ``SDN`` style active-low pins): they cover
-#: only the crossings into the flop's reset (:attr:`CrossingEnds.reset`),
-#: the twin of :data:`REGISTER_DATA_PINS`.
+#: ``PRE``, ``RN`` / ``CDN`` / ``SDN`` style active-low pins, Quartus
+#: ``PRN`` / ``ACLR``, #437): they cover only the crossings into the flop's
+#: reset (:attr:`CrossingEnds.reset`), the twin of
+#: :data:`REGISTER_DATA_PINS`. Quartus's ``SCLR`` is a synchronous clear, so
+#: part of the logic into ``D``: it is no such pin, and is not read.
 REGISTER_RESET_PINS = frozenset(
     {"R", "RN", "RST", "RSTN", "CLR", "CLRN", "CDN", "PRE", "PREN", "S", "SN", "SDN", "SET"}
+    | {"PRN", "ACLR"}
 )
 
 #: The register pins a ``set_false_path`` option may name (#316): a path is
@@ -2376,8 +2379,38 @@ def split_sdc_path(pattern: str, sep: str = "/") -> list[str]:
     return out
 
 
-#: Every pin name a ``get_pins`` register object may end in (#316, #328).
+#: Every pin name a ``get_pins`` register object may end in (#316, #328),
+#: in upper case: :func:`register_pin_name` reads one in any case (#437).
 _ALL_REGISTER_PINS = REGISTER_PINS["from"] | REGISTER_PINS["to"] | REGISTER_PINS["through"]
+
+#: The pins only Quartus's registers have (#437), of those above.
+_QUARTUS_PINS = frozenset({"ENA", "PRN", "ACLR"})
+
+#: One letter of a pin name, or a glob class of letters.
+_PIN_LETTER_RE = re.compile(r"\[([A-Za-z]+)\]|([A-Za-z])")
+
+
+def register_pin_name(pin: str) -> str:
+    """The register pin (one of :data:`REGISTER_PINS`, in upper case) the
+    last step *pin* of a ``get_pins`` path names, or ``""`` (#437). A pin
+    name is a library's, not an HDL identifier, and the libraries differ in
+    its case (Quartus ``d``, ``clk``, ``clrn``), so it is read in any case
+    for SV and VHDL alike. A glob names a pin when each of its classes holds
+    one letter in one or both cases (``[dD]``, ``[cC][eE]``); any other glob
+    (``*``, ``[DR]``) may name several pins and names none."""
+    if not pin or _PIN_LETTER_RE.sub("", pin):
+        return ""
+    letters = [set((many or one).upper()) for many, one in _PIN_LETTER_RE.findall(pin)]
+    name = "".join(min(letter) for letter in letters)
+    return name if name in _ALL_REGISTER_PINS and all(len(c) == 1 for c in letters) else ""
+
+
+def register_pin_first(pin: str) -> bool:
+    """Whether the register reading of a ``get_pins`` path ending in *pin*
+    comes before an instance pin a glob cell also matches (``*_reg/D``), as
+    since #316. In a spelling read since #437 (``*_reg/d``, ``*_reg/ENA``)
+    the path keeps naming the real pin it named before."""
+    return pin in _ALL_REGISTER_PINS - _QUARTUS_PINS
 
 
 def register_cell(leaf: str) -> re.Match[str] | None:
@@ -2396,15 +2429,15 @@ def register_any_case(match: re.Match[str]) -> bool:
 def register_net(query: str, pattern: str, role: str, sep: str = "/") -> str | None:
     """The net path a ``set_false_path`` object names through a synthesized
     register (#316), or ``None``: a ``get_cells`` cell (``-from`` / ``-to``)
-    or ``get_pins`` pin (one of :data:`REGISTER_PINS` for *role*) whose cell
-    leaf is ``<signal>_reg`` with optional bit selects, Vivado's or Design
-    Compiler's (#328), as ``<path>/<signal>`` (``u0/a_q_reg[3]/D``,
-    ``u0/a_q_reg_3_/D`` -> ``u0/a_q``; a glob stem stays a glob,
-    ``a_*_reg`` -> ``a_*``). The bits of a bus register name the whole net,
-    as a ``get_nets`` bit does (#281). A path passes a net, not a cell, so a
-    ``-through`` names a register by its output pin only. The roles of
-    :data:`REGISTER_OUTPUT_ROLES` (a ``set_case_analysis`` or clock object,
-    #403) read their pins the same way."""
+    or ``get_pins`` pin (one of :data:`REGISTER_PINS` for *role*, in any
+    case, :func:`register_pin_name`) whose cell leaf is ``<signal>_reg``
+    with optional bit selects, Vivado's or Design Compiler's (#328), as
+    ``<path>/<signal>`` (``u0/a_q_reg[3]/D``, ``u0/a_q_reg_3_/D`` -> ``u0/a_q``;
+    a glob stem stays a glob, ``a_*_reg`` -> ``a_*``). The bits of a bus
+    register name the whole net, as a ``get_nets`` bit does (#281). A path
+    passes a net, not a cell, so a ``-through`` names a register by its output
+    pin only. The roles of :data:`REGISTER_OUTPUT_ROLES` (a
+    ``set_case_analysis`` or clock object, #403) read their pins the same way."""
     pins = REGISTER_PINS.get(role, REGISTER_OUTPUT_ROLES.get(role))
     if pins is None or query not in ("cells", "pins"):
         return None
@@ -2412,7 +2445,7 @@ def register_net(query: str, pattern: str, role: str, sep: str = "/") -> str | N
         return None  # a -through, case analysis or clock names a pin (#403)
     parts = split_sdc_path(pattern, sep)
     if query == "pins":
-        if len(parts) < 2 or parts[-1] not in pins:
+        if len(parts) < 2 or register_pin_name(parts[-1]) not in pins:
             return None
         parts = parts[:-1]
     match = register_cell(parts[-1])
@@ -2484,8 +2517,8 @@ def register_object_hint(source: str, pattern: str) -> str:
     ``-source`` or same-clock (``"sdc_generated_clock"``,
     ``"sdc_same_clock"``, #413) object *pattern* that matches no net and
     reads as a synthesized register's cell or a pin those commands do not
-    read (#403, :data:`REGISTER_OUTPUT_ROLES`): name its output pin. ``""``
-    for any other pattern."""
+    read (#403, :data:`REGISTER_OUTPUT_ROLES`): name its output pin, in the
+    case *pattern* writes its own (#437). ``""`` for any other pattern."""
     role = "case_analysis" if source == "set_case_analysis" else "clock_source"
     known = ("set_case_analysis", "sdc_clock", "sdc_same_clock", "sdc_generated_clock")
     pins = REGISTER_OUTPUT_ROLES[role] if source in known else None
@@ -2497,12 +2530,13 @@ def register_object_hint(source: str, pattern: str) -> str:
     elif (
         len(parts) >= 2
         and register_cell(parts[-2]) is not None
-        and parts[-1] in _ALL_REGISTER_PINS - pins
+        and register_pin_name(parts[-1]) in _ALL_REGISTER_PINS - pins
     ):
         cell, pin = pattern[: -(len(parts[-1]) + 1)], parts[-1]
     else:
         return ""
-    out = f"{cell}/Q"
+    q = "q" if pin.islower() else "Q"
+    out = f"{cell}/{q}"
     clock = source == "sdc_clock"
     generated = source in ("sdc_same_clock", "sdc_generated_clock")  # maybe a -source
     if not pin:
@@ -2510,10 +2544,10 @@ def register_object_hint(source: str, pattern: str) -> str:
         if clock or generated:
             what = "a clock is defined on" if clock else "a generated clock names"
         return f"; {what} pins and ports, not a cell: name the register's output pin {out!r}"
-    if pin == "QN":
+    if register_pin_name(pin) == "QN":
         return (
-            "; 'QN' is the register's inverted output, whose constant is not carried"
-            f" back to 'Q': name {out!r} with the opposite value"
+            f"; {pin!r} is the register's inverted output, whose constant is not carried"
+            f" back to {q!r}: name {out!r} with the opposite value"
         )
     if generated:
         return (
@@ -2535,21 +2569,20 @@ def register_object_hint(source: str, pattern: str) -> str:
 
 def register_pin(pattern: str, sep: str = "/") -> str:
     """The pin of a ``get_pins`` register object (``a_q_reg/CLR`` ->
-    ``CLR``); ``""`` for a ``get_cells`` one (``a_q_reg``). Also recognizes
-    Quartus ``:`` and custom hierarchy separators (#373)."""
+    ``CLR``), in upper case however *pattern* writes it (``a_q_reg/clr``,
+    :func:`register_pin_name`, #437); ``""`` for a ``get_cells`` one
+    (``a_q_reg``). Also recognizes Quartus ``:`` and custom hierarchy
+    separators (#373)."""
     parts = split_sdc_path(pattern, sep)
     if len(parts) >= 2:
         leaf = parts[-1]
-        return "" if register_cell(leaf) is not None else leaf
+        return "" if register_cell(leaf) is not None else register_pin_name(leaf) or leaf
     # Non-default separator (e.g. `u_top|u_sync|q_reg|D` from [sdc]): split
     # at the rightmost non-identifier, non-bracket character.
     for i in range(len(pattern) - 1, 0, -1):
         ch = pattern[i]
         if not (ch.isalnum() or ch in "_$[]()*?-"):
-            leaf = pattern[i + 1 :]
-            if leaf in _ALL_REGISTER_PINS:
-                return leaf
-            break
+            return register_pin_name(pattern[i + 1 :])
     return ""
 
 

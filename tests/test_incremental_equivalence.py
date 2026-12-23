@@ -8385,3 +8385,75 @@ def test_incremental_matches_full_quartus_one_level(
         check(named)
         run_build(tmp_path)
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #437: a register pin in any case ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("design", "cell"),
+    [("sdc_register_pin_case/inp.sv", "u/q_reg"), ("sdc_vhdl_case/up.vhd", "u_x/y_z/q_reg")],
+    ids=["sv", "vhdl"],
+)
+def test_incremental_matches_full_register_pin_case(
+    tmp_path: Path, fixtures_dir: Path, design: str, cell: str
+) -> None:
+    """#437: update == build for an SDC edit from ``/D`` to ``/d`` and on to
+    a pin that names nothing."""
+    shutil.copy(fixtures_dir / design, tmp_path)
+    clocks = (
+        "create_clock -name a -period 5 [get_ports ca]\n"
+        "create_clock -name b -period 7 [get_ports cb]\n"
+    )
+    payloads = []
+    for n, (pin, waived) in enumerate((("D", 1), ("d", 1), ("Ena", 1), ("sclr", 0), ("d", 1))):
+        line = f"set_false_path -to [get_pins {cell}/{pin}]\n"
+        (tmp_path / "c.sdc").write_text(clocks + line)
+        if n:
+            _update_report(tmp_path)
+            incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        run_build(tmp_path)
+        full = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert not n or incremental == full
+        payloads.append(json.loads(full[1] or "{}"))
+        assert len(payloads[-1].get("cdc_suppressed", [])) == waived
+    assert payloads[0] == payloads[1] == payloads[2] == payloads[4]
+
+
+def test_incremental_matches_full_real_pin_beside_a_register(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#437: ``{u*/s_reg/d}`` names the port ``d`` of the instance u1/s_reg;
+    renaming that port in the HDL leaves the flop s of u2, and back."""
+    text = (fixtures_dir / "sdc_register_pin_case" / "real.sv").read_text()
+    renamed = text
+    for old, new in (
+        ("cb, d, output logic q);\n  always_ff", "cb, e, output logic q);\n  always_ff"),
+        ("q <= d;\nendmodule\nmodule one", "q <= e;\nendmodule\nmodule one"),
+        ("leaf s_reg (.cb(cb), .d(x)", "leaf s_reg (.cb(cb), .e(x)"),
+    ):
+        assert renamed.count(old) == 1
+        renamed = renamed.replace(old, new)
+    (tmp_path / "real.sv").write_text(text)
+    (tmp_path / "c.sdc").write_text(
+        "create_clock -name a -period 5 [get_ports ca]\n"
+        "create_clock -name b -period 7 [get_ports cb]\n"
+        "set_false_path -to [get_pins {u*/s_reg/d}]\n"
+    )
+
+    def named() -> set[str]:
+        return {
+            dst.split("::")[-1]
+            for _src, dst, data in _graph(tmp_path).edges(data=True)
+            if data["kind"] is EdgeKind.CONSTRAINS and data["attrs"].get("query") == "registers"
+        }
+
+    run_build(tmp_path)
+    assert named() == set()
+    for source, registers in ((renamed, {"signal:two.s"}), (text, set())):
+        (tmp_path / "real.sv").write_text(source)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert named() == registers
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
