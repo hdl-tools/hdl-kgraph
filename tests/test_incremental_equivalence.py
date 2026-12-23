@@ -5431,6 +5431,62 @@ def test_incremental_matches_full_flattened_objects(
     assert flat == expected_flat
 
 
+# -- #397: only the readings that hold the object count ----------------------
+
+
+def _edit_leaf_add_n(p: Path) -> None:
+    # leaf_b gains n: u_x_y/z/n exists too, so u_x_y_z/n reads both ways.
+    _replace(p, "leaf.sv", "  logic m;\n", "  logic m, n;\n  assign n = m;\n")
+
+
+def _edit_leaf_drop_n(p: Path) -> None:
+    _replace(p, "leaf.sv", "  logic m, n;\n  assign n = m;\n", "  logic m;\n")
+
+
+@pytest.mark.parametrize(
+    ("start_with_n", "edit", "ambiguous"),
+    [
+        (False, _edit_leaf_add_n, True),
+        (True, _edit_leaf_drop_n, False),
+        (False, _edit_unrelated, False),
+    ],
+    ids=["reading-starts-holding", "reading-stops-holding", "unrelated"],
+)
+def test_incremental_matches_full_flattened_leaf(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start_with_n: bool,
+    edit: Callable[[Path], None],
+    ambiguous: bool,
+) -> None:
+    """#397: update == build (nodes, edges, clock_domains) when an HDL edit
+    makes a second reading of a flattened prefix hold the object, or stop
+    holding it: the flat_ambiguous attr is set or cleared and the object's
+    via edge comes and goes."""
+    src = fixtures_dir / "sdc_flattened_leaf"
+    sv = (src / "leaf.sv").read_text()
+    if start_with_n:
+        sv = sv.replace("  logic m;\n", "  logic m, n;\n  assign n = m;\n", 1)
+    (tmp_path / "leaf.sv").write_text(sv)
+    (tmp_path / "c.sdc").write_text((src / "leaf.sdc").read_text())
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    (tmp_path / "leaf.sv").write_text(sv)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    flat = {r["name"] for r in payload.get("unmatched_names", []) if "flattened" in r}
+    expected = {"u_x_y_z/q_reg/D"}
+    if ambiguous:
+        expected |= {"u_x_y_z/n", "u_x_y_z/n_reg"}
+    assert flat == expected
+
+
 # -- #373.1: globs inside flattened get_cells steps --------------------------
 
 

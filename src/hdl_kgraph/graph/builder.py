@@ -79,7 +79,7 @@ import fnmatch
 import os
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
@@ -385,6 +385,10 @@ def _glob_literal_suffix(token: str) -> str:
 #: for an instance whose elements the path names all).
 _Select = tuple[str, str, tuple[tuple[int, int], ...], tuple[tuple[int, ...], ...] | None]
 _Selects = tuple["_Select | None", ...]
+#: An instance chain a cell path names: ``(instance, via, selects)``.
+_Chain = tuple[str, tuple[str, ...], _Selects]
+#: Whether an SDC object's leaf exists under some of the instance chains (#397).
+_Binds = Callable[[list[_Chain]], bool]
 
 
 def _element_select(
@@ -1252,7 +1256,8 @@ class _Linker:
         ):
             return False  # an instance (or an instance array's element) of that name
         leaf = net.rsplit("/", 1)[-1]
-        if self._resolve_register_path(ref, query, leaf, sep=sep):
+        by_path = self._resolve_register_path(ref, query, leaf, sep=sep)
+        if by_path:
             return not (_is_glob(leaf) and query == "cells")
         glob = _is_glob(leaf)
         if glob:
@@ -1270,9 +1275,10 @@ class _Linker:
         has_non_slash_path = len(parts) > (1 if query == "cells" else 2) and (
             (sep != "/" and sep in ref.target_name) or ":" in ref.target_name
         )
-        if has_non_slash_path:
+        if has_non_slash_path or by_path is None:
             # A hierarchical path using a non-`/` separator failed to match any
-            # instance chain; never fall back to bare-leaf edges without `via`.
+            # instance chain, or a flattened one names no single register
+            # (#397); never fall back to bare-leaf edges without `via`.
             return not (glob and query == "cells")
         if len(candidates) == 1:
             confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
@@ -1423,7 +1429,7 @@ class _Linker:
 
     def _resolve_register_path(
         self, ref: UnresolvedRef, query: str, leaf: str, sep: str = "/"
-    ) -> bool:
+    ) -> bool | None:
         """Resolve a register name whose instance path only #343's reading
         of a ``get_cells`` path matches (#350): one with an indexed step
         (``u_arr[1]/q_reg``, ``u_arr[*]/q_reg``), a generate scope
@@ -1436,7 +1442,10 @@ class _Linker:
         iterations of a loop, as an instance object's edge does. False
         (nothing emitted) for a plain instance path, read by name as before
         (#316), and when no chain or signal matches, so the object is read
-        and warned about as before."""
+        and warned about as before. ``None`` (nothing emitted) for a
+        flattened instance path under none or several of whose readings
+        the register exists (#397): it names no register, so it is not
+        read again by its leaf name."""
         parts = split_sdc_path(ref.target_name, sep)
         cell_part = parts[-1 if query == "cells" else -2]
         raw_parts = parts[: -1 if query == "cells" else -2]
@@ -1459,19 +1468,22 @@ class _Linker:
             and all(self._instances_named(name) for name, _selects in steps)
         ):
             return False  # a plain instance path: matched by name (#316)
-        found = self._path_chains(steps) if len(steps) > 1 or steps[0][1] or non_slash else []
-        if not found:  # a flattened name (#351), warned about as the object (#392)
-            found = self._flat_chains(ref, inst_path, ref.target_name[len(inst_path) :])
-        if not found:
-            return False
-        if _is_glob(leaf):
-            signals = self._glob_targets(_SIGNAL_KINDS, leaf)
-        else:
-            signals = [t for kind in _SIGNAL_KINDS for t in self.definitions.get((kind, leaf), ())]
+        signals = self._leaf_signals(_SIGNAL_KINDS, leaf)
         match = register_cell(cell_part)
         assert match is not None  # register_net read it
         if match["dc"]:
             signals = [t for t in signals if _is_vector(self.node_obj[t].attrs)]
+        found = self._path_chains(steps) if len(steps) > 1 or steps[0][1] or non_slash else []
+        if not found:  # a flattened name (#351), warned about as the object (#392)
+            found, tried = self._flat_lookup(
+                ref,
+                inst_path,
+                ref.target_name[len(inst_path) :],
+                lambda chains: bool(self._bind_register_chains(chains, signals)),
+            )
+            if not found:
+                # No reading holds the register, or several do (#397).
+                return None if tried else False
         pairs = self._bind_register_chains(found, signals)
         if not pairs:
             return False
@@ -2233,13 +2245,24 @@ class _Linker:
         return by_spelling, step_entries[:MAX_CELL_PATHS]
 
     def _flat_glob_chains(
-        self, ref: UnresolvedRef, path: str, suffix: str = ""
-    ) -> list[tuple[str, tuple[str, ...], _Selects]]:
+        self,
+        ref: UnresolvedRef,
+        path: str,
+        suffix: str = "",
+        binds: _Binds | None = None,
+    ) -> tuple[list[_Chain], bool]:
         """Resolve a flattened ``get_cells`` *path* containing at least one
-        glob token (#373); *suffix* as :meth:`_flat_chains` takes it."""
+        glob token (#373); *suffix*, *binds* and the result as
+        :meth:`_flat_lookup` takes and gives them."""
         tokens = path.split("/")
         if len(tokens) == 1:
             by_spelling, step_entries = self._flat_glob_token_matches(tokens[0])
+            tried = bool(by_spelling or step_entries)
+            if binds is not None:  # only the readings that hold the object (#397)
+                by_spelling = {
+                    spelling: {e for e in entries if binds([(e[0], e[1], ())])}
+                    for spelling, entries in by_spelling.items()
+                }
             colliding = [
                 entries
                 for entries in by_spelling.values()
@@ -2248,23 +2271,23 @@ class _Linker:
             if colliding:
                 paths = sorted({disp for entries in colliding for _i, _v, disp in entries})
                 self._record_flat_object(ref, path, suffix, paths)
-                return []
-            out: list[tuple[str, tuple[str, ...], _Selects]] = []
-            seen: set[tuple[str, tuple[str, ...], _Selects]] = set()
+                return [], True
+            out: list[_Chain] = []
+            seen: set[_Chain] = set()
             for _rep, steps in step_entries:
                 for ch in self._path_chains(steps):
-                    if ch not in seen:
+                    if ch not in seen and (binds is None or binds([ch])):
                         seen.add(ch)
                         out.append(ch)
                         if len(out) >= MAX_CELL_PATHS:
-                            return out
-            return out
+                            return out, tried
+            return out, tried
 
         # Multi-step `/` path where at least one step is a flattened glob.
         readings: list[tuple[str, list[tuple[str, str]]]] = [("", [])]
         for token in tokens:
             if not token:
-                return []
+                return [], False
             if _is_glob(token) and _FLAT_GLOB_TOKEN_RE.fullmatch(token):
                 _by_sp, opts = self._flat_glob_token_matches(token)
             elif _FLAT_TOKEN_RE.fullmatch(token):
@@ -2274,15 +2297,17 @@ class _Linker:
             readings = [
                 (f"{rp}/{op}" if rp else op, [*rs, *os]) for rp, rs in readings for op, os in opts
             ][:MAX_CELL_PATHS]
-        by_flat: dict[str, dict[frozenset[tuple[str, tuple[str, ...], _Selects]], str]] = (
-            defaultdict(dict)
-        )
+        by_flat: dict[str, dict[frozenset[_Chain], str]] = defaultdict(dict)
         out = []
         seen = set()
+        tried = False
         for flat_key, steps in readings:
             chains = self._path_chains(steps)
             if not chains:
                 continue
+            tried = True
+            if binds is not None and not binds(chains):
+                continue  # the object is not under this reading (#397)
             disp = "/".join(n + sel for n, sel in steps)
             by_flat[flat_key].setdefault(frozenset(chains), disp)
             for ch in chains:
@@ -2293,35 +2318,53 @@ class _Linker:
         if colliding_multi:
             paths = sorted({disp for d in colliding_multi for disp in d.values()})
             self._record_flat_object(ref, path, suffix, paths)
-            return []
-        return out[:MAX_CELL_PATHS]
+            return [], True
+        return out[:MAX_CELL_PATHS], tried
 
-    def _flat_chains(
-        self, ref: UnresolvedRef, path: str, suffix: str = ""
-    ) -> list[tuple[str, tuple[str, ...], _Selects]]:
+    def _flat_chains(self, ref: UnresolvedRef, path: str) -> list[_Chain]:
         """The instance chains (:meth:`_path_chains`) the ``get_cells`` name
         *path* names when read as a flattened netlist name (#351, #373), when
         exactly one reading (:meth:`_flat_readings`) names any. A name more
         than one reading matches names none of them, with a warning listing
-        the readings; ``[]`` then, and when none matches. *path* is the
-        instance prefix of a net, pin or register object when *suffix* (the
-        rest of the object, from its separator on: ``/n``, ``/q_reg/D``) is
-        given; the warning and ``flat_ambiguous`` then name the whole object
-        and its readings (#392)."""
+        the readings; ``[]`` then, and when none matches."""
+        return self._flat_lookup(ref, path)[0]
+
+    def _flat_lookup(
+        self,
+        ref: UnresolvedRef,
+        path: str,
+        suffix: str = "",
+        binds: _Binds | None = None,
+    ) -> tuple[list[_Chain], bool]:
+        """:meth:`_flat_chains` for *path*, and whether any reading names an
+        instance chain at all. *path* is the instance prefix of a net, pin
+        or register object when *suffix* (the rest of the object, from its
+        separator on: ``/n``, ``/q_reg/D``) is given; the warning and
+        ``flat_ambiguous`` then name the whole object and its readings
+        (#392). With *binds* (true for chains under which the object's net,
+        pin, port or register exists), only those readings count (#397):
+        exactly one is the object's, none names no object (no warning), and
+        several are listed as the object's readings."""
         if any(_is_glob(t) and _FLAT_GLOB_TOKEN_RE.fullmatch(t) for t in path.split("/")):
-            return self._flat_glob_chains(ref, path, suffix)
-        matched: dict[frozenset[tuple[str, tuple[str, ...], _Selects]], list[tuple[str, str]]] = {}
-        found: list[tuple[str, tuple[str, ...], _Selects]] = []
+            return self._flat_glob_chains(ref, path, suffix, binds)
+        matched: dict[frozenset[_Chain], list[tuple[str, str]]] = {}
+        found: list[_Chain] = []
+        tried = False
         for steps in self._flat_readings(path):
             chains = self._path_chains(steps)
-            if chains and frozenset(chains) not in matched:
+            if not chains:
+                continue
+            tried = True
+            if binds is not None and not binds(chains):
+                continue  # the object is not under this reading (#397)
+            if frozenset(chains) not in matched:
                 matched[frozenset(chains)] = steps
                 found = chains
         if len(matched) <= 1:
-            return found
+            return found, tried
         paths = sorted("/".join(n + sel for n, sel in steps) for steps in matched.values())
         self._record_flat_object(ref, path, suffix, paths)
-        return []
+        return [], True
 
     def _record_flat_object(
         self, ref: UnresolvedRef, path: str, suffix: str, paths: list[str]
@@ -2410,18 +2453,32 @@ class _Linker:
             and all(self._instances_named(name) for name, _selects in steps)
         ):
             return False  # a plain instance path: matched by its leaf (#222)
+        leaf = _pin_leaf(leaf_raw)
         found = self._path_chains(steps) if len(steps) > 1 or indexed else []
         if not found:  # a flattened name (#351), warned about as the object (#392)
-            found = self._flat_chains(ref, inst_path, ref.target_name[len(inst_path) :])
-        if not found:
-            return indexed
-        leaf = _pin_leaf(leaf_raw)
+            signals = self._leaf_signals(kinds, leaf)
+            found, tried = self._flat_lookup(
+                ref,
+                inst_path,
+                ref.target_name[len(inst_path) :],
+                lambda chains: bool(self._bind_register_chains(chains, signals)),
+            )
+            if not found:
+                # No reading holds the object, or several do: it names no
+                # net, so it is not read again by its leaf name (#397).
+                return indexed or tried
         # A step's index is not a glob, a ``*`` element is, as Quartus
         # ``u:1`` / ``u:*`` read (#373).
         glob = _is_glob(leaf) or any(
             _is_glob(name) or "*" in selects or "?" in selects for name, selects in steps
         )
         return self._emit_net_pairs(ref, kinds, found, leaf, glob) or indexed
+
+    def _leaf_signals(self, kinds: tuple[NodeKind, ...], leaf: str) -> list[str]:
+        """The nets of *kinds* named *leaf* (a glob matches), anywhere."""
+        if _is_glob(leaf):
+            return self._glob_targets(kinds, leaf)
+        return [t for kind in kinds for t in self.definitions.get((kind, leaf), ())]
 
     def _emit_net_pairs(
         self,
@@ -2437,11 +2494,7 @@ class _Linker:
         that instance and ``element`` / ``selects`` when the path names only
         some elements (#373, #387, #388); *glob* when the path is a glob,
         for the confidence. False when none binds."""
-        if _is_glob(leaf):
-            signals = self._glob_targets(kinds, leaf)
-        else:
-            signals = [t for kind in kinds for t in self.definitions.get((kind, leaf), ())]
-        pairs = self._bind_register_chains(found, signals)
+        pairs = self._bind_register_chains(found, self._leaf_signals(kinds, leaf))
         if not pairs:
             return False
         confidence = (

@@ -11,6 +11,22 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `get_nets` / `get_pins` / register object under a flattened
+  instance prefix was refused as ambiguous when only one reading of the
+  prefix holds it (#397).** The readings were counted by the instance
+  prefix alone. With `u_x/y_z` holding `n` and `u_x_y/z` not,
+  `set_false_path -through [get_nets u_x_y_z/n]` (and `get_pins
+  u_x_y_z/n_reg/Q`, `get_cells u_x_y_z/n_reg`, `get_pins u_x_y_z/e`,
+  `set_case_analysis`, `create_clock`, the glob `u_x_?_z/n`) warned
+  `reads as 2 flattened paths` and waived nothing; it now names
+  `u_x/y_z`'s object through that chain (`via`), with no warning, and
+  waives (ties, clocks) only it. `u_x_y_z/nosuch` now gets the plain
+  `matches no net`, with no `flattened` hint, and an object under several
+  readings lists only those that hold it. An object refused this way no
+  longer gets CONSTRAINS edges to every net of its bare leaf name (no
+  analysis waived anything by them). The #351 real-name rule and objects
+  under both readings are unchanged. NetworkX and SQL; no schema or
+  payload change.
 - **The flattened-ambiguity warning for a `get_nets` / `get_pins` /
   register object named the wrong query and only the instance prefix,
   and lost the `query cdc` hint (#392).** With `u_x/y_z` and `u_x_y/z` in

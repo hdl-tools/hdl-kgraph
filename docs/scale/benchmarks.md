@@ -3010,6 +3010,22 @@ Per task, median of 4 repetitions:
   tokens): the change touches only the warning and hint of an ambiguous
   name.
 
+  **Flattened objects count only the readings that hold them (#397).**
+  Same build and benchmark, "main" a83a4b3 (#392 merged), run again
+  here. The sky130 SDC names no object under a flattened prefix with
+  several readings, so all four `clock_domains` payloads (no SDC and
+  sky130 SDC; no defines and `-D SYNTHESIS`) are byte-identical to
+  main's (`cmp`), and so are the node and edge counts: 1 191 / 312 · 771
+  / 212 suspects / unsynchronized without the SDC, 463 / 288 · 295 / 196
+  with it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84;
+  `cdc_suppressed_count` 728 · 476 with the SDC; `rdc_count` 15 · 15 (34
+  suppressed with the SDC); `unmatched_name_count` 3 · 3 with the SDC;
+  clock-domains row 19 496 · 18 649 graph tokens without the SDC, 30 563
+  · 29 501 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as
+  on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
