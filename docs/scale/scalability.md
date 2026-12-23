@@ -129,7 +129,7 @@ decode — is now bounded.
 indexes (`idx_nodes_kind_name`/`idx_edges_*`), `_gc_orphan_stubs` runs over just
 the stub neighbourhood, the result is written as the existing scoped delta
 (`_apply_delta_scoped`), and the whole-design summaries + report counts are read
-back from the DB (M12.5 SQL scans). It is **byte-identical** to a full `build` —
+back from the DB (M12.5 SQL scans; skipped when no row changed, #454). It is **byte-identical** to a full `build` —
 `tests/test_incremental_equivalence.py` is parametrized over both link paths
 (in-memory and bounded), including the randomized fuzz. On the real RV32I SoC a
 single-file edit re-resolves ~1.9 k rows vs a 14 k-row full load; `hdl-kgraph

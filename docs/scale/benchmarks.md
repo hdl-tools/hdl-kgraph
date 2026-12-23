@@ -70,18 +70,56 @@ summaries (above) then raised the current budget to < 1.8 s, and
 
 ### Where the update time goes
 
-An incremental `update` re-parses only the dirty files, but by design it
-re-runs the global pass-2 link and rewrites the database transactionally
-(correct by construction — no surgical node/edge deletion). The remaining
-cost is therefore roughly:
+On the default (bounded) path an `update` costs:
 
-1. re-hash every file to detect changes (one `discover` pass),
-2. decode the stored pass-1 IR JSON for every clean unit,
-3. global pass-2 link (`build_graph`),
-4. transactional full rewrite of `graph.db`.
+1. re-hash every file to detect changes (one `discover` pass);
+2. replay the macros of the clean units and parse the dirty ones;
+3. re-link the dirty closure from SQLite, and write the rows it changes;
+4. **refresh what is computed from the whole design**: the `TEST_COVERS`
+   edges, the SDC `create_clock` evidence, and the stored summaries
+   (clocks / CDC / RDC, subsystems, power, protocols, UVM).
 
-The change-detection prelude loads only the file-hash table and the
-include/macro dependency subgraph from SQLite, never the full graph.
+Steps 1 to 3 follow the number of files and the size of the edit. Step 4
+does not: it reads the whole design however small the edit is, and it grows
+with clocking, SDC and hierarchy, not with the file count. The < 1.8 s budget
+above is for the synthetic 2000-file corpus, which has no clocks. A real SoC
+with a quarter of its files takes several times as long (below).
+
+`--no-bounded-link`, VHDL and `--enrich` re-link more than the dirty closure,
+with the prior graph or every stored unit in memory, and compute the summaries
+from that graph.
+
+#### Real SoC: the summary refresh (#454)
+
+claude_verilog_test@4f243795 without `pnr/`, `micro_p/`, `sim/` and
+`slpp_all/`: 435 files, 12,046 nodes, 31,427 edges; with the SoC's SDC
+(`sky130_soc.sdc`) 436 files, 12,095 nodes, 31,900 edges. `run_update` after an
+edit of `rtl/npu/npu_weight_mem.sv`, three runs each, the two versions in turn,
+on a shared 4-core machine (compare the columns, not the exact seconds):
+
+| edit | SDC | before | after |
+|---|---|---|---|
+| a comment at the end of the file | no | 7.5–7.9 s | **0.6–0.8 s** |
+| a comment at the end of the file | yes | 9.2–10.0 s | **0.7–1.2 s** |
+| a new register | no | 6.9–9.1 s | 6.5–7.8 s |
+| a new register | yes | 8.3–8.8 s | 7.6–8.2 s |
+
+- **An edit that changes no `nodes` or `edges` row keeps the summaries.** A
+  comment, white space or a constant the graph does not record skips step 4.
+  An edit that moves a line is not one of those: the summaries list line
+  numbers.
+- **The refresh scans the design once.** The clock view, and the binding,
+  copy, gate and select scans under it, were built again for each summary
+  that reads them. The clock, RDC and subsystem summaries now share them, so
+  an edit that changes logic pays for three alias views and not four, and for
+  the binding scan once and not four times. That is about 1 s of the
+  subsystem summary; as the table shows, not much more than the noise.
+- What remains is the CDC and RDC analysis itself (`clock_summary_sql`, 4
+  to 6 s of an update that changes logic).
+
+`bench_incremental.py` adds an assign to one leaf, so the time it checks
+against the budget includes the refresh, and then times a comment-only edit:
+1.2–1.6 s and 0.4–0.5 s in three runs.
 
 ### Escape hatch if a larger design misses the target
 

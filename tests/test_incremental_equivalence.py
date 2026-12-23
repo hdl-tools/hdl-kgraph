@@ -10,10 +10,12 @@ reuses the prior graph.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import random
 import shutil
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,7 @@ from typing import Any
 import pytest
 
 from hdl_kgraph.config import BuildOptions
+from hdl_kgraph.graph.summary import BUILDERS
 from hdl_kgraph.pipeline import default_db_path, run_build, run_update
 from hdl_kgraph.schema import EdgeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
@@ -85,6 +88,7 @@ def _assert_incremental_matches_full(root: Path, label: str = "") -> None:
     _update(root)
     inc_nodes, inc_edges = _signature(_graph(root))
     inc_subsystems = _subsystems(root)
+    inc_summaries = _summaries(root)
     run_build(root)
     full_nodes, full_edges = _signature(_graph(root))
     assert inc_nodes == full_nodes, f"node mismatch after {label}"
@@ -92,10 +96,17 @@ def _assert_incremental_matches_full(root: Path, label: str = "") -> None:
     # #171: the derived subsystem summary (refreshed out-of-core on the bounded
     # path, from the in-memory graph otherwise) must match a full build too.
     assert inc_subsystems == _subsystems(root), f"subsystems mismatch after {label}"
+    # #454: `update` may keep the stored summaries; none may be stale.
+    assert inc_summaries == _summaries(root), f"summary mismatch after {label}"
 
 
 def _subsystems(root: Path) -> str | None:
     return SqliteStore(default_db_path(root)).load_summary("subsystems")
+
+
+def _summaries(root: Path) -> dict[str, str | None]:
+    store = SqliteStore(default_db_path(root))
+    return {name: store.load_summary(name) for name in BUILDERS}
 
 
 # -- edit-shape matrix --------------------------------------------------------
@@ -8182,3 +8193,125 @@ def test_v10_database_rebuilds_once_on_update(tmp_path: Path, fixtures_dir: Path
     assert report.full_rebuild_reason is not None
     _hp_add(root, "guarded_late.sv")
     assert run_update(root).full_rebuild_reason is None
+
+
+# -- #454: an update that changes no row keeps the design-wide summaries --------
+# `tests/test_update_summary_refresh.py` counts what runs; here every table must
+# be what a build stores, whether the refresh ran or not.
+
+
+def _tables(root: Path) -> dict[str, list[tuple[Any, ...]]]:
+    """Every table as sorted rows, but for the time and the timings of the run."""
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        names = [n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        return {
+            name: sorted(
+                (
+                    row
+                    for row in conn.execute(f"SELECT * FROM {name}")
+                    if name != "meta" or row[0] not in ("built_at", "build_stats")
+                ),
+                key=repr,
+            )
+            for name in names
+        }
+
+
+def _refresh_clock(p: Path) -> None:
+    _replace(p, "top.sv", "`CAP_CLK", "clk_a")
+
+
+#: ``(file, old, new)``, whether the summaries are kept, and the settings after.
+_REFRESH_EDITS: dict[str, tuple[Callable[[Path], None], bool, dict[str, Any]]] = {
+    "comment": (lambda p: _replace(p, "top.sv", "// the capture side", "// c"), True, {}),
+    "sdc-comment": (lambda p: _replace(p, "c.sdc", "# the launch clock", "# c"), True, {}),
+    "header-comment": (lambda p: _replace(p, "clk_def.svh", "// the", "// a"), True, {}),
+    "moved-lines": (lambda p: _replace(p, "top.sv", "// the capture side", "\n"), False, {}),
+    "clock": (_refresh_clock, False, {}),
+    "sdc": (lambda p: _replace(p, "c.sdc", "[get_ports clk_a]", "[get_ports d]"), False, {}),
+    "sdc-false-path": (
+        lambda p: _replace(
+            p,
+            "c.sdc",
+            "[get_ports clk_a]\n",
+            "[get_ports clk_a]\ncreate_clock -name b -period 7 [get_ports clk_b]\n"
+            "set_false_path -from [get_clocks a] -to [get_clocks b]\n",
+        ),
+        False,
+        {},
+    ),
+    "sdc-removed": (lambda p: (p / "c.sdc").unlink(), False, {}),
+    "cdc-static": (lambda p: None, False, {"static": ["launch_q"]}),
+    "cdc-same-clock": (lambda p: None, False, {"same_clock": [["clk_a", "clk_b"]]}),
+    "cdc-async-groups": (lambda p: None, False, {"async_groups": "all"}),
+    "cdc-and-comment": (
+        lambda p: _replace(p, "top.sv", "// the capture side", "// c"),
+        False,
+        {"same_clock": [["clk_a", "clk_b"]]},
+    ),
+    "header": (lambda p: _replace(p, "clk_def.svh", "clk_b", "clk_a"), False, {}),
+    "file-added": (_edit_unrelated, False, {}),
+    "file-removed": (lambda p: (p / "tb.sv").unlink(), False, {}),
+}
+
+
+@pytest.mark.parametrize("name", list(_REFRESH_EDITS))
+def test_update_matches_build_whether_or_not_it_keeps_the_summaries(
+    tmp_path: Path, fixtures_dir: Path, name: str
+) -> None:
+    edit, kept, settings = _REFRESH_EDITS[name]
+    root = tmp_path / "src"
+    shutil.copytree(fixtures_dir / "update_refresh", root)
+    run_build(root)
+    original = _tables(root)
+    sources = {f.name: f.read_text() for f in root.iterdir() if f.is_file()}
+
+    def check(options: dict[str, Any], kept: bool, label: str) -> None:
+        report = run_update(root, options=BuildOptions(bounded_link=_BOUNDED_LINK, **options))
+        assert report.full_rebuild_reason is None
+        assert report.build is not None and report.build.summaries_kept is kept, label
+        updated = _tables(root)
+        run_build(root, options=BuildOptions(**options))
+        assert updated == _tables(root), label
+
+    edit(root)
+    check(settings, kept, name)
+    # A second update starts from what the first one kept or recomputed.
+    _refresh_clock(root) if name != "clock" else _touch_comment(root)
+    check(settings, name == "clock", f"{name}, then another edit")
+    # The edits reverted, the settings with them.
+    for f in root.iterdir():
+        if f.is_file() and f.name not in sources:
+            f.unlink()
+    for file, text in sources.items():
+        (root / file).write_text(text)
+    check({}, False, f"{name}, reverted")
+    assert _tables(root) == original
+    if name in ("clock", "header", "cdc-same-clock", "cdc-and-comment"):
+        # Not vacuous: the edit moves the crossing the summary lists.
+        edit(root)
+        run_build(root, options=BuildOptions(**settings))
+        assert _tables(root)["summaries"] != original["summaries"]
+
+
+def test_updates_in_a_row_match_a_build(tmp_path: Path, fixtures_dir: Path) -> None:
+    """No build in between: a kept summary is the last one an update stored."""
+    root = tmp_path / "src"
+    shutil.copytree(fixtures_dir / "update_refresh", root)
+    run_build(root)
+    kept = []
+    for old, new in (
+        ("// the capture side", "// c"),
+        ("`CAP_CLK", "clk_a"),
+        ("// c", "// d"),
+        ("clk_a or negedge", "clk_b or negedge"),
+        ("// d", "// e"),
+    ):
+        _replace(root, "top.sv", old, new)
+        report = _update_report(root)
+        assert report.build is not None
+        kept.append(report.build.summaries_kept)
+    assert kept == [True, False, True, False, True]
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)

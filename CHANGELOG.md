@@ -70,6 +70,22 @@ the major version, and schema changes ship with a migration.
   register pins (`u/q_reg/D`) and names that match nothing read as
   before. No schema or IR change.
 
+- **`update` keeps the design-wide summaries when an edit changes nothing they
+  read (#454).** Recomputing the clock / CDC / RDC, subsystem, power, protocol
+  and UVM summaries was about 80% of a one-file `update` on a real SoC, however
+  small the edit. Now an edit that changes no stored node or edge (a comment,
+  white space) keeps them, with the derived `TEST_COVERS` edges and the SDC
+  `create_clock` evidence: about 8 s becomes about 0.7 s on a 435-file SoC. An
+  edit that moves a line, a change of the SDC, `[build].top` or a `[cdc]`
+  setting, another version of the tool and a migration all recompute them, and
+  an unfinished earlier update rebuilds as before. A recompute now builds the
+  clock view and its scans once instead of once per summary, which saves about
+  1 s of the 7 to 9 s an edit that changes logic takes there. The meta key
+  `summary_inputs` is new; no schema bump, and the first `update` of an older
+  database recomputes as before. An interrupted `update` for a `[cdc]` change
+  alone could leave the summaries of one setting in a database called up to
+  date with the other; the next `update` now recomputes them or rebuilds.
+
 - **`clock_domains` instance paths name each copy's generate scope
   (#393); a payload label change.** An instance inside an `if` / `case`
   generate block or an unnamed generate loop was labelled by its
