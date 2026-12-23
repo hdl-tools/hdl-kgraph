@@ -14,6 +14,9 @@ simulators carry ``+define+`` and earlier-file defines forward.
   code or other directives: such a line is read as segments in order (#422,
   #432). So are the directives in a macro's text: a use whose expansion holds
   one is read as if the text stood in place of the use (#433).
+* A condition is a macro name or IEEE 1800-2023's parenthesised expression
+  over them (:func:`_read_condition`, #453), which may span lines. One that
+  cannot be read counts as false and warns; its text never becomes code.
 * One comment state runs through each file (:func:`_scan_lines`), in skipped
   branches too: nothing inside a ``/* */`` comment is a directive or a macro
   use, whichever line opened it (#434). A comment does not cross the end of
@@ -26,8 +29,10 @@ simulators carry ``+define+`` and earlier-file defines forward.
   branch of a conditional on an *undefined* name is emitted; the branch
   normal evaluation would select keeps full confidence while the alternative
   branches are stamped ``ambiguous`` (consumers emit them at
-  ``CONFIDENCE_AMBIGUOUS``). The asymmetry keeps ``\\`ifndef`` include
-  guards and default-``\\`define`` fallbacks at full confidence.
+  ``CONFIDENCE_AMBIGUOUS``). For an expression, "undefined" means that its
+  value depends on a name that is (:func:`_evaluate`). The asymmetry keeps
+  ``\\`ifndef`` include guards and default-``\\`define`` fallbacks at full
+  confidence.
 * :class:`PreprocEmitter` converts the recorded events into MACRO /
   INCLUDE_FILE / FILE nodes and DEFINES_MACRO / USES_MACRO / INCLUDES edges,
   deduplicated across compilation units that share headers.
@@ -43,7 +48,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, NamedTuple
@@ -78,12 +83,34 @@ _STANDARD_DIRECTIVES = frozenset(
 )
 
 _CONDITIONAL_DIRECTIVES = frozenset({"ifdef", "ifndef", "elsif", "else", "endif"})
+#: The conditional directives that take a condition.
+_TESTING_DIRECTIVES = frozenset({"ifdef", "ifndef", "elsif"})
 _PREPROC_DIRECTIVES = _CONDITIONAL_DIRECTIVES | {"define", "undef", "include"}
 
 _DIRECTIVE_RE = re.compile(r"^\s*`(\w+)")
 _NAME_RE = re.compile(r"\w+")
 #: The macro name after an `ifdef / `ifndef / `elsif / `undef (#422).
 _ARG_NAME_RE = re.compile(r"[ \t]*(\w+)")
+#: One token of a conditional's expression (#453): a blank (also a comment, or
+#: a backslash at the end of a line), a macro name, an operator or parenthesis,
+#: what cannot stand in one and so ends it, or anything else.
+_EXPR_TOKEN_RE = re.compile(
+    r"(?P<blank>\s+|/\*.*?(?:\*/|\Z)|//[^\n]*|\\[ \t]*\n)"
+    r"|(?P<name>[A-Za-z_]\w*)|(?P<op>&&|\|\||<->|->|[!()])"
+    r"|(?P<end>;|`(?:" + "|".join(sorted(_PREPROC_DIRECTIVES)) + r")\b)"
+    r'|"(?:[^"\\\n]|\\.)*"?|\\\S+|`?\w+|.',
+    re.DOTALL,
+)
+#: The rest of a line, up to a ``//`` comment or a preprocessor directive.
+_EXPR_REST_RE = re.compile(
+    r'(?:/\*.*?(?:\*/|\Z)|"(?:[^"\\\n]|\\.)*"?|(?!//|`(?:'
+    + "|".join(sorted(_PREPROC_DIRECTIVES))
+    + r")\b)[^\n])*",
+    re.DOTALL,
+)
+#: How tight each operator binds (IEEE 1800-2023 Table 11-2); ``->`` and
+#: ``<->`` associate to the right, ``&&`` and ``||`` to the left.
+_EXPR_PRECEDENCE = {"(": 0, "->": 1, "<->": 1, "||": 2, "&&": 3, "!": 4}
 #: The path after an `include: "file", <file> or a `MACRO (#422); see
 #: :func:`_include_token` for the macro's arguments.
 _INCLUDE_TOKEN_RE = re.compile(r'[ \t]*(?:"[^"]*"|<[^>]*>|(?P<macro>`\w+))')
@@ -201,7 +228,8 @@ class PreprocessedFile:
     prior_macros: list[tuple[str, MacroDef | None]] = field(default_factory=list)
     #: #446: the macro state this unit read but did not set itself, so an
     #: earlier unit set it (or left it unset). ``tested``: name -> defined, per
-    #: `` `ifdef`` / `` `ifndef`` / `` `elsif`` (an include guard among them);
+    #: `` `ifdef`` / `` `ifndef`` / `` `elsif`` (an include guard among them),
+    #: every name of an expression whatever the others decide (#453);
     #: ``expanded``: name -> :func:`macro_signature` (None: undefined), per use.
     #: ``update`` re-parses a stored unit whose recorded state no longer holds.
     macro_tests: dict[str, bool] = field(default_factory=dict)
@@ -304,10 +332,11 @@ class _Frame:
     selected: bool  # current branch is the one normal evaluation picks
     ever_selected: bool
     ambiguous: bool  # both-branches chain: non-selected branches still emit
+    never: bool = False  # current branch: an `elsif known to be false (#453)
     # #408: where the chain starts, and the current branch's directive/line
     file: str = ""
     line: int = 0
-    directive: str = ""  # "`ifdef NAME" / "`ifndef NAME"
+    directive: str = ""  # "`ifdef NAME" / "`ifndef (A && B)"
     branch: str = ""  # "" for the first branch, else "`elsif NAME" / "`else"
     branch_line: int = 0
     # closer keyword -> openers minus closers seen in the current branch
@@ -386,6 +415,8 @@ class Preprocessor:
         # output (a directive's, or a skipped one): neither is the rest of it.
         hidden = False
         while i < len(lines):
+            if scans[i].words:
+                _join_condition(lines, scans, i)
             raw, scan = lines[i], scans[i]
             carried = scan.before
             if hidden:
@@ -547,10 +578,8 @@ class Preprocessor:
             if name in _CONDITIONAL_DIRECTIVES:
                 code(start)
                 arg = ""
-                if name in ("ifdef", "ifndef", "elsif"):
-                    found = _ARG_NAME_RE.match(raw, _blank_end(raw, end))
-                    if found is not None:
-                        arg, end = found.group(1), found.end()
+                if name in _TESTING_DIRECTIVES:
+                    arg, end = _condition_token(raw, end)
                 self._handle_conditional(name, arg, relpath, line)
             elif name == "undef":
                 code(start)
@@ -713,7 +742,7 @@ class Preprocessor:
         )
 
     def _emitting(self) -> bool:
-        return all(not f.dead and (f.selected or f.ambiguous) for f in self._cond)
+        return all(not f.dead and (f.selected or (f.ambiguous and not f.never)) for f in self._cond)
 
     def _ambiguous(self) -> bool:
         return any(f.ambiguous and not f.selected for f in self._cond if not f.dead)
@@ -761,24 +790,18 @@ class Preprocessor:
 
     def _handle_conditional(self, name: str, arg: str, relpath: str, line: int) -> None:
         if name in ("ifdef", "ifndef"):
-            tested = _NAME_RE.search(arg)
-            if tested is None:
-                self._pp.warnings.append(f"{relpath}:{line}: `{name} without a macro name")
-            defined = tested is not None and self.macros.defined(tested.group(0))
             dead = not self._emitting()
-            if tested is not None and not dead:
-                self._note_test(tested.group(0), defined)
-            selected = defined if name == "ifdef" else not defined
-            ambiguous = self.branch_mode == "both" and not defined and not dead
+            true, decided, directive = self._test(name, arg, relpath, line, dead)
+            selected = true if name == "ifdef" else not true
             self._cond.append(
                 _Frame(
                     dead=dead,
                     selected=selected,
                     ever_selected=selected,
-                    ambiguous=ambiguous,
+                    ambiguous=self.branch_mode == "both" and not decided and not dead,
                     file=relpath,
                     line=line,
-                    directive=f"`{name} {tested.group(0) if tested is not None else ''}".rstrip(),
+                    directive=directive,
                     branch_line=line,
                 )
             )
@@ -790,21 +813,65 @@ class Preprocessor:
         if frame.units:
             self._end_branch(frame)
         if name == "elsif":
-            tested = _NAME_RE.search(arg)
-            defined = tested is not None and self.macros.defined(tested.group(0))
-            if tested is not None and not frame.dead:
-                self._note_test(tested.group(0), defined)
-            frame.selected = not frame.ever_selected and defined
+            true, decided, frame.branch = self._test(name, arg, relpath, line, frame.dead)
+            frame.selected = not frame.ever_selected and true
             frame.ever_selected |= frame.selected
-            frame.ambiguous |= self.branch_mode == "both" and not defined and not frame.dead
-            frame.branch = f"`elsif {tested.group(0) if tested is not None else ''}".rstrip()
+            frame.ambiguous |= self.branch_mode == "both" and not decided and not frame.dead
+            frame.never = decided and not true
             frame.branch_line = line
         elif name == "else":
             frame.selected = not frame.ever_selected
             frame.ever_selected = True
+            frame.never = False
             frame.branch, frame.branch_line = "`else", line
         else:  # endif
             self._cond.pop()
+
+    def _test(
+        self, name: str, arg: str, relpath: str, line: int, dead: bool
+    ) -> tuple[bool, bool, str]:
+        """Evaluate the condition *arg* of the directive *name*.
+
+        Returns whether it is true with the macros defined here, whether that
+        is decided whatever the undefined names are (a plain name is, once
+        defined), and the directive as warnings name it. Every name in it is
+        recorded as tested (#446), unless the conditional is *dead*."""
+        if not arg.startswith(("(", "!")):
+            tested = _NAME_RE.search(arg)
+            if tested is None:
+                self._pp.warnings.append(f"{relpath}:{line}: `{name} without a macro name")
+                return False, False, f"`{name}"
+            defined = self.macros.defined(tested.group(0))
+            if not dead:
+                self._note_test(tested.group(0), defined)
+            return defined, defined, f"`{name} {tested.group(0)}"
+        condition = _read_condition(arg, 0)
+        directive = f"`{name} {condition.text}"
+        if condition.problem:
+            if not dead:
+                if self.branch_mode == "both":
+                    kept = "is used, the others are kept only as alternatives"
+                    skipped = "is kept only as an alternative"
+                else:
+                    kept, skipped = "is used", "is skipped"
+                self._pp.warnings.append(
+                    f"{relpath}:{line}: {directive}: cannot read the condition "
+                    f"({condition.problem}); it counts as false, so the `{name} branch "
+                    f"{kept if name == 'ifndef' else skipped}"
+                )
+            return False, False, directive
+        known: dict[str, bool | None] = {}
+        for item in condition.postfix:
+            if item not in _EXPR_PRECEDENCE and item not in known:
+                defined = self.macros.defined(item)
+                known[item] = defined or None
+                if not dead:
+                    self._note_test(item, defined)
+        value = _evaluate(condition.postfix, known)
+        if value is not None:
+            return value, True, directive
+        now: dict[str, bool | None] = {item: bool(defined) for item, defined in known.items()}
+        return bool(_evaluate(condition.postfix, now)), False, directive
 
     def _handle_include(
         self, arg: str, path: Path, relpath: str, line: int, include_stack: tuple[Path, ...]
@@ -1121,6 +1188,166 @@ def _join_continued(raw: str, lines: Sequence[str], index: int) -> tuple[str, in
     return raw, count
 
 
+class _Condition(NamedTuple):
+    """The expression of an `` `ifdef `` / `` `ifndef `` / `` `elsif `` (#453)."""
+
+    text: str  # on one line, without comments
+    postfix: Sequence[str]  # macro names and operators, operands first
+    problem: str  # why it cannot be read, else ""
+    end: int  # where it ends
+    cut: bool  # the text ended before it did
+
+
+def _read_condition(text: str, pos: int) -> _Condition:
+    """Read the parenthesised expression at *pos* of *text* (#453).
+
+    IEEE 1800-2023 22.6: macro names, ``!``, ``&&``, ``||``, ``->``, ``<->``
+    and parentheses. It ends with the ``)`` that closes it, readable or not.
+    One that a ``;``, a preprocessor directive or the end of *text* comes
+    before ends with the line that holds the last of it that could be read,
+    so none of it is taken for code. A ``!`` without the parentheses ends
+    behind its operand. Nesting is not recursion: the input sets its depth."""
+    if text[pos] == "!":
+        at = pos
+        while (token := _EXPR_TOKEN_RE.match(text, at)) and (token["blank"] or token[0] == "!"):
+            at = token.end()
+        if token is not None and token[0] == "(":
+            at = _read_condition(text, at).end
+        elif token is not None and token["name"]:
+            at = token.end()
+        problem = "an expression must stand in parentheses"
+        return _Condition(_one_line(text[pos:at]), (), problem, at, False)
+    postfix: list[str] = []
+    pending: list[str] = []  # operators and open parentheses, innermost last
+    problem = ""
+    operand = True  # a macro name (or what may precede one) comes next
+    depth = 0
+    at = read = pos  # up to here it is scanned, and could be read
+    while (token := _EXPR_TOKEN_RE.match(text, at)) is not None and not token["end"]:
+        at = token.end()
+        word = token[0]
+        if token["blank"]:
+            continue
+        depth += (word == "(") - (word == ")")
+        if problem:
+            pass
+        elif operand and token["name"]:
+            postfix.append(word)
+            operand = False
+        elif operand and word in ("(", "!"):
+            pending.append(word)
+        elif operand:
+            problem = f"expected a macro name before {word!r}"
+        elif word == ")":
+            while pending[-1] != "(":
+                postfix.append(pending.pop())
+            pending.pop()
+        elif token["op"] and word not in ("(", "!"):
+            binds = _EXPR_PRECEDENCE[word]
+            while (top := _EXPR_PRECEDENCE[pending[-1]]) > binds or top == binds > 1:
+                postfix.append(pending.pop())
+            pending.append(word)
+            operand = True
+        else:
+            problem = f"expected an operator before {word!r}"
+        if not problem:
+            read = at
+        if depth == 0:
+            return _Condition(_one_line(text[pos:at]), postfix, problem, at, False)
+    rest = _EXPR_REST_RE.match(text, read)
+    end = rest.end() if rest is not None else read
+    problem = problem or "no ')' closes it"
+    return _Condition(_one_line(text[pos:end]), postfix, problem, end, token is None)
+
+
+def _one_line(text: str) -> str:
+    """The expression *text* on one line, without comments."""
+    return " ".join(re.sub(r"\\[ \t]*\n", " ", _strip_comments(text)).split())
+
+
+def _evaluate(postfix: Sequence[str], names: Mapping[str, bool | None]) -> bool | None:
+    """The value of a readable expression (:func:`_read_condition`) (#453).
+
+    None is a name that may or may not be defined; the result is None if it
+    depends on one: ``A || B`` is true once either is, ``A && B`` is not."""
+    stack: list[bool | None] = []
+    for item in postfix:
+        if item not in _EXPR_PRECEDENCE:
+            stack.append(names[item])
+            continue
+        right = stack.pop()
+        if item == "!":
+            stack.append(None if right is None else not right)
+            continue
+        left = stack.pop()
+        if item == "<->":
+            stack.append(None if left is None or right is None else left == right)
+            continue
+        if item == "->":  # A -> B is !A || B
+            left = None if left is None else not left
+        settles = item != "&&"  # the operand value that decides || (or &&)
+        if left is settles or right is settles:
+            stack.append(settles)
+        else:
+            stack.append(None if left is None or right is None else not settles)
+    return stack[0]
+
+
+def _condition_token(raw: str, pos: int) -> tuple[str, int]:
+    """The condition of the directive ending at *pos*, a macro name or an
+    expression (#453), and where it ends. Empty, ending at *pos*, if neither
+    follows."""
+    start = _blank_end(raw, pos)
+    if raw.startswith(("(", "!"), start):
+        end = _read_condition(raw, start).end
+        return raw[start:end], end
+    found = _ARG_NAME_RE.match(raw, start)
+    return ("", pos) if found is None else (found.group(1), found.end())
+
+
+def _join_condition(lines: list[str], scans: list[_Scan], index: int) -> None:
+    """Move an expression that goes on past ``lines[index]`` onto that line, in
+    place (#453), so that everything else reads conditions within one line.
+
+    The lines it leaves are blank up to its end: what follows it there keeps
+    its line and column. Only the last directive of a line can be open, and
+    only the lines up to the next directive are looked at."""
+    acted = [(start, name) for start, name in scans[index].words if name in _PREPROC_DIRECTIVES]
+    if not acted or acted[-1][1] not in _TESTING_DIRECTIVES:
+        return
+    if any(name == "define" for _, name in acted):
+        return  # part of the macro's text
+    line = lines[index]
+    behind = acted[-1][0] + 1 + len(acted[-1][1])
+    start = _blank_end(line, behind)
+    if line.startswith("(", start):
+        if not _read_condition(line, start).cut:
+            return
+    elif start < len(line) and not line.startswith("//", start):
+        return  # a macro name, say
+    last = index + 1
+    while last < len(lines) and not any(w in _PREPROC_DIRECTIVES for _, w in scans[last].words):
+        last += 1
+    text = "\n".join(lines[index : last + 1])
+    start = behind
+    while (blank := _EXPR_TOKEN_RE.match(text, start)) is not None and blank["blank"]:
+        start = blank.end()
+    if not text.startswith("(", start):
+        return  # no condition at all
+    condition = _read_condition(text, start)
+    stop = index + text.count("\n", 0, condition.end)
+    if stop == index:
+        return
+    column = condition.end - text.rindex("\n", 0, condition.end) - 1
+    lines[index] = f"{line[:behind]} {condition.text}"
+    lines[index + 1 : stop] = [""] * (stop - index - 1)
+    lines[stop] = " " * column + lines[stop][column:]
+    state = scans[index].before
+    for at in range(index, stop + 1):
+        scans[at] = _scan(lines[at], state)
+        state = scans[at].after
+
+
 def _include_token(raw: str, pos: int) -> tuple[str, int]:
     """What the `` `include `` ending at *pos* names, and where that ends: a
     path in its quotes or brackets, or a macro use with its arguments. Empty,
@@ -1185,6 +1412,8 @@ def _needs_segments(
         token, end = _include_token(raw, end)
         if not token:
             return False
+    elif first in _TESTING_DIRECTIVES:
+        _, end = _condition_token(raw, end)
     elif first not in ("else", "endif"):
         found = _ARG_NAME_RE.match(raw, _blank_end(raw, end))
         if found is not None:
