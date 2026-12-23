@@ -6326,6 +6326,82 @@ def test_incremental_matches_full_generate_labels(
     assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
 
 
+# -- #419: an unnamed generate block matched by its §27.6 name only ---------------
+
+
+def _edit_unnamed_add_construct(p: Path) -> None:
+    # A construct ahead of the others renumbers the unnamed blocks: the loop
+    # becomes genblk2 (waived whole), the first if genblk3 (tied).
+    _replace(p, "three.sv", "  for (genvar i", "  if (0) begin : z\n  end\n  for (genvar i")
+
+
+def _edit_unnamed_name_block(p: Path) -> None:
+    # genblk2 gets a label: genblk2.u/q_reg/D names nothing.
+    f = p / "three.sv"
+    f.write_text(f.read_text().replace("  if (1) begin\n", "  if (1) begin : n\n", 1))
+
+
+def _edit_unnamed_sdc_block(p: Path) -> None:
+    # The SDC alone changes: genblk7 (no block) becomes genblk1 (the loop).
+    _replace(p, "c.sdc", "genblk7.u", "genblk1.u")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "listed", "said"),
+    [
+        (
+            _edit_unnamed_add_construct,
+            ["cleaf@top.genblk2[*].u"],
+            ["cleaf@top.genblk4.u"],
+            ["genblk7.u/q_reg/D"],
+        ),
+        (
+            _edit_unnamed_name_block,
+            [],
+            ["cleaf@top.genblk1[*].u@top.n.u"],
+            ["genblk2.u/q_reg/D", "genblk7.u/q_reg/D"],
+        ),
+        (_edit_unnamed_sdc_block, ["cleaf@top.genblk1[*].u@top.genblk2.u"], [], []),
+        (
+            _edit_unrelated,
+            ["cleaf@top.genblk2.u"],
+            ["cleaf@top.genblk1[*].u"],
+            ["genblk7.u/q_reg/D"],
+        ),
+    ],
+    ids=["add-construct", "name-block", "sdc-block", "unrelated"],
+)
+def test_incremental_matches_full_unnamed_blocks(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    listed: list[str],
+    said: list[str],
+) -> None:
+    """#419: update == build when an edit renumbers the unnamed blocks of
+    three.sv, names one, or the SDC names another: a genblk<n> step follows
+    the block that has that name now."""
+    src = fixtures_dir / "sdc_unnamed_blocks"
+    shutil.copy(src / "three.sv", tmp_path / "three.sv")
+    shutil.copy(src / "three.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
+    assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #391: a -to / -from pin of a hierarchical instance ----------------------------
 
 

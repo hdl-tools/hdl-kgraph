@@ -745,7 +745,7 @@ attr (#343), holding the IEEE 1800 §27.6 name of each unnamed block
 (`genblk<n>`) and `""` for a named one (`["", "genblk1"]`); absent when
 every block is named. It is read only to label instance path steps in the
 `clock_domains` / reset-tree payloads (and the element label an SDC
-object gives such a block); SDC matching does not read it. The labels
+object gives such a block); SDC matching did not read it (it does since #419, below). The labels
 themselves (`top.g1.u`, `top.genblk1[*].u`) are computed when a summary
 is, not stored. No table, column, edge attr or IR encoding changes. An
 older IR blob lacks the attr, so an unnamed block reads as plain
@@ -764,4 +764,14 @@ IR encoding changes. A database built before #443 has no key: its stored
 units were preprocessed in plain sorted order, so `update` with a file
 change does a full rebuild once when the current tree moves any file, and
 updates incrementally as before when it moves none. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
+### Unnamed blocks matched by their §27.6 names need no bump (#419)
+
+#419 makes pass 2 read `implicit_blocks` for SDC matching too: a
+`genblk<n>` cell path step matches the unnamed block of that name only
+(it matched any unnamed block before). Nothing new is stored. An older IR
+blob without the attr matches no unnamed block with such a step, and pass
+2 warns once per file and step to rebuild, which re-parses it. No table,
+column, edge attr or IR encoding changes; `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.

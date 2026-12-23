@@ -439,8 +439,30 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   element (#343): `get_cells u_top/u_sync`, `get_cells -hierarchical
   u_a/u_b/u_sync`, `get_cells {u_arr[1]}`, `get_cells {u_arr[*]/u_sync}`,
   and the cells of a generate loop as Vivado names them,
-  `gen_blk[0].u_sync` (or `gen_blk[0]/u_sync`; an unnamed block is
-  `genblk<n>`). When no instance has the name itself, pass 2 reads it
+  `gen_blk[0].u_sync` (or `gen_blk[0]/u_sync`). An unnamed block is
+  named by its IEEE 1800 §27.6 name, `genblk<n>` (see "A path names each
+  instance's generate scope" below for how `<n>` is counted), and by that
+  name only (#419): with an unnamed loop `genblk1` and two unnamed `if`
+  blocks `genblk2` and `genblk3`, `-to [get_pins genblk2.u/q_reg/D]`
+  waives `genblk2.u` alone (before #419 any `genblk<n>` step matched any
+  unnamed block, so it waived all four copies), `genblk3[0].u/...`
+  (`genblk3` is no loop) and `genblk7.u/...` (no such block) match no
+  net, with the usual `matches no net; it waives nothing` warning and
+  `unmatched_names` entry, and `set_case_analysis 0 [get_nets
+  genblk2.u/sel]` ties `genblk2.u`'s `sel` only. Leading zeros count:
+  where the scope declares `genblk3`, the block is `genblk03` and
+  `genblk3.u` names nothing. A glob matches these names as it matches
+  labels (`{genblk*.u}`), and the `/` (`genblk2/u`) and flattened
+  (`genblk2_u`, `genblk4_0__genblk1_u`) forms read the same names. A
+  graph whose IR does not hold the names (a file an hdl-kgraph from
+  before #393 parsed, still in the database's IR cache, or a block pass 1
+  could not number) matches no unnamed block with a `genblk<n>` step,
+  so the crossings stay listed, and warns once per file and step: `SDC
+  path step 'genblk2' may name an unnamed generate block in top.sv, whose
+  IEEE 1800 §27.6 name the graph does not record (...): it matches no
+  block there; run `hdl-kgraph build` to re-parse the file`. (The old
+  reading, any `genblk<n>`, is the over-reach #419 fixes, so it is not
+  kept as a fallback.) When no instance has the name itself, pass 2 reads it
   as steps: the last is the instance, the steps before it are the
   generate blocks around it in its module, then its parent instance
   (which must instantiate that module), and so on up. The first step
@@ -1839,9 +1861,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     (an `else if` chain or a `case` is one construct; leading zeros when the
     scope declares that name): `top.genblk1[*].u`, `top.genblk2.u`,
     `top.o.genblk1[0].genblk1.u`. An element an SDC object names through an
-    unnamed block reads the block's own name too, whichever `genblk<n>` the
-    object spells (such an object still matches any `genblk<n>`, as
-    before). VHDL generate labels read the same way (`rtl.g1.u`). Where two
+    unnamed block reads the block's own name too (`{genblk*[0].u}` reads
+    `top.genblk1[0].u`); an SDC object names an unnamed block by that name
+    only (#419, above). VHDL generate labels read the same way (`rtl.g1.u`). Where two
     distinct paths would still read alike, the steps they first differ at
     are told apart as node ids are: the first (by line) keeps its label,
     each other appends its source line (the two sides of an `` `ifdef ``:

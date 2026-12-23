@@ -657,6 +657,11 @@ _FIXTURE_SETS = [
     # module header line (both-branches mode), with and without a false path.
     ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],
     ["preproc_inline/cdc_sameline.sv"],
+    # #419: unnamed generate blocks matched by their §27.6 names only (loops,
+    # ifs, a leading-zero name, a nested block, an else-if chain, a case).
+    ["sdc_unnamed_blocks/three.sv", "sdc_unnamed_blocks/three.sdc"],
+    ["sdc_unnamed_blocks/blocks.sv", "sdc_unnamed_blocks/blocks.sdc"],
+    ["sdc_unnamed_blocks/named.sv", "sdc_unnamed_blocks/clocks.sdc"],
     # #408: both-branches text that does not parse, parsed in select mode (a
     # stub branch's endmodule, on its own lines and on one line; two module
     # headers; port lists), and a port both branches declare.
