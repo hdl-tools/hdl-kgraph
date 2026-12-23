@@ -639,7 +639,10 @@ class _Walker(_WalkerBase[_Scope]):
             message = f"missing `{node.type}`"
         else:
             message = f"syntax error near `{error_snippet(self._text(node))}`"
-        self.ir.record_parse_error(f"{origin.file}:{origin.line}: {message}")
+        first, last = node.start_point[0], node.end_point[0]
+        if last > first and node.end_point[1] == 0:  # it ends with a line break
+            last -= 1
+        self.ir.record_parse_error(f"{origin.file}:{origin.line}: {message}", rows=(first, last))
 
     def _visit_in_scope(self, node: TSNode, scope_node: Node) -> None:
         self.scopes.append(

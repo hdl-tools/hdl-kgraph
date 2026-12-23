@@ -9,6 +9,11 @@ stub's ``endmodule`` and lost its instance). Now such a branch gets a
 warning, and a unit whose both-branches text does not parse is parsed with
 the branches select mode picks when that text parses. Both-branches mode also
 no longer declares a port twice when both branches of a port list hold it.
+
+#441: a file with a real syntax error of its own does not parse in select mode
+either. It falls back when the select-mode text has fewer errors, none of them
+new, and loses no design unit or instance of shared code; the warning says
+what remains, and a rejected fallback says why.
 """
 
 from __future__ import annotations
@@ -20,13 +25,16 @@ from pathlib import Path
 import pytest
 
 from hdl_kgraph.config import BuildOptions
+from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.parser.preprocessor import (
+    LineOrigin,
     MacroDef,
     MacroTable,
     PreprocessedFile,
     Preprocessor,
 )
-from hdl_kgraph.pipeline import BuildReport, default_db_path, run_build
+from hdl_kgraph.parser.reparse import avoided_error, rejection
+from hdl_kgraph.pipeline import BuildReport, _parse_sv_task, default_db_path, run_build
 from hdl_kgraph.schema import EdgeKind, NodeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 
@@ -60,6 +68,22 @@ def _fallback(file: str, error: str, conditionals: str) -> str:
     )
 
 
+def _partial(file: str, before: str, conditionals: str, after: str) -> str:
+    """The fallback warning when errors remain (#441)."""
+    return (
+        f"{file}: both-branches text does not parse ({before}); parsed the branches a "
+        f"compile without defines selects instead ({conditionals}); {after}; "
+        f"{_DEFINES} to choose the branches"
+    )
+
+
+def _rejected(file: str, errors: str, reason: str) -> str:
+    return (
+        f"{file}: both-branches text does not parse ({errors}); kept it, as the branches "
+        f"a compile without defines selects parse no better ({reason})"
+    )
+
+
 _STUB = [
     _closes("stub.sv", 4, "`ifdef TB_STUB"),
     _fallback("stub.sv", "stub.sv:9: syntax error near `endmodule`", "`ifdef TB_STUB at stub.sv:4"),
@@ -82,6 +106,70 @@ _PORTS = [
     )
 ]
 
+# A real syntax error beside the stub branch (#441).
+_BROKEN = [
+    _closes("broken.sv", 4, "`ifdef TB_STUB"),
+    _partial(
+        "broken.sv",
+        "2 error(s): broken.sv:9: syntax error near `endmodule`",
+        "`ifdef TB_STUB at broken.sv:4",
+        "1 error(s) remain: broken.sv:13: syntax error near `assign =`",
+    ),
+]
+_SWALLOWED = [
+    _closes("swallowed.sv", 5, "`ifdef TB_STUB"),
+    _partial(
+        "swallowed.sv",
+        "2 error(s): swallowed.sv:5: syntax error near `endmodule...`",
+        "`ifdef TB_STUB at swallowed.sv:5",
+        "1 error(s) remain: swallowed.sv:7: missing `;`",
+    ),
+]
+_HEADER_ERROR = [
+    _closes("header_error.sv", 4, "`ifdef TB_STUB"),
+    _partial(
+        "header_error.sv",
+        "3 error(s): header_error.sv:9: syntax error near `endmodule`",
+        "`ifdef TB_STUB at header_error.sv:4",
+        "2 error(s) remain: bad_body.svh:2: syntax error near `assign =`",
+    ),
+]
+_ALTERNATIVES = [
+    _closes("alternatives.sv", 4, "`ifdef TB_STUB"),
+    _partial(
+        "alternatives.sv",
+        "2 error(s): alternatives.sv:9: syntax error near `endmodule`",
+        "`ifdef TB_STUB at alternatives.sv:4",
+        "1 error(s) remain: alternatives.sv:14: syntax error near `assign =`; "
+        "dropped with the skipped branches: instance s at alternatives.sv:5, "
+        "instance v at alternatives.sv:13",
+    ),
+]
+_NEW_ERROR = [
+    _closes("new_error.sv", 4, "`ifdef TB_STUB"),
+    _closes("new_error.sv", 17, "`ifdef TB_STUB"),
+    _rejected(
+        "new_error.sv",
+        "3 error(s): new_error.sv:9: syntax error near `endmodule`",
+        "a new error there: new_error.sv:25: syntax error near `a `AND`",
+    ),
+]
+_LOSES = [
+    _opens("loses.sv", 4, "`ifdef NARROW"),
+    _rejected(
+        "loses.sv",
+        "3 error(s): loses.sv:15: missing `always`",
+        "it loses instance w at loses.sv:19",
+    ),
+]
+_SAME_ERROR = [
+    _rejected(
+        "same_error.sv",
+        "1 error(s): same_error.sv:9: syntax error near `assign =`",
+        "1 error(s) there",
+    )
+]
+
 # (design, defines, instances, warnings, parse errors)
 _CASES = [
     # Before: no instance (top ended at the stub's endmodule), 1 parse error.
@@ -100,9 +188,24 @@ _CASES = [
     ("ports.sv", [], ["top.u"], _PORTS, 0),
     # Whole-module alternatives parse: unchanged, no warning.
     ("balanced.sv", [], ["top.u"], [], 0),
-    # A real syntax error too: select mode does not parse either, so the
-    # both-branches result stays (with its errors); the warning says why.
-    ("broken.sv", [], [], [_closes("broken.sv", 4, "`ifdef TB_STUB")], 2),
+    # A real syntax error too (#441). Before: the select-mode text does not
+    # parse either, so the file kept both errors, without `top.u`.
+    ("broken.sv", [], ["top.u"], _BROKEN, 1),
+    # The both-branches error starts on another line, but covers this one.
+    ("swallowed.sv", [], ["other.v", "top.u"], _SWALLOWED, 1),
+    # One header line, two errors in either text.
+    ("header_error.sv", [], ["top.u"], _HEADER_ERROR, 2),
+    # The skipped branches' instances go, and the warning names them.
+    ("alternatives.sv", [], ["other.v", "top.u"], _ALTERNATIVES, 1),
+    # Fewer errors, but a new one: the both-branches result stays.
+    ("new_error.sv", [], [], _NEW_ERROR, 3),
+    # Fewer errors, none new, but the parser loses `w`: it stays too.
+    ("loses.sv", [], ["top.other.v", "top.other.w", "top.top.u"], _LOSES, 3),
+    # Nothing to gain: the alternative `v` stays.
+    ("same_error.sv", [], ["top.u", "top.v"], _SAME_ERROR, 1),
+    # Select mode as asked for: nothing to fall back to, no warning.
+    ("broken.sv", ["OTHER"], ["top.u"], [], 1),
+    ("broken.sv", ["TB_STUB"], [], [], 1),
 ]
 
 
@@ -111,6 +214,8 @@ def _build(
 ) -> BuildReport:
     shutil.copy(fixtures_dir / _DIR / "leaf.sv", tmp_path / "leaf.sv")
     shutil.copy(fixtures_dir / _DIR / design, tmp_path / design)
+    if design == "header_error.sv":
+        shutil.copy(fixtures_dir / _DIR / "bad_body.svh", tmp_path / "bad_body.svh")
     return run_build(tmp_path, options=BuildOptions(defines=dict.fromkeys(defines, ""), **options))
 
 
@@ -163,17 +268,142 @@ def test_fallback_keeps_spans_and_full_confidence(tmp_path: Path, fixtures_dir: 
     )
 
 
-def test_fallback_is_the_same_with_parse_workers(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_partial_fallback_stores_the_errors_that_remain(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#441: the file's row holds the real error only, and `top.u` is linked
+    at full confidence, nothing in the file being conditional."""
+    report = _build(tmp_path, fixtures_dir, "broken.sv", [])
+    real = ["broken.sv:13: syntax error near `assign =`"]
+    assert report.file_error_details == {"broken.sv": real}
+    graph, files, _m = SqliteStore(default_db_path(tmp_path)).load()
+    row = next(f for f in files if f.path == "broken.sv")
+    assert (row.parse_error_count, row.parse_errors) == (1, real)
+    assert [
+        (u, v, d["confidence"])
+        for u, v, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.INSTANTIATES
+    ] == [("broken.sv::instance:top.u", "leaf.sv::module:leaf", 0.8)]
+
+
+def test_rejected_fallback_changes_only_the_warning(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#441: a rejected fallback keeps the both-branches graph, `top.v` as the
+    0.6 alternative and its id included."""
+    _build(tmp_path, fixtures_dir, "same_error.sv", [])
+    graph, _f, _m = SqliteStore(default_db_path(tmp_path)).load()
+    assert graph.nodes["same_error.sv::instance:top.v"]["attrs"]["conditional"] is True
+    assert {
+        (u, d["confidence"])
+        for u, _v, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.INSTANTIATES
+    } == {("same_error.sv::instance:top.u", 0.8), ("same_error.sv::instance:top.v", 0.6)}
+
+
+@pytest.mark.parametrize("design", ["balanced.sv", "same_error.sv", "broken.sv"])
+def test_a_file_is_parsed_at_most_twice(
+    tmp_path: Path, fixtures_dir: Path, design: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#441: accepted or rejected, a fallback costs one more parse, and a file
+    whose both-branches text parses none."""
+    parsed: list[str] = []
+
+    def parse(relpath: str, text: str, line_map: list[LineOrigin]) -> FileIR:
+        parsed.append(relpath)
+        return _parse_sv_task(relpath, text, line_map)
+
+    monkeypatch.setattr("hdl_kgraph.pipeline._parse_sv_task", parse)
+    _build(tmp_path, fixtures_dir, design, [], jobs=1)
+    assert parsed.count(design) == (1 if design == "balanced.sv" else 2)
+
+
+def test_a_fallback_that_crashes_is_rejected(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def parse(relpath: str, text: str, line_map: list[LineOrigin]) -> FileIR:
+        calls.append(relpath)
+        if calls.count("stub.sv") == 2:
+            raise RuntimeError("boom")
+        return _parse_sv_task(relpath, text, line_map)
+
+    monkeypatch.setattr("hdl_kgraph.pipeline._parse_sv_task", parse)
+    report = _build(tmp_path, fixtures_dir, "stub.sv", [], jobs=1)
+    assert report.parse_error_count == 1
+    assert report.preproc_warnings[-1] == _rejected(
+        "stub.sv", "1 error(s): stub.sv:9: syntax error near `endmodule`", "RuntimeError: boom"
+    )
+
+
+def test_errors_beyond_the_recorded_ones_are_compared(tmp_path: Path) -> None:
+    """#441: a file records 20 errors, but every one is compared."""
+    stub = "module top;\n`ifdef TB_STUB\nendmodule\n`else\n  leaf u ();\nendmodule\n`endif\n"
+    real = "".join(f"module m{i};\n  assign = ;\nendmodule\n" for i in range(25))
+    (tmp_path / "top.sv").write_text(stub + real)
+    report = run_build(tmp_path)
+    assert report.parse_error_count == 25
+    assert "(26 error(s): top.sv:6: " in report.preproc_warnings[-1]
+    assert "; 25 error(s) remain: top.sv:9: " in report.preproc_warnings[-1]
+    # Two stubs: 27 errors, or 26 with a new one in the last line.
+    new = "`ifdef OPS\n`define AND &\n`endif\nmodule n(input a, output y);\n"
+    new += "  assign y = a `AND a;\nendmodule\n"
+    (tmp_path / "top.sv").write_text(stub + stub.replace("top", "top2") + real + new)
+    report = run_build(tmp_path)
+    assert report.parse_error_count == 27
+    assert report.preproc_warnings[-1].endswith("parse no better (a new error there: top.sv:94)")
+
+
+def test_an_error_in_a_macro_is_at_the_line_that_uses_it(tmp_path: Path) -> None:
+    """#441: a macro's text may take several output lines; both texts report
+    an error in any of them at the use."""
+    (tmp_path / "top.sv").write_text(
+        "`define BAD \\\n  wire v; \\\n  assign = ;\n"
+        "module top;\n`ifdef TB_STUB\nendmodule\n`else\n  leaf u ();\nendmodule\n`endif\n"
+        "module m;\n  `BAD\nendmodule\n"
+    )
+    report = run_build(tmp_path)
+    assert report.file_error_details == {"top.sv": ["top.sv:12: syntax error near `assign =`"]}
+    assert [name for name, _ in _nodes(tmp_path, NodeKind.INSTANCE)] == ["top.u"]
+
+
+def test_an_error_without_a_location_is_new() -> None:
+    """#441: a crash in the parser names no line, so it can match none."""
+    lines = [LineOrigin(file="t.sv", line=1)]
+    old, new = FileIR(path="t.sv"), FileIR(path="t.sv")
+    old.record_parse_error("t.sv:1: a", rows=(0, 0))
+    old.record_parse_error("t.sv:1: b", rows=(0, 0))
+    new.record_parse_error("t.sv: internal parser error (x)")
+    assert rejection(new, lines, old, lines) == (
+        "an error there has no location: t.sv: internal parser error (x)"
+    )
+    # The old one crashed: any error avoids it, and it is the one named.
+    old, new = FileIR(path="t.sv"), FileIR(path="t.sv")
+    old.record_parse_error("t.sv:1: a", rows=(0, 0))
+    old.record_parse_error("t.sv: internal parser error (x)")
+    new.record_parse_error("t.sv:1: a", rows=(0, 0))
+    assert rejection(new, lines, old, lines) == ""
+    assert avoided_error(new, lines, old, lines) == "t.sv: internal parser error (x)"
+    # Two errors on one line, one fewer now: none is named as avoided.
+    old.parse_errors.pop()
+    assert avoided_error(new, lines, old, lines) == ""
+
+
+@pytest.mark.parametrize(
+    ("designs", "errors"),
+    [(("stub.sv", "ports.sv", "dup_port.sv"), 0), (("broken.sv", "swallowed.sv", "loses.sv"), 5)],
+    ids=["clean", "errors-remain"],
+)
+def test_fallback_is_the_same_with_parse_workers(
+    tmp_path: Path, fixtures_dir: Path, designs: tuple[str, ...], errors: int
+) -> None:
     serial = tmp_path / "serial"
     parallel = tmp_path / "parallel"
     for root in (serial, parallel):
         root.mkdir()
-        for name in ("leaf.sv", "stub.sv", "ports.sv", "dup_port.sv"):
+        for name in ("leaf.sv", *designs):
             shutil.copy(fixtures_dir / _DIR / name, root / name)
     one = run_build(serial, options=BuildOptions(jobs=1))
     two = run_build(parallel, options=BuildOptions(jobs=2))
     assert one.preproc_warnings == two.preproc_warnings
-    assert one.parse_error_count == two.parse_error_count == 0
+    assert one.parse_error_count == two.parse_error_count == errors
     for kind in (NodeKind.INSTANCE, NodeKind.PORT, NodeKind.MODULE):
         assert _nodes(serial, kind) == _nodes(parallel, kind)
 

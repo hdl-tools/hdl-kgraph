@@ -856,3 +856,12 @@ the macro is used. As for #434 and #432, that changes what such a file parses
 to and its stored `macro_deps` (which now hold the names those directives
 test), not how anything is stored, and every released database rebuilds once
 for v11 (same release). `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Expressions in conditionals need no bump (#453)
+
+#453 makes the preprocessor evaluate the parenthesised expression of an
+`` `ifdef ``, `` `ifndef `` or `` `elsif ``. As for #432 to #434, that changes
+what such a file parses to and its stored `macro_deps` (`tested` now holds
+every name of the expression; before, none), not how anything is stored, and
+every released database rebuilds once for v11 (same release).
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
