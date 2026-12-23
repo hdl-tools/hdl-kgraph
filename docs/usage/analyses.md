@@ -764,6 +764,35 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   reads as several different instance paths (such as `u_x_?_z` for
   `u_x/y_z` and `u_x_y/z`).
 
+  <a id="sdc-folded-net"></a>Since #417 a net whose instance path is folded
+  into its own name is read too, as a register folded into its instance's
+  name is (#373, below): `[get_nets m_u_a_q]` is the net `a_q` of `m/u`, and
+  so are `m/u_a_q` (a path, then a folded name), Quartus `{m:u_a_q}` and
+  `[get_pins m_u_a_q]`; `u_1__a_q` is `{u[1]/a_q}`, `g_u_a_q` is `{g.u/a_q}`
+  and `gen_blk_0__u_a_q` is `{gen_blk[0].u/a_q}`. A flattened path before a
+  `:` (`{m_u:a_q}`) resolves with it. This holds in every option of
+  `set_false_path`, in `set_case_analysis`, `create_clock` and the `-source`
+  of a `create_generated_clock`, in SV and VHDL (there in any case, an
+  extended identifier as written: `{M_U_\B_q\}`). The rules:
+
+  - A real net, port or instance the name reaches as written wins, and no
+    folded reading is tried. A name with no path that some module's net has
+    (`u_a_q`) names that net, as before; under a path (`m/u_a_q`) only the
+    nets of the units the path reaches count, and a black-box cell keeps
+    its pins.
+  - Otherwise the name is split at each `_` into an instance path and a net
+    or port of the unit there. Exactly one reading that holds the net
+    resolves, through its chain (`via`); several name none of them, with the
+    warning and the `flattened` hint (`SDC get_nets name 'u_x_y_n' (c.sdc:3)
+    reads as 2 flattened paths (u_x/y_n, u_x_y/n); ...`); none is the plain
+    `matches no net`, with no CONSTRAINS edge.
+  - A glob (`{m_u_a_*}`, `{m_?_a_q}`) is a set of names (#418, below): real
+    nets it matches decide alone, else it names every folded net it matches,
+    and is refused when one of those names reads several ways. It is split
+    at a `_` it writes, not inside a `*`: `{m_u*q}` finds only nets of `m`.
+  - As with `u/a_q`, the path starts at an instance of any unit, so `u_a_q`
+    names the `u` of every copy of its parent that `u/a_q` names.
+
   A glob in the path of a net, pin or register is a set of names, so a real
   instance it matches does not settle it, as one an exact name spells does
   (#418). Only the readings that hold the object count, in this order:
@@ -829,7 +858,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   Compiler `_0_` vector bit forms and `/D` pins) is read too when no real
   signal has the full stem name, using the same element, undecided and
   ambiguity rules (with readings such as `u_x/y_z/q_reg, u_x_y/z/q_reg`
-  listed when ambiguous).
+  listed when ambiguous); a net folded the same way is [read
+  too](#sdc-folded-net) (#417).
   Reset-domain
   crossings follow the same rule: each is
   unsynchronized in its reset domain by construction, so clock groups no

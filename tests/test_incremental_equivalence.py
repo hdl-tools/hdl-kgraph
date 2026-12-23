@@ -8771,3 +8771,69 @@ def test_incremental_matches_full_real_pin_beside_a_register(
         assert named() == registers
         run_build(tmp_path)
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #417: a net with its instance path folded into its name ------------------------------
+
+_FOLDED_REAL = "  logic m_u_a_q;\n  always_ff @(posedge ca) m_u_a_q <= d[0];\n"
+
+
+@pytest.mark.parametrize(
+    ("obj", "old", "new", "after", "hint"),
+    [
+        # A real net of that name: it wins.
+        ("m_u_a_q", "  mid m (", _FOLDED_REAL + "  mid m (", [("top.m_u_a_q", "")], None),
+        # A second reading, mid's own u_a_q: ambiguous.
+        ("m_u_a_q", "  leaf u (", "  logic u_a_q;\n  leaf u (", [], ["m/u/a_q", "m/u_a_q"]),
+        # Under the path m it is a real net, which wins.
+        ("m/u_a_q", "  leaf u (", "  logic u_a_q;\n  leaf u (", [("mid.u_a_q", "")], None),
+        # An instance of that name.
+        ("m_u_a_q", "  mid m (", "  leaf m_u_a_q ();\n  mid m (", [], None),
+        # The only reading goes.
+        ("m_u_a_q", "  leaf u (", "  leaf w (", [], None),
+    ],
+    ids=["real-net", "second-reading", "real-under-path", "real-instance", "reading-gone"],
+)
+def test_incremental_matches_full_folded_net(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    obj: str,
+    old: str,
+    new: str,
+    after: list[tuple[str, str]],
+    hint: list[str] | None,
+) -> None:
+    """#417: update == build (graph and clock summary) when an HDL edit
+    changes what a folded net name of a clean SDC file names, and back."""
+    src = fixtures_dir / "sdc_folded_net"
+    text = (src / "net.sv").read_text()
+    (tmp_path / "net.sv").write_text(text)
+    line = f"set_false_path -through [get_nets {obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(nets: list[tuple[str, str]], flattened: list[str] | None) -> None:
+        graph = _graph(tmp_path)
+        bound = sorted(
+            (
+                dst.rsplit(":", 1)[-1],
+                "/".join(graph.nodes[v]["name"] for v in d["attrs"].get("via") or ()),
+            )
+            for _s, dst, d in graph.edges(data=True)
+            if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"]["line_span"][0] == 3
+        )
+        assert bound == nets
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        rows = payload.get("unmatched_names", [])
+        assert [row.get("flattened") for row in rows if not nets] == ([] if nets else [flattened])
+
+    run_build(tmp_path)
+    folded = [("leaf.a_q", "m/u")]
+    check(folded, None)
+    assert text.count(old) == 1
+    for edited, nets, flattened in ((text.replace(old, new), after, hint), (text, folded, None)):
+        (tmp_path / "net.sv").write_text(edited)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(nets, flattened)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))

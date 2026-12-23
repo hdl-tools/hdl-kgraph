@@ -106,6 +106,22 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A net whose instance path is folded into its name resolves (#417).** A
+  flattened netlist writes the net `a_q` of `m/u` as `m_u_a_q`.
+  `[get_nets m_u_a_q]`, `m/u_a_q` and `{m_u_a_*}` matched no net, while the
+  register `m_u_a_q_reg` and the path `m_u/a_q` resolved, so a
+  `set_false_path` waived nothing, a `set_case_analysis` tied nothing
+  (`p1_sel`) and a `create_clock` or `-source` found no net (`p1_div`), each
+  with a warning. Now the name is split at each `_` into an instance path and
+  a net below it, for `get_nets` and `get_pins`, with array elements
+  (`u_1__a_q`), generate scopes (`g_u_a_q`, `gen_blk_0__u_a_q`), globs,
+  Quartus `:` (`{m:u_a_q}`, and a flattened path before it, `{m_u:a_q}`) and
+  VHDL names in any case. One reading that holds the net resolves to that
+  copy; several are ambiguous, with the warning and the `flattened` hint, and
+  bind nothing. A real net, port or instance the name reaches as written
+  wins, so every object that resolved before resolves as it did. No schema or
+  IR change.
+
 - **A register pin in an SDC object matches in any case (#437).** Only the
   upper-case names were read, so `set_false_path -to [get_pins u/q_reg/d]`,
   as Quartus writes it, matched no net and waived nothing (with a warning)
