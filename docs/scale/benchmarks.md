@@ -3081,7 +3081,7 @@ Per task, median of 4 repetitions:
   SDC and suppressed with it, as on main.
 
   **An unindexed step into an instance array or generate loop names no
-  element (#427).** Same build and benchmark, "main" 992d172 (#443
+  element (#427).** Same build and benchmark, "main" 40707e8 (#448
   merged), run again here. The SoC has no instance array (no `INSTANCE`
   with an `array` attr) and 35 instances inside generate loops (21 with
   `-D SYNTHESIS`, of 48 / 32 in generate scopes), but the sky130 SDC's
