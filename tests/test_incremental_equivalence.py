@@ -6624,3 +6624,116 @@ def test_incremental_matches_full_one_line_conditional_define_change(
     run_build(tmp_path, options=BuildOptions(defines={"B": ""}))
     assert incremental == _signature(_graph(tmp_path))
     assert _inline_instances(tmp_path) == [("u", False), ("v", False)]
+
+
+# -- #408: both-branches text that does not parse falls back to select mode ------
+
+_FB_BODY = "  leaf u (.ca(ca), .cb(cb), .d(d), .q(q));\nendmodule\n"
+_FB_STUB = "`ifdef TB_STUB\n  assign q = d;\nendmodule\n`else\n" + _FB_BODY + "`endif\n"
+_FB_HEADER_STUB = '`ifdef TB_STUB\n`include "z_stub.svh"\n`else\n' + _FB_BODY + "`endif\n"
+
+
+def _fb_add_stub(p: Path) -> None:
+    _replace(p, "top.sv", _FB_BODY, _FB_STUB)
+
+
+def _fb_remove_stub(p: Path) -> None:
+    _fb_add_stub(p)
+    _update(p)
+    _replace(p, "top.sv", _FB_STUB, _FB_BODY)
+
+
+def _fb_stub_in_header(p: Path) -> None:
+    # The stub's endmodule lives in a header the skipped branch includes
+    # (named to sort after top.sv, so it is spliced, not parsed on its own).
+    (p / "z_stub.svh").write_text("  assign q = d;\nendmodule\n")
+    _replace(p, "top.sv", _FB_BODY, _FB_HEADER_STUB)
+
+
+def _fb_header_stops_closing(p: Path) -> None:
+    # Only the header changes; its INCLUDES edge (kept from the both-branches
+    # record) makes top.sv dirty, and the fallback is no longer needed.
+    _fb_stub_in_header(p)
+    _update(p)
+    (p / "z_stub.svh").write_text("  assign q = d;\n")
+
+
+def _fb_other_file(p: Path) -> None:
+    # A clean fallback unit is replayed from its stored record.
+    _fb_add_stub(p)
+    _update(p)
+    _replace(p, "leaf.sv", "q <= a_q;", "q <= ~a_q;")
+
+
+def _fb_view(root: Path) -> tuple[list[str], list[str]]:
+    graph = _graph(root)
+    instances = sorted(
+        d["qualified_name"] for _, d in graph.nodes(data=True) if d["kind"].name == "INSTANCE"
+    )
+    _g, files, _m = SqliteStore(default_db_path(root)).load()
+    warnings = sorted(w for f in files for w in f.warnings)
+    return instances, warnings
+
+
+@pytest.mark.parametrize(
+    ("edit", "warned"),
+    [
+        (_fb_add_stub, 2),
+        (_fb_remove_stub, 0),
+        (_fb_stub_in_header, 2),
+        (_fb_header_stops_closing, 0),
+        (_fb_other_file, 2),
+    ],
+    ids=["add-stub", "remove-stub", "stub-in-header", "header-stops-closing", "other-file"],
+)
+def test_incremental_matches_full_select_fallback(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], warned: int
+) -> None:
+    """#408: update == build (graph, file warnings, clock summary) when a
+    stub branch that breaks the both-branches text comes, goes, or moves to
+    a header, and when another file changes beside a fallback unit."""
+    shutil.copy(fixtures_dir / "preproc_fallback" / "leaf.sv", tmp_path / "leaf.sv")
+    (tmp_path / "top.sv").write_text(
+        "module top(input logic ca, cb, d, output logic q);\n" + _FB_BODY
+    )
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = (_signature(_graph(tmp_path)), _fb_view(tmp_path), _clock_summary(tmp_path))
+    report = run_build(tmp_path)
+    assert incremental == (
+        _signature(_graph(tmp_path)),
+        _fb_view(tmp_path),
+        _clock_summary(tmp_path),
+    )
+    assert report.parse_error_count == 0
+    instances, warnings = _fb_view(tmp_path)
+    assert instances == ["top.u"]
+    assert len(warnings) == warned
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "instances"),
+    [
+        ({}, {"TB_STUB": ""}, []),
+        ({"TB_STUB": ""}, {}, ["top.u"]),
+        ({}, {"OTHER": ""}, ["top.u"]),
+    ],
+    ids=["none-to-stub", "stub-to-none", "none-to-other"],
+)
+def test_incremental_matches_full_select_fallback_define_change(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    before: dict[str, str],
+    after: dict[str, str],
+    instances: list[str],
+) -> None:
+    """#408: toggling defines on a fallback unit: update == build."""
+    shutil.copy(fixtures_dir / "preproc_fallback" / "leaf.sv", tmp_path / "leaf.sv")
+    shutil.copy(fixtures_dir / "preproc_fallback" / "stub.sv", tmp_path / "top.sv")
+    run_build(tmp_path, options=BuildOptions(defines=before))
+    run_update(tmp_path, options=BuildOptions(defines=after, bounded_link=_BOUNDED_LINK))
+    incremental = (_signature(_graph(tmp_path)), _fb_view(tmp_path))
+    run_build(tmp_path, options=BuildOptions(defines=after))
+    assert incremental == (_signature(_graph(tmp_path)), _fb_view(tmp_path))
+    assert _fb_view(tmp_path)[0] == instances

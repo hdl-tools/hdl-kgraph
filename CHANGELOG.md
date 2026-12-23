@@ -89,6 +89,34 @@ the major version, and schema changes ship with a migration.
   usual `matches no net` warning and `unmatched_names` entry. A file whose
   stored IR lacks the names (parsed before #393) matches no unnamed block
   and warns to rebuild. No schema or IR bump.
+
+- **Both-branches text that does not parse falls back to the selected
+  branches (#408).** With no defines, every branch of an `` `ifdef `` on an
+  undefined name is kept; a stub branch that closes its module early
+  (`` `ifdef TB_STUB endmodule `else ... endmodule `endif ``, on its own
+  lines or one line), two alternative module headers, or port lists whose
+  branches end differently made text no compiler sees: the build reported a
+  parse error VCS and Xcelium do not, and lost what followed (the module
+  ended at the stub's `endmodule`, without its instances). A file whose
+  both-branches text has parse errors is now parsed from the text a compile
+  without defines sees, when that text parses, with a build warning naming
+  the conditionals and the first error avoided (`top.sv: both-branches text
+  does not parse (...); parsed the branches a compile without defines
+  selects instead (`ifdef TB_STUB at top.sv:4); ...`). The fallback is per
+  file (with its headers): such a file keeps none of its 0.6 alternatives.
+  Its macro definitions, uses and includes stay the both-branches ones, so
+  later files, `update`'s replay and its dependency closure are unchanged.
+  A branch a compile skips that opens or closes a design unit it does not
+  close or open (`module`, `interface`, `package`, `class`, ... and their
+  `end` keywords) also gets a warning suggesting the compile's defines,
+  with the conditional's name and line. A port that both branches of a
+  port list declare is declared once (the skipped branch's copy gives way,
+  and later ports keep their select-mode indices) instead of twice. Files
+  whose both-branches text parses, and builds with defines, are unchanged.
+  On the SoC, two files fall back (`trng.sv`, `boot_rom.sv`: an instance
+  header and a parameter in both branches) and the no-define parse errors
+  drop from 7 in 3 files to 4 in 1 (a C file).
+
 - **SDC objects naming VHDL instances, nets, ports and registers match in
   any case (#423).** VHDL identifiers are case-insensitive and pass 1
   lowercases them, but an SDC path was matched as written, so

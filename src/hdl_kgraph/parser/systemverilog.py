@@ -679,6 +679,8 @@ class _Walker(_WalkerBase[_Scope]):
             node, "net_port_header", "variable_port_header", "interface_port_header"
         )
         unpacked = "".join(self._text(d) for d in self._children(node, "unpacked_dimension"))
+        if not self._keep_ansi_port(name, node):
+            return
         port = self._new_node(
             NodeKind.PORT,
             name,
@@ -690,6 +692,36 @@ class _Walker(_WalkerBase[_Scope]):
         )
         self.scope.port_index += 1
         self.scope.ports[name] = port
+
+    def _keep_ansi_port(self, name: str, node: TSNode) -> bool:
+        """Declare one port once when both-branches mode repeats it (#408).
+
+        An `` `ifdef `` port list whose branches both declare *name* yields
+        it twice; the copy from a branch a compile without defines skips
+        (``conditional``) gives way to the other, and the later ports keep
+        the indices that compile gives them. Two conditional copies (both
+        alternatives skipped) or two plain ones (a real duplicate) stay."""
+        prior = self.scope.ports.get(name)
+        if prior is None:
+            return True
+        prior_conditional = bool(prior.attrs.get("conditional"))
+        if prior_conditional == self._origin(node).ambiguous:
+            return True
+        if not prior_conditional:  # this copy is the conditional one
+            return False
+        self.ir.nodes.remove(prior)
+        self.ir.local_edges[:] = [
+            e
+            for e in self.ir.local_edges
+            if not (e.dst == prior.id and e.kind is EdgeKind.DECLARES)
+        ]
+        self._used_ids.discard(prior.id)
+        index = prior.attrs["index"]
+        for port in self.scope.ports.values():
+            if port is not prior and port.attrs.get("index", -1) > index:
+                port.attrs["index"] -= 1
+        self.scope.port_index -= 1
+        return True
 
     def _on_nonansi_port(self, node: TSNode) -> None:
         # `port` inside a non-ANSI header's list_of_ports: name + index now;
