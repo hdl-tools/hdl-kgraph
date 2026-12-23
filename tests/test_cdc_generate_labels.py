@@ -170,15 +170,28 @@ def test_unnamed_blocks(
 
 
 def test_element_reads_its_block_name(tmp_path: Path, fixtures_dir: Path) -> None:
-    """An unnamed block is matched by any ``genblk<n>`` as before (what is
-    waived is unchanged), but its element reads the block's own name."""
+    """An element an object names through an unnamed block reads the block's
+    own name, whatever the object's step spells (a glob here). Before #419
+    any ``genblk<n>`` matched the block, so ``genblk7[0]`` waived
+    ``genblk1[0].u``; now a block is matched by its §27.6 name only, and
+    ``genblk7`` names nothing."""
     payload, warnings = _build(
         tmp_path,
         fixtures_dir / _DIR / "unnamed.sv",
-        "set_false_path -to [get_pins {genblk7[0].u/q_reg/D}]\n",
+        "set_false_path -to [get_pins {genblk*[0].u/q_reg/D}]\n",
     )
     assert _waived(payload) == ["leaf@top.genblk1[0].u"]
     assert warnings == []
+    payload, warnings = _build(
+        tmp_path / "n",
+        fixtures_dir / _DIR / "unnamed.sv",
+        "set_false_path -to [get_pins {genblk7[0].u/q_reg/D}]\n",
+    )
+    assert _waived(payload) == []
+    assert warnings == [
+        "SDC set_false_path object 'genblk7[0].u/q_reg/D' (c.sdc:3) matches no net; "
+        "it waives nothing"
+    ]
 
 
 def test_nested_unnamed(tmp_path: Path, fixtures_dir: Path) -> None:
