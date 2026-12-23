@@ -743,6 +743,7 @@ _FIXTURE_SETS = [
         f"header_provenance/unguarded/{n}"
         for n in ("leaf.sv", "guarded_late.sv", "other.sv", "zbody.svh")
     ],
+<<<<<<< HEAD
     # #413: -source objects of same-clock generated clocks (a plain name next
     # to a generate block's twin, the block's copy, a register's output pin, a
     # black-box pin, the reset view) and of a master chain (array elements,
@@ -764,6 +765,15 @@ _FIXTURE_SETS = [
         for n in ("two", "ext", "names", "box", "loop", "div", "ports")
     ),
     ["sdc_vhdl_extended/mixed.vhd", "sdc_vhdl_extended/mixed.sv"],
+=======
+    # #434: directives inside /* */ comments: a commented-out stub in a CDC
+    # design, comments that open and close around directives, a header that
+    # leaves its comment open.
+    ["preproc_comments/cdc.sv"],
+    ["preproc_comments/branches.sv"],
+    ["preproc_comments/tail.sv"],
+    ["preproc_comments/header.sv", "preproc_comments/open.svh"],
+>>>>>>> origin/main
 ]
 
 

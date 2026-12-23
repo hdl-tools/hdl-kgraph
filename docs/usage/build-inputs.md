@@ -90,6 +90,25 @@ from several files is spliced into the first one in compile order.
 file that moves (an `` `include `` added, removed or renamed) and the files
 that use its macros.
 
+## Directives in comments
+
+Commented-out code stays out (#434). Inside a `/* */` comment, on whichever
+line it was opened, no directive is read (conditionals, `` `define ``,
+`` `undef ``, `` `include ``) and a macro name is no use of the macro. A
+directive right behind the `*/` that ends such a comment is read. A `/*`
+behind `//`, in a string literal or in an escaped identifier opens nothing.
+
+- **Comments are found before conditionals are evaluated**, as IEEE 1800
+  §22.6 asks of skipped text too: a `/*` in a branch that is skipped hides
+  the `` `else `` / `` `endif `` behind it up to the `*/`.
+- **A `` `define `` ends at the end of its line** (or of its last `\`
+  continuation), also when a comment opened on that line goes on: the text
+  behind the `*/` is code, not part of the macro.
+- **A comment ends with its file.** If a header leaves one open, the
+  includer goes on as code after the `` `include ``. The build names the line
+  that opened it, in a header or in a source file:
+  `open.svh:2: unterminated /* comment at end of file`.
+
 ## Both-branches mode
 
 When no defines are given at all, conditionals on undefined names emit
@@ -103,10 +122,10 @@ IEEE 1800 allows (#422): `` module top(...); `ifdef A sub w (); `else sub u
 (); `endif `` is read as code and directive segments in order, in this mode
 and with defines alike. Each kept segment keeps its source line and column,
 so the selected `u` stays at full confidence next to the alternative `w`.
-Directive text inside a string or a comment (also a `/* */` comment opened
-on an earlier line) is not read. A `` `define `` takes the rest of its line
-as its macro text, so a `` `endif `` after it on the same line is part of the
-macro, not the end of the conditional.
+Directive text inside a string or a comment is not read (see
+[Directives in comments](#directives-in-comments)). A `` `define `` takes the
+rest of its line as its macro text, so a `` `endif `` after it on the same
+line is part of the macro, not the end of the conditional.
 
 Keeping both branches can make text a compiler never sees (#408). A stub
 branch that closes its module early, two alternative module headers, or

@@ -6878,6 +6878,101 @@ def test_incremental_matches_full_one_line_conditional_define_change(
     assert _inline_instances(tmp_path) == [("u", False), ("v", False)]
 
 
+# -- #434: directives inside a /* */ comment --------------------------------------
+
+_COMMENT_COND = "`ifdef A\n  sub w (.a(a));\n`else\n  sub u (.a(a));\n`endif\n"
+_COMMENT_BOTH = [("u", False), ("v", False), ("w", True)]
+
+
+def _comment_out(p: Path) -> None:
+    _replace(p, "top.sv", _COMMENT_COND, f"/*\n{_COMMENT_COND}*/\n")
+
+
+def _comment_out_back(p: Path) -> None:
+    _comment_out(p)
+    _update(p)
+    _replace(p, "top.sv", f"/*\n{_COMMENT_COND}*/\n", _COMMENT_COND)
+
+
+def _comment_ifdef_only(p: Path) -> None:
+    # The issue's shape: only the `ifdef is commented out, with no `endif.
+    _replace(p, "top.sv", _COMMENT_COND, "/*\n`ifdef A\n*/\n  sub w (.a(a));\n")
+
+
+def _comment_define(p: Path) -> None:
+    (p / "defs.svh").write_text("`define A\n")
+    _update(p)
+    (p / "defs.svh").write_text("/* off:\n`define A\n*/\n")
+
+
+def _comment_define_back(p: Path) -> None:
+    _comment_define(p)
+    _update(p)
+    (p / "defs.svh").write_text("`define A\n")
+
+
+def _comment_include(p: Path) -> None:
+    # A header no file includes parses alone where it sorts: after top.sv, so
+    # its `define does not reach top.sv once the `include is commented out.
+    (p / "zdefs.svh").write_text("`define A\n")
+    _replace(p, "top.sv", '"defs.svh"', '"zdefs.svh"')
+    _update(p)
+    _replace(p, "top.sv", '`include "zdefs.svh"\n', '/*\n`include "zdefs.svh"\n*/\n')
+
+
+def _comment_include_back(p: Path) -> None:
+    _comment_include(p)
+    _update(p)
+    _replace(p, "top.sv", '/*\n`include "zdefs.svh"\n*/\n', '`include "zdefs.svh"\n')
+
+
+@pytest.mark.parametrize(
+    ("edit", "instances"),
+    [
+        (_comment_out, [("v", False)]),
+        (_comment_out_back, _COMMENT_BOTH),
+        (_comment_ifdef_only, [("v", False), ("w", False)]),
+        (_comment_define, _COMMENT_BOTH),
+        (_comment_define_back, [("v", False), ("w", False)]),
+        (_comment_include, _COMMENT_BOTH),
+        (_comment_include_back, [("v", False), ("w", False)]),
+    ],
+    ids=[
+        "conditional",
+        "conditional-back",
+        "ifdef-only",
+        "define",
+        "define-back",
+        "include",
+        "include-back",
+    ],
+)
+def test_incremental_matches_full_commented_out_directives(
+    tmp_path: Path, edit: Callable[[Path], None], instances: list[tuple[str, bool]]
+) -> None:
+    """#434: update == build when a directive is commented out with
+    ``/* */`` lines around it, and when it comes back."""
+    (tmp_path / "sub.sv").write_text("module sub(input logic a);\nendmodule\n")
+    (tmp_path / "defs.svh").write_text("// no defines\n")
+    (tmp_path / "top.sv").write_text(_INLINE_TOP)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    assert _inline_instances(tmp_path) == instances
+
+
+def test_macro_named_in_a_comment_is_no_dependency(tmp_path: Path) -> None:
+    """#434 / #446: a macro a later file only names inside a ``/* */``
+    comment does not re-parse that file when it is defined."""
+    (tmp_path / "a.sv").write_text("module a;\nendmodule\n")
+    (tmp_path / "b.sv").write_text("/* set\n`ifdef M\n  `M */\nmodule b;\nendmodule\n")
+    run_build(tmp_path)
+    (tmp_path / "a.sv").write_text("`define M 1\nmodule a;\nendmodule\n")
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert report.reparsed == {"a.sv": "changed"}
+    _assert_incremental_matches_full(tmp_path, "macro named in a comment")
+
+
 # -- #408: both-branches text that does not parse falls back to select mode ------
 
 _FB_BODY = "  leaf u (.ca(ca), .cb(cb), .d(d), .q(q));\nendmodule\n"
