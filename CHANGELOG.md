@@ -106,6 +106,24 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A non-ANSI port that several `` `ifdef `` branches declare follows the
+  branch a compile without defines selects (#444).** With no defines, the
+  header kept the first copy of a repeated name: with `` `ifdef SYNTHESIS d,
+  `else d, dbg, `endif `` the port `d`, which every compile has, was
+  `conditional`, with the skipped line and a 0.6 `DECLARES`, and its
+  `reg d;` stayed a SIGNAL beside it. The body took the last direction, so
+  `` `ifndef BIDIR input logic d; `else inout wire d; `endif `` read `inout`.
+  When the branches list the ports in another order, an instance connected by
+  position bound the skipped order: clocks swapped, the output's net without a
+  driver, and a crossing behind it **missing from the CDC view**. The header
+  copy, port order, direction, type and attributes now all come from the
+  selected branch, as #408 did for ANSI lists; the two share the code, which
+  also drops *every* skipped copy of a port that three branches of an ANSI
+  `` `elsif `` chain declare (one stayed as a second port). A port of a skipped
+  branch only stays at 0.6; two plain copies, and skipped copies only, read as
+  before. Builds with defines, and files without such conditionals, are
+  unchanged. No schema or IR change; the SoC's graph is identical.
+
 - **A skipped branch that opens or closes a design unit through a macro warns
   (#442).** With no defines, a branch a compile skips gets a warning when it
   opens or closes a design unit it does not close or open (#408), but the scan

@@ -3392,6 +3392,20 @@ Per task, median of 4 repetitions:
   a design-unit keyword: 24 000 lines that each use a macro standing for a
   whole module take 0.68 s instead of 0.35 s.
 
+  **A non-ANSI port follows the selected branch (#444).** Same build and
+  benchmark, base ddf4acf (main 9c04852, #440 and #442), run again here. The
+  SoC's six non-ANSI ports are in no conditional, so every table of the
+  database but the build date and times in `meta` is identical to the base's
+  in all four runs (no SDC and sky130 SDC; no defines and `-D SYNTHESIS`):
+  12 041 / 31 422 · 11 900 / 30 311 nodes / edges without the SDC, 12 090 /
+  31 895 · 11 949 / 30 784 with it; 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized without it, 463 / 288 · 295 / 196 with it; groups 253 /
+  115 · 193 / 89 and 133 / 111 · 97 / 84; `rdc_count` 15. Clock-domains row
+  19 607 · 18 741 graph tokens without the SDC, 30 710 · 29 607 with it (grep
+  22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four
+  runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on the base.
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in

@@ -752,6 +752,12 @@ _FIXTURE_SETS = [
     ["nonansi_redecl/forms.sv", "nonansi_redecl/scopes.sv", "nonansi_redecl/branches.sv"],
     ["nonansi_redecl/sdc/m.v", "nonansi_redecl/sdc/c.sdc"],
     ["nonansi_redecl/multibit/m.v", "nonansi_redecl/multibit/c.sdc"],
+    # #444: ports that several `ifdef branches declare: in the header, in the
+    # body, in an ANSI `elsif chain, and in another order below a positional
+    # instance.
+    ["nonansi_branches/header.sv"],
+    ["nonansi_branches/body.sv", "nonansi_branches/ansi.sv"],
+    [f"nonansi_branches/order/{name}" for name in ("sync.v", "top.v", "clocks.sdc")],
     # #443: headers that sort before their includer, spliced into it (a
     # guarded body, a port list, a stub branch's endmodule), and a late twin.
     ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],

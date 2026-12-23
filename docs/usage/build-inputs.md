@@ -349,9 +349,26 @@ A port list whose branches both declare a port (`` `ifdef SYNTHESIS input
 logic d, `else input logic d, input logic dbg, `endif ``) parses, but used to
 declare `d` twice, the second copy one index later and every later port
 shifted. The copy from the skipped branch now gives way to the other, and
-the ports keep the indices a compile without defines gives them. Two
-copies from skipped branches (an `` `elsif `` chain with no selected copy)
-stay, as do two copies outside conditionals.
+the ports keep the indices a compile without defines gives them, also when
+the branches list the ports in another order and when more than two branches
+of an `` `elsif `` chain declare one. Two copies from skipped branches (a
+chain with no selected copy) stay, as do two copies outside conditionals.
+
+The same holds for a non-ANSI port (#444), of which one copy is always kept:
+
+- **The header.** A name in the port lists of several branches
+  (`` `ifdef SYNTHESIS d, `else d, dbg, `endif ``) is the selected branch's
+  port, at full confidence. Without a selected copy the first one stays, at
+  0.6.
+- **The body.** Direction, type, range, dimensions and attributes come from
+  the declarations a compile without defines reads, wherever the skipped ones
+  stand: with `` `ifndef BIDIR input logic d; `else inout wire d; `endif ``,
+  `d` is an `input logic`. A branch may write `output q; reg q;` where another
+  writes `output reg q;`. Declarations in skipped branches count only when
+  there are no others.
+
+A port that only a skipped branch lists stays `conditional` at 0.6, and takes
+an index: the ports behind it count one more than in a compile without defines.
 
 ## `hdl-kgraph.toml`
 
