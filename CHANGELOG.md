@@ -11,7 +11,7 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
-- **A comment after a `` `define `` became part of the macro text.**
+- **A comment after a `` `define `` became part of the macro text (#409).**
   `` `define MODE `OTHER // note `` stored `// note` in the body, so every
   use swallowed the rest of its line: `localparam P = `MODE ;` lost its
   `;` and reported a syntax error that VCS and Xcelium do not. The
