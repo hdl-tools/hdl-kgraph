@@ -106,7 +106,6 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
-<<<<<<< HEAD
 - **VHDL extended identifiers are case-sensitive (#436).** `\N\` and `\n\`
   are two names (IEEE 1076 §15.4.3), and pass 1 lowercased both. Two such
   signals of an architecture became one name, every reference bound both,
@@ -178,7 +177,7 @@ the major version, and schema changes ship with a migration.
   its crossings stay listed; a plain `u_bb/A` whose net name two scopes
   declare waived both before. `set_case_analysis` with a glob that reaches
   one net through several instances now ties each of them, not one.
-=======
+
 - **A directive inside a multi-line `/* */` comment is not read (#434).** A
   line that started with a directive was read whatever comment it stood in:
   a commented-out `` `ifdef `` opened a conditional that never closed (every
@@ -198,7 +197,6 @@ the major version, and schema changes ship with a migration.
   New warning: `FILE:LINE: unterminated /* comment at end of file`; a
   comment a header leaves open ends with the header. No schema or IR change
   of its own: the rebuild schema v11 (#446) asks for re-reads every file.
->>>>>>> origin/main
 
 - **`update` keeps a header's nodes when the file that spliced them stops,
   or starts, including it (#446).** A node a header declares took the

@@ -849,7 +849,6 @@ dropped. A database with neither shape (every port typed in an ANSI header)
 updates incrementally as before. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put, so read-only commands still open an older database.
 
-<<<<<<< HEAD
 ### Case-sensitive extended identifiers need no bump, but one rebuild (#436)
 
 #436 makes the VHDL pass 1 keep an extended identifier as written (`\N\`)
@@ -864,7 +863,7 @@ identifier (`SqliteStore.has_extended_vhdl_names`: a backslash in a VHDL
 node's name or attrs, or in a map, configuration or use clause). A design
 without one, and an SV design with escaped names, updates incrementally as
 before. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
-=======
+
 ### Directives in comments need no bump (#434)
 
 #434 makes the preprocessor ignore directives and macro names inside
@@ -874,4 +873,3 @@ stored before would keep its old reading in `update` until it changes, but
 every released database is v10 or older and rebuilds once for v11 (#446,
 same release), which re-parses it. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
->>>>>>> origin/main
