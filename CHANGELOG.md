@@ -11,31 +11,38 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
-- **An SDC path that names an instance array with no index names no element
-  (#427); such a false path no longer waives anything.** With `leaf u [1:0]
-  (...)`, `set_false_path -through [get_nets u/a_q]` (and `[get_pins
-  u/a_q]`, `[get_cells u/q_reg]`, `[get_pins u/q_reg/D]`, `[get_cells u]`,
-  Quartus `{u:a_q}`, a step above a plain instance such as `m/v/a_q`, an
-  array in a generate loop `{g[*].u/a_q}`) waived the crossing in every
-  element, silently, and `set_case_analysis` / `create_clock` on `u/sel` /
-  `u/div` tied or clocked every element. A timing tool names the elements
-  `u[0]`, `u[1]` (or `u:0`, `u:1`) and matches nothing for that form, so
-  the crossing is still timed there. Now the object matches no net, as a
-  plain path into a generate scope does (#401): the crossing stays listed
-  in the CDC and RDC views, the build warns (`...; it names an instance
-  array without an index, which names no element: write {u[*]/a_q} for
-  every element`, in the path's own style: `{u[*][*]/a_q}` for a 2-D
-  array, `{u:*:a_q}` for Quartus), and the `unmatched_names` entry
-  (`set_false_path`, `set_case_analysis`, `sdc_clock`) gains `indexed`
-  (last, only when present), which `query cdc` / `query rdc` print on the
-  note line. This reverses the documented reading ("`[*]`, or no index at
-  all, names every element"): add `[*]` to keep waiving every element.
-  `{u[*]/a_q}`, `{u[1]/a_q}`, `{u:*:a_q}`, `{u[*]}`, the flattened element
-  `u_1_` and globs (`u*/a_q`, `u_*`) read as before, and a generate-loop
-  step with no index (`g/u` for `g[i].u`) still names every iteration.
-  Pass 2 binds no plain `get_cells u` to an array (`Hierarchy.arrayed`,
-  `clocks.unindexed_array_step`), and the analyses of both builders skip
-  such a step. No schema or IR change.
+- **An SDC path that names an instance array or a generate loop with no
+  index names no element (#427); such a false path no longer waives
+  anything.** Two documented readings are reversed: "`[*]`, or no index at
+  all, names every element" held for instance arrays, and a loop step with
+  no index named every iteration. With `leaf u [1:0] (...)`,
+  `set_false_path -through [get_nets u/a_q]` (and `[get_pins u/a_q]`,
+  `[get_cells u/q_reg]`, `[get_pins u/q_reg/D]`, `[get_cells u]`, Quartus
+  `{u:a_q}`, a step above a plain instance such as `m/v/a_q`, an array in a
+  generate loop `{g[*].u/a_q}`) waived the crossing in every element,
+  silently; with `for (...) begin : g leaf u (...); end`, so did
+  `g/u/a_q`, `g.u/a_q`, `[get_cells g/u]`, Quartus `{g:u:a_q}`, an
+  unnamed loop's `genblk1.u` and a VHDL `u_mid/gen_blk/u_sync`; and
+  `set_case_analysis` / `create_clock` on such a path tied or clocked
+  every element. A timing tool names the elements `u[0]`, `g[0].u` (or
+  `u:0`, `g:0:u`) and matches nothing for that form, so the crossing is
+  still timed there. Now the object matches no net, as a plain path into
+  a generate scope does (#401): the crossing stays listed in the CDC and
+  RDC views, the build warns (`...; it names an instance array or
+  generate loop without an index, which names no element: write
+  {u[*]/a_q} for every element`, in the path's own style:
+  `{u[*][*]/a_q}` for a 2-D array, `{g[*].u/a_q}` / `{g[*]/u/a_q}` for a
+  loop, `{u:*:a_q}` / `{g:*:u:a_q}` for Quartus), and the
+  `unmatched_names` entry (`set_false_path`, `set_case_analysis`,
+  `sdc_clock`) gains `indexed` (last, only when present), which `query
+  cdc` / `query rdc` print on the note line. Add `[*]` to keep waiving
+  every element. `{u[*]/a_q}`, `{u[1]/a_q}`, `{u:*:a_q}`, `{u[*]}`,
+  `{g[*].u/a_q}`, `{g[0]/u/a_q}`, `gen_blk(0)`, the flattened elements
+  `u_1_` / `g_0__u` and globs (`u*/a_q`, `u_*`, `{genblk*.u}`) read as
+  before, as do `if` / `case` generate blocks (`g.u`, `genblk2.u`). Pass 2
+  binds no plain `get_cells u` to an array and no plain loop step
+  (`clocks.unindexed_array_step`), and the analyses of both builders skip
+  such an array step (`Hierarchy.arrayed`). No schema or IR change.
 
 - **A `set_false_path` `-from` / `-to` pin of a hierarchical instance is read
   as its net in every form (#391); the joint form waives less.**

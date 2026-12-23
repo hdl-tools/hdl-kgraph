@@ -3080,13 +3080,14 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
   SDC and suppressed with it, as on main.
 
-  **An unindexed step into an instance array names no element (#427).**
-  Same build and benchmark, "main" ce9552a (#419 / #423 merged), run
-  again here. The SoC has no instance array (no `INSTANCE` with an
-  `array` attr, with or without `-D SYNTHESIS`), and the sky130 SDC's
+  **An unindexed step into an instance array or generate loop names no
+  element (#427).** Same build and benchmark, "main" 992d172 (#443
+  merged), run again here. The SoC has no instance array (no `INSTANCE`
+  with an `array` attr) and 35 instances inside generate loops (21 with
+  `-D SYNTHESIS`, of 48 / 32 in generate scopes), but the sky130 SDC's
   `get_nets` / `get_pins` / `get_cells` are `-hierarchical -filter` (globs
   such as `*${inst_token}*sync_q*`) and `-of_objects` queries, which the
-  rule leaves alone, so no object reaches one. Every edge of the four
+  rule leaves alone, so no object names an array or loop with no index. Every edge of the four
   graphs (530 CONSTRAINS edges with the SDC, 105 without) and all four
   `clock_domains` payloads (no SDC and sky130 SDC; no defines and `-D
   SYNTHESIS`) are byte-identical to main's own run (`cmp`): 1 191 / 312 ·

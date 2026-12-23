@@ -6149,6 +6149,47 @@ def test_incremental_matches_full_plain_instance_array(
     assert [(r["name"], r.get("indexed")) for r in payload.get("unmatched_names", [])] == said
 
 
+@pytest.mark.parametrize(
+    ("obj", "edited", "waived", "listed", "said"),
+    [
+        ("g.u/a_q", "{g[*].u/a_q}", ["leaf"], [], []),
+        ("{g[*].u/a_q}", "g.u/a_q", [], ["leaf"], [("g.u/a_q", "g[*].u/a_q")]),
+        ("g/u/a_q", "{g[0]/u/a_q}", ["leaf@top.g[0].u"], ["leaf@top.g[1].u"], []),
+    ],
+    ids=["add-index", "drop-index", "add-one-index"],
+)
+def test_incremental_matches_full_plain_generate_loop(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    obj: str,
+    edited: str,
+    waived: list[str],
+    listed: list[str],
+    said: list[tuple[str, str | None]],
+) -> None:
+    """#427: update == build for -through [get_nets g.u/a_q] into the
+    generate loop g when the SDC object gains or loses the loop's index."""
+    src = fixtures_dir / "sdc_plain_instance_array"
+    shutil.copy(src / "gloop.sv", tmp_path / "gloop.sv")
+    sdc = (src / "clocks.sdc").read_text()
+    (tmp_path / "c.sdc").write_text(sdc + f"set_false_path -through [get_nets {obj}]\n")
+    run_build(tmp_path)
+    _replace(tmp_path, "c.sdc", f"[get_nets {obj}]", f"[get_nets {edited}]")
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
+    assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
+    assert [(r["name"], r.get("indexed")) for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #402: the create_clock CLOCKED_BY promotion of a bound clock object ------
 
 
@@ -6411,7 +6452,8 @@ def test_incremental_matches_full_generate_labels(
 
 def _edit_unnamed_add_construct(p: Path) -> None:
     # A construct ahead of the others renumbers the unnamed blocks: the loop
-    # becomes genblk2 (waived whole), the first if genblk3 (tied).
+    # becomes genblk2 (named with no index, so it waives no iteration, #427;
+    # waived whole before), the first if genblk3 (tied).
     _replace(p, "three.sv", "  for (genvar i", "  if (0) begin : z\n  end\n  for (genvar i")
 
 
@@ -6422,8 +6464,9 @@ def _edit_unnamed_name_block(p: Path) -> None:
 
 
 def _edit_unnamed_sdc_block(p: Path) -> None:
-    # The SDC alone changes: genblk7 (no block) becomes genblk1 (the loop).
-    _replace(p, "c.sdc", "genblk7.u", "genblk1.u")
+    # The SDC alone changes: genblk7 (no block) becomes the loop genblk1,
+    # every iteration ([*]: a loop step with no index names none, #427).
+    _replace(p, "c.sdc", "[get_pins genblk7.u/q_reg/D]", "[get_pins {genblk1[*].u/q_reg/D}]")
 
 
 @pytest.mark.parametrize(
@@ -6431,9 +6474,9 @@ def _edit_unnamed_sdc_block(p: Path) -> None:
     [
         (
             _edit_unnamed_add_construct,
-            ["cleaf@top.genblk2[*].u"],
-            ["cleaf@top.genblk4.u"],
-            ["genblk7.u/q_reg/D"],
+            [],
+            ["cleaf@top.genblk2[*].u@top.genblk4.u"],
+            ["genblk2.u/q_reg/D", "genblk7.u/q_reg/D"],
         ),
         (
             _edit_unnamed_name_block,

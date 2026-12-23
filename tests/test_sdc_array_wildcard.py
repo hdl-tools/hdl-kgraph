@@ -139,7 +139,7 @@ def test_bare_array(tmp_path: Path, fixtures_dir: Path) -> None:
     ]
     assert warnings == [
         "SDC set_false_path object 'u_arr' (c.sdc:3) matches no net; it waives nothing; "
-        "it names an instance array without an index, which names no element: "
+        "it names an instance array or generate loop without an index, which names no element: "
         "write {u_arr[*]} for every element"
     ]
 

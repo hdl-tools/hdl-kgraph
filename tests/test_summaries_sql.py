@@ -616,8 +616,9 @@ _FIXTURE_SETS = [
     ["sdc_plain_generate_scope/case.sv", "sdc_plain_generate_scope/case.sdc"],
     ["sdc_plain_generate_scope/clock.sv", "sdc_plain_generate_scope/clock.sdc"],
     ["sdc_plain_generate_scope/rdc.sv", "sdc_plain_generate_scope/rdc.sdc"],
-    # #427: a plain step into an instance array (u/a_q, get_cells u, Quartus
-    # u:a_q) names no element and is warned; {u[*]/a_q}, u[1] and globs do.
+    # #427: a plain step into an instance array or generate loop (u/a_q,
+    # get_cells u, Quartus u:a_q, g.u/a_q) names no element and is warned;
+    # {u[*]/a_q}, u[1] and globs do.
     ["sdc_plain_instance_array/array.sv", "sdc_plain_instance_array/plain.sdc"],
     ["sdc_plain_instance_array/array.sv", "sdc_plain_instance_array/star.sdc"],
     ["sdc_plain_instance_array/array.sv", "sdc_plain_instance_array/element.sdc"],
@@ -627,6 +628,8 @@ _FIXTURE_SETS = [
     ["sdc_plain_instance_array/case.sv", "sdc_plain_instance_array/case.sdc"],
     ["sdc_plain_instance_array/clock.sv", "sdc_plain_instance_array/clock.sdc"],
     ["sdc_plain_instance_array/rdc.sv", "sdc_plain_instance_array/rdc.sdc"],
+    ["sdc_plain_instance_array/gloop.sv", "sdc_plain_instance_array/gloop.sdc"],
+    ["sdc_plain_instance_array/gloop.sv", "sdc_plain_instance_array/star.sdc"],
     # #402: the create_clock CLOCKED_BY promotion of a clock object bound
     # through an instance chain (an element, Quartus, a generate copy).
     ["sdc_clock_promotion/array.sv", "sdc_clock_promotion/element.sdc"],

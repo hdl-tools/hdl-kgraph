@@ -780,7 +780,8 @@ column, edge attr or IR encoding changes; `SCHEMA_VERSION` and
 
 #427 makes pass 2 and the analyses read the existing `INSTANCE` `array`
 attr (#328) for SDC matching too: a plain path step (no index, no glob)
-names no element of an instance array. The `clock_domains` payload's
+names no element of an instance array, and (pass 2, from the existing
+`generate` attr) no iteration of a generate loop. The `clock_domains` payload's
 `unmatched_names` entries gain an optional `indexed` key, last and present
 only when non-empty; it is computed with the summary, not stored
 elsewhere. No table, column, edge attr or IR encoding changes;

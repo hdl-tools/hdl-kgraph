@@ -418,7 +418,11 @@ def _cdc_unmatched_note(payload: dict) -> str:
         + (", declared only outside the top-level units" if r.get("declared_in") else "")
         + _flat_hint(r)
         # An instance array named with no index names no element (#427).
-        + (f"; an instance array needs an index: {r['indexed']}" if r.get("indexed") else "")
+        + (
+            f"; an instance array or generate loop needs an index: {r['indexed']}"
+            if r.get("indexed")
+            else ""
+        )
         + ")"
         for r in rows
     )

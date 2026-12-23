@@ -101,7 +101,7 @@ def _no_flop(name: str, line: int = 3) -> str:
 def _no_index(name: str, form: str, line: int = 3) -> str:
     """An instance array named with no index names no element (#427)."""
     return _no_net(name, line) + (
-        "; it names an instance array without an index, which names no element: "
+        "; it names an instance array or generate loop without an index, which names no element: "
         f"write {{{form}}} for every element"
     )
 
@@ -136,7 +136,9 @@ def _undecided(line: int = 3, count: int = 1) -> str:
         # Every iteration of a generate loop (Vivado's `.`, or `/`).
         ("-to [get_cells {gen_blk[*].u_sync}]", [_GEN], []),
         ("-to [get_cells {gen_blk[*]/u_sync}]", [_GEN], []),
-        ("-to [get_cells gen_blk.u_sync]", [_GEN], []),
+        # A loop step with no index names no iteration (#427; every
+        # iteration before).
+        ("-to [get_cells gen_blk.u_sync]", [], [_no_index("gen_blk.u_sync", "gen_blk[*].u_sync")]),
         ("-to [get_cells {genblk2[*].u_un}]", [_UN], []),
         # One element or iteration: that copy only (#349; undecided before).
         ("-to [get_cells {u_arr[0]}]", ["top.u_arr[0]"], []),

@@ -97,7 +97,7 @@ def _no_index(text: str, form: str) -> str:
     """*text*, a warning about an object that names an instance array with
     no index, which names no element (#427), with its hint."""
     return text + (
-        "; it names an instance array without an index, which names no element: "
+        "; it names an instance array or generate loop without an index, which names no element: "
         f"write {{{form}}} for every element"
     )
 

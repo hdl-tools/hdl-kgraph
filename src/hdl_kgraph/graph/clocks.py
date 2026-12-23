@@ -6788,13 +6788,64 @@ def array_dims(dims: object) -> int:
     return len(split_array_dims(dims) or ())
 
 
-def indexed_form(pattern: str, arrays: Mapping[str, int]) -> str:
-    """*pattern* with each plain step naming an instance array of *arrays*
-    (name -> dimensions) given an every-element index in the pattern's own
-    style (#427): ``u/a_q`` -> ``u[*]/a_q``, ``u`` -> ``u[*]``, a 2-D array
-    ``u[*][*]``, Quartus ``u:a_q`` -> ``u:*:a_q``. A step that already has an
-    index (``u[1]``, ``u:1``) or is a glob is left as it is. ``""`` when no
-    step changes."""
+#: The generate blocks around an instance in its unit and the instance
+#: itself, as path steps name them (#427): ``(names, loops, vhdl)``, the
+#: names outermost first ending with the instance's (lower case in VHDL),
+#: ``loops[k]`` whether ``names[k]`` is a ``for`` loop.
+ScopeChain = tuple[tuple[str, ...], tuple[bool, ...], bool]
+
+
+@dataclass
+class IndexedNames:
+    """The names an SDC path step must index (#427): the instance arrays,
+    name -> dimensions (the fewest, for a name several share), the
+    :data:`ScopeChain` of each instance in a generate loop, and every
+    instance's name (what a step before such a chain names). Built by
+    :func:`add_indexed_names` in both builders."""
+
+    arrays: dict[str, int] = field(default_factory=dict)
+    chains: set[ScopeChain] = field(default_factory=set)
+    instances: set[str] = field(default_factory=set)
+
+    def loop_at(self, steps: list[str], i: int) -> bool:
+        """Whether the step ``steps[i]`` (names, less their indexes) names
+        a generate loop: the steps from the one naming the first block of
+        some :data:`ScopeChain` to its instance spell that chain, with
+        ``steps[i]`` on a loop, and the step before them, if any, names an
+        instance (the parent). A path that skips a level, or a block that
+        shares a loop's label elsewhere, is no such step."""
+        for names, loops, vhdl in self.chains:
+            for k, is_loop in enumerate(loops):
+                start = i - k
+                if not is_loop or start < 0 or start + len(names) > len(steps):
+                    continue
+                window = steps[start : start + len(names)]
+                if vhdl:
+                    window = [w.lower() for w in window]
+                if tuple(window) != names:
+                    continue
+                parent = steps[start - 1] if start else ""
+                if not start or parent in self.instances or parent.lower() in self.instances:
+                    return True
+        return False
+
+
+def _step_name(token: str) -> str:
+    """A path token less its index (``u[1]`` -> ``u``, ``g(0)`` -> ``g``)."""
+    return re.split(r"[\[(]", token, maxsplit=1)[0]
+
+
+def indexed_form(pattern: str, names: IndexedNames) -> str:
+    """*pattern* with each plain step naming an instance array or a generate
+    loop of *names* given an every-element index in the pattern's own style
+    (#427): ``u/a_q`` -> ``u[*]/a_q``, ``u`` -> ``u[*]``, a 2-D array
+    ``u[*][*]``, a loop ``g.u/a_q`` -> ``g[*].u/a_q``, Quartus ``u:a_q`` ->
+    ``u:*:a_q``. A loop label is read as one only when the next step names
+    what follows that loop (its next block or its instance), so a path that
+    skips a level (``outer/u`` for ``outer[i].inner[j].u``) or a block that
+    shares a loop's label gets none. A step that already has an index
+    (``u[1]``, ``u:1``) or is a glob is left as it is. ``""`` when no step
+    changes."""
     tokens: list[str] = []  # steps and separators, alternating
     buf: list[str] = []
     depth = 0
@@ -6810,35 +6861,38 @@ def indexed_form(pattern: str, arrays: Mapping[str, int]) -> str:
             buf.append(ch)
     tokens.append("".join(buf))
     changed = False
+    steps = [_step_name(t) for t in tokens[::2]]
     for i in range(0, len(tokens), 2):
         step = tokens[i]
-        dims = arrays.get(step, 0)
-        if not dims or not _PLAIN_STEP_RE.fullmatch(step):
+        if not _PLAIN_STEP_RE.fullmatch(step):
             continue
         after = tokens[i + 1] if i + 1 < len(tokens) else ""
         before = tokens[i - 1] if i else ""
-        if after == ":" and (tokens[i + 2].isdigit() or tokens[i + 2] == "*"):
+        nxt = tokens[i + 2] if i + 2 < len(tokens) else ""
+        if after == ":" and (nxt.isdigit() or nxt == "*"):
             continue  # a Quartus index ``u:1`` / ``u:*`` (#373)
+        dims = names.arrays.get(step, 0) or int(names.loop_at(steps, i // 2))
+        if not dims:
+            continue
         quartus = after == ":" or (not after and before == ":")
         tokens[i] = step + (":*" if quartus else "[*]") * dims
         changed = True
     return "".join(tokens) if changed else ""
 
 
-def note_array_steps(rows: list[dict[str, Any]], arrays: Callable[[], Mapping[str, int]]) -> None:
+def note_array_steps(rows: list[dict[str, Any]], names: Callable[[], IndexedNames]) -> None:
     """Add ``indexed`` (last) to each false-path, case-analysis and clock
     ``unmatched_names`` entry of *rows* whose object names an instance array
-    by a plain step (#427): the :func:`indexed_form` that names every
-    element. *arrays* lists the design's instance arrays (name ->
-    dimensions), read only when some entry may need it. Shared by both
-    builders."""
+    or a generate loop by a plain step (#427): the :func:`indexed_form` that
+    names every element. *names* lists the design's arrays and loops, read
+    only when some entry may need it. Shared by both builders."""
     candidates = [
         row for row in rows if row["source"] in _ARRAY_HINT_SOURCES and row.get("query") != "clocks"
     ]
     if not candidates:
         return
-    known = arrays()
-    if not known:
+    known = names()
+    if not known.arrays and not known.chains:
         return
     for row in candidates:
         form = indexed_form(str(row["name"]), known)
@@ -6846,14 +6900,42 @@ def note_array_steps(rows: list[dict[str, Any]], arrays: Callable[[], Mapping[st
             row["indexed"] = form
 
 
-def graph_instance_arrays(g: nx.MultiDiGraph) -> dict[str, int]:
-    """The instance arrays of *g*, name -> dimensions (the fewest, for a
-    name several arrays share, #427)."""
-    out: dict[str, int] = {}
+def add_indexed_names(
+    out: IndexedNames, name: str, attrs: Mapping[str, Any], vhdl: bool = False
+) -> None:
+    """Add to *out* what the INSTANCE *name* with *attrs* brings (#427): its
+    name, its dimensions when it is an instance array, and, when a generate
+    loop is around it, its :data:`ScopeChain` (each block by its label, or
+    its IEEE 1800 §27.6 name when unnamed, #393; VHDL in lower case). Shared
+    by both builders."""
+    out.instances.add(name)
+    if dims := array_dims(attrs.get("array")):
+        out.arrays[name] = min(dims, out.arrays.get(name, dims))
+    scopes = [str(scope) for scope in attrs.get("generate") or ()]
+    if not any(scope.endswith("[]") for scope in scopes):
+        return
+    implicit = list(attrs.get("implicit_blocks") or ())
+    labels = [
+        scope.removesuffix("[]") or (str(implicit[at]) if at < len(implicit) else "")
+        for at, scope in enumerate(scopes)
+    ]
+    if not all(labels):
+        return  # an unnamed block whose §27.6 name is not recorded (#419)
+    names = [*labels, name]
+    if vhdl:
+        names = [n.lower() for n in names]
+    loops = (*(scope.endswith("[]") for scope in scopes), False)
+    out.chains.add((tuple(names), loops, vhdl))
+
+
+def graph_instance_arrays(g: nx.MultiDiGraph) -> IndexedNames:
+    """The instance arrays and generate loops of *g* (:func:`add_indexed_names`,
+    #427)."""
+    out = IndexedNames()
     for _n, data in g.nodes(data=True):
-        if data["kind"] is NodeKind.INSTANCE and (dims := array_dims(data["attrs"].get("array"))):
-            name = str(data.get("name") or "")
-            out[name] = min(dims, out.get(name, dims))
+        if data["kind"] is NodeKind.INSTANCE:
+            vhdl = data.get("language") is Language.VHDL
+            add_indexed_names(out, str(data.get("name") or ""), data["attrs"], vhdl)
     return out
 
 
@@ -6864,7 +6946,7 @@ def _array_hint(row: Mapping[str, Any]) -> str:
     if not form:
         return ""
     return (
-        "; it names an instance array without an index, which names no element: "
+        "; it names an instance array or generate loop without an index, which names no element: "
         f"write {{{form}}} for every element"
     )
 

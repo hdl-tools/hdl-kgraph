@@ -29,7 +29,12 @@ import pytest
 
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import summary
-from hdl_kgraph.graph.clocks import indexed_form, unindexed_array_step
+from hdl_kgraph.graph.clocks import (
+    IndexedNames,
+    add_indexed_names,
+    indexed_form,
+    unindexed_array_step,
+)
 from hdl_kgraph.pipeline import default_db_path, run_build
 from hdl_kgraph.schema import EdgeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
@@ -87,7 +92,7 @@ def _listed(payload: dict[str, Any]) -> list[str]:
 
 def _hint(form: str) -> str:
     return (
-        "; it names an instance array without an index, which names no element: "
+        "; it names an instance array or generate loop without an index, which names no element: "
         f"write {{{form}}} for every element"
     )
 
@@ -185,6 +190,7 @@ def test_flattened_plain_step(tmp_path: Path, fixtures_dir: Path) -> None:
         ("loop.sv", "through", "nets", "g[*].u/a_q", "g[*].u[*]/a_q"),
         ("loop.sv", "to", "cells", "g[0].u", "g[0].u[*]"),
         ("loop.sv", "to", "pins", "g[*]/u/q_reg/D", "g[*]/u[*]/q_reg/D"),
+        ("loop.sv", "through", "nets", "g.u/a_q", "g[*].u[*]/a_q"),
         ("nested.sv", "through", "nets", "m/v/a_q", "m[*]/v/a_q"),
         ("nested.sv", "to", "cells", "m/v", "m[*]/v"),
         ("nested.sv", "to", "pins", "m/v/q_reg/D", "m[*]/v/q_reg/D"),
@@ -243,6 +249,70 @@ def test_other_designs_indexed(
     )
     assert (_waived(payload), _listed(payload)) == (waived, listed)
     assert warnings == []
+
+
+# -- a plain step into a generate loop: no iteration (#427) ---------------------------
+
+
+@pytest.mark.parametrize(
+    ("line", "pattern", "form"),
+    [
+        ("-through [get_nets g/u/a_q]", "g/u/a_q", "g[*]/u/a_q"),
+        ("-through [get_nets g.u/a_q]", "g.u/a_q", "g[*].u/a_q"),
+        ("-through [get_pins g.u/a_q]", "g.u/a_q", "g[*].u/a_q"),
+        ("-to [get_cells g.u/q_reg]", "g.u/q_reg", "g[*].u/q_reg"),
+        ("-to [get_pins g/u/q_reg/D]", "g/u/q_reg/D", "g[*]/u/q_reg/D"),
+        ("-to [get_cells g/u]", "g/u", "g[*]/u"),
+        ("-to [get_cells g.u]", "g.u", "g[*].u"),
+        ("-through [get_nets {g:u:a_q}]", "g:u:a_q", "g:*:u:a_q"),
+    ],
+)
+def test_plain_loop_step_names_no_iteration(
+    tmp_path: Path, fixtures_dir: Path, line: str, pattern: str, form: str
+) -> None:
+    """A loop step with no index names no iteration, as an array step names
+    no element (every iteration before)."""
+    payload, warnings, _e = _build(
+        tmp_path, fixtures_dir / _DIR / "gloop.sv", f"set_false_path {line}\n"
+    )
+    assert (_waived(payload), _listed(payload)) == _NONE
+    assert warnings == [_fp_warning(pattern, form)]
+    assert payload["unmatched_names"][0]["indexed"] == form
+
+
+@pytest.mark.parametrize(
+    ("line", "waived", "listed"),
+    [
+        # Unchanged: an index, every iteration's or one, globs, flattened.
+        ("-through [get_nets {g[*].u/a_q}]", *_ALL),
+        ("-through [get_nets {g[*]/u/a_q}]", *_ALL),
+        ("-through [get_nets {g:*:u:a_q}]", *_ALL),
+        ("-through [get_nets g*/u/a_q]", *_ALL),
+        ("-to [get_cells {g[*].u}]", *_ALL),
+        ("-through [get_nets {g[0].u/a_q}]", ["leaf@top.g[0].u"], ["leaf@top.g[1].u"]),
+        ("-to [get_cells g_0__u]", ["leaf@top.g[0].u"], ["leaf@top.g[1].u"]),
+    ],
+)
+def test_indexed_loop_forms(
+    tmp_path: Path, fixtures_dir: Path, line: str, waived: list[str], listed: list[str]
+) -> None:
+    payload, warnings, _e = _build(
+        tmp_path, fixtures_dir / _DIR / "gloop.sv", f"set_false_path {line}\n"
+    )
+    assert (_waived(payload), _listed(payload)) == (waived, listed)
+    assert warnings == []
+
+
+def test_flattened_plain_loop(tmp_path: Path, fixtures_dir: Path) -> None:
+    """A flattened name that reads as the plain loop path (``g_u`` ->
+    ``g/u``) names no iteration either; it is no step, so no hint."""
+    payload, warnings, _e = _build(
+        tmp_path, fixtures_dir / _DIR / "gloop.sv", "set_false_path -to [get_cells g_u]\n"
+    )
+    assert (_waived(payload), _listed(payload)) == _NONE
+    assert warnings == [
+        "SDC set_false_path object 'g_u' (c.sdc:3) matches no net; it waives nothing"
+    ]
 
 
 # -- case analysis, clocks and RDC ----------------------------------------------------------
@@ -333,7 +403,44 @@ def test_unindexed_array_step(step: str, arrayed: bool, out: bool) -> None:
         ("m/v/a_q", "m[*]/v/a_q"),
         ("t/q_reg/D", "t[*][*]/q_reg/D"),
         ("u|a_q", "u[*]|a_q"),
+        ("g/u/a_q", "g[*]/u[*]/a_q"),
+        ("g.u[1]/a_q", "g[*].u[1]/a_q"),
+        ("g:u:a_q", "g:*:u:*:a_q"),
+        ("g/x/a_q", ""),  # x does not follow the loop g
+        ("g", ""),
+        ("GEN.X/n", "GEN[*].X/n"),  # a VHDL loop label (lowercase), any case
+        ("o/u_sn", ""),  # skips the inner loop i
+        ("o/i/u_sn", "o[*]/i[*]/u_sn"),
+        ("m/o/i/u_sn", "m[*]/o[*]/i[*]/u_sn"),  # under an instance m
+        ("w/o/i/u_sn", ""),  # w names no instance
     ],
 )
 def test_indexed_form(pattern: str, out: str) -> None:
-    assert indexed_form(pattern, {"u": 1, "m": 1, "t": 2}) == out
+    names = IndexedNames(arrays={"u": 1, "m": 1, "t": 2})
+    for inst, attrs, vhdl in [
+        ("u", {"array": "[1:0]", "generate": ["g[]"]}, False),
+        ("x", {"generate": ["gen[]"]}, True),
+        ("u_sn", {"generate": ["o[]", "i[]"]}, False),
+        ("m", {}, False),
+    ]:
+        add_indexed_names(names, inst, attrs, vhdl)
+    assert indexed_form(pattern, names) == out
+
+
+def test_add_indexed_names() -> None:
+    """Instance arrays (dimensions), every instance's name, and the scope
+    chain of an instance in a generate loop (an unnamed loop by its §27.6
+    name, VHDL in lower case); an instance in no loop has none."""
+    out = IndexedNames()
+    add_indexed_names(out, "u", {"array": "[1:0][3:0]", "generate": ["g[]", "on"]})
+    add_indexed_names(out, "v", {"generate": ["[]"], "implicit_blocks": ["genblk2"]})
+    add_indexed_names(out, "W", {"generate": ["Gen_Blk[]", "b[]"]}, vhdl=True)
+    add_indexed_names(out, "u", {"array": "[1:0]", "generate": ["on"]})
+    add_indexed_names(out, "z", {"generate": ["[]"]})  # no §27.6 name recorded
+    assert out.arrays == {"u": 1}
+    assert out.instances == {"u", "v", "W", "z"}
+    assert out.chains == {
+        (("g", "on", "u"), (True, False, False), False),
+        (("genblk2", "v"), (True, False), False),
+        (("gen_blk", "b", "w"), (True, True, False), True),
+    }

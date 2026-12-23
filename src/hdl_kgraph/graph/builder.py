@@ -1813,6 +1813,8 @@ class _Linker:
                 index = loop_select.fullmatch(block_selects) if block_selects else None
                 if block_selects and index is None:
                     return []
+                if not block_selects and unindexed_array_step(block, True):
+                    return []  # a loop's iterations are named with an index too (#427)
                 at = (index.group(1) or index.group(index.lastindex or 1)) if index else "*"
                 bound = lit_bounds[-1 - len(loops)] if len(lit_bounds) > len(loops) else None
                 if bound and at != "*" and not int(bound[0]) <= int(at) <= int(bound[1]):

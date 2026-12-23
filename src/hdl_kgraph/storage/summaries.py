@@ -606,17 +606,17 @@ def _fact_processes(
     return procs, refs
 
 
-def _sql_instance_arrays(conn: sqlite3.Connection) -> dict[str, int]:
-    """:func:`hdl_kgraph.graph.clocks.graph_instance_arrays` over SQLite
-    (#427)."""
-    out: dict[str, int] = {}
-    for name, dims_text in conn.execute(
-        "SELECT name, json_extract(attrs, '$.array') FROM nodes WHERE kind = ? "
-        "AND COALESCE(json_extract(attrs, '$.array'), '') != ''",
+def _sql_instance_arrays(conn: sqlite3.Connection) -> clocks.IndexedNames:
+    """:func:`hdl_kgraph.graph.clocks.graph_instance_arrays` over SQLite:
+    the instance arrays, generate loops and instance names (#427)."""
+    out = clocks.IndexedNames()
+    for name, language, attrs_text in conn.execute(
+        "SELECT name, language, attrs FROM nodes WHERE kind = ?",
         (NodeKind.INSTANCE.value,),
     ):
-        if dims := clocks.array_dims(dims_text):
-            out[str(name or "")] = min(dims, out.get(str(name or ""), dims))
+        attrs = json.loads(attrs_text or "{}")
+        vhdl = language == Language.VHDL.value
+        clocks.add_indexed_names(out, str(name or ""), attrs, vhdl)
     return out
 
 

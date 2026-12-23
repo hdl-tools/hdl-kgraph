@@ -76,7 +76,7 @@ matched, take their place in this order too (#322):
 | `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net | `group` |
 | `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427) | `clock`, `file`, `line` |
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
-| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, Quartus `u:*:a_q`) | `file`, `line` |
+| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`) | `file`, `line` |
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
@@ -476,8 +476,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   instance array or iteration of a generate loop (and still triggers #279
   per-instance expansion when the instantiated module is shared with
   other instances, e.g. `{u_arr[*]}` or `{gen_blk[*].u_sync}`, #366). A
-  loop step with no index (`gen_blk/u_sync`) names every iteration too;
-  an instance array step with no index names no element (#427, below).
+  step with no index names no element of an instance array and no
+  iteration of a generate loop (#427, below).
   An index that names only some (`u_arr[1]`, `gen_blk[0].u_sync`) names
   that element alone (#349): pass 2 records the element on the edge
   (`selects`), and the analysis expands the array or loop per element,
@@ -606,32 +606,45 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   in `get_cells` (#329) follows the same rule: `[get_cells u_sync]` no
   longer names a `u_sync` inside `gen_blk[i]`; write `gen_blk[*]/u_sync`.
 
-  Nor does a plain step reach into an instance array (#427). A timing
-  tool names the elements of `leaf u [1:0] (...)` `u[0]` and `u[1]`
-  (Vivado) or `u:0` and `u:1` (Quartus), so it matches no element for a
-  path that names the array with no index. The graph now reads such a
-  path the same way: `-through [get_nets u/a_q]`, `[get_pins u/a_q]`,
-  `[get_cells u/q_reg]`, `[get_pins u/q_reg/D]`, `[get_cells u]`, Quartus
-  `{u:a_q}`, `set_case_analysis 0 [get_nets u/sel]`, `create_clock
-  [get_nets u/div]`, a step above a plain instance (`m/v/a_q` with `mid m
-  [1:0]`), an array in a generate loop (`{g[*].u/a_q}`) and a flattened
-  name that reads as such a path (`u_q_reg`) name no element. The
-  crossings stay listed, in the CDC and RDC views, and the build warns,
-  suggesting the index in the path's own style: `SDC set_false_path
-  object 'u/a_q' (c.sdc:3) matches no net; it waives nothing; it names an
-  instance array without an index, which names no element: write
+  Nor does a plain step reach into an instance array or a generate loop
+  (#427): arrays and loops read a missing index one way. A timing tool
+  names the elements of `leaf u [1:0] (...)` `u[0]` and `u[1]` (Vivado) or
+  `u:0` and `u:1` (Quartus), and the iterations of `for (...) begin : g
+  leaf u (...); end` `g[0].u` and `g[1].u` (`g:0:u`), so it matches no
+  element for a path that names the array or the loop with no index. The
+  graph now reads such a path the same way: `-through [get_nets u/a_q]`,
+  `[get_pins u/a_q]`, `[get_cells u/q_reg]`, `[get_pins u/q_reg/D]`,
+  `[get_cells u]`, Quartus `{u:a_q}`, `set_case_analysis 0 [get_nets
+  u/sel]`, `create_clock [get_nets u/div]`, a step above a plain instance
+  (`m/v/a_q` with `mid m [1:0]`), an array in a generate loop
+  (`{g[*].u/a_q}`), a loop step (`g/u/a_q`, `g.u/a_q`, `[get_cells g/u]`,
+  `gen_blk.u_sync`, Quartus `{g:u:a_q}`, an unnamed loop's `genblk1.u`,
+  a VHDL `for ... generate` label `u_mid/gen_blk/u_sync`, in any case) and
+  a flattened name that reads as such a path (`u_q_reg`, `g_u`) name no
+  element. An `if` / `case` generate block takes no index and is named
+  by its label as before (`g.u`, `genblk2.u`, #401, #419). The crossings
+  stay listed, in the CDC and RDC views, and the build warns, suggesting
+  the index in the path's own style: `SDC set_false_path object 'u/a_q'
+  (c.sdc:3) matches no net; it waives nothing; it names an instance array
+  or generate loop without an index, which names no element: write
   {u[*]/a_q} for every element` (`{u[*][*]/a_q}` for a 2-D array,
-  `{u:*:a_q}` for Quartus's form; the `set_case_analysis` and clock
-  warnings end the same way). The `unmatched_names` entry carries that
-  form as `indexed`, and `query cdc` / `query rdc` print it on the note
-  line (`u/a_q (set_false_path, c.sdc:3; an instance array needs an
-  index: u[*]/a_q)`). The indexed forms read as before: `{u[*]/a_q}`,
-  `{u[1]/a_q}`, `{u:*:a_q}`, `{u[*]}`, `{m[*]/v/a_q}`, the flattened
-  element `u_1_`, and globs (`u*/a_q`, `[get_cells u*]`, `u_*`), which
-  match every element as a timing tool's glob does. **This reverses the
-  earlier reading**, where a missing index named every element of an
-  array and the crossing was waived, silently: add `[*]` to such an
-  object to keep waiving every element.
+  `{g[*].u/a_q}` / `{g[*]/u/a_q}` for a loop, `{u:*:a_q}` / `{g:*:u:a_q}`
+  for Quartus's form; the `set_case_analysis` and clock warnings end the
+  same way). A loop label is hinted only where the steps after it spell
+  the blocks and instance inside that loop and the step before it, if
+  any, names an instance, so a path that skips a level (`outer/u_sn` for
+  `outer[i].inner.u_sn`) gets the plain warning. The `unmatched_names`
+  entry carries that form as `indexed`, and `query cdc` / `query rdc`
+  print it on the note line (`u/a_q (set_false_path, c.sdc:3; an instance
+  array or generate loop needs an index: u[*]/a_q)`). The indexed forms
+  read as before: `{u[*]/a_q}`, `{u[1]/a_q}`, `{u:*:a_q}`, `{u[*]}`,
+  `{m[*]/v/a_q}`, `{g[*].u/a_q}`, `{g[0]/u/a_q}`, `{g:*:u:a_q}`,
+  `gen_blk(0)`, the flattened elements `u_1_` and `g_0__u`, and globs
+  (`u*/a_q`, `[get_cells u*]`, `u_*`, `g*/u/a_q`, `{genblk*.u}`), which
+  match every element as a timing tool's glob does. **This reverses two
+  earlier readings**, where a missing index named every element of an
+  array, and every iteration of a loop, and the crossing was waived,
+  silently: add `[*]` to such an object to keep waiving every element.
 
   A flattened netlist name is read too (#351). Design Compiler and other
   flows that flatten the hierarchy fold a path into one name:
@@ -708,8 +721,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   as above, then binds the register's net in the module that instance
   instantiates. The edge records the chain down to that instance (`via`)
   and a partial index (`element`), and the analysis keeps the copy of
-  the net that chain reaches. `[*]`, a loop step with no index, or an
-  if-generate block names every element's flop, so the crossings into them are waived. One
+  the net that chain reaches. `[*]` or an if-generate block names
+  every element's flop, so the crossings into them are waived. One
   index (`{gen_blk[0].u_sync/q_reg}`, `{u_r[0]/m_reg}`,
   `{u_arr[1]/q_reg}`) names that element's flop, on its own copy (#349,
   #369), when the flop's net is that element's own: an internal net, an
