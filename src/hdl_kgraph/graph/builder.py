@@ -93,9 +93,11 @@ from hdl_kgraph.graph.clocks import (
     REGISTER_QUERY,
     apply_sdc_clock_evidence,
     drop_bit_select,
+    register_any_case,
     register_cell,
     register_net,
     register_role,
+    sdc_step_matches,
     split_sdc_path,
 )
 from hdl_kgraph.graph.const_expr import (
@@ -1212,11 +1214,38 @@ class _Linker:
     # -- SDC/XDC constraints (M10): resolve get_ports/pins/cells/clocks ----------
 
     def _glob_targets(self, kinds: tuple[NodeKind, ...], pattern: str) -> list[str]:
-        """Definition ids of *kinds* whose name matches the SDC glob *pattern*."""
+        """Definition ids of *kinds* whose name matches the SDC glob *pattern*,
+        a VHDL one in any case (:func:`sdc_step_matches`, #423)."""
         out: list[str] = []
         for (_kind, name), ids in _definition_items(self.definitions, set(kinds)):
             if fnmatch.fnmatchcase(name, pattern):
                 out.extend(ids)
+            elif sdc_step_matches(name, pattern, True):
+                out.extend(i for i in ids if self._is_vhdl(i))
+        return out
+
+    def _is_vhdl(self, node_id: str) -> bool:
+        """Whether *node_id* was extracted from VHDL, so an SDC path step
+        naming it matches in any case (#423)."""
+        node = self.node_obj.get(node_id)
+        return node is not None and node.language is Language.VHDL
+
+    def _defined(self, kinds: tuple[NodeKind, ...], name: str) -> list[str]:
+        """Definition ids of *kinds* the exact SDC step or leaf *name* names:
+        its exact match, and a VHDL one in any case (:func:`sdc_step_matches`,
+        #423: pass 1 lowercases VHDL names, so the one named *name*
+        lowercased). Kind by kind, exact matches first."""
+        low = name.lower()
+        out: list[str] = []
+        for kind in kinds:
+            exact = list(self.definitions.get((kind, name), ()))
+            out.extend(exact)
+            if low != name:
+                out.extend(
+                    t
+                    for t in self.definitions.get((kind, low), ())
+                    if t not in exact and self._is_vhdl(t)
+                )
         return out
 
     def _ref_sep(self, ref: UnresolvedRef) -> str:
@@ -1254,13 +1283,13 @@ class _Linker:
         parts = split_sdc_path(ref.target_name, sep)
         cell = parts[-1 if query == "cells" else -2]
         base = drop_bit_select(cell)
-        if self.definitions.get((NodeKind.INSTANCE, cell)) or any(
+        if self._defined((NodeKind.INSTANCE,), cell) or any(
             _indexes_array(
                 self.node_obj[i].attrs.get("array"),
                 cell[len(base) :],
                 self._array_ranges_of(i),
             )
-            for i in self.definitions.get((NodeKind.INSTANCE, base), ())
+            for i in self._defined((NodeKind.INSTANCE,), base)
             if base != cell
         ):
             return False  # an instance (or an instance array's element) of that name
@@ -1269,18 +1298,13 @@ class _Linker:
         if by_path:
             return not (_is_glob(leaf) and query == "cells")
         glob = _is_glob(leaf)
-        if glob:
-            candidates = self._glob_targets(_SIGNAL_KINDS, leaf)
-        else:
-            candidates = [
-                t for kind in _SIGNAL_KINDS for t in self.definitions.get((kind, leaf), ())
-            ]
         match = register_cell(cell)
         assert match is not None  # register_net read it
-        if match["dc"]:
-            candidates = [t for t in candidates if _is_vector(self.node_obj[t].attrs)]
+        candidates = self._register_signals(leaf, match)
         if not candidates and self._resolve_folded_register(ref, query, cell, match, sep=sep):
             return not (glob and query == "cells")
+        if not candidates and register_any_case(match):
+            return False  # ``N_REG`` names no VHDL register: read as before (#423)
         has_non_slash_path = len(parts) > (1 if query == "cells" else 2) and (
             (sep != "/" and sep in ref.target_name) or ":" in ref.target_name
         )
@@ -1297,6 +1321,17 @@ class _Linker:
             self._emit(ref, target, confidence, extra={"query": REGISTER_QUERY})
         # A cell glob matches the instances it names too (#328).
         return not (glob and query == "cells")
+
+    def _register_signals(self, leaf: str, match: re.Match[str]) -> list[str]:
+        """The nets a register cell *match* (:func:`register_cell`) of the
+        signal *leaf* can name: a vector for Design Compiler's bits (#328),
+        a VHDL net for a ``_REG`` suffix in another case (#423)."""
+        signals = self._leaf_signals(_SIGNAL_KINDS, leaf)
+        if match["dc"]:
+            signals = [t for t in signals if _is_vector(self.node_obj[t].attrs)]
+        if register_any_case(match):
+            signals = [t for t in signals if self._is_vhdl(t)]
+        return signals
 
     def _emit_register_pairs(
         self,
@@ -1352,7 +1387,6 @@ class _Linker:
         prefix = "/".join(parts[: -1 if query == "cells" else -2])
         pin_suffix = f"/{parts[-1]}" if query == "pins" else ""
         reg_suffix = cell[len(stem) :]
-        dc = bool(match["dc"])
         matched_readings: dict[frozenset[tuple[str, str, tuple[str, ...], _Selects]], str] = {}
         matched_pairs: list[tuple[str, str, tuple[str, ...], _Selects]] = []
         matched_glob = False
@@ -1364,14 +1398,7 @@ class _Linker:
             inst_token = stem[:pos]
             sig_leaf = stem[pos + 1 :]
             leaf_glob = _is_glob(sig_leaf)
-            if leaf_glob:
-                signals = self._glob_targets(_SIGNAL_KINDS, sig_leaf)
-            else:
-                signals = [
-                    t for kind in _SIGNAL_KINDS for t in self.definitions.get((kind, sig_leaf), ())
-                ]
-            if dc:
-                signals = [t for t in signals if _is_vector(self.node_obj[t].attrs)]
+            signals = self._register_signals(sig_leaf, match)
             if not signals:
                 continue
             inst_path = f"{prefix}/{inst_token}" if prefix else inst_token
@@ -1477,11 +1504,9 @@ class _Linker:
             and all(self._instances_named(name) for name, _selects in steps)
         ):
             return False  # a plain instance path: matched by name (#316)
-        signals = self._leaf_signals(_SIGNAL_KINDS, leaf)
         match = register_cell(cell_part)
         assert match is not None  # register_net read it
-        if match["dc"]:
-            signals = [t for t in signals if _is_vector(self.node_obj[t].attrs)]
+        signals = self._register_signals(leaf, match)
         found = self._path_chains(steps) if len(steps) > 1 or steps[0][1] or non_slash else []
         if not found:  # a flattened name (#351), warned about as the object (#392)
             found, tried = self._flat_lookup(
@@ -1501,10 +1526,9 @@ class _Linker:
         return True
 
     def _instances_named(self, name: str) -> list[str]:
-        """INSTANCE ids whose name matches *name* (an SDC glob or exact)."""
-        if _is_glob(name):
-            return sorted(self._glob_targets((NodeKind.INSTANCE,), name))
-        return sorted(set(self.definitions.get((NodeKind.INSTANCE, name), ())))
+        """INSTANCE ids whose name matches the SDC path step *name* (a glob
+        or exact), a VHDL instance in any case (#423)."""
+        return sorted(set(self._leaf_signals((NodeKind.INSTANCE,), name)))
 
     def _unit_name(self, inst_id: str) -> tuple[str, bool]:
         """The name of the design unit declaring *inst_id* (an architecture's
@@ -2494,10 +2518,11 @@ class _Linker:
         return self._emit_net_pairs(ref, kinds, found, leaf, glob) or indexed
 
     def _leaf_signals(self, kinds: tuple[NodeKind, ...], leaf: str) -> list[str]:
-        """The nets of *kinds* named *leaf* (a glob matches), anywhere."""
+        """The nodes of *kinds* named *leaf* (a glob matches), anywhere, a
+        VHDL one in any case (:func:`sdc_step_matches`, #423)."""
         if _is_glob(leaf):
             return self._glob_targets(kinds, leaf)
-        return [t for kind in kinds for t in self.definitions.get((kind, leaf), ())]
+        return self._defined(kinds, leaf)
 
     def _emit_net_pairs(
         self,
@@ -2563,10 +2588,7 @@ class _Linker:
             for target in matches:
                 self._emit(ref, target, confidence)
             return
-        candidates: list[str] = []
-        for kind in kinds:
-            candidates.extend(self.definitions.get((kind, name), ()))
-        candidates = self._unscoped(candidates)
+        candidates = self._unscoped(self._defined(kinds, name))
         if not candidates:
             if query == "cells":
                 self._resolve_cell_path(ref)  # a hierarchical path (#343)

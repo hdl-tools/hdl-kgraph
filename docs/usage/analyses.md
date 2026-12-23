@@ -716,6 +716,25 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   to a sub-module's port by name), declares nothing. A glob path
   (`u*/src_q`) covers every copy it matches; a net with a single copy (a
   top-level port, a module instantiated once) keeps its verdict.
+- <a id="sdc-vhdl-case"></a>**VHDL names in an SDC object match in any case (#423).** VHDL
+  identifiers are case-insensitive (IEEE 1076 §15.4) and the VHDL parser
+  lowercases them, so each step of an SDC object's path that is looked up
+  in a VHDL unit matches in any case: an instance step (in the top-level
+  unit for the first step, else in the unit the previous instance
+  instantiates), the leaf net, pin or port (in the unit the last instance
+  instantiates), a register cell (`N_REG`, `N_reg`; a `_reg` suffix in
+  another case names a VHDL register only), and globs (`{U_X/*/N}`).
+  Generate labels already did (#352). So `[get_nets U_X/Y_Z/N]`, spelled as
+  in the source, names `u_x/y_z/n`, for `get_nets`, `get_pins`,
+  `get_cells` (instances and registers) and `get_ports` objects of
+  `set_false_path`, `set_case_analysis`, `create_clock` and
+  `create_generated_clock` (its object and `-source`), and the objects of an
+  `if {[llength [get_ports -quiet CA]] > 0}` guard (#283), in pass 2 and in the
+  analyses alike, so the binding and the `matches no net` check agree. An
+  SV or Verilog step stays case-sensitive, also in a path that crosses
+  languages: under an SV top `U_X/n` does not name the instance `u_x`, and
+  under a VHDL top `U_X/nq` does not name the SV net `Nq`. Black-box pins
+  (#271) are matched as before.
 - <a id="sdc-instance-expansion"></a>**An SDC path naming one instance expands its module (#279).** A module
   that makes its own clocks (an MMCM black box, a PLL or divider model, a
   generated clock net) and is instantiated twice has no clock port bound to

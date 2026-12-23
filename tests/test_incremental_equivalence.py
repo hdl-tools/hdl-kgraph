@@ -6385,6 +6385,72 @@ def test_incremental_matches_full_hier_pins(
     assert [(r["name"], r.get("flop")) for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #423: SDC objects naming VHDL names in any case -------------------------
+
+_VHDL_CASE_SDC = (
+    "create_clock -name a -period 5 [get_ports CA]\n"
+    "create_clock -name b -period 7 [get_ports CB]\n"
+    "set_false_path -through [get_nets U_X/Y_Z/N]\n"
+)
+
+
+def _edit_vhdl_case_relabel(p: Path) -> None:
+    # U_X becomes u_X: the same VHDL label, so U_X/Y_Z/N still names it.
+    _replace(p, "up.vhd", "U_X : entity", "u_X : entity")
+
+
+def _edit_vhdl_case_rename(p: Path) -> None:
+    # U_X becomes U_Q: U_X/Y_Z/N names nothing, said.
+    _replace(p, "up.vhd", "U_X : entity", "U_Q : entity")
+
+
+def _edit_vhdl_case_signal(p: Path) -> None:
+    # The leaf's N becomes n (case only): still named.
+    _replace(p, "up.vhd", "signal N :", "signal n :")
+
+
+def _edit_vhdl_case_retarget(p: Path) -> None:
+    # The SDC alone changes (the HDL is clean): U_X -> u_w.
+    _replace(p, "c.sdc", "[get_nets U_X/Y_Z/N]", "[get_nets u_w/y_Z/n]")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "said"),
+    [
+        (_edit_vhdl_case_relabel, ["rtl.u_x.y_z"], []),
+        (_edit_vhdl_case_rename, [], ["U_X/Y_Z/N"]),
+        (_edit_vhdl_case_signal, ["rtl.u_x.y_z"], []),
+        (_edit_vhdl_case_retarget, ["rtl.u_w.y_z"], []),
+        (_edit_unrelated, ["rtl.u_x.y_z"], []),
+    ],
+    ids=["relabel-case", "rename", "signal-case", "retarget", "unrelated"],
+)
+def test_incremental_matches_full_sdc_vhdl_case(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    said: list[str],
+) -> None:
+    """#423: update == build when an edit changes the case of a VHDL label
+    or signal an SDC path names in another case (the binding stays), renames
+    it (said), or retargets the SDC alone."""
+    shutil.copy(fixtures_dir / "sdc_vhdl_case" / "up.vhd", tmp_path / "up.vhd")
+    (tmp_path / "c.sdc").write_text(_VHDL_CASE_SDC)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert (
+        sorted(i for e in payload.get("cdc_suppressed", ()) for i in e.get("instances", ()))
+        == waived
+    )
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #422: conditionals that share a line with code ---------------------------------
 
 _INLINE_TOP = (

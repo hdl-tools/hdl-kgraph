@@ -325,6 +325,9 @@ class _DictHierarchy:
     def scoped(self, ids):
         return set()
 
+    def vhdl(self, ids):
+        return set()
+
     def step_infos(self, ids):
         return {}
 
