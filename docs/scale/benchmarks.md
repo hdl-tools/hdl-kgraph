@@ -3375,8 +3375,8 @@ Per task, median of 4 repetitions:
   byte-identical in all four runs, so suspects, unsynchronized, groups,
   `rdc_count`, the clock-domains row and the five signals are those given for
   #432 above. Each of the two files is parsed three times instead of twice;
-  the parse time is the same within noise (six runs each: 1.8–3.3 s against
-  1.8–3.0 s).
+  the parse time is the same within noise (twelve runs each: 1.8–3.3 s
+  against 1.8–3.4 s).
 
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
