@@ -106,6 +106,27 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A file with a real syntax error falls back to the selected branches too
+  (#441).** With no defines, a file whose both-branches text does not parse
+  is parsed from the branches a compile without defines selects (#408), but
+  only if that text had no error at all. A stub branch that closes its
+  module early next to a real syntax error elsewhere in the file kept both
+  errors and lost the module's instances, and nothing said that a fallback
+  was tried. The selected branches are now taken when they strictly improve
+  on the both-branches text: fewer errors, each of them on a source line
+  where the both-branches text has one too (in a header or a macro as well),
+  and no design unit or instance of shared code lost. The errors that remain
+  are reported as before, and the fallback warning gives their number, the
+  first one, and the design units and instances that go with the skipped
+  branches (`` ...; 1 error(s) remain: broken.sv:13: syntax error near
+  `assign =`; ... ``). A rejected fallback keeps the both-branches result and
+  now adds one warning that says why (`...; kept it, as the branches a compile
+  without defines selects parse no better (a new error there: ...)`), also in
+  a file whose only errors are in shared code. Files that parse, that hold no such
+  conditional, or whose selected branches parse cleanly, and builds with
+  defines, are unchanged, and a file is still parsed at most twice. No schema
+  or IR change; the SoC's graph is identical.
+
 - **`` `ifdef ``, `` `ifndef `` and `` `elsif `` read an expression over macro
   names (#453).** IEEE 1800-2023 allows `` `ifdef (A && !B) ``, with `!`,
   `&&`, `||`, `->`, `<->` and parentheses. It was not read: `` `ifdef (…) ``

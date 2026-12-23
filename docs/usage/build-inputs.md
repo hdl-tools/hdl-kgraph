@@ -269,7 +269,39 @@ module ended at the stub's `endmodule`). Two things now happen:
   syntax error near `endmodule`); parsed the branches a compile without
   defines selects instead (`ifdef TB_STUB at top.sv:4); pass the compile's
   defines (-D NAME or +define+NAME) to choose the branches ``. If that text
-  does not parse either, the both-branches result and its errors stay.
+  does not parse either, it has to be better (next).
+
+A file can also have a syntax error of its own, which neither text parses
+(#441). The selected branches then replace the both-branches text only if
+they strictly improve on it:
+
+- they have fewer errors;
+- each error left is on a source line where the both-branches text has one
+  too, so none is new. Lines are compared, not messages: a header's line for
+  text an `` `include `` brings in, the line of the use for a macro's text.
+  An error of the both-branches text counts for every line the parser
+  skipped there;
+- every source line of shared code (outside the skipped branches) still
+  declares as many design units and instances, so a parser that recovers
+  differently from the error left does not lose any.
+
+The errors left stay in the file's parse errors (`build -v`, `status
+--errors`), and the warning gives their number and the first one, plus the
+design units and instances only the skipped branches declare, which go:
+`` ...; parsed the branches a compile without defines selects instead
+(`ifdef TB_STUB at top.sv:4); 1 error(s) remain: top.sv:13: syntax error
+near `assign =`; dropped with the skipped branches: instance s at top.sv:5;
+pass the compile's defines ... ``.
+
+Otherwise the both-branches result and its errors stay, and the warning says
+what was wrong with the other text: `` top.sv: both-branches text does not
+parse (3 error(s): top.sv:9: syntax error near `endmodule`); kept it, as the
+branches a compile without defines selects parse no better (REASON) ``.
+REASON is the number of errors when it is not smaller (`1 error(s) there`:
+usually the error is in shared code, and no choice of branches avoids it),
+`a new error there: ...`, or `it loses instance w at top.sv:19`. A file whose
+only errors are in shared code gets this warning too. Either way a file is
+parsed at most twice.
 
 The fallback is per file (a file with its `` `include ``d headers spliced
 in), the unit the preprocessor and the parser work on; so a fallback file

@@ -7296,6 +7296,71 @@ def test_incremental_matches_full_select_fallback(
     assert len(warnings) == warned
 
 
+def _fb_fix_error(p: Path) -> None:
+    # The only real error goes: the file falls back cleanly.
+    _replace(p, "top.sv", "  assign = ;\n", "  wire w = a;\n")
+
+
+def _fb_other_error(p: Path) -> None:
+    # A macro only the skipped branch defines: a new error in the selected
+    # branches, and as many as before, so the both-branches text stays.
+    _replace(p, "top.sv", "  assign q = d;\n", "`define AND &\n")
+    _replace(p, "top.sv", "  assign = ;\n", "  wire w = a `AND a;\n  assign = ;\n")
+
+
+def _fb_no_stub(p: Path) -> None:
+    # No conditional left: no fallback to try, the real error stays.
+    _replace(p, "top.sv", _FB_STUB, _FB_BODY)
+
+
+def _fb_leaf_only(p: Path) -> None:
+    # The clean unit's errors and warnings are carried forward.
+    _replace(p, "leaf.sv", "q <= a_q;", "q <= ~a_q;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "errors", "instances", "warned"),
+    [
+        (_fb_fix_error, 0, ["top.u"], ["; pass the compile's defines"]),
+        (_fb_other_error, 2, [], ["parse no better (2 error(s) there)"]),
+        (_fb_no_stub, 1, ["top.u"], []),
+        (_fb_leaf_only, 1, ["top.u"], ["; 1 error(s) remain: top.sv:13: "]),
+    ],
+    ids=["fix-error", "other-error", "no-stub", "other-file"],
+)
+def test_incremental_matches_full_partial_fallback(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    errors: int,
+    instances: list[str],
+    warned: list[str],
+) -> None:
+    """#441: update == build (graph, file warnings and errors, clock summary)
+    when a file that fell back with a real error left is edited."""
+    shutil.copy(fixtures_dir / "preproc_fallback" / "leaf.sv", tmp_path / "leaf.sv")
+    shutil.copy(fixtures_dir / "preproc_fallback" / "broken.sv", tmp_path / "top.sv")
+
+    def view() -> tuple[object, ...]:
+        _g, files, _m = SqliteStore(default_db_path(tmp_path)).load()
+        found = sorted((f.path, f.parse_error_count, f.parse_errors) for f in files)
+        return _signature(_graph(tmp_path)), _fb_view(tmp_path), found, _clock_summary(tmp_path)
+
+    assert run_build(tmp_path).parse_error_count == 1
+    assert _fb_view(tmp_path)[0] == ["top.u"]
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = view()
+    report = run_build(tmp_path)
+    assert incremental == view()
+    assert report.parse_error_count == errors
+    found, warnings = _fb_view(tmp_path)
+    assert found == instances
+    fallback = [w for w in warnings if w.startswith("top.sv: both-branches text")]
+    assert len(fallback) == len(warned)
+    assert all(part in w for part, w in zip(warned, fallback, strict=True))
+
+
 @pytest.mark.parametrize(
     ("before", "after", "instances"),
     [

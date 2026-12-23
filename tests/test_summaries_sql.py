@@ -684,6 +684,12 @@ _FIXTURE_SETS = [
     ["preproc_fallback/leaf.sv", "preproc_fallback/header.sv"],
     ["preproc_fallback/leaf.sv", "preproc_fallback/ports.sv"],
     ["preproc_fallback/leaf.sv", "preproc_fallback/dup_port.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/broken.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/swallowed.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/alternatives.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/new_error.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/loses.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/same_error.sv"],
     # #447: non-ANSI `output reg` / `output logic` ports: a hierarchical
     # crossing through one, and a misdirected -from get_ports on one.
     [
