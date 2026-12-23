@@ -92,6 +92,15 @@ def _no_net(name: str, line: int = 3) -> str:
     return f"SDC set_false_path object {name!r} (c.sdc:{line}) matches no net; it waives nothing"
 
 
+def _no_index(text: str, form: str) -> str:
+    """*text*, a warning about an object that names an instance array with
+    no index, which names no element (#427), with its hint."""
+    return text + (
+        "; it names an instance array without an index, which names no element: "
+        f"write {{{form}}} for every element"
+    )
+
+
 def _undecided(line: int = 3) -> str:
     return (
         f"c.sdc: 1 set_false_path command(s) the graph cannot match to a crossing "
@@ -139,7 +148,13 @@ def _undecided(line: int = 3) -> str:
         # Plain instance paths, read by name (#316), and instance objects
         # (#329, #343): unchanged.
         ("-to [get_cells u_top/u_sync/q_reg]", [_TOP], []),
-        ("-to [get_cells u_m/u_sync/q_reg]", [_M], []),
+        # An array step with no index names no element (#427; every
+        # element before).
+        (
+            "-to [get_cells u_m/u_sync/q_reg]",
+            [],
+            [_no_index(_no_net("u_m/u_sync/q_reg"), "u_m[*]/u_sync/q_reg")],
+        ),
         ("-to [get_cells u_top/u_sync]", [_TOP], []),
         # An element instance object: that element's flop (#349).
         ("-to [get_cells {u_arr[1]}]", [f"{_ARR}@top.u_arr[1]"], []),

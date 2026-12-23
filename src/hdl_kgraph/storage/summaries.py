@@ -606,6 +606,20 @@ def _fact_processes(
     return procs, refs
 
 
+def _sql_instance_arrays(conn: sqlite3.Connection) -> dict[str, int]:
+    """:func:`hdl_kgraph.graph.clocks.graph_instance_arrays` over SQLite
+    (#427)."""
+    out: dict[str, int] = {}
+    for name, dims_text in conn.execute(
+        "SELECT name, json_extract(attrs, '$.array') FROM nodes WHERE kind = ? "
+        "AND COALESCE(json_extract(attrs, '$.array'), '') != ''",
+        (NodeKind.INSTANCE.value,),
+    ):
+        if dims := clocks.array_dims(dims_text):
+            out[str(name or "")] = min(dims, out.get(str(name or ""), dims))
+    return out
+
+
 class _SqlHierarchy:
     """:class:`hdl_kgraph.graph.clocks.Hierarchy` over SQLite, chunked lookups.
 
@@ -674,6 +688,20 @@ class _SqlHierarchy:
                 for (node,) in self._conn.execute(
                     f"SELECT id FROM nodes WHERE id IN ({placeholders}) "
                     "AND json_array_length(attrs, '$.generate') > 0",
+                    chunk,
+                )
+            )
+        return out
+
+    def arrayed(self, ids: Iterable[str]) -> set[str]:
+        out: set[str] = set()
+        for chunk in _chunks(set(ids)):
+            placeholders = ", ".join("?" for _ in chunk)
+            out.update(
+                node
+                for (node,) in self._conn.execute(
+                    f"SELECT id FROM nodes WHERE id IN ({placeholders}) "
+                    "AND COALESCE(json_extract(attrs, '$.array'), '') != ''",
                     chunk,
                 )
             )
@@ -2029,6 +2057,7 @@ def _cdc_suspects(
             constraints, safe.paths.hier_pins, index, names.name, raw, view, resets
         ),
     )
+    clocks.note_array_steps(index.unmatched, lambda: _sql_instance_arrays(conn))  # #427
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)
     suspects: list[dict[str, Any]] = [

@@ -6068,6 +6068,86 @@ def test_incremental_matches_full_plain_generate_scope(
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #427: a plain path u/... into an instance array u [1:0] ------------------------
+
+
+def _edit_array_add_index(p: Path) -> None:
+    # The SDC object gains the every-element index: both elements waived.
+    _replace(p, "c.sdc", "[get_nets u/a_q]", "[get_nets {u[*]/a_q}]")
+
+
+def _edit_array_drop_index(p: Path) -> None:
+    # The index is dropped: the object names no element again.
+    _replace(p, "c.sdc", "[get_nets {u[*]/a_q}]", "[get_nets u/a_q]")
+
+
+def _edit_array_to_scalar(p: Path) -> None:
+    # u is no longer an array: u/a_q names it.
+    _replace(
+        p,
+        "array.sv",
+        "leaf u [1:0] (.ca(ca), .cb(cb), .d(d), .q(q));",
+        "leaf u (.ca(ca), .cb(cb), .d(d[0]), .q(q[0]));",
+    )
+
+
+def _edit_scalar_to_array(p: Path) -> None:
+    # The other way: a scalar u becomes an array, which u/a_q no longer names.
+    _replace(
+        p,
+        "array.sv",
+        "leaf u (.ca(ca), .cb(cb), .d(d[0]), .q(q[0]));",
+        "leaf u [1:0] (.ca(ca), .cb(cb), .d(d), .q(q));",
+    )
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "waived", "listed", "said"),
+    [
+        ("plain", _edit_array_add_index, ["leaf"], [], []),
+        ("star", _edit_array_drop_index, [], ["leaf"], [("u/a_q", "u[*]/a_q")]),
+        ("plain", _edit_array_to_scalar, ["leaf"], [], []),
+        ("scalar", _edit_scalar_to_array, [], ["leaf"], [("u/a_q", "u[*]/a_q")]),
+        ("plain", _edit_unrelated, [], ["leaf"], [("u/a_q", "u[*]/a_q")]),
+    ],
+    ids=["add-index", "drop-index", "array-to-scalar", "scalar-to-array", "unrelated"],
+)
+def test_incremental_matches_full_plain_instance_array(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: str,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    listed: list[str],
+    said: list[tuple[str, str | None]],
+) -> None:
+    """#427: update == build for -through [get_nets u/a_q] into the instance
+    array u [1:0] when an edit adds or drops the SDC object's index, or turns
+    the array into a plain instance or back."""
+    src = fixtures_dir / "sdc_plain_instance_array"
+    shutil.copy(src / "array.sv", tmp_path / "array.sv")
+    sdc = (src / "clocks.sdc").read_text()
+    obj = "{u[*]/a_q}" if start == "star" else "u/a_q"
+    (tmp_path / "c.sdc").write_text(sdc + f"set_false_path -through [get_nets {obj}]\n")
+    if start == "scalar":
+        _edit_array_to_scalar(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
+    assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
+    assert [(r["name"], r.get("indexed")) for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #402: the create_clock CLOCKED_BY promotion of a bound clock object ------
 
 

@@ -93,6 +93,15 @@ def _no_net(name: str, line: int = 3) -> str:
     return f"SDC set_false_path object {name!r} (c.sdc:{line}) matches no net; it waives nothing"
 
 
+def _no_index(text: str, form: str) -> str:
+    """*text*, a warning about an object that names an instance array with
+    no index, which names no element (#427), with its hint."""
+    return text + (
+        "; it names an instance array without an index, which names no element: "
+        f"write {{{form}}} for every element"
+    )
+
+
 def _undecided(lines: str = "3", count: int = 1) -> str:
     return (
         f"c.sdc: {count} set_false_path command(s) the graph cannot match to a crossing "
@@ -132,7 +141,8 @@ def _undecided(lines: str = "3", count: int = 1) -> str:
         (["-to [get_cells {gen_blk[0].u_sync/q_reg}]"], [_GEN0], [_GEN1], []),
         # Boundaries, unchanged: every element (no copy per element).
         (["-to [get_cells {u_arr[*]}]"], [_ARR], [], []),
-        (["-to [get_cells u_arr]"], [_ARR], [], []),
+        # No index names no element (#427; every element before).
+        (["-to [get_cells u_arr]"], [], [], [_no_index(_no_net("u_arr"), "u_arr[*]")]),
         (["-to [get_cells {gen_blk[*].u_sync}]"], [_GEN], [], []),
         # A register whose output port slices per array element (.q(qa) on
         # u_arr[1:0] with [1:0] qa, #369): element 1 waived, element 0 listed.

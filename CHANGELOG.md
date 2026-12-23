@@ -11,6 +11,32 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **An SDC path that names an instance array with no index names no element
+  (#427); such a false path no longer waives anything.** With `leaf u [1:0]
+  (...)`, `set_false_path -through [get_nets u/a_q]` (and `[get_pins
+  u/a_q]`, `[get_cells u/q_reg]`, `[get_pins u/q_reg/D]`, `[get_cells u]`,
+  Quartus `{u:a_q}`, a step above a plain instance such as `m/v/a_q`, an
+  array in a generate loop `{g[*].u/a_q}`) waived the crossing in every
+  element, silently, and `set_case_analysis` / `create_clock` on `u/sel` /
+  `u/div` tied or clocked every element. A timing tool names the elements
+  `u[0]`, `u[1]` (or `u:0`, `u:1`) and matches nothing for that form, so
+  the crossing is still timed there. Now the object matches no net, as a
+  plain path into a generate scope does (#401): the crossing stays listed
+  in the CDC and RDC views, the build warns (`...; it names an instance
+  array without an index, which names no element: write {u[*]/a_q} for
+  every element`, in the path's own style: `{u[*][*]/a_q}` for a 2-D
+  array, `{u:*:a_q}` for Quartus), and the `unmatched_names` entry
+  (`set_false_path`, `set_case_analysis`, `sdc_clock`) gains `indexed`
+  (last, only when present), which `query cdc` / `query rdc` print on the
+  note line. This reverses the documented reading ("`[*]`, or no index at
+  all, names every element"): add `[*]` to keep waiving every element.
+  `{u[*]/a_q}`, `{u[1]/a_q}`, `{u:*:a_q}`, `{u[*]}`, the flattened element
+  `u_1_` and globs (`u*/a_q`, `u_*`) read as before, and a generate-loop
+  step with no index (`g/u` for `g[i].u`) still names every iteration.
+  Pass 2 binds no plain `get_cells u` to an array (`Hierarchy.arrayed`,
+  `clocks.unindexed_array_step`), and the analyses of both builders skip
+  such a step. No schema or IR change.
+
 - **A `set_false_path` `-from` / `-to` pin of a hierarchical instance is read
   as its net in every form (#391); the joint form waives less.**
   `get_pins u/q`, where `q` is an output port of the module `u`

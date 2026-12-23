@@ -74,12 +74,7 @@ def _waived(payload: dict[str, Any]) -> list[str]:
             ["gsync@top.gen_blk[*].u_sync"],  # top.u_sync before #393
             ["gsync@top.u_gother", "sync"],
         ),
-        # Unchanged boundary rows.
-        (
-            "set_false_path -to [get_cells u_arr]\n",
-            ["sync@top.u_arr"],
-            ["gsync", "sync@top.u_other"],
-        ),
+        # Unchanged boundary rows (the bare array name: test_bare_array).
         (
             "set_false_path -to [get_cells {u_arr[*]/q_reg}]\n",
             ["sync@top.u_arr"],
@@ -106,7 +101,6 @@ def _waived(payload: dict[str, Any]) -> list[str]:
         "none",
         "array-wildcard",
         "gen-loop-wildcard",
-        "bare-array",
         "array-wildcard-reg",
         "array-element",
         "other-instance",
@@ -125,6 +119,29 @@ def test_wildcard_select_expands_shared_module(
     assert _listed(payload) == listed
     assert payload.get("unmatched_names", []) == []
     assert warnings == []
+
+
+def test_bare_array(tmp_path: Path, fixtures_dir: Path) -> None:
+    """``get_cells u_arr`` names no element of the array (#427; before, it
+    waived every element and expanded sync): nothing is waived, and the
+    warning and entry suggest ``u_arr[*]``."""
+    payload, warnings = _built(tmp_path, fixtures_dir, "set_false_path -to [get_cells u_arr]\n")
+    assert _waived(payload) == []
+    assert _listed(payload) == ["gsync", "sync"]
+    assert payload["unmatched_names"] == [
+        {
+            "source": "set_false_path",
+            "name": "u_arr",
+            "file": "c.sdc",
+            "line": 3,
+            "indexed": "u_arr[*]",
+        }
+    ]
+    assert warnings == [
+        "SDC set_false_path object 'u_arr' (c.sdc:3) matches no net; it waives nothing; "
+        "it names an instance array without an index, which names no element: "
+        "write {u_arr[*]} for every element"
+    ]
 
 
 def test_wildcard_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:

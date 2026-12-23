@@ -98,6 +98,14 @@ def _no_flop(name: str, line: int = 3) -> str:
     )
 
 
+def _no_index(name: str, form: str, line: int = 3) -> str:
+    """An instance array named with no index names no element (#427)."""
+    return _no_net(name, line) + (
+        "; it names an instance array without an index, which names no element: "
+        f"write {{{form}}} for every element"
+    )
+
+
 def _undecided(line: int = 3, count: int = 1) -> str:
     return (
         f"c.sdc: {count} set_false_path command(s) the graph cannot match to a crossing "
@@ -123,7 +131,8 @@ def _undecided(line: int = 3, count: int = 1) -> str:
         # Every element of an array, or one of an array of one: waived.
         ("-to [get_cells {u_arr[*]}]", [_ARR], []),
         ("-to [get_cells {u_m[*]/u_sync}]", [_M], []),
-        ("-to [get_cells u_m/u_sync]", [_M], []),
+        # No index names no element (#427; every element before).
+        ("-to [get_cells u_m/u_sync]", [], [_no_index("u_m/u_sync", "u_m[*]/u_sync")]),
         # Every iteration of a generate loop (Vivado's `.`, or `/`).
         ("-to [get_cells {gen_blk[*].u_sync}]", [_GEN], []),
         ("-to [get_cells {gen_blk[*]/u_sync}]", [_GEN], []),
@@ -153,9 +162,10 @@ def _undecided(line: int = 3, count: int = 1) -> str:
         ("-to [get_cells {gen_nope[0].u_sync}]", [], [_no_net("gen_nope[0].u_sync")]),
         ("-to [get_cells {u_sync.u_sync}]", [], [_no_net("u_sync.u_sync")]),
         ("-to [get_cells {u_top/gen_blk[0].u_sync}]", [], [_no_net("u_top/gen_blk[0].u_sync")]),
-        # Leaf names, unchanged (#329).
+        # Leaf names, unchanged (#329); an array's names no element (#427;
+        # every element before).
         ("-to [get_cells u_top]", [_TOP], []),
-        ("-to [get_cells u_arr]", [_ARR], []),
+        ("-to [get_cells u_arr]", [], [_no_index("u_arr", "u_arr[*]")]),
     ],
     ids=[
         "none",

@@ -99,6 +99,7 @@ from hdl_kgraph.graph.clocks import (
     register_role,
     sdc_step_matches,
     split_sdc_path,
+    unindexed_array_step,
 )
 from hdl_kgraph.graph.const_expr import (
     array_element_count,
@@ -1776,6 +1777,8 @@ class _Linker:
         dims = node.attrs.get("array")
         if selects and not _indexes_array(dims, selects):
             return []
+        if not selects and unindexed_array_step(_name, bool(dims)):
+            return []  # an array's elements are named with an index (#427)
         unit_id = self._enclosing_unit_id(inst_id)
         unit, vhdl = self._unit_name(inst_id)
         # VHDL (#352): labels are lowercased in pass 1 and match in any case,
@@ -2622,7 +2625,7 @@ class _Linker:
             for target in matches:
                 self._emit(ref, target, confidence)
             return
-        candidates = self._unscoped(self._defined(kinds, name))
+        candidates = self._unarrayed(name, self._unscoped(self._defined(kinds, name)))
         if not candidates:
             if query == "cells":
                 self._resolve_cell_path(ref)  # a hierarchical path (#343)
@@ -2644,6 +2647,22 @@ class _Linker:
                 (node := self.node_obj.get(i)) is not None
                 and node.kind is NodeKind.INSTANCE
                 and node.attrs.get("generate")
+            )
+        ]
+
+    def _unarrayed(self, name: str, ids: list[str]) -> list[str]:
+        """*ids* less the instance arrays, for the plain name *name*
+        (:func:`~hdl_kgraph.graph.clocks.unindexed_array_step`, #427):
+        ``get_cells u`` names no element of ``leaf u [1:0]``, as a timing
+        tool reads it; ``u[*]`` / ``u[1]`` (:meth:`_resolve_cell_path`) and a
+        glob do."""
+        return [
+            i
+            for i in ids
+            if not (
+                (node := self.node_obj.get(i)) is not None
+                and node.kind is NodeKind.INSTANCE
+                and unindexed_array_step(name, bool(node.attrs.get("array")))
             )
         ]
 
