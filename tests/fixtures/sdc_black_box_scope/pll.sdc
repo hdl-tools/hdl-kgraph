@@ -1,0 +1,5 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+create_generated_clock -name p1 -divide_by 1 -source [get_pins g2.u/pll/CI] [get_pins g2.u/pll/CO]
+create_clock -name p2 -period 3 [get_pins g1/u/pll/CO]
+set_false_path -from [get_clocks b] -to [get_clocks p2]

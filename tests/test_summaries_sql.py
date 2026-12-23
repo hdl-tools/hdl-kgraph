@@ -630,6 +630,28 @@ _FIXTURE_SETS = [
     ["sdc_plain_instance_array/rdc.sv", "sdc_plain_instance_array/rdc.sdc"],
     ["sdc_plain_instance_array/gloop.sv", "sdc_plain_instance_array/gloop.sdc"],
     ["sdc_plain_instance_array/gloop.sv", "sdc_plain_instance_array/star.sdc"],
+    # #416: black-box pins in generate scopes, loops, arrays, scoped copies and
+    # VHDL, for false paths, case analysis, clocks and RDC.
+    ["sdc_black_box_scope/both.sv", "sdc_black_box_scope/plain.sdc"],
+    ["sdc_black_box_scope/both.sv", "sdc_black_box_scope/slash.sdc"],
+    ["sdc_black_box_scope/both.sv", "sdc_black_box_scope/flat.sdc"],
+    ["sdc_black_box_scope/gen.sv", "sdc_black_box_scope/plain.sdc"],
+    ["sdc_black_box_scope/gen.sv", "sdc_black_box_scope/slash.sdc"],
+    ["sdc_black_box_scope/flat.sv", "sdc_black_box_scope/flat.sdc"],
+    ["sdc_black_box_scope/shadow.sv", "sdc_black_box_scope/slash.sdc"],
+    ["sdc_black_box_scope/loop.sv", "sdc_black_box_scope/loops.sdc"],
+    ["sdc_black_box_scope/loop.sv", "sdc_black_box_scope/part.sdc"],
+    ["sdc_black_box_scope/loop.sv", "sdc_black_box_scope/plain.sdc"],
+    ["sdc_black_box_scope/loop.vhd", "sdc_black_box_scope/part.sdc"],
+    ["sdc_black_box_scope/pin.sv", "sdc_black_box_scope/copy.sdc"],
+    ["sdc_black_box_scope/elem.sv", "sdc_black_box_scope/one.sdc"],
+    ["sdc_black_box_scope/elem.sv", "sdc_black_box_scope/iter.sdc"],
+    ["sdc_black_box_scope/elem.sv", "sdc_black_box_scope/case_elem.sdc"],
+    ["sdc_black_box_scope/case.sv", "sdc_black_box_scope/case.sdc"],
+    ["sdc_black_box_scope/pll.sv", "sdc_black_box_scope/pll.sdc"],
+    ["sdc_black_box_scope/rdc.sv", "sdc_black_box_scope/rdc.sdc"],
+    ["sdc_black_box_scope/gen.vhd", "sdc_black_box_scope/vhd.sdc"],
+    ["sdc_black_box_scope/plain.vhd", "sdc_black_box_scope/plain.sdc"],
     # #402: the create_clock CLOCKED_BY promotion of a clock object bound
     # through an instance chain (an element, Quartus, a generate copy).
     ["sdc_clock_promotion/array.sv", "sdc_clock_promotion/element.sdc"],

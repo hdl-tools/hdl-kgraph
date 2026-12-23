@@ -279,6 +279,19 @@ class UnresolvedRef:
     confidence: float = CONFIDENCE_RESOLVED
 
 
+def loop_nets(generate: list[str], declared: list[frozenset[str]], text: str) -> dict[str, int]:
+    """The INSTANCE ``loop_nets`` attr (#416), for both HDL parsers: the
+    names in an instance's *text* that a generate scope inside a ``for``
+    loop declares, each with the number of scopes of its *generate* attr
+    down to the innermost one declaring it (*declared*, parallel to it)."""
+    out: dict[str, int] = {}
+    for name in sorted(set(re.findall(r"[A-Za-z_][\w$]*", text))):
+        depth = max((i for i, names in enumerate(declared, 1) if name in names), default=0)
+        if any(scope.endswith("[]") for scope in generate[:depth]):
+            out[name] = depth
+    return out
+
+
 @dataclass
 class FileIR:
     """Pass-1 result for a single source file."""

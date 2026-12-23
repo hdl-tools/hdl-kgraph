@@ -106,6 +106,28 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An SDC pin of a black-box cell follows the path rules of every other
+  SDC object (#416); a plain name no longer waives the crossing of a cell
+  in a generate block.** `[get_pins u_bb/A]`, on a cell whose module is
+  not parsed, was looked up by the cell's name alone. With one `u_bb` in
+  the module and another in generate block `g`, `set_false_path -through
+  [get_pins u_bb/A]` waived the crossings of both, silently, and
+  `set_case_analysis` and clocks reached both, while `g/u_bb/A` matched no
+  net. Now `u_bb/A` names the module's own cell only (with none there, it
+  matches no net and warns), and `g/u_bb/A`, `{g.u_bb/A}`, `g_u_bb/A`,
+  `{g:u_bb:A}` and `genblk1.u_bb/A` name the scoped one; a loop or
+  instance array needs an index or a glob (`{g[*].u_bb/A}`,
+  `{u_arr[1]/A}`), else the warning shows the indexed form (#427); a cell
+  inside a scoped copy is named through it (`{g1.u/pll/CO}`); and VHDL
+  cells and pins match in any case (`U_BB/A` matched no net). This holds
+  for false paths, case analysis, clocks, generated clocks and their
+  `-source`, `[cdc] static` / `same_clock`, and RDC. A false path on a pin
+  whose net the graph cannot tell apart (one iteration of the loop that
+  declares it, or a name two scopes declare) is reported as undecided and
+  its crossings stay listed; a plain `u_bb/A` whose net name two scopes
+  declare waived both before. `set_case_analysis` with a glob that reaches
+  one net through several instances now ties each of them, not one.
+
 - **An edit of an included header no longer renames nodes of the file that
   includes it (#435).** The third and later same-named declaration on one
   source line (three alternatives of an instance in a one-line

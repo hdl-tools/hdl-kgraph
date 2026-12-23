@@ -6199,6 +6199,65 @@ def test_incremental_matches_full_plain_generate_loop(
     assert [(r["name"], r.get("indexed")) for r in payload.get("unmatched_names", [])] == said
 
 
+_BOX_TOP = "bbcell u_bb (.A(a), .Y(y));"
+_BOX_IN_G = f"if (1) begin : g\n    {_BOX_TOP}\n  end"
+
+
+@pytest.mark.parametrize(
+    ("design", "obj", "old", "new", "waived", "listed", "said"),
+    [
+        ("plain.sv", "u_bb/A", _BOX_TOP, _BOX_IN_G, [], ["a"], ["u_bb/A"]),
+        ("plain.sv", "g/u_bb/A", _BOX_TOP, _BOX_IN_G, ["a"], [], []),
+        ("gen.sv", "u_bb/A", _BOX_IN_G, _BOX_TOP, ["a"], [], []),
+        ("gen.sv", "g/u_bb/A", _BOX_IN_G, _BOX_TOP, [], ["a"], ["g/u_bb/A"]),
+        # A loop's own net becomes the module's.
+        ("loop.sv", "{h[0].u_in/A}", "    logic n;\n", "", ["n"], ["a", "b"], []),
+        # Another copy is bound to the net the object names.
+        ("both.sv", "g.u_bb/A", ".A(b)", ".A(a)", ["a"], ["b"], []),
+        (
+            "both.sv",
+            "g.u_bb/A",
+            "module top",
+            "module other; endmodule\nmodule top",
+            ["b"],
+            ["a"],
+            [],
+        ),
+    ],
+    ids=["into-g", "into-g-named", "out-of-g", "out-of-g-named", "loop-net", "rebind", "unrelated"],
+)
+def test_incremental_matches_full_black_box_scope(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    obj: str,
+    old: str,
+    new: str,
+    waived: list[str],
+    listed: list[str],
+    said: list[str],
+) -> None:
+    """#416: update == build for a false path on a black-box pin when an edit
+    moves the cell into or out of a generate block, or its net."""
+    src = fixtures_dir / "sdc_black_box_scope"
+    shutil.copy(src / design, tmp_path / design)
+    sdc = (src / "clocks.sdc").read_text()
+    (tmp_path / "c.sdc").write_text(sdc + f"set_false_path -through [get_pins {obj}]\n")
+    run_build(tmp_path)
+    _replace(tmp_path, design, old, new)
+    if design == "loop.sv":
+        _replace(tmp_path, design, "  logic a, b;", "  logic a, b, n;")
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert sorted(e["signal_name"] for e in payload.get("cdc_suppressed", ())) == waived
+    names = [e["signal_name"] for e in payload["cdc_suspects"] if not e.get("declared_safe")]
+    assert sorted(names) == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #402: the create_clock CLOCKED_BY promotion of a bound clock object ------
 
 
