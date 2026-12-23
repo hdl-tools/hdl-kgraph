@@ -1428,6 +1428,30 @@ class _Linker:
             )
         return out
 
+    def _names_instance_too(self, cell_path: str, step: str, cell: str, pin: str, sep: str) -> bool:
+        """Whether the Quartus register path *cell_path* (#412), ending in the
+        instance step *step* and the cell *cell* with the pin *pin* (``""``
+        for a ``get_cells`` cell), also names an instance, which it keeps
+        naming alone: a real one a glob matches (``{[uv]:s_reg}`` where ``v``
+        holds an instance ``s_reg``, with that pin), or, before a ``:`` cell,
+        Quartus's ``entity:instance`` name of one (``leaf:s_reg`` for ``leaf
+        s_reg (...)``, also where an instance is called ``leaf``)."""
+        chains = self._path_chains(_cell_steps(cell_path, sep=sep) or [(cell_path, "")])
+        if pin:
+            pins = self._leaf_signals(_CONSTRAINS_QUERY_KINDS["pins"], pin)
+            named = bool(self._bind_register_chains(chains, pins)) or any(
+                self._is_black_box(inst) for inst, _via, _selects in chains
+            )
+        else:
+            named = bool(chains)
+        if named or cell_path[-len(cell) - 1] != ":":
+            return named
+        called = self._instances_named(cell) if _is_glob(cell) else self._cells_called(cell)
+        return any(
+            sdc_step_matches(self._bound_unit(self.node_obj[i]), step, self._is_vhdl(i))
+            for i in called
+        )
+
     def _holds_net(
         self, names: list[str], steps: list[tuple[str, str]], signals: list[str]
     ) -> bool:
@@ -1638,8 +1662,10 @@ class _Linker:
         """Resolve a register name whose instance path only #343's reading
         of a ``get_cells`` path matches (#350): one with an indexed step
         (``u_arr[1]/q_reg``, ``u_arr[*]/q_reg``), a generate scope
-        (``gen_blk[0].u_sync/q_reg``, ``gen_if/u_sync/q_reg``) or a step that
-        names no instance. Each instance chain :meth:`_cell_chains` finds
+        (``gen_blk[0].u_sync/q_reg``, ``gen_if/u_sync/q_reg``), a step that
+        names no instance or a separator other than ``/``, of any number of
+        steps (Quartus ``p1:q_reg``, ``p1:q_reg:D``, ``p1/q_reg:D``, #412).
+        Each instance chain :meth:`_cell_chains` finds
         for it binds the *signals* named *leaf* (``q``) declared in the unit
         that instance instantiates, one edge each, with ``via`` the chain's
         instances down to and including that one (outermost first) and
@@ -1675,13 +1701,28 @@ class _Linker:
             and all(self._instances_named(name) for name, _selects in steps)
         )
         glob_path = any(_is_glob_step(name) for name, _selects in steps)
-        if plain and not glob_path:
+        bound = False
+        if plain:
+            # A `:` before the cell or its pin (`p1:q_reg`, `p1/q_reg:D`, #412):
+            # the analyses match names split at `/` only, so it is bound here.
+            cell_path, pin = ref.target_name, ""
+            if query == "pins":
+                pin = parts[-1]
+                cell_path = cell_path[: -(len(pin) + 1)]
+            bound = ":" in ref.target_name[len(inst_path) :] and not self._names_instance_too(
+                cell_path, steps[-1][0], cell_part, pin, sep
+            )
+        if plain and not glob_path and not bound:
             return False  # a plain instance path: matched by name (#316)
         found: list[_Chain] | None
         if glob_path:
-            found = self._glob_path_chains(ref, inst_path, steps, signals, plain)
+            found = self._glob_path_chains(ref, inst_path, steps, signals, plain and not bound)
             if not found:
                 return False if found is None else None
+        elif bound:  # its steps name instances: no flattened name (#351)
+            found = self._path_chains(steps)
+            if not found:
+                return False
         elif len(steps) > 1 or steps[0][1] or non_slash:
             found = self._path_chains(steps)
         else:

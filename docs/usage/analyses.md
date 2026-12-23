@@ -532,6 +532,17 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `:` hierarchy and loop-index form (`gen_blk:0:u_sync`,
   `gen_blk:*:u_sync`, `u_top:u_sync`, `u_arr:1`, and register paths such
   as `gen_blk:0:u_sync:q_reg` / `u_top:u_sync:q_reg:D`) is read too.
+  A register path of one instance step (`p1:a_q_reg`, `p1:sel_reg:Q`,
+  `p1:q_reg/D`, a glob `{p*:a_q_reg}`) is read the same way since #412, as
+  is a `:` before the cell or pin of a `/` path (`m/p1:a_q_reg`,
+  `p1/q_reg:D`), for `set_false_path`, `set_case_analysis`, clocks and
+  `-source`: each names what `p1/a_q_reg` names, `p1`'s copy only
+  (before, it matched no net). `leaf:s_reg` stays unmatched where
+  `s_reg` is an instance of the unit `leaf`: that is Quartus's
+  `entity:instance` name of it, no register, also where an instance is
+  called `leaf`. A glob that names an instance called as the cell
+  (`{[uv]:s_reg}`) names that instance only, where `{[uv]/s_reg}` also
+  names the register `s` of the others.
   Other hierarchy separators are honoured when declared with
   `set_hierarchy_separator <char>` in the SDC file (scoped sequentially
   to that file, overriding any default) or `[sdc] hierarchy_separator` in

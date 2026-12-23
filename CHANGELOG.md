@@ -106,6 +106,23 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A Quartus `:` register path of one instance step resolves (#412).**
+  `{p1:a_q_reg}`, `{p1:a_q_reg:Q}`, `{p1:sel_reg/Q}` and `{p1:q_reg:D}`
+  matched no net, while `{m:p1:a_q_reg}` and `p1/a_q_reg` resolved, so a
+  `set_false_path`, `set_case_analysis`, `create_clock` or
+  `create_generated_clock -source` naming a register one level down did
+  nothing (with a warning). Such a path now names the register of `p1` alone,
+  as its `/` form does, also with a glob (`{p*:a_q_reg}`), a `:` after a `/`
+  path (`m/p1:a_q_reg`, `p1/q_reg:D`) and in VHDL. It keeps the rules of the
+  other forms: an array or generate-scope instance is not named without its
+  index or scope, a step that names no instance binds nothing, and a path
+  that fits several copies of one design (`{u:*_reg}` with `m1/u` and `m2/u`)
+  names none. Every object that resolved before resolves as it did: a glob
+  that names an instance called as the cell (`{[uv]:s_reg}`) still names
+  that instance only, and `{leaf:s_reg}`, Quartus's `entity:instance` name of
+  an instance `s_reg` of the unit `leaf`, still names no register. No schema
+  or IR change.
+
 - **An instance in a generate block no longer hides a flop's register name
   (#415).** With a flop `s` in `top` and `if (1) begin : g leaf s_reg (...);
   end`, `set_false_path -to [get_cells s_reg]` and `[get_pins s_reg/D]`

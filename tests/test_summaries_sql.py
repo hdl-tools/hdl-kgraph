@@ -809,6 +809,15 @@ _FIXTURE_SETS = [
         [f"sdc_register_shadow/{n}", f"sdc_register_shadow/{n.split('.')[0]}.sdc"]
         for n in ("flop.sv", "flop.vhd", "array.sv", "loop.sv", "scopes.sv", "ambig.sv", "roles.sv")
     ),
+    # #412: Quartus register paths of one instance step (false paths, a case
+    # analysis, a clock, a -source object, an ambiguous u, entity:instance).
+    ["sdc_register_output_pins/case.sv", "sdc_quartus_one_level/case.sdc"],
+    ["sdc_register_output_pins/clock.sv", "sdc_quartus_one_level/clock.sdc"],
+    ["sdc_generated_source/gen.sv", "sdc_quartus_one_level/source.sdc"],
+    ["sdc_generated_source/nested.sv", "sdc_quartus_one_level/nested.sdc"],
+    ["sdc_quartus_one_level/one.sv", "sdc_quartus_one_level/one.sdc"],
+    ["sdc_quartus_one_level/entity.sv", "sdc_quartus_one_level/entity.sdc"],
+    ["sdc_quartus_one_level/leaf.vhd", "sdc_quartus_one_level/leaf.sdc"],
     # #433: directives in the text of a macro: a conditional that picks the
     # unsynchronized reader of a crossing, one behind another macro, one the
     # source closes, and an `include of an instance.

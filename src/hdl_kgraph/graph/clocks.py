@@ -2576,6 +2576,21 @@ def object_path(query: str, pattern: str) -> list[str]:
     return []
 
 
+def quartus_register_path(query: str, pattern: str) -> list[str]:
+    """The instance path of a register object (:data:`REGISTER_QUERY`) whose
+    steps are plain names or globs joined by ``/``, with a Quartus ``:``
+    before its cell or pin only (#412: ``p1:a_q_reg``, ``m/p1/q_reg:D``);
+    ``[]`` for any other object. Pass 2 binds it through ``via``, though its
+    path is read as that of its ``/`` twin."""
+    if query != REGISTER_QUERY:
+        return []
+    parts = split_sdc_path(pattern)
+    cell = -1 if register_cell(parts[-1]) is not None else -2
+    path = parts[:cell]
+    head = "/".join(path)
+    return path if head and pattern.startswith(head) and ":" in pattern[len(head) :] else []
+
+
 def black_box_pins(
     connections: Iterable[BlackBoxConnection],
     nets_named: Callable[[str, bool], Iterable[str]],
@@ -3322,6 +3337,12 @@ class SdcObjects(_SdcChains):
         if kept is None:
             return {view.find(c) for c in self._copies(target)}
         text = pattern.replace("[*]", "") if via else "".join(path)
+        if via and (steps := quartus_register_path(query, pattern)):
+            names = [self._name_of(inst) for inst in path]
+            if len(names) == len(steps) and all(
+                map(sdc_step_matches, names, steps, self._in_vhdl(path))
+            ):
+                text = "".join(steps)  # as `/` reads: the cell's glob is no step's (#412)
         if not any(ch in text for ch in ("*?" if via else "*?[")) and not (
             via and _every_element_step(query, pattern)
         ):
