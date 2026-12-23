@@ -8649,3 +8649,53 @@ def test_incremental_matches_full_register_shadow(
         check(targets)
         run_build(tmp_path)
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #412: a Quartus register path of one instance step ----------------------------------
+
+_ONE_LEVEL_P1 = "  cleaf p1 (.ca(ca), .cb(cb), .d(d[0]), .s(s[0]), .q(q[0]));\n"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "set_false_path -from [get_cells {p1:a_q_reg}]",
+        "set_false_path -to [get_pins {p1:q_reg:D}]",
+        "set_case_analysis 0 [get_pins {p1:sel_reg/Q}]",
+    ],
+)
+@pytest.mark.parametrize(
+    "edited",
+    [
+        _ONE_LEVEL_P1.replace(" p1 ", " p3 "),
+        "  if (1) begin : g\n" + _ONE_LEVEL_P1 + "  end\n",
+    ],
+    ids=["renamed", "in-a-generate-block"],
+)
+def test_incremental_matches_full_quartus_one_level(
+    tmp_path: Path, fixtures_dir: Path, line: str, edited: str
+) -> None:
+    """#412: update == build when an HDL edit takes away the instance ``p1``
+    that the one-step path ``p1:a_q_reg`` names (the object then matches no
+    net), and gives it back."""
+    text = (fixtures_dir / "sdc_register_output_pins" / "case.sv").read_text()
+    assert _ONE_LEVEL_P1 in text
+    (tmp_path / "case.sv").write_text(text)
+    clocks = (fixtures_dir / "sdc_quartus_one_level" / "case.sdc").read_text().split("set_")[0]
+    (tmp_path / "c.sdc").write_text(clocks + line + "\n")
+
+    def check(named: bool) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert ("unmatched_names" not in payload) is named
+        copies = [c for e in payload["cdc_suspects"] for c in e.get("instances", ())]
+        assert (copies == ["top.p2"]) is named
+
+    run_build(tmp_path)
+    check(True)
+    for source, named in ((text.replace(_ONE_LEVEL_P1, edited), False), (text, True)):
+        (tmp_path / "case.sv").write_text(source)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(named)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
