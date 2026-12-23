@@ -31,7 +31,8 @@ including it, or come back as another includer's, exactly as a full build
 keeps them (the first includer in compile order owns them).
 
 `update` also records the macros each file tests (`` `ifdef ``, `` `ifndef ``,
-`` `elsif ``) and expands without defining them. When an earlier file starts
+`` `elsif ``; every name of an [expression](build-inputs.md#conditions-a-name-or-an-expression))
+and expands without defining them. When an earlier file starts
 or stops defining one, such as the include guard of a header both include,
 every later file that read it is re-parsed too, and `update` reports it with
 the reason (`` `ZBODY_SVH now defined ``, `` no longer defined ``,
