@@ -1,5 +1,6 @@
 """Unit tests for the SV preprocessor: directives, expansion, line mapping."""
 
+import json
 from pathlib import Path
 
 from hdl_kgraph.ids import file_node_id, stub_node_id
@@ -399,3 +400,35 @@ def test_emitter_unresolved_include(tmp_path: Path) -> None:
     assert stub.attrs["unresolved"] is True
     edge = next(e for e in ir.local_edges if e.kind is EdgeKind.INCLUDES)
     assert edge.dst == stub.id
+
+
+# -- #446: the macro state a unit read ------------------------------------------
+
+
+def test_macro_deps_record_tests_and_foreign_expansions(tmp_path: Path) -> None:
+    """A unit records the names it tested and the macros it expanded that it
+    did not define itself; its own guard's define is not a dependency."""
+    (tmp_path / "g.svh").write_text("`ifndef G_SVH\n`define G_SVH\nwire g;\n`endif\n")
+    pp = preprocess(
+        tmp_path,
+        '`include "g.svh"\n`include "g.svh"\n`define OWN 1\n'
+        "`ifdef EXT\nwire e;\n`endif\nwire [`W-1:0] x = `OWN;\n",
+        defines={"W": "4"},
+    )
+    assert pp.macro_tests == {"EXT": False, "G_SVH": False}
+    assert set(pp.macro_expands) == {"W"}
+    assert json.loads(pp.macro_deps_json()) == {
+        "expanded": pp.macro_expands,
+        "tested": {"EXT": False, "G_SVH": False},
+    }
+
+
+def test_macro_deps_stale_when_a_tested_name_flips(tmp_path: Path) -> None:
+    pp = preprocess(tmp_path, "`ifndef G\nwire a;\n`endif\nwire [`W-1:0] b;\n", defines={"W": "4"})
+    deps = pp.macro_deps_json()
+    assert MacroTable({"W": "4"}).stale_dependency(deps) is None
+    assert MacroTable({"W": "4", "G": None}).stale_dependency(deps) == "`G now defined"
+    assert MacroTable({"W": "8"}).stale_dependency(deps) == "`W changed"
+    assert MacroTable().stale_dependency(deps) == "`W changed"
+    # An older row without deps never reads as stale.
+    assert MacroTable().stale_dependency("{}") is None

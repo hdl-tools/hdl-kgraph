@@ -715,12 +715,34 @@ _FIXTURE_SETS = [
         "nonansi_ports/hier/clocks.sdc",
     ],
     ["nonansi_ports/sdc/t.v", "nonansi_ports/sdc/t.sdc"],
+    # #450: ports redeclared as a net or variable, one PORT with its type:
+    # across a hierarchy, in every form, per scope and `ifdef branch, named by
+    # get_nets, and as a multi-bit crossing.
+    [
+        "nonansi_redecl/hier/child.v",
+        "nonansi_redecl/hier/top.v",
+        "nonansi_redecl/hier/undriven.v",
+        "nonansi_redecl/hier/clocks.sdc",
+    ],
+    ["nonansi_redecl/forms.sv", "nonansi_redecl/scopes.sv", "nonansi_redecl/branches.sv"],
+    ["nonansi_redecl/sdc/m.v", "nonansi_redecl/sdc/c.sdc"],
+    ["nonansi_redecl/multibit/m.v", "nonansi_redecl/multibit/c.sdc"],
     # #443: headers that sort before their includer, spliced into it (a
     # guarded body, a port list, a stub branch's endmodule), and a late twin.
     ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],
     ["include_order/leaf.sv", "include_order/guarded_late.sv", "include_order/zbody.svh"],
     ["include_order/leaf.sv", "include_order/ports_top.sv", "include_order/ports.svh"],
     ["include_order/leaf.sv", "include_order/stub_top.sv", "include_order/stub.svh"],
+    # #446: a header two files include (guarded: spliced into the first only;
+    # unguarded: into both), its nodes owned by the including unit.
+    [
+        f"header_provenance/guarded/{n}"
+        for n in ("leaf.sv", "guarded_late.sv", "other.sv", "zbody.svh")
+    ],
+    [
+        f"header_provenance/unguarded/{n}"
+        for n in ("leaf.sv", "guarded_late.sv", "other.sv", "zbody.svh")
+    ],
 ]
 
 

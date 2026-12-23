@@ -217,6 +217,11 @@ _UNIT_DECL_TYPES = frozenset(
     {"module_declaration", "interface_declaration", "program_declaration", "source_file"}
 )
 
+#: What wraps an item of a design unit's own scope: the grammar's item nodes
+#: (a unit with a non-ANSI header) and ``generate ... endgenerate``, which is
+#: no scope (§27.3). Anything else (a generate block, a ``begin``/``end``) is.
+_UNIT_ITEM_TYPES = frozenset({"module_item", "interface_item", "program_item", "generate_region"})
+
 #: Generate constructs (IEEE 1800 §27.6 numbers them per scope, #393).
 _GENERATE_CONSTRUCTS = frozenset({"loop_generate_construct", "conditional_generate_construct"})
 
@@ -416,6 +421,50 @@ def _line_span(node: TSNode) -> tuple[int, int]:
     return (node.start_point[0] + 1, node.end_point[0] + 1)
 
 
+@dataclass(frozen=True)
+class _PortDecl:
+    """What one declaration of a port says about its type (#450).
+
+    A non-ANSI port may be declared twice in the body, as a port
+    (``output [7:0] q;``) and as a net or variable (``reg [7:0] q;``, LRM
+    §23.2.2.1): one object, so both describe its PORT node."""
+
+    #: ``"header"`` (an ANSI port, complete as it is), ``"port"`` (a body
+    #: ``port_declaration``) or ``"body"`` (a net or variable declaration).
+    origin: str
+    #: From an `` `ifdef `` branch a compile without defines skips.
+    conditional: bool
+    type_text: str = ""
+    net_type: str = ""
+    unpacked_dims: str = ""
+    is_net: bool | None = None
+    attributes: Mapping[str, str] | None = None
+
+
+#: The part of a declared type two declarations of one port may split
+#: (``output signed [7:0] q; reg q;``): keyword, signing, packed dimensions.
+_VECTOR_DECL_RE = re.compile(
+    r"\s*(?P<base>reg|logic|bit)?\s*(?P<sign>signed|unsigned)?\s*(?P<dims>\[.*\])?\s*", re.DOTALL
+)
+
+
+def _merged_type(port: str, body: str) -> str:
+    """The type text of a port declared as *port* and redeclared as *body*:
+    *body*, with the signing and packed range only *port* gives. A type that
+    takes neither (``integer``, a typedef) is kept whole."""
+    if not port or not body:
+        return body or port
+    declared, redeclared = _VECTOR_DECL_RE.fullmatch(port), _VECTOR_DECL_RE.fullmatch(body)
+    if redeclared is None:
+        return body
+    if declared is None:
+        return port
+    if not any(declared[part] and not redeclared[part] for part in ("base", "sign", "dims")):
+        return body
+    parts = (redeclared[part] or declared[part] for part in ("base", "sign", "dims"))
+    return " ".join(part for part in parts if part)
+
+
 @dataclass
 class _Scope:
     """One level of the declaration-scope stack."""
@@ -428,6 +477,11 @@ class _Scope:
     last_port_direction: str = ""
     # name -> PORT node, for non-ANSI direction back-fill
     ports: dict[str, Node] = field(default_factory=dict)
+    # name -> every declaration of that port so far (#450)
+    port_decls: dict[str, list[_PortDecl]] = field(default_factory=dict)
+    # name -> SIGNAL nodes the unit body declares outside any inner block, for
+    # a port declaration that follows (``reg q; output q;``, #450)
+    signals: dict[str, list[tuple[Node, _PortDecl]]] = field(default_factory=dict)
 
     def child_path(self, name: str) -> str:
         return f"{self.path}.{name}" if self.path else name
@@ -703,6 +757,22 @@ class _Walker(_WalkerBase[_Scope]):
         )
         self.scope.port_index += 1
         self.scope.ports[name] = port
+        self.scope.port_decls[name] = [
+            _PortDecl(
+                origin="header",
+                conditional=self._origin(node).ambiguous,
+                type_text=port.attrs.get("type_text", ""),
+                unpacked_dims=unpacked,
+            )
+        ]
+
+    def _drop_node(self, node: Node) -> None:
+        """Take back a declaration's node and its DECLARES edge."""
+        self.ir.nodes.remove(node)
+        self.ir.local_edges[:] = [
+            e for e in self.ir.local_edges if not (e.dst == node.id and e.kind is EdgeKind.DECLARES)
+        ]
+        self._used_ids.discard(node.id)
 
     def _keep_ansi_port(self, name: str, node: TSNode) -> bool:
         """Declare one port once when both-branches mode repeats it (#408).
@@ -720,13 +790,7 @@ class _Walker(_WalkerBase[_Scope]):
             return True
         if not prior_conditional:  # this copy is the conditional one
             return False
-        self.ir.nodes.remove(prior)
-        self.ir.local_edges[:] = [
-            e
-            for e in self.ir.local_edges
-            if not (e.dst == prior.id and e.kind is EdgeKind.DECLARES)
-        ]
-        self._used_ids.discard(prior.id)
+        self._drop_node(prior)
         index = prior.attrs["index"]
         for port in self.scope.ports.values():
             if port is not prior and port.attrs.get("index", -1) > index:
@@ -736,7 +800,7 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _on_nonansi_port(self, node: TSNode) -> None:
         # `port` inside a non-ANSI header's list_of_ports: name + index now;
-        # direction is back-filled by the body's port_declaration.
+        # direction and type are back-filled by the body's declarations.
         name = self._identifier(node) or self._text(node).strip()
         if not name or name in self.scope.ports:
             return
@@ -752,8 +816,15 @@ class _Walker(_WalkerBase[_Scope]):
         names = self._child(decl, *_PORT_NAME_LISTS)
         if names is None:
             return
+        conditional = self._origin(node).ambiguous
+        type_text, net_type = self._port_type(decl)
         for ident in self._children(names, *_IDENTIFIER_TYPES):
             name = self._text(ident)
+            unpacked = ""
+            dim = ident.next_named_sibling
+            while dim is not None and dim.type == "unpacked_dimension":
+                unpacked += self._text(dim)
+                dim = dim.next_named_sibling
             port = self.scope.ports.get(name)
             if port is not None:
                 port.attrs["direction"] = direction
@@ -763,6 +834,73 @@ class _Walker(_WalkerBase[_Scope]):
                 )
                 self.scope.port_index += 1
                 self.scope.ports[name] = port
+            self.scope.port_decls.setdefault(name, []).append(
+                _PortDecl(
+                    origin="port",
+                    conditional=conditional,
+                    type_text=type_text,
+                    net_type=net_type,
+                    unpacked_dims=unpacked,
+                )
+            )
+            # A net or variable declaration that came first (`reg q; output q;`)
+            # of a name the header does not list made a SIGNAL: take it back.
+            kept: list[tuple[Node, _PortDecl]] = []
+            for signal, declared in self.scope.signals.pop(name, ()):
+                if self._redeclares(port, declared):
+                    self._drop_node(signal)
+                    self.scope.port_decls[name].append(declared)
+                else:
+                    kept.append((signal, declared))
+            if kept:
+                self.scope.signals[name] = kept
+            self._type_port(name)
+
+    def _port_type(self, decl: TSNode) -> tuple[str, str]:
+        """``(type text, net type)`` of a non-ANSI ``input_declaration`` /
+        ``output_declaration`` / ``inout_declaration``, split as a SIGNAL's
+        are (``output wire [3:0] q;`` -> ``("[3:0]", "wire")``)."""
+        port_type = self._child(decl, "net_port_type", "variable_port_type")
+        if port_type is None:
+            return "", ""
+        net_type = self._child(port_type, "net_type")
+        skip = ("net_type", "var", "one_line_comment", "block_comment")
+        text = " ".join(self._text(c) for c in port_type.children if c.type not in skip)
+        return text, self._text(net_type) if net_type is not None else ""
+
+    @staticmethod
+    def _redeclares(port: Node, declared: _PortDecl) -> bool:
+        """Whether *declared*, of *port*'s name and scope, is the same object.
+
+        Not when only *port* comes from a branch a compile without defines
+        skips: that compile has a plain net of the name and no port, so the
+        net keeps its own (unconditional) node."""
+        return declared.conditional or not port.attrs.get("conditional")
+
+    def _type_port(self, name: str) -> None:
+        """Set the type attrs of port *name* from its declarations so far,
+        whatever their order (#450). A declaration from a skipped branch
+        (``conditional``) counts only when no other one is left."""
+        decls = self.scope.port_decls[name]
+        decls = [d for d in decls if not d.conditional] or decls
+        first: dict[str, _PortDecl] = {}
+        for decl in decls:
+            first.setdefault(decl.origin, decl)
+        none = _PortDecl(origin="", conditional=False)
+        header, port, body = (first.get(o, none) for o in ("header", "port", "body"))
+        attrs: dict[str, object] = {
+            "type_text": header.type_text or _merged_type(port.type_text, body.type_text),
+            "net_type": body.net_type or port.net_type,
+            "unpacked_dims": header.unpacked_dims or body.unpacked_dims or port.unpacked_dims,
+            "is_net": body.is_net,
+            "attributes": body.attributes,
+        }
+        node = self.scope.ports[name]
+        for key, value in attrs.items():
+            if value is None or value == "":
+                node.attrs.pop(key, None)
+            else:
+                node.attrs[key] = value
 
     def _on_parameter_declaration(self, node: TSNode) -> None:
         self._count_subtree_errors(node)
@@ -2369,17 +2507,7 @@ class _Walker(_WalkerBase[_Scope]):
             name = self._identifier(decl)
             if not name:
                 continue
-            unpacked = "".join(self._text(d) for d in self._children(decl, "unpacked_dimension"))
-            self._new_node(
-                NodeKind.SIGNAL,
-                name,
-                decl,
-                net_type=self._text(net_type_node) if net_type_node is not None else None,
-                type_text=self._text(type_node) if type_node is not None else None,
-                unpacked_dims=unpacked or None,
-                is_net=True,
-                attributes=self._attribute_instances(node),
-            )
+            self._declare_signal(node, decl, name, type_node, net_type_node, is_net=True)
             self._decl_init_dataflow(decl, name)
 
     def _on_data_declaration(self, node: TSNode) -> None:
@@ -2397,17 +2525,68 @@ class _Walker(_WalkerBase[_Scope]):
             name = self._identifier(decl)
             if not name:
                 continue
-            unpacked = "".join(self._text(d) for d in self._children(decl, "unpacked_dimension"))
-            self._new_node(
-                NodeKind.SIGNAL,
-                name,
-                decl,
-                type_text=self._text(type_node) if type_node is not None else None,
-                unpacked_dims=unpacked or None,
-                is_net=False,
-                attributes=self._attribute_instances(node),
-            )
+            self._declare_signal(node, decl, name, type_node, None, is_net=False)
             self._decl_init_dataflow(decl, name)
+
+    def _declare_signal(
+        self,
+        node: TSNode,
+        decl: TSNode,
+        name: str,
+        type_node: TSNode | None,
+        net_type_node: TSNode | None,
+        *,
+        is_net: bool,
+    ) -> None:
+        """The SIGNAL *decl* (one name of the declaration *node*) declares, or
+        the PORT of this unit it redeclares (``output q; reg q;``, #450)."""
+        net_type = self._text(net_type_node) if net_type_node is not None else ""
+        type_text = self._text(type_node) if type_node is not None else ""
+        unpacked = "".join(self._text(d) for d in self._children(decl, "unpacked_dimension"))
+        attributes = self._attribute_instances(node)
+        port_type = type_text
+        port_is_net: bool | None = is_net
+        if is_net and type_node is None and net_type_node is None:
+            # `my_t q;` / `bus_if b;`: the grammar reads a bare type name as
+            # a net declaration's leading identifier.
+            port_type, port_is_net = self._identifier(node), None
+        declared = _PortDecl(
+            origin="body",
+            conditional=self._origin(decl).ambiguous,
+            type_text=port_type,
+            net_type=net_type,
+            unpacked_dims=unpacked,
+            is_net=port_is_net,
+            attributes=attributes,
+        )
+        in_body = self._in_unit_body(node)
+        port = self.scope.ports.get(name) if in_body else None
+        if port is not None and self._redeclares(port, declared):
+            self.scope.port_decls.setdefault(name, []).append(declared)
+            self._type_port(name)
+            return
+        signal = self._new_node(
+            NodeKind.SIGNAL,
+            name,
+            decl,
+            net_type=net_type or None,
+            type_text=type_text or None,
+            unpacked_dims=unpacked or None,
+            is_net=is_net,
+            attributes=attributes,
+        )
+        if in_body:
+            self.scope.signals.setdefault(name, []).append((signal, declared))
+
+    @staticmethod
+    def _in_unit_body(node: TSNode) -> bool:
+        """Whether *node* is an item of its design unit's own scope: not of a
+        generate block, a procedural block or a subroutine, whose names hide
+        the unit's."""
+        parent = node.parent
+        while parent is not None and parent.type in _UNIT_ITEM_TYPES:
+            parent = parent.parent
+        return parent is not None and parent.type in _UNIT_DECL_TYPES
 
     def _decl_init_dataflow(self, decl: TSNode, name: str) -> None:
         """``wire x = expr;`` — the LRM-equivalent continuous assign."""
@@ -3322,6 +3501,7 @@ def _validate_sv_grammar() -> None:
         | set(_HEADER_TYPES)
         | set(_IDENTIFIER_TYPES)
         | set(_PORT_NAME_LISTS)
+        | _UNIT_ITEM_TYPES
         | {"conditional_generate_construct", "net_lvalue"},
         grammar="tree-sitter-systemverilog grammar",
     )

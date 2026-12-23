@@ -53,14 +53,17 @@ M5 — dataflow, clocks, and verification refs:
   PORT/SIGNAL children (an ARCHITECTURE also searches its entity's ports),
   never by global name. A unique match in scope resolves at 1.0 (× the ref's
   own evidence confidence); multiple matches follow the global ambiguity
-  contract (non-``conditional`` declaration wins, a non-ANSI port
-  redeclaration resolves to the PORT, a genuine tie emits every candidate
-  at 0.6). Names matching a PARAMETER/ENUM_MEMBER (or any other
-  non-signal child) are dropped — constants are not dataflow. Unmatched
-  names become SIGNAL stub children of the unit at ≤ 0.6, so implicit nets
-  and typos stay visible. ASSERTS_ON prefers a sibling PROPERTY/SEQUENCE
-  (``assert property (p_handshake)``) before falling back to signals. A ref
-  with no enclosing unit (e.g. a covergroup inside a class) is dropped.
+  contract (non-``conditional`` declaration wins, a PORT wins over a SIGNAL
+  of its name, a genuine tie emits every candidate at 0.6). Pass 1 folds a
+  non-ANSI port's redeclaration (``output q; reg q;``) into the PORT (#450),
+  so the PORT/SIGNAL tie is left for a generate-block net named like a port
+  and for parse results stored before that. Names matching a
+  PARAMETER/ENUM_MEMBER (or any other non-signal child) are dropped —
+  constants are not dataflow. Unmatched names become SIGNAL stub children
+  of the unit at ≤ 0.6, so implicit nets and typos stay visible. ASSERTS_ON
+  prefers a sibling PROPERTY/SEQUENCE (``assert property (p_handshake)``)
+  before falling back to signals. A ref with no enclosing unit (e.g. a
+  covergroup inside a class) is dropped.
 * Resolved CONNECTS bindings additionally derive instance-level dataflow
   from the formal port's direction: ``INSTANCE --READS--> actual`` for
   inputs, ``--DRIVES-->`` for outputs/buffers, both (≤ 0.6) for inouts.
@@ -109,6 +112,7 @@ from hdl_kgraph.graph.const_expr import (
     split_array_dims,
     sv_type_width,
 )
+from hdl_kgraph.graph.provenance import EdgeKey, ProvenancePlan, node_unit, plan_provenance
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef, within_root
@@ -604,21 +608,41 @@ def _lex_identifiers(expr_text: str) -> list[str]:
     return out
 
 
-def _add_node(g: nx.MultiDiGraph, node: Node) -> None:
-    g.add_node(
-        node.id,
-        kind=node.kind,
-        name=node.name,
-        qualified_name=node.qualified_name,
-        file=node.file,
-        line_span=node.line_span,
-        language=node.language,
-        attrs=node.attrs,
-    )
+def _add_node(g: nx.MultiDiGraph, node: Node, unit: str = "") -> None:
+    """Add (or overwrite) *node*; *unit* is its producing unit (#446), kept
+    as the ``unit`` data key only when set."""
+    data: dict[str, Any] = {
+        "kind": node.kind,
+        "name": node.name,
+        "qualified_name": node.qualified_name,
+        "file": node.file,
+        "line_span": node.line_span,
+        "language": node.language,
+        "attrs": node.attrs,
+    }
+    if unit:
+        data["unit"] = unit
+    if node.id in g:
+        current = g.nodes[node.id]
+        current.clear()
+        current.update(data)
+    else:
+        g.add_node(node.id, **data)
 
 
-def _add_edge(g: nx.MultiDiGraph, edge: Edge) -> None:
-    g.add_edge(edge.src, edge.dst, kind=edge.kind, confidence=edge.confidence, attrs=edge.attrs)
+def _add_edge(g: nx.MultiDiGraph, edge: Edge, unit: str = "") -> None:
+    """Add *edge*; *unit* is its producing unit (#446), for a pass-1 edge."""
+    if unit:
+        g.add_edge(
+            edge.src,
+            edge.dst,
+            kind=edge.kind,
+            confidence=edge.confidence,
+            attrs=edge.attrs,
+            unit=unit,
+        )
+    else:
+        g.add_edge(edge.src, edge.dst, kind=edge.kind, confidence=edge.confidence, attrs=edge.attrs)
 
 
 def ensure_node(g: nx.MultiDiGraph, node: Node) -> None:
@@ -752,7 +776,7 @@ class _Linker:
                     # (or a FILE node emitted by both the parser and the
                     # preprocessor/filelist adapters): first occurrence wins.
                     continue
-                _add_node(self.graph, node)
+                _add_node(self.graph, node, node_unit(node, ir.path))
                 self.node_obj[node.id] = node
                 self.node_file[node.id] = ir.path
                 self.definitions[(node.kind, node.name)].append(node.id)
@@ -765,7 +789,7 @@ class _Linker:
                 seen_local.add(key)
                 self._ensure_endpoint(edge.src, edge.kind, edge.dst, ir.path)
                 self._ensure_endpoint(edge.dst, edge.kind, edge.src, ir.path)
-                _add_edge(self.graph, edge)
+                _add_edge(self.graph, edge, ir.path)
                 if edge.kind is EdgeKind.DECLARES:
                     self.children[edge.src].append(self.node_obj[edge.dst])
                     self.parent[edge.dst] = edge.src
@@ -1121,9 +1145,10 @@ class _Linker:
         child (implicit nets / typos) at ≤ 0.6. Multiple matches follow the
         same confidence contract as global resolution: the declaration the
         preprocessor did not stamp ``conditional`` (the `ifdef arm normal
-        evaluation selects) wins at 1.0, a non-ANSI port redeclaration
-        (``output y; wire y;``) resolves to the PORT — one net, not an
-        ambiguity — and a genuine tie emits every candidate at 0.6.
+        evaluation selects) wins at 1.0, a PORT wins over SIGNALs of its name
+        (a generate-block local, or a non-ANSI redeclaration ``output y; wire
+        y;`` stored before pass 1 merged them, #450) and a genuine tie emits
+        every candidate at 0.6.
         """
         matches = self._scope_index_for(unit_id).get(name, [])
         signals = [n for n in matches if n.kind in _SIGNAL_KINDS]
@@ -1179,8 +1204,8 @@ class _Linker:
             return
         # READS / DRIVES: resolve dut.<signal> against the DUT module's namespace,
         # collapsing the same ambiguities the scoped resolver does (a both-branches
-        # arm wins over its alternatives; a non-ANSI ``output y; wire y;`` is one
-        # net, the PORT — not two edges).
+        # arm wins over its alternatives; a PORT wins over a SIGNAL of its name —
+        # not two edges).
         dut_name = str(ref.attrs.get("dut_module", ""))
         for module_id in self._modules_named(dut_name):
             if self.node_obj[module_id].attrs.get("unresolved"):
@@ -3018,10 +3043,15 @@ def link_incremental(
     already live in it, so the only work is to drop what changed and re-resolve
     it. Concretely:
 
-    1. drop every node owned by a dirty/removed file (taking its incident edges
-       with it), every ``TEST_COVERS`` edge (re-derived globally below), and the
-       pass-2 edges of each *affected* clean src (``affected_srcs`` — clean refs
-       whose target name's definition set changed);
+    1. drop every node and pass-1 edge a dirty/removed unit produced (#446:
+       by its ``unit``, so a header's nodes spliced into it go too; their
+       incident edges with them), every ``TEST_COVERS`` edge (re-derived
+       globally below), and the pass-2 edges of each *affected* clean src
+       (``affected_srcs`` — clean refs whose target name's definition set
+       changed). :func:`~hdl_kgraph.graph.provenance.plan_provenance` settles
+       which unit produces each such item now, so a node another includer
+       still splices comes back as that includer's; ``affected_srcs`` gains
+       the nodes whose refs must re-resolve (it is updated in place);
     2. seed the resolution indexes from the surviving (clean) nodes and splice
        the dirty units' fresh nodes/local edges back in;
     3. re-resolve only the *live* refs (those in a dirty unit or owned by an
@@ -3039,26 +3069,49 @@ def link_incremental(
     linker = _Linker([], root, hierarchy_separator=hierarchy_separator)  # initialize indexes
     linker.graph = prior_graph  # ...then bind and mutate the prior graph in place
 
-    # 1. Drop the changed surface: dirty/removed-file nodes (with their edges),
-    #    all TEST_COVERS, and the affected clean srcs' pass-2 edges.
-    prior_graph.remove_nodes_from(
-        [n for n, d in prior_graph.nodes(data=True) if d.get("file", "") in dirty_files]
-    )
+    # 1. Settle the producing unit of every node / pass-1 edge a dirty unit
+    #    produced before or produces now (#446), then drop the changed surface:
+    #    what a dirty/removed unit produced (a header's nodes spliced into it
+    #    included), all TEST_COVERS, and the affected clean srcs' pass-2 edges.
+    plan, removed, dirty_edges, kept_edges = _plan_in_memory(file_irs, prior_graph, dirty_files)
+    removed_set = set(removed)
+    prior_graph.remove_nodes_from(removed)
+    prior_graph.remove_edges_from(dirty_edges)
+    for unit_node in plan.nodes.values():
+        _add_node(prior_graph, unit_node[1], unit_node[0])
+    for ir in file_irs:
+        if ir.path in dirty_files:
+            for node in ir.nodes:
+                # A pass-1 stub (unresolved macro / include) has no unit.
+                if not node_unit(node, ir.path) and node.id not in prior_graph:
+                    _add_node(prior_graph, node)
+    # A node a dirty unit owned that is back (re-spliced, or now owned by a
+    # clean unit still splicing its header), or that an earlier dirty unit
+    # took over, gets every one of its refs re-resolved: a clean unit's copy
+    # of the same ref may resolve it too, and its pass-2 edges went with it.
+    clean_ref_srcs = {
+        ref.src_id for ir in file_irs if ir.path not in dirty_files for ref in ir.unresolved_refs
+    }
+    affected_srcs |= plan.restored | set(plan.reowned)
+    affected_srcs |= {n for n in removed_set if n in prior_graph and n in clean_ref_srcs}
     stale_edges = [
         (u, v, k)
         for u, v, k, d in prior_graph.edges(keys=True, data=True)
-        if d["kind"] is EdgeKind.TEST_COVERS
-        or (d["kind"] in _PASS2_EDGE_KINDS and u in affected_srcs)
-        # GENERATED_FROM is emitted reversed (generated file -> script), so a
-        # re-resolved script's edge is keyed by its *dst*; a stub generated-file
-        # src is never in affected_srcs (#90).
-        or (d["kind"] is EdgeKind.GENERATED_FROM and v in affected_srcs)
+        if not d.get("unit")
+        and (
+            d["kind"] is EdgeKind.TEST_COVERS
+            or (d["kind"] in _PASS2_EDGE_KINDS and u in affected_srcs)
+            # GENERATED_FROM is emitted reversed (generated file -> script), so a
+            # re-resolved script's edge is keyed by its *dst*; a stub generated-file
+            # src is never in affected_srcs (#90).
+            or (d["kind"] is EdgeKind.GENERATED_FROM and v in affected_srcs)
+        )
     ]
     prior_graph.remove_edges_from(stale_edges)
 
-    # 2a. Seed the indexes from the surviving clean nodes. Stubs (synthesized at
-    #     resolution time) carry no definition, matching a full build's
-    #     ``definitions`` (built only from parsed IR nodes).
+    # 2a. Seed the indexes from the surviving and re-owned nodes. Stubs
+    #     (synthesized at resolution time) carry no definition, matching a full
+    #     build's ``definitions`` (built only from parsed IR nodes).
     for node_id, data in prior_graph.nodes(data=True):
         node = _node_from_data(node_id, data)
         linker.node_obj[node_id] = node
@@ -3079,41 +3132,26 @@ def link_incremental(
         for node in ir.nodes:
             linker.node_file.setdefault(node.id, ir.path)
 
-    # 2b. Splice the dirty units' fresh nodes + local edges back in.
-    for ir in file_irs:
-        if ir.path not in dirty_files:
+    # 2b. Splice the planned pass-1 edges in (replacing a copy another unit
+    #     produced before), then the clean ones the removed nodes took along.
+    for (src, dst, kind), (unit, edge) in plan.edges.items():
+        replaced = _remove_unit_edges(prior_graph, src, dst, kind)
+        linker._ensure_endpoint(src, kind, dst, unit)
+        linker._ensure_endpoint(dst, kind, src, unit)
+        _add_edge(prior_graph, edge, unit)
+        if kind is EdgeKind.DECLARES and not replaced:
+            linker.children[src].append(linker.node_obj[dst])
+            linker.parent[dst] = src
+    for src, dst, data in kept_edges:
+        key = (src, dst, data["kind"])
+        if key in plan.edges or key in plan.dropped_edges:
             continue
-        for node in ir.nodes:
-            if node.id in linker.node_obj:
-                continue
-            _add_node(linker.graph, node)
-            linker.node_obj[node.id] = node
-            linker.definitions[(node.kind, node.name)].append(node.id)
-            linker.definitions_ci[(node.kind, node.name.lower())].append(node.id)
-    # Pass-1 edges that survived in the prior graph were already contributed by
-    # a clean unit (e.g. a header spliced into several units). Seed the dedup
-    # set with them so a dirty unit that re-splices the same clean include does
-    # not add a duplicate DECLARES/INCLUDES/macro edge — mirroring the
-    # first-occurrence dedup _Linker.__init__ does across all IRs (#99 review).
-    seen_local: set[tuple[str, str, EdgeKind]] = {
-        (u, v, d["kind"])
-        for u, v, d in prior_graph.edges(data=True)
-        if d["kind"] in _PASS1_EDGE_KINDS
-    }
-    for ir in file_irs:
-        if ir.path not in dirty_files:
-            continue
-        for edge in ir.local_edges:
-            key = (edge.src, edge.dst, edge.kind)
-            if key in seen_local:
-                continue
-            seen_local.add(key)
-            linker._ensure_endpoint(edge.src, edge.kind, edge.dst, ir.path)
-            linker._ensure_endpoint(edge.dst, edge.kind, edge.src, ir.path)
-            _add_edge(linker.graph, edge)
-            if edge.kind is EdgeKind.DECLARES:
-                linker.children[edge.src].append(linker.node_obj[edge.dst])
-                linker.parent[edge.dst] = edge.src
+        linker._ensure_endpoint(src, data["kind"], dst, data["unit"])
+        linker._ensure_endpoint(dst, data["kind"], src, data["unit"])
+        prior_graph.add_edge(src, dst, **data)
+        if data["kind"] is EdgeKind.DECLARES:
+            linker.children[src].append(linker.node_obj[dst])
+            linker.parent[dst] = src
 
     # 3. Record every ref for the ref_index; re-resolve only the live ones.
     for src in affected_srcs:
@@ -3147,6 +3185,78 @@ def link_incremental(
     if warnings is not None:
         warnings.extend(linker.warnings)
     return linker.graph, linker.ref_records
+
+
+def _plan_in_memory(
+    file_irs: list[FileIR], prior_graph: nx.MultiDiGraph, dirty_files: set[str]
+) -> tuple[ProvenancePlan, list[str], list[tuple[str, str, int]], list[tuple[str, str, dict]]]:
+    """The #446 provenance plan over the prior graph and the full IR set.
+
+    Returns the plan, the nodes to remove (a dirty unit produced them, or,
+    without a unit, their file is dirty), the pass-1 edges a dirty unit
+    produced, and the clean pass-1 edges incident to a removed node (removing
+    the node drops them; they come back when both ends do)."""
+    removed: list[str] = []
+    contested_nodes: dict[str, tuple[str, str]] = {}
+    for node_id, data in prior_graph.nodes(data=True):
+        unit = data.get("unit", "")
+        file = data.get("file", "")
+        if unit in dirty_files or (not unit and file in dirty_files):
+            removed.append(node_id)
+            if unit:
+                contested_nodes[node_id] = (unit, file)
+    removed_set = set(removed)
+    contested_edges: dict[EdgeKey, tuple[str, str]] = {}
+    dirty_edges: list[tuple[str, str, int]] = []
+    kept_edges: list[tuple[str, str, dict]] = []
+    for u, v, k, data in prior_graph.edges(keys=True, data=True):
+        unit = data.get("unit", "")
+        if unit in dirty_files:
+            contested_edges[(u, v, data["kind"])] = (unit, prior_graph.nodes[u].get("file", ""))
+            dirty_edges.append((u, v, k))
+        elif unit and (u in removed_set or v in removed_set):
+            kept_edges.append((u, v, dict(data)))
+
+    def stored_owner(ids: set[str]) -> dict[str, str]:
+        return {i: prior_graph.nodes[i].get("unit", "") for i in ids if i in prior_graph}
+
+    def stored_edge_owner(keys: set[EdgeKey]) -> dict[EdgeKey, str]:
+        owners: dict[EdgeKey, str] = {}
+        for src, dst, kind in keys:
+            if prior_graph.has_edge(src, dst):
+                for data in prior_graph[src][dst].values():
+                    if data["kind"] is kind and data.get("unit"):
+                        owners[(src, dst, kind)] = data["unit"]
+                        break
+        return owners
+
+    order: dict[str, int] = {}
+    by_path: dict[str, FileIR] = {}
+    for index, ir in enumerate(file_irs):
+        order.setdefault(ir.path, index)
+        by_path.setdefault(ir.path, ir)
+    plan = plan_provenance(
+        [ir for ir in file_irs if ir.path in dirty_files],
+        dirty_files,
+        contested_nodes,
+        contested_edges,
+        stored_owner,
+        stored_edge_owner,
+        order,
+        None,
+        by_path.get,
+    )
+    return plan, removed, dirty_edges, kept_edges
+
+
+def _remove_unit_edges(graph: nx.MultiDiGraph, src: str, dst: str, kind: EdgeKind) -> bool:
+    """Drop the pass-1 copies of ``(src, dst, kind)`` (#446); whether any was there."""
+    if not graph.has_edge(src, dst):
+        return False
+    keys = [k for k, d in graph[src][dst].items() if d["kind"] is kind and d.get("unit")]
+    for k in keys:
+        graph.remove_edge(src, dst, k)
+    return bool(keys)
 
 
 def _gc_orphan_stubs(graph: nx.MultiDiGraph) -> None:

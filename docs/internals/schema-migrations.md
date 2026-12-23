@@ -53,6 +53,17 @@ already treats as optional:
   per-file IR blobs. An older blob lacks them and a reused (clean) unit would
   re-link without them, so only a re-parse is correct: the step is left
   unregistered and every pre-v10 database routes to a full rebuild.
+- ❌ `v10 → v11` (#446): `nodes` and `edges` gain a `unit` column (the
+  compilation unit whose IR produced the row, apart from its `file`: a node a
+  header splices into its includer has the header as `file` and the includer
+  as `unit`), and `file_irs` gains `macro_deps` (the macros each unit tested
+  with `` `ifdef `` / `` `ifndef `` / `` `elsif `` and expanded without
+  defining them). `update` reads both for correctness: it selects a re-parsed
+  unit's nodes by `unit`, and re-parses a stored unit whose `macro_deps` no
+  longer hold. Neither can be filled in without re-parsing (an older row does
+  not say which unit produced it), so the step is left unregistered and a v10
+  database does one full rebuild on its first `update`. `IR_CODEC_VERSION`
+  stays put: the IR blobs are unchanged.
 
 ### Additive pass-1 facts that need no bump (#190)
 
@@ -800,3 +811,22 @@ names no element of an instance array, and (pass 2, from the existing
 only when non-empty; it is computed with the summary, not stored
 elsewhere. No table, column, edge attr or IR encoding changes;
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Typed non-ANSI ports need no bump, but one rebuild (#450)
+
+#450 makes pass 1 fold a non-ANSI port's redeclaration (`output [7:0] q;
+reg [7:0] q;`) into the PORT, which gains the optional `type_text`,
+`net_type`, `unpacked_dims`, `is_net` and `attributes` attrs a SIGNAL has,
+and no longer emit a SIGNAL for it. No table, column or IR encoding changes,
+and an older IR blob still links as before: the linker keeps sending a
+PORT/SIGNAL tie to the PORT (#54). But a stale blob is not conservative
+here: its port has no width, so a multi-bit crossing through a 2-flop reads
+as synchronized. So `update` must not reuse one. Every build and update
+writes a new meta key, `port_declarations` (`"merged"`). An `update`, with
+or without a file change, of a database without it does a full rebuild once
+when the graph holds a SystemVerilog/Verilog PORT without `type_text` or a
+SIGNAL with a PORT's qualified name; the stored graph cannot tell a scalar
+`output q;`, or `b` of an ANSI `input a, b`, from a port whose width was
+dropped. A database with neither shape (every port typed in an ANSI header)
+updates incrementally as before. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put, so read-only commands still open an older database.

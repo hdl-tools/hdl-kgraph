@@ -1,0 +1,226 @@
+"""Which compilation unit produced each node and pass-1 edge (#446).
+
+A node's ``file`` is where its text is; its **unit** is the compilation unit
+(the file preprocessed standalone, ``FileIR.path``) whose IR emitted it. They
+differ for everything a header splices into its includer: ``top.u`` declared
+in ``zbody.svh`` belongs to the unit ``guarded_late.sv``. A full link keeps
+the first occurrence of an id across the IRs in compile order, so the unit is
+that first producer. Pass 2's own nodes and edges (stubs, resolved edges)
+have no unit (``''``).
+
+An incremental ``update`` re-parses the dirty units and must leave exactly
+what a full link of the new IR set would. :func:`plan_provenance` works out,
+for every *contested* node id and pass-1 edge key, which unit produces it
+now:
+
+* the items a dirty unit produced before (their stored unit is dirty), and
+* the items a dirty unit's fresh IR produces.
+
+A clean unit's IR is unchanged, so an item it produced before it still
+produces. The new owner is the first producer in compile order, which needs
+a look at the clean IRs only when a dirty unit that owned an item no longer
+does so first (it dropped the `` `include``): then a clean unit that splices
+the same header may produce it, and only such units (by the stored
+``included`` lists) are decoded, in order, until each orphan has an owner.
+Both link paths share this plan; they differ only in where the stored side
+and the clean IRs come from (the prior graph, or SQLite).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+
+from hdl_kgraph.parser.base import FileIR
+from hdl_kgraph.schema import Edge, EdgeKind, Node
+
+#: A pass-1 edge's identity: the full link keeps one edge per key.
+EdgeKey = tuple[str, str, EdgeKind]
+
+
+def node_unit(node: Node, unit: str) -> str:
+    """The unit recorded for *node* when *unit*'s IR emits it first: none for
+    a pass-1 stub (an unresolved macro or include), which every unit that
+    names it emits alike and the link keeps by reference, like pass 2's."""
+    return "" if node.attrs.get("unresolved") else unit
+
+
+@dataclass
+class ProvenancePlan:
+    """What an incremental link writes for the contested items."""
+
+    #: id -> (unit, node): add, or rewrite with this unit's version.
+    nodes: dict[str, tuple[str, Node]] = field(default_factory=dict)
+    #: key -> (unit, edge): add, or rewrite with this unit's version.
+    edges: dict[EdgeKey, tuple[str, Edge]] = field(default_factory=dict)
+    #: Contested items no unit produces any more.
+    dropped_nodes: set[str] = field(default_factory=set)
+    dropped_edges: set[EdgeKey] = field(default_factory=set)
+    #: Ids a dirty unit owned and a clean unit owns now (it still splices the
+    #: header the dirty one dropped): their refs must be re-resolved.
+    restored: set[str] = field(default_factory=set)
+    #: id -> the clean unit that owned it before an earlier dirty unit took it.
+    reowned: dict[str, str] = field(default_factory=dict)
+    #: The clean IRs decoded for the search, by unit.
+    decoded: dict[str, FileIR] = field(default_factory=dict)
+
+
+def plan_provenance(
+    dirty_irs: Sequence[FileIR],
+    dirty: set[str],
+    stored_nodes: Mapping[str, tuple[str, str]],
+    stored_edges: Mapping[EdgeKey, tuple[str, str]],
+    stored_owner: Callable[[set[str]], Mapping[str, str]],
+    stored_edge_owner: Callable[[set[EdgeKey]], Mapping[EdgeKey, str]],
+    order: Mapping[str, int],
+    included: Mapping[str, Iterable[str]] | None,
+    clean_ir: Callable[[str], FileIR | None],
+    tail_irs: Sequence[FileIR] = (),
+) -> ProvenancePlan:
+    """Settle the owner of every contested node and pass-1 edge.
+
+    *dirty_irs* are the dirty units' fresh IRs; *stored_nodes* /
+    *stored_edges* the stored items a dirty unit owned, with that unit and
+    the item's file (an edge's: its src's); *stored_owner* /
+    *stored_edge_owner* give the stored unit of other items (absent: not
+    stored, or no unit). *order* ranks the units (compile order); *included*
+    lists the headers each clean unit splices (None: every unit in *order*
+    may produce an orphan, for a caller with every IR at hand); *clean_ir* decodes a clean
+    unit's IR; *tail_irs* (filelist / library IRs, always at hand) come after
+    every unit."""
+    plan = ProvenancePlan()
+    tail_rank = {ir.path: len(order) + i for i, ir in enumerate(tail_irs)}
+
+    def rank(unit: str) -> float:
+        return order.get(unit, tail_rank.get(unit, math.inf))
+
+    fresh_nodes: dict[str, tuple[str, Node]] = {}
+    fresh_edges: dict[EdgeKey, tuple[str, Edge]] = {}
+    for ir in dirty_irs:
+        for node in ir.nodes:
+            if node_unit(node, ir.path):
+                fresh_nodes.setdefault(node.id, (ir.path, node))
+        for edge in ir.local_edges:
+            fresh_edges.setdefault((edge.src, edge.dst, edge.kind), (ir.path, edge))
+
+    node_orphans = _settle(
+        fresh_nodes, stored_nodes, stored_owner, dirty, rank, plan.nodes, plan.reowned
+    )
+    edge_orphans = _settle(fresh_edges, stored_edges, stored_edge_owner, dirty, rank, plan.edges)
+    if node_orphans or edge_orphans:
+        _search(plan, node_orphans, edge_orphans, dirty, rank, included, clean_ir, tail_irs, order)
+    for key in node_orphans:
+        if key in plan.nodes:
+            continue
+        if key in fresh_nodes:
+            plan.nodes[key] = fresh_nodes[key]
+        else:
+            plan.dropped_nodes.add(key)
+    for edge_key in edge_orphans:
+        if edge_key in plan.edges:
+            continue
+        if edge_key in fresh_edges:
+            plan.edges[edge_key] = fresh_edges[edge_key]
+        else:
+            plan.dropped_edges.add(edge_key)
+    return plan
+
+
+def _settle(
+    fresh: Mapping,
+    contested: Mapping,
+    owner_of: Callable,
+    dirty: set[str],
+    rank: Callable[[str], float],
+    out: dict,
+    reowned: dict | None = None,
+) -> dict:
+    """Owners that need no clean IR; returns the orphans: key -> (bound, file),
+    *bound* the rank a clean producer must beat (the first dirty one's)."""
+    stored = {key: unit for key, (unit, _) in contested.items()}
+    stored.update(owner_of(set(fresh) - set(contested)))
+    orphans: dict = {}
+    # Fresh items in IR order, then the rest as stored: the plan's order is
+    # the order the link adds them in, and must not vary run to run.
+    for key in [*fresh, *(k for k in contested if k not in fresh)]:
+        before = stored.get(key, "")
+        now = fresh.get(key)
+        if before and before not in dirty:
+            # A clean unit still produces it; an earlier dirty one takes it over.
+            if now is not None and rank(now[0]) < rank(before):
+                out[key] = now
+                if reowned is not None:
+                    reowned[key] = before
+            continue
+        if not before or (now is not None and now[0] == before):
+            # New, or its dirty owner still produces it first (no clean unit
+            # comes before: it would have been the owner already).
+            if now is not None:
+                out[key] = now
+            continue
+        file = contested[key][1] if key in contested else ""
+        orphans[key] = (rank(now[0]) if now is not None else math.inf, file)
+    return orphans
+
+
+def _search(
+    plan: ProvenancePlan,
+    node_orphans: dict[str, tuple[float, str]],
+    edge_orphans: dict[EdgeKey, tuple[float, str]],
+    dirty: set[str],
+    rank: Callable[[str], float],
+    included: Mapping[str, Iterable[str]] | None,
+    clean_ir: Callable[[str], FileIR | None],
+    tail_irs: Sequence[FileIR],
+    order: Mapping[str, int],
+) -> None:
+    """Find the first clean producer of each orphan, before its bound.
+
+    Only a unit that splices the orphan's file (or is that file) can produce
+    it, so only those are decoded, in compile order."""
+    files = {file for _, file in (*node_orphans.values(), *edge_orphans.values()) if file}
+    horizon = max(bound for bound, _ in (*node_orphans.values(), *edge_orphans.values()))
+    if included is None:
+        candidates = sorted((u for u in order if u not in dirty and rank(u) < horizon), key=rank)
+    else:
+        candidates = sorted(
+            (
+                unit
+                for unit, headers in included.items()
+                if unit not in dirty
+                and rank(unit) < horizon
+                and (unit in files or not files.isdisjoint(headers))
+            ),
+            key=rank,
+        )
+    pending_nodes = dict(node_orphans)
+    pending_edges = dict(edge_orphans)
+    sources: list[tuple[str, FileIR | None]] = [(unit, None) for unit in candidates]
+    sources += [(ir.path, ir) for ir in tail_irs]
+    for unit, ir in sources:
+        if not pending_nodes and not pending_edges:
+            break
+        position = rank(unit)
+        wanted_nodes = [k for k, (bound, _) in pending_nodes.items() if position < bound]
+        wanted_edges = [k for k, (bound, _) in pending_edges.items() if position < bound]
+        if not wanted_nodes and not wanted_edges:
+            continue
+        if ir is None:
+            ir = clean_ir(unit)
+            if ir is None:
+                continue
+            plan.decoded[unit] = ir
+        nodes = {node.id: node for node in ir.nodes if node_unit(node, unit)}
+        edges: dict[EdgeKey, Edge] = {}
+        for edge in ir.local_edges:
+            edges.setdefault((edge.src, edge.dst, edge.kind), edge)
+        for key in wanted_nodes:
+            if key in nodes:
+                plan.nodes[key] = (unit, nodes[key])
+                plan.restored.add(key)
+                del pending_nodes[key]
+        for edge_key in wanted_edges:
+            if edge_key in edges:
+                plan.edges[edge_key] = (unit, edges[edge_key])
+                del pending_edges[edge_key]

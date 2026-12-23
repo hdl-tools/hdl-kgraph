@@ -25,6 +25,8 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +42,92 @@ from hdl_kgraph.graph.builder import (
     _gc_orphan_stubs,
     _Linker,
 )
+from hdl_kgraph.graph.provenance import EdgeKey, ProvenancePlan, node_unit, plan_provenance
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
-from hdl_kgraph.storage.sqlite_store import NODE_COLUMNS
+from hdl_kgraph.storage.sqlite_store import NODE_COLUMNS, UNIT_COLUMN
+
+#: A node row with its producing unit appended (#446).
+_NODE_UNIT_COLUMNS = f"{NODE_COLUMNS}, {UNIT_COLUMN}"
+
+
+def plan_bounded(
+    db_path: Any,
+    file_irs: list[FileIR],
+    dirty_files: set[str],
+    order: Mapping[str, int],
+    included: Mapping[str, Iterable[str]] | None,
+    decode: Callable[[str], FileIR | None],
+) -> tuple[ProvenancePlan, set[str]]:
+    """The #446 provenance plan from SQLite, and the stored node ids a
+    dirty/removed unit owned (by ``unit``; without one, by ``file``).
+
+    *file_irs* holds every dirty unit's fresh IR and the filelist / library
+    IRs (those not in *order*, the compile order of the units); *included*
+    the headers each clean unit splices (None: any clean unit may produce an
+    orphan); *decode* a clean unit's stored IR (the plan keeps what it
+    decoded, so the caller decodes nothing twice)."""
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        sql, params = _dirty_node_sql(dirty_files)
+        removed = {row[0] for row in conn.execute(sql, params)}
+        contested_nodes: dict[str, tuple[str, str]] = {}
+        contested_edges: dict[EdgeKey, tuple[str, str]] = {}
+        if dirty_files:
+            ph = ", ".join("?" for _ in dirty_files)
+            for nid, unit, file in conn.execute(
+                f"SELECT id, unit, file FROM nodes WHERE unit IN ({ph})", tuple(dirty_files)
+            ):
+                contested_nodes[nid] = (unit, file)
+            for src, dst, kind, unit, file in conn.execute(
+                "SELECT e.src, e.dst, e.kind, e.unit, COALESCE(n.file, '') FROM edges e "
+                f"LEFT JOIN nodes n ON n.id = e.src WHERE e.unit IN ({ph})",
+                tuple(dirty_files),
+            ):
+                contested_edges[(src, dst, EdgeKind(kind))] = (unit, file)
+
+        def stored_owner(ids: set[str]) -> dict[str, str]:
+            owners: dict[str, str] = {}
+            for chunk in _chunks(ids):
+                ph = ", ".join("?" for _ in chunk)
+                owners.update(
+                    conn.execute(f"SELECT id, unit FROM nodes WHERE id IN ({ph})", tuple(chunk))
+                )
+            return owners
+
+        def stored_edge_owner(keys: set[EdgeKey]) -> dict[EdgeKey, str]:
+            owners: dict[EdgeKey, str] = {}
+            for chunk in _chunks({src for src, _, _ in keys}):
+                ph = ", ".join("?" for _ in chunk)
+                for src, dst, kind, unit in conn.execute(
+                    f"SELECT src, dst, kind, unit FROM edges WHERE src IN ({ph}) AND unit != ''",
+                    tuple(chunk),
+                ):
+                    key = (src, dst, EdgeKind(kind))
+                    if key in keys:
+                        owners.setdefault(key, unit)
+            return owners
+
+        by_path = {ir.path: ir for ir in file_irs}
+
+        def clean_ir(unit: str) -> FileIR | None:
+            return by_path[unit] if unit in by_path else decode(unit)
+
+        plan = plan_provenance(
+            [ir for ir in file_irs if ir.path in dirty_files],
+            dirty_files,
+            contested_nodes,
+            contested_edges,
+            stored_owner,
+            stored_edge_owner,
+            order,
+            included,
+            clean_ir,
+            [ir for ir in file_irs if ir.path not in order],
+        )
+    finally:
+        conn.close()
+    return plan, removed
 
 
 def link_incremental_bounded(
@@ -53,13 +138,28 @@ def link_incremental_bounded(
     warnings: list[str] | None = None,
     root: Path | None = None,
     hierarchy_separator: str = "/",
+    *,
+    plan: ProvenancePlan | None = None,
+    removed: set[str] | None = None,
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Re-resolve the dirty closure without loading the prior graph.
 
     Returns the partial graph for :func:`_apply_delta_scoped` plus the full
     per-unit ref records (mirroring :func:`builder.link_incremental`). *root*
     threads the build root for in-tree absolute file-ref canonicalization (#164).
+    *plan* / *removed* come from :func:`plan_bounded` (#446); without them
+    every IR must be in *file_irs* and the plan is made here, its restored and
+    re-owned nodes joining *affected_srcs* (updated in place).
     """
+    if plan is None or removed is None:
+        order: dict[str, int] = {}
+        for index, ir in enumerate(file_irs):
+            order.setdefault(ir.path, index)
+        by_path = {ir.path: ir for ir in file_irs}
+        plan, removed = plan_bounded(
+            db_path, file_irs, dirty_files, order, None, lambda unit: by_path.get(unit)
+        )
+        affected_srcs |= plan.restored | set(plan.reowned)
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         linker = _Linker([], root, hierarchy_separator=hierarchy_separator)
@@ -77,7 +177,7 @@ def link_incremental_bounded(
             for node in ir.nodes:
                 linker.node_file.setdefault(node.id, ir.path)
 
-        _splice_dirty(linker, file_irs, dirty_files)
+        _splice_plan(linker, plan, file_irs, dirty_files)
 
         # Record every ref for the ref_index; re-resolve only the live ones
         # (dirty unit or affected src) — identical to link_incremental step 3.
@@ -96,9 +196,17 @@ def link_incremental_bounded(
                 if live_unit or ref.src_id in affected_srcs:
                     linker._resolve(ref)
 
-        # Assemble the rest of what the scoped delta write reconciles.
-        _hydrate_affected_pass1(conn, linker.graph, affected_srcs)
-        _merge_stub_neighbourhood(conn, linker.graph, dirty_files, affected_srcs)
+        # Assemble the rest of what the scoped delta write reconciles: the whole
+        # edge group of every src whose group it rewrites.
+        group_srcs = (
+            {n for n in removed if n in linker.graph}
+            | set(plan.nodes)
+            | affected_srcs
+            | {src for src, _, _ in plan.edges}
+            | _contested_edge_srcs(conn, dirty_files)
+        )
+        _hydrate_groups(conn, linker.graph, group_srcs, removed, dirty_files, affected_srcs)
+        _merge_stub_neighbourhood(conn, linker.graph, removed, dirty_files, affected_srcs)
         # Resolution emits edges to clean targets without materialising them
         # (they live in the lazy node_obj, not the graph) — hydrate those bare
         # endpoints so no attribute-less node reaches _gc_orphan_stubs / the write.
@@ -115,7 +223,7 @@ def link_incremental_bounded(
                 if nid in affected_srcs:
                     prior_flat_srcs.add(nid)
         for src in prior_flat_srcs | set(linker.flat_ambiguous):
-            _ensure_node(conn, linker.graph, src)
+            _ensure_node(conn, linker.graph, src, removed)
             if src in linker.graph:
                 linker.graph.nodes[src]["attrs"].pop("flat_ambiguous", None)
                 if src in linker.flat_ambiguous:
@@ -136,8 +244,9 @@ def changed_target_names_bounded(
     """``(kind, name)`` definitions touched by a dirty/removed file, from the DB.
 
     The bounded counterpart of :func:`hdl_kgraph.incremental.changed_target_names`:
-    the prior side comes from the ``nodes`` table (definitions owned by a dirty
-    file) instead of a materialised graph; the new side from the fresh IRs.
+    the prior side comes from the ``nodes`` table (definitions a dirty unit
+    produced or a dirty file holds) instead of a materialised graph; the new
+    side from the fresh IRs.
     """
     from hdl_kgraph.graph.builder import DEFINITION_KINDS
 
@@ -151,73 +260,157 @@ def changed_target_names_bounded(
         kind_ph = ", ".join("?" for _ in DEFINITION_KINDS)
         file_ph = ", ".join("?" for _ in dirty_files)
         rows = conn.execute(
-            f"SELECT kind, name FROM nodes WHERE file IN ({file_ph}) AND kind IN ({kind_ph})",
-            (*dirty_files, *(k.value for k in DEFINITION_KINDS)),
+            f"SELECT kind, name FROM nodes WHERE (file IN ({file_ph}) OR unit IN ({file_ph})) "
+            f"AND kind IN ({kind_ph})",
+            (*dirty_files, *dirty_files, *(k.value for k in DEFINITION_KINDS)),
         )
         for kind, name in rows:
             changed.add((NodeKind(kind), name))
     finally:
         conn.close()
     for ir in file_irs:
+        # #446: a dirty unit's spliced header definitions too.
+        dirty_unit = ir.path in dirty_files
         for node in ir.nodes:
-            if node.kind in DEFINITION_KINDS and node.file in dirty_files:
+            if node.kind in DEFINITION_KINDS and (dirty_unit or node.file in dirty_files):
                 changed.add((node.kind, node.name))
     return changed
 
 
-def _splice_dirty(linker: _Linker, file_irs: list[FileIR], dirty_files: set[str]) -> None:
-    """Add the dirty units' fresh nodes + local edges (link_incremental step 2b),
-    deduping pass-1 edges across dirty IRs so a shared include cannot duplicate a
-    DECLARES child."""
-    seen_local: set[tuple[str, str, EdgeKind]] = set()
+def _splice_plan(
+    linker: _Linker, plan: ProvenancePlan, file_irs: list[FileIR], dirty_files: set[str]
+) -> None:
+    """Add the planned nodes / pass-1 edges (#446; link_incremental step 2b) and
+    the dirty units' pass-1 stubs. A planned node or edge another unit owned
+    before (re-owned) replaces its stored copy, which the lazy indexes still
+    return: the definitions keep one id, the children one child."""
+    for node_id, (unit, node) in plan.nodes.items():
+        known = node_id in linker.node_obj  # a clean unit's stored copy
+        builder._add_node(linker.graph, node, unit)
+        linker.node_obj[node_id] = node
+        if not known:
+            linker.definitions[(node.kind, node.name)].append(node_id)
+            linker.definitions_ci[(node.kind, node.name.lower())].append(node_id)
     for ir in file_irs:
         if ir.path not in dirty_files:
             continue
         for node in ir.nodes:
-            if node.id in linker.node_obj:
+            if node_unit(node, ir.path) or node.id in linker.node_obj:
                 continue
             builder._add_node(linker.graph, node)
             linker.node_obj[node.id] = node
             linker.definitions[(node.kind, node.name)].append(node.id)
             linker.definitions_ci[(node.kind, node.name.lower())].append(node.id)
-        for edge in ir.local_edges:
-            key = (edge.src, edge.dst, edge.kind)
-            if edge.kind in _PASS1_EDGE_KINDS:
-                if key in seen_local:
-                    continue
-                seen_local.add(key)
-            linker._ensure_endpoint(edge.src, edge.kind, edge.dst, ir.path)
-            linker._ensure_endpoint(edge.dst, edge.kind, edge.src, ir.path)
-            builder._add_edge(linker.graph, edge)
-            if edge.kind is EdgeKind.DECLARES:
-                linker.children[edge.src].append(linker.node_obj[edge.dst])
-                linker.parent[edge.dst] = edge.src
+    for (src, dst, kind), (unit, edge) in plan.edges.items():
+        linker._ensure_endpoint(src, kind, dst, unit)
+        linker._ensure_endpoint(dst, kind, src, unit)
+        builder._add_edge(linker.graph, edge, unit)
+        if kind is EdgeKind.DECLARES:
+            linker.children[src].append(linker.node_obj[dst])
+            linker.parent[dst] = src
 
 
-def _hydrate_affected_pass1(
-    conn: sqlite3.Connection, graph: nx.MultiDiGraph, affected_srcs: set[str]
+def _contested_edge_srcs(conn: sqlite3.Connection, dirty: set[str]) -> set[str]:
+    """Srcs of the stored pass-1 edges a dirty unit produced (#446)."""
+    if not dirty:
+        return set()
+    ph = ", ".join("?" for _ in dirty)
+    return {
+        row[0]
+        for row in conn.execute(
+            f"SELECT DISTINCT src FROM edges WHERE unit IN ({ph})", tuple(dirty)
+        )
+    }
+
+
+def _hydrate_groups(
+    conn: sqlite3.Connection,
+    graph: nx.MultiDiGraph,
+    srcs: set[str],
+    removed: set[str],
+    dirty: set[str],
+    affected_srcs: set[str],
 ) -> None:
-    """Re-add each affected clean src's **pass-1** edges from the DB.
+    """Complete the edge group of each src the scoped write rewrites (#446).
 
-    ``link_incremental`` drops only the affected srcs' *pass-2* edges and keeps
-    their pass-1 (DECLARES/…) edges; the scoped delta diffs each affected src's
-    whole edge group, so the partial graph must carry those pass-1 edges too."""
-    pass1 = tuple(k.value for k in _PASS1_EDGE_KINDS)
-    placeholders = ", ".join("?" for _ in pass1)
-    for src in affected_srcs:
-        for s, d, kind, conf, attrs in conn.execute(
-            f"SELECT src, dst, kind, confidence, attrs FROM edges "
-            f"WHERE src = ? AND kind IN ({placeholders})",
-            (src, *pass1),
+    The write replaces a src's whole edge group, so the partial graph must
+    hold every edge of it that survives, read back from the database:
+
+    * never a TEST_COVERS edge (re-derived whole-design after the write), a
+      pass-1 edge a dirty unit produced (the plan re-adds what still is), one
+      the plan rewrote, or one to a removed node that is not back;
+    * of a removed node that is back, only clean units' pass-1 edges: its
+      resolved edges are re-resolved;
+    * of an affected src, its pass-1 edges (``link_incremental`` drops only
+      the pass-2 ones): every other kind is re-resolved;
+    * of any other src, all of them (a GENERATED_FROM into an affected
+      script excepted: it is emitted reversed and re-resolved, #90).
+    """
+    pass1 = _PASS1_EDGE_KINDS
+    for src in srcs:
+        _ensure_node(conn, graph, src, removed)  # an affected clean src not re-resolved
+    for chunk in _chunks({s for s in srcs if s in graph and not _is_stub(graph, s)}):
+        ph = ", ".join("?" for _ in chunk)
+        for s, d, kind, conf, attrs, unit in conn.execute(
+            f"SELECT src, dst, kind, confidence, attrs, unit FROM edges WHERE src IN ({ph})",
+            tuple(chunk),
         ):
-            _ensure_node(conn, graph, s)
-            _ensure_node(conn, graph, d)
-            graph.add_edge(s, d, kind=EdgeKind(kind), confidence=conf, attrs=json.loads(attrs))
+            ek = EdgeKind(kind)
+            if ek is EdgeKind.TEST_COVERS or unit in dirty:
+                continue
+            if unit and _has_unit_edge(graph, s, d, ek):
+                continue
+            if s in removed and not unit:
+                continue
+            if s in affected_srcs and not unit and ek not in pass1:
+                continue
+            if ek is EdgeKind.GENERATED_FROM and d in affected_srcs:
+                continue
+            if d in removed and d not in graph:
+                continue
+            _ensure_node(conn, graph, d, removed)
+            if d not in graph:
+                continue
+            data = json.loads(attrs)
+            if not _has_exact_edge(graph, s, d, ek, conf, data, unit):
+                _add_row_edge(graph, s, d, ek, conf, data, unit)
+
+
+def _is_stub(graph: nx.MultiDiGraph, node_id: str) -> bool:
+    return bool(graph.nodes[node_id].get("attrs", {}).get("unresolved"))
+
+
+def _has_unit_edge(graph: nx.MultiDiGraph, s: str, d: str, kind: EdgeKind) -> bool:
+    """Whether *graph* holds a pass-1 edge ``(s, d, kind)`` already (#446)."""
+    if not graph.has_edge(s, d):
+        return False
+    return any(data["kind"] is kind and data.get("unit") for data in graph[s][d].values())
+
+
+def _add_row_edge(
+    graph: nx.MultiDiGraph,
+    s: str,
+    d: str,
+    kind: EdgeKind,
+    conf: float,
+    attrs: dict[str, Any],
+    unit: str,
+) -> None:
+    if unit:
+        graph.add_edge(s, d, kind=kind, confidence=conf, attrs=attrs, unit=unit)
+    else:
+        graph.add_edge(s, d, kind=kind, confidence=conf, attrs=attrs)
+
+
+def _chunks(items: set[str]) -> list[list[str]]:
+    seq = sorted(items)
+    return [seq[i : i + 900] for i in range(0, len(seq), 900)]
 
 
 def _merge_stub_neighbourhood(
     conn: sqlite3.Connection,
     graph: nx.MultiDiGraph,
+    removed: set[str],
     dirty_files: set[str],
     affected_srcs: set[str],
 ) -> None:
@@ -229,44 +422,62 @@ def _merge_stub_neighbourhood(
     via ``summaries.test_covers_sql``); affected pass-2 edges are re-resolved.
     Gives ``_gc_orphan_stubs`` the full anchoring picture and ensures the partial
     graph holds the complete surviving fileless-stub set (so the scoped write
-    keeps them) bounded by the stub count, not the design."""
-    dirty_node_ids = {r[0] for r in conn.execute(_dirty_node_sql(dirty_files), tuple(dirty_files))}
+    keeps them) bounded by the stub count, not the design. A node a dirty unit
+    owned (*removed*) counts as removed unless the plan put it back (#446),
+    and a pass-1 edge a dirty unit produced as gone (the plan re-adds what
+    still is)."""
     stub_ids: list[str] = []
     for row in conn.execute(
-        f"SELECT {NODE_COLUMNS} FROM nodes WHERE json_extract(attrs, '$.unresolved') = 1"
+        f"SELECT {_NODE_UNIT_COLUMNS} FROM nodes WHERE json_extract(attrs, '$.unresolved') = 1"
     ):
-        if row[0] in dirty_node_ids:
+        if row[0] in removed:
             continue  # a dirty-file stub was removed with its file
         if row[0] not in graph:
-            builder._add_node(graph, _row_to_node(row))
+            _add_row_node(graph, row)
         stub_ids.append(row[0])
     for stub in stub_ids:
-        for s, d, kind, conf, attrs in conn.execute(
-            "SELECT src, dst, kind, confidence, attrs FROM edges WHERE src = ? OR dst = ?",
+        for s, d, kind, conf, attrs, unit in conn.execute(
+            "SELECT src, dst, kind, confidence, attrs, unit FROM edges WHERE src = ? OR dst = ?",
             (stub, stub),
         ):
             ek = EdgeKind(kind)
-            if ek is EdgeKind.TEST_COVERS or s in dirty_node_ids or d in dirty_node_ids:
+            if ek is EdgeKind.TEST_COVERS or unit in dirty_files:
+                continue
+            if (s in removed and (s not in graph or not unit)) or (d in removed and d not in graph):
+                continue
+            if unit and _has_unit_edge(graph, s, d, ek):
                 continue
             if ek in _PASS2_EDGE_KINDS and s in affected_srcs:
                 continue  # re-resolved into the graph already
             if ek is EdgeKind.GENERATED_FROM and d in affected_srcs:
                 continue  # reversed script edge (stub -> script): re-resolved too (#90)
-            _ensure_node(conn, graph, s)
-            _ensure_node(conn, graph, d)
-            if not _has_exact_edge(graph, s, d, ek, conf, json.loads(attrs)):
-                graph.add_edge(s, d, kind=ek, confidence=conf, attrs=json.loads(attrs))
+            _ensure_node(conn, graph, s, removed)
+            _ensure_node(conn, graph, d, removed)
+            if s not in graph or d not in graph:
+                continue
+            data = json.loads(attrs)
+            if not _has_exact_edge(graph, s, d, ek, conf, data, unit):
+                _add_row_edge(graph, s, d, ek, conf, data, unit)
 
 
 def _has_exact_edge(
-    graph: nx.MultiDiGraph, s: str, d: str, kind: EdgeKind, conf: float, attrs: dict[str, Any]
+    graph: nx.MultiDiGraph,
+    s: str,
+    d: str,
+    kind: EdgeKind,
+    conf: float,
+    attrs: dict[str, Any],
+    unit: str = "",
 ) -> bool:
     """Whether *graph* already holds this exact parallel edge (avoids a dup when a
     stub's incident edge was also produced by the dirty splice / re-resolution)."""
     if not graph.has_edge(s, d):
         return False
     return any(
-        data["kind"] is kind and data["confidence"] == conf and data["attrs"] == attrs
+        data["kind"] is kind
+        and data["confidence"] == conf
+        and data["attrs"] == attrs
+        and data.get("unit", "") == unit
         for data in graph[s][d].values()
     )
 
@@ -275,27 +486,62 @@ def _hydrate_bare_endpoints(conn: sqlite3.Connection, graph: nx.MultiDiGraph) ->
     """Fill in any node present only as a bare edge endpoint (no ``attrs``) — the
     clean resolution targets ``_emit`` linked to via the lazy ``node_obj``."""
     for nid in [n for n in list(graph.nodes) if "attrs" not in graph.nodes[n]]:
-        row = conn.execute(f"SELECT {NODE_COLUMNS} FROM nodes WHERE id = ?", (nid,)).fetchone()
+        row = conn.execute(
+            f"SELECT {_NODE_UNIT_COLUMNS} FROM nodes WHERE id = ?", (nid,)
+        ).fetchone()
         if row is not None:
-            builder._add_node(graph, _row_to_node(row))
+            _add_row_node(graph, row)
 
 
-def _ensure_node(conn: sqlite3.Connection, graph: nx.MultiDiGraph, nid: str) -> None:
-    if nid in graph:
+def _ensure_node(
+    conn: sqlite3.Connection,
+    graph: nx.MultiDiGraph,
+    nid: str,
+    removed: AbstractSet[str] = frozenset(),
+) -> None:
+    """Hydrate *nid* from its stored row, unless present or *removed* (#446)."""
+    if nid in graph or nid in removed:
         return
-    row = conn.execute(f"SELECT {NODE_COLUMNS} FROM nodes WHERE id = ?", (nid,)).fetchone()
+    row = conn.execute(f"SELECT {_NODE_UNIT_COLUMNS} FROM nodes WHERE id = ?", (nid,)).fetchone()
     if row is not None:
-        builder._add_node(graph, _row_to_node(row))
+        _add_row_node(graph, row)
 
 
-def _dirty_node_sql(dirty: set[str]) -> str:
+def _add_row_node(graph: nx.MultiDiGraph, row: tuple[Any, ...]) -> None:
+    """Add a stored node row (with its unit, #446) to the partial graph."""
+    builder._add_node(graph, _row_to_node(row[:-1]), row[-1])
+
+
+def _dirty_node_sql(dirty: set[str]) -> tuple[str, tuple[str, ...]]:
+    """The stored nodes a dirty/removed unit owned: by ``unit`` (#446: a
+    header's nodes spliced into it included), or by ``file`` for a node
+    without a unit (a pass-1 stub or an older row). Returns (sql, params)."""
     if not dirty:
         # An empty dirty set selects no node (#243). `file IN ('')` would match
         # every fileless node, i.e. every unresolved stub, and the stub merge
         # would drop them all while clean files' edges still point at them.
-        return "SELECT id FROM nodes WHERE 0"
-    placeholders = ", ".join("?" for _ in dirty)
-    return f"SELECT id FROM nodes WHERE file IN ({placeholders})"
+        return "SELECT id FROM nodes WHERE 0", ()
+    ph = ", ".join("?" for _ in dirty)
+    return (
+        f"SELECT id FROM nodes WHERE unit IN ({ph}) OR (unit = '' AND file IN ({ph}))",
+        (*dirty, *dirty),
+    )
+
+
+def _owned(unit: str, file: str, dirty: set[str]) -> bool:
+    """Whether a stored row belongs to a dirty/removed unit (see :func:`_dirty_node_sql`)."""
+    return unit in dirty or (not unit and file in dirty)
+
+
+def _owned_clause(alias: str, dirty: set[str]) -> tuple[str, tuple[str, ...]]:
+    """``AND NOT <owned>`` for the node table alias *alias* (#446)."""
+    if not dirty:
+        return "", ()
+    ph = ", ".join("?" for _ in dirty)
+    return (
+        f" AND NOT ({alias}.unit IN ({ph}) OR ({alias}.unit = '' AND {alias}.file IN ({ph})))",
+        (*dirty, *dirty),
+    )
 
 
 def _row_to_node(row: tuple[Any, ...]) -> Node:
@@ -336,12 +582,13 @@ class _LazyNodeObj(dict):
         if key in self._absent:
             return None
         row = self._conn.execute(
-            f"SELECT {NODE_COLUMNS} FROM nodes WHERE id = ?", (key,)
+            f"SELECT {_NODE_UNIT_COLUMNS} FROM nodes WHERE id = ?", (key,)
         ).fetchone()
-        if row is None or row[4] in self._dirty:  # row[4] = file (dirty == removed)
+        # A dirty/removed unit's node is gone (#446: by unit; row[4] = file).
+        if row is None or _owned(row[-1], row[4], self._dirty):
             self._absent.add(key)
             return None
-        node = _row_to_node(row)
+        node = _row_to_node(row[:-1])
         super().__setitem__(key, node)
         return node
 
@@ -380,11 +627,12 @@ class _LazyDefs:
         kind, name = key
         col = "lower(name)" if self._ci else "name"
         rows = self._conn.execute(
-            f"SELECT id, file, attrs FROM nodes WHERE kind = ? AND {col} = ?", (kind.value, name)
+            f"SELECT id, file, attrs, unit FROM nodes WHERE kind = ? AND {col} = ?",
+            (kind.value, name),
         )
         ids: list[str] = []
-        for nid, file, attrs in rows:
-            if file in self._dirty:
+        for nid, file, attrs, unit in rows:
+            if _owned(unit, file, self._dirty):
                 continue
             if json.loads(attrs).get("unresolved"):
                 continue  # definitions are parsed nodes only, never stubs
@@ -407,11 +655,12 @@ class _LazyDefs:
             base = defaultdict(list)
             placeholders = ", ".join("?" for _ in kinds)
             col = "lower(name)" if self._ci else "name"
-            for nid, kind, name, file, attrs in self._conn.execute(
-                f"SELECT id, kind, {col}, file, attrs FROM nodes WHERE kind IN ({placeholders})",
+            for nid, kind, name, file, attrs, unit in self._conn.execute(
+                f"SELECT id, kind, {col}, file, attrs, unit FROM nodes "
+                f"WHERE kind IN ({placeholders})",
                 tuple(k.value for k in kinds),
             ):
-                if file in self._dirty or json.loads(attrs).get("unresolved"):
+                if _owned(unit, file, self._dirty) or json.loads(attrs).get("unresolved"):
                     continue
                 base[(NodeKind(kind), name)].append(nid)
             self._kind_cache[cache_key] = base
@@ -439,14 +688,15 @@ class _LazyChildren:
     def _sql(self, parent: str) -> list[Node]:
         if parent in self._cache:
             return self._cache[parent]
-        src_clause, src_params = _not_in_dirty("ns.file", self._dirty)
-        dst_clause, dst_params = _not_in_dirty("nd.file", self._dirty)
+        src_clause, src_params = _owned_clause("ns", self._dirty)
+        dst_clause, dst_params = _owned_clause("nd", self._dirty)
+        unit_clause, unit_params = _not_in_dirty("e.unit", self._dirty)
         kids: list[Node] = []
         for (dst,) in self._conn.execute(
             "SELECT e.dst FROM edges e "
             "JOIN nodes ns ON ns.id = e.src JOIN nodes nd ON nd.id = e.dst "
-            f"WHERE e.src = ? AND e.kind = ?{src_clause}{dst_clause}",
-            (parent, EdgeKind.DECLARES.value, *src_params, *dst_params),
+            f"WHERE e.src = ? AND e.kind = ?{src_clause}{dst_clause}{unit_clause}",
+            (parent, EdgeKind.DECLARES.value, *src_params, *dst_params, *unit_params),
         ):
             child = self._nodes.get(dst)
             if child is not None:
@@ -455,7 +705,10 @@ class _LazyChildren:
         return kids
 
     def get(self, key: str, default: Any = None) -> Any:
-        return [*self._sql(key), *self._overlay.get(key, [])]
+        overlay = self._overlay.get(key, [])
+        # A re-owned child (#446) is both stored and spliced: keep the fresh one.
+        fresh = {child.id for child in overlay}
+        return [*(c for c in self._sql(key) if c.id not in fresh), *overlay]
 
     def __getitem__(self, key: str) -> list[Node]:
         return self._overlay[key]
@@ -471,13 +724,14 @@ class _LazyParent:
     def get(self, key: str, default: Any = None) -> Any:
         if key in self._overlay:
             return self._overlay[key]
-        src_clause, src_params = _not_in_dirty("ns.file", self._dirty)
-        dst_clause, dst_params = _not_in_dirty("nd.file", self._dirty)
+        src_clause, src_params = _owned_clause("ns", self._dirty)
+        dst_clause, dst_params = _owned_clause("nd", self._dirty)
+        unit_clause, unit_params = _not_in_dirty("e.unit", self._dirty)
         row = self._conn.execute(
             "SELECT e.src FROM edges e "
             "JOIN nodes ns ON ns.id = e.src JOIN nodes nd ON nd.id = e.dst "
-            f"WHERE e.dst = ? AND e.kind = ?{src_clause}{dst_clause}",
-            (key, EdgeKind.DECLARES.value, *src_params, *dst_params),
+            f"WHERE e.dst = ? AND e.kind = ?{src_clause}{dst_clause}{unit_clause}",
+            (key, EdgeKind.DECLARES.value, *src_params, *dst_params, *unit_params),
         ).fetchone()
         return row[0] if row is not None else default
 

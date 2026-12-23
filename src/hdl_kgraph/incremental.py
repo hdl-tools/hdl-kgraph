@@ -81,21 +81,47 @@ def changed_target_names(
     """``(kind, name)`` definitions touched by a dirty/removed file.
 
     A conservative superset of the names whose resolution can change: any
-    definition declared in a reparsed/removed file (prior side from the stored
-    graph, new side from the fresh IRs). This intentionally over-includes (it
+    definition declared in a reparsed/removed file or produced by such a unit
+    (#446; prior side from the stored graph, new side from the fresh IRs).
+    This intentionally over-includes (it
     flags a module whose *children* changed, e.g. a port added, even though its
     own node is unchanged) so a clean unit connecting to it re-resolves; the
     precise profile diff is a later refinement (#64-D).
     """
     changed: set[DefKey] = set()
     for _, data in prior_graph.nodes(data=True):
-        if data["kind"] in DEFINITION_KINDS and data.get("file", "") in dirty_files:
+        if data["kind"] in DEFINITION_KINDS and (
+            data.get("file", "") in dirty_files or data.get("unit", "") in dirty_files
+        ):
             changed.add((data["kind"], data["name"]))
     for ir in file_irs:
+        # #446: everything a dirty unit's IR holds, a header's spliced
+        # definitions included (their `file` is the header).
+        dirty_unit = ir.path in dirty_files
         for node in ir.nodes:
-            if node.kind in DEFINITION_KINDS and node.file in dirty_files:
+            if node.kind in DEFINITION_KINDS and (dirty_unit or node.file in dirty_files):
                 changed.add((node.kind, node.name))
     return changed
+
+
+def shared_ref_srcs(
+    ref_records: Iterable[RefRecord], file_irs: Iterable[FileIR], dirty_files: set[str]
+) -> set[str]:
+    """Ref srcs both a dirty and a clean unit hold a ref of (#446).
+
+    A header spliced into several units copies its refs into each, and the
+    full link keeps the edges of all of them. When a dirty unit's copy
+    changes (it re-parses, or no longer splices the header) only re-resolving
+    every copy gives the full link's edges. *ref_records* is the stored ref
+    index; the dirty side also counts the fresh IRs'."""
+    clean: set[str] = set()
+    dirty: set[str] = set()
+    for rec in ref_records:
+        (dirty if rec.file in dirty_files else clean).add(rec.src_id)
+    for ir in file_irs:
+        if ir.path in dirty_files:
+            dirty.update(ref.src_id for ref in ir.unresolved_refs)
+    return clean & dirty
 
 
 def incremental_link_safe(enrich: bool, has_vhdl: bool, has_binds: bool) -> str | None:

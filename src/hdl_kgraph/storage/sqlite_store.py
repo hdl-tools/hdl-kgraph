@@ -65,7 +65,13 @@ from hdl_kgraph.storage.ir_codec import IR_CODEC_VERSION
 # (#170). Deliberately *no* 9 -> 10 ladder step: stored per-file IR blobs from
 # an older build lack those nodes, and a reused unit would re-link without them,
 # so the only correct upgrade is a re-parse (``update`` falls back to ``build``).
-SCHEMA_VERSION = "10"
+# v11: every node and pass-1 edge records the compilation unit that produced
+# it (``nodes.unit`` / ``edges.unit``), apart from its source ``file``, and
+# ``file_irs`` records the macro state each unit read (``macro_deps``) (#446).
+# Deliberately *no* 10 -> 11 ladder step: a v10 database has no provenance, and
+# the incremental link selects a re-parsed unit's rows by it, so the only
+# correct upgrade is one full rebuild (``update`` falls back to ``build``).
+SCHEMA_VERSION = "11"
 
 # How long a reader waits on a residual write lock before giving up.
 _BUSY_TIMEOUT_MS = 5_000
@@ -94,24 +100,29 @@ CREATE TABLE IF NOT EXISTS nodes (
   line_start     INTEGER NOT NULL DEFAULT 0,
   line_end       INTEGER NOT NULL DEFAULT 0,
   language       TEXT NOT NULL DEFAULT 'unknown',
-  attrs          TEXT NOT NULL DEFAULT '{}'
+  attrs          TEXT NOT NULL DEFAULT '{}',
+  unit           TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_nodes_kind_name ON nodes(kind, name);
 CREATE INDEX IF NOT EXISTS idx_nodes_file ON nodes(file);
+CREATE INDEX IF NOT EXISTS idx_nodes_unit ON nodes(unit);
 CREATE TABLE IF NOT EXISTS edges (
   src        TEXT NOT NULL,
   dst        TEXT NOT NULL,
   kind       TEXT NOT NULL,
   confidence REAL NOT NULL DEFAULT 1.0,
-  attrs      TEXT NOT NULL DEFAULT '{}'
+  attrs      TEXT NOT NULL DEFAULT '{}',
+  unit       TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src);
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst);
+CREATE INDEX IF NOT EXISTS idx_edges_unit ON edges(unit);
 CREATE TABLE IF NOT EXISTS file_irs (
   path         TEXT PRIMARY KEY,
   ir           TEXT NOT NULL,
   macro_events TEXT NOT NULL DEFAULT '[]',
-  included     TEXT NOT NULL DEFAULT '[]'
+  included     TEXT NOT NULL DEFAULT '[]',
+  macro_deps   TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS discrepancies (
   kind       TEXT NOT NULL,
@@ -201,6 +212,8 @@ _MIGRATIONS: dict[str, tuple[str, MigrationFn]] = {
     "8": ("9", _migrate_8_to_9),
     # "9" -> "10" intentionally unregistered: v10 changed pass-1 IR content
     # (MODPORT + PROTOCOL nodes, #170), which no DDL can back-fill.
+    # "10" -> "11" intentionally unregistered: v11 adds the producing unit of
+    # every row (#446), which an older database does not record.
 }
 
 
@@ -215,6 +228,9 @@ class StoredUnit:
     ir: str  # FileIR (ir_codec.ir_to_json)
     macro_events: str  # `define/`undef log (ir_codec.macro_events_to_json)
     included: str  # JSON array of header relpaths spliced into this unit
+    # The macro state the unit read but did not set (#446,
+    # PreprocessedFile.macro_deps_json); "{}" for a unit without a preprocessor.
+    macro_deps: str = "{}"
 
 
 @dataclass
@@ -252,6 +268,7 @@ def _node_row(node_id: str, data: dict[str, object]) -> tuple[object, ...]:
         line_span[1],  # type: ignore[index]
         data["language"].value,  # type: ignore[attr-defined]
         json.dumps(data["attrs"], sort_keys=True),
+        data.get("unit", ""),
     )
 
 
@@ -262,6 +279,7 @@ def _edge_row(src: str, dst: str, data: dict[str, object]) -> tuple[object, ...]
         data["kind"].value,  # type: ignore[attr-defined]
         data["confidence"],
         json.dumps(data["attrs"], sort_keys=True, default=list),
+        data.get("unit", ""),
     )
 
 
@@ -279,7 +297,7 @@ def _file_row(f: FileMeta) -> tuple[object, ...]:
 
 
 def _file_ir_row(path: str, unit: StoredUnit) -> tuple[object, ...]:
-    return (path, unit.ir, unit.macro_events, unit.included)
+    return (path, unit.ir, unit.macro_events, unit.included, unit.macro_deps)
 
 
 def _file_meta(row: tuple[Any, ...]) -> FileMeta:
@@ -314,6 +332,12 @@ def _ref_index_row(rec: RefRecord) -> tuple[object, ...]:
 NODE_COLUMNS = "id, kind, name, qualified_name, file, line_start, line_end, language, attrs"
 #: The ``edges`` columns in table order, for :func:`add_edge_row`.
 EDGE_COLUMNS = "src, dst, kind, confidence, attrs"
+#: The producing compilation unit of a node or pass-1 edge (#446): the unit
+#: (``file_irs.path``) whose IR first emitted it, which for a node a header
+#: splices into its includer is the includer, not the header (``file``). ``''``
+#: for what pass 2 synthesizes (stubs, resolved edges). Kept out of
+#: :data:`NODE_COLUMNS` / :data:`EDGE_COLUMNS`, which the readers unpack.
+UNIT_COLUMN = "unit"
 
 
 def add_node_row(graph: nx.MultiDiGraph, row: tuple[Any, ...]) -> str:
@@ -336,6 +360,25 @@ def add_edge_row(graph: nx.MultiDiGraph, row: tuple[Any, ...]) -> None:
     """Add one ``edges`` row (in :data:`EDGE_COLUMNS` order) to *graph*."""
     src, dst, kind, confidence, attrs = row
     graph.add_edge(src, dst, kind=EdgeKind(kind), confidence=confidence, attrs=json.loads(attrs))
+
+
+def add_node_row_with_unit(graph: nx.MultiDiGraph, row: tuple[Any, ...]) -> str:
+    """:func:`add_node_row` for a row with :data:`UNIT_COLUMN` appended; the
+    unit lands in the node data as ``unit`` when not empty (#446)."""
+    node_id = add_node_row(graph, row[:-1])
+    if row[-1]:
+        graph.nodes[node_id]["unit"] = row[-1]
+    return node_id
+
+
+def add_edge_row_with_unit(graph: nx.MultiDiGraph, row: tuple[Any, ...]) -> None:
+    """:func:`add_edge_row` for a row with :data:`UNIT_COLUMN` appended (#446)."""
+    src, dst, kind, confidence, attrs, unit = row
+    data: dict[str, Any] = {"kind": EdgeKind(kind), "confidence": confidence}
+    data["attrs"] = json.loads(attrs)
+    if unit:
+        data["unit"] = unit
+    graph.add_edge(src, dst, **data)
 
 
 def _meta_rows(root: Path, options_hash: str) -> list[tuple[str, str]]:
@@ -393,7 +436,7 @@ class SqliteStore:
                 _meta_rows(root, options_hash),
             )
             conn.executemany(
-                "INSERT INTO file_irs VALUES (?, ?, ?, ?)",
+                "INSERT INTO file_irs VALUES (?, ?, ?, ?, ?)",
                 [_file_ir_row(path, unit) for path, unit in (units or {}).items()],
             )
             conn.executemany(
@@ -401,11 +444,11 @@ class SqliteStore:
                 [_file_row(f) for f in files],
             )
             conn.executemany(
-                "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [_node_row(node_id, data) for node_id, data in graph.nodes(data=True)],
             )
             conn.executemany(
-                "INSERT INTO edges VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?)",
                 [_edge_row(src, dst, data) for src, dst, data in graph.edges(data=True)],
             )
             conn.executemany(
@@ -747,8 +790,8 @@ class SqliteStore:
         with self._connect() as conn:
             self._check_version(conn)
             return {
-                path: StoredUnit(ir=ir, macro_events=events, included=included)
-                for path, ir, events, included in conn.execute("SELECT * FROM file_irs")
+                path: StoredUnit(ir=ir, macro_events=events, included=included, macro_deps=deps)
+                for path, ir, events, included, deps in conn.execute("SELECT * FROM file_irs")
             }
 
     def unit_count(self) -> int:
@@ -757,8 +800,8 @@ class SqliteStore:
             self._check_version(conn)
             return int(conn.execute("SELECT COUNT(*) FROM file_irs").fetchone()[0])
 
-    def load_macro_events(self) -> dict[str, tuple[str, str]]:
-        """``path -> (macro_events, included)`` for every stored unit, **without**
+    def load_macro_events(self) -> dict[str, tuple[str, str, str]]:
+        """``path -> (macro_events, included, macro_deps)`` for every stored unit, **without**
         the large ``ir`` blob (#119 selective decode).
 
         The bounded `update` path must still replay each clean unit's macro events
@@ -768,9 +811,9 @@ class SqliteStore:
         with self._connect() as conn:
             self._check_version(conn)
             return {
-                path: (events, included)
-                for path, events, included in conn.execute(
-                    "SELECT path, macro_events, included FROM file_irs"
+                path: (events, included, deps)
+                for path, events, included, deps in conn.execute(
+                    "SELECT path, macro_events, included, macro_deps FROM file_irs"
                 )
             }
 
@@ -782,12 +825,14 @@ class SqliteStore:
             self._check_version(conn)
             for chunk in _chunked(set(paths)):
                 placeholders = ", ".join("?" for _ in chunk)
-                for path, ir, events, included in conn.execute(
-                    f"SELECT path, ir, macro_events, included FROM file_irs "
+                for path, ir, events, included, deps in conn.execute(
+                    f"SELECT path, ir, macro_events, included, macro_deps FROM file_irs "
                     f"WHERE path IN ({placeholders})",
                     tuple(chunk),
                 ):
-                    out[path] = StoredUnit(ir=ir, macro_events=events, included=included)
+                    out[path] = StoredUnit(
+                        ir=ir, macro_events=events, included=included, macro_deps=deps
+                    )
         return out
 
     def load_discrepancies(self) -> list[Discrepancy]:
@@ -839,6 +884,28 @@ class SqliteStore:
             row = conn.execute("SELECT payload FROM summaries WHERE name = ?", (name,)).fetchone()
             return row[0] if row else None
 
+    def has_split_port_declarations(self) -> bool:
+        """Whether a database built before #450 may hold a Verilog port that a
+        parse now reads differently: one without a type (a non-ANSI port never
+        had one; neither has ``b`` of an ANSI ``input a, b``, a false alarm
+        that costs one rebuild), or one with a SIGNAL of the same name."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind IN (?, ?) AND language IN (?, ?) "
+                "AND json_extract(attrs, '$.unresolved') IS NULL "
+                "GROUP BY file, qualified_name HAVING COUNT(DISTINCT kind) = 2 "
+                "OR SUM(kind = ? AND json_extract(attrs, '$.type_text') IS NULL) > 0 LIMIT 1",
+                (
+                    NodeKind.PORT.value,
+                    NodeKind.SIGNAL.value,
+                    Language.VERILOG.value,
+                    Language.SYSTEMVERILOG.value,
+                    NodeKind.PORT.value,
+                ),
+            ).fetchone()
+            return row is not None
+
     def set_meta(self, key: str, value: str) -> None:
         """Upsert a single ``meta`` key/value — e.g. post-build telemetry written
         after persist (``build_stats``). A small in-place write to the live (WAL)
@@ -846,6 +913,15 @@ class SqliteStore:
         conn = sqlite3.connect(self.db_path)
         try:
             conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def delete_meta(self, key: str) -> None:
+        """Remove one ``meta`` key (absent is fine)."""
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("DELETE FROM meta WHERE key = ?", (key,))
             conn.commit()
         finally:
             conn.close()
@@ -887,7 +963,7 @@ class SqliteStore:
                 (EdgeKind.TEST_COVERS.value,),
             )
             conn.executemany(
-                "INSERT INTO edges VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?)",
                 [
                     _edge_row(
                         e.src, e.dst, {"kind": e.kind, "confidence": e.confidence, "attrs": e.attrs}
@@ -951,10 +1027,10 @@ class SqliteStore:
             meta = self._check_version(conn)
             files = [_file_meta(row) for row in conn.execute("SELECT * FROM files")]
             graph = nx.MultiDiGraph()
-            for row in conn.execute(f"SELECT {NODE_COLUMNS} FROM nodes"):
-                add_node_row(graph, row)
-            for row in conn.execute(f"SELECT {EDGE_COLUMNS} FROM edges"):
-                add_edge_row(graph, row)
+            for row in conn.execute(f"SELECT {NODE_COLUMNS}, {UNIT_COLUMN} FROM nodes"):
+                add_node_row_with_unit(graph, row)
+            for row in conn.execute(f"SELECT {EDGE_COLUMNS}, {UNIT_COLUMN} FROM edges"):
+                add_edge_row_with_unit(graph, row)
             return graph, files, meta
 
 
@@ -1010,7 +1086,7 @@ def _apply_delta(
     node_upserts = [row for node_id, row in new_nodes.items() if stored_nodes.get(node_id) != row]
     node_deletes = [(node_id,) for node_id in stored_nodes if node_id not in new_nodes]
     conn.executemany(
-        "INSERT OR REPLACE INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", node_upserts
+        "INSERT OR REPLACE INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", node_upserts
     )
     conn.executemany("DELETE FROM nodes WHERE id = ?", node_deletes)
 
@@ -1021,7 +1097,7 @@ def _apply_delta(
     # re-resolved) we delete and re-insert just that src's rows. Counter, not
     # set: a MultiDiGraph may hold identical parallel edges.
     stored_edges: defaultdict[str, Counter[tuple[object, ...]]] = defaultdict(Counter)
-    for row in conn.execute("SELECT src, dst, kind, confidence, attrs FROM edges"):
+    for row in conn.execute("SELECT src, dst, kind, confidence, attrs, unit FROM edges"):
         stored_edges[row[0]][row] += 1
     new_edges: defaultdict[str, Counter[tuple[object, ...]]] = defaultdict(Counter)
     for src, dst, data in graph.edges(data=True):
@@ -1033,7 +1109,7 @@ def _apply_delta(
         edge_srcs_rewritten += 1
         conn.execute("DELETE FROM edges WHERE src = ?", (src,))
         rows = [row for row, count in new_edges.get(src, Counter()).items() for _ in range(count)]
-        conn.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?)", rows)
+        conn.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?)", rows)
 
     # -- files / file_irs (PK path): UPSERT changed, delete removed -----------
     # A removed source file leaves no FileMeta and no unit, so its rows in both
@@ -1045,7 +1121,7 @@ def _apply_delta(
     _upsert_by_path(
         conn,
         "file_irs",
-        "VALUES (?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?)",
         {path: _file_ir_row(path, unit) for path, unit in units.items()},
     )
 
@@ -1130,20 +1206,28 @@ def _apply_delta_scoped(
     """Delta write scoped to the dirty closure (incremental-link path only).
 
     ``link_incremental`` (#64) guarantees that the only rows which can differ
-    from the stored build are: nodes owned by a touched/removed file, *fileless*
-    nodes (unresolved stubs, filelist/library) which it may add or drop, and the
-    ``affected_srcs`` clean references it re-resolved. Every other row is
-    byte-identical to the prior build, so this reads and reconciles only those —
-    the diff cost scales with the change, not the design size. The loaded result
-    is identical to a full ``save()``; the byte-identical-rebuild fuzz suite
-    (``tests/test_incremental_equivalence.py``) pins that.
+    from the stored build are: nodes a touched/removed unit produced (its
+    ``unit``, #446: a node a header splices into it included) or whose file it
+    is, *fileless* nodes (unresolved stubs, filelist/library) which it may add
+    or drop, the edges of those nodes and of the ``affected_srcs`` clean
+    references it re-resolved, and the pass-1 edges a touched unit produced.
+    Every other row is byte-identical to the prior build, so this reads and
+    reconciles only those — the diff cost scales with the change, not the
+    design size. A node that was in scope stays in scope when another unit
+    now produces it (a header's node an includer dropped and a later includer
+    still splices). The loaded result is identical to a full ``save()``; the
+    byte-identical-rebuild fuzz suite (``tests/test_incremental_equivalence.py``)
+    pins that.
     """
-    # -- nodes: scope = a touched/removed file, or fileless (stubs etc.) -------
+    # -- nodes: scope = a touched/removed unit or file, or fileless (stubs) ---
     stored_nodes = {row[0]: row for row in _select_scoped_nodes(conn, touched_files)}
     new_nodes = {
         node_id: _node_row(node_id, data)
         for node_id, data in graph.nodes(data=True)
-        if data["file"] in touched_files or data["file"] == ""
+        if data["file"] in touched_files
+        or data["file"] == ""
+        or data.get("unit", "") in touched_files
+        or node_id in stored_nodes
     }
     node_upserts = [row for node_id, row in new_nodes.items() if stored_nodes.get(node_id) != row]
     node_deletes = [(node_id,) for node_id in stored_nodes if node_id not in new_nodes]
@@ -1161,7 +1245,7 @@ def _apply_delta_scoped(
             row for node_id, row in clean_affected_tc.items() if stored_tc.get(node_id) != row
         )
     conn.executemany(
-        "INSERT OR REPLACE INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", node_upserts
+        "INSERT OR REPLACE INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", node_upserts
     )
     conn.executemany("DELETE FROM nodes WHERE id = ?", node_deletes)
 
@@ -1170,6 +1254,12 @@ def _apply_delta_scoped(
     # node (reparsed/added/removed) or is an affected clean ref (re-resolved);
     # every other src's edges are reused verbatim by link_incremental.
     candidate_srcs = set(stored_nodes) | set(new_nodes) | affected_srcs
+    # The srcs of the pass-1 edges a touched unit produced, before and after
+    # (#446): such an edge can join two nodes no touched unit owns.
+    candidate_srcs |= set(_select_edge_srcs_by_unit(conn, touched_files))
+    candidate_srcs |= {
+        src for src, _, data in graph.edges(data=True) if data.get("unit", "") in touched_files
+    }
     stored_edges: defaultdict[str, Counter[tuple[object, ...]]] = defaultdict(Counter)
     for row in _select_edges_by_src(conn, candidate_srcs):
         stored_edges[row[0]][row] += 1
@@ -1184,7 +1274,7 @@ def _apply_delta_scoped(
         edge_srcs_rewritten += 1
         conn.execute("DELETE FROM edges WHERE src = ?", (src,))
         rows = [row for row, count in new_edges.get(src, Counter()).items() for _ in range(count)]
-        conn.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?)", rows)
+        conn.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?)", rows)
 
     # -- files / file_irs (PK path): scope = the touched/removed paths ---------
     _upsert_by_path_scoped(
@@ -1197,7 +1287,7 @@ def _apply_delta_scoped(
     _upsert_by_path_scoped(
         conn,
         "file_irs",
-        "VALUES (?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?)",
         {path: _file_ir_row(path, unit) for path, unit in units.items() if path in touched_files},
         touched_files,
     )
@@ -1233,15 +1323,28 @@ def _apply_delta_scoped(
 
 
 def _select_scoped_nodes(conn: sqlite3.Connection, files: set[str]) -> Iterator[tuple[Any, ...]]:
-    """Stored ``nodes`` rows owned by a file in *files*, plus all fileless nodes.
+    """Stored ``nodes`` rows whose unit or file is in *files*, plus all
+    fileless nodes (a row may come twice; callers key by id).
 
     Fileless nodes (``file = ''``) — unresolved stubs and filelist/library nodes
     — are the ones the linker creates/drops without a source file, so they must
-    be reconciled on every incremental write."""
+    be reconciled on every incremental write. The unit (#446) selects the nodes
+    a header spliced into a touched unit, whose ``file`` is the header."""
     for chunk in _chunked(files):
         placeholders = ", ".join("?" for _ in chunk)
         yield from conn.execute(f"SELECT * FROM nodes WHERE file IN ({placeholders})", tuple(chunk))
+        yield from conn.execute(f"SELECT * FROM nodes WHERE unit IN ({placeholders})", tuple(chunk))
     yield from conn.execute("SELECT * FROM nodes WHERE file = ''")
+
+
+def _select_edge_srcs_by_unit(conn: sqlite3.Connection, units: set[str]) -> Iterator[str]:
+    """The srcs of the stored pass-1 edges a unit in *units* produced (#446)."""
+    for chunk in _chunked(units):
+        placeholders = ", ".join("?" for _ in chunk)
+        for (src,) in conn.execute(
+            f"SELECT DISTINCT src FROM edges WHERE unit IN ({placeholders})", tuple(chunk)
+        ):
+            yield src
 
 
 def _select_nodes_by_id(conn: sqlite3.Connection, ids: set[str]) -> Iterator[tuple[Any, ...]]:
@@ -1256,7 +1359,8 @@ def _select_edges_by_src(conn: sqlite3.Connection, srcs: set[str]) -> Iterator[t
     for chunk in _chunked(srcs):
         placeholders = ", ".join("?" for _ in chunk)
         yield from conn.execute(
-            f"SELECT src, dst, kind, confidence, attrs FROM edges WHERE src IN ({placeholders})",
+            f"SELECT src, dst, kind, confidence, attrs, unit FROM edges "
+            f"WHERE src IN ({placeholders})",
             tuple(chunk),
         )
 

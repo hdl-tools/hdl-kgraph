@@ -21,6 +21,28 @@ memory-bounded by default: it re-resolves the dirty closure straight from SQLite
 graph, so neither the read nor the write scales with the design — see
 [scalability.md](../scale/scalability.md).
 
+### Headers spliced into several files (#446)
+
+A node declared in a header that a file `` `include``s belongs to that file
+(its compilation unit), though its `file` is the header. Each node and
+pass-1 edge records that unit (`unit` in `nodes` / `edges`), and `update`
+re-links a re-parsed file by it: a header's nodes go with a file that stops
+including it, or come back as another includer's, exactly as a full build
+keeps them (the first includer in compile order owns them).
+
+`update` also records the macros each file tests (`` `ifdef ``, `` `ifndef ``,
+`` `elsif ``) and expands without defining them. When an earlier file starts
+or stops defining one, such as the include guard of a header both include,
+every later file that read it is re-parsed too, and `update` reports it with
+the reason (`` `ZBODY_SVH now defined ``, `` no longer defined ``,
+`` changed ``). An edit that changes no such macro re-parses only the edited
+file.
+
+`update` writes the new file hashes in the same transaction as the graph, and
+marks the database (meta `update_pending`) until the summaries refreshed
+after it are written too: if a step after the write fails, the next `update`
+rebuilds instead of reporting the database up to date.
+
 ### When the link is not incremental
 
 The parse is always incremental; the pass-2 *link* re-resolves only the dirty
@@ -43,6 +65,8 @@ A change to the effective build inputs (defines, incdirs, filelists,
 library map) falls back to a full rebuild automatically, as does a database
 written by an older schema version — there is no in-place migration,
 because rebuild *is* the migration.
+So does, once, a database from before non-ANSI ports kept their type
+(#450), if it has a port without one.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

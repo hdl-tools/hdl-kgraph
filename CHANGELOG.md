@@ -127,6 +127,45 @@ the major version, and schema changes ship with a migration.
   its crossings stay listed; a plain `u_bb/A` whose net name two scopes
   declare waived both before. `set_case_analysis` with a glob that reaches
   one net through several instances now ties each of them, not one.
+
+- **`update` keeps a header's nodes when the file that spliced them stops,
+  or starts, including it (#446).** A node a header declares took the
+  header as its owner, so `update` missed it when the including file
+  changed: dropping an `` `include`` left the header's nodes in the graph
+  (`top.u` still there), an include guard another file had blocked kept the
+  header's nodes out of it, and adding an `` `include`` crashed (`KeyError:
+  'kind'`) after writing the new hashes, so the next `update` reported the
+  database up to date with a dangling edge. Each node and pass-1 edge now
+  records the unit (the file preprocessed as a compile unit) that produced
+  it, and both link paths and the scoped write select a re-parsed unit's
+  rows by it; each unit records the macros it tested or expanded without
+  defining them, and a later unit whose include guard or macro an edit
+  turned on or off is re-parsed too (reported with the reason). The file
+  hashes no longer count as current until the whole update finished: a
+  database an update did not finish is rebuilt by the next one. Schema v11
+  (`nodes.unit`, `edges.unit`, `file_irs.macro_deps`): a v10 database
+  rebuilds once on its first `update`. `build` output is unchanged apart
+  from the new `unit` column.
+
+- **A non-ANSI port redeclared as a net or variable is one PORT, with its
+  type and width (#450).** `output [7:0] q; reg [7:0] q;` (or `input d; wire
+  d;`, `output y; logic y;`, or the `reg` first) made a PORT without a type
+  and a SIGNAL beside it. `lint` reported every such port as an undriven and
+  an unread signal, SDC `get_nets q` bound both nodes at 0.6, a register bit
+  name (`get_cells q_reg_3_`) bound the SIGNAL and waived nothing, and an
+  8-bit crossing through a 2-flop read as one bit wide and **passed as
+  synchronized**. The redeclaration is now part of the PORT, which carries
+  `type_text` (`reg [7:0]`, with the range or signing either declaration
+  gives), `net_type`, `unpacked_dims` and `attributes`; `output reg [7:0] q;`
+  and `output [7:0] q;` record their type too. Expect fewer signals in
+  `status` and `search-nodes`, no `undriven-signal` / `unread-signal` on
+  such ports, and new `UNSYNCHRONIZED (multi_bit_n_flop)` crossings, as with
+  ANSI ports. A net of an inner scope (generate block, function, task) named
+  like a port stays its own, and with no defines a redeclaration in a skipped
+  `` `ifdef `` branch does not override the port's type. The first `update`
+  of a database built before that has a port without a type rebuilds it once
+  ("database predates typed non-ANSI ports").
+
 - **A non-ANSI `output` body declaration with a variable type sets the
   port's direction (#447).** `output reg q;`, `output logic q;`,
   `output var logic q;`, `output integer q;` / `output int q;` (with a
