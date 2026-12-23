@@ -551,6 +551,7 @@ def shape_rdc(
     name_of: Callable[[str], str],
     static_hidden: int = 0,
     suppressed: int = 0,
+    labels: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The RDC keys of the ``clock_domains`` payload; shared by both builders.
 
@@ -634,7 +635,7 @@ def shape_rdc(
                 "depth": depth,
                 **({"via": via} if via else {}),
                 **({"ambiguous": True} if odd else {}),
-                **_instances(members, qual_of, name_of),
+                **_instances(members, qual_of, name_of, labels),
                 **({"declared_async": True} if declared else {}),
             }
         )
@@ -665,14 +666,18 @@ MAX_RDC_INSTANCES = 3
 
 
 def _instances(
-    members: list[RdcCrossing], qual_of: Callable[[str], str], name_of: Callable[[str], str]
+    members: list[RdcCrossing],
+    qual_of: Callable[[str], str],
+    name_of: Callable[[str], str],
+    labels: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """``launcher_instances`` (the first :data:`MAX_RDC_INSTANCES`) and
     ``launcher_instance_count``: the instance paths of the entry's launchers
-    analysed per instance (#180, #238), ``a.u_x.u_sync``; empty when none is."""
+    analysed per instance (#180, #238), ``a.u_x.u_sync``, each step in a
+    generate block read with its blocks (*labels*, #393); empty when none is."""
     paths = sorted(
         {
-            clocks.context_label(path, qual_of, name_of)
+            clocks.context_label(path, qual_of, name_of, labels)
             for c in members
             if (path := clocks.ctx_path(c.launcher)) is not None
         }
@@ -850,7 +855,7 @@ def finish_rdc(
         same_hidden = static_hidden(kept, found)
         found = kept
     names_prefetch(found)
-    out = shape_rdc(found, qual_of, name_of, hidden, suppressed)
+    out = shape_rdc(found, qual_of, name_of, hidden, suppressed, clocks.path_labels(view))
     if same_hidden:
         out["rdc_same_clock_suppressed_count"] = same_hidden
     return out

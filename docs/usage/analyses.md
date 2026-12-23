@@ -526,8 +526,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   too, so the module was not expanded and the object matched no net (a
   `set_case_analysis` tied every copy; `{u[*]/…}` matched no net
   either). The expansion now also reads a bound object's chain by its
-  instance ids. The `clock_domains` labels of the two copies are still
-  both `top.u` (#393).
+  instance ids. The `clock_domains` labels name the two copies apart
+  since #393 (`top.u`, `top.g.u`; see the `instances` labels below).
 
   A plain path does not reach into a generate scope (#401). An instance
   in a generate block or loop is named with its scope (`g.u`, `g/u`,
@@ -1765,7 +1765,34 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     harnesses). Within that order each pick shares the shortest leading path
     with those already listed, so the list spreads across parents before it
     lists siblings. `instances_truncated: true` is added when a use was left
-    out; `occurrence_count` stays exact. `domains` and `instance_contexts`
+    out; `occurrence_count` stays exact.
+  - **A path names each instance's generate scope (#393).** Each step of
+    an instance path reads as the instance's name preceded by the generate
+    blocks around it in its unit, so two copies never share a label: with
+    `if (1) begin : g1 leaf u (...); end` and `if (1) begin : g2 leaf u
+    (...); end` in `top`, the copies are `top.g1.u` and `top.g2.u` (both
+    read `top.u` before, and where every listed copy read alike the entry
+    fell back to `instances: ["leaf"]`); `g.u` beside an instance array `u`
+    is `top.g.u`, the array `top.u` and its elements `top.u[1]`. A loop's
+    copy that stands for every iteration reads `top.g[*].u`; an iteration an
+    SDC object names has its own step, `top.g[0].u`, as before (#349). An
+    unnamed block reads by its IEEE 1800 §27.6 name, `genblk<n>`, `<n>`
+    being the position of its generate construct among those of its scope
+    (an `else if` chain or a `case` is one construct; leading zeros when the
+    scope declares that name): `top.genblk1[*].u`, `top.genblk2.u`,
+    `top.o.genblk1[0].genblk1.u`. An element an SDC object names through an
+    unnamed block reads the block's own name too, whichever `genblk<n>` the
+    object spells (such an object still matches any `genblk<n>`, as
+    before). VHDL generate labels read the same way (`rtl.g1.u`). Where two
+    distinct paths would still read alike, the steps they first differ at
+    are told apart as node ids are: the first (by line) keeps its label,
+    each other appends its source line (the two sides of an `` `ifdef ``:
+    `top.u`, `top.u@12`), or its file name and line when it is in another
+    file (two definitions of one module: `u_core`,
+    `u_core@sram_model.sv:24`). This holds in `instances`,
+    `instance_contexts`, `launcher_instances`, the domain and reset-tree
+    `instances` and the `query cdc` / `query rdc` text; the domain names
+    (`u.ca`) are unchanged. `domains` and `instance_contexts`
     pick their (full) paths the same way; their `instance_count` is the
     number of paths, so a list there is cut exactly when it is larger. The
     optional keys are present only when they say something: the payload is

@@ -627,6 +627,16 @@ _FIXTURE_SETS = [
     ["sdc_register_output_pins/clock_gen.sv", "sdc_register_output_pins/clock_gen.sdc"],
     ["sdc_register_output_pins/clock_arr.sv", "sdc_register_output_pins/clock_arr.sdc"],
     ["sdc_register_output_pins/clock_flat.sv", "sdc_register_output_pins/clock_flat.sdc"],
+    # #393: instance labels with their generate scopes (if blocks, an array
+    # beside a block, unnamed blocks by their §27.6 names, nested, `ifdef
+    # alternatives by line, VHDL, RDC launchers).
+    ["cdc_generate_labels/blocks.sv", "cdc_generate_labels/blocks.sdc"],
+    ["cdc_generate_labels/beside.sv", "cdc_generate_labels/beside.sdc"],
+    ["cdc_generate_labels/unnamed.sv", "cdc_generate_labels/unnamed.sdc"],
+    ["cdc_generate_labels/nested.sv", "cdc_generate_labels/nested.sdc"],
+    ["cdc_generate_labels/ifdef.sv", "cdc_generate_labels/ifdef.sdc"],
+    ["cdc_generate_labels/blocks.vhd", "cdc_generate_labels/vhd.sdc"],
+    ["cdc_generate_labels/rdc.sv", "cdc_generate_labels/rdc.sdc"],
 ]
 
 

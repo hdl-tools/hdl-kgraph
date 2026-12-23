@@ -1748,10 +1748,16 @@ class _Linker:
         lit_bounds = list(node.attrs.get("loop_ranges") or ())  # outermost first
         loop_part = False
         j = k - 1
-        for scope in reversed(node.attrs.get("generate") or ()):
+        scopes = list(node.attrs.get("generate") or ())
+        # The §27.6 names of the unnamed blocks (#393): an element step reads
+        # as the block's own name, whichever genblk<n> the path spells.
+        implicit = list(node.attrs.get("implicit_blocks") or ())
+        for at_scope in range(len(scopes) - 1, -1, -1):
+            scope = scopes[at_scope]
             if j < 0:
                 return []  # the path starts inside a generate block
             label = str(scope).removesuffix("[]")
+            shown = label or (str(implicit[at_scope]) if at_scope < len(implicit) else "")
             block, block_selects = steps[j]
             named = (
                 fnmatch.fnmatchcase(label, block.lower() if vhdl else block)
@@ -1770,11 +1776,11 @@ class _Linker:
                     return []  # past the loop's literal bounds (#349)
                 loop_part = loop_part or at != "*"
                 loops.append(at)
-                blocks.append(f"{label or block}[{at}]")
+                blocks.append(f"{shown or block}[{at}]")
             else:
                 if block_selects:
                     return []
-                blocks.append(label or block)
+                blocks.append(shown or block)
             j -= 1
         candidates: list[tuple[tuple[str, ...], _Selects]] = []
         if j < 0:

@@ -736,3 +736,20 @@ put.
 whose SDC names one element of an array or loop by such an object. No
 table, column, or IR encoding changes. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### Generate-scope instance labels need no bump (#393)
+
+#393 records one more optional pass-1 attr on an SV `INSTANCE` inside an
+unnamed generate block: `implicit_blocks`, aligned with its `generate`
+attr (#343), holding the IEEE 1800 §27.6 name of each unnamed block
+(`genblk<n>`) and `""` for a named one (`["", "genblk1"]`); absent when
+every block is named. It is read only to label instance path steps in the
+`clock_domains` / reset-tree payloads (and the element label an SDC
+object gives such a block); SDC matching does not read it. The labels
+themselves (`top.g1.u`, `top.genblk1[*].u`) are computed when a summary
+is, not stored. No table, column, edge attr or IR encoding changes. An
+older IR blob lacks the attr, so an unnamed block reads as plain
+`genblk` (two copies that would then read alike are told apart by line)
+until the file is re-parsed (`update` re-parses what changed; one
+`build` refreshes the rest). `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put.

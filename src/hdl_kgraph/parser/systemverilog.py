@@ -206,6 +206,43 @@ _UNIT_DECL_TYPES = frozenset(
     {"module_declaration", "interface_declaration", "program_declaration", "source_file"}
 )
 
+#: Generate constructs (IEEE 1800 §27.6 numbers them per scope, #393).
+_GENERATE_CONSTRUCTS = frozenset({"loop_generate_construct", "conditional_generate_construct"})
+
+#: Declarations whose first identifier is a name the scope declares, which
+#: an implicit ``genblk<n>`` must not reuse (§27.6, #393).
+_DECLARED_NAME_TYPES = frozenset(
+    {
+        "name_of_instance",
+        "param_assignment",
+        "type_assignment",
+        "variable_decl_assignment",
+        "net_decl_assignment",
+        "genvar_identifier",
+    }
+)
+
+
+def _chain_block(block: TSNode) -> bool:
+    """IEEE 1800 §27.5: the generate block of a chained ``else if`` (an
+    ``if``'s block holding only another conditional construct) is not a
+    scope of its own between the outer ``if`` and the ``else if``'s block."""
+    if block.type != "generate_block":
+        return False
+    named = [c for c in block.children if c.is_named]
+    return (
+        block.parent is not None
+        and block.parent.type == "if_generate_construct"
+        and len(named) == 1
+        and named[0].type == "conditional_generate_construct"
+    )
+
+
+def _has_unnamed(generate: list[str]) -> bool:
+    """Some scope of an INSTANCE ``generate`` attr is an unnamed block."""
+    return any(not scope.removesuffix("[]") for scope in generate)
+
+
 #: Expression node types a *plain copy* RHS may consist of (#190): bare
 #: identifiers (any select's index is recorded separately), concatenations,
 #: parentheses and literals. Anything else is an operator, a call or a cast,
@@ -429,6 +466,9 @@ class _Walker(_WalkerBase[_Scope]):
         #: Package task calls the clocked process being walked resolved, by
         #: call node id (#284): known calls only because they are inlined.
         self._call_extra: dict[int, tuple[TSNode, _Subroutine]] = {}
+        #: Per generate scope (by its byte span): its generate constructs'
+        #: start bytes, in order, and the names it declares (#393).
+        self._genblk_scopes: dict[tuple[int, int], tuple[list[int], frozenset[str]]] = {}
 
     def _text(self, node: TSNode) -> str:
         # A node may come from a package task parsed from another file's
@@ -1379,6 +1419,7 @@ class _Walker(_WalkerBase[_Scope]):
         cond_generate = True if self._in_conditional_generate(node) else None
         genvars = self._loop_genvars(node)
         generate = self._generate_scopes(node)
+        implicit = self._implicit_blocks(node) if generate and _has_unnamed(generate) else None
         loop_ranges = self._loop_ranges(node) if generate else None
         loop_exprs = self._loop_exprs(node) if generate else None
         loop_vars, loop_conds = self._loop_conds(node) if generate else (None, None)
@@ -1412,6 +1453,7 @@ class _Walker(_WalkerBase[_Scope]):
                 loop_vars=loop_vars,
                 loop_conds=loop_conds,
                 param_overrides=inst_params,
+                implicit_blocks=implicit,
             )
             self.ir.unresolved_refs.append(
                 UnresolvedRef(
@@ -1471,16 +1513,7 @@ class _Walker(_WalkerBase[_Scope]):
         parent = node.parent
         while parent is not None and parent.type not in _UNIT_DECL_TYPES:
             if parent.type == "generate_block":
-                # IEEE 1800 §27.5: chained ``else if`` does not introduce an
-                # extra unnamed generate-block scope between the outer ``if``
-                # and the ``else if``'s own block.
-                named = [c for c in parent.children if c.is_named]
-                if (
-                    parent.parent is not None
-                    and parent.parent.type == "if_generate_construct"
-                    and len(named) == 1
-                    and named[0].type == "conditional_generate_construct"
-                ):
+                if _chain_block(parent):
                     parent = parent.parent
                     continue
                 ident = self._child(parent, *_IDENTIFIER_TYPES)
@@ -1489,6 +1522,96 @@ class _Walker(_WalkerBase[_Scope]):
                 out.append(label + ("[]" if loop else ""))
             parent = parent.parent
         return out[::-1] or None
+
+    def _implicit_blocks(self, node: TSNode) -> list[str] | None:
+        """The names IEEE 1800 §27.6 gives the unnamed generate blocks
+        enclosing *node* (the INSTANCE ``implicit_blocks`` attr, #393): one
+        entry per scope of its ``generate`` attr, outermost first,
+        ``genblk<n>`` for an unnamed block and ``""`` for a named one.
+        ``<n>`` is the position of the block's generate construct among the
+        generate constructs of its scope (named or not; a chained ``else
+        if`` is part of its outer ``if``), with leading zeros added while
+        that name is one the scope declares. ``None`` when every block is
+        named."""
+        out: list[str] = []
+        parent = node.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "generate_block":
+                if _chain_block(parent):
+                    parent = parent.parent
+                    continue
+                ident = self._child(parent, *_IDENTIFIER_TYPES)
+                label = self._text(ident).strip() if ident is not None else ""
+                out.append("" if label else self._genblk_name(parent))
+            parent = parent.parent
+        return out[::-1] if any(out) else None
+
+    def _genblk_name(self, block: TSNode) -> str:
+        """``genblk<n>`` for the unnamed generate block *block* (§27.6, #393)."""
+        construct: TSNode | None = block.parent
+        while construct is not None and construct.type not in _GENERATE_CONSTRUCTS:
+            construct = construct.parent
+        if construct is None:
+            return "genblk"
+        # A chained ``else if`` (a construct alone in a chain block) is
+        # numbered as the ``if`` it chains to.
+        while construct.parent is not None and _chain_block(construct.parent):
+            outer: TSNode | None = construct.parent.parent
+            while outer is not None and outer.type not in _GENERATE_CONSTRUCTS:
+                outer = outer.parent
+            if outer is None:
+                break
+            construct = outer
+        scope = construct.parent
+        while scope is not None and scope.type == "generate_region":
+            scope = scope.parent
+        if scope is None:
+            return "genblk"
+        key = (scope.start_byte, scope.end_byte)
+        held = self._genblk_scopes.get(key)
+        if held is None:
+            held = self._genblk_scope(scope)
+            self._genblk_scopes[key] = held
+        starts, names = held
+        number = (
+            str(starts.index(construct.start_byte) + 1) if construct.start_byte in starts else ""
+        )
+        name = f"genblk{number}"
+        while name in names:
+            number = f"0{number}"
+            name = f"genblk{number}"
+        return name
+
+    def _genblk_scope(self, scope: TSNode) -> tuple[list[int], frozenset[str]]:
+        """The generate constructs of the scope *scope* (a design unit or a
+        generate block), by start byte in order, and the names it declares:
+        its named blocks' labels, its instances and its parameters, nets and
+        variables (best effort, for §27.6's leading zeros, #393)."""
+        starts: list[int] = []
+        names: set[str] = set()
+        items = list(scope.children)
+        while items:
+            item = items.pop(0)
+            if item.type == "generate_region":
+                items[0:0] = list(item.children)
+                continue
+            if item.type in _GENERATE_CONSTRUCTS:
+                starts.append(item.start_byte)
+            stack = [item]
+            while stack:
+                cur = stack.pop()
+                if cur.type == "generate_block":
+                    ident = self._child(cur, *_IDENTIFIER_TYPES)
+                    if ident is not None:
+                        names.add(self._text(ident).strip())
+                    if not _chain_block(cur):
+                        continue
+                if cur.type in _DECLARED_NAME_TYPES:
+                    ident = self._child(cur, *_IDENTIFIER_TYPES)
+                    if ident is not None:
+                        names.add(self._text(ident).strip())
+                stack.extend(c for c in cur.children if c.is_named)
+        return starts, frozenset(names)
 
     def _loop_ranges(self, node: TSNode) -> list[list[int] | None] | None:
         """The index range ``[low, high]`` of each generate ``for`` loop

@@ -307,13 +307,20 @@ def test_edges(tmp_path: Path, fixtures_dir: Path) -> None:
         (
             "-through [get_nets {u[1]/a_q}]",
             [_U1],
-            [f"{_LEAF}@top.u1@top.u7@top.u[0]@top.u[2]"],
+            # g's w reads g[*].on.w (#393; top.w before): the longer label
+            # now takes the fourth listed slot from top.u[2].
+            [f"{_LEAF}@top.g[*].on.w@top.u1@top.u7@top.u[0]"],
             [],
         ),
         # Out of range: no net, not the instance u7 (before: u7 waived).
         ("-through [get_nets {u[7]/a_q}]", [], [_LEAF], [_no_net("u[7]/a_q")]),
         # Unchanged: a plain instance path, read by name.
-        ("-through [get_nets u1/a_q]", [f"{_LEAF}@top.u1"], [f"{_LEAF}@top.u@top.u7@top.w"], []),
+        (
+            "-through [get_nets u1/a_q]",
+            [f"{_LEAF}@top.u1"],
+            [f"{_LEAF}@top.g[*].on.w@top.u@top.u7"],  # top.w before #393
+            [],
+        ),
         (
             "-through [get_nets g_2__on_w/a_q]",
             [f"{_LEAF}@top.g[2].on.w"],

@@ -46,8 +46,10 @@ _TOP = "top.u_top.u_sync"  # a1 into u_top/u_sync
 _AB = "outer.u_b.u_sync"  # a2 into u_a/u_b/u_sync
 _M = "top.u_m.u_sync"  # am into u_m[*]/u_sync
 _ARR = "top.u_arr"  # aa into u_arr[*]
-_GEN = "top.u_sync"  # ag into gen_blk[*].u_sync
-_UN = "top.u_un"  # au into genblk<n>[*].u_un
+# A loop's copy reads its block for every iteration (#393; before, the
+# instance's name alone: top.u_sync, top.u_un).
+_GEN = "top.gen_blk[*].u_sync"  # ag into gen_blk[*].u_sync
+_UN = "top.genblk2[*].u_un"  # au into genblk2[*].u_un (IEEE 1800 §27.6)
 
 
 def _built(
@@ -214,7 +216,7 @@ def test_unmatched_entries(tmp_path: Path, fixtures_dir: Path) -> None:
 def test_paths_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     """paths.sdc (a parity fixture)."""
     payload, warnings, _g = _built(tmp_path, fixtures_dir, "", "paths.sdc")
-    assert _waived(payload) == [_AB, "top.u_arr[0]", _GEN, _TOP]
+    assert _waived(payload) == [_AB, _GEN, "top.u_arr[0]", _TOP]
     assert "top.u_arr[1]" in _listed(payload)
     assert warnings == [_no_net("u_nope/u_sync", 8), _no_flop("u_top/u_comb", 7)]
 

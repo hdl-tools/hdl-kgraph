@@ -4385,7 +4385,7 @@ def _edit_paths_retarget(p: Path) -> None:
     [
         (
             _edit_paths_rename_parent,
-            ["top.u_arr[0]", "top.u_sync", "top.u_top.u_sync"],
+            ["top.gen_blk[*].u_sync", "top.u_arr[0]", "top.u_top.u_sync"],  # #393
             ["u_a/u_b/u_sync", "u_nope/u_sync", "u_top/u_comb"],
         ),
         (
@@ -4395,12 +4395,12 @@ def _edit_paths_retarget(p: Path) -> None:
         ),
         (
             _edit_paths_retarget,
-            ["outer.u_b.u_sync", "top.u_arr[0]", "top.u_m.u_sync", "top.u_sync"],
+            ["outer.u_b.u_sync", "top.gen_blk[*].u_sync", "top.u_arr[0]", "top.u_m.u_sync"],
             ["u_nope/u_sync", "u_top/u_comb"],
         ),
         (
             _edit_unrelated,
-            ["outer.u_b.u_sync", "top.u_arr[0]", "top.u_sync", "top.u_top.u_sync"],
+            ["outer.u_b.u_sync", "top.gen_blk[*].u_sync", "top.u_arr[0]", "top.u_top.u_sync"],
             ["u_nope/u_sync", "u_top/u_comb"],
         ),
     ],
@@ -4850,19 +4850,19 @@ def _edit_wildcard_drop_other(p: Path) -> None:
     [
         (
             _edit_wildcard_rename_array,
-            ["gsync@top.u_sync"],
+            ["gsync@top.gen_blk[*].u_sync"],  # top.u_sync before #393
             ["gsync@top.u_gother", "sync"],
             ["u_arr[*]"],
         ),
         (
             _edit_wildcard_drop_other,
-            ["gsync@top.u_sync", "sync"],
+            ["gsync@top.gen_blk[*].u_sync", "sync"],
             ["gsync@top.u_gother"],
             [],
         ),
         (
             _edit_unrelated,
-            ["gsync@top.u_sync", "sync@top.u_arr"],
+            ["gsync@top.gen_blk[*].u_sync", "sync@top.u_arr"],
             ["gsync@top.u_gother", "sync@top.u_other"],
             [],
         ),
@@ -5963,8 +5963,9 @@ def _edit_generate_scope_retarget(p: Path) -> None:
     [
         (_edit_generate_scope_rename_block, [], ["leaf"], ["g.u/q_reg/D"]),
         (_edit_generate_scope_drop_array, ["leaf"], [], []),
-        (_edit_generate_scope_retarget, ["leaf@top.u"], ["leaf@top.u"], []),
-        (_edit_unrelated, ["leaf@top.u"], ["leaf@top.u"], []),
+        # g.u reads top.g.u (#393; top.u before), the array top.u.
+        (_edit_generate_scope_retarget, ["leaf@top.u"], ["leaf@top.g.u"], []),
+        (_edit_unrelated, ["leaf@top.g.u"], ["leaf@top.u"], []),
     ],
     ids=["rename-block", "drop-array", "retarget", "unrelated"],
 )
@@ -6033,7 +6034,7 @@ def _edit_plain_scope_drop_block(p: Path) -> None:
         (_edit_plain_scope_drop_top, [], ["leaf"], ["u/q_reg/D"]),
         (_edit_plain_scope_wrap_top, [], ["leaf"], ["u/q_reg/D"]),
         (_edit_plain_scope_drop_block, ["leaf"], [], []),
-        (_edit_unrelated, ["leaf@top.u"], ["leaf@top.u"], []),
+        (_edit_unrelated, ["leaf@top.u"], ["leaf@top.g.u"], []),  # top.u before #393
     ],
     ids=["drop-top", "wrap-top", "drop-block", "unrelated"],
 )
@@ -6252,3 +6253,73 @@ def test_incremental_matches_full_register_output_pin_clock(
 
     assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #393: instance labels with their generate scopes -----------------------------
+
+
+def _edit_labels_add_construct(p: Path) -> None:
+    # A new generate construct ahead of the others renumbers every unnamed
+    # block (genblk1 -> genblk2, ...), the labels with them.
+    _replace(p, "unnamed.sv", "  for (genvar i", "  if (0) begin : z\n  end\n  for (genvar i")
+
+
+def _edit_labels_name_block(p: Path) -> None:
+    # The unnamed if block gets a label: genblk2.u -> n.u.
+    _replace(p, "unnamed.sv", "  if (1) begin\n", "  if (1) begin : n\n")
+
+
+def _edit_labels_rename_case_item(p: Path) -> None:
+    # c1 becomes c2: c1.u/q_reg/D names nothing.
+    _replace(p, "unnamed.sv", "begin : c1", "begin : c2")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "listed"),
+    [
+        (
+            _edit_labels_add_construct,
+            ["leaf@top.c1.u"],
+            ["leaf@top.genblk2[*].u@top.genblk3.u@top.genblk4.u"],
+        ),
+        (
+            _edit_labels_name_block,
+            ["leaf@top.c1.u"],
+            ["leaf@top.genblk1[*].u@top.genblk3.u@top.n.u"],
+        ),
+        (_edit_labels_rename_case_item, [], ["leaf"]),
+        (
+            _edit_unrelated,
+            ["leaf@top.c1.u"],
+            ["leaf@top.genblk1[*].u@top.genblk2.u@top.genblk3.u"],
+        ),
+    ],
+    ids=["add-construct", "name-block", "rename-case-item", "unrelated"],
+)
+def test_incremental_matches_full_generate_labels(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    listed: list[str],
+) -> None:
+    """#393: update == build for the generate-scope labels of unnamed.sv
+    when an edit renumbers its unnamed blocks, names one, or renames the
+    waived block."""
+    src = fixtures_dir / "cdc_generate_labels"
+    shutil.copy(src / "unnamed.sv", tmp_path / "unnamed.sv")
+    shutil.copy(src / "unnamed.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
+    assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
