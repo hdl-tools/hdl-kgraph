@@ -802,6 +802,20 @@ _FIXTURE_SETS = [
     ["sdc_flattened_leaf/leaf.sv", "sdc_flattened_leaf/glob.sdc"],
     ["sdc_flattened_leaf/leaf.vhd", "sdc_flattened_leaf/leaf.sdc"],
     ["sdc_flattened_leaf/leaf.vhd", "sdc_flattened_leaf/glob.sdc"],
+    # #417: nets whose instance path is folded into their name.
+    *(
+        [f"sdc_folded_net/{n}", f"sdc_folded_net/{n.split('.')[0]}.sdc"]
+        for n in (
+            "net.sv",
+            "net.vhd",
+            "real.sv",
+            "elems.sv",
+            "ambig.sv",
+            "taken.sv",
+            "clk.sv",
+            "under.sv",
+        )
+    ),
     ["sdc_flattened_names/flat.vhd", "sdc_flattened_names/flat_vhdl.sdc"],
     # #415: register names beside a same-named instance in a generate block, or
     # of the scope itself, plain, under paths and flattened.

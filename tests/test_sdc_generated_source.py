@@ -107,6 +107,10 @@ _BOTH = ["a_q@top.g.u@top.u"]
         ("gen.sv", "[get_pins p1_div_reg/Q]", "[get_ports cg1]", ["a_q@top.p2"], 1),
         ("gen.sv", "[get_ports cg1]", "[get_pins p1/div_reg/Q]", ["a_q@top.p2"], 1),
         ("gen.sv", "[get_nets {p1:div}]", "[get_ports cg1]", ["a_q@top.p2"], 1),
+        # The instance path folded into the net's name (#417).
+        ("gen.sv", "[get_nets p1_div]", "[get_ports cg1]", ["a_q@top.p2"], 1),
+        ("gen.sv", "[get_pins p1_div]", "[get_ports cg1]", ["a_q@top.p2"], 1),
+        ("gen.sv", "[get_ports cg1]", "[get_nets p1_div]", ["a_q@top.p2"], 1),
         # Controls that worked before.
         ("gen.sv", "[get_nets p1/div]", "[get_ports cg1]", ["a_q@top.p2"], 1),
         ("gen.sv", "p1/div", "[get_ports cg1]", ["a_q@top.p2"], 1),
@@ -185,7 +189,7 @@ def test_the_hierarchy_separator_applies(tmp_path: Path, fixtures_dir: Path, obj
     ("design", "obj", "clock", "listed", "extra", "hint"),
     [
         ("gen.sv", "p1/nosuch", "cg1", ["a_q@top.p1@top.p2"], {}, ""),
-        ("gen.sv", "p1_div", "cg1", ["a_q@top.p1@top.p2"], {}, ""),
+        ("gen.sv", "p1_nosuch", "cg1", ["a_q@top.p1@top.p2"], {}, ""),
         # Several copies and nothing to choose one: none is merged.
         (
             "gdom.sv",
