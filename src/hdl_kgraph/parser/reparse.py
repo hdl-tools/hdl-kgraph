@@ -61,6 +61,21 @@ def rejection(
         return ""
     if new.parse_error_count >= old.parse_error_count:
         return f"{new.parse_error_count} error(s) there"
+    unexpected = new_error(new, new_map, old, old_map)
+    if unexpected:
+        return unexpected
+    lost = _lost_shared(new, old)
+    return f"it loses {_named(lost)}" if lost else ""
+
+
+def new_error(
+    new: FileIR,
+    new_map: Sequence[LineOrigin],
+    old: FileIR,
+    old_map: Sequence[LineOrigin],
+) -> str:
+    """The first error of *new* on a source line where *old* has none, as a
+    reason to reject *new*; ``""`` if there is none."""
     if len(new.error_rows) < new.parse_error_count:  # an internal parser error
         return f"an error there has no location: {new.parse_errors[-1]}"
     known = {site for rows in old.error_rows for site in _sites(rows, old_map)}
@@ -69,8 +84,40 @@ def rejection(
         if site not in known:
             detail = new.parse_errors[index : index + 1]
             return f"a new error there: {detail[0] if detail else '{}:{}'.format(*site)}"
-    lost = _lost_shared(new, old)
-    return f"it loses {_named(lost)}" if lost else ""
+    return ""
+
+
+def as_good_as(
+    new: FileIR,
+    new_map: Sequence[LineOrigin],
+    old: FileIR,
+    old_map: Sequence[LineOrigin],
+) -> bool:
+    """Whether *new* has all that *old* has: no more errors, none of them new,
+    and every design unit and instance outside *new*'s skipped branches (#440).
+
+    *old* is a reading to replace with one that keeps more alternatives, so
+    unlike in :func:`rejection` they are compared by name, and an alternative
+    does not stand in for one of them."""
+    if new.parse_error_count > old.parse_error_count:
+        return False
+    if new.parse_error_count and new_error(new, new_map, old, old_map):
+        return False
+    before = Counter(_declared(n) for n in _structure(old) if not n.attrs.get("conditional"))
+    after = Counter(_declared(n) for n in _structure(new) if not n.attrs.get("conditional"))
+    return not before - after
+
+
+def avoidable_errors(
+    ir: FileIR,
+    line_map: Sequence[LineOrigin],
+    selected: FileIR,
+    selected_map: Sequence[LineOrigin],
+) -> list[tuple[int, int]]:
+    """The errors of *ir*, as rows of its text, that start on a source line
+    where the *selected* branches have none (#440)."""
+    shared = {_site(rows[0], selected_map) for rows in selected.error_rows}
+    return [rows for rows in ir.error_rows if _site(rows[0], line_map) not in shared]
 
 
 def avoided_error(
@@ -89,10 +136,18 @@ def avoided_error(
 
 def dropped_alternatives(new: FileIR, old: FileIR) -> str:
     """The design units and instances of *old* on lines a compile without
-    defines skips that *new* does not declare, by name."""
+    defines skips that *new* does not declare, by name. A design unit that
+    *new* declares elsewhere (the selected one of two headers) is not lost."""
     kept = {_declared(n) for n in _structure(new)}
+    units = {(n.kind, n.name) for n in _structure(new) if n.kind is not NodeKind.INSTANCE}
     return _named(
-        [n for n in _structure(old) if n.attrs.get("conditional") and _declared(n) not in kept]
+        [
+            n
+            for n in _structure(old)
+            if n.attrs.get("conditional")
+            and _declared(n) not in kept
+            and (n.kind, n.name) not in units
+        ]
     )
 
 

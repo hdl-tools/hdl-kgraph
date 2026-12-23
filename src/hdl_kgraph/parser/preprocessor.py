@@ -48,7 +48,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, NamedTuple
@@ -204,6 +204,12 @@ class IncludeEvent:
     resolved: str | None  # header relpath, None if not found
 
 
+#: A conditional as warnings name it: ``(file, line, "`ifdef NAME")``. Every
+#: reading of one (in a header included twice, or a macro used twice on a
+#: line) has the same name.
+Conditional = tuple[str, int, str]
+
+
 @dataclass
 class PreprocessedFile:
     """Expansion result for one compilation unit."""
@@ -218,11 +224,18 @@ class PreprocessedFile:
     included_relpaths: set[str] = field(default_factory=set)
     warnings: list[str] = field(default_factory=list)
     #: Both-branches mode: every conditional that kept a branch normal
-    #: evaluation skips, as ``(file, line, "`ifdef NAME")`` in order (#408).
-    ambiguous_conditionals: list[tuple[str, int, str]] = field(default_factory=list)
+    #: evaluation skips, in order (#408).
+    ambiguous_conditionals: list[Conditional] = field(default_factory=list)
     #: The subset whose skipped branch opens or closes a design unit it does
     #: not close or open (each also got a warning) (#408).
-    structural_conditionals: list[tuple[str, int, str]] = field(default_factory=list)
+    structural_conditionals: list[Conditional] = field(default_factory=list)
+    #: Both-branches mode: ``(first row, last row, conditional)`` in the output
+    #: text, for every conditional whose skipped branches kept code or changed
+    #: a macro, in the order they end (#440).
+    alternatives: list[tuple[int, int, Conditional]] = field(default_factory=list)
+    #: The conditionals :meth:`Preprocessor.selecting` was to resolve that are
+    #: not in a branch this text drops, in order (#440).
+    resolved_conditionals: list[Conditional] = field(default_factory=list)
     #: ``(name, definition before)`` per table mutation, in order: undoing
     #: them gives the table this unit started from (#408).
     prior_macros: list[tuple[str, MacroDef | None]] = field(default_factory=list)
@@ -293,13 +306,17 @@ class MacroTable:
                 return f"`{name} changed"
         return None
 
+    def copy(self) -> MacroTable:
+        table = MacroTable()
+        table._defs = dict(self._defs)
+        table.directive_names = set(self.directive_names)
+        return table
+
     def before(self, pp: PreprocessedFile) -> MacroTable:
         """A copy of this table as it was before *pp*'s unit ran (#408).
 
         Valid only while *pp* is the last unit preprocessed against it."""
-        table = MacroTable()
-        table._defs = dict(self._defs)
-        table.directive_names = set(self.directive_names)
+        table = self.copy()
         for name, prior in reversed(pp.prior_macros):
             if prior is None:
                 table.undef(name)
@@ -333,6 +350,7 @@ class _Frame:
     ever_selected: bool
     ambiguous: bool  # both-branches chain: non-selected branches still emit
     never: bool = False  # current branch: an `elsif known to be false (#453)
+    resolved: bool = False  # read in select mode, whatever the mode (#440)
     # #408: where the chain starts, and the current branch's directive/line
     file: str = ""
     line: int = 0
@@ -342,6 +360,8 @@ class _Frame:
     # closer keyword -> openers minus closers seen in the current branch
     units: dict[str, int] = field(default_factory=dict)
     kept: bool = False  # a skipped branch of this chain emitted code
+    changed: bool = False  # ... or defined or undefined a macro (#440)
+    row: int = 0  # the output row the chain starts at (#440)
 
 
 class Preprocessor:
@@ -364,26 +384,34 @@ class Preprocessor:
         self.auto_incdirs = [Path(d).resolve() for d in auto_incdirs]
         self.macros = macros if macros is not None else MacroTable()
         self.branch_mode = branch_mode
+        # The conditionals read in select mode whatever the mode, and recorded
+        # as such; None is all of them (#440).
+        self._resolved: frozenset[Conditional] | None = frozenset()
         self.max_include_depth = max_include_depth
         self.max_expansion_depth = max_expansion_depth
         # Memoize resolution so a header included from many files is stat'd once.
         self._include_cache: dict[tuple[Path, str], Path | None] = {}
 
-    def selecting(self, macros: MacroTable) -> Preprocessor:
-        """A select-mode twin of this preprocessor over *macros* (#408).
+    def selecting(
+        self, macros: MacroTable, conditionals: Iterable[Conditional] | None = None
+    ) -> Preprocessor:
+        """A twin of this preprocessor over *macros* that reads every
+        conditional in select mode (#408), or only *conditionals* (#440): the
+        others keep every branch, as here.
 
         Shares the include search and cache; used to re-expand one unit whose
         both-branches text does not parse."""
         twin = Preprocessor(
             base=self.base,
             macros=macros,
-            branch_mode="select",
+            branch_mode="select" if conditionals is None else self.branch_mode,
             max_include_depth=self.max_include_depth,
             max_expansion_depth=self.max_expansion_depth,
         )
         twin.incdirs = self.incdirs
         twin.auto_incdirs = self.auto_incdirs
         twin._include_cache = self._include_cache
+        twin._resolved = None if conditionals is None else frozenset(conditionals)
         return twin
 
     def preprocess(self, path: Path, text: str | None = None) -> PreprocessedFile:
@@ -399,7 +427,8 @@ class Preprocessor:
         self._process(path, relpath, text, include_stack=(path,))
         if self._cond:
             pp.warnings.append(f"{relpath}: unterminated `ifdef at end of file")
-            self._cond.clear()
+            while self._cond:
+                self._close(self._cond.pop())
         pp.text = "\n".join(self._out) + ("\n" if self._out else "")
         return pp
 
@@ -688,9 +717,25 @@ class Preprocessor:
                 name, None if macro is None else macro_signature(macro)
             )
 
-    def _undef(self, name: str) -> None:
+    def _note_change(self, name: str) -> None:
+        """Record that this unit sets the macro *name* now, what it was before
+        (#408), and the skipped branch that does it (#440)."""
         self._touched.add(name)
         self._pp.prior_macros.append((name, self.macros.get(name)))
+        for frame in reversed(self._cond):
+            if not frame.selected:
+                frame.changed = True
+                return
+
+    def _close(self, frame: _Frame) -> None:
+        """Record where the text of a chain that ends here stands (#440)."""
+        if frame.kept or frame.changed:
+            self._pp.alternatives.append(
+                (frame.row, len(self._out), (frame.file, frame.line, frame.directive))
+            )
+
+    def _undef(self, name: str) -> None:
+        self._note_change(name)
         self.macros.undef(name)
         self._pp.macro_events.append(MacroEvent(op="undef", name=name))
 
@@ -782,8 +827,7 @@ class Preprocessor:
             rest = rest[length:]
         body = rest.strip()
         macro = MacroDef(name=name, params=params, body=body, file=relpath, line=line)
-        self._touched.add(name)
-        self._pp.prior_macros.append((name, self.macros.get(name)))
+        self._note_change(name)
         self.macros.define(macro)
         self._pp.macro_defs.append(macro)
         self._pp.macro_events.append(MacroEvent(op="define", name=name, macro=macro))
@@ -793,16 +837,21 @@ class Preprocessor:
             dead = not self._emitting()
             true, decided, directive = self._test(name, arg, relpath, line, dead)
             selected = true if name == "ifdef" else not true
+            resolved = self._resolved is None or (relpath, line, directive) in self._resolved
+            if resolved and not dead:
+                self._pp.resolved_conditionals.append((relpath, line, directive))
             self._cond.append(
                 _Frame(
                     dead=dead,
                     selected=selected,
                     ever_selected=selected,
-                    ambiguous=self.branch_mode == "both" and not decided and not dead,
+                    ambiguous=self.branch_mode == "both" and not (decided or dead or resolved),
+                    resolved=resolved,
                     file=relpath,
                     line=line,
                     directive=directive,
                     branch_line=line,
+                    row=len(self._out),
                 )
             )
             return
@@ -816,7 +865,9 @@ class Preprocessor:
             true, decided, frame.branch = self._test(name, arg, relpath, line, frame.dead)
             frame.selected = not frame.ever_selected and true
             frame.ever_selected |= frame.selected
-            frame.ambiguous |= self.branch_mode == "both" and not decided and not frame.dead
+            frame.ambiguous |= self.branch_mode == "both" and not (
+                decided or frame.dead or frame.resolved
+            )
             frame.never = decided and not true
             frame.branch_line = line
         elif name == "else":
@@ -825,7 +876,7 @@ class Preprocessor:
             frame.never = False
             frame.branch, frame.branch_line = "`else", line
         else:  # endif
-            self._cond.pop()
+            self._close(self._cond.pop())
 
     def _test(
         self, name: str, arg: str, relpath: str, line: int, dead: bool

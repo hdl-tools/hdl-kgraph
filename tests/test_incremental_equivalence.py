@@ -7388,6 +7388,116 @@ def test_incremental_matches_full_select_fallback_define_change(
     assert _fb_view(tmp_path)[0] == instances
 
 
+# -- #440: only the conditionals that break a file fall back ------------------
+
+
+def _fc_break_other(p: Path) -> None:
+    # The balanced conditional of `other` now closes the module early too.
+    _replace(p, "top.sv", "\n`else\n  leaf u_alt", "\nendmodule\n`else\n  leaf u_alt")
+
+
+def _fc_repair_other(p: Path) -> None:
+    _fc_break_other(p)
+    _update(p)
+    _replace(p, "top.sv", "\nendmodule\n`else\n  leaf u_alt", "\n`else\n  leaf u_alt")
+
+
+def _fc_repair_first(p: Path) -> None:
+    # Nothing breaks the text any more: no fallback, `top.u` as before.
+    _replace(p, "top.sv", "  assign q = d;\nendmodule\n`else", "  wire w = d;\n`else")
+    _replace(p, "top.sv", ".q(q));\nendmodule\n`endif", ".q(q));\n`endif\nendmodule")
+
+
+def _fc_edit_alternative(p: Path) -> None:
+    # The branch that the file-wide fallback dropped.
+    _replace(p, "top.sv", "fast_leaf u_alt", "leaf u_new")
+
+
+def _fc_other_file(p: Path) -> None:
+    _replace(p, "fast_leaf.sv", "q <= d;", "q <= ~d;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "instances", "named"),
+    [
+        (
+            _fc_break_other,
+            ["other.u_alt", "top.u"],
+            "(`ifdef TB_STUB at top.sv:4, `ifdef FAST at top.sv:13); ",
+        ),
+        (
+            _fc_repair_other,
+            ["other.u_alt", "other.u_alt", "top.u"],
+            "(`ifdef TB_STUB at top.sv:4); ",
+        ),
+        (_fc_repair_first, ["other.u_alt", "other.u_alt", "top.u"], None),
+        (
+            _fc_edit_alternative,
+            ["other.u_alt", "other.u_new", "top.u"],
+            "(`ifdef TB_STUB at top.sv:4); ",
+        ),
+        (
+            _fc_other_file,
+            ["other.u_alt", "other.u_alt", "top.u"],
+            "(`ifdef TB_STUB at top.sv:4); ",
+        ),
+    ],
+    ids=["break-other", "repair-other", "repair-first", "edit-alternative", "other-file"],
+)
+def test_incremental_matches_full_fallback_conditionals(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    instances: list[str],
+    named: str | None,
+) -> None:
+    """#440: update == build (graph, file warnings, clock summary) when one of
+    two conditionals of a file breaks the text, or stops doing so."""
+    for source, name in (
+        ("leaf.sv", "leaf.sv"),
+        ("fast_leaf.sv", "fast_leaf.sv"),
+        ("two_conditionals.sv", "top.sv"),
+    ):
+        shutil.copy(fixtures_dir / "preproc_fallback" / source, tmp_path / name)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = (_signature(_graph(tmp_path)), _fb_view(tmp_path), _clock_summary(tmp_path))
+    report = run_build(tmp_path)
+    found = _fb_view(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), found, _clock_summary(tmp_path))
+    assert report.parse_error_count == 0
+    assert found[0] == instances
+    fallback = [w for w in found[1] if "both-branches text does not parse" in w]
+    assert len(fallback) == (named is not None)
+    assert named is None or named in fallback[0]
+
+
+@pytest.mark.parametrize("kind", ["fast_leaf", "`undef"])
+def test_incremental_matches_full_macro_only_the_fallback_reads(
+    tmp_path: Path, fixtures_dir: Path, kind: str
+) -> None:
+    """#440: the skipped branch sets KIND, so only the text the file falls back
+    to reads the one an earlier file defines. Before, an edit of that one did
+    not re-parse the file."""
+    for name in ("leaf.sv", "fast_leaf.sv"):
+        shutil.copy(fixtures_dir / "preproc_fallback" / name, tmp_path / name)
+    (tmp_path / "a.sv").write_text("`define KIND leaf\n")
+    (tmp_path / "top.sv").write_text(
+        "module top;\n`ifdef TB_STUB\n`define KIND leaf\nendmodule\n`else\n"
+        "  leaf u ();\nendmodule\n`endif\nmodule other;\n  `KIND v ();\nendmodule\n"
+    )
+    run_build(tmp_path)
+    _replace(
+        tmp_path, "a.sv", "`define KIND leaf", "" if kind == "`undef" else f"`define KIND {kind}"
+    )
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert report.reparsed == {"a.sv": "changed", "top.sv": "`KIND changed"}
+    incremental = (_signature(_graph(tmp_path)), _fb_view(tmp_path))
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _fb_view(tmp_path))
+
+
 # -- #447: a non-ANSI `output reg` port ---------------------------------------
 
 _NA = "nonansi_ports"

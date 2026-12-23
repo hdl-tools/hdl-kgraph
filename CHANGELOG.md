@@ -106,6 +106,32 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **Only the conditionals that break a file fall back to their selected
+  branch (#440).** With no defines, a file whose both-branches text does not
+  parse was parsed with *every* conditional resolved to the branch a compile
+  without defines selects (#408). So one stub branch in a file also dropped
+  the 0.6 alternatives of the conditionals that parse, changed the node ids
+  of their selected copies (`u_alt@15` to `u_alt`), and left a module that
+  only an alternative instantiates an orphan top; nothing said so. The build
+  now looks for the conditionals that break the text, resolves only those
+  (an `` `elsif `` chain as a whole, a nested one on its own; in headers and
+  macro texts too), and keeps every branch of the others. The result is never
+  worse than before: where resolving all of them helped, the new text has no
+  more errors and every design unit and instance that one had. A file is
+  parsed again at most 8 times (usually twice; once if it has one
+  conditional, or if its errors are all in shared code); when that is not
+  enough, a conditional may be resolved that need not be. The warning names
+  exactly the conditionals resolved, now also in a file that then parses the
+  design units and instances dropped with them (`...; dropped with the
+  skipped branches: instance u at top.sv:10; ...`), and one whose skipped
+  branch only defines a macro. A file where resolving every conditional adds
+  an error can now fall back too. `update` also re-parses such a file when a
+  macro that only the text it fell back to reads changes in an earlier file;
+  before, it kept the old result. Files whose both-branches text parses, and
+  builds with defines, are unchanged. No schema or IR change. On the SoC,
+  `trng.sv` keeps its 0.6 `INSECURE` parameter (+1 node, +1 edge); every
+  other result is identical.
+
 - **A file with a real syntax error falls back to the selected branches too
   (#441).** With no defines, a file whose both-branches text does not parse
   is parsed from the branches a compile without defines selects (#408), but
@@ -124,8 +150,7 @@ the major version, and schema changes ship with a migration.
   without defines selects parse no better (a new error there: ...)`), also in
   a file whose only errors are in shared code. Files that parse, that hold no such
   conditional, or whose selected branches parse cleanly, and builds with
-  defines, are unchanged, and a file is still parsed at most twice. No schema
-  or IR change; the SoC's graph is identical.
+  defines, are unchanged. No schema or IR change; the SoC's graph is identical.
 
 - **`` `ifdef ``, `` `ifndef `` and `` `elsif `` read an expression over macro
   names (#453).** IEEE 1800-2023 allows `` `ifdef (A && !B) ``, with `!`,
@@ -301,9 +326,9 @@ the major version, and schema changes ship with a migration.
   without defines sees, when that text parses, with a build warning naming
   the conditionals and the first error avoided (`top.sv: both-branches text
   does not parse (...); parsed the branches a compile without defines
-  selects instead (`ifdef TB_STUB at top.sv:4); ...`). The fallback is per
-  file (with its headers): such a file keeps none of its 0.6 alternatives.
-  Its macro definitions, uses and includes stay the both-branches ones, so
+  selects instead (`ifdef TB_STUB at top.sv:4); ...`). Only the
+  conditionals that break the text are resolved so (#440, above). The file's
+  macro definitions, uses and includes stay the both-branches ones, so
   later files, `update`'s replay and its dependency closure are unchanged.
   A branch a compile skips that opens or closes a design unit it does not
   close or open (`module`, `interface`, `package`, `class`, ... and their
