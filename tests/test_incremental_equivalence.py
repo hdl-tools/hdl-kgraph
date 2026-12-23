@@ -7462,6 +7462,244 @@ def test_incremental_matches_full_macro_body_define_change(tmp_path: Path) -> No
     assert _inline_instances(tmp_path) == [("u", False), ("v", False)]
 
 
+# -- #484: headers that only a text tried instead of the both-branches one includes ------
+
+_FI_SYNC = "  always_ff @(posedge clk_b) begin s <= a_q; q <= s; end\n"
+_FI_RAW = "  always_ff @(posedge clk_b) q <= a_q;\n"
+#: With it, resolving `ifdef FAST parses no better, so that text is rejected.
+_FI_BROKEN = "  assign = ;\n  assign = ;\nendmodule endmodule ( (\n"
+_FI_OTHER = "module other(input logic a);\nendmodule\n"
+
+
+def _fi_top(fixtures_dir: Path, name: str = "top", both: bool = False) -> str:
+    """top.sv; *both*: the both-branches text includes body.svh too."""
+    text = (fixtures_dir / "preproc_fallback_includes" / "top.sv").read_text()
+    text = text.replace("module top", f"module {name}")
+    return text.replace("`define NO_BODY\n", "") if both else text
+
+
+def _fi_project(
+    root: Path, fixtures_dir: Path, body: str | None, both: bool = False, vhdl: bool = False
+) -> BuildOptions:
+    (root / "top.sv").write_text(_fi_top(fixtures_dir, both=both))
+    (root / "other.sv").write_text(_FI_OTHER)
+    _fi_write(root, "body.svh", body)
+    if vhdl:  # the link is then never incremental
+        (root / "e.vhd").write_text("entity e is end e;\narchitecture a of e is begin end a;\n")
+    return BuildOptions(bounded_link=_BOUNDED_LINK)
+
+
+def _fi_write(root: Path, name: str, text: str | None) -> None:
+    if text is None:
+        (root / name).unlink(missing_ok=True)
+    else:
+        (root / name).write_text(text)
+
+
+def _fi_crossing(root: Path) -> list[str]:
+    """How each reader of a_q synchronizes it."""
+    payload = json.loads(_clock_summary(root) or "{}")
+    return [
+        (e.get("synchronizer") or {}).get("kind") or e["why"]
+        for e in payload["cdc_suspects"]
+        if e["signal_name"] == "a_q"
+    ]
+
+
+def _fi_expected(body: str | None) -> list[str]:
+    return {_FI_SYNC: ["n_flop"], _FI_RAW: ["no_synchronizer"]}.get(body or "", [])
+
+
+@pytest.mark.parametrize("vhdl", [False, True], ids=["sv", "with-vhdl"])
+@pytest.mark.parametrize("both", [False, True], ids=["fallback-only", "both-texts"])
+@pytest.mark.parametrize(
+    "bodies",
+    [
+        # Edited, removed, added back, and broken so that the text that
+        # includes it is rejected; then the way back.
+        [_FI_SYNC, _FI_RAW, None, _FI_SYNC, _FI_BROKEN, _FI_RAW],
+        # Only a rejected text includes it before the first edit.
+        [_FI_BROKEN, _FI_SYNC, _FI_BROKEN, None, _FI_BROKEN],
+        # There is no such header at first.
+        [None, _FI_RAW, None],
+    ],
+    ids=["edit-remove-add", "rejected-first", "created"],
+)
+def test_incremental_matches_full_fallback_only_header(
+    tmp_path: Path, fixtures_dir: Path, bodies: list[str | None], both: bool, vhdl: bool
+) -> None:
+    """#484: an edit of a header that only the text in use, or only a rejected
+    one, includes re-parses the including file. On main the bounded path failed
+    with KeyError: 'kind' and the other one kept the old crossing."""
+    options = _fi_project(tmp_path, fixtures_dir, bodies[0], both, vhdl)
+    run_build(tmp_path, options=options)
+    assert _fi_crossing(tmp_path) == _fi_expected(bodies[0])
+    for number, body in enumerate(bodies[1:], start=1):
+        _fi_write(tmp_path, "body.svh", body)
+        report = run_update(tmp_path, options=options)
+        assert report.full_rebuild_reason is None
+        assert "top.sv" in report.reparsed and "other.sv" not in report.reparsed
+        _assert_tables_match_build(tmp_path, options, f"edit {number}")
+        assert _fi_crossing(tmp_path) == _fi_expected(body)
+    assert run_update(tmp_path, options=options).up_to_date
+    # An edit that does not touch the header leaves the file alone.
+    (tmp_path / "other.sv").write_text(_FI_OTHER + "// touched\n")
+    assert run_update(tmp_path, options=options).reparsed == {"other.sv": "changed"}
+
+
+def test_incremental_matches_full_fallback_only_nested_header(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#484: a header that a header only the fallback includes includes."""
+    options = _fi_project(tmp_path, fixtures_dir, '`include "in.svh"\n')
+    (tmp_path / "in.svh").write_text(_FI_SYNC)
+    run_build(tmp_path, options=options)
+    for number, body in enumerate([_FI_RAW, None, _FI_SYNC], start=1):
+        _fi_write(tmp_path, "in.svh", body)
+        assert "top.sv" in run_update(tmp_path, options=options).reparsed
+        _assert_tables_match_build(tmp_path, options, f"edit {number}")
+        assert _fi_crossing(tmp_path) == _fi_expected(body)
+
+
+def test_fallback_only_header_has_an_includes_edge(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#484: the include of the text in use is in the graph, so ``impact`` finds
+    the file; that of a rejected text is a dependency only."""
+    from hdl_kgraph.graph.analysis import impact_radius
+
+    options = _fi_project(tmp_path, fixtures_dir, _FI_SYNC)
+    run_build(tmp_path, options=options)
+    graph = _graph(tmp_path)
+    edges = graph.get_edge_data("file:top.sv", "file:body.svh").values()
+    assert [(d["kind"], d["confidence"], d["attrs"]) for d in edges] == [
+        (EdgeKind.INCLUDES, 1.0, {"line": 13})
+    ]
+    assert "file:top.sv" in {n.node_id for n in impact_radius(graph, ["file:body.svh"])}
+    recorded = {"included": ["body.svh"], "unresolved": []}
+    assert json.loads(_macro_deps(tmp_path)["top.sv"])["fallback"] == recorded
+    assert "fallback" not in json.loads(_macro_deps(tmp_path)["other.sv"])
+
+    (tmp_path / "body.svh").write_text(_FI_BROKEN)
+    run_build(tmp_path, options=options)
+    assert not _graph(tmp_path).has_edge("file:top.sv", "file:body.svh")
+    assert json.loads(_macro_deps(tmp_path)["top.sv"])["fallback"] == recorded
+
+
+def test_fallback_only_header_that_is_missing_warns(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#484: the text in use names a header that is not there: a stub and a
+    warning, as for any include."""
+    options = _fi_project(tmp_path, fixtures_dir, None)
+    report = run_build(tmp_path, options=options)
+    assert 'top.sv:13: cannot resolve `include "body.svh"' in report.preproc_warnings
+    assert report.includes_unresolved == 1
+    assert _graph(tmp_path).has_edge("file:top.sv", "unresolved:include_file:body.svh")
+
+
+def test_fallback_only_header_keeps_its_macros_for_later_files(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#484: such a header stays a unit of its own, so a file compiled after it
+    still sees the macros it defines, and a parallel build gives the same."""
+    options = _fi_project(tmp_path, fixtures_dir, "`define W 8\n" + _FI_SYNC)
+    (tmp_path / "later.sv").write_text("module later(input logic [`W-1:0] a);\nendmodule\n")
+    (tmp_path / "files.f").write_text("top.sv\nbody.svh\nlater.sv\n")
+    options.filelists = [tmp_path / "files.f"]
+    report = run_build(tmp_path, options=options)
+    assert "included" not in report.skipped
+    (port,) = [d for _, d in _graph(tmp_path).nodes(data=True) if d["qualified_name"] == "later.a"]
+    assert port["attrs"]["type_text"] == "input logic [8-1:0]"
+    options.jobs = 3
+    _assert_tables_match_build(tmp_path, options, "a parallel build")
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["drops", "takes"])
+def test_incremental_matches_full_header_unit_under_a_fallback(
+    tmp_path: Path, fixtures_dir: Path, reverse: bool
+) -> None:
+    """#484: a.sv stops or starts including body.svh in its both-branches text,
+    so the header becomes, or is no longer, a unit of its own, while top.sv
+    splices it by its fallback text and is not edited."""
+    options = _fi_project(tmp_path, fixtures_dir, _FI_SYNC)
+    texts = [_fi_top(fixtures_dir, "a", both=True), _fi_top(fixtures_dir, "a")]
+    if reverse:
+        texts.reverse()
+    (tmp_path / "a.sv").write_text(texts[0])
+    run_build(tmp_path, options=options)
+    (tmp_path / "a.sv").write_text(texts[1])
+    report = run_update(tmp_path, options=options)
+    assert report.full_rebuild_reason is None
+    assert report.reparsed["body.svh"] == ("now included" if reverse else "no longer included")
+    assert report.reparsed.get("top.sv") == ("includes body.svh" if _BOUNDED_LINK else None)
+    _assert_tables_match_build(tmp_path, options, "a.sv")
+
+
+def test_incremental_matches_full_header_unit_in_a_filelist(tmp_path: Path) -> None:
+    """#484: the same without a conditional: a filelist names the header
+    between its two includers, and the first one drops the include. The bounded
+    path failed with KeyError: 'kind'."""
+    text = "module {0}(input logic clk_b, a_q, output logic q);\n{1}endmodule\n"
+    include = '`include "body.svh"\n'
+    (tmp_path / "a.sv").write_text(text.format("a", include))
+    (tmp_path / "m.sv").write_text(text.format("m", include))
+    (tmp_path / "body.svh").write_text(_FI_RAW)
+    (tmp_path / "files.f").write_text("a.sv\nbody.svh\nm.sv\n")
+    options = BuildOptions(filelists=[tmp_path / "files.f"], bounded_link=_BOUNDED_LINK)
+    run_build(tmp_path, options=options)
+    for change in ("", include):
+        (tmp_path / "a.sv").write_text(text.format("a", change))
+        assert run_update(tmp_path, options=options).full_rebuild_reason is None
+        _assert_tables_match_build(tmp_path, options, f"a.sv with {change!r}")
+
+
+def test_incremental_matches_full_header_takes_its_own_file_node(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#484: top.sv owned the FILE node of a header it spliced by its fallback
+    text. When it stops, the header's own unit has two, the parser's and a
+    minimal one for the macro it defines, and the first one counts."""
+    options = _fi_project(tmp_path, fixtures_dir, f"`define BODY\n{_FI_SYNC}")
+    (tmp_path / "a_cfg.sv").write_text("// nothing\n")
+    run_build(tmp_path, options=options)
+    (tmp_path / "a_cfg.sv").write_text("`define NO_BODY\n")
+    assert run_update(tmp_path, options=options).reparsed["top.sv"] == "`NO_BODY now defined"
+    _assert_tables_match_build(tmp_path, options, "a_cfg.sv")
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["stale", "edit"])
+def test_update_repairs_a_database_without_fallback_includes(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, edit: bool
+) -> None:
+    """#484: a database written before the fix does not say which headers the
+    other texts include, and its last update may have left it stale. The next
+    update parses the files that fell back again, once, and no other."""
+    options = _fi_project(tmp_path, fixtures_dir, _FI_SYNC)
+    run_build(tmp_path, options=options)
+    current = json.loads(_macro_deps(tmp_path)["top.sv"])
+    del current["fallback"]
+    _set_macro_deps(tmp_path, "top.sv", json.dumps(current, sort_keys=True))
+    with contextlib.closing(sqlite3.connect(default_db_path(tmp_path))) as conn, conn:
+        conn.execute("DELETE FROM edges WHERE kind = 'includes'")
+    (tmp_path / "body.svh").write_text(_FI_RAW)
+    expected = {"top.sv": "fallback includes not recorded"}
+    if edit:
+        expected["body.svh"] = "changed"
+    else:
+        # What an update on the in-memory path did before the fix.
+        with monkeypatch.context() as before:
+            before.setattr(
+                SqliteStore, "load_units_without_fallback_includes", lambda self, note: []
+            )
+            old = BuildOptions(bounded_link=False)
+            assert run_update(tmp_path, options=old).reparsed == {"body.svh": "changed"}
+            assert run_update(tmp_path, options=old).up_to_date
+        assert _fi_crossing(tmp_path) == ["n_flop"]
+    report = run_update(tmp_path, options=options)
+    assert report.full_rebuild_reason is None
+    assert report.reparsed == expected
+    _assert_tables_match_build(tmp_path, options, "repair")
+    assert _fi_crossing(tmp_path) == ["no_synchronizer"]
+    assert run_update(tmp_path, options=options).up_to_date
+
+
 # -- #453: conditionals on an expression over macro names ------------------------------
 
 _EX_CFG = "module cfg(input logic a);\nendmodule\n"

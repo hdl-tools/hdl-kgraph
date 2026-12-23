@@ -765,6 +765,17 @@ class _PackageTasksChanged(Exception):
         self.files = files
 
 
+class _HeaderUnitsChanged(Exception):
+    """An ``update`` parses a header again, or no longer, as a unit of its own
+    while a clean unit splices it (#484). The bounded link would replace that
+    unit's nodes with the header's, so it must be re-parsed too. *files* are
+    these clean units, each with the reason."""
+
+    def __init__(self, files: dict[str, str]) -> None:
+        super().__init__(sorted(files))
+        self.files = files
+
+
 #: ``pkg.task`` -> the distinct ``inline_source`` texts declaring it.
 _TaskIndex = dict[str, frozenset[str]]
 
@@ -1673,6 +1684,16 @@ def _execute(
     if selective:
         assert db_path is not None and dirty_files is not None  # update path only
         assert macro_lite is not None
+        spliced = {p: _spliced_headers(macro_lite[p]) for p in clean_set}
+        # The dirty closure holds the includers of every changed file, but not
+        # of one that this run found to be dirty.
+        includers = {
+            path: f"includes {min(dirty_files.intersection(headers))}"
+            for path, headers in spliced.items()
+            if not dirty_files.isdisjoint(headers)
+        }
+        if includers:
+            raise _HeaderUnitsChanged(includers)
         graph, ref_records = _selective_link(
             db_path,
             irs,
@@ -1682,7 +1703,7 @@ def _execute(
             report,
             root=base,
             hierarchy_separator=options.hierarchy_separator,
-            included={p: _spliced_headers(macro_lite[p]) for p in clean_set},
+            included=spliced,
         )
     else:
         graph, ref_records = _link_pass2(
@@ -2184,6 +2205,8 @@ def run_update(
             if not set(grown) & discovered_relpaths:
                 return full_rebuild("a package task changed under a clean caller")
             dirty.update(grown)
+        except _HeaderUnitsChanged as exc:
+            dirty.update(exc.files)
 
 
 def scan_changes(root: Path, db_path: Path, options: BuildOptions | None = None) -> ChangeSet:
