@@ -973,6 +973,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   under a VHDL top `U_X/nq` does not name the SV net `Nq`. Black-box pins
   (#271) follow the same rules (#416).
 
+  A flattened name (#351, #373, #417) follows the same rule since #479, piece
+  by piece: `M_U/A_Q`, `M_U_A_Q_reg` and `[get_cells M_U]` name the VHDL
+  `m/u`, while under SV instances `M` and `U` only `M_U/a_q`,
+  `M_U_a_q_reg` and `[get_cells M_U]` do. There `m_u/a_q` names nothing, and
+  nor does `m/u/a_q`. A generate label counts as the unit it is in
+  (`GEN_0__u/a_q`), and in a path that crosses languages each piece is read by
+  its own (`M_U_L` for an SV `M` over a VHDL `u` over an SV `L`), in a glob
+  too. Before, SV pieces matched in any case, which waived or tied an instance
+  the object does not name, and an upper-case VHDL name matched no net.
+
   An extended identifier (`\N\`) is case-sensitive (IEEE 1076 §15.4.3).
   Pass 1 stores it as written, backslashes included, as every name it can
   be: `\N\`, `\n\` and the basic `n` are three signals, and likewise for

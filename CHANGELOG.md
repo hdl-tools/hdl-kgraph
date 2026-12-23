@@ -122,6 +122,19 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A flattened name in an SDC object follows the case rule of its design
+  (#479); in SystemVerilog such a false path or tie stops hiding crossings
+  of an instance it does not name.** The reader of flattened names ignored
+  case, though SystemVerilog names are case-sensitive: with SV instances `M`
+  and `U`, `m_u/a_q`, `m_u_a_q_reg` and `[get_cells m_u]` waived (or tied)
+  `M/U`, with no warning, and so did unflattened paths (`m/u/a_q`,
+  `[get_cells u]`), as a path that matches nothing is tried as a flattened
+  one. Such an object now matches no net, with the usual warning. In VHDL,
+  where names are not case-sensitive, `M_U/A_Q`, `M_U_A_Q_reg` and
+  `[get_cells M_U]` matched no net; they now name `m/u`, as `M/U/A_Q` does.
+  In a path that crosses languages each instance and generate label is read
+  by its own, globs (`{M_*_L}`) included. The readings an ambiguity warning
+  lists keep the case of the object. No schema or IR change.
 - **An index in an SDC path step is no longer read as a glob character
   class (#474); such a false path or tie stops hiding unrelated
   crossings.** `[get_cells {u1[0]}]` also matched the text `u10`, so for an

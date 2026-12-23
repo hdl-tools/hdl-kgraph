@@ -203,6 +203,10 @@ you edited:
   element of the instance array `u1` or an escaped name `\u1[0] `, never
   `u10`: adding or removing either in an HDL file flips the waiver and the
   object's `unmatched_names` entry on the next `update`.
+- **Flattened names re-resolve on HDL edits (#479).** `m_u/a_q` names the SV
+  instances `m/u` in that case only: renaming `U` to `u` in an HDL file flips
+  the waiver on the next `update`. A database built before #479 drops a
+  waiver of the wrong case on its first `update` that finds a change.
 - **Register-name objects re-resolve on HDL edits (#316).** A
   `set_false_path` `-from` / `-to` `get_cells a_q_reg` or `get_pins
   a_q_reg/D` names the net `a_q` only when no instance is called `a_q_reg`

@@ -134,7 +134,7 @@ import fnmatch
 import functools
 import re
 from collections import defaultdict
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import chain, product
 from typing import TYPE_CHECKING, Any, Generic, NamedTuple, Protocol, TypeVar
@@ -144,7 +144,13 @@ import networkx as nx
 from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
 from hdl_kgraph.graph.const_expr import split_array_dims
-from hdl_kgraph.names import EXTENDED_ID, is_extended, vhdl_name, vhdl_name_matches
+from hdl_kgraph.names import (
+    EXTENDED_ID,
+    is_extended,
+    mixed_name_matches,
+    vhdl_name,
+    vhdl_name_matches,
+)
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, Language, NodeKind
 
 if TYPE_CHECKING:
@@ -2898,6 +2904,16 @@ def sdc_step_matches(name: str, pattern: str, vhdl: bool) -> bool:
     if vhdl:
         return vhdl_name_matches(name, pattern)
     return fnmatch.fnmatchcase(name, pattern)
+
+
+def sdc_flat_name_matches(names: Sequence[str], vhdl: Sequence[bool], pattern: str) -> bool:
+    """:func:`sdc_step_matches` for the flattened name of an instance path:
+    *names*, the flattened name of each of its instances (its generate blocks
+    included), joined by ``_``. Each is compared by its own language (#479),
+    *vhdl* saying which are declared in VHDL."""
+    if len(set(vhdl)) == 1:
+        return sdc_step_matches("_".join(names), pattern, vhdl[0])
+    return mixed_name_matches(zip(names, vhdl, strict=True), _literal_indexes(pattern))
 
 
 class _SdcChains:

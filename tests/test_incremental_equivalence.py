@@ -8957,6 +8957,49 @@ def test_incremental_matches_full_indexed_step(
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #479: a flattened name in another case --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "obj",
+    ["cells m_u", "cells m_u_q_reg", "cells m/u/q_reg", "nets m_u/a_q", "nets m/u/a_q"],
+)
+def test_incremental_matches_full_flattened_case(
+    tmp_path: Path, fixtures_dir: Path, obj: str
+) -> None:
+    """#479: update == build when HDL edits rename the SV instances ``M`` and
+    ``U`` to ``m`` and ``u`` and back: a flattened name in a clean SDC file
+    names them in their own case only."""
+    src = fixtures_dir / "sdc_flattened_case"
+    text = (src / "base.sv").read_text()
+    leaf, mid, top = text.rsplit("\nmodule ", 2)
+    files = {"leaf.sv": leaf, "mid.sv": f"module {mid}", "top.sv": f"module {top}"}
+    for name, module in files.items():
+        (tmp_path / name).write_text(module)
+    option = "-through" if obj.startswith("nets") else "-to"
+    line = f"set_false_path {option} [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(copies: list[str]) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert [i for e in payload.get("cdc_suppressed", []) for i in e["instances"]] == copies
+        assert ("unmatched_names" in payload) is not bool(copies)
+
+    run_build(tmp_path)
+    check([])
+    for name, old, new, copies in (
+        ("mid.sv", "leaf U ", "leaf u ", []),
+        ("top.sv", "mid M ", "mid m ", ["mid.u"]),
+        ("mid.sv", "leaf u ", "leaf U ", []),
+    ):
+        _replace(tmp_path, name, old, new)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(copies)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #437: a register pin in any case ----------------------------------------------------
 
 

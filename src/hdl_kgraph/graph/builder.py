@@ -101,6 +101,7 @@ from hdl_kgraph.graph.clocks import (
     register_net,
     register_pin_first,
     register_role,
+    sdc_flat_name_matches,
     sdc_step_matches,
     split_sdc_path,
     unindexed_array_step,
@@ -893,7 +894,7 @@ class _Linker:
         self.warnings: list[str] = []
         # Instance names and generate labels, by name and lowercased name,
         # built on first use for reading flattened cell names (#351).
-        self._step_names: dict[str, str] | None = None
+        self._step_names: tuple[frozenset[str], frozenset[str]] | None = None
         # Memo of _block_labels (#424).
         self._labels: list[tuple[str, bool]] | None = None
         # Memo of _nets_called (#417).
@@ -1677,7 +1678,7 @@ class _Linker:
             if _is_glob_name(token) and _FLAT_GLOB_TOKEN_RE.fullmatch(token):
                 options += [flat for _name, flat in self._flat_glob_token_matches(token)[1]]
             elif _FLAT_TOKEN_RE.fullmatch(token):
-                options += [f for f in self._flat_steps(token, as_written=True) if f != options[0]]
+                options += [f for f in self._flat_steps(token) if f != options[0]]
             if f"{token}:{below}" in path and any(
                 self._instantiates(inst, token) for inst in self._instances_named(below)
             ):
@@ -2695,28 +2696,27 @@ class _Linker:
                 break
         return found[:MAX_CELL_PATHS]
 
-    def _known_steps(self) -> dict[str, str]:
-        """Every instance name and generate-block label of the design, keyed
-        by itself and by its VHDL form (:func:`vhdl_name`, #352), for reading a
-        flattened cell name (#351)."""
+    def _known_steps(self) -> tuple[frozenset[str], frozenset[str]]:
+        """Every instance name and generate-block label of the design, for
+        reading a flattened cell name (#351): those of the VHDL units, as
+        pass 1 stores them (:func:`vhdl_name`, #352), and all others, whose
+        case counts (#479)."""
         if self._step_names is None:
-            names: set[str] = set()
+            names: tuple[set[str], set[str]] = (set(), set())
             for (_kind, name), ids in _definition_items(self.definitions, {NodeKind.INSTANCE}):
-                if not ids:
-                    continue
-                names.add(name)
                 for inst in ids:
+                    known = names[self._is_vhdl(inst)]
+                    known.add(name)
                     node = self.node_obj.get(inst)
                     for scope in (node.attrs.get("generate") or ()) if node else ():
                         label = str(scope).removesuffix("[]")
                         if label:
-                            names.add(label)
-            known = {vhdl_name(name): name for name in sorted(names)}
-            known.update((name, name) for name in names)
-            self._step_names = known
+                            known.add(label)
+            others, vhdl = names
+            self._step_names = frozenset(others), frozenset(map(vhdl_name, vhdl))
         return self._step_names
 
-    def _flat_steps(self, token: str, as_written: bool = False) -> list[list[tuple[str, str]]]:
+    def _flat_steps(self, token: str) -> list[list[tuple[str, str]]]:
         """The ways the flattened name *token* splits into cell path steps
         (#351): each step an instance name or generate label of the design
         (or an unnamed ``genblk<n>``), followed by any loop indices
@@ -2724,11 +2724,12 @@ class _Linker:
         -> ``[("gen_blk", "[0]"), ("u_sync", "")]``; ``u_top_u_sync`` ->
         ``[("u_top", ""), ("u_sync", "")]`` (and ``[("u_top_u_sync", "")]``
         where an instance has that name). At most :data:`MAX_CELL_PATHS`.
-        With *as_written* (#417) a step keeps the case *token* writes it in,
-        for :meth:`_path_chains` to match: a VHDL name in any, any other
-        exactly."""
-        known = self._known_steps()
-        lookup = vhdl_name(token) if as_written else token
+        A piece names a VHDL instance or label in any case and any other
+        exactly (:func:`sdc_step_matches`, #423, #479), and a step keeps the
+        case *token* writes it in, for :meth:`_path_chains` to match: ``m_u``
+        does not name ``M/U`` of an SV design."""
+        known, known_vhdl = self._known_steps()
+        lowered = vhdl_name(token)
         out: list[list[tuple[str, str]]] = []
         dead: set[int] = set()  # where no split of the rest starts (#417)
 
@@ -2738,19 +2739,18 @@ class _Linker:
             before = len(out)
             for end in range(start + 1, len(token) + 1):
                 text = token[start:end]
-                name = known.get(lookup[start:end])
-                if as_written and name is not None:
-                    name = text
-                if name is None and _UNNAMED_BLOCK_RE.fullmatch(text):
-                    name = text
-                if name is None:
+                if not (
+                    text in known
+                    or lowered[start:end] in known_vhdl
+                    or _UNNAMED_BLOCK_RE.fullmatch(text)
+                ):
                     continue
                 at, selects = end, ""
                 while len(out) < MAX_CELL_PATHS:
                     if at == len(token):
-                        out.append([*above, (name, selects)])
+                        out.append([*above, (text, selects)])
                     elif token[at] == "_":
-                        walk(at + 1, [*above, (name, selects)])
+                        walk(at + 1, [*above, (text, selects)])
                     index = _FLAT_SELECT_RE.match(token, at)
                     if index is None:
                         break
@@ -2761,17 +2761,16 @@ class _Linker:
         walk(0, [])
         return out[:MAX_CELL_PATHS]
 
-    def _flat_readings(self, path: str, as_written: bool = False) -> list[list[tuple[str, str]]]:
+    def _flat_readings(self, path: str) -> list[list[tuple[str, str]]]:
         """The cell path steps *path* may stand for when a flattening tool
         folded some of its ``/`` steps (#351): each plain step is read by
         :meth:`_flat_steps`, any other as :func:`_cell_steps` reads it. The
         plain reading (every step one name, as :func:`_cell_steps` gives
-        it) is left out: it is tried first. At most :data:`MAX_CELL_PATHS`.
-        *as_written* as :meth:`_flat_steps` takes it."""
+        it) is left out: it is tried first. At most :data:`MAX_CELL_PATHS`."""
         readings: list[list[tuple[str, str]]] = [[]]
         for token in path.split("/"):
             if _FLAT_TOKEN_RE.fullmatch(token):
-                options = self._flat_steps(token, as_written)
+                options = self._flat_steps(token)
             elif token:
                 options = [_cell_steps(token) or [(token, "")]]
             else:
@@ -2976,6 +2975,7 @@ class _Linker:
                 if not via and not node.attrs.get("generate") and not dims:
                     continue  # bare leaf instance: handled by _glob_targets
                 chain = (*via, inst_id)
+                langs = [self._is_vhdl(m) for m in chain]
                 per_inst = [self._inst_flat_segments(m, chain[:idx]) for idx, m in enumerate(chain)]
                 if any(not opts for opts, _w, _ix, _c in per_inst):
                     continue
@@ -2990,7 +2990,7 @@ class _Linker:
                     is_sent = any(s for _seg, _st, s in combo)
                     if not is_sent:
                         concrete_total += 1
-                    if sdc_step_matches(flat_str, token, vhdl):
+                    if sdc_flat_name_matches([seg for seg, _st, _s in combo], langs, token):
                         if is_sent:
                             sentinel_matched = True
                         else:
@@ -3161,7 +3161,6 @@ class _Linker:
         path: str,
         suffix: str = "",
         binds: _Binds | None = None,
-        as_written: bool = False,
     ) -> tuple[list[_Chain], bool]:
         """:meth:`_flat_chains` for *path*, and whether any reading names an
         instance chain at all. *path* is the instance prefix of a net, pin
@@ -3171,14 +3170,13 @@ class _Linker:
         (#392). With *binds* (true for chains under which the object's net,
         pin, port or register exists), only those readings count (#397):
         exactly one is the object's, none names no object (no warning), and
-        several are listed as the object's readings. *as_written* as
-        :meth:`_flat_steps` takes it."""
+        several are listed as the object's readings."""
         if any(_is_glob_name(t) and _FLAT_GLOB_TOKEN_RE.fullmatch(t) for t in path.split("/")):
             return self._flat_glob_chains(ref, path, suffix, binds)
         matched: dict[frozenset[_Chain], list[tuple[str, str]]] = {}
         found: list[_Chain] = []
         tried = False
-        for steps in self._flat_readings(path, as_written):
+        for steps in self._flat_readings(path):
             chains = self._path_chains(steps)
             if not chains:
                 continue
@@ -3265,7 +3263,6 @@ class _Linker:
                 inst_path,
                 ref.target_name[len(inst_path) :],
                 lambda chains: bool(self._bind_units(chains, nets)),
-                as_written=True,
             )
         if not found:
             return False
@@ -3469,7 +3466,7 @@ class _Linker:
             return
         else:
             # A generate scope (``g[0]/u_a_q``), or a flattened name.
-            yield False, [("", steps) for steps in (path, *self._flat_readings(prefix, True))]
+            yield False, [("", steps) for steps in (path, *self._flat_readings(prefix))]
             return
         readings: list[tuple[str, list[tuple[str, str]]]] = [("", [])]
         for token in prefix.split("/"):
@@ -3480,7 +3477,7 @@ class _Linker:
             elif self._instances_named(token):
                 options = [[(token, "")]]
             else:
-                options = self._flat_steps(token, as_written=True)
+                options = self._flat_steps(token)
             readings = [
                 (f"{name}/{_flat_spelling(steps)}", [*above, *steps])
                 for name, above in readings
@@ -3493,7 +3490,7 @@ class _Linker:
         (#417) reads as; for a glob, those of the names it matches that hold
         the net (*binds*)."""
         if not _has_glob(head):
-            return self._flat_steps(head, as_written=True)
+            return self._flat_steps(head)
         own = {
             self.node_obj[inst].name
             for inst in self._instances_named(head)

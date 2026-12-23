@@ -3144,6 +3144,13 @@ Per task, median of 4 repetitions:
   defines), a register no such instance shares its name with, both give the
   same payload (455 / 280, 736 suppressed).
 
+  **Flattened names by the case rule of their design (#479).** Same build
+  with the sky130 SDC, against the run of its base (d337c8b, with #474).
+  That SDC names no instance by a flattened name, so nothing changes: every
+  table of both databases (no defines and `-D SYNTHESIS`) but `meta` is
+  identical to the base's: 463 / 288 · 295 / 196 suspects / unsynchronized in
+  133 · 97 groups; `cdc_suppressed_count` 736 · 476; `rdc_count` 15 · 15.
+
   **An index in a path step is no glob class (#474).** Same build and
   benchmark with the sky130 SDC, against the run of its base (6727a52, with
   #429 and #478). That SDC names no object by an index and no instance of the
