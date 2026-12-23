@@ -260,22 +260,52 @@ module ended at the stub's `endmodule`). Two things now happen:
   does not open (`endmodule` without `module`); pass the compile's defines
   (-D NAME or +define+NAME) to pick one branch ``. Whole units inside one
   branch (a module per alternative) are balanced and do not warn.
-- **A unit that does not parse falls back to select mode.** When the
-  both-branches text of a file has parse errors and the text a compile
-  without defines sees (the selected branches only) parses, the file is
-  parsed from that text instead, with a warning naming the conditionals,
-  and the first error avoided:
-  `` top.sv: both-branches text does not parse (1 error(s): top.sv:9:
-  syntax error near `endmodule`); parsed the branches a compile without
-  defines selects instead (`ifdef TB_STUB at top.sv:4); pass the compile's
-  defines (-D NAME or +define+NAME) to choose the branches ``. If that text
-  does not parse either, it has to be better (next).
+- **The conditionals that break the text fall back to select mode.** When
+  the both-branches text of a file has parse errors, the build looks for the
+  conditionals that cause them and reads those as a compile without defines
+  does, keeping only the selected branch (#408). The other conditionals of
+  the file keep every branch, with their 0.6 alternatives (#440). A warning
+  names the conditionals read that way, the first error avoided, and the
+  design units and instances that went with their skipped branches:
+  `` top.sv: both-branches text does not parse (2 error(s): top.sv:12:
+  syntax error near `u`); parsed the branches a compile without defines
+  selects instead (`ifdef RING at top.sv:9); dropped with the skipped
+  branches: instance u at top.sv:10; pass the compile's defines (-D NAME or
+  +define+NAME) to choose the branches ``. Three conditionals and three
+  dropped names are listed, then a count. A dropped name is one the
+  both-branches text showed: what the parser lost there is not listed, nor
+  is a design unit that the selected branch declares too. If the resulting
+  text does not parse either, it has to be better (next).
+
+The conditionals are found by trying (#440). The file is first parsed with
+every conditional resolved to its selected branch, which shows the errors a
+choice of branches can avoid. Then only the conditionals of the first kind of
+warning are resolved, or those at or just before an avoidable error; and of
+the ones that turn out to be enough, each that is not needed gets its branches
+back. Where the text with every conditional resolved improves on the
+both-branches one, the result is at least as good: no more errors, and every
+design unit and instance that text has.
+
+- An `` `ifdef `` / `` `elsif `` / `` `else `` chain is resolved as a whole. A
+  nested conditional is resolved on its own, so the branch around it can stay.
+- A conditional in a header, or in the text of a macro, is resolved wherever
+  that line is read: at each `` `include `` of the header, and for a macro on
+  the line that uses it.
+- Of two conditionals that break the text only together, one is resolved.
+- A conditional whose skipped branch only defines a macro counts too, when a
+  use of the macro does not parse.
+- A file is read again **at most 8 times**, whatever its size (a file with one
+  conditional once, one with a single broken conditional usually twice). When
+  that is not enough, a conditional may be resolved that need not be: a file
+  with many broken conditionals, or a missing `end` reported far behind the
+  conditional that causes it. A file whose both-branches text parses is not
+  read again, and one whose errors are all in shared code once.
 
 A file can also have a syntax error of its own, which neither text parses
-(#441). The selected branches then replace the both-branches text only if
-they strictly improve on it:
+(#441). A text with resolved conditionals then replaces the both-branches text
+only if it strictly improves on it:
 
-- they have fewer errors;
+- it has fewer errors;
 - each error left is on a source line where the both-branches text has one
   too, so none is new. Lines are compared, not messages: a header's line for
   text an `` `include `` brings in, the line of the use for a macro's text.
@@ -286,8 +316,8 @@ they strictly improve on it:
   differently from the error left does not lose any.
 
 The errors left stay in the file's parse errors (`build -v`, `status
---errors`), and the warning gives their number and the first one, plus the
-design units and instances only the skipped branches declare, which go:
+--errors`), and the warning gives their number and the first one, before the
+names that were dropped:
 `` ...; parsed the branches a compile without defines selects instead
 (`ifdef TB_STUB at top.sv:4); 1 error(s) remain: top.sv:13: syntax error
 near `assign =`; dropped with the skipped branches: instance s at top.sv:5;
@@ -299,18 +329,18 @@ parse (3 error(s): top.sv:9: syntax error near `endmodule`); kept it, as the
 branches a compile without defines selects parse no better (REASON) ``.
 REASON is the number of errors when it is not smaller (`1 error(s) there`:
 usually the error is in shared code, and no choice of branches avoids it),
-`a new error there: ...`, or `it loses instance w at top.sv:19`. A file whose
-only errors are in shared code gets this warning too. Either way a file is
-parsed at most twice.
+`a new error there: ...`, or `it loses instance w at top.sv:19`; it is about
+the text with every conditional resolved. A file whose only errors are in
+shared code gets this warning too. If resolving every conditional adds an
+error (a skipped branch defines a macro that shared code uses), some of them
+may still be resolved.
 
-The fallback is per file (a file with its `` `include ``d headers spliced
-in), the unit the preprocessor and the parser work on; so a fallback file
-has none of its alternatives (nothing in it is conditional), not only the
-broken one. Only the parsed text changes: the file's macro definitions,
-macro uses and includes stay the both-branches ones, so later files see the
-same macro table, and `update` re-parses the file when a header in a
-skipped branch changes. Files whose both-branches text parses are
-unchanged, and so is every build with defines.
+Conditionals are resolved for one file (with its `` `include ``d headers
+spliced in), the unit the preprocessor and the parser work on. Only the parsed
+text changes: the file's macro definitions, macro uses and includes stay the
+both-branches ones, so later files see the same macro table, and `update`
+re-parses the file when a header in a skipped branch changes. Files whose
+both-branches text parses are unchanged, and so is every build with defines.
 
 A port list whose branches both declare a port (`` `ifdef SYNTHESIS input
 logic d, `else input logic d, input logic dbg, `endif ``) parses, but used to

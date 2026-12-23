@@ -690,6 +690,31 @@ _FIXTURE_SETS = [
     ["preproc_fallback/leaf.sv", "preproc_fallback/new_error.sv"],
     ["preproc_fallback/leaf.sv", "preproc_fallback/loses.sv"],
     ["preproc_fallback/leaf.sv", "preproc_fallback/same_error.sv"],
+    # #440: some conditionals of a file fall back, the others keep their
+    # alternatives.
+    [
+        "preproc_fallback/leaf.sv",
+        "preproc_fallback/fast_leaf.sv",
+        "preproc_fallback/two_conditionals.sv",
+    ],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/localparam.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/two_broken.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/together.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/nested.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/chain.sv"],
+    [
+        "preproc_fallback/leaf.sv",
+        "preproc_fallback/fast_leaf.sv",
+        "preproc_fallback/spliced.sv",
+        "preproc_fallback/spliced.svh",
+    ],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/macro_text.sv"],
+    [
+        "preproc_fallback/leaf.sv",
+        "preproc_fallback/fast_leaf.sv",
+        "preproc_fallback/macro_value.sv",
+    ],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/guard_pair.sv"],
     # #447: non-ANSI `output reg` / `output logic` ports: a hierarchical
     # crossing through one, and a misdirected -from get_ports on one.
     [

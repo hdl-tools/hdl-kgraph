@@ -3356,6 +3356,28 @@ Per task, median of 4 repetitions:
   `trng_ro_sky130` alternative of `u_entropy`; now the one real error is
   left and `u_entropy` is the 0.8 `trng_lfsr_entropy` instance.
 
+  **Only the conditionals that break a file fall back (#440).** Same build and
+  benchmark, "main" 9c04852, run again here. With
+  `-D SYNTHESIS` every table of the database but the build date and times in
+  `meta` is identical to the base's, without and with the sky130 SDC. Without
+  defines, the two files that fall back do so with one conditional each
+  instead of two: `trng.sv` with the `` `ifdef TRNG_RO_SKY130 `` around
+  `u_entropy`'s header (line 209) and `boot_rom.sv` with the
+  `` `ifndef __pnr__ `` in its parameter list (line 36). So the `` `ifdef
+  TRNG_RO_SKY130 `` at line 78 of `trng.sv` keeps both branches: the 0.6
+  `INSECURE` parameter (`1'b0`, line 79) is back and the selected one has the
+  id `trng.INSECURE@81`, as before #408. The other conditional of
+  `boot_rom.sv` (line 101) holds no graph node. Nodes / edges go from 12 040 /
+  31 421 to 12 041 / 31 422 without the SDC and from 12 089 / 31 894 to
+  12 090 / 31 895 with it: that parameter and its DECLARES edge, the only
+  differences besides the two warnings, which now also name what is dropped
+  (the `trng_ro_sky130` header at line 210). The `clock_domains` payload is
+  byte-identical in all four runs, so suspects, unsynchronized, groups,
+  `rdc_count`, the clock-domains row and the five signals are those given for
+  #432 above. Each of the two files is parsed three times instead of twice;
+  the parse time is the same within noise (twelve runs each: 1.8–3.3 s
+  against 1.8–3.4 s).
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in
