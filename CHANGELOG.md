@@ -73,6 +73,25 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` keeps a header's nodes when the file that spliced them stops,
+  or starts, including it (#446).** A node a header declares took the
+  header as its owner, so `update` missed it when the including file
+  changed: dropping an `` `include`` left the header's nodes in the graph
+  (`top.u` still there), an include guard another file had blocked kept the
+  header's nodes out of it, and adding an `` `include`` crashed (`KeyError:
+  'kind'`) after writing the new hashes, so the next `update` reported the
+  database up to date with a dangling edge. Each node and pass-1 edge now
+  records the unit (the file preprocessed as a compile unit) that produced
+  it, and both link paths and the scoped write select a re-parsed unit's
+  rows by it; each unit records the macros it tested or expanded without
+  defining them, and a later unit whose include guard or macro an edit
+  turned on or off is re-parsed too (reported with the reason). The file
+  hashes no longer count as current until the whole update finished: a
+  database an update did not finish is rebuilt by the next one. Schema v11
+  (`nodes.unit`, `edges.unit`, `file_irs.macro_deps`): a v10 database
+  rebuilds once on its first `update`. `build` output is unchanged apart
+  from the new `unit` column.
+
 - **In discovery order, a header is parsed in its includer, not standalone
   (#443).** With no filelist, files are compiled in sorted path order, and a
   header that sorted before its includer was preprocessed and parsed alone

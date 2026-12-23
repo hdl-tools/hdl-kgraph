@@ -53,6 +53,17 @@ already treats as optional:
   per-file IR blobs. An older blob lacks them and a reused (clean) unit would
   re-link without them, so only a re-parse is correct: the step is left
   unregistered and every pre-v10 database routes to a full rebuild.
+- ❌ `v10 → v11` (#446): `nodes` and `edges` gain a `unit` column (the
+  compilation unit whose IR produced the row, apart from its `file`: a node a
+  header splices into its includer has the header as `file` and the includer
+  as `unit`), and `file_irs` gains `macro_deps` (the macros each unit tested
+  with `` `ifdef `` / `` `ifndef `` / `` `elsif `` and expanded without
+  defining them). `update` reads both for correctness: it selects a re-parsed
+  unit's nodes by `unit`, and re-parses a stored unit whose `macro_deps` no
+  longer hold. Neither can be filled in without re-parsing (an older row does
+  not say which unit produced it), so the step is left unregistered and a v10
+  database does one full rebuild on its first `update`. `IR_CODEC_VERSION`
+  stays put: the IR blobs are unchanged.
 
 ### Additive pass-1 facts that need no bump (#190)
 
