@@ -69,8 +69,9 @@ Without a filelist (sources discovered under the root, or `sources` globs),
 files are compiled in sorted path order, and a header is parsed in its
 includer, not as a unit of its own (#443). Before pass 0, the build scans
 the literal `` `include "…" `` / `` `include <…> `` directives of the
-discovered SystemVerilog/Verilog files (outside comments and strings, in
-every branch of a conditional; `` `include `MACRO `` is not scanned) and
+discovered SystemVerilog/Verilog files (wherever they stand on a line, but
+outside comments, strings and the text of a `` `define ``; in every branch
+of a conditional; `` `include `MACRO `` is not scanned) and
 resolves them with the same search as above. Every discovered file that
 another one includes (`.svh`, `.vh`, `.sv`, `.v` alike; not a C `.h`,
 which is parsed as C) is moved after the files nobody includes, keeping
@@ -89,6 +90,29 @@ from several files is spliced into the first one in compile order.
 `update` keeps the same order: it stores the moved files and re-parses a
 file that moves (an `` `include `` added, removed or renamed) and the files
 that use its macros.
+
+## Directives that share a line with code
+
+A directive need not start its line (IEEE 1800 §22), and is read wherever
+it stands, with or without defines: conditionals (#422), `` `define ``,
+`` `undef `` and `` `include `` (#432). The line is read as code and
+directive segments in order, so code is expanded with the macros in force
+where it stands and keeps its source line and column:
+
+- `` module top(...); `define USE_W `` defines `USE_W` for what follows. The
+  macro text is the rest of the line and its `\` continuations.
+- `` x = `W; `undef W y = `W; ``: only the first `` `W `` is expanded.
+- `` module top(...); `include "body.svh" sub v (...); ``: the code before the
+  `` `include ``, then the header, then the code behind it. IEEE 1800 §22.4
+  allows only a comment there; the code is kept rather than dropped, also
+  behind an `` `include `` or `` `undef `` that starts its line. So in
+  `` `include "body.svh"; `` the `;` is code, as it is for a compiler.
+- Several directives may share a line, except behind a `` `define ``, whose
+  text they are.
+
+A directive word behind `//`, in a `/* */` comment, in a string literal or in
+an escaped identifier (`` \a`undef ``) is not a directive. One that a macro
+use expands to is not read either.
 
 ## Directives in comments
 
@@ -117,8 +141,9 @@ confidence, the alternative at 0.6. This keeps `` `ifndef `` include guards
 and default-`` `define `` fallbacks at full confidence while still seeing
 code hidden behind feature flags.
 
-A conditional may share a line with code or with other directives, as
-IEEE 1800 allows (#422): `` module top(...); `ifdef A sub w (); `else sub u
+A conditional may [share a line with
+code](#directives-that-share-a-line-with-code) or with other directives
+(#422): `` module top(...); `ifdef A sub w (); `else sub u
 (); `endif `` is read as code and directive segments in order, in this mode
 and with defines alike. Each kept segment keeps its source line and column,
 so the selected `u` stays at full confidence next to the alternative `w`.

@@ -873,3 +873,11 @@ stored before would keep its old reading in `update` until it changes, but
 every released database is v10 or older and rebuilds once for v11 (#446,
 same release), which re-parses it. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
+
+### Directives behind code need no bump (#432)
+
+#432 makes the preprocessor read a `` `define ``, `` `undef `` or
+`` `include `` that follows code on its line. As for #434, that changes what
+such a file parses to and its stored `macro_deps`, not how anything is
+stored, and every released database rebuilds once for v11 (same release).
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

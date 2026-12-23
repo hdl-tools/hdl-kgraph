@@ -10,8 +10,9 @@ simulators carry ``+define+`` and earlier-file defines forward.
   ``\\`ifdef``/``\\`ifndef``/``\\`elsif``/``\\`else``/``\\`endif`` branch
   selection, and ``\\`include`` resolution (including-file directory first,
   then incdirs in order). Included text is spliced into the output so
-  header-defined macros are visible. A conditional may share a line with
-  code or other directives: such a line is read as segments in order (#422).
+  header-defined macros are visible. A directive may share a line with
+  code or other directives: such a line is read as segments in order (#422,
+  #432).
 * One comment state runs through each file (:func:`_scan_lines`), in skipped
   branches too: nothing inside a ``/* */`` comment is a directive or a macro
   use, whichever line opened it (#434). A comment does not cross the end of
@@ -80,14 +81,20 @@ _PREPROC_DIRECTIVES = _CONDITIONAL_DIRECTIVES | {"define", "undef", "include"}
 
 _DIRECTIVE_RE = re.compile(r"^\s*`(\w+)")
 _NAME_RE = re.compile(r"\w+")
-#: The macro name after a mid-line `ifdef / `ifndef / `elsif / `undef (#422).
+#: The macro name after an `ifdef / `ifndef / `elsif / `undef (#422).
 _ARG_NAME_RE = re.compile(r"[ \t]*(\w+)")
-#: The path after a mid-line `include: "file", <file> or a `MACRO (#422).
-_INCLUDE_TOKEN_RE = re.compile(r'[ \t]*(?:"[^"]*"|<[^>]*>|`\w+)')
+#: The path after an `include: "file", <file> or a `MACRO (#422); see
+#: :func:`_include_token` for the macro's arguments.
+_INCLUDE_TOKEN_RE = re.compile(r'[ \t]*(?:"[^"]*"|<[^>]*>|(?P<macro>`\w+))')
 #: Lexical tokens that matter when looking for directives inside a line: a
 #: string literal or an escaped identifier (skipped), a comment opener, or a
-#: backtick word (#422). An escaped identifier stops at a quote or a backtick.
-_LINE_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*(?P<close>"?)|//|/\*|(?<!`)\\[^\s`"]+|`(?P<word>\w+)')
+#: backtick word (#422). An escaped identifier stops at a quote or a backtick,
+#: except that a directive word in it is part of the name (#432).
+_LINE_TOKEN_RE = re.compile(
+    r'"(?:[^"\\]|\\.)*(?P<close>"?)|//|/\*'
+    r"|(?<!`)\\(?:[^\s`\"]|`(?:" + "|".join(sorted(_PREPROC_DIRECTIVES)) + r")\b)+"
+    r"|`(?P<word>\w+)"
+)
 #: The rest of a string literal continued from the line before (#434).
 _STRING_REST_RE = re.compile(r'(?:[^"\\]|\\.)*(?P<close>"?)')
 #: Whitespace and ``/* */`` comments, as between a directive and its argument
@@ -377,22 +384,18 @@ class Preprocessor:
             match = None if carried else _DIRECTIVE_RE.match(raw)
             name = match.group(1) if match else None
             arg_start = _blank_end(raw, match.end()) if match else 0
-            segments = name != "define" and (
-                _needs_segments(raw, match, directives) or _follows_comment(raw, carried, scan)
-            )
+            segments = name != "define" and _needs_segments(raw, match, directives)
             has_define = name == "define" or (
                 segments and any(d == "define" for _, d in directives)
             )
             if has_define:
                 # Join backslash continuations even in dead branches so body
                 # lines are never misread as directives or source text.
-                while raw.rstrip().endswith("\\") and i + consumed < len(lines):
-                    raw = raw.rstrip()[:-1] + "\n" + lines[i + consumed]
-                    consumed += 1
+                raw, consumed = _join_continued(raw, lines, i)
             if segments:
-                # #422: a conditional after code, or several directives on one
-                # line. Lines without one never come here, so their output
-                # stays byte-identical.
+                # #422, #432: a directive after code (or a comment), code after
+                # a directive, or several directives on one line. Lines without
+                # one never come here, so their output stays byte-identical.
                 self._process_segments(
                     raw, directives, path, relpath, i + 1, include_stack, carried
                 )
@@ -494,10 +497,7 @@ class Preprocessor:
                 break
             elif name == "include":
                 code(start)
-                found = _INCLUDE_TOKEN_RE.match(raw, _blank_end(raw, end))
-                arg = ""
-                if found is not None:
-                    arg, end = found.group(), found.end()
+                arg, end = _include_token(raw, end)
                 if self._emitting():
                     emitted += self._emit_pieces(pieces, relpath, line, blank=True)
                     pieces = []
@@ -732,7 +732,8 @@ class Preprocessor:
 
         A cheap lexical scan, without expansion: directives in comments and
         strings are ignored, conditionals are not evaluated (a directive in
-        either branch counts), and `` `include `MACRO `` is skipped. Each
+        either branch counts), and `` `include `MACRO `` is skipped, as is
+        an `` `include `` in the text of a `` `define `` (#432). Each
         target is resolved by the same search as :meth:`preprocess`; a
         target that does not resolve, or escapes the build root, is left out.
         Returned in order of first appearance, without duplicates."""
@@ -741,12 +742,18 @@ class Preprocessor:
             text = path.read_text(errors="replace")
         found: list[str] = []
         lines = text.splitlines()
-        for raw, scan in zip(lines, _scan_lines(lines), strict=True):
+        macro_end = 0  # the lines before it are the text of a `define
+        for i, (raw, scan) in enumerate(zip(lines, _scan_lines(lines), strict=True)):
+            if i < macro_end:
+                continue
             for column, name in scan.words:
+                if name == "define":  # the rest of the line is the macro's
+                    macro_end = i + _join_continued(raw, lines, i)[1]
+                    break
                 if name != "include":
                     continue
-                token = _INCLUDE_TOKEN_RE.match(raw, _blank_end(raw, column + len("`include")))
-                match = _INCLUDE_ARG_RE.match(token.group().strip()) if token else None
+                token, _ = _include_token(raw, column + len("`include"))
+                match = _INCLUDE_ARG_RE.match(token.strip())
                 if match is None:
                     continue
                 resolved = self._resolve_include(match.group(1) or match.group(2), path.parent)
@@ -993,13 +1000,30 @@ def _blank_end(text: str, pos: int) -> int:
     return match.end() if match is not None else pos
 
 
-def _follows_comment(raw: str, carried: str, scan: _Scan) -> bool:
-    """True if the first thing on *raw* behind the comment it starts inside of
-    is a preprocessor directive (#434)."""
-    if carried != _COMMENT or not scan.words:
-        return False
-    column, name = scan.words[0]
-    return name in _PREPROC_DIRECTIVES and _blank_end(raw, scan.start) == column
+def _join_continued(raw: str, lines: Sequence[str], index: int) -> tuple[str, int]:
+    """*raw*, the text of ``lines[index]``, joined with the lines its trailing
+    backslashes continue it on, and how many lines that is: the text of a
+    `` `define `` on it goes on to the last of them."""
+    count = 1
+    while raw.rstrip().endswith("\\") and index + count < len(lines):
+        raw = raw.rstrip()[:-1] + "\n" + lines[index + count]
+        count += 1
+    return raw, count
+
+
+def _include_token(raw: str, pos: int) -> tuple[str, int]:
+    """What the `` `include `` ending at *pos* names, and where that ends: a
+    path in its quotes or brackets, or a macro use with its arguments. Empty,
+    ending at *pos*, if nothing of the kind follows."""
+    found = _INCLUDE_TOKEN_RE.match(raw, _blank_end(raw, pos))
+    if found is None:
+        return "", pos
+    end = found.end()
+    if found["macro"] is not None:
+        rest = raw[end:].lstrip(" \t")
+        if rest.startswith("(") and (used := _scan_parens(rest)[1]):
+            end = len(raw) - len(rest) + used
+    return raw[found.start() : end], end
 
 
 def _unit_words(text: str, carried: str) -> list[str]:
@@ -1029,24 +1053,34 @@ def _unit_words(text: str, carried: str) -> list[str]:
 def _needs_segments(
     raw: str, match: re.Match[str] | None, directives: Sequence[tuple[int, str]]
 ) -> bool:
-    """True if *raw* holds a conditional the line-start reading would miss (#422).
+    """True if *raw* holds a directive the line-start reading would miss, or
+    code it would drop (#422, #432).
 
-    That is a conditional directive after code or after another directive,
-    or code after a line-start conditional. A lone conditional at the start
-    of the line, followed by nothing but comments, keeps the line-start path.
+    That is a preprocessor directive after code, after a comment or after
+    another directive, or code after a line-start one. A lone directive at
+    the start of the line, followed by nothing but comments, keeps the
+    line-start path. So does an `` `undef `` or `` `include `` whose argument
+    is not readable as one: nothing says where it ends.
     """
-    conditionals = [d for d in directives if d[1] in _CONDITIONAL_DIRECTIVES]
-    if not conditionals:
+    acted = sum(name in _PREPROC_DIRECTIVES for _, name in directives)
+    if not acted:
         return False
     first_start, first = directives[0]
     if match is None or match.start(1) - 1 != first_start:
-        return True  # code, or a line-start comment, before the first directive
-    if first not in _CONDITIONAL_DIRECTIVES or len(directives) > 1:
+        return True  # code, or a comment, before the first directive
+    if first not in _PREPROC_DIRECTIVES or acted > 1:
         return True
     end = match.end()
-    if first in ("ifdef", "ifndef", "elsif"):
+    if first == "include":
+        token, end = _include_token(raw, end)
+        if not token:
+            return False
+    elif first not in ("else", "endif"):
         found = _ARG_NAME_RE.match(raw, _blank_end(raw, end))
-        end = found.end() if found is not None else end
+        if found is not None:
+            end = found.end()
+        elif first == "undef":
+            return False
     return bool(_strip_comments(raw[end:]).strip())
 
 

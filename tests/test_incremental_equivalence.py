@@ -6973,6 +6973,136 @@ def test_macro_named_in_a_comment_is_no_dependency(tmp_path: Path) -> None:
     _assert_incremental_matches_full(tmp_path, "macro named in a comment")
 
 
+# -- #432: `define / `undef / `include behind code on a line ------------------------
+
+_MID_CFG = "module cfg(input logic a);\nendmodule\n"
+_MID_HEADER = "module top(input logic a);"
+_MID_INCLUDE = ' `include "body.svh" sub v (.a(a));'
+
+
+def _mid_project(root: Path) -> None:
+    """top.sv includes body.svh behind its module header and tests ``A``,
+    which nothing defines yet; cfg.sv compiles before it."""
+    (root / "sub.sv").write_text("module sub(input logic a);\nendmodule\n")
+    (root / "cfg.sv").write_text(_MID_CFG)
+    (root / "body.svh").write_text("  sub w (.a(a));\n")
+    (root / "top.sv").write_text(
+        f"{_MID_HEADER}{_MID_INCLUDE}\n"
+        "`ifdef A\n  sub x (.a(a));\n`else\n  sub u (.a(a));\n`endif\nendmodule\n"
+    )
+
+
+def _mid_define(p: Path) -> None:
+    _replace(p, "top.sv", _MID_HEADER, f"{_MID_HEADER} `undef B `define A")
+    _replace(p, "top.sv", f"`define A{_MID_INCLUDE}", f"`define A\n{_MID_INCLUDE}")
+
+
+def _mid_define_back(p: Path) -> None:
+    before = (p / "top.sv").read_text()
+    _mid_define(p)
+    _update(p)
+    (p / "top.sv").write_text(before)
+
+
+def _mid_define_earlier(p: Path) -> None:
+    _replace(p, "cfg.sv", "logic a);", "logic a); `define A \\\n  1")
+
+
+def _mid_define_earlier_back(p: Path) -> None:
+    _mid_define_earlier(p)
+    _update(p)
+    (p / "cfg.sv").write_text(_MID_CFG)
+
+
+def _mid_undef_earlier(p: Path) -> None:
+    _replace(p, "cfg.sv", "module cfg", "`define A\nmodule cfg")
+    _update(p)
+    _replace(p, "cfg.sv", "logic a);", "logic a); `undef A")
+
+
+def _mid_edit_header(p: Path) -> None:
+    (p / "body.svh").write_text("  sub w2 (.a(a));\n")
+
+
+def _mid_header_defines(p: Path) -> None:
+    (p / "body.svh").write_text("  sub w (.a(a)); `define A\n")
+
+
+def _mid_drop_include(p: Path) -> None:
+    _replace(p, "top.sv", _MID_INCLUDE, " sub v (.a(a));")
+    (p / "body.svh").write_text("`define HDR_ONLY\n")
+
+
+def _mid_add_include(p: Path) -> None:
+    _replace(p, "top.sv", _MID_INCLUDE, " sub v (.a(a));")
+    _update(p)
+    _replace(p, "top.sv", " sub v (.a(a));", _MID_INCLUDE)
+
+
+_MID_X, _MID_U = [("x", False)], [("u", False), ("x", True)]
+_MID_VW = [("v", False), ("w", False)]
+
+
+@pytest.mark.parametrize(
+    ("edit", "instances", "reparsed"),
+    [
+        (_mid_define, [*_MID_VW, *_MID_X], {"top.sv": "changed"}),
+        (_mid_define_back, [*_MID_VW, *_MID_U], {"top.sv": "changed"}),
+        (
+            _mid_define_earlier,
+            [*_MID_VW, *_MID_X],
+            {"cfg.sv": "changed", "top.sv": "`A now defined"},
+        ),
+        (
+            _mid_define_earlier_back,
+            [*_MID_VW, *_MID_U],
+            {"cfg.sv": "changed", "top.sv": "`A no longer defined"},
+        ),
+        (
+            _mid_undef_earlier,
+            [*_MID_VW, *_MID_U],
+            {"cfg.sv": "changed", "top.sv": "`A no longer defined"},
+        ),
+        (_mid_edit_header, [("v", False), ("w2", False), *_MID_U], None),
+        (_mid_header_defines, [*_MID_VW, *_MID_X], None),
+        (_mid_drop_include, [("v", False), *_MID_U], None),
+        (_mid_add_include, [*_MID_VW, *_MID_U], None),
+    ],
+    ids=[
+        "define",
+        "define-back",
+        "define-in-earlier-file",
+        "define-in-earlier-file-back",
+        "undef-in-earlier-file",
+        "edit-header",
+        "define-in-header",
+        "drop-include",
+        "add-include",
+    ],
+)
+def test_incremental_matches_full_midline_directives(
+    tmp_path: Path,
+    edit: Callable[[Path], None],
+    instances: list[tuple[str, bool]],
+    reparsed: dict[str, str] | None,
+) -> None:
+    """#432: update == build when a directive behind code comes or goes, in
+    the file, in an earlier one or in the header it includes; the files that
+    depend on it are re-parsed (*reparsed*: exactly these)."""
+    _mid_project(tmp_path)
+    run_build(tmp_path)
+    assert _inline_instances(tmp_path) == sorted([*_MID_VW, *_MID_U])
+    edit(tmp_path)
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason is None
+    if reparsed is None:  # body.svh changed, or the `include of it did
+        assert "top.sv" in report.reparsed
+    else:
+        assert report.reparsed == reparsed
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    assert _inline_instances(tmp_path) == sorted(instances)
+
+
 # -- #408: both-branches text that does not parse falls back to select mode ------
 
 _FB_BODY = "  leaf u (.ca(ca), .cb(cb), .d(d), .q(q));\nendmodule\n"

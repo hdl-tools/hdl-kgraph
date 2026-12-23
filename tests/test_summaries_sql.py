@@ -757,13 +757,6 @@ _FIXTURE_SETS = [
     ["sdc_generated_source/rdc.sv", "sdc_generated_source/scope.sdc"],
     ["sdc_generated_source/chain_gen.sv", "sdc_generated_source/chain_gen.sdc"],
     ["sdc_generated_source/chain_gen.sv", "sdc_generated_source/unindexed.sdc"],
-    # #436: VHDL extended identifiers, told apart by case only (nets, labels,
-    # ports, generate loops, black-box pins, clocks, a guard).
-    *(
-        [f"sdc_vhdl_extended/{n}.vhd", f"sdc_vhdl_extended/{n}.sdc"]
-        for n in ("two", "ext", "names", "box", "loop", "div", "ports")
-    ),
-    ["sdc_vhdl_extended/mixed.vhd", "sdc_vhdl_extended/mixed.sv"],
     # #434: directives inside /* */ comments: a commented-out stub in a CDC
     # design, comments that open and close around directives, a header that
     # leaves its comment open.
@@ -771,6 +764,20 @@ _FIXTURE_SETS = [
     ["preproc_comments/branches.sv"],
     ["preproc_comments/tail.sv"],
     ["preproc_comments/header.sv", "preproc_comments/open.svh"],
+    # #432: directives behind code on their line: a `define that picks the
+    # unsynchronized reader and an `include of an instance in a CDC design, and
+    # a `define, an `undef and an `include with code on both sides.
+    ["preproc_midline/cdc.sv", "preproc_midline/cdc_body.svh"],
+    ["preproc_midline/def_cont.sv"],
+    ["preproc_midline/undef.sv"],
+    ["preproc_midline/inc_code.sv", "preproc_midline/body.svh"],
+    # #436: VHDL extended identifiers, told apart by case only (nets, labels,
+    # ports, generate loops, black-box pins, clocks, a guard).
+    *(
+        [f"sdc_vhdl_extended/{n}.vhd", f"sdc_vhdl_extended/{n}.sdc"]
+        for n in ("two", "ext", "names", "box", "loop", "div", "ports")
+    ),
+    ["sdc_vhdl_extended/mixed.vhd", "sdc_vhdl_extended/mixed.sv"],
 ]
 
 
