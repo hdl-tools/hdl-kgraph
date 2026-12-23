@@ -7507,6 +7507,155 @@ def test_incremental_matches_full_select_fallback_define_change(
     assert _fb_view(tmp_path)[0] == instances
 
 
+# -- #440: only the conditionals that break a file fall back ------------------
+
+
+def _fc_break_other(p: Path) -> None:
+    # The balanced conditional of `other` now closes the module early too.
+    _replace(p, "top.sv", "\n`else\n  leaf u_alt", "\nendmodule\n`else\n  leaf u_alt")
+
+
+def _fc_repair_other(p: Path) -> None:
+    _fc_break_other(p)
+    _update(p)
+    _replace(p, "top.sv", "\nendmodule\n`else\n  leaf u_alt", "\n`else\n  leaf u_alt")
+
+
+def _fc_repair_first(p: Path) -> None:
+    # Nothing breaks the text any more: no fallback, `top.u` as before.
+    _replace(p, "top.sv", "  assign q = d;\nendmodule\n`else", "  wire w = d;\n`else")
+    _replace(p, "top.sv", ".q(q));\nendmodule\n`endif", ".q(q));\n`endif\nendmodule")
+
+
+def _fc_edit_alternative(p: Path) -> None:
+    # The branch that the file-wide fallback dropped.
+    _replace(p, "top.sv", "fast_leaf u_alt", "leaf u_new")
+
+
+def _fc_other_file(p: Path) -> None:
+    _replace(p, "fast_leaf.sv", "q <= d;", "q <= ~d;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "instances", "named"),
+    [
+        (
+            _fc_break_other,
+            ["other.u_alt", "top.u"],
+            "(`ifdef TB_STUB at top.sv:4, `ifdef FAST at top.sv:13); ",
+        ),
+        (
+            _fc_repair_other,
+            ["other.u_alt", "other.u_alt", "top.u"],
+            "(`ifdef TB_STUB at top.sv:4); ",
+        ),
+        (_fc_repair_first, ["other.u_alt", "other.u_alt", "top.u"], None),
+        (
+            _fc_edit_alternative,
+            ["other.u_alt", "other.u_new", "top.u"],
+            "(`ifdef TB_STUB at top.sv:4); ",
+        ),
+        (
+            _fc_other_file,
+            ["other.u_alt", "other.u_alt", "top.u"],
+            "(`ifdef TB_STUB at top.sv:4); ",
+        ),
+    ],
+    ids=["break-other", "repair-other", "repair-first", "edit-alternative", "other-file"],
+)
+def test_incremental_matches_full_fallback_conditionals(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    instances: list[str],
+    named: str | None,
+) -> None:
+    """#440: update == build (graph, file warnings, clock summary) when one of
+    two conditionals of a file breaks the text, or stops doing so."""
+    for source, name in (
+        ("leaf.sv", "leaf.sv"),
+        ("fast_leaf.sv", "fast_leaf.sv"),
+        ("two_conditionals.sv", "top.sv"),
+    ):
+        shutil.copy(fixtures_dir / "preproc_fallback" / source, tmp_path / name)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = (_signature(_graph(tmp_path)), _fb_view(tmp_path), _clock_summary(tmp_path))
+    report = run_build(tmp_path)
+    found = _fb_view(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), found, _clock_summary(tmp_path))
+    assert report.parse_error_count == 0
+    assert found[0] == instances
+    fallback = [w for w in found[1] if "both-branches text does not parse" in w]
+    assert len(fallback) == (named is not None)
+    assert named is None or named in fallback[0]
+
+
+@pytest.mark.parametrize("kind", ["fast_leaf", "`undef"])
+def test_incremental_matches_full_macro_only_the_fallback_reads(
+    tmp_path: Path, fixtures_dir: Path, kind: str
+) -> None:
+    """#440: the skipped branch sets KIND, so only the text the file falls back
+    to reads the one an earlier file defines. Before, an edit of that one did
+    not re-parse the file."""
+    for name in ("leaf.sv", "fast_leaf.sv"):
+        shutil.copy(fixtures_dir / "preproc_fallback" / name, tmp_path / name)
+    (tmp_path / "a.sv").write_text("`define KIND leaf\n")
+    (tmp_path / "top.sv").write_text(
+        "module top;\n`ifdef TB_STUB\n`define KIND leaf\nendmodule\n`else\n"
+        "  leaf u ();\nendmodule\n`endif\nmodule other;\n  `KIND v ();\nendmodule\n"
+    )
+    run_build(tmp_path)
+    _replace(
+        tmp_path, "a.sv", "`define KIND leaf", "" if kind == "`undef" else f"`define KIND {kind}"
+    )
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert report.reparsed == {"a.sv": "changed", "top.sv": "`KIND changed"}
+    incremental = (_signature(_graph(tmp_path)), _fb_view(tmp_path))
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _fb_view(tmp_path))
+
+
+# -- #442: a branch that closes its module through a macro ---------------------
+
+
+@pytest.mark.parametrize("empties", [True, False], ids=["to-empty", "to-endmodule"])
+@pytest.mark.parametrize("where", ["top.sv", "macros.svh", "a.sv"])
+def test_incremental_matches_full_structural_macro(
+    tmp_path: Path, fixtures_dir: Path, where: str, empties: bool
+) -> None:
+    """update == build (graph, file warnings, clock summary) when the macro at
+    the end of a skipped branch stops standing for ``endmodule``, or starts to:
+    one of the file itself, of a header, or of an earlier file."""
+    shutil.copy(fixtures_dir / "preproc_fallback" / "leaf.sv", tmp_path / "leaf.sv")
+    closes, empty = "`define END_STUB endmodule\n", "`define END_STUB\n"
+    head = {"top.sv": closes, "macros.svh": '`include "macros.svh"\n'}.get(where, "")
+    stub = (fixtures_dir / "preproc_structural_macro" / "stub.sv").read_text()
+    (tmp_path / "top.sv").write_text(stub.replace(closes, head))
+    if where != "top.sv":
+        (tmp_path / where).write_text(closes)
+    before, after = (closes, empty) if empties else (empty, closes)
+    if not empties:
+        _replace(tmp_path, where, closes, empty)
+    run_build(tmp_path)
+    assert len(_fb_view(tmp_path)[1]) == (2 if empties else 0)
+    _replace(tmp_path, where, before, after)
+    _update(tmp_path)
+    incremental = (_signature(_graph(tmp_path)), _fb_view(tmp_path), _clock_summary(tmp_path))
+    report = run_build(tmp_path)
+    instances, warnings = _fb_view(tmp_path)
+    assert incremental == (
+        _signature(_graph(tmp_path)),
+        (instances, warnings),
+        _clock_summary(tmp_path),
+    )
+    assert report.parse_error_count == 0
+    assert instances == ["top.u"]
+    assert len([w for w in warnings if "closes a design unit" in w]) == (not empties)
+    assert len(warnings) == (0 if empties else 2)
+
+
 # -- #447: a non-ANSI `output reg` port ---------------------------------------
 
 _NA = "nonansi_ports"
@@ -7748,6 +7897,144 @@ def test_incremental_matches_full_nonansi_redeclaration(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
     (entry,) = json.loads(incremental[1] or "{}")["cdc_suspects"]
     assert entry["synchronizer"]["kind"] == kind
+
+
+# -- #444: a non-ANSI port follows the branch a define-less compile selects ---
+
+_PB_LIST = "module sync(\n`{0} FPGA\n"
+_PB_BODY = "en;\n`{0} FPGA\n"
+
+
+def _pb_swap_list(p: Path) -> None:
+    _replace(p, "sync.v", _PB_LIST.format("ifdef"), _PB_LIST.format("ifndef"))
+
+
+def _pb_swap_list_back(p: Path) -> None:
+    _replace(p, "sync.v", _PB_LIST.format("ifndef"), _PB_LIST.format("ifdef"))
+
+
+def _pb_swap_body(p: Path) -> None:
+    _replace(p, "sync.v", _PB_BODY.format("ifndef"), _PB_BODY.format("ifdef"))
+
+
+def _pb_swap_body_back(p: Path) -> None:
+    _replace(p, "sync.v", _PB_BODY.format("ifdef"), _PB_BODY.format("ifndef"))
+
+
+def _pb_view(root: Path) -> tuple[list[str], str, list[str]]:
+    """sync's ports by index, q's direction, and the edges between top.x and
+    the instance (in another, clean, file)."""
+    graph = _graph(root)
+    ports = {
+        d["attrs"]["index"]: d
+        for _, d in graph.nodes(data=True)
+        if d["kind"].value == "port" and d["file"] == "sync.v"
+    }
+    names = [ports[i]["name"] for i in range(5)]
+    (q,) = (d for d in ports.values() if d["name"] == "q")
+    x = "top.v::signal:top.x"
+    kinds = [
+        d["kind"].value for u, v, d in graph.edges(data=True) if x in (u, v) and "u_sync" in u + v
+    ]
+    return names, q["attrs"]["direction"], kinds
+
+
+_PB_OTHER = ["clk_b", "clk_a", "q", "d", "en"]
+_PB_SELECTED = ["clk_a", "clk_b", "d", "q", "en"]
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view"),
+    [
+        (None, _pb_swap_list, (_PB_OTHER, "output", ["reads"])),
+        (_pb_swap_list, _pb_swap_list_back, (_PB_SELECTED, "output", ["drives"])),
+        (None, _pb_swap_body, (_PB_SELECTED, "input", ["reads"])),
+        (_pb_swap_body, _pb_swap_body_back, (_PB_SELECTED, "output", ["drives"])),
+    ],
+    ids=["swap-list", "swap-list-back", "swap-body", "swap-body-back"],
+)
+def test_incremental_matches_full_nonansi_port_branches(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[list[str], str, list[str]],
+) -> None:
+    """#444: update == build (graph, clock summary) when the branches of a
+    port list, or of a port's body declaration, trade places: the positional
+    connections of the clean top.v follow the selected one."""
+    for f in (fixtures_dir / "nonansi_branches" / "order").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _pb_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #435: ids of same-named declarations on one line come from the source -----
+
+
+def _nc_header_lines(p: Path) -> None:
+    f = p / "defs.svh"
+    f.write_text("// one\n// two\n" + f.read_text())
+
+
+def _nc_macro_rows(p: Path) -> None:
+    _replace(p, "cdc.svh", "`define LEAF(I) leaf", "`define LEAF(I) \\\n  leaf")
+
+
+def _nc_macro_longer(p: Path) -> None:
+    _replace(p, "cdc.svh", ".ca(ca)", ".ca((ca))")
+
+
+def _nc_move_line(p: Path) -> None:
+    _replace(p, "cdc.sv", "  `LEAF(3)", "\n    `LEAF(3)")
+
+
+_NC_U = ["top.u", "top.u@10", "top.u@10:126"]
+_NC_W = ["top.w", "top.w@11", "top.w@11:21"]
+
+
+@pytest.mark.parametrize(
+    ("edit", "ids"),
+    [
+        (_nc_header_lines, [*_NC_U, *_NC_W]),
+        (_nc_macro_rows, [*_NC_U, *_NC_W]),
+        (_nc_macro_longer, [*_NC_U, *_NC_W]),
+        (_nc_move_line, [*_NC_U, "top.w", "top.w@12", "top.w@12:23"]),
+    ],
+    ids=["header-lines", "macro-rows", "macro-longer", "own-line"],
+)
+def test_incremental_matches_full_source_column_ids(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], ids: list[str]
+) -> None:
+    """#435: update == build (graph, clock summary) after an edit of an
+    included header, which renames no node of the includer; an edit of the
+    includer itself moves its ids as a build does."""
+    for name in ("cdc.sv", "cdc.svh", "cdc.sdc", "defs.svh"):
+        shutil.copy(fixtures_dir / "node_id_column" / name, tmp_path / name)
+    source = (tmp_path / "cdc.sv").read_text().split("\n", 2)
+    # Same line count: the ids are the fixture's.
+    (tmp_path / "cdc.sv").write_text("\n".join(['`include "defs.svh"', *source[1:]]))
+
+    def instances() -> list[str]:
+        found = [n for n, d in _graph(tmp_path).nodes(data=True) if d["kind"].value == "instance"]
+        return sorted(n.removeprefix("cdc.sv::instance:") for n in found)
+
+    run_build(tmp_path)
+    assert instances() == [*_NC_U, *_NC_W]
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert instances() == ids
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert json.loads(incremental[1] or "{}")["cdc_suspects"]
 
 
 # -- #443: in discovery order, a header is parsed in its includer ---------------
