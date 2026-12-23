@@ -11,6 +11,24 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An SDC path to a generate-scope instance next to a same-named instance
+  array matched no net (#394).** With `leaf u [2:0] (...)` and `if (1)
+  begin : g leaf u (...); end` in one module, `set_false_path -to
+  [get_pins g.u/q_reg/D]` (also `g/u/q_reg/D`, the flattened
+  `g_u/q_reg/D`, `[get_cells g.u]`, `[get_cells g.u/q_reg]`, `-through
+  [get_nets g.u/a_q]`) warned `matches no net; it waives nothing` and
+  `g.u` stayed listed; `{u[*]/q_reg/D}` matched no net too, and
+  `set_case_analysis 0 [get_nets g.u/sel]` tied the select in every copy,
+  hiding the array's crossings. Pass 2 bound the objects through `g.u`,
+  but the per-instance expansion (#279) read the chain by its names, and
+  `u` names the array as well, so the module was not expanded. It now
+  also reads a bound object's chain by its instance ids (`SdcPaths.chains`,
+  both builders), so each object names `g.u`'s copy alone, for false
+  paths, case analysis and clocks, in the CDC and RDC views; nested
+  scopes (`g.h.u`), `m/g.u`, `g1.u` / `g2.u` with no other instance and
+  VHDL generate labels (#352) too. `u[1]`, a named loop's `g[0].u` and
+  plain paths are unchanged. NetworkX and SQL; no schema change.
+
 - **The `query cdc` / `query rdc` hint called a net, pin or register
   object's flattened readings "instance paths" (#396).** With `u_x/y_z`
   and `u_x_y/z` in the design, `set_false_path -through [get_nets

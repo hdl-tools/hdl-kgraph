@@ -588,6 +588,14 @@ _FIXTURE_SETS = [
     ["sdc_net_elements/case.sv", "sdc_net_paths/case.sdc"],
     ["sdc_net_elements/clock.sv", "sdc_net_paths/clock.sdc"],
     ["sdc_net_elements/rdc.sv", "sdc_net_paths/rdc.sdc"],
+    # #394: g.u (and g/u, g_u) beside an instance array u: the generate copy
+    # alone (false path pin / cell, VHDL, case analysis, clock; CDC and RDC).
+    ["sdc_generate_scope/shadow.sv", "sdc_generate_scope/shadow.sdc"],
+    ["sdc_generate_scope/shadow.sv", "sdc_generate_scope/cells.sdc"],
+    ["sdc_generate_scope/shadow.vhd", "sdc_generate_scope/vhd.sdc"],
+    ["sdc_generate_scope/case.sv", "sdc_generate_scope/case.sdc"],
+    ["sdc_generate_scope/clock.sv", "sdc_generate_scope/clock.sdc"],
+    ["sdc_generate_scope/rdc.sv", "sdc_generate_scope/rdc.sdc"],
 ]
 
 

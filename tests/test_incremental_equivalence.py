@@ -5938,3 +5938,62 @@ def test_incremental_matches_full_net_paths(
     assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
     assert sorted(end(e) for e in payload["cdc_suspects"]) == listed
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #394: a generate-scope instance beside a same-named instance array -------
+
+
+def _edit_generate_scope_rename_block(p: Path) -> None:
+    # Renaming the block g -> h makes g.u/q_reg/D name nothing.
+    _replace(p, "shadow.sv", "begin : g", "begin : h")
+
+
+def _edit_generate_scope_drop_array(p: Path) -> None:
+    # Without the array, g.u is leaf's only instance.
+    _replace(p, "shadow.sv", "  leaf u [2:0] (.ca(ca), .cb(cb), .d(d[2:0]), .q(q[2:0]));\n", "")
+
+
+def _edit_generate_scope_retarget(p: Path) -> None:
+    # The SDC alone changes (the HDL is clean): g.u -> every array element.
+    _replace(p, "c.sdc", "g.u/q_reg/D", "{u[*]/q_reg/D}")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "listed", "said"),
+    [
+        (_edit_generate_scope_rename_block, [], ["leaf"], ["g.u/q_reg/D"]),
+        (_edit_generate_scope_drop_array, ["leaf"], [], []),
+        (_edit_generate_scope_retarget, ["leaf@top.u"], ["leaf@top.u"], []),
+        (_edit_unrelated, ["leaf@top.u"], ["leaf@top.u"], []),
+    ],
+    ids=["rename-block", "drop-array", "retarget", "unrelated"],
+)
+def test_incremental_matches_full_generate_scope(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    listed: list[str],
+    said: list[str],
+) -> None:
+    """#394: update == build for g.u/q_reg/D beside the instance array u
+    when an edit renames the block, drops the array, or retargets the SDC
+    alone."""
+    src = fixtures_dir / "sdc_generate_scope"
+    shutil.copy(src / "shadow.sv", tmp_path / "shadow.sv")
+    shutil.copy(src / "shadow.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
+    assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said

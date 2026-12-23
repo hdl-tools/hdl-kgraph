@@ -1234,6 +1234,13 @@ class SdcPaths:
     #: clock object bound through an instance chain (#387,
     #: :func:`via_elements`), read by :func:`element_splits`.
     elements: tuple[ElementSelect, ...] = ()
+    #: ``(target, query, chain)`` of each object pass 2 bound through an
+    #: instance chain (#394, :func:`id_chain`): *chain* the instance ids it
+    #: names, outermost first (a net's ``via``; an instance object's ``via``
+    #: and the instance itself). Read by id, so an instance its names alone
+    #: do not tell apart (``g.u`` beside an instance array ``u``) is still
+    #: expanded for.
+    chains: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
 
 def sdc_expansion_roots(
@@ -1268,6 +1275,19 @@ def sdc_expansion_roots(
                 found |= chains.expansion_roots(target, path, unit)
         else:
             found |= chains.expansion_roots(target, path)
+        if ctx is not None and target in ctx.owner:
+            found = {r for r in found if r not in ctx.paths or r in ctx.real}
+        roots |= found
+    # An object bound through an instance chain (#394) names the copies whose
+    # chain ends with those instances (:meth:`SdcObjects.roots`), not every
+    # instance of the same names: tell those apart too.
+    for target, query, ids in sorted(set(sdc.chains)):
+        found = set()
+        if query == INSTANCE_QUERY:
+            for unit in hierarchy.targets([target]).get(target, []):
+                found |= chains.expansion_roots(target, list(ids), unit, by_id=True)
+        else:
+            found |= chains.expansion_roots(target, list(ids), by_id=True)
         if ctx is not None and target in ctx.owner:
             found = {r for r in found if r not in ctx.paths or r in ctx.real}
         roots |= found
@@ -2386,22 +2406,32 @@ class _SdcChains:
         names = [self._name_of(inst) for inst in chain[len(chain) - len(path) :]]
         return all(map(fnmatch.fnmatchcase, names, path))
 
+    def _ends(self, chain: InstancePath, path: list[str], by_id: bool) -> bool:
+        """*chain* ends with the instance ids *path* (*by_id*, #394) or like
+        the names *path* (:meth:`_named`)."""
+        return _ends_with(chain, tuple(path)) if by_id else self._named(chain, path)
+
     def _tops_of(self, chain: InstancePath, unit: str) -> frozenset[str]:
         tops = self._lookup()[1]
         return tops.of_instance(chain[0]) if chain else tops.of_unit(unit)
 
-    def _split(self, chains: list[InstancePath], path: list[str], unit: str) -> bool:
-        """Some of *chains* match *path* and some do not, in one elaboration."""
+    def _split(
+        self, chains: list[InstancePath], path: list[str], unit: str, by_id: bool = False
+    ) -> bool:
+        """Some of *chains* match *path* and some do not, in one elaboration
+        (*path* the instance ids a chain ends with when *by_id*, #394)."""
         hit: frozenset[str] = frozenset()
         miss: frozenset[str] = frozenset()
         for insts in chains:
-            if self._named(insts, path):
+            if self._ends(insts, path, by_id):
                 hit |= self._tops_of(insts, unit)
             else:
                 miss |= self._tops_of(insts, unit)
         return bool(hit & miss)
 
-    def expansion_roots(self, target: str, path: list[str], unit: str = "") -> set[str]:
+    def expansion_roots(
+        self, target: str, path: list[str], unit: str = "", by_id: bool = False
+    ) -> set[str]:
         """The modules to analyse per instance path so that the copies of
         the unexpanded net *target* tell the instances *path* names from
         those it does not (#279); empty when the object is not ambiguous.
@@ -2413,21 +2443,23 @@ class _SdcChains:
         :meth:`SdcObjects.roots` could not apply it. Each named chain is
         expanded from the deepest instance whose chain, as a copy, is no
         longer split (the chain's first instance at worst), so a module
-        instantiated twice under a unique parent is expanded alone.
+        instantiated twice under a unique parent is expanded alone. With
+        *by_id*, *path* is the instance ids a chain ends with (#394), not
+        their names.
         """
         h, tops = self._lookup()
         unit = unit or tops.unit_of_instance(target)
         outside: list[InstancePath] = [(inst,) for inst in h.instances_of([unit]).get(unit, [])]
         chains = self._chains(outside, path) if outside else None
-        if not chains or not self._split(chains, path, unit):
+        if not chains or not self._split(chains, path, unit, by_id):
             return set()
         starts: set[str] = set()
         for insts in chains:
-            if not self._named(insts, path):
+            if not self._ends(insts, path, by_id):
                 continue
             for j in range(len(insts) - 1, -1, -1):
                 above = self._chains([insts[j:]], path)
-                if above is not None and not self._split(above, path, unit):
+                if above is not None and not self._split(above, path, unit, by_id):
                     starts.add(insts[j])
                     break
         targets = h.targets(sorted(starts))
@@ -3007,18 +3039,18 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
     g = sdc_active(g, inactive)
     objects: list[tuple[str, str, str]] = []
     elements: list[ElementSelect] = []
+    chains: list[tuple[str, str, tuple[str, ...]]] = []
     for src, target, data in _edges(g, EdgeKind.CONSTRAINS):
         kind = g.nodes[target]["kind"]
         attrs = data["attrs"]
         if kind is NodeKind.INSTANCE:
             if is_false_path(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
                 elements += select_elements(cell_chain(target, attrs), attrs)  # #349
-                path = cell_object_path(
-                    str(attrs.get("pattern", "")),
-                    cell_object(target, attrs),
-                    lambda n: str(g.nodes[n]["name"]),
-                )
+                obj = cell_object(target, attrs)
+                pattern = str(attrs.get("pattern", ""))
+                path = cell_object_path(pattern, obj, lambda n: str(g.nodes[n]["name"]))
                 objects.append((target, INSTANCE_QUERY, path))  # #329, #343
+                chains += cell_id_chain(pattern, path, obj)  # #394
             continue
         if kind not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
@@ -3031,6 +3063,7 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
                 str(attrs.get("query", "")),
             )  # #350, #373
             objects.append((target, str(attrs.get("query", "")), pattern))
+            chains += id_chain(target, str(attrs.get("query", "")), register_via(attrs))
     black_box = graph_black_box_nets(g)
     objects.extend(
         (net, BLACK_BOX_QUERY, pattern)
@@ -3042,7 +3075,7 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
         (net, BLACK_BOX_QUERY, pattern)
         for _tc, pattern, net in graph_black_box_constraint_objects(g, black_box)
     )
-    return sdc_paths(objects, lambda n: str(g.nodes[n]["name"]), elements)
+    return sdc_paths(objects, lambda n: str(g.nodes[n]["name"]), elements, chains)
 
 
 def via_elements(attrs: Mapping[str, Any]) -> list[ElementSelect]:
@@ -3078,12 +3111,37 @@ def sdc_paths(
     objects: Iterable[tuple[str, str, str]],
     name_of: Callable[[str], str],
     elements: Iterable[ElementSelect] = (),
+    chains: Iterable[tuple[str, str, tuple[str, ...]]] = (),
 ) -> SdcPaths | None:
-    """The :class:`SdcPaths` of *objects* that have an instance path, and
-    of the *elements* named (#349), or ``None``."""
+    """The :class:`SdcPaths` of *objects* that have an instance path, of
+    the *elements* named (#349) and of the instance id *chains* (#394), or
+    ``None``."""
     kept = tuple(sorted({obj for obj in objects if object_path(obj[1], obj[2])}))
     named = tuple(sorted(set(elements)))
-    return SdcPaths(kept, name_of, named) if kept or named else None
+    by_id = tuple(sorted(set(chains)))
+    return SdcPaths(kept, name_of, named, by_id) if kept or named or by_id else None
+
+
+def id_chain(target: str, query: str, via: Iterable[str]) -> list[tuple[str, str, tuple[str, ...]]]:
+    """The :attr:`SdcPaths.chains` entry of a net object pass 2 bound
+    through the instance chain *via* (#394, :func:`register_via`): its
+    instance ids, an element's keyed id read as its instance (#349,
+    :func:`element_splits` splits those); none for an object read by name."""
+    ids = tuple(step_id(inst) for inst in via)
+    return [(target, query, ids)] if ids else []
+
+
+def cell_id_chain(
+    pattern: str, path: str, obj: CellObject
+) -> list[tuple[str, str, tuple[str, ...]]]:
+    """The :attr:`SdcPaths.chains` entry of a ``set_false_path`` instance
+    object *obj* (#394): its ``via`` and instance ids; none for a plain
+    leaf name read by name (no ``via``, *path* is *pattern*:
+    :func:`cell_object_path`)."""
+    target, via, _part = obj
+    if path == pattern and not via:
+        return []
+    return id_chain(step_id(target), INSTANCE_QUERY, (*via, target))
 
 
 def _clock_objects(g: nx.MultiDiGraph) -> list[tuple[str, str, str]]:
