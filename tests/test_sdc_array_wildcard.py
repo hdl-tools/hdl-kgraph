@@ -71,7 +71,7 @@ def _waived(payload: dict[str, Any]) -> list[str]:
         # and u_gother stays listed.
         (
             "set_false_path -to [get_cells {gen_blk[*].u_sync}]\n",
-            ["gsync@top.u_sync"],
+            ["gsync@top.gen_blk[*].u_sync"],  # top.u_sync before #393
             ["gsync@top.u_gother", "sync"],
         ),
         # Unchanged boundary rows.
@@ -129,7 +129,8 @@ def test_wildcard_select_expands_shared_module(
 
 def test_wildcard_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     payload, warnings = _built(tmp_path, fixtures_dir, "", "wildcard.sdc")
-    assert _waived(payload) == ["gsync@top.u_sync", "sync@top.u_arr"]
+    # gen_blk's copy reads its loop for every iteration (#393; top.u_sync before).
+    assert _waived(payload) == ["gsync@top.gen_blk[*].u_sync", "sync@top.u_arr"]
     assert _listed(payload) == ["gsync@top.u_gother", "sync@top.u_other"]
     assert payload.get("unmatched_names", []) == []
     assert warnings == []

@@ -16,7 +16,7 @@ import enum
 import heapq
 import json
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 import networkx as nx
@@ -118,6 +118,7 @@ def shape_reset_groups(
     groups: Iterable[clocks.ResetGroup],
     qual_of: Callable[[str], str],
     name_of: Callable[[str], str],
+    labels: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """The ``reset-tree`` payload: one entry per reset net (#201).
 
@@ -140,7 +141,7 @@ def shape_reset_groups(
                 "min_confidence": g.min_confidence,
                 "collapsed": g.collapsed,
             },
-            _instance_of(g.root_id or g.reset_id, qual_of, name_of),
+            _instance_of(g.root_id or g.reset_id, qual_of, name_of, labels),
         )
         for g in groups
     )
@@ -153,10 +154,12 @@ def shape_reset_groups(
 def reset_summary(graph: nx.MultiDiGraph) -> list[dict[str, Any]]:
     """The ``reset-tree`` payload from a materialised graph; SQL twin
     ``storage.summaries.reset_summary_sql``."""
+    view = clocks.reset_view(graph)
     return shape_reset_groups(
-        clocks.reset_tree(graph),
+        clocks.reset_tree(graph, view),
         lambda n: _node_label(graph, n),
         lambda n: _node_name(graph, n),
+        clocks.path_labels(view),
     )
 
 
@@ -871,7 +874,7 @@ def clock_summary(
                 "collapsed": d.collapsed,
                 "gated": shape_gated(d, name_of, qual_of),
             },
-            _instance_of(d.root_id or d.clock_id, qual_of, name_of),
+            _instance_of(d.root_id or d.clock_id, qual_of, name_of, clocks.path_labels(view)),
             domain_evidence(d, copies),
         )
         for d in domain_objs
@@ -970,11 +973,15 @@ def domain_evidence(d: clocks.ClockDomain, copies: dict[str, frozenset[str]]) ->
 
 
 def _instance_of(
-    root_id: str, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+    root_id: str,
+    qual_of: Callable[[str], str],
+    name_of: Callable[[str], str],
+    labels: Mapping[str, str] | None = None,
 ) -> str | None:
-    """The instance path of a per-instance domain root (#180), else ``None``."""
+    """The instance path of a per-instance domain root (#180), else ``None``;
+    *labels* as :func:`hdl_kgraph.graph.clocks.context_label` reads them (#393)."""
     path = clocks.ctx_path(root_id)
-    return None if path is None else clocks.context_label(path, qual_of, name_of)
+    return None if path is None else clocks.context_label(path, qual_of, name_of, labels)
 
 
 def assemble_clock_payload(

@@ -9,6 +9,42 @@ the major version, and schema changes ship with a migration.
 
 ## [Unreleased]
 
+### Changed
+
+- **`clock_domains` instance paths name each copy's generate scope
+  (#393); a payload label change.** An instance inside an `if` / `case`
+  generate block or an unnamed generate loop was labelled by its
+  qualified name alone, so `g1.u` and `g2.u` both read `top.u` in
+  `instances` (a waived copy and a listed one looked the same, and
+  where every listed copy read alike the entry fell back to
+  `instances: ["leaf"]`), and an unnamed loop's copies read `top.u`.
+  Each instance path step now reads with its generate blocks:
+  `top.g1.u`, `top.g.u` (beside an array `u`, which stays `top.u`),
+  `top.g[*].u` for a loop's copy standing for every iteration, and an
+  unnamed block by its IEEE 1800 §27.6 name (`top.genblk1[*].u`,
+  `top.genblk2.u`; pass 1 records it as the new optional INSTANCE attr
+  `implicit_blocks`). An element an SDC object names through an unnamed
+  block reads that name too. VHDL generate labels read the same way.
+  Where two distinct paths would still read alike, the steps they first
+  differ at are told apart as node ids are: by source line (the two sides
+  of an `` `ifdef ``: `top.u`, `top.u@12`), or by file name and line for
+  two definitions of one module (`u_core@sram_model.sv:24`). This applies to `instances`,
+  `instance_contexts`, `launcher_instances`, the domain and reset-tree
+  `instances` and the `query cdc` / `query rdc` text, the same for
+  NetworkX and SQL. Named-loop element labels (`top.g[0].u`) and array
+  element labels (`top.u[1]`) are unchanged, and what is waived, listed
+  and counted is unchanged: only labels, and with them which uses fill
+  the 4 listed `instances` slots. Domain names (`u.ca`) are unchanged.
+  No schema bump: an IR from before this change reads an unnamed block
+  as `genblk`, kept apart by line where needed; rebuild once for the
+  §27.6 names. On the SoC every count and every payload with the labels
+  left out is byte-identical to before; 25 / 19 of 83 label lists change
+  without the SDC (no defines / `-D SYNTHESIS`), 35 / 25 of 133 with it;
+  320 copies that shared 120 labels in the per-instance analysis (6 in 3
+  with `-D SYNTHESIS`) now share none; the clock-domains row costs +168 /
+  +92 graph tokens without the SDC and +204 / +106 with it (grep 22 160;
+  see [benchmarks](docs/scale/benchmarks.md)).
+
 ### Fixed
 
 - **`set_case_analysis` / `create_clock` on a register's output pin matched

@@ -213,7 +213,7 @@ def test_case_analysis_generate_scope(tmp_path: Path, fixtures_dir: Path) -> Non
     assert len(vias) == 1 and vias[0]
     payload, warnings, _g = _build(tmp_path / "u", fixtures_dir, "case_gen.sv", u)
     assert warnings == []
-    assert _listed(payload) == ["cleaf@top.u[top.cc -> top.cd]"]
+    assert _listed(payload) == ["cleaf@top.g.u[top.cc -> top.cd]"]  # top.u before #393
     payload, warnings, _g = _build(tmp_path / "both", fixtures_dir, "case_gen.sv", g + u)
     assert (warnings, _listed(payload)) == ([], [])
 
@@ -340,7 +340,8 @@ def test_false_path_register_pins_unchanged(tmp_path: Path, fixtures_dir: Path) 
         (
             "clock_gen.sv",
             "clock_gen.sdc",
-            ["dleaf@top.u[dleaf.div -> top.cd]"],
+            # g.u reads its scope (#393; top.u before).
+            ["dleaf@top.g.u[dleaf.div -> top.cd]"],
             ["dleaf@top.u[dleaf.div -> top.cb]"],
         ),
         (

@@ -696,11 +696,118 @@ def step_id(step: str) -> str:
     return step.split(ELEM_SEP, 1)[0]
 
 
-def step_name(step: str, name_of: Callable[[str], str]) -> str:
+def step_name(
+    step: str, name_of: Callable[[str], str], labels: Mapping[str, str] | None = None
+) -> str:
     """How an instance path step reads: its instance's name, or the label of
-    the element it stands for (``u_arr[1]``, ``gen_blk[others].u_sync``)."""
+    the element it stands for (``u_arr[1]``, ``gen_blk[others].u_sync``).
+    With *labels* (:attr:`InstanceContexts.labels`, #393), a whole instance
+    in a generate block reads with its blocks (``g1.u``, ``g[*].u``)."""
+    held = labels.get(step) if labels else None
+    if held is not None:
+        return held
     parts = step.split(ELEM_SEP, 2)
     return parts[2] if len(parts) == 3 else name_of(step)
+
+
+def generate_scope_names(generate: object, implicit: object = None) -> list[str]:
+    """How the generate blocks of an INSTANCE's ``generate`` attr read in an
+    instance path step (#393), outermost first: a named block by its label,
+    an unnamed one by its IEEE 1800 §27.6 name (the ``implicit_blocks``
+    attr; plain ``genblk`` in an IR from before #393), and a loop's block
+    with ``[*]`` (the step stands for every iteration; an iteration an SDC
+    object names has its own element step, ``g[0]``)."""
+    scopes = [str(s) for s in generate] if isinstance(generate, list | tuple) else []
+    names = [str(s) for s in implicit] if isinstance(implicit, list | tuple) else []
+    out: list[str] = []
+    for at, scope in enumerate(scopes):
+        label = scope.removesuffix("[]") or (names[at] if at < len(names) else "") or "genblk"
+        out.append(label + ("[*]" if scope.endswith("[]") else ""))
+    return out
+
+
+#: ``(name, qualified name, file, line, generate block names)`` of an
+#: instance, for :func:`step_labels` (#393).
+StepInfo = tuple[str, str, str, int, tuple[str, ...]]
+
+#: Rounds of :func:`step_labels`' guard; each tells one more step apart.
+_MAX_LABEL_ROUNDS = 8
+
+
+def step_labels(paths: Iterable[InstancePath], infos: Mapping[str, StepInfo]) -> dict[str, str]:
+    """How each step of *paths* reads where that differs from its
+    instance's name (#393): a whole instance with its generate blocks
+    (``g1.u``, ``genblk1[*].u``, from *infos*). Where two distinct paths
+    would still read alike, the steps they first differ at are told apart
+    as node ids are: each but the first (by line, then file) appends
+    ``@<line>``, or ``@<file name>:<line>`` when it is in another file than
+    the first: the two sides of an `` `ifdef `` (``u``, ``u@12``), or two
+    definitions of one module (``u_core``, ``u_core@b.sv:24``). An element
+    step (#349) keeps its label unless told apart that way. Shared by both
+    builders; empty when *infos* is."""
+    if not infos:
+        return {}
+    out: dict[str, str] = {}
+    for inst, (name, _qual, _file, _line, scopes) in infos.items():
+        if scopes:
+            out[inst] = ".".join([*scopes, name])
+
+    def shown(step: str) -> str:
+        held = out.get(step)
+        if held is not None:
+            return held
+        parts = step.split(ELEM_SEP, 2)
+        if len(parts) == 3:
+            return parts[2]
+        info = infos.get(step)
+        return info[0] if info is not None else step
+
+    def head(step: str) -> str:
+        info = infos.get(step_id(step))
+        if info is None:
+            return ""
+        name, qual = info[0], info[1]
+        return qual[: -len(name)] if qual.endswith(name) else f"{qual}."
+
+    unique = sorted(set(paths))
+    told: set[str] = set()  # the steps given a suffix (each gets one)
+    for _round in range(_MAX_LABEL_ROUNDS):
+        groups: dict[tuple[str, ...], list[InstancePath]] = defaultdict(list)
+        for path in unique:
+            key = (head(path[0]), *(shown(step) for step in path))
+            groups[key].append(path)
+        clashes = [group for group in groups.values() if len(group) > 1]
+        if not clashes:
+            break
+        for group in clashes:
+            at = next(i for i in range(len(group[0])) if len({p[i] for p in group}) > 1)
+            steps = sorted(
+                {p[at] for p in group},
+                key=lambda st: (infos.get(step_id(st), ("", "", "", 0, ()))[3], step_id(st), st),
+            )
+            first = infos.get(step_id(steps[0]))
+            for step in steps[1:]:
+                if step in told:
+                    continue  # already told apart (by another clash this round)
+                told.add(step)
+                info = infos.get(step_id(step))
+                if info is None or first is None:
+                    out[step] = f"{shown(step)}@{step_id(step)}"
+                    continue
+                where = str(info[3])
+                if info[2] != first[2] or info[3] == first[3]:
+                    where = f"{info[2].rsplit('/', 1)[-1]}:{info[3]}"
+                out[step] = f"{shown(step)}@{where}"
+    return {step: label for step, label in out.items() if label != shown_name(step, infos)}
+
+
+def shown_name(step: str, infos: Mapping[str, StepInfo]) -> str:
+    """How *step* reads with no label (:func:`step_name` without labels)."""
+    parts = step.split(ELEM_SEP, 2)
+    if len(parts) == 3:
+        return parts[2]
+    info = infos.get(step)
+    return info[0] if info is not None else step
 
 
 def _key_has(key: str, step_key: str) -> bool:
@@ -746,25 +853,44 @@ def ctx_path(node_id: str) -> InstancePath | None:
     return tuple(node_id[1:].split(CTX_SEP, 1)[0].split(PATH_SEP))
 
 
-def _step_qual(step: str, qual_of: Callable[[str], str], name_of: Callable[[str], str]) -> str:
+def _step_qual(
+    step: str,
+    qual_of: Callable[[str], str],
+    name_of: Callable[[str], str],
+    labels: Mapping[str, str] | None = None,
+) -> str:
     """The qualified name of an instance path's first step: an element step
-    (#349) reads its label in place of the instance's name."""
+    (#349), or an instance with a label in *labels* (#393), reads its label
+    in place of the instance's name."""
     inst = step_id(step)
     qual = qual_of(inst)
-    if inst == step:
+    if inst == step and not (labels and step in labels):
         return qual
     name = name_of(inst)
     head = qual[: -len(name)] if qual.endswith(name) else f"{qual}."
-    return head + step_name(step, name_of)
+    return head + step_name(step, name_of, labels)
 
 
 def context_label(
-    path: InstancePath, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+    path: InstancePath,
+    qual_of: Callable[[str], str],
+    name_of: Callable[[str], str],
+    labels: Mapping[str, str] | None = None,
 ) -> str:
-    """``async_axi_fifo.u_fwd.u_sync``: the first instance qualified, the rest by name."""
+    """``async_axi_fifo.u_fwd.u_sync``: the first instance qualified, the rest
+    by name. With *labels* (:attr:`InstanceContexts.labels`, #393) each step
+    in a generate block reads with its blocks: ``top.g1.u``."""
     return ".".join(
-        [_step_qual(path[0], qual_of, name_of), *(step_name(i, name_of) for i in path[1:])]
+        [
+            _step_qual(path[0], qual_of, name_of, labels),
+            *(step_name(i, name_of, labels) for i in path[1:]),
+        ]
     )
+
+
+def path_labels(view: AliasView) -> Mapping[str, str]:
+    """The step labels (#393) of *view*'s instance contexts, empty when none."""
+    return view.contexts.labels if view.contexts is not None else {}
 
 
 def display_name(node_id: str, name_of: Callable[[str], str]) -> str:
@@ -805,6 +931,9 @@ class Hierarchy(Protocol):
     #: the INSTANCE ids declared in a generate block of their unit (a
     #: non-empty ``generate`` attr, #401)
     def scoped(self, ids: Iterable[str]) -> set[str]: ...
+    #: ``(name, qualified name, file, line, generate block names)`` of the
+    #: INSTANCE ids (:func:`generate_scope_names`, #393)
+    def step_infos(self, ids: Iterable[str]) -> dict[str, StepInfo]: ...
 
 
 class GraphHierarchy:
@@ -863,6 +992,23 @@ class GraphHierarchy:
     def scoped(self, ids: Iterable[str]) -> set[str]:
         return {n for n in ids if n in self._g and self._g.nodes[n]["attrs"].get("generate")}
 
+    def step_infos(self, ids: Iterable[str]) -> dict[str, StepInfo]:
+        out: dict[str, StepInfo] = {}
+        for n in ids:
+            if n not in self._g:
+                continue
+            data = self._g.nodes[n]
+            attrs = data["attrs"]
+            name = str(data.get("name") or n)
+            out[n] = (
+                name,
+                str(data.get("qualified_name") or name),
+                str(data.get("file") or ""),
+                int(data["line_span"][0]),
+                tuple(generate_scope_names(attrs.get("generate"), attrs.get("implicit_blocks"))),
+            )
+        return out
+
 
 @dataclass
 class InstanceContexts:
@@ -888,6 +1034,9 @@ class InstanceContexts:
     #: instance -> the element steps it is split into (#349,
     #: :func:`element_splits`), for the instances some path passes.
     elements: dict[str, list[str]] = field(default_factory=dict)
+    #: path step -> how it reads where that is not its instance's name
+    #: (:func:`step_labels`, #393), for the steps of the paths.
+    labels: dict[str, str] = field(default_factory=dict)
 
     def steps(self, inst: str) -> list[str]:
         """The steps the instance *inst* takes in an instance path: itself,
@@ -1115,6 +1264,8 @@ def _expand_roots(
         for p in module_paths
     }
     used = {step for module_paths in paths.values() for p in module_paths for step in p}
+    every = [p for module_paths in paths.values() for p in module_paths]
+    labels = step_labels(every, hierarchy.step_infos(sorted({step_id(s) for s in used})))
     return InstanceContexts(
         owner=owner,
         paths={m: sorted(p) for m, p in paths.items()},
@@ -1122,6 +1273,7 @@ def _expand_roots(
         real=real,
         path_conf=path_conf,
         elements={i: steps for i, steps in sorted(split.items()) if used.intersection(steps)},
+        labels=labels,
     )
 
 
@@ -1636,7 +1788,7 @@ def shape_instance_contexts(
     rows: list[dict[str, Any]] = []
     for module in ctx.roots[:MAX_CONTEXT_REPORT]:
         paths = ctx.paths.get(module, [])
-        labels = dict.fromkeys((context_label(p, qual_of, name_of) for p in paths), 0)
+        labels = dict.fromkeys((context_label(p, qual_of, name_of, ctx.labels) for p in paths), 0)
         rows.append(
             {
                 "module": qual_of(module),
@@ -1807,16 +1959,17 @@ class CrossingSites:
                 common += 1
             scope = dpath[:common]
         design = self._module_at.get(path[:depth])
-        below = [step_name(i, self._name_of) for i in path[depth:]]
+        labels = path_labels(self._view)
+        below = [step_name(i, self._name_of, labels) for i in path[depth:]]
         return {
-            "use": [design, [step_name(i, self._name_of) for i in path[:depth]], below],
+            "use": [design, [step_name(i, self._name_of, labels) for i in path[:depth]], below],
             "site": path[0],
-            "full": context_label(path, self._qual_of, self._name_of),
+            "full": context_label(path, self._qual_of, self._name_of, labels),
             "design": ".".join(
                 [
                     self._qual_of(design)
                     if design is not None
-                    else step_name(path[0], self._name_of),
+                    else step_name(path[0], self._name_of, labels),
                     *below,
                 ]
             ),
@@ -8108,9 +8261,11 @@ def cdc_report(
         data = g.nodes.get(node_id) or {}
         return str(data.get("qualified_name") or data.get("name") or node_id)
 
+    labels = path_labels(view)
+
     def instance(node_id: str) -> str | None:
         path = ctx_path(node_id)
-        return None if path is None else context_label(path, qual_of, name_of)
+        return None if path is None else context_label(path, qual_of, name_of, labels)
 
     from hdl_kgraph.graph import synchronizers
 

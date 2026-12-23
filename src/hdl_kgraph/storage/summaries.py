@@ -680,6 +680,26 @@ class _SqlHierarchy:
             )
         return out
 
+    def step_infos(self, ids: Iterable[str]) -> dict[str, clocks.StepInfo]:
+        out: dict[str, clocks.StepInfo] = {}
+        for chunk in _chunks(set(ids)):
+            placeholders = ", ".join("?" for _ in chunk)
+            for node, name, qual, file, line, generate, implicit in self._conn.execute(
+                f"SELECT id, name, qualified_name, file, line_start, "
+                f"json_extract(attrs, '$.generate'), json_extract(attrs, '$.implicit_blocks') "
+                f"FROM nodes WHERE id IN ({placeholders})",
+                chunk,
+            ):
+                shown = str(name or node)
+                out[node] = (
+                    shown,
+                    str(qual or shown),
+                    str(file or ""),
+                    int(line),
+                    tuple(clocks.generate_scope_names(_json(generate), _json(implicit))),
+                )
+        return out
+
 
 def _json(text: object) -> Any:
     """A JSON value an SQL ``json_extract`` read as text, or ``None``."""
@@ -835,9 +855,11 @@ def _clock_domains(
 
     copies = clocks.copy_members(view)
 
+    labels = clocks.path_labels(view)
+
     def instance(d: clocks.ClockDomain) -> str | None:
         path = clocks.ctx_path(d.root_id)
-        return None if path is None else clocks.context_label(path, names.qual, names.name)
+        return None if path is None else clocks.context_label(path, names.qual, names.name, labels)
 
     return summary.group_domains(
         (
@@ -967,7 +989,7 @@ def reset_summary_sql(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     groups = clocks.build_reset_groups(
         view, [(src, dst, conf, bool(flag)) for src, dst, conf, flag, _n in rows], names.name
     )
-    return summary.shape_reset_groups(groups, names.qual, names.name)
+    return summary.shape_reset_groups(groups, names.qual, names.name, clocks.path_labels(view))
 
 
 def reset_view_sql(
@@ -1803,9 +1825,11 @@ def _cdc_suspects(
     attrs = _node_attrs(conn, {base(sig) for sig, *_ in raw})
     names.prefetch({base(n) for _s, _d, root, _p, rroot, _c in raw for n in (root, rroot)})
 
+    labels = clocks.path_labels(view)
+
     def instance(node_id: str) -> str | None:
         path = clocks.ctx_path(node_id)
-        return None if path is None else clocks.context_label(path, names.qual, names.name)
+        return None if path is None else clocks.context_label(path, names.qual, names.name, labels)
 
     sites = clocks.CrossingSites(view, names.qual, names.name, tops)
     groups = clocks.same_clock_groups(same_clock or [])

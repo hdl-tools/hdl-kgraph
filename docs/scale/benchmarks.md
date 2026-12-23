@@ -3120,6 +3120,38 @@ Per task, median of 4 repetitions:
   `dft_scan_mode` are listed without the SDC and suppressed with it, as
   on main.
 
+  **Instance paths name each copy's generate scope (#393).** Same build
+  and benchmark, "main" 5ea412e (#403 merged), run again here. The SoC
+  has 48 instances in generate blocks (32 with `-D SYNTHESIS`), all in
+  named blocks (no unnamed `genblk<n>`); 43 (27) lie on a path of the
+  per-instance analysis. With the labels (`instances`,
+  `launcher_instances`, `instance_contexts` paths, `instances_truncated`)
+  left out, all four `clock_domains` payloads are identical to main's:
+  1 191 / 312 · 771 / 212 suspects / unsynchronized without the SDC,
+  463 / 288 · 295 / 196 with it; groups 253 / 115 · 193 / 89 and
+  133 / 111 · 97 / 84; `cdc_suppressed_count` 728 · 476 with the SDC;
+  `rdc_count` 15 · 15 (34 suppressed with the SDC); `unmatched_name_count`
+  3 · 3 with the SDC. Label lists that change: 25 · 19 of 83 without the
+  SDC, 35 · 25 of 133 with it, e.g. `tb_mbist_tap.u_mem` (two entries
+  that read the same) is now `tb_mbist_tap.g_cpu[*].u_mem` and
+  `tb_mbist_tap.g_core[*].u_mem`, `soc_top.u_mbist.u_stsync_core.u_sync`
+  is `soc_top.u_mbist.u_stsync_core.g_bit[*].u_sync`, and
+  `….u_npu.u_wmem` is `….u_npu.g_on.u_wmem`. Of the 1 649 paths of the
+  per-instance analysis (1 095 with `-D SYNTHESIS`), 320 shared 120 labels
+  on main (6 in 3): the generate copies, the `` `ifdef `` alternatives of
+  the cache and NPU SRAMs (`rv32i_dcache`'s four `u_data_sram` in
+  `gen_data_sram`, now `gen_data_sram[*].u_data_sram`, `…@296`, `…@305`,
+  `…@314`; `u_tag_sram`, `…@172`, …), and two definitions of the SRAM
+  model `sky130_sram_4kbyte_1rw1r_32x1024_8` in two files (`u_core`,
+  `u_core@sky130_sram_fi_tess.sv:24`; the one pair left with `-D
+  SYNTHESIS`); now no two share one (14 steps take a line suffix, 1 a
+  file and line). Clock-domains row: 19 664 · 18 741 graph tokens
+  without the SDC (main 19 496 · 18 649: +168 · +92), 30 767 · 29 607 with
+  it (main 30 563 · 29 501: +204 · +106); grep 22 160. `ext_irq`,
+  `timer_irq` and `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as on
+  main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

@@ -13,9 +13,8 @@ parent's own scope only.
 Now an instance in a generate block is named by its scope too (``g.u``,
 ``g/u``, ``g_u``, ``g[0].u``, #394), never by its name alone: ``u/...``
 names only an instance ``u`` declared directly in the parent's scope, and
-with none it names no net (warned). The ``clock_domains`` labels of the two
-copies both read ``top.u`` (#393), so the rows tell them apart by clocks
-(``diff.sv``) or by what else is waived.
+with none it names no net (warned). The ``clock_domains`` labels name each
+copy by its generate scope (``top.u``, ``top.g.u``, ``top.g[*].u``, #393).
 
 NetworkX == stored == SQL.
 """
@@ -38,8 +37,10 @@ from hdl_kgraph.storage.summaries import clock_summary_sql
 
 _DIR = "sdc_plain_generate_scope"
 
-#: One copy waived, one listed (both read ``top.u``, #393).
-_ONE = (["leaf@top.u"], ["leaf@top.u"])
+#: top.u waived, g.u listed (labelled by its scope since #393).
+_ONE = (["leaf@top.u"], ["leaf@top.g.u"])
+#: top.u waived, the loop's copy listed (every iteration: ``g[*]``, #393).
+_ONE_LOOP = (["leaf@top.u"], ["leaf@top.g[*].u"])
 #: Nothing waived: the one row standing for both copies stays listed.
 _NONE = ([], ["leaf"])
 
@@ -125,7 +126,8 @@ def test_plain_path_names_the_parent_scope(tmp_path: Path, fixtures_dir: Path, l
         fixtures_dir / _DIR / "plain.sv",
         f"set_false_path {line}\nset_false_path {scoped}\n",
     )
-    assert (_waived(payload), _listed(payload)) == (["leaf@leaf"], [])
+    # Both copies, each by its own label (#393; one "leaf" row before).
+    assert (_waived(payload), _listed(payload)) == (["leaf@top.g.u@top.u"], [])
     assert warnings == []
 
 
@@ -183,14 +185,15 @@ def test_only_generate_copies(tmp_path: Path, fixtures_dir: Path, design: str, l
     ("design", "line", "waived", "listed"),
     [
         # Unchanged: the scoped and flattened forms (#394).
-        ("blocks.sv", "-to [get_pins g1.u/q_reg/D]", ["leaf@top.u"], ["leaf@top.u"]),
-        ("blocks.sv", "-to [get_pins g2_u/q_reg/D]", ["leaf@top.u"], ["leaf@top.u"]),
+        # Labelled by scope since #393 (both read top.u before).
+        ("blocks.sv", "-to [get_pins g1.u/q_reg/D]", ["leaf@top.g1.u"], ["leaf@top.g2.u"]),
+        ("blocks.sv", "-to [get_pins g2_u/q_reg/D]", ["leaf@top.g2.u"], ["leaf@top.g1.u"]),
         ("loop.sv", "-to [get_pins {g[0].u/q_reg/D}]", ["leaf@top.g[0].u"], ["leaf@top.g[1].u"]),
         ("loop.sv", "-to [get_pins {g[*].u/q_reg/D}]", ["leaf"], []),
-        # A plain u beside a loop: top.u alone (the loop's copy, listed, also
-        # reads top.u, #393; test_loopmix_every_copy waives it too).
-        ("loopmix.sv", "-to [get_pins u/q_reg/D]", *_ONE),
-        ("loopmix.sv", "-to [get_cells u]", *_ONE),
+        # A plain u beside a loop: top.u alone (the loop's copy, listed,
+        # reads top.g[*].u, #393; test_loopmix_every_copy waives it too).
+        ("loopmix.sv", "-to [get_pins u/q_reg/D]", *_ONE_LOOP),
+        ("loopmix.sv", "-to [get_cells u]", *_ONE_LOOP),
     ],
 )
 def test_scoped_forms(
@@ -214,7 +217,9 @@ def test_loopmix_every_copy(tmp_path: Path, fixtures_dir: Path) -> None:
         "set_false_path -to [get_pins u/q_reg/D]\nset_false_path -to [get_pins {g[*].u/q_reg/D}]\n"
     )
     payload, warnings, _e = _build(tmp_path, fixtures_dir / _DIR / "loopmix.sv", sdc)
-    assert (_waived(payload), _listed(payload)) == (["leaf@leaf"], [])
+    # Both copies, each by its own label (#393; one "leaf" row before, as
+    # both read top.u).
+    assert (_waived(payload), _listed(payload)) == (["leaf@top.g[*].u@top.u"], [])
     assert warnings == []
 
 
@@ -222,17 +227,17 @@ def test_loopmix_every_copy(tmp_path: Path, fixtures_dir: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("design", "line", "scoped"),
+    ("design", "line", "scoped", "labels"),
     [
-        ("sub.sv", "-to [get_pins m/u/q_reg/D]", "-to [get_pins m/g/u/q_reg/D]"),
-        ("sub.sv", "-to [get_cells m/u]", "-to [get_cells m/g.u]"),
-        ("shadow.vhd", "-to [get_pins u/q_reg/D]", "-to [get_pins g.u/q_reg/D]"),
-        ("shadow.vhd", "-through [get_nets u/a_q]", "-through [get_nets g/u/a_q]"),
-        ("shadow.vhd", "-to [get_cells u]", "-to [get_cells g.u]"),
+        ("sub.sv", "-to [get_pins m/u/q_reg/D]", "-to [get_pins m/g/u/q_reg/D]", "mid"),
+        ("sub.sv", "-to [get_cells m/u]", "-to [get_cells m/g.u]", "mid"),
+        ("shadow.vhd", "-to [get_pins u/q_reg/D]", "-to [get_pins g.u/q_reg/D]", "rtl"),
+        ("shadow.vhd", "-through [get_nets u/a_q]", "-through [get_nets g/u/a_q]", "rtl"),
+        ("shadow.vhd", "-to [get_cells u]", "-to [get_cells g.u]", "rtl"),
     ],
 )
 def test_other_designs(
-    tmp_path: Path, fixtures_dir: Path, design: str, line: str, scoped: str
+    tmp_path: Path, fixtures_dir: Path, design: str, line: str, scoped: str, labels: str
 ) -> None:
     """The design one level down (m/u) and VHDL (#352): one copy waived
     alone, both with the scoped form beside it."""
@@ -241,7 +246,11 @@ def test_other_designs(
     )
     waived, listed = _waived(payload), _listed(payload)
     assert len(waived) == len(listed) == 1
-    assert waived[0].split("@")[1:] == listed[0].split("@")[1:]  # one label each (#393)
+    # Each copy by its own label (#393: both read <parent>.u before).
+    assert (waived[0].split("@")[1:], listed[0].split("@")[1:]) == (
+        [f"{labels}.u"],
+        [f"{labels}.g.u"],
+    )
     assert warnings == []
     payload, warnings, _e = _build(
         tmp_path / "both",
@@ -271,7 +280,7 @@ def test_case_analysis(tmp_path: Path, fixtures_dir: Path, query: str) -> None:
     crossings); with g.u/sel tied too, nothing is listed."""
     sdc = f"set_case_analysis 0 [get_{query} u/sel]\n"
     payload, warnings, _e = _build(tmp_path, fixtures_dir / _DIR / "case.sv", sdc)
-    assert _listed(payload) == ["cleaf@top.u"]
+    assert _listed(payload) == ["cleaf@top.g.u"]
     assert warnings == []
     sdc += f"set_case_analysis 0 [get_{query} g.u/sel]\n"
     payload, warnings, _e = _build(tmp_path / "both", fixtures_dir / _DIR / "case.sv", sdc)
@@ -297,13 +306,13 @@ def test_clock(tmp_path: Path, fixtures_dir: Path) -> None:
     sdc = (fixtures_dir / _DIR / "clock.sdc").read_text()
     payload, warnings, _e = _build(tmp_path, fixtures_dir / _DIR / "clock.sv", "", sdc)
     assert _waived(payload) == ["dleaf@top.u"]
-    assert _listed(payload) == ["dleaf@top.u"]
+    assert _listed(payload) == ["dleaf@top.g.u"]
     assert warnings == []
     sdc += "set_false_path -from [get_clocks z] -to [get_clocks b]\n"
     sdc += "create_clock -name y -period 3 [get_nets g.u/div]\n"
     payload, warnings, _e = _build(tmp_path / "y", fixtures_dir / _DIR / "clock.sv", "", sdc)
     assert _waived(payload) == ["dleaf@top.u"]
-    assert _listed(payload) == ["dleaf@top.u"]
+    assert _listed(payload) == ["dleaf@top.g.u"]
     assert warnings == []
 
 
@@ -325,10 +334,10 @@ def test_clock_only_generate_copies(tmp_path: Path, fixtures_dir: Path) -> None:
         ("plain.sv", "cells.sdc", *_ONE),
         ("blocks.sv", "pins.sdc", *_NONE),
         ("loop.sv", "cells.sdc", *_NONE),
-        ("shadow.vhd", "vhd.sdc", ["rtl@rtl.u"], ["rtl@rtl.u"]),
-        ("case.sv", "case.sdc", [], ["cleaf@top.u"]),
-        ("clock.sv", "clock.sdc", ["dleaf@top.u"], ["dleaf@top.u"]),
-        ("rdc.sv", "rdc.sdc", ["rleaf@top.u"], ["rleaf@top.u"]),
+        ("shadow.vhd", "vhd.sdc", ["rtl@rtl.u"], ["rtl@rtl.g.u"]),
+        ("case.sv", "case.sdc", [], ["cleaf@top.g.u"]),
+        ("clock.sv", "clock.sdc", ["dleaf@top.u"], ["dleaf@top.g.u"]),
+        ("rdc.sv", "rdc.sdc", ["rleaf@top.u"], ["rleaf@top.g.u"]),
     ],
 )
 def test_fixture_sdc(
@@ -347,7 +356,7 @@ def test_fixture_sdc(
     if design == "rdc.sv":
         # top.u's crossing is waived; g.u's stays listed.
         (entry,) = payload["rdc_crossings"]
-        assert entry.get("launcher_instances") == ["top.u"]
+        assert entry.get("launcher_instances") == ["top.g.u"]
     elif design in ("blocks.sv", "loop.sv"):
         assert len(warnings) == 1 and "matches no net" in warnings[0]
     else:
