@@ -1,5 +1,5 @@
-// #408 boundary: the stub branch closes the module early, but the file has a
-// real syntax error too, so the select-mode text does not parse either.
+// #441: the stub branch closes the module early, and line 13 is a real syntax
+// error. The selected branches keep only that one, and `u`.
 module top(input logic ca, cb, d, output logic q);
 `ifdef TB_STUB
   assign q = d;

@@ -3364,6 +3364,31 @@ Per task, median of 4 repetitions:
   with 8 000 uses of a macro that holds an `` `ifdef `` / `` `else ``, takes
   0.4 s.
 
+  **A conditional on an expression is evaluated (#453).** Same build and
+  benchmark, "main" 7870707 with #446, #434, #432 and #433 (6066917), run
+  again here. None of the SoC's HDL files has a parenthesised condition, so
+  the preprocessor result of every file is identical to the base's, in both
+  modes, as is every table of the database but the build date and times in
+  `meta`, in all four runs (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`): the node, edge, suspect, group and `rdc_count` numbers,
+  the clock-domains row and the five signals are those given for #432 and
+  #433 above. Build times are the same within noise (9.3–13.8 s against
+  9.6–13.9 s); preprocessing the SoC and the test fixtures in both modes
+  takes 0.6 s of CPU on either.
+
+  **The select-mode fallback in a file with a real syntax error (#441).**
+  Same build and benchmark, "main" 4c1e5ec with #453 (af02b4f), run again
+  here. The two files that fall back without defines (`trng.sv`,
+  `boot_rom.sv`) have no other error, and no fallback is rejected (the four
+  errors left are in a C file), so every table of the database but the build
+  date and times in `meta` is identical to the base's in all four runs (no
+  SDC and sky130 SDC; no defines and `-D SYNTHESIS`): the node, edge,
+  suspect, group and `rdc_count` numbers and the clock-domains row are those
+  given for #432 above. With one bad module (`assign = ;`) appended to
+  `trng.sv`, no defines, the base keeps three errors and only the 0.6
+  `trng_ro_sky130` alternative of `u_entropy`; now the one real error is
+  left and `u_entropy` is the 0.8 `trng_lfsr_entropy` instance.
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in
