@@ -1595,6 +1595,7 @@ def _sql_sdc_paths(
     skip = inactive.nodes
     objects: list[tuple[str, str, str]] = []
     elements: list[clocks.ElementSelect] = []
+    chains: list[tuple[str, str, tuple[str, ...]]] = []
     names = _Names(conn)
     for src, kind, src_attrs, dst, query, pattern, via, selects in conn.execute(
         "SELECT e.src, sn.kind, sn.attrs, e.dst, json_extract(e.attrs, '$.query'), "
@@ -1621,6 +1622,7 @@ def _sql_sdc_paths(
                 str(pattern or ""), _register_via(query, via), names.name, str(query or "")
             )  # #350, #373
             objects.append((str(dst), str(query or ""), path))
+            chains += clocks.id_chain(str(dst), str(query or ""), _register_via(query, via))
     # The instance objects of the false paths (#329), by name path (#343).
     for src, dst, pattern, via, element, selects in conn.execute(
         "SELECT e.src, e.dst, json_extract(e.attrs, '$.pattern'), "
@@ -1637,6 +1639,7 @@ def _sql_sdc_paths(
             elements += clocks.select_elements(clocks.cell_chain(str(dst), edge), edge)  # #349
             path = clocks.cell_object_path(str(pattern or ""), obj, names.name)
             objects.append((str(dst), clocks.INSTANCE_QUERY, path))
+            chains += clocks.cell_id_chain(str(pattern or ""), path, obj)  # #394
     black_box = _sql_black_box_nets(conn)
     objects.extend(
         (net, clocks.BLACK_BOX_QUERY, pattern)
@@ -1646,7 +1649,7 @@ def _sql_sdc_paths(
         (net, clocks.BLACK_BOX_QUERY, pattern)
         for _tc, pattern, net in _sql_black_box_constraint_objects(conn, black_box, skip)
     )
-    return clocks.sdc_paths(objects, names.name, elements)
+    return clocks.sdc_paths(objects, names.name, elements, chains)
 
 
 def _clock_port_refs(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[clocks.PortRef]:

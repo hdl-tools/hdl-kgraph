@@ -511,6 +511,24 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   array or loop (before, that read as one object naming two copies and
   matched no net; the register form `{u[*]/a_q_reg}` too).
 
+  A generate-scope instance is named apart from a same-named instance or
+  instance array in its parent (#394). With `leaf u [2:0] (...)` and
+  `if (1) begin : g leaf u (...); end` in one module, `g.u/q_reg/D`,
+  `g/u/q_reg/D`, the flattened `g_u/q_reg/D`, `[get_cells g.u]`,
+  `[get_cells g.u/q_reg]` and `-through [get_nets g.u/a_q]` name `g.u`
+  alone, and so do nested scopes (`g.h.u`), the path one level down
+  (`m/g.u`), two blocks `g1.u` / `g2.u` with no other instance of the
+  module, and a VHDL `g: if ... generate` (#352); `set_case_analysis` and
+  `create_clock` on such a net reach `g.u`'s copy only. The array's
+  elements stay listed, and `{u[*]/q_reg/D}` names the array alone. Pass
+  2 already bound these objects through `g.u` (`via`); the per-instance
+  expansion (#279) read that chain by its names, and `u` names the array
+  too, so the module was not expanded and the object matched no net (a
+  `set_case_analysis` tied every copy; `{u[*]/…}` matched no net
+  either). The expansion now also reads a bound object's chain by its
+  instance ids. The `clock_domains` labels of the two copies are still
+  both `top.u` (#393).
+
   A flattened netlist name is read too (#351). Design Compiler and other
   flows that flatten the hierarchy fold a path into one name:
   `gen_blk[0].u_sync` becomes `gen_blk_0__u_sync`, `u_top/u_sync`
