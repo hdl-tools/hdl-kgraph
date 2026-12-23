@@ -98,7 +98,12 @@ def main() -> int:
         )
 
         leaf = root / "leaf_00001.sv"
-        leaf.write_text(leaf.read_text().replace("+ 1", "+ 2"))
+        # An edit that changes the graph (a new assign), so that the update
+        # recomputes the whole-design summaries: one that changes no node or
+        # edge (``+ 1`` to ``+ 2``) keeps them since #454, and is timed below.
+        leaf.write_text(
+            leaf.read_text().replace("endmodule", "  logic z;\n  assign z = ^a;\nendmodule")
+        )
 
         # Capture the incremental write volume (issue #63): the delta write
         # should touch far fewer rows than the full graph.
@@ -122,6 +127,12 @@ def main() -> int:
             f"update:        {update_s:.2f}s "
             f"(re-parsed {len(update.reparsed)}, reused {update.build.reused_files})"
         )
+        leaf.write_text(leaf.read_text() + "// a comment\n")
+        started = time.perf_counter()
+        comment = run_update(root)
+        comment_s = time.perf_counter() - started
+        kept = comment.build is not None and comment.build.summaries_kept
+        print(f"comment edit:  {comment_s:.2f}s (summaries {'kept' if kept else 'recomputed'})")
         # Pass-2 scoping (#64): an incremental link must re-resolve only the
         # dirty closure, not every ref — a silent re-resolve-everything
         # regression shows up here even when wall-time is noisy.

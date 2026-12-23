@@ -1,0 +1,5 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+set_false_path -to [get_cells {M:LEAF:S_REG}]
+set_false_path -to [get_cells {m:g:leaf:s_reg}]
+set_false_path -to [get_cells {N:Leaf:S_Reg}]

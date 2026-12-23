@@ -55,6 +55,8 @@ try:
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib  # type: ignore[no-redef]
 
+from hdl_kgraph.names import vhdl_name
+
 CONFIG_FILENAME = "hdl-kgraph.toml"
 
 _BUILD_KEYS = frozenset(
@@ -357,12 +359,13 @@ class BuildOptions:
 def parse_lib(text: str) -> tuple[str, Path]:
     """Split a ``NAME=PATH`` VHDL library mapping (the ``--lib`` flag).
 
-    Library names are case-insensitive in VHDL and normalized to lowercase.
+    A basic library name is case-insensitive in VHDL and normalized to
+    lowercase; an extended one (``\\Lib\\``) is kept as written.
     """
     name, sep, value = text.partition("=")
     if not sep or not name or not value:
         raise ConfigError(f"--lib expects NAME=PATH, got {text!r}")
-    return name.lower(), Path(value).resolve()
+    return vhdl_name(name), Path(value).resolve()
 
 
 def resolve_build_options(
@@ -381,7 +384,7 @@ def resolve_build_options(
 
     defines = dict(config.defines)
     defines.update(parse_define(d) for d in cli_defines)
-    vhdl_libraries = {name.lower(): path for name, path in config.vhdl_libraries.items()}
+    vhdl_libraries = {vhdl_name(name): path for name, path in config.vhdl_libraries.items()}
     vhdl_libraries.update(parse_lib(lib) for lib in cli_libs)
     return BuildOptions(
         filelists=[*config.filelists, *cli_filelists],
