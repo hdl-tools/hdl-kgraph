@@ -3080,6 +3080,20 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
   SDC and suppressed with it, as on main.
 
+  **A glob that matches a real instance is still read as a flattened name
+  (#418).** Same build and benchmark, against the run of its base (9a04ae3,
+  with #413, #416, #424 and #436). The sky130 SDC writes no hierarchical
+  object path, so nothing changes: every table of the four databases but the
+  build's own times (`meta`) is identical to the base's (no SDC and sky130
+  SDC; no defines and `-D SYNTHESIS`): 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized in 253 · 193 groups without the SDC, 463 / 288 · 295 / 196
+  in 133 · 97 groups with it; `cdc_suppressed_count` 728 · 476 with the SDC;
+  `rdc_count` 15 in all four; clock-domains row 19 607 · 18 741 graph tokens
+  without the SDC, 30 710 · 29 607 with it (grep 22 160). `ext_irq`,
+  `timer_irq` and `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as on
+  the base.
+
   **An SDC path with a step that names no instance binds nothing (#424).**
   Same build and benchmark, against the run of its base (6ec80ef, with #413,
   #416, #432 and #436). The sky130 SDC writes no hierarchical object path

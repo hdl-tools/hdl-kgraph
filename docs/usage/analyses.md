@@ -727,6 +727,39 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   reads as several different instance paths (such as `u_x_?_z` for
   `u_x/y_z` and `u_x_y/z`).
 
+  A glob in the path of a net, pin or register is a set of names, so a real
+  instance it matches does not settle it, as one an exact name spells does
+  (#418). Only the readings that hold the object count, in this order:
+
+  1. The real instance paths the glob matches. Where one holds the object,
+     the glob names every one that does, as before (`{u*/n}` with `u1/n` and
+     `u2/n` names both, which is no ambiguity), **and no flattened name
+     besides**: with `n` under the real `u_x_y` and under `u_x/y_z`,
+     `{u_x_*/n}` names `u_x_y/n` only, and `u_x/y_z/n`'s crossing stays
+     listed. Name it by its path to waive it too. Real paths through a
+     generate scope come next (`{*/u_h/n}` for `h.u_h`).
+  2. Else the flattened names it matches: with `u_x/y_z` holding `n` and the
+     real `u_x_y` not, `{u_x_*/n}`, `{u_x_y*/n}`, `[get_cells
+     {u_x_*/n_reg}]` and `[get_pins {u_x_*/n_reg/Q}]` name `u_x/y_z`'s
+     object, through that chain (`via`), with no warning. Several names that
+     each read one way are all named (`u_x/y_z/n` and `u_x/w/n`), as for a
+     glob that matches no real instance; one name that reads several ways
+     (`u_x/y_z/d` and `u_x_y/z/d`) refuses the object, with the ambiguity
+     warning and the `flattened` hint. In a path of several steps each glob
+     step may be real or flattened (`{u_c*/u_x_*/n}` for `u_c1/u_x/y_z/n`);
+     an exact step that names an instance names that one only.
+  3. Else it names no net: the plain `matches no net` warning, and no
+     CONSTRAINS edge by its leaf name.
+
+  This holds for `set_false_path`, `set_case_analysis`, `create_clock`, a
+  generated clock's `-source` (#413) and the pins of black-box cells (#416),
+  in SV and VHDL (there in any case). A `create_clock` object that ends in
+  the third case, or is refused as ambiguous, keeps the edge it had (#424,
+  above). A `get_nets` or `get_pins` glob that matches a real black-box
+  cell is left to that cell's pins, with the `matches no net` warning where
+  it has none of that name. Before, a glob whose steps each matched some instance was
+  read as a real path only, so `{u_x_*/n}` matched no net.
+
   A register name under such a path (#350) is read the same way:
   `get_cells {u_arr[*]/q_reg}`, `{u_m[*]/u_sync/q_reg}`,
   `{gen_blk[*].u_sync/q_reg}`, `gen_if/u_gi/q_reg`, and the pins

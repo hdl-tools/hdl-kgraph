@@ -784,6 +784,19 @@ _FIXTURE_SETS = [
         [f"sdc_path_no_instance/{n}.sv", f"sdc_path_no_instance/{n}.sdc"]
         for n in ("two", "noshadow", "div")
     ),
+    # #418: globs whose steps match real instances and read as flattened names,
+    # and the VHDL twins of the flattened fixtures.
+    *(
+        [f"sdc_glob_flattened/{n}", f"sdc_glob_flattened/{n.split('.')[0]}.sdc"]
+        for n in (
+            *("both.sv", "many.sv", "shadow.sv", "scope.sv", "steps.sv"),
+            *("box.sv", "boxreal.sv", "clk.sv", "cfg.vhd"),
+        )
+    ),
+    ["sdc_flattened_leaf/leaf.sv", "sdc_flattened_leaf/glob.sdc"],
+    ["sdc_flattened_leaf/leaf.vhd", "sdc_flattened_leaf/leaf.sdc"],
+    ["sdc_flattened_leaf/leaf.vhd", "sdc_flattened_leaf/glob.sdc"],
+    ["sdc_flattened_names/flat.vhd", "sdc_flattened_names/flat_vhdl.sdc"],
     # #433: directives in the text of a macro: a conditional that picks the
     # unsynchronized reader of a crossing, one behind another macro, one the
     # source closes, and an `include of an instance.

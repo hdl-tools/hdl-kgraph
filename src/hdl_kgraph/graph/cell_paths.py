@@ -23,7 +23,9 @@ import networkx as nx
 from hdl_kgraph.graph.builder import (
     _CONSTRAINS_QUERY_KINDS,
     _cell_steps,
+    _Chain,
     _element_attrs,
+    _is_glob_step,
     _Linker,
     _Select,
     _Selects,
@@ -92,12 +94,23 @@ class CellPaths:
         if chained:
             return out
         names = [name for name, _selects in steps]
-        if (plain and not steps[-1][1] and all(map(linker._instances_named, names))) or (
-            linker._path_chains(steps)
-        ):
-            return out  # names other instances: no flattened name
         among = set(wanted)
         signals = linker._leaf_signals(_CONSTRAINS_QUERY_KINDS["pins"], leaf)
+
+        def binds(chains: list[_Chain]) -> bool:
+            return any(inst in among for inst, _v, _s in chains) or bool(
+                linker._bind_register_chains(chains, signals)
+            )
+
+        # A glob names other instances only if they hold the pin (#418).
+        glob = any(map(_is_glob_step, names))
+        if (
+            plain
+            and not steps[-1][1]
+            and all(map(linker._instances_named, names))
+            and (not glob or linker._held_by_name(names, signals, wanted))
+        ) or linker._path_chains(steps, binds if glob else None):
+            return out  # names other instances: no flattened name
         ref = UnresolvedRef(
             src_id="",
             edge_kind=EdgeKind.CONSTRAINS,
@@ -105,15 +118,7 @@ class CellPaths:
             line_span=(0, 0),
             attrs={"query": "pins"},
         )
-        found, _tried = linker._flat_lookup(
-            ref,
-            path,
-            suffix,
-            lambda chains: (
-                any(inst in among for inst, _v, _s in chains)
-                or bool(linker._bind_register_chains(chains, signals))
-            ),
-        )
+        found, _tried = linker._flat_lookup(ref, path, suffix, binds)
         return out + [self._chain(inst, via, sels) for inst, via, sels in found if inst in among]
 
     @staticmethod
