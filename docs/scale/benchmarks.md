@@ -3201,6 +3201,23 @@ Per task, median of 4 repetitions:
   runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
   suppressed with it, as on main.
 
+  **An unnamed generate block is matched by its §27.6 name only (#419).**
+  Same build and benchmark, "main" 3dbb31a (#407, #422, #423 merged), run
+  again here. The SoC has no unnamed generate block (no INSTANCE carries
+  `implicit_blocks`), so no SDC step reaches one: all four
+  `clock_domains` payloads (no SDC and sky130 SDC; no defines and `-D
+  SYNTHESIS`) are byte-identical to main's (`cmp`), as are the node / edge
+  counts (12 050 / 31 431 without the SDC, 12 099 / 31 904 · 11 949 /
+  30 784 with it): 1 191 / 312 · 771 / 212 suspects / unsynchronized
+  without the SDC, 463 / 288 · 295 / 196 with it; groups 253 / 115 ·
+  193 / 89 and 133 / 111 · 97 / 84; `cdc_suppressed_count` 728 · 476 with
+  the SDC; `rdc_count` 15 · 15 (34 suppressed with the SDC);
+  `unmatched_name_count` 3 · 3 with the SDC. Clock-domains row 19 664 ·
+  18 741 graph tokens without the SDC, 30 767 · 29 607 with it (grep
+  22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four
+  runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on main.
+
   **Both-branches text that does not parse falls back to select mode
   (#408).** Same build and benchmark, "main" b72ed29, run again here. With
   `-D SYNTHESIS` nothing changes: both `clock_domains` payloads are

@@ -73,6 +73,23 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An SDC path names an unnamed generate block by its IEEE 1800 §27.6
+  name only (#419).** Any `genblk<n>` step matched any unnamed generate
+  block, whatever its number: with an unnamed loop (`genblk1`) and two
+  unnamed `if` blocks (`genblk2`, `genblk3`), `set_false_path -to [get_pins
+  genblk2.u/q_reg/D]` waived all four copies, `genblk7.u/...` (no such
+  block) waived them too with no warning, `{genblk3[0].u/...}` waived the
+  loop's iteration 0, and `set_case_analysis 0 [get_nets genblk2.u/sel]`
+  tied `genblk3.u`'s `sel` instead. Pass 2 now matches an unnamed block by
+  the name #393 records (`implicit_blocks`, leading zeros included, so
+  `genblk03` where the scope declares `genblk3`), like a label (globs
+  too), in the plain, `/` and flattened forms, for `get_cells`,
+  `get_pins`, `get_nets`, `-from` / `-to` / `-through`,
+  `set_case_analysis` and `create_clock`; a name no block has gives the
+  usual `matches no net` warning and `unmatched_names` entry. A file whose
+  stored IR lacks the names (parsed before #393) matches no unnamed block
+  and warns to rebuild. No schema or IR bump.
+
 - **Both-branches text that does not parse falls back to the selected
   branches (#408).** With no defines, every branch of an `` `ifdef `` on an
   undefined name is kept; a stub branch that closes its module early

@@ -351,6 +351,17 @@ _VHDL_LOOP_SELECT_RE = re.compile(r"\[\s*(\d+|\*)\s*\]|\(\s*(\d+|\*)\s*\)")
 _PAREN_SELECT_RE = re.compile(r"\(\s*(?:\d+|\*)\s*\)$")
 #: An unnamed generate block's name in a cell path (LRM 27.6: ``genblk<n>``).
 _UNNAMED_BLOCK_RE = re.compile(r"genblk\d+")
+
+
+def _implicit_name(implicit: list[Any], at: int) -> str:
+    """The IEEE 1800 §27.6 name (``genblk<n>``) the INSTANCE
+    ``implicit_blocks`` attr *implicit* gives its generate scope *at*
+    (#393), or ``""`` where the attr does not hold it: an IR from before
+    #393, or a block pass 1 could not number (plain ``genblk``)."""
+    name = str(implicit[at]) if at < len(implicit) and implicit[at] else ""
+    return name if _UNNAMED_BLOCK_RE.fullmatch(name) else ""
+
+
 #: Cap on the instance chains one ``get_cells`` path resolves to (#343);
 #: past it, the rest are left out (the object waives less, never more).
 #: It also caps the flattened readings of one name (#351).
@@ -717,6 +728,9 @@ class _Linker:
         self._step_names: dict[str, str] | None = None
         # The flattened cell names already warned about as ambiguous (#351).
         self._flat_warned: set[tuple[str, str]] = set()
+        # (file, genblk<n> step) pairs already warned about as naming an
+        # unnamed block whose §27.6 name the IR does not hold (#419).
+        self._unnamed_warned: set[tuple[str, str]] = set()
         # Ambiguous flattened readings recorded per TIMING_CONSTRAINT (#372):
         # a list of instance paths, or ``{"paths": [...], "instance": false}``
         # for a net, pin or register object's readings (#396).
@@ -1773,22 +1787,24 @@ class _Linker:
         loop_part = False
         j = k - 1
         scopes = list(node.attrs.get("generate") or ())
-        # The §27.6 names of the unnamed blocks (#393): an element step reads
-        # as the block's own name, whichever genblk<n> the path spells.
+        # The §27.6 names of the unnamed blocks (#393): a path names an
+        # unnamed block by that name only, as a named one by its label (#419).
         implicit = list(node.attrs.get("implicit_blocks") or ())
         for at_scope in range(len(scopes) - 1, -1, -1):
             scope = scopes[at_scope]
             if j < 0:
                 return []  # the path starts inside a generate block
             label = str(scope).removesuffix("[]")
-            shown = label or (str(implicit[at_scope]) if at_scope < len(implicit) else "")
             block, block_selects = steps[j]
-            named = (
-                fnmatch.fnmatchcase(label, block.lower() if vhdl else block)
-                if label
-                else _UNNAMED_BLOCK_RE.fullmatch(block) is not None
-            )
-            if not named:
+            shown = label or _implicit_name(implicit, at_scope)
+            if not shown:
+                # An unnamed block whose §27.6 name the IR does not hold (a
+                # blob from before #393): no step is known to name it, so it
+                # matches none, and a genblk<n> step says why (#419).
+                if _UNNAMED_BLOCK_RE.fullmatch(block):
+                    self._warn_unnamed_unknown(node, block)
+                return []
+            if not fnmatch.fnmatchcase(shown, block.lower() if vhdl else block):
                 return []
             if str(scope).endswith("[]"):
                 index = loop_select.fullmatch(block_selects) if block_selects else None
@@ -1800,11 +1816,11 @@ class _Linker:
                     return []  # past the loop's literal bounds (#349)
                 loop_part = loop_part or at != "*"
                 loops.append(at)
-                blocks.append(f"{shown or block}[{at}]")
+                blocks.append(f"{shown}[{at}]")
             else:
                 if block_selects:
                     return []
-                blocks.append(shown or block)
+                blocks.append(shown)
             j -= 1
         candidates: list[tuple[tuple[str, ...], _Selects]] = []
         if j < 0:
@@ -1865,6 +1881,23 @@ class _Linker:
             if len(out) >= MAX_CELL_PATHS:
                 return out
         return out
+
+    def _warn_unnamed_unknown(self, node: Node, step: str) -> None:
+        """Warn, once per file and step, that the SDC path step *step*
+        (``genblk<n>``) reached the unnamed generate block around INSTANCE
+        *node*, whose IEEE 1800 §27.6 name its IR does not hold (#419): the
+        step matches no block there, so the object waives (or ties) nothing
+        through it, rather than every unnamed block as before."""
+        key = (node.file, step)
+        if key in self._unnamed_warned:
+            return
+        self._unnamed_warned.add(key)
+        self.warnings.append(
+            f"SDC path step {step!r} may name an unnamed generate block in {node.file}, "
+            "whose IEEE 1800 §27.6 name the graph does not record (an older hdl-kgraph "
+            "parsed the file, or the block could not be numbered): it matches no block "
+            "there; run `hdl-kgraph build` to re-parse the file"
+        )
 
     @staticmethod
     def _eval_loop_conds(
@@ -2081,13 +2114,15 @@ class _Linker:
         _unit, vhdl = self._unit_name(inst_id)
         env = self._chain_env(unit_id, via)
         gen = [str(s) for s in (node.attrs.get("generate") or ())]
+        # An unnamed block is spelt by its §27.6 name (#419).
+        implicit = list(node.attrs.get("implicit_blocks") or ())
+        names = [s.removesuffix("[]") or _implicit_name(implicit, at) for at, s in enumerate(gen)]
         dims = node.attrs.get("array")
         arr_parts = split_array_dims(dims) or []
         arr_ranges = parse_array_dims(dims, env, ci=vhdl) if dims else None
         loop_count = sum(1 for s in gen if s.endswith("[]"))
         wild_steps: list[tuple[str, str]] = []
-        for scope in gen:
-            label = scope.removesuffix("[]")
+        for scope, label in zip(gen, names, strict=True):
             wild_steps.append((label, "[*]" if scope.endswith("[]") else ""))
         wild_steps.append((node.name, "[*]" * len(arr_parts) if arr_parts else ""))
         if loop_count == 0 and not arr_parts:
@@ -2152,8 +2187,7 @@ class _Linker:
             parts: list[str] = []
             steps: list[tuple[str, str]] = []
             li = 0
-            for scope in gen:
-                label = scope.removesuffix("[]")
+            for scope, label in zip(gen, names, strict=True):
                 if scope.endswith("[]"):
                     v = lt[li]
                     li += 1
