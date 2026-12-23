@@ -812,6 +812,24 @@ only when non-empty; it is computed with the summary, not stored
 elsewhere. No table, column, edge attr or IR encoding changes;
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
+### `-source` objects of generated clocks need no bump (#413)
+
+#413 makes the SDC pass 1 emit a CONSTRAINS ref for each `-source` object of
+a `create_generated_clock`, with a new `role`, `master_source`, next to the
+`clock_source` refs of the clock's own objects; pass 2 resolves both the
+same way. The readers of the nets a clock is defined on skip the new role
+(`clocks.is_own_object`). The graph so gains CONSTRAINS edges from generated
+clocks to their sources. In the `clock_domains` payload, `sdc_same_clock`
+entries of `unmatched_names` gain optional `flattened` / `indexed` keys and
+`sdc_generated_clock` entries optional `object`, `flattened` and `indexed`
+keys, last and present only when non-empty. No table, column, node or edge
+kind, or IR encoding changes. An older v11 IR blob of an `.sdc` file lacks
+the refs: its `-source` objects then name no net, so the clock merges and
+inherits nothing and is warned about, which can only list a crossing, never
+hide one. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; one full `build`
+picks the refs up for the constraint files `update` does not touch (a
+database of a released version is rebuilt anyway, #446).
+
 ### Typed non-ANSI ports need no bump, but one rebuild (#450)
 
 #450 makes pass 1 fold a non-ANSI port's redeclaration (`output [7:0] q;

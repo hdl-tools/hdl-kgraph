@@ -73,7 +73,7 @@ matched, take their place in this order too (#322):
 | `static` | A `[cdc] static` pattern that ties no net | — |
 | `same_clock` | A `[cdc] same_clock` member that matches no net | `group` |
 | `set_case_analysis` | An SDC case-analysis object that ties no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427) | `file`, `line` |
-| `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net | `group` |
+| `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net, or cannot say which of several copies it names (`declared_in`), so it merges nothing (#413); optional `flattened` / `flattened_count` and `indexed`, as for `sdc_clock` (#413) | `group` |
 | `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427) | `clock`, `file`, `line` |
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
 | `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`) | `file`, `line` |
@@ -81,7 +81,7 @@ matched, take their place in this order too (#322):
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
 | `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance on only some of the combinational paths into the crossing (#327, #340), or an instance object, a register name or a net under one element of an array or loop it cannot match (#329, #343, #350, #387; past the element cap, or a net the elements share, #349) | `name`, `file`, `line` |
-| `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
+| `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read; for `reason: "source"`, an optional `object` (the first `-source` object that names no net and that a hint says how to write), then `flattened` / `indexed` for it, as for `sdc_clock` (#413) | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 | `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port, and since #348 a `-through` object that matches an output port (no flop-to-flop path passes through it): with other options any output port, alone a top-level one. Since #365 also a lone `-to` input port of a configured top that is also instantiated by another unit (`applied: true`, `declared_in`): the net reading is kept and warned rather than silent | `file`, `line`, `role` (`from` / `through` / `to`), plus `applied` and `declared_in` when kept as its net (#365) |
 | `sdc_pin_direction` | A `-to` object of a false path that matches an output pin of a hierarchical instance (`get_pins u/q`, a module port), or a `-from` object an input pin (`get_pins u/d`): no path endpoint or startpoint, so it is read as its net, alone and with other options, and waives no crossing into or out of the flop behind it (#391) | `file`, `line`, `role` (`from` / `to`), `direction` (`output` / `input`), plus `flop` (the object naming the flop behind the pin: `u/q_reg/D`, `u/q_reg` for a flop it captures only through its reset, `u/a_q_reg` for a `-from`) when one captures (`-to`) or launches (`-from`) a crossing |
 
@@ -1345,11 +1345,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   That is `-divide_by 1` or `-multiply_by 1` (every ratio given is 1), or
   `-combinational`, with no `-invert`, `-edges`, `-edge_shift` or
   `-duty_cycle`; any other ratio, or a phase or edge change, keeps the
-  generated clock a domain of its own. Both objects are resolved like a
-  configured pattern (`get_ports`, `get_pins` and `get_nets` alike; the
-  path of a pin names one instance's copy, as above), so the group's
-  domains are the alias roots of the generated clock's own net and of its
-  source in the instance paths those name. A target the CDC view does not
+  generated clock a domain of its own. Both objects are read by the path
+  rules of any [SDC clock object](#sdc-instance-paths) (#413): a net, port
+  or pin by its instance path, a register's output pin (`[get_pins
+  p1/div_reg/Q]`), a flattened (`p1_div_reg/Q`) or Quartus (`{p1:div}`)
+  name, an array element (`{u[1]/div}`; with no index it names none), a
+  generate scope (`g.u/div`, `g/u/div`, `genblk1.u/div`), a VHDL name in
+  any case and a black-box pin. The group holds only the net copies those
+  name: `-source [get_nets u/div]` is the `u` of the module itself, never
+  one in a generate block. An object that names no copy, or a bare name or
+  path that fits several copies analysed apart (`div`, or `u/div` with a
+  `u` under two instances), merges nothing, stays listed and is an
+  `sdc_same_clock` entry. Before #413 both objects were compared by net and
+  instance name alone, so `u/div` also merged the `u` of block `g` and hid
+  its crossing without a warning, and the other forms matched nothing. The
+  `[cdc] same_clock` patterns above keep the name reading. A target the CDC view does not
   keep as a domain root (a PLL macro's output pin upstream of a generate
   `assign`, say) matches nothing new, and the group's `domain_count` shows
   it. A Tcl variable or `lindex` target is not evaluated, so such a clock
@@ -1574,9 +1584,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   generated from it, directly or through a chain of generated clocks,
   across SDC files. A generated clock's master is the clock its
   `-master_clock` names when given, else every other clock defined on a
-  net its `-source` objects resolve to (resolved like an SDC clock object:
-  the leaf by name, a hierarchical path from the leaf up, a black-box pin
-  through its binding). The same applies to a clock-to-clock
+  net its `-source` objects name (read like the clock's own objects, #413:
+  a register's output pin, a flattened or Quartus name, an array element, a
+  generate scope or a black-box pin too, and only the copy the path
+  names). The same applies to a clock-to-clock
   `set_false_path` object (`-from [get_clocks -include_generated_clocks
   clk_a] -to [get_clocks clk_b]`) and to a clock object of a joint false
   path (#314: `-from [get_clocks -include_generated_clocks clk_a]
@@ -1601,7 +1612,12 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   clock) or `chain` (its masters are generated clocks whose chain never
   reaches a `create_clock`, a loop); the warning reads `SDC generated
   clock 'cdiv4' (c.sdc:5): its -master_clock names no clock; get_clocks
-  -include_generated_clocks does not add it`. Before #311 (and under
+  -include_generated_clocks does not add it`. When a `-source` object
+  names no net and a hint says how to write it, the warning ends with it
+  (`...; -source object 'u/div' matches no net; it names an instance array
+  or generate loop without an index, which names no element: write
+  {u[*]/div} for every element`) and the entry carries `object` (#413).
+  Before #311 (and under
   #309) only the named clocks were read, so `cdiv` (generated from
   `clk_a`) → `clk_b` crossings were not declared.
 - <a id="sdc-tcl-lists"></a>**`{*}` and `[list ...]` in SDC arguments (#270).** `set g {}; foreach

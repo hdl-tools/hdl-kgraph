@@ -95,6 +95,9 @@ the from/to/group lists). Each `get_ports`/`get_pins`/`get_cells`/`get_clocks`
 object query resolves to the design node it names via a `CONSTRAINS` edge —
 exact unique match at 1.0, a glob (`value*`) at 0.8 (unique) / 0.6 (ambiguous);
 a constraint naming an object the design lacks is **skipped, not stubbed**.
+A `create_generated_clock`'s `-source` objects resolve the same way, on edges
+with `role` `master_source` (its own objects have `clock_source`): the clock is
+not defined on those nets (#413).
 
 Two analyses consume this (the M5 synergy):
 
