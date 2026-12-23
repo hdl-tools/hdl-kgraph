@@ -3704,13 +3704,13 @@ Per task, median of 4 repetitions:
   are listed as on main.
 
   **`update` keeps the macros a package task's caller read (#483).**
-  "main" 7bc6579, run again here, `pnr/`, `micro_p/`, `sim/` and `slpp_all/`
-  excluded, no SDC. No SoC file calls a package task of another file, so all
+  Base d5157be (with #454), run again here, `pnr/`, `micro_p/`, `sim/` and
+  `slpp_all/` excluded, no SDC. No SoC file calls a package task of another file, so all
   rows of `nodes`, `edges`, `files`, `file_irs`, `ref_index` and `summaries`
-  are byte-identical to main's, with no defines (12 046 / 31 427 nodes /
+  are byte-identical to the base's, with no defines (12 046 / 31 427 nodes /
   edges, 1 191 / 312 suspects / unsynchronized) and with `-D SYNTHESIS`
   (11 905 / 30 316, 771 / 212). A comment and a logic edit of
-  `rtl/soc/axi4_crossbar.sv` re-parse that one file, as on main, and give
+  `rtl/soc/axi4_crossbar.sv` re-parse that one file, as before, and give
   the build's rows; an `update` without a change is still up to date.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
