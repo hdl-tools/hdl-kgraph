@@ -6740,6 +6740,75 @@ def test_incremental_matches_full_select_fallback_define_change(
     assert _fb_view(tmp_path)[0] == instances
 
 
+# -- #447: a non-ANSI `output reg` port ---------------------------------------
+
+_NA = "nonansi_ports"
+
+
+def _na_to_typed(p: Path) -> None:
+    # The control spelling becomes the variable-typed declaration.
+    _replace(p, "child.v", "  output q;\n  reg q;\n", "  output reg q;\n")
+
+
+def _na_to_control(p: Path) -> None:
+    _replace(p, "child.v", "  output reg q;\n", "  output q;\n  reg q;\n")
+
+
+def _na_same_clock(p: Path) -> None:
+    # x is now read on clk_a: no crossing, the instance still drives x.
+    _replace(p, "top.v", "always @(posedge clk_b)", "always @(posedge clk_a)")
+
+
+def _na_view(root: Path) -> tuple[str | None, list[str]]:
+    """q's direction and the DRIVES sources of top.x."""
+    graph = _graph(root)
+    direction = graph.nodes["child.v::port:child.q"]["attrs"].get("direction")
+    (x,) = (n for n, a in graph.nodes(data=True) if a.get("qualified_name") == "top.x")
+    return direction, [
+        graph.nodes[s]["qualified_name"]
+        for s, _d, data in graph.in_edges(x, data=True)
+        if data["kind"] is EdgeKind.DRIVES
+    ]
+
+
+@pytest.mark.parametrize(
+    ("control", "edit", "listed"),
+    [
+        (True, _na_to_typed, [("q", "clk_b")]),
+        (False, _na_to_control, [("q", "clk_b")]),
+        (False, _na_same_clock, []),
+    ],
+    ids=["control-to-typed", "typed-to-control", "same-clock"],
+)
+def test_incremental_matches_full_nonansi_output_reg(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    control: bool,
+    edit: Callable[[Path], None],
+    listed: list[tuple[str, str]],
+) -> None:
+    """#447: update == build (graph, port direction and instance dataflow,
+    clock summary) when child.v's ``output q; reg q;`` becomes ``output reg
+    q;`` (and back): the DRIVES edge into top.x, in another file, follows."""
+    for f in (fixtures_dir / _NA / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    if control:
+        _na_to_control(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = (_signature(_graph(tmp_path)), _na_view(tmp_path), _clock_summary(tmp_path))
+    run_build(tmp_path)
+    assert incremental == (
+        _signature(_graph(tmp_path)),
+        _na_view(tmp_path),
+        _clock_summary(tmp_path),
+    )
+    assert _na_view(tmp_path) == ("output", ["top.u_child"])
+    payload = json.loads(incremental[2] or "{}")
+    assert [(s["signal_name"], s["reader_domain"]) for s in payload["cdc_suspects"]] == listed
+
+
 # -- #443: in discovery order, a header is parsed in its includer ---------------
 
 
