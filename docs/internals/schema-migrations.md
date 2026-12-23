@@ -865,3 +865,23 @@ what such a file parses to and its stored `macro_deps` (`tested` now holds
 every name of the expression; before, none), not how anything is stored, and
 every released database rebuilds once for v11 (same release).
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Ports of the selected branch need no bump (#444)
+
+#444 makes pass 1 take a non-ANSI port's node, index, direction and type from
+the branch a compile without defines selects. As for #432 to #434, that
+changes what such a file parses to, not how anything is stored, and every
+released database rebuilds once for v11 (same release). `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
+### Column suffixes of node ids need no bump (#435)
+
+#435 changes the ids of the third and later same-named SystemVerilog/Verilog
+declarations on one source line, from `@<line>.<output row>` to
+`@<line>:<column>[#<n>]` (see [extraction.md](extraction.md#node-ids)). No
+table, column or IR encoding changes, but ids are stored, in the graph and in
+the IR blobs: a unit stored before would keep the old form in `update` until
+it is parsed again. As for #432 to #434, no released database can: each is v10
+or older and rebuilds once for v11 (same release). A v11 database built from
+an unreleased commit before #435 needs one `build`. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.

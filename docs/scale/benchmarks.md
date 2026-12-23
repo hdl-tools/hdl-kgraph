@@ -3370,6 +3370,74 @@ Per task, median of 4 repetitions:
   `trng_ro_sky130` alternative of `u_entropy`; now the one real error is
   left and `u_entropy` is the 0.8 `trng_lfsr_entropy` instance.
 
+  **Only the conditionals that break a file fall back (#440).** Same build and
+  benchmark, "main" 9c04852, run again here. With
+  `-D SYNTHESIS` every table of the database but the build date and times in
+  `meta` is identical to the base's, without and with the sky130 SDC. Without
+  defines, the two files that fall back do so with one conditional each
+  instead of two: `trng.sv` with the `` `ifdef TRNG_RO_SKY130 `` around
+  `u_entropy`'s header (line 209) and `boot_rom.sv` with the
+  `` `ifndef __pnr__ `` in its parameter list (line 36). So the `` `ifdef
+  TRNG_RO_SKY130 `` at line 78 of `trng.sv` keeps both branches: the 0.6
+  `INSECURE` parameter (`1'b0`, line 79) is back and the selected one has the
+  id `trng.INSECURE@81`, as before #408. The other conditional of
+  `boot_rom.sv` (line 101) holds no graph node. Nodes / edges go from 12 040 /
+  31 421 to 12 041 / 31 422 without the SDC and from 12 089 / 31 894 to
+  12 090 / 31 895 with it: that parameter and its DECLARES edge, the only
+  differences besides the two warnings, which now also name what is dropped
+  (the `trng_ro_sky130` header at line 210). The `clock_domains` payload is
+  byte-identical in all four runs, so suspects, unsynchronized, groups,
+  `rdc_count`, the clock-domains row and the five signals are those given for
+  #432 above. Each of the two files is parsed three times instead of twice;
+  the parse time is the same within noise (twelve runs each: 1.8–3.3 s
+  against 1.8–3.4 s).
+
+  **The design-unit scan reads macro expansions (#442).** Same build and
+  benchmark, base 6dafc80 (main and #440), run again here. No skipped branch
+  of the SoC opens or closes a design unit, in its source or through a macro,
+  so no warning comes or goes: every table of the database but the build date
+  and times in `meta` is identical to the base's in all four runs (no SDC and
+  sky130 SDC; no defines and `-D SYNTHESIS`), warnings and the
+  `clock_domains` payload included; the counts are those given for #440
+  above. Preprocessing the SoC's 204 Verilog files in both-branches mode takes
+  as long as before (122 ms against 124 ms, best of seven), and so does a
+  skipped branch of 24 000 lines with a macro use each (761 ms against
+  757 ms). A line is expanded a second time only if its output holds
+  a design-unit keyword: 24 000 lines that each use a macro standing for a
+  whole module take 0.68 s instead of 0.35 s.
+
+  **A non-ANSI port follows the selected branch (#444).** Same build and
+  benchmark, base ddf4acf (main 9c04852, #440 and #442), run again here. The
+  SoC's six non-ANSI ports are in no conditional, so every table of the
+  database but the build date and times in `meta` is identical to the base's
+  in all four runs (no SDC and sky130 SDC; no defines and `-D SYNTHESIS`):
+  12 041 / 31 422 · 11 900 / 30 311 nodes / edges without the SDC, 12 090 /
+  31 895 · 11 949 / 30 784 with it; 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized without it, 463 / 288 · 295 / 196 with it; groups 253 /
+  115 · 193 / 89 and 133 / 111 · 97 / 84; `rdc_count` 15. Clock-domains row
+  19 607 · 18 741 graph tokens without the SDC, 30 710 · 29 607 with it (grep
+  22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four
+  runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on the base.
+
+  **Ids of the third same-named declaration on a line (#435).** Same build
+  and benchmark, base d03b5c2 (main 9c04852, #440, #442 and #444), run again
+  here. The SoC has 37 such ids, all of unnamed `assign`s that share a line:
+  the 35 in `tb_axi4_crossbar.sv`, for example, go from `assign@150@150.150` to
+  `assign@150@150:73`. Five more `assign` processes, each a fourth or later
+  one of its line, had the id of the third and were missing: two in
+  `tb_axi4_crossbar.sv` (lines 181 and 189), one in `tools/dft/toy.v` (line
+  16) and two in `dft_clk_switch_xrun_glitch.sv` (line 3). They are nodes of
+  their own now, each with its DECLARES edge, and the third keeps only its own
+  drives and reads. So nodes / edges go from 12 041 / 31 422 to 12 046 /
+  31 427 (no defines) and from 11 900 / 30 311 to 11 905 / 30 316
+  (`-D SYNTHESIS`), and with the sky130 SDC from 12 090 / 31 895 to 12 095 /
+  31 900 and from 11 949 / 30 784 to 11 954 / 30 789. Every other id, node and
+  edge, every warning and every stored summary (`clock_domains` included) is
+  identical in all four runs; the counts are those given for #444 above.
+  Preprocessing the SoC's Verilog files takes about 15 ms longer (115 ms
+  against 100 ms, best of seven).
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in
