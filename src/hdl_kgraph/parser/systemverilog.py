@@ -118,6 +118,7 @@ from hdl_kgraph.parser.base import (
     UnresolvedRef,
     _WalkerBase,
     error_snippet,
+    loop_nets,
     reset_test_term,
     validate_grammar,
 )
@@ -1496,6 +1497,7 @@ class _Walker(_WalkerBase[_Scope]):
                 loop_conds=loop_conds,
                 param_overrides=inst_params,
                 implicit_blocks=implicit,
+                loop_nets=self._loop_nets(hier, generate),
             )
             self.ir.unresolved_refs.append(
                 UnresolvedRef(
@@ -1609,12 +1611,7 @@ class _Walker(_WalkerBase[_Scope]):
             scope = scope.parent
         if scope is None:
             return "genblk"
-        key = (scope.start_byte, scope.end_byte)
-        held = self._genblk_scopes.get(key)
-        if held is None:
-            held = self._genblk_scope(scope)
-            self._genblk_scopes[key] = held
-        starts, names = held
+        starts, names = self._genblk_scope_of(scope)
         number = (
             str(starts.index(construct.start_byte) + 1) if construct.start_byte in starts else ""
         )
@@ -1623,6 +1620,32 @@ class _Walker(_WalkerBase[_Scope]):
             number = f"0{number}"
             name = f"genblk{number}"
         return name
+
+    def _loop_nets(self, inst: TSNode, generate: list[str] | None) -> dict[str, int] | None:
+        """The names in the instance *inst*'s connections that a generate
+        block declares inside a ``for`` loop, each iteration its own (the
+        INSTANCE ``loop_nets`` attr, #416): each with the number of scopes
+        of its *generate* attr, outermost first, down to the declaring one.
+        ``None`` outside any loop, so an empty dict says there are none."""
+        if not generate or not any(scope.endswith("[]") for scope in generate):
+            return None
+        declared: list[frozenset[str]] = []  # per scope, innermost first
+        parent = inst.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "generate_block" and not _chain_block(parent):
+                declared.append(self._genblk_scope_of(parent)[1])
+            parent = parent.parent
+        connections = self._text(inst).partition("(")[2]  # not the instance's own name
+        return loop_nets(generate, declared[::-1], connections)
+
+    def _genblk_scope_of(self, scope: TSNode) -> tuple[list[int], frozenset[str]]:
+        """:meth:`_genblk_scope`, memoised."""
+        key = (scope.start_byte, scope.end_byte)
+        held = self._genblk_scopes.get(key)
+        if held is None:
+            held = self._genblk_scope(scope)
+            self._genblk_scopes[key] = held
+        return held
 
     def _genblk_scope(self, scope: TSNode) -> tuple[list[int], frozenset[str]]:
         """The generate constructs of the scope *scope* (a design unit or a

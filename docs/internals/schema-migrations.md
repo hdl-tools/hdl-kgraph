@@ -776,6 +776,20 @@ blob without the attr matches no unnamed block with such a step, and pass
 column, edge attr or IR encoding changes; `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### Black-box pins in generate scopes need no bump (#416)
+
+#416 adds one optional attr in pass 1: `loop_nets` on an SV or VHDL
+`INSTANCE` inside a generate `for` loop, the names in its connections that
+a block in a loop declares, each with the number of scopes of the
+instance's `generate` attr down to the declaring one (`{}` when there are
+none). The analyses read it for an SDC object on a black-box cell's pin
+that names some iterations only. A database from before the attr lacks it,
+so such a false path stays undecided (its crossings are listed) and such a
+case analysis or clock matches no net, until the file is parsed again; it
+hides nothing. The black-box lookup itself reads stored nodes and edges.
+No table, column, edge attr or IR encoding changes; `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
 ### Unindexed instance-array steps need no bump (#427)
 
 #427 makes pass 2 and the analyses read the existing `INSTANCE` `array`

@@ -69,6 +69,7 @@ from hdl_kgraph.parser.base import (
     UnresolvedRef,
     _WalkerBase,
     error_snippet,
+    loop_nets,
     validate_grammar,
 )
 from hdl_kgraph.schema import (
@@ -596,6 +597,7 @@ class _Walker(_WalkerBase[_Scope]):
         if not target:
             return
         loop_vars, loop_conds = self._loop_conds(node)
+        generate = self._generate_scopes(node)
         inst = self._new_node(
             NodeKind.INSTANCE,
             self._text(label),
@@ -604,12 +606,13 @@ class _Walker(_WalkerBase[_Scope]):
             style=style,
             library=library,
             architecture=architecture,
-            generate=self._generate_scopes(node),
+            generate=generate,
             loop_ranges=self._loop_ranges(node),
             loop_exprs=self._loop_exprs(node),
             loop_vars=loop_vars,
             loop_conds=loop_conds,
             param_overrides=self._generic_overrides(node),
+            loop_nets=self._loop_nets(node, generate),
         )
         self._ref(
             EdgeKind.INSTANTIATES,
@@ -660,6 +663,30 @@ class _Walker(_WalkerBase[_Scope]):
                     out.append(self._norm(label).strip() + loop)
             parent = parent.parent
         return out[::-1] or None
+
+    def _loop_nets(self, node: TSNode, generate: list[str] | None) -> dict[str, int] | None:
+        """The signals in the instantiation *node*'s maps that a generate
+        statement or block declares inside a ``for ... generate`` (the
+        INSTANCE ``loop_nets`` attr, #416), as the SV parser records them."""
+        if not generate or not any(scope.endswith("[]") for scope in generate):
+            return None
+        declared: list[frozenset[str]] = []  # per scope, innermost first
+        parent = node.parent
+        while parent is not None and parent.type not in _SCOPE_STOP:
+            if parent.type in _SCOPE_STATEMENTS and self._child(parent, "label_declaration"):
+                names: set[str] = set()
+                stack = [c for c in parent.children if c.is_named]
+                while stack:
+                    cur = stack.pop()
+                    if cur.type == "signal_declaration":
+                        held = self._child(cur, "identifier_list")
+                        if held is not None:
+                            names.update(n.lower() for n in self._named_texts(held))
+                    elif cur.type not in _SCOPE_STATEMENTS:
+                        stack.extend(c for c in cur.children if c.is_named)
+                declared.append(frozenset(names))
+            parent = parent.parent
+        return loop_nets(generate, declared[::-1], self._text(node).lower())
 
     def _loop_ranges(self, node: TSNode) -> list[list[int] | None] | None:
         """The index range ``[low, high]`` of each ``for ... generate``

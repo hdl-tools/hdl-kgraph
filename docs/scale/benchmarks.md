@@ -3080,6 +3080,20 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
   SDC and suppressed with it, as on main.
 
+  **Black-box pins follow the generate-scope and case rules (#416).** Same
+  build and benchmark, against main 40707e8's run. The SoC binds 57 pins of
+  unparsed cells to plain nets, none of those cells in a generate scope, and
+  the sky130 SDC names pins by `-hierarchical -filter` and `-of_objects`
+  queries only, so no object reads a black-box path another way. All four
+  `clock_domains` payloads (no SDC and sky130 SDC; no defines and `-D
+  SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191 / 312 · 771 / 212
+  suspects / unsynchronized without the SDC, 463 / 288 · 295 / 196 with it;
+  `cdc_suppressed_count` 728 · 476 with the SDC; clock-domains row 19 607 ·
+  18 741 graph tokens without the SDC, 30 710 · 29 607 with it (grep
+  22 160), as on main. `ext_irq`, `timer_irq` and `soft_rst_q` are listed
+  in all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
+  SDC and suppressed with it, as on main.
+
   **An unindexed step into an instance array or generate loop names no
   element (#427).** Same build and benchmark, "main" 40707e8 (#448
   merged), run again here. The SoC has no instance array (no `INSTANCE`

@@ -146,6 +146,7 @@ from hdl_kgraph.graph.const_expr import split_array_dims
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, Language, NodeKind
 
 if TYPE_CHECKING:
+    from hdl_kgraph.graph.cell_paths import CellPaths
     from hdl_kgraph.graph.synchronizers import Synchronizer, Unsynchronized
 
 #: ``attrs["evidence"]`` stamped on a CLOCKED_BY edge an SDC ``create_clock`` upgraded.
@@ -1613,7 +1614,7 @@ def _resolve_aliases(
         collapses = coexisting_collapses(collapses, bindings, h, taken)
         if collapses:
             ctx = instance_contexts(collapses, bindings, h)
-    if sdc is not None and (sdc.objects or sdc.elements):
+    if sdc is not None and (sdc.objects or sdc.elements or sdc.chains):
         extra = sdc_expansion_roots(sdc, hierarchy_once(), ctx)
         split = element_splits(sdc)  # #349
         if split:
@@ -2251,12 +2252,18 @@ def _formal_ports(g: nx.MultiDiGraph, inst_id: str, port_name: str) -> list[str]
 #: Never stored; only :func:`object_path` reads it.
 BLACK_BOX_QUERY = "black_box"
 
+#: As :data:`BLACK_BOX_QUERY`, for a pin whose cell path pass 2's reader
+#: matched to its instances (#416, :class:`BlackBoxNet`): it is told by the
+#: ids of those above the cell, and its text is no path of plain names
+#: (``g.u_bb/A``, ``g1.u/pll/CO``, ``g_u_bb/A``).
+BLACK_BOX_CELL_QUERY = "black_box_cell"
+
 #: ``(instance id, instance name, port name, connection text)`` of one named
 #: port binding of an instance whose module is not parsed (#271): a CONNECTS
 #: edge to a port of an unresolved stub module.
 BlackBoxConnection = tuple[str, str, str, str]
 
-#: ``(instance name, port name, net id)``: the parsed net one black-box port
+#: ``(instance id, port name, net id)``: the parsed net one black-box port
 #: binding names (#271).
 BlackBoxPin = tuple[str, str, str]
 
@@ -2558,7 +2565,7 @@ def black_box_pins(
     names no whole net and is skipped. Shared by both builders, which only
     differ in how they list *connections*."""
     out: set[BlackBoxPin] = set()
-    for inst, inst_name, port, expr in connections:
+    for inst, _inst_name, port, expr in connections:
         name = expr.strip()
         if not name.isidentifier():
             continue
@@ -2574,7 +2581,7 @@ def black_box_pins(
             scope = parents[0]
             here = [n for n in nets if owner[n] == scope]
             if here:
-                out.update((inst_name, port, n) for n in here)
+                out.update((inst, port, n) for n in here)
                 break
     return sorted(out)
 
@@ -2599,38 +2606,150 @@ class BlackBoxNets:
     """``pattern -> nets`` for SDC pin objects on black-box cells (#271).
 
     A pattern with an instance path (``a/u_mmcm/CLKOUT0``) names the nets
-    bound to the ports matching its leaf (bit select dropped) of the
-    instances matching its last instance name (globs). The rest of the path
-    is checked by the caller (:func:`object_path`). *pins* is called once,
-    on the first pattern that has a path."""
+    bound to the ports matching its leaf (bit select dropped, a VHDL
+    instance's in any case, #423) of the instances its cell path names, read
+    as pass 2 reads any cell path (#416,
+    :class:`hdl_kgraph.graph.cell_paths.CellPaths`): a cell in a generate
+    scope only through it, an array or loop only with an index or a glob.
+    The plain names above a :data:`BLACK_BOX_QUERY` net's cell are checked
+    by the caller (:func:`object_path`). *pins* is called once, on the first
+    pattern that has a path, and *paths* once, on the first that names a
+    bound port."""
 
-    def __init__(self, pins: Callable[[], list[BlackBoxPin]]) -> None:
+    def __init__(
+        self, pins: Callable[[], list[BlackBoxPin]], paths: Callable[[], CellPaths]
+    ) -> None:
         self._pins = pins
-        self._cached: list[list[BlackBoxPin]] = []
+        self._paths = paths
+        self._ports: dict[str, list[tuple[str, str]]] | None = None  # port -> (inst, net)
+        self._cells: CellPaths | None = None
+        self._found: dict[str, list[BlackBoxNet]] = {}
 
-    def __call__(self, pattern: str) -> list[str]:
-        parts = pattern.split("/")
-        if len(parts) < 2 or not parts[-2]:
+    def __call__(self, pattern: str) -> list[BlackBoxNet]:
+        if pattern not in self._found:
+            self._found[pattern] = self._lookup(pattern)
+        return self._found[pattern]
+
+    def _lookup(self, pattern: str) -> list[BlackBoxNet]:
+        last = split_sdc_path(pattern)[-1]
+        path, suffix = pattern[: -len(last) - 1], pattern[-len(last) - 1 :]
+        if not path or not last:
             return []
-        if not self._cached:
-            self._cached.append(self._pins())
-        cell, leaf = parts[-2], drop_bit_select(parts[-1])
+        if self._ports is None:
+            self._ports = defaultdict(list)
+            for inst, port, net in self._pins():
+                self._ports[port].append((inst, net))
+        leaf = drop_bit_select(last)
+        ports = [port for port in self._ports if sdc_step_matches(port, leaf, True)]
+        if not ports:
+            return []
+        if self._cells is None:
+            self._cells = self._paths()
+        cells = self._cells
+        bound: dict[str, dict[str, bool]] = defaultdict(dict)  # inst -> net -> unclear
+        for port in ports:
+            nets: dict[str, list[str]] = defaultdict(list)
+            for inst, net in self._ports[port]:
+                if sdc_step_matches(port, leaf, cells.is_vhdl(inst)):
+                    nets[inst].append(net)
+            for inst, held in nets.items():
+                unclear = cells.same_name(held)
+                for net in held:
+                    bound[inst][net] = bound[inst].get(net, False) or unclear
         return sorted(
             {
-                net
-                for inst, port, net in self._cached[0]
-                if fnmatch.fnmatchcase(inst, cell) and fnmatch.fnmatchcase(port, leaf)
+                BlackBoxNet(
+                    net,
+                    BLACK_BOX_QUERY if match.by_name else BLACK_BOX_CELL_QUERY,
+                    register_via(match.attrs),
+                    tuple(via_elements(match.attrs)),
+                    unclear or cells.splits(match.inst, net, match.select),
+                )
+                for match in cells.matches(path, bound, leaf, suffix)
+                for net, unclear in bound[match.inst].items()
             }
         )
 
 
+class BlackBoxNet(NamedTuple):
+    """One net an SDC pin object on a black-box cell names (#416)."""
+
+    net: str
+    #: :data:`BLACK_BOX_QUERY` when the path above the cell is plain names,
+    #: checked by name, else :data:`BLACK_BOX_CELL_QUERY`.
+    query: str = BLACK_BOX_QUERY
+    #: The instances above the cell a :data:`BLACK_BOX_CELL_QUERY` path
+    #: names, as :func:`register_via` gives a net's.
+    via: tuple[str, ...] = ()
+    #: The elements among them (:func:`via_elements`).
+    elements: tuple[ElementSelect, ...] = ()
+    #: The pin may not be on every net *net* stands for: the path names only
+    #: some iterations of the generate loop that declares it, which the graph
+    #: holds as one, or several blocks of the unit declare a net of its name.
+    #: A false path on it is undecided, and any other object names nothing.
+    part: bool = False
+
+
+#: The :class:`BlackBoxNets` lookup, as the shared readers take it.
+BlackBoxLookup = Callable[[str], Iterable[BlackBoxNet]]
+
+
+def has_object_path(pattern: object) -> bool:
+    """Whether an SDC object *pattern* has an instance path, and so may name
+    a black-box cell's pin (``u_bb/A``, Quartus ``u_bb:A``)."""
+    return len(split_sdc_path(str(pattern))) > 1
+
+
 def graph_black_box_nets(g: nx.MultiDiGraph) -> BlackBoxNets:
     """:class:`BlackBoxNets` over a materialised graph."""
+
+    def paths() -> CellPaths:
+        from hdl_kgraph.graph.cell_paths import graph_cell_paths  # builder imports us
+
+        return graph_cell_paths(g)
+
     return BlackBoxNets(
         lambda: black_box_pins(
             graph_black_box_connections(g), graph_nets_named(g, any_case=False), GraphHierarchy(g)
-        )
+        ),
+        paths,
     )
+
+
+def undecided_box(objects: SdcObjects, box: BlackBoxNet) -> bool:
+    """Whether a false path on *box* cannot be applied (#416): it names only
+    some copies of its net, which the graph (:attr:`BlackBoxNet.part`) or
+    the analysis (:meth:`SdcObjects.element_exact`, #349) does not split."""
+    return box.part or (
+        any(ELEM_SEP in inst for inst in box.via) and not objects.element_exact(box.net, box.via)
+    )
+
+
+def decided_box_nets(black_box: BlackBoxLookup, objects: SdcObjects) -> BlackBoxLookup:
+    """*black_box* less the nets a clock on them reaches no copy of, for the
+    warning (:func:`clock_object_misses`): elements the analysis does not
+    split name nothing, as a ``get_nets`` object's (#387, #388)."""
+    return lambda pattern: [
+        box
+        for box in black_box(pattern)
+        if not box.via or objects.roots(box.net, box.query, pattern, box.via, strict=True)
+    ]
+
+
+def box_sdc_paths(
+    rows: Iterable[tuple[str, str, BlackBoxNet]],
+) -> tuple[list[tuple[str, str, str]], list[ElementSelect], list[tuple[str, str, tuple[str, ...]]]]:
+    """The *objects*, *elements* and *chains* of :func:`sdc_paths` for
+    black-box pin objects *rows* (:func:`black_box_objects`,
+    :func:`black_box_constraint_objects`). Shared by both builders."""
+    objects: list[tuple[str, str, str]] = []
+    elements: list[ElementSelect] = []
+    chains: list[tuple[str, str, tuple[str, ...]]] = []
+    for _id, pattern, box in rows:
+        objects.append((box.net, box.query, pattern))
+        elements += box.elements
+        chains += id_chain(box.net, box.query, box.via)
+    return objects, elements, chains
 
 
 #: Cap on the instance chains :class:`SdcObjects` enumerates for one SDC
@@ -2883,8 +3002,10 @@ def _every_element_step(query: str, pattern: str) -> bool:
     select of the leaf (``q_reg[*]``) is no such step."""
     parts = split_sdc_path(pattern)
     tail = 1
-    if query == REGISTER_QUERY and register_cell(parts[-1]) is None:
-        tail = 2  # a pin: ``u_arr[*]/q_reg/D``
+    if query == BLACK_BOX_CELL_QUERY or (
+        query == REGISTER_QUERY and register_cell(parts[-1]) is None
+    ):
+        tail = 2  # a pin: ``u_arr[*]/q_reg/D``, ``g1.u/u_bb[*]/A``
     return any("[*]" in part or "(*)" in part for part in parts[:-tail])
 
 
@@ -3267,17 +3388,19 @@ class SdcObjects(_SdcChains):
 
 
 def black_box_objects(
-    clocks: Iterable[tuple[str, Mapping[str, Any]]], black_box: Callable[[str], Iterable[str]]
-) -> list[tuple[str, str, str]]:
-    """``(clock id, pattern, net id)`` of each SDC clock object, from each
+    clocks: Iterable[tuple[str, Mapping[str, Any]]], black_box: BlackBoxLookup
+) -> list[tuple[str, str, BlackBoxNet]]:
+    """``(clock id, pattern, net)`` of each SDC clock object, from each
     ``(CLOCK id, attrs)``, that names a black-box cell's pin (#271,
     :class:`BlackBoxNets`): pass 2 resolves none of them (the pin declares
-    no net), so they carry no CONSTRAINS edge. Shared by both builders."""
-    out: set[tuple[str, str, str]] = set()
+    no net), so they carry no CONSTRAINS edge. One that names only some
+    copies of its net (:attr:`BlackBoxNet.part`) names nothing. Shared by
+    both builders."""
+    out: set[tuple[str, str, BlackBoxNet]] = set()
     for clock_id, attrs in clocks:
-        for pattern in attrs.get("objects") or ():
-            if "/" in str(pattern):
-                out.update((clock_id, str(pattern), net) for net in black_box(str(pattern)))
+        for pattern in map(str, attrs.get("objects") or ()):
+            if has_object_path(pattern):
+                out.update((clock_id, pattern, box) for box in black_box(pattern) if not box.part)
     return sorted(out)
 
 
@@ -3298,33 +3421,33 @@ def has_black_box_candidate(attrs: Mapping[str, Any]) -> bool:
     roles = BLACK_BOX_CONSTRAINT_ROLES.get(str(attrs.get("set_type", "")))
     if not roles or (attrs.get("set_type") == "case_analysis" and not ties_net(attrs)):
         return False
-    return any("/" in str(p) for role in roles for p in attrs.get(role) or ())
+    return any(has_object_path(p) for role in roles for p in attrs.get(role) or ())
 
 
 def black_box_constraint_objects(
     constraints: Iterable[tuple[str, Mapping[str, Any]]],
-    black_box: Callable[[str], Iterable[str]],
-) -> list[tuple[str, str, str]]:
-    """``(constraint id, pattern, net id)`` of each ``set_case_analysis`` /
+    black_box: BlackBoxLookup,
+) -> list[tuple[str, str, BlackBoxNet]]:
+    """``(constraint id, pattern, net)`` of each ``set_case_analysis`` /
     ``set_false_path`` object, from each ``(TIMING_CONSTRAINT id, attrs)``,
     that names a black-box cell's pin (#282): resolved like a clock's
     (:func:`black_box_objects`, #271), at analysis time, since pass 2
     resolves none of them. Only :func:`has_black_box_candidate` constraints
     count. Shared by both builders."""
-    out: set[tuple[str, str, str]] = set()
+    out: set[tuple[str, str, BlackBoxNet]] = set()
     for tc_id, attrs in constraints:
         if not has_black_box_candidate(attrs):
             continue
         for role in BLACK_BOX_CONSTRAINT_ROLES[str(attrs["set_type"])]:
-            for pattern in attrs.get(role) or ():
-                if "/" in str(pattern):
-                    out.update((tc_id, str(pattern), net) for net in black_box(str(pattern)))
+            for pattern in map(str, attrs.get(role) or ()):
+                if has_object_path(pattern):
+                    out.update((tc_id, pattern, box) for box in black_box(pattern))
     return sorted(out)
 
 
 def graph_black_box_constraint_objects(
     g: nx.MultiDiGraph, black_box: BlackBoxNets | None = None
-) -> list[tuple[str, str, str]]:
+) -> list[tuple[str, str, BlackBoxNet]]:
     """:func:`black_box_constraint_objects` over a materialised graph."""
     items = [
         (node, data["attrs"])
@@ -3338,13 +3461,13 @@ def graph_black_box_constraint_objects(
 
 def graph_black_box_objects(
     g: nx.MultiDiGraph, black_box: BlackBoxNets | None = None
-) -> list[tuple[str, str, str]]:
+) -> list[tuple[str, str, BlackBoxNet]]:
     """:func:`black_box_objects` over a materialised graph."""
     clocks = [
         (node, data["attrs"])
         for node, data in g.nodes(data=True)
         if data["kind"] is NodeKind.CLOCK
-        and any("/" in str(p) for p in data["attrs"].get("objects") or ())
+        and any(map(has_object_path, data["attrs"].get("objects") or ()))
     ]
     if not clocks:
         return []
@@ -3375,8 +3498,8 @@ def _clock_net_roots(
                 register_via(attrs),  # #387
                 strict=True,
             )
-    for clock_id, pattern, net in graph_black_box_objects(g, black_box):
-        roots[clock_id] |= objects.roots(net, BLACK_BOX_QUERY, pattern)
+    for clock_id, pattern, box in graph_black_box_objects(g, black_box):
+        roots[clock_id] |= objects.roots(box.net, box.query, pattern, box.via, strict=True)
     return roots
 
 
@@ -3419,17 +3542,17 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
             objects.append((target, str(attrs.get("query", "")), pattern))
             chains += id_chain(target, str(attrs.get("query", "")), register_via(attrs))
     black_box = graph_black_box_nets(g)
-    objects.extend(
-        (net, BLACK_BOX_QUERY, pattern)
-        for _c, pattern, net in graph_black_box_objects(g, black_box)
-    )
     # Every black-box constraint object is a false-path endpoint or a
     # net-tying case analysis (:func:`has_black_box_candidate`).
-    objects.extend(
-        (net, BLACK_BOX_QUERY, pattern)
-        for _tc, pattern, net in graph_black_box_constraint_objects(g, black_box)
+    named, parts, ids = box_sdc_paths(
+        [
+            *graph_black_box_objects(g, black_box),
+            *graph_black_box_constraint_objects(g, black_box),
+        ]
     )
-    return sdc_paths(objects, lambda n: str(g.nodes[n]["name"]), elements, chains)
+    return sdc_paths(
+        [*objects, *named], lambda n: str(g.nodes[n]["name"]), [*elements, *parts], [*chains, *ids]
+    )
 
 
 def via_elements(attrs: Mapping[str, Any]) -> list[ElementSelect]:
@@ -3521,7 +3644,9 @@ def _clock_objects(g: nx.MultiDiGraph) -> tuple[list[ClockObject], list[ElementS
         query, pattern = str(attrs.get("query", "")), str(attrs.get("pattern", ""))
         objects.add((target, query, pattern, register_via(attrs)))
         elements += via_elements(attrs)
-    objects |= {(net, BLACK_BOX_QUERY, p, ()) for _c, p, net in graph_black_box_objects(g)}
+    for _clock, pattern, box in graph_black_box_objects(g):
+        objects.add((box.net, box.query, pattern, box.via))
+        elements += box.elements
     return sorted(objects), elements
 
 
@@ -5197,9 +5322,9 @@ def _declared_safe_crossings(
     async_pairs: set[frozenset[str]] = set()
     paths = FalsePaths(all_clock_roots)
     # The black-box pin objects of each false path (#282), read with its others.
-    box_objects: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for tc_id, pattern, net in graph_black_box_constraint_objects(g, black_box):
-        box_objects[tc_id].append((pattern, net))
+    box_objects: dict[str, list[tuple[str, BlackBoxNet]]] = defaultdict(list)
+    for tc_id, pattern, box in graph_black_box_constraint_objects(g, black_box):
+        box_objects[tc_id].append((pattern, box))
     for tc_id, attrs in (
         (n, d["attrs"]) for n, d in g.nodes(data=True) if d["kind"] is NodeKind.TIMING_CONSTRAINT
     ):
@@ -5291,11 +5416,12 @@ def _declared_safe_crossings(
                         ports.add((role, pattern))  # #324
                     if data["attrs"].get("element") and not objects.element_exact(tgt, via):
                         elements.add((role, pattern))  # #350, #349, #387
-            for pattern, net in box_objects.get(tc_id, ()):
-                roots = frozenset(objects.roots(net, BLACK_BOX_QUERY, pattern))
-                found.extend(
-                    (obj, False) for obj in black_box_false_path_objects(attrs, pattern, roots)
-                )
+            for pattern, box in box_objects.get(tc_id, ()):
+                roots = frozenset(objects.roots(box.net, box.query, pattern, box.via))
+                boxed = black_box_false_path_objects(attrs, pattern, roots)
+                found.extend((obj, False) for obj in boxed)
+                if undecided_box(objects, box):
+                    elements.update((role, pattern) for role, *_rest in boxed)  # #416
             paths.add(
                 tc_id,
                 attrs,
@@ -5545,13 +5671,14 @@ def case_analysis_ties(
     """
     groups: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     value_of: dict[str, str] = {}
-    via_of: dict[tuple[str, str, str, str], tuple[str, ...]] = {}
+    # A glob may bind one net through several chains (``g*.u/bb/Y``, #416).
+    via_of: dict[tuple[str, str, str, str], set[tuple[str, ...]]] = defaultdict(set)
     for ref in refs:
         tc_id, query, pattern, target, value = ref[:5]
         groups[(tc_id, query, pattern)].add(target)
         value_of[tc_id] = value
         if len(ref) > 5 and ref[5]:
-            via_of[(tc_id, query, pattern, target)] = ref[5]
+            via_of[(tc_id, query, pattern, target)].add(ref[5])
     if not groups:
         return {}
     top_names = frozenset(tops)
@@ -5619,7 +5746,8 @@ def case_analysis_ties(
                 n
                 for t in kept
                 if path or (tc, query, pattern, t) in via_of
-                for n in narrow(t, query, pattern, via_of.get((tc, query, pattern, t), ()))
+                for via in sorted(via_of.get((tc, query, pattern, t), {()}))
+                for n in narrow(t, query, pattern, via)
             } | {t for t in kept if not path and (tc, query, pattern, t) not in via_of}
         if kept and matched is not None:
             matched.add((tc, pattern))
@@ -5742,7 +5870,7 @@ def clock_object_misses(
     hierarchy: Callable[[], Hierarchy],
     name_of: Callable[[str], str],
     tops: Iterable[str] = (),
-    black_box: Callable[[str], Iterable[str]] | None = None,
+    black_box: BlackBoxLookup | None = None,
     ambiguous: dict[ClockDecl, list[str]] | None = None,
     chained: Container[tuple[str, str]] = (),
 ) -> list[ClockDecl]:
@@ -6171,7 +6299,7 @@ def false_path_misses(
     constraints: Iterable[ConstraintRow],
     edges: Iterable[ConstraintEdge],
     objects: SdcObjects,
-    black_box: Iterable[tuple[str, str, str]] = (),
+    black_box: Iterable[tuple[str, str, BlackBoxNet]] = (),
     skip: Container[ClockDecl] = (),
     flops: Container[str] = frozenset(),
     clocked: Container[str] = frozenset(),
@@ -6216,8 +6344,8 @@ def false_path_misses(
             named.add(key)
         else:
             instances.add(key)  # an instance with no flop (#329)
-    for tc_id, pattern, net in black_box:
-        if objects.roots(net, BLACK_BOX_QUERY, pattern):
+    for tc_id, pattern, box in black_box:
+        if objects.roots(box.net, box.query, pattern, box.via):
             named.add((tc_id, pattern))
     out: set[ClockDecl] = set()
     for tc_id, attrs, file, line in constraints:
@@ -7164,17 +7292,19 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
 
 
 def black_box_case_refs(
-    objects: Iterable[tuple[str, str, str]], attrs_of: Callable[[str], Mapping[str, Any]]
+    objects: Iterable[tuple[str, str, BlackBoxNet]], attrs_of: Callable[[str], Mapping[str, Any]]
 ) -> list[CaseRef]:
     """The :data:`CaseRef` of each ``set_case_analysis`` object on a black-box
     pin (#282), from :func:`black_box_constraint_objects` *objects*; the
     path of the pattern less its cell is checked by :func:`case_analysis_ties`
-    (:data:`BLACK_BOX_QUERY`). Shared by both builders."""
+    (:data:`BLACK_BOX_QUERY`). One that names only some copies of its net
+    (:attr:`BlackBoxNet.part`) ties nothing. Shared by both builders."""
     refs: list[CaseRef] = []
-    for tc_id, pattern, net in objects:
+    for tc_id, pattern, box in objects:
         attrs = attrs_of(tc_id)
-        if attrs.get("set_type") == "case_analysis":
-            refs.append((tc_id, BLACK_BOX_QUERY, pattern, net, case_value(attrs.get("value", ""))))
+        if attrs.get("set_type") == "case_analysis" and not box.part:
+            value = case_value(attrs.get("value", ""))
+            refs.append((tc_id, box.query, pattern, box.net, value, box.via))
     return refs
 
 
@@ -7438,7 +7568,7 @@ class CdcIndex:
     #: The nets each ``[cdc] same_clock`` group resolves to (#248), with their
     #: pattern's instance path, one sorted list per canonical group
     #: (:func:`same_clock_nets`), so the RDC view can match its own roots.
-    same_clock_nets: list[list[tuple[str, tuple[str, ...]]]] = field(default_factory=list)
+    same_clock_nets: list[list[SameClockNet]] = field(default_factory=list)
     #: The domain roots each group matched in this view (#248), sorted.
     same_clock_roots: list[list[str]] = field(default_factory=list)
     #: The crossings the groups hide (#248): whole :data:`Crossing` tuples of
@@ -8147,7 +8277,7 @@ def config_case_refs(
     patterns: Iterable[str],
     nets_named: Callable[[str, bool], Iterable[str]],
     tc_format: str = CONFIG_STATIC_ID,
-    black_box: Callable[[str], Iterable[str]] | None = None,
+    black_box: BlackBoxLookup | None = None,
 ) -> list[CaseRef]:
     """The :data:`CaseRef` of the ``[cdc] static`` config list (#237).
 
@@ -8157,7 +8287,8 @@ def config_case_refs(
     the leaf (or matches it as a glob) — and :func:`case_analysis_targets`
     then applies the same path / bare-name / top rules to both. A pattern
     with an instance path also names the nets *black_box* (:class:`BlackBoxNets`,
-    #271) binds to a black-box cell's pin, under :data:`BLACK_BOX_QUERY`.
+    #271) binds to a black-box cell's pin, under :data:`BLACK_BOX_QUERY` or
+    :data:`BLACK_BOX_CELL_QUERY`.
     Shared by the NetworkX and SQL paths.
     """
     refs: list[CaseRef] = []
@@ -8170,8 +8301,12 @@ def config_case_refs(
         refs.extend(
             (tc_id, "nets", pattern, net, "0") for net in sorted(set(nets_named(leaf, glob)))
         )
-        if black_box is not None and "/" in pattern:
-            refs.extend((tc_id, BLACK_BOX_QUERY, pattern, net, "0") for net in black_box(pattern))
+        if black_box is not None and has_object_path(pattern):
+            refs.extend(
+                (tc_id, box.query, pattern, box.net, "0", box.via)
+                for box in black_box(pattern)
+                if not box.part
+            )
     return refs
 
 
@@ -8238,8 +8373,10 @@ def same_clock_groups(groups: Iterable[Iterable[str]]) -> SameClock:
 
 
 #: One net a ``[cdc] same_clock`` pattern resolves to (#248): ``(real net
-#: id, the instance names of the pattern's path)``.
-SameClockNet = tuple[str, tuple[str, ...]]
+#: id, the instance names of the pattern's path)``; with a last ``True``, the
+#: path is the instance ids a black-box pin is told by (#416,
+#: :attr:`BlackBoxNet.via`).
+SameClockNet = tuple[str, tuple[str, ...]] | tuple[str, tuple[str, ...], bool]
 
 
 #: ``create_generated_clock`` attrs (the SDC pass 1, ``parser.tcl``) that
@@ -8320,7 +8457,7 @@ def same_clock_nets(
     name_of: Callable[[str], str],
     tops: Iterable[str] = (),
     unmatched: list[tuple[int, str]] | None = None,
-    black_box: Callable[[str], Iterable[str]] | None = None,
+    black_box: BlackBoxLookup | None = None,
     ambiguous: dict[tuple[int, str], list[str]] | None = None,
     roots: bool = False,
 ) -> list[list[SameClockNet]]:
@@ -8355,10 +8492,11 @@ def same_clock_nets(
             refs = config_case_refs([pattern], nets_named, tc_id, black_box)
             held: dict[tuple[str, str], list[str]] = {}
             found = 0
-            for query in ("nets", BLACK_BOX_QUERY):
+            for query in ("nets", BLACK_BOX_QUERY, BLACK_BOX_CELL_QUERY):
                 path = tuple(object_path(query, pattern))
+                here = [r for r in refs if r[1] == query]
                 hits = case_analysis_ties(
-                    [r for r in refs if r[1] == query],
+                    here,
                     hierarchy_once,
                     name_of,
                     tops,
@@ -8366,7 +8504,9 @@ def same_clock_nets(
                     roots=roots,
                 )
                 found += len(hits)
-                nets.update((net, path) for net in hits)
+                chained = {(r[3], r[5]) for r in here if len(r) > 5 and r[5] and r[3] in hits}
+                nets.update((net, via, True) for net, via in chained)  # #416
+                nets.update((net, path) for net in hits.keys() - {net for net, _via in chained})
             if not found and unmatched is not None:
                 unmatched.append((i, text))
                 if ambiguous is not None and (tc_id, pattern) in held:
@@ -8380,14 +8520,27 @@ def same_clock_roots(view: AliasView, net: SameClockNet, name_of: Callable[[str]
     ``[cdc] same_clock`` net (#248) that its pattern's path names: a copy
     whose instance path does not end like the pattern's path (instance
     name globs, compared from the leaf up as far as both go) is another
-    instance of the module (``u_cpu_pll_sub`` for ``u_pll_sub/core_clk``)."""
-    node, path = net
+    instance of the module (``u_cpu_pll_sub`` for ``u_pll_sub/core_clk``).
+    A path of instance ids (#416) is compared by id; where it names some
+    elements of an array or loop the analysis does not split, it names no
+    copy (as :meth:`SdcObjects.roots` with *strict*)."""
+    node, path = net[:2]
+    by_id = len(net) > 2
+    part = by_id and any(ELEM_SEP in inst for inst in path)
     if view.contexts is None:
-        return {view.find(node)}
+        return set() if part else {view.find(node)}
     out: set[str] = set()
     for copy in view.contexts.copies(node):
         ctx = ctx_path(copy)
-        if ctx is not None and path:
+        if ctx is None and part:
+            continue
+        if ctx is not None and by_id:
+            n = min(len(ctx), len(path))
+            if not _ends_with(ctx[len(ctx) - n :], path[len(path) - n :]) or any(
+                ELEM_SEP in inst for inst in path[: len(path) - n]
+            ):
+                continue
+        elif ctx is not None and path:
             n = min(len(ctx), len(path))
             insts = [step_id(inst) for inst in ctx[len(ctx) - n :]]
             names = [name_of(inst) for inst in insts]
@@ -8455,7 +8608,7 @@ def generated_source_nets(
     hierarchy: Callable[[], Hierarchy],
     name_of: Callable[[str], str],
     tops: Iterable[str] = (),
-    black_box: Callable[[str], Iterable[str]] | None = None,
+    black_box: BlackBoxLookup | None = None,
 ) -> GeneratedSources:
     """The source nets of each generated clock of *clocks* ``(id, attrs)``
     (#311), resolved like an SDC clock object (:func:`clock_object_misses`):
@@ -8852,7 +9005,7 @@ def cdc_report(
         lambda: GraphHierarchy(g),
         name_of,
         tops,
-        black_box,
+        decided_box_nets(black_box, objects),
         clock_ambiguous,
         chained_clock_objects(graph_clock_object_refs(sdc), objects),  # #388
     )

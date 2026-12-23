@@ -1417,7 +1417,26 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   RDC lists alike. A pin bound to an expression still names nothing: a
   `set_case_analysis` on it is still a `set_case_analysis` entry of
   `unmatched_names` with its warning, and a `set_false_path` on it
-  covers nothing and is a `set_false_path` entry (#281, below). `get_ports` names a port of
+  covers nothing and is a `set_false_path` entry (#281, below).
+
+  The cell's path follows the rules of every other SDC path (#416). A
+  plain `u_bb/A` names the `u_bb` of the module's own scope, never one in
+  a generate block; that one is `g/u_bb/A`, `{g.u_bb/A}`, the flattened
+  `g_u_bb/A` or Quartus `{g:u_bb:A}` (`genblk1.u_bb/A` in an unnamed
+  block, #419). A cell in a generate loop or an instance array needs an
+  index or a glob (`{g[*].u_bb/A}`, `{g[0].u_bb/A}`, `{u_arr[1]/A}`);
+  without one the object matches no net and the warning shows the indexed
+  form (`indexed`, #427). A cell inside a scoped copy is named through it:
+  `create_clock [get_pins {g1.u/pll/CO}]` is on the `CO` net of `g1.u`
+  alone. A VHDL cell, label or pin matches in any case, an SV one as
+  written. Where the graph cannot tell which net a pin is on, the object
+  is not applied: a net that each iteration of a loop declares, named
+  through some iterations only (`{h[0].u_in/A}`), and a net name that two
+  scopes of the module declare. A `set_false_path` on such a pin is a
+  `sdc_undecided_false_path` entry and its crossings stay listed; a
+  `set_case_analysis` or clock on it matches no net.
+
+  `get_ports` names a port of
   the design a timing tool runs on, but pass 2 resolves it by name to the
   ports of every module: an SDC clock whose `get_ports` object matches
   only sub-module ports (no configured top, no unit nothing instantiates)

@@ -39,6 +39,7 @@ from typing import Any
 import networkx as nx
 
 from hdl_kgraph.graph import clocks, rdc, summary, synchronizers, uvm
+from hdl_kgraph.graph.cell_paths import sql_cell_paths
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
     EDGE_COLUMNS,
@@ -450,10 +451,9 @@ def sdc_backed_clocks_sql(
         reg_via = _register_via(query, via, selects)  # #402
         objects.add((str(dst), str(query or ""), str(pattern or ""), reg_via))
         elements += clocks.via_elements({"via": _json(via), "selects": _json(selects)})
-    objects |= {
-        (net, clocks.BLACK_BOX_QUERY, p, ())
-        for _c, p, net in _sql_black_box_objects(conn, skip=skip)
-    }
+    for _clock, box_pattern, box in _sql_black_box_objects(conn, skip=skip):
+        objects.add((box.net, box.query, box_pattern, box.via))
+        elements += box.elements
     if not objects:
         return set()
     if clocked is None:
@@ -1103,8 +1103,8 @@ def _sdc_clock_roots(
         clock_names = dict(
             conn.execute("SELECT id, name FROM nodes WHERE kind = ?", (NodeKind.CLOCK.value,))
         )
-        for cid, pattern, net in bb:
-            id_roots[cid] |= objects.roots(net, clocks.BLACK_BOX_QUERY, pattern)
+        for cid, pattern, box in bb:
+            id_roots[cid] |= objects.roots(box.net, box.query, pattern, box.via, strict=True)
             id_name[cid] = clock_names[cid]
     return id_roots, id_name
 
@@ -1171,9 +1171,9 @@ def _declared_safe_crossings(
     async_pairs: set[frozenset[str]] = set()
     paths = clocks.FalsePaths(all_clock_roots)
     # The black-box pin objects of each false path (#282), read with its others.
-    box_objects: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for tc_id, pattern, net in _sql_black_box_constraint_objects(conn, skip=skip):
-        box_objects[tc_id].append((pattern, net))
+    box_objects: dict[str, list[tuple[str, clocks.BlackBoxNet]]] = defaultdict(list)
+    for tc_id, pattern, box in _sql_black_box_constraint_objects(conn, skip=skip):
+        box_objects[tc_id].append((pattern, box))
     for tc_id, attrs_json in conn.execute(
         "SELECT id, attrs FROM nodes WHERE kind = ?", (NodeKind.TIMING_CONSTRAINT.value,)
     ).fetchall():
@@ -1263,12 +1263,12 @@ def _declared_safe_crossings(
                         ports.add(obj)  # #324
                     if element and not objects.element_exact(dst, reg_via):
                         elements.add(obj)  # #350, #349, #387
-            for box_pattern, net in box_objects.get(tc_id, ()):
-                box_roots = frozenset(objects.roots(net, clocks.BLACK_BOX_QUERY, box_pattern))
-                found.extend(
-                    (obj, False)
-                    for obj in clocks.black_box_false_path_objects(attrs, box_pattern, box_roots)
-                )
+            for box_pattern, box in box_objects.get(tc_id, ()):
+                box_roots = frozenset(objects.roots(box.net, box.query, box_pattern, box.via))
+                boxed = clocks.black_box_false_path_objects(attrs, box_pattern, box_roots)
+                found.extend((obj, False) for obj in boxed)
+                if clocks.undecided_box(objects, box):
+                    elements.update((role, box_pattern) for role, *_rest in boxed)  # #416
             paths.add(
                 tc_id,
                 attrs,
@@ -1445,7 +1445,7 @@ def _sql_black_box_constraint_objects(
     conn: sqlite3.Connection,
     black_box: clocks.BlackBoxNets | None = None,
     skip: Container[str] = (),
-) -> list[tuple[str, str, str]]:
+) -> list[tuple[str, str, clocks.BlackBoxNet]]:
     """The ``set_case_analysis`` / ``set_false_path`` objects on black-box
     pins (#282), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_black_box_constraint_objects`."""
@@ -1671,14 +1671,14 @@ def _sql_black_box_nets(conn: sqlite3.Connection) -> clocks.BlackBoxNets:
             rows, _sql_nets_named(conn, any_case=False), _SqlHierarchy(conn)
         )
 
-    return clocks.BlackBoxNets(pins)
+    return clocks.BlackBoxNets(pins, lambda: sql_cell_paths(conn))
 
 
 def _sql_black_box_objects(
     conn: sqlite3.Connection,
     black_box: clocks.BlackBoxNets | None = None,
     skip: Container[str] = (),
-) -> list[tuple[str, str, str]]:
+) -> list[tuple[str, str, clocks.BlackBoxNet]]:
     """The SDC clock objects on black-box pins (#271), mirroring
     :func:`hdl_kgraph.graph.clocks.graph_black_box_objects`."""
     items: list[tuple[str, dict[str, Any]]] = []
@@ -1688,7 +1688,7 @@ def _sql_black_box_objects(
         (NodeKind.CLOCK.value,),
     ):
         attrs = json.loads(attrs_json)
-        if any("/" in str(p) for p in attrs.get("objects") or ()) and cid not in skip:
+        if any(map(clocks.has_object_path, attrs.get("objects") or ())) and cid not in skip:
             items.append((str(cid), attrs))
     if not items:
         return []
@@ -1751,15 +1751,13 @@ def _sql_sdc_paths(
             objects.append((str(dst), clocks.INSTANCE_QUERY, path))
             chains += clocks.cell_id_chain(str(pattern or ""), path, obj)  # #394
     black_box = _sql_black_box_nets(conn)
-    objects.extend(
-        (net, clocks.BLACK_BOX_QUERY, pattern)
-        for _c, pattern, net in _sql_black_box_objects(conn, black_box, skip)
+    named, parts, ids = clocks.box_sdc_paths(
+        [
+            *_sql_black_box_objects(conn, black_box, skip),
+            *_sql_black_box_constraint_objects(conn, black_box, skip),
+        ]
     )
-    objects.extend(
-        (net, clocks.BLACK_BOX_QUERY, pattern)
-        for _tc, pattern, net in _sql_black_box_constraint_objects(conn, black_box, skip)
-    )
-    return clocks.sdc_paths(objects, names.name, elements, chains)
+    return clocks.sdc_paths([*objects, *named], names.name, [*elements, *parts], [*chains, *ids])
 
 
 def _clock_port_refs(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[clocks.PortRef]:
@@ -1933,7 +1931,7 @@ def _cdc_suspects(
         lambda: _SqlHierarchy(conn),
         names.name,
         tops,
-        black_box,
+        clocks.decided_box_nets(black_box, objects),
         clock_ambiguous,
         clocks.chained_clock_objects(_clock_object_refs(conn, skip), objects),  # #388
     )
