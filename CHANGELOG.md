@@ -128,6 +128,44 @@ the major version, and schema changes ship with a migration.
   declare waived both before. `set_case_analysis` with a glob that reaches
   one net through several instances now ties each of them, not one.
 
+- **A `` `define ``, `` `undef `` or `` `include `` behind code on its line is
+  read (#432).** Only a line that also held a conditional was read as code
+  and directive segments (#422); on any other, a directive behind code,
+  behind a `/* c */` comment or behind another directive was passed over
+  with no warning. `` module top(...); `define USE_W `` left `USE_W`
+  undefined, so a later `` `ifdef USE_W `` took its `` `else `` branch;
+  `` module top(...); `undef USE_W `` left it defined; and `` module
+  top(...); `include "body.svh" `` did not include the file, whose instances
+  were missing (it was parsed alone instead). Each is now read where it
+  stands, in both modes, a `` `define `` with its `\` continuations. Code
+  behind an `` `undef `` or `` `include `` that starts its line, dropped
+  before, is kept: a `;` in `` `include "ports.svh"; `` now reaches the
+  parser, as it reaches a compiler. A directive word in an escaped
+  identifier (`` \a`ifdef ``) is part of the name. The header order (#443) no
+  longer counts an `` `include `` in the text of a `` `define ``, which the
+  preprocessor does not include. Lines with no directive behind code and no
+  code behind one read as before. No schema or IR change.
+
+- **A directive inside a multi-line `/* */` comment is not read (#434).** A
+  line that started with a directive was read whatever comment it stood in:
+  a commented-out `` `ifdef `` opened a conditional that never closed (every
+  later line of the file ambiguous, or with `-D` blank, `endmodule`
+  included; the only sign was ``unterminated `ifdef at end of file``), and a
+  commented-out `` `define ``, `` `undef `` or `` `include `` took effect.
+  One comment state now runs through each file, in skipped branches too, and
+  conditionals, macro definitions, includes, the header order (#443), the
+  design-unit scan (#408) and the macros `update` tracks (#446) all follow
+  it. Also: a directive right behind the `*/` of such a comment is read (it
+  was passed to the parser unless a conditional); a comment opened behind a
+  directive no longer leaves a stray `*/` for the parser; a comment between a
+  directive and its argument, or in a `` `define `` parameter list, is
+  skipped; `/*` in a string continued with a backslash or in an escaped
+  identifier opens no comment. A macro named inside a `/* */` comment is no
+  longer expanded and gets no `uses_macro` edge (one behind `//` still does).
+  New warning: `FILE:LINE: unterminated /* comment at end of file`; a
+  comment a header leaves open ends with the header. No schema or IR change
+  of its own: the rebuild schema v11 (#446) asks for re-reads every file.
+
 - **`update` keeps a header's nodes when the file that spliced them stops,
   or starts, including it (#446).** A node a header declares took the
   header as its owner, so `update` missed it when the including file
