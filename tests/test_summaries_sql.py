@@ -778,6 +778,12 @@ _FIXTURE_SETS = [
         for n in ("two", "ext", "names", "box", "loop", "div", "ports")
     ),
     ["sdc_vhdl_extended/mixed.vhd", "sdc_vhdl_extended/mixed.sv"],
+    # #424: SDC paths with a step that names no instance (false paths, a case
+    # analysis, a clock, -source objects).
+    *(
+        [f"sdc_path_no_instance/{n}.sv", f"sdc_path_no_instance/{n}.sdc"]
+        for n in ("two", "noshadow", "div")
+    ),
 ]
 
 

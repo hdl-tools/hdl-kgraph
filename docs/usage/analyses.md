@@ -701,7 +701,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   object refused this way (no reading, or several) is not bound again by
   its bare leaf name: it has no CONSTRAINS edge (before, it had edges
   with no `via` to every net of that name, which the analyses did not
-  waive anything by, as the path named no real instance). A real
+  waive anything by, as the path named no real instance).
+  Since #424 the same holds for an object whose path has a step that
+  names no instance, generate label or flattened name of the design
+  (`nosuch/q_reg`, `u1/nosuch/a_q`, `g/s_reg/q_reg` where `g` holds no
+  `s_reg`, `nosuch.u1/a_q`, a glob `{nosuch*/a_q}` that matches none, a
+  path that starts with the top module's own name), for
+  `set_false_path`, `set_case_analysis` and the `-source` of a
+  `create_generated_clock`: it matches no net, with the same warning and
+  `unmatched_names` entry as before, and has no CONSTRAINS edge. The
+  graph knows a generate label only from an instance inside the block. A
+  path whose steps all name something is still read by name (#316), and
+  the objects a clock is defined on (`create_clock [get_nets
+  nosuch/div]`) keep their edge by leaf name: they are warned about, but
+  the CLOCKED_BY promotion to `sdc_create_clock` evidence still reads
+  that edge. A real
   instance of the prefix's name still wins (#351): with `u_x_y_z` in the
   design, its own nets decide and no reading is tried. At most 256
   readings are tried per name. Since #373 a flattened step may also carry shell globs

@@ -106,6 +106,21 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An SDC path with a step that names no instance no longer constrains
+  nets it does not name (#424).** `set_false_path -to [get_cells
+  nosuch/q_reg]` (and `g/s_reg/q_reg` where the generate block `g` holds no
+  `s_reg`, `[get_nets nosuch/a_q]`, `[get_pins nosuch/q_reg/D]`, a glob
+  `{nosuch*/a_q}` that matches no instance) was warned about (`matches no
+  net`) and waived nothing, but the graph still held a CONSTRAINS edge from
+  it to every net named `q`. Such an object of a `set_false_path`, a
+  `set_case_analysis` or a `create_generated_clock -source` now has no edge,
+  as `[get_cells nosuch]` and a refused flattened name (#397) already had
+  none. Warnings, `unmatched_names` and every analysis result are unchanged,
+  and so is a path whose steps all name an instance, a generate label or a
+  flattened name. The objects a clock is defined on (`create_clock
+  [get_nets nosuch/div]`) keep their edge, which the CLOCKED_BY promotion
+  (#223) and the same-clock groups (#250) read. No schema or IR change.
+
 - **VHDL extended identifiers are case-sensitive (#436).** `\N\` and `\n\`
   are two names (IEEE 1076 §15.4.3), and pass 1 lowercased both. Two such
   signals of an architecture became one name, every reference bound both,

@@ -96,6 +96,7 @@ from hdl_kgraph.graph.clocks import (
     REGISTER_QUERY,
     apply_sdc_clock_evidence,
     drop_bit_select,
+    is_own_object,
     register_any_case,
     register_cell,
     register_net,
@@ -758,6 +759,8 @@ class _Linker:
         # Instance names and generate labels, by name and lowercased name,
         # built on first use for reading flattened cell names (#351).
         self._step_names: dict[str, str] | None = None
+        # Memo of _block_labels (#424).
+        self._labels: list[tuple[str, bool]] | None = None
         # The flattened cell names already warned about as ambiguous (#351).
         self._flat_warned: set[tuple[str, str]] = set()
         # (file, genblk<n> step) pairs already warned about as naming an
@@ -1529,7 +1532,8 @@ class _Linker:
         (#316), and when no chain or signal matches, so the object is read
         and warned about as before. ``None`` (nothing emitted) for a
         flattened instance path under none or several of whose readings
-        the register exists (#397): it names no register, so it is not
+        the register exists (#397), or a path with a step that names nothing
+        (:meth:`_names_nothing`, #424): it names no register, so it is not
         read again by its leaf name."""
         parts = split_sdc_path(ref.target_name, sep)
         cell_part = parts[-1 if query == "cells" else -2]
@@ -1565,14 +1569,76 @@ class _Linker:
                 lambda chains: bool(self._bind_register_chains(chains, signals)),
             )
             if not found:
-                # No reading holds the register, or several do (#397).
-                return None if tried else False
+                # No reading holds the register, or several do (#397), or a
+                # step of the path names nothing (#424).
+                return None if tried or self._names_nothing(ref, inst_path, steps) else False
         pairs = self._bind_register_chains(found, signals)
         if not pairs:
             return False
         glob = _is_glob(leaf) or _is_glob(inst_path.replace("[*]", ""))
         self._emit_register_pairs(ref, pairs, glob)
         return True
+
+    def _names_nothing(
+        self, ref: UnresolvedRef, inst_path: str, steps: list[tuple[str, str]]
+    ) -> bool:
+        """Whether some step of the instance path *inst_path* (*steps*, as
+        :func:`_cell_steps` reads it) of the object *ref* names no instance,
+        generate label or flattened name of the design (#424: ``nosuch/a_q``,
+        ``g/s_reg/q_reg`` where no ``s_reg`` is instantiated). Only asked of
+        a path no instance chain matches. The object then names no net: bound
+        by its leaf name, it would constrain every net of that name, which
+        the analyses, matching each ``/`` step to an instance name, never
+        act on. A path whose ``/`` steps all match an instance name as
+        written (a glob, an escaped ``a.b``) is theirs to read, so it is kept.
+
+        False for the objects a clock is defined on, whose edges two readers
+        do act on: the CLOCKED_BY promotion (``clocks.sdc_backed_clocks``)
+        does not check the path of one on a net it does not expand, and a
+        same-clock generated clock's group (``clocks.generated_objects``)
+        lists its own objects from their edges. Leaving them out changes a
+        clock domain's ``min_confidence`` and which warning names the
+        object."""
+        src = self.node_obj.get(ref.src_id)
+        if src is not None and src.kind is NodeKind.CLOCK and is_own_object(ref.attrs):
+            return False
+        if all(self._instances_named(token) for token in inst_path.split("/")):
+            return False
+        return not all(self._step_is_known(name) for name, _selects in steps)
+
+    def _step_is_known(self, name: str) -> bool:
+        """Whether the SDC path step *name* (a glob or exact) names an
+        instance or a generate block around one (an unnamed block by its
+        §27.6 name, #419), or reads as several of those flattened into one
+        name (#351, #373)."""
+        if self._instances_named(name):
+            return True
+        for label, vhdl in self._block_labels():
+            if sdc_step_matches(label, name, vhdl) if label else _UNNAMED_BLOCK_RE.fullmatch(name):
+                return True
+        if _is_glob(name):
+            return bool(
+                _FLAT_GLOB_TOKEN_RE.fullmatch(name) and self._flat_glob_token_matches(name)[1]
+            )
+        return any(reading != [(name, "")] for reading in self._flat_steps(name))
+
+    def _block_labels(self) -> list[tuple[str, bool]]:
+        """The ``(label, VHDL)`` of every generate block around an instance,
+        an unnamed one by its §27.6 name: ``""`` where the IR holds none (a
+        blob from before #393), so any ``genblk<n>`` may name it."""
+        if self._labels is None:
+            found: set[tuple[str, bool]] = set()
+            for _key, ids in _definition_items(self.definitions, {NodeKind.INSTANCE}):
+                for inst in ids:
+                    node = self.node_obj.get(inst)
+                    if node is None:
+                        continue
+                    implicit = list(node.attrs.get("implicit_blocks") or ())
+                    for at, scope in enumerate(node.attrs.get("generate") or ()):
+                        label = str(scope).removesuffix("[]") or _implicit_name(implicit, at)
+                        found.add((label, self._is_vhdl(inst)))
+            self._labels = sorted(found)
+        return self._labels
 
     def _instances_named(self, name: str) -> list[str]:
         """INSTANCE ids whose name matches the SDC path step *name* (a glob
@@ -2555,7 +2621,9 @@ class _Linker:
         leaf name as before, and when no chain or net matches; True with
         nothing emitted for an indexed path no chain matches (an index out
         of range, an absent loop iteration), which names no net rather than
-        an instance whose name a glob reading of ``[1]`` happens to match."""
+        an instance whose name a glob reading of ``[1]`` happens to match,
+        and for a path with a step that names nothing
+        (:meth:`_names_nothing`, #424)."""
         inst_path, _slash, leaf_raw = ref.target_name.rpartition("/")
         if not inst_path or not leaf_raw:
             return False
@@ -2578,9 +2646,10 @@ class _Linker:
                 lambda chains: bool(self._bind_register_chains(chains, signals)),
             )
             if not found:
-                # No reading holds the object, or several do: it names no
-                # net, so it is not read again by its leaf name (#397).
-                return indexed or tried
+                # No reading holds the object, or several do (#397), or a
+                # step of the path names nothing (#424): it names no net, so
+                # it is not read again by its leaf name.
+                return indexed or tried or self._names_nothing(ref, inst_path, steps)
         # A step's index is not a glob, a ``*`` element is, as Quartus
         # ``u:1`` / ``u:*`` read (#373).
         glob = _is_glob(leaf) or any(
