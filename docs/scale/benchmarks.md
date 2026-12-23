@@ -3092,6 +3092,25 @@ Per task, median of 4 repetitions:
   defines), a register no such instance shares its name with, both give the
   same payload (455 / 280, 736 suppressed).
 
+  **A hierarchical pin with logic behind it (#429).** Same build and
+  benchmark, against the run of its base (b79e3bb, with #412, #413, #415,
+  #416, #417, #418, #424, #436 and #437). The sky130 SDC names no pin of a
+  hierarchical module, so nothing changes: every table of the four databases
+  but the build's own times (`meta`) is identical to the base's (no SDC and
+  sky130 SDC; no defines and `-D SYNTHESIS`): 1 191 / 312 · 771 / 212
+  suspects / unsynchronized in 253 · 193 groups without the SDC, 463 / 288 ·
+  295 / 196 in 133 · 97 groups with it; `cdc_suppressed_count` 728 · 476
+  with the SDC; `rdc_count` 15 in all four; clock-domains row 19 607 ·
+  18 741 graph tokens without the SDC, 30 710 · 29 607 with it (grep
+  22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four
+  runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on the base. With one line added to the SDC,
+  `set_false_path -to [get_pins */status_i]` (no defines), the base waives
+  nothing more and says nothing; now it waives the 21 crossings of the MBIST
+  status synchronizers behind that port, the same ones `-through` waives
+  (442 / 267, 749 suppressed). A glob over many such pins costs build time:
+  `*/scan_mode_i` adds about 3 s to the 4 s clock summary.
+
   **A net folded into its instance path's name (#417).** Same build and
   benchmark, against the run of its base (32e36ca, with #412, #413, #415,
   #416, #418, #424, #436 and #437). The sky130 SDC writes no such name, so

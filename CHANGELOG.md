@@ -106,6 +106,24 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `-to` input pin, or `-from` output pin, of a hierarchical instance
+  waives the crossing past logic behind it (#429).** `set_false_path -to
+  [get_pins u/d]` was read as the crossings on `u/d`'s own net (#391), so
+  with any logic between the pin and the flop in `u`, even `assign t = d;`,
+  it waived nothing and said nothing, alone and with other options, while
+  `-through [get_pins u/d]` waived the crossing. So did `-from [get_pins
+  u/q]` with logic between `u/q` and the capturing flop. Such a pin now
+  follows the path past it as `-through` does, keeping its role: `-to`
+  covers a crossing captured inside the instance, `-from` one launched
+  there. **Designs with such constraints list fewer crossings.** It is
+  judged by the pin, so it never waives more than `-through` on the same
+  pin: a crossing that only shares the source net, another copy of the
+  module, a crossing launched by the flop behind the pin, a path that only
+  feeds through the instance and a crossing into a reset stay listed; where
+  only some paths pass the pin, or a module analysed once hides which
+  instance it is, the command is a `sdc_undecided_false_path` entry. An
+  output pin in `-to` or an input pin in `-from` still waives nothing and
+  keeps its `sdc_pin_direction` note.
 - **A net whose instance path is folded into its name resolves (#417).** A
   flattened netlist writes the net `a_q` of `m/u` as `m_u_a_q`.
   `[get_nets m_u_a_q]`, `m/u_a_q` and `{m_u_a_*}` matched no net, while the

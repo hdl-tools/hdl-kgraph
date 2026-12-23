@@ -689,6 +689,27 @@ _FIXTURE_SETS = [
     ["sdc_hier_pins/plain.sv", "sdc_hier_pins/joint.sdc"],
     ["sdc_hier_pins/array.sv", "sdc_hier_pins/array.sdc"],
     ["sdc_hier_pins/reset.sv", "sdc_hier_pins/joint.sdc"],
+    # #429: a -to input / -from output pin with logic before the flop: waived
+    # past the pin (alone, joint, two levels, elements), listed beside it, and
+    # undecided where only some paths pass it or a module is analysed once.
+    ["sdc_hier_pins/buf.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/comb.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/comb.sv", "sdc_hier_pins/pathpins_joint.sdc"],
+    ["sdc_hier_pins/comb.vhd", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/outcomb.sv", "sdc_hier_pins/pathpins_joint.sdc"],
+    ["sdc_hier_pins/levels.sv", "sdc_hier_pins/levels.sdc"],
+    ["sdc_hier_pins/elements.sv", "sdc_hier_pins/elements.sdc"],
+    ["sdc_hier_pins/shares.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/behind.sv", "sdc_hier_pins/pathpins_joint.sdc"],
+    ["sdc_hier_pins/converge_one.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/converge_back.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/shared.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/shared_inner.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/shared_out.sv", "sdc_hier_pins/pathpins_joint.sdc"],
+    ["sdc_hier_pins/combreset.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/selects.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/selects_out.sv", "sdc_hier_pins/pathpins_joint.sdc"],
+    ["sdc_hier_pins/selects_twin.sv", "sdc_hier_pins/pathpins.sdc"],
     # #422: one-line conditionals: three alternatives of an instance on the
     # module header line (both-branches mode), with and without a false path.
     ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],
