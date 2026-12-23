@@ -31,6 +31,20 @@ def _prev_significant(text: str, index: int) -> int:
     return j
 
 
+def original_column(original: str, before: str) -> int:
+    """The column of the line *original* that follows *before*, the start of
+    the same line as :func:`normalize_sv_source` returned it (#435).
+
+    That only inserts ``(`` before a function call and ``)`` behind it, so a
+    character that does not match the original is an inserted one.
+    """
+    column = 0
+    for char in before:
+        if original[column : column + 1] == char:
+            column += 1
+    return column
+
+
 def normalize_sv_source(text: str) -> str:
     """Return *text* with function-call size casts made grammar-parseable.
 

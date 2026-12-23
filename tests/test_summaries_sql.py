@@ -712,6 +712,47 @@ _FIXTURE_SETS = [
     ["preproc_fallback/leaf.sv", "preproc_fallback/new_error.sv"],
     ["preproc_fallback/leaf.sv", "preproc_fallback/loses.sv"],
     ["preproc_fallback/leaf.sv", "preproc_fallback/same_error.sv"],
+    # #440: some conditionals of a file fall back, the others keep their
+    # alternatives.
+    [
+        "preproc_fallback/leaf.sv",
+        "preproc_fallback/fast_leaf.sv",
+        "preproc_fallback/two_conditionals.sv",
+    ],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/localparam.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/two_broken.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/together.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/nested.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/chain.sv"],
+    [
+        "preproc_fallback/leaf.sv",
+        "preproc_fallback/fast_leaf.sv",
+        "preproc_fallback/spliced.sv",
+        "preproc_fallback/spliced.svh",
+    ],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/macro_text.sv"],
+    [
+        "preproc_fallback/leaf.sv",
+        "preproc_fallback/fast_leaf.sv",
+        "preproc_fallback/macro_value.sv",
+    ],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/guard_pair.sv"],
+    # #442: a skipped branch that closes the module through a macro: beside a
+    # real error, with arguments, inside another skipped branch, through a
+    # conditional in the macro's text and from a header; and a whole module.
+    *(
+        ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv"]
+        + [f"preproc_structural_macro/{name}" for name in names]
+        for names in (
+            ["stub.sv"],
+            ["broken.sv"],
+            ["args.sv"],
+            ["nested.sv"],
+            ["body.sv"],
+            ["header.sv", "stub_macros.svh"],
+            ["balanced.sv"],
+        )
+    ),
     # #447: non-ANSI `output reg` / `output logic` ports: a hierarchical
     # crossing through one, and a misdirected -from get_ports on one.
     [
@@ -733,6 +774,12 @@ _FIXTURE_SETS = [
     ["nonansi_redecl/forms.sv", "nonansi_redecl/scopes.sv", "nonansi_redecl/branches.sv"],
     ["nonansi_redecl/sdc/m.v", "nonansi_redecl/sdc/c.sdc"],
     ["nonansi_redecl/multibit/m.v", "nonansi_redecl/multibit/c.sdc"],
+    # #444: ports that several `ifdef branches declare: in the header, in the
+    # body, in an ANSI `elsif chain, and in another order below a positional
+    # instance.
+    ["nonansi_branches/header.sv"],
+    ["nonansi_branches/body.sv", "nonansi_branches/ansi.sv"],
+    [f"nonansi_branches/order/{name}" for name in ("sync.v", "top.v", "clocks.sdc")],
     # #443: headers that sort before their includer, spliced into it (a
     # guarded body, a port list, a stub branch's endmodule), and a late twin.
     ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],
@@ -818,6 +865,16 @@ _FIXTURE_SETS = [
     ["preproc_expr/lines.sv"],
     ["preproc_expr/body.sv"],
     ["preproc_expr/guard.sv", "preproc_expr/guard.svh"],
+    # #435: three and more same-named declarations on one source line: crossings
+    # in three alternatives and in three uses of a macro (with and without an
+    # SDC file), alternatives, macros, a header spliced four times, plain text.
+    ["node_id_column/cdc.sv", "node_id_column/cdc.svh"],
+    ["node_id_column/cdc.sv", "node_id_column/cdc.svh", "node_id_column/cdc.sdc"],
+    ["node_id_column/three.sv", "node_id_column/defs.svh"],
+    ["node_id_column/four.sv", "node_id_column/defs.svh"],
+    ["node_id_column/macros.sv", "node_id_column/macros.svh"],
+    ["node_id_column/spliced.sv", "node_id_column/spliced.svh"],
+    ["node_id_column/plain.sv"],
 ]
 
 

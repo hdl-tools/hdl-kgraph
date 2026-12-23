@@ -96,7 +96,6 @@ from hdl_kgraph.graph.clocks import (
     REGISTER_QUERY,
     apply_sdc_clock_evidence,
     drop_bit_select,
-    is_own_object,
     register_any_case,
     register_cell,
     register_net,
@@ -1741,16 +1740,9 @@ class _Linker:
         written (an escaped ``a.b``) is theirs to read, so it is kept. A
         glob path is :meth:`_glob_path_chains`'s (#418).
 
-        False for the objects a clock is defined on, whose edges two readers
-        do act on: the CLOCKED_BY promotion (``clocks.sdc_backed_clocks``)
-        does not check the path of one on a net it does not expand, and a
-        same-clock generated clock's group (``clocks.generated_objects``)
-        lists its own objects from their edges. Leaving them out changes a
-        clock domain's ``min_confidence`` and which warning names the
-        object."""
-        src = self.node_obj.get(ref.src_id)
-        if src is not None and src.kind is NodeKind.CLOCK and is_own_object(ref.attrs):
-            return False
+        The objects a clock is defined on are no exception: with an edge by
+        its leaf name, one that names nothing would still back the clock of
+        every net of that name (``clocks.sdc_backed_clocks``)."""
         if all(self._instances_named(token) for token in inst_path.split("/")):
             return False
         return not all(self._step_is_known(name) for name, _selects in steps)
