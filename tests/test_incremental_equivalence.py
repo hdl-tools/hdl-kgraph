@@ -8701,6 +8701,55 @@ def test_incremental_matches_full_quartus_one_level(
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #478: Quartus's entity:instance name below a path --------------------------------------
+
+_ENTITY_S_REG = "  leaf s_reg (.ca(ca), .cb(cb), .d(d), .q(q[0]));\n"
+
+
+@pytest.mark.parametrize("obj", ["m:leaf:s_reg", "w:m:leaf:s_reg", "w_m/leaf:s_reg"])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (_ENTITY_S_REG, ""),
+        (_ENTITY_S_REG, _ENTITY_S_REG.replace("leaf", "other")),
+        ("  mid m (", "  bare m ("),
+    ],
+    ids=["removed", "another-unit", "path-above"],
+)
+def test_incremental_matches_full_quartus_entity(
+    tmp_path: Path, fixtures_dir: Path, obj: str, old: str, new: str
+) -> None:
+    """#478: update == build when an HDL edit takes away the instance
+    ``s_reg`` of the unit ``leaf`` under ``m`` (the path then names the
+    register of ``m/leaf``), and gives it back. Each module is in its own
+    file, so the edit is in another one than the register's."""
+    text = (fixtures_dir / "sdc_quartus_entity" / "deep.sv").read_text()
+    modules = ["module " + part for part in text.split("\nmodule ")[1:]]
+    mid = next(m for m in modules if m.startswith("module mid("))
+    modules.append(mid.replace("module mid(", "module bare(").replace(_ENTITY_S_REG, ""))
+    for n, module in enumerate(modules):
+        (tmp_path / f"m{n}.sv").write_text(module.rstrip() + "\n")
+    (at,) = [n for n, module in enumerate(modules) if old in module]
+    clocks = (fixtures_dir / "sdc_quartus_entity" / "deep.sdc").read_text().split("set_")[0]
+    (tmp_path / "c.sdc").write_text(f"{clocks}set_false_path -to [get_cells {{{obj}}}]\n")
+
+    def check(waived: bool) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert ("unmatched_names" not in payload) is waived
+        assert payload.get("cdc_suppressed_count", 0) == int(waived)
+
+    run_build(tmp_path)
+    check(False)
+    edited = modules[at].replace(old, new).rstrip() + "\n"
+    for source, waived in ((edited, True), (modules[at].rstrip() + "\n", False)):
+        (tmp_path / f"m{at}.sv").write_text(source)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(waived)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #437: a register pin in any case ----------------------------------------------------
 
 

@@ -556,9 +556,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (before, it matched no net). `leaf:s_reg` stays unmatched where
   `s_reg` is an instance of the unit `leaf`: that is Quartus's
   `entity:instance` name of it, no register, also where an instance is
-  called `leaf`. A glob that names an instance called as the cell
-  (`{[uv]:s_reg}`) names that instance only, where `{[uv]/s_reg}` also
-  names the register `s` of the others.
+  called `leaf`. That holds at any depth (#478): `m:leaf:s_reg`,
+  `w_m/leaf:s_reg` and `g:0:leaf:s_reg` match no net where `m` (or the
+  block `g`) declares such an `s_reg`, or may, when the path reads several
+  ways; an `s_reg` declared elsewhere does not count, so `n:leaf:s_reg` is
+  the register `s` of `n/leaf`. Write `m/leaf/s_reg` for the register and
+  `m/s_reg` for the instance. A flattened or folded net name (`leaf:u_n`,
+  #417) yields to such an instance too. A glob that names an instance
+  called as the cell (`{[uv]:s_reg}`) names that instance only, where
+  `{[uv]/s_reg}` also names the register `s` of the others.
   Other hierarchy separators are honoured when declared with
   `set_hierarchy_separator <char>` in the SDC file (scoped sequentially
   to that file, overriding any default) or `[sdc] hierarchy_separator` in

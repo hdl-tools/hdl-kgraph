@@ -1451,6 +1451,8 @@ class _Linker:
                 both = both or real  # u1's register and u2's instance (#418)
             elif real or self._reads_flat_instance(ref, cell_path):
                 return False
+        if self._names_entity_instance(cell_path, cell, sep):
+            return not both  # Quartus's name of an instance (#412, #478)
         by_path = self._resolve_register_path(ref, query, leaf, candidates, sep=sep)
         if by_path:
             return not both
@@ -1541,29 +1543,94 @@ class _Linker:
         self._flat_lookup(ref, cell_path, binds=probe)
         return found
 
-    def _names_instance_too(self, cell_path: str, step: str, cell: str, pin: str, sep: str) -> bool:
-        """Whether the Quartus register path *cell_path* (#412), ending in the
-        instance step *step* and the cell *cell* with the pin *pin* (``""``
-        for a ``get_cells`` cell), also names an instance, which it keeps
-        naming alone: a real one a glob matches (``{[uv]:s_reg}`` where ``v``
-        holds an instance ``s_reg``, with that pin), or, before a ``:`` cell,
-        Quartus's ``entity:instance`` name of one (``leaf:s_reg`` for ``leaf
-        s_reg (...)``, also where an instance is called ``leaf``)."""
+    def _names_instance_too(self, cell_path: str, pin: str, sep: str) -> bool:
+        """Whether the Quartus register path *cell_path* (#412) with the pin
+        *pin* (``""`` for a ``get_cells`` cell) also names a real instance,
+        which it keeps naming alone: one a glob matches (``{[uv]:s_reg}``
+        where ``v`` holds an instance ``s_reg``, with that pin)."""
         chains = self._path_chains(_cell_steps(cell_path, sep=sep) or [(cell_path, "")])
-        if pin:
-            pins = self._leaf_signals(_CONSTRAINS_QUERY_KINDS["pins"], pin)
-            named = bool(self._bind_register_chains(chains, pins)) or any(
-                self._is_black_box(inst) for inst, _via, _selects in chains
-            )
-        else:
-            named = bool(chains)
-        if named or cell_path[-len(cell) - 1] != ":":
-            return named
-        called = self._instances_named(cell) if _is_glob(cell) else self._cells_called(cell)
-        return any(
-            sdc_step_matches(self._bound_unit(self.node_obj[i]), step, self._is_vhdl(i))
-            for i in called
+        if not pin:
+            return bool(chains)
+        pins = self._leaf_signals(_CONSTRAINS_QUERY_KINDS["pins"], pin)
+        return bool(self._bind_register_chains(chains, pins)) or any(
+            self._is_black_box(inst) for inst, _via, _selects in chains
         )
+
+    def _names_entity_instance(self, cell_path: str, cell: str, sep: str) -> bool:
+        """Whether *cell_path*, whose last step is *cell*, is Quartus's
+        ``entity:instance`` name of an instance (``leaf:s_reg`` for ``leaf
+        s_reg (...)``, #412), at any depth (#478): it then names no register
+        or net of an instance called ``leaf``. Below a path (``m:leaf:s_reg``)
+        only an instance declared in a scope that path may name counts, in
+        any reading of it; one with too many readings to try counts."""
+        above_cell = cell_path[: -len(cell) - 1]
+        if not above_cell or cell_path[len(above_cell)] != ":":
+            return False
+        *above, (entity, selects) = _cell_steps(above_cell, sep=sep) or [(above_cell, "")]
+        if selects:
+            return False  # an element of an instance
+        called = self._cells_called(cell)
+        for name in (cell, drop_bit_select(cell)):  # an instance array's index
+            if _is_glob(name):
+                called = sorted({*called, *self._instances_named(name)})
+        called = [inst for inst in called if self._instantiates(inst, entity)]
+        if not above or not called:
+            return bool(called)
+        readings = self._scope_readings(above, above_cell)
+        return len(readings) >= MAX_CELL_PATHS or any(
+            self._declared_under(inst, steps) for inst in called for steps in readings
+        )
+
+    def _instantiates(self, inst: str, entity: str) -> bool:
+        """Whether the SDC step *entity* matches the unit of INSTANCE *inst*."""
+        return sdc_step_matches(self._bound_unit(self.node_obj[inst]), entity, self._is_vhdl(inst))
+
+    def _scope_readings(
+        self, steps: list[tuple[str, str]], path: str
+    ) -> list[list[tuple[str, str]]]:
+        """Every way the path *steps* above a Quartus ``entity:instance`` name
+        in *path* may read (#478): each step as written, as the flattened
+        names it is or matches (#351, #373), and left out where it is itself
+        the entity of the instance after it (``mid:m``). At most
+        :data:`MAX_CELL_PATHS`."""
+        readings: list[list[tuple[str, str]]] = [[]]
+        for (name, selects), (below, _s) in zip(steps, [*steps[1:], ("", "")], strict=True):
+            token = name + selects
+            options = [[(name, selects)]]
+            if _is_glob(token) and _FLAT_GLOB_TOKEN_RE.fullmatch(token):
+                options += [flat for _name, flat in self._flat_glob_token_matches(token)[1]]
+            elif _FLAT_TOKEN_RE.fullmatch(token):
+                options += [f for f in self._flat_steps(token, as_written=True) if f != options[0]]
+            if f"{token}:{below}" in path and any(
+                self._instantiates(inst, token) for inst in self._instances_named(below)
+            ):
+                options.append([])
+            readings = [[*r, *o] for r in readings for o in options][:MAX_CELL_PATHS]
+        return readings
+
+    def _declared_under(self, inst: str, steps: list[tuple[str, str]]) -> bool:
+        """Whether the path *steps* names the scope INSTANCE *inst* is
+        declared in (#478): an instance of its unit, whatever generate blocks
+        of that unit *inst* is in, or some of those blocks from the outermost
+        (one whose name the IR does not hold may be any)."""
+        node = self.node_obj[inst]
+        unit, vhdl = self._unit_name(inst)
+        parents = set(self._instances_bound_to(unit, vhdl))
+        implicit = list(node.attrs.get("implicit_blocks") or ())
+        labels = [
+            str(scope).removesuffix("[]") or _implicit_name(implicit, at)
+            for at, scope in enumerate(node.attrs.get("generate") or ())
+        ]
+        for blocks in range(min(len(labels), len(steps)) + 1):
+            at = len(steps) - blocks
+            if not all(
+                not label or sdc_step_matches(label, name, vhdl)
+                for label, (name, _selects) in zip(labels, steps[at:], strict=False)
+            ):
+                continue
+            if at == 0 or self._path_chains(steps[:at], lambda c: c[0][0] in parents):
+                return True
+        return False
 
     def _holds_net(
         self, names: list[str], steps: list[tuple[str, str]], signals: list[str]
@@ -1834,7 +1901,7 @@ class _Linker:
                 pin = parts[-1]
                 cell_path = cell_path[: -(len(pin) + 1)]
             bound = ":" in ref.target_name[len(inst_path) :] and not self._names_instance_too(
-                cell_path, steps[-1][0], cell_part, pin, sep
+                cell_path, pin, sep
             )
         if plain and not glob_path and not bound:
             return False  # a plain instance path: matched by name (#316)
@@ -3065,6 +3132,9 @@ class _Linker:
         leaf = _pin_leaf(leaf_raw)
         found = self._path_chains(steps)
         if not found:
+            exact = not _has_glob(leaf) and not any(_is_glob_step(name) for name, _sel in steps)
+            if exact and self._names_entity_instance(ref.target_name, leaf_raw, sep):
+                return False  # no flattened name, but Quartus's of an instance (#478)
             nets = self._nets_called(kinds, leaf)
             found, _tried = self._flat_lookup(
                 ref,
@@ -3322,12 +3392,17 @@ class _Linker:
         name in any module, as the object binds it; under one, a net of the
         units the path reaches, or a black-box cell, whose pins only the
         analyses know (:meth:`_names_real_pin`); and an instance the name
-        reaches from its scope (#415). A *glob* names nets only (#418)."""
+        reaches from its scope (#415), also by Quartus's ``entity:instance``
+        name (#478). A *glob* names nets only (#418)."""
         if not prefix and self._leaf_signals(kinds, name):
             return True
         if not glob:
             steps = _cell_steps(ref.target_name, sep=sep) or [(ref.target_name, "")]
             if self._path_chains(steps):
+                return True
+            if self._names_entity_instance(
+                ref.target_name, ref.target_name[len(prefix) + 1 :], sep
+            ):
                 return True
         return bool(prefix) and self._names_real_pin(ref, prefix, name, sep)
 
