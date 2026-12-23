@@ -706,6 +706,12 @@ _FIXTURE_SETS = [
     ["preproc_fallback/leaf.sv", "preproc_fallback/header.sv"],
     ["preproc_fallback/leaf.sv", "preproc_fallback/ports.sv"],
     ["preproc_fallback/leaf.sv", "preproc_fallback/dup_port.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/broken.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/swallowed.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/alternatives.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/new_error.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/loses.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/same_error.sv"],
     # #447: non-ANSI `output reg` / `output logic` ports: a hierarchical
     # crossing through one, and a misdirected -from get_ports on one.
     [
@@ -804,6 +810,14 @@ _FIXTURE_SETS = [
     ["preproc_macro_body/nested.sv"],
     ["preproc_macro_body/open.sv"],
     ["preproc_macro_body/include.sv", "preproc_macro_body/body.svh"],
+    # #453: conditionals on an expression: one that picks the unsynchronized
+    # reader of a crossing, an `elsif chain, one over several lines, one in a
+    # macro's text, and an include guard.
+    ["preproc_expr/cdc.sv"],
+    ["preproc_expr/elsif.sv"],
+    ["preproc_expr/lines.sv"],
+    ["preproc_expr/body.sv"],
+    ["preproc_expr/guard.sv", "preproc_expr/guard.svh"],
 ]
 
 
