@@ -279,13 +279,19 @@ class UnresolvedRef:
     confidence: float = CONFIDENCE_RESOLVED
 
 
-def loop_nets(generate: list[str], declared: list[frozenset[str]], text: str) -> dict[str, int]:
+def loop_nets(
+    generate: list[str],
+    declared: list[frozenset[str]],
+    text: str,
+    words: list[str] | None = None,
+) -> dict[str, int]:
     """The INSTANCE ``loop_nets`` attr (#416), for both HDL parsers: the
     names in an instance's *text* that a generate scope inside a ``for``
     loop declares, each with the number of scopes of its *generate* attr
-    down to the innermost one declaring it (*declared*, parallel to it)."""
+    down to the innermost one declaring it (*declared*, parallel to it).
+    *words*, when given, are the identifiers of *text*."""
     out: dict[str, int] = {}
-    for name in sorted(set(re.findall(r"[A-Za-z_][\w$]*", text))):
+    for name in sorted(set(re.findall(r"[A-Za-z_][\w$]*", text) if words is None else words)):
         depth = max((i for i, names in enumerate(declared, 1) if name in names), default=0)
         if any(scope.endswith("[]") for scope in generate[:depth]):
             out[name] = depth

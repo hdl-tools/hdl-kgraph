@@ -824,6 +824,13 @@ _FIXTURE_SETS = [
     ["preproc_midline/def_cont.sv"],
     ["preproc_midline/undef.sv"],
     ["preproc_midline/inc_code.sv", "preproc_midline/body.svh"],
+    # #436: VHDL extended identifiers, told apart by case only (nets, labels,
+    # ports, generate loops, black-box pins, clocks, a guard).
+    *(
+        [f"sdc_vhdl_extended/{n}.vhd", f"sdc_vhdl_extended/{n}.sdc"]
+        for n in ("two", "ext", "names", "box", "loop", "div", "ports")
+    ),
+    ["sdc_vhdl_extended/mixed.vhd", "sdc_vhdl_extended/mixed.sv"],
     # #433: directives in the text of a macro: a conditional that picks the
     # unsynchronized reader of a crossing, one behind another macro, one the
     # source closes, and an `include of an instance.

@@ -29,6 +29,7 @@ from hdl_kgraph.graph.builder import (
     _Selects,
 )
 from hdl_kgraph.graph.clocks import sdc_step_matches
+from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.base import UnresolvedRef
 from hdl_kgraph.schema import EdgeKind, Node, NodeKind
 
@@ -167,7 +168,7 @@ def graph_cell_paths(g: nx.MultiDiGraph) -> CellPaths:
         linker.node_obj[node_id] = node
         if not node.attrs.get("unresolved"):  # as link_incremental seeds them
             linker.definitions[(node.kind, node.name)].append(node_id)
-            linker.definitions_ci[(node.kind, node.name.lower())].append(node_id)
+            linker.definitions_ci[(node.kind, vhdl_name(node.name))].append(node_id)
     for src, dst, data in g.edges(data=True):
         if data["kind"] is EdgeKind.DECLARES:
             linker.children[src].append(linker.node_obj[dst])

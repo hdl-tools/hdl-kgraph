@@ -41,6 +41,7 @@ import networkx as nx
 
 from hdl_kgraph.graph import clocks, rdc, summary, synchronizers, uvm
 from hdl_kgraph.graph.cell_paths import sql_cell_paths
+from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
     EDGE_COLUMNS,
@@ -478,7 +479,7 @@ def _alias_pairs(conn: sqlite3.Connection) -> list[tuple[str, str]]:
 
     A formal port and its actual signal are the same net when a derived
     READS/DRIVES connection's actual is a single identifier equal to the actual
-    node's name (VHDL casefold included). The join walks INSTANTIATES → DECLARES
+    node's name (as VHDL stores it, ``vhdl_name``, included). The join walks INSTANTIATES → DECLARES
     to the formal PORT named by ``via_port``.
     """
     return [(formal, actual) for _inst, formal, actual, _conf in _alias_bindings(conn)]
@@ -487,6 +488,7 @@ def _alias_pairs(conn: sqlite3.Connection) -> list[tuple[str, str]]:
 def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
     """``(instance, formal, actual, confidence)``: SQL twin of ``clocks.alias_bindings``."""
     conn.create_function("strip", 1, lambda s: s.strip() if s else None)
+    conn.create_function("vhdl_name", 1, lambda s: vhdl_name(s) if s else None)
     return conn.execute(
         """
         WITH a AS (
@@ -500,7 +502,7 @@ def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
         matched AS (
           SELECT a.inst, a.actual, a.via, a.conf, na.name actual_name
           FROM a JOIN nodes na ON na.id=a.actual
-          WHERE a.expr IS NOT NULL AND (strip(a.expr)=na.name OR lower(strip(a.expr))=na.name)
+          WHERE a.expr IS NOT NULL AND (strip(a.expr)=na.name OR vhdl_name(strip(a.expr))=na.name)
         )
         SELECT m.inst, p.id formal, m.actual, m.conf
         FROM matched m
@@ -1457,8 +1459,8 @@ def _sql_named(conn: sqlite3.Connection) -> Callable[[str, str], list[str]]:
             sql = "SELECT id FROM nodes WHERE kind = ? AND name = ?"
             args = (NodeKind.INSTANCE.value, name)
         found = {str(n) for (n,) in conn.execute(sql, args)}
-        if query != "black_box" and name.lower() != name:  # a VHDL node in any case (#423)
-            low = (*args[:-1], name.lower(), Language.VHDL.value)
+        if query != "black_box" and vhdl_name(name) != name:  # a VHDL node in any case (#423)
+            low = (*args[:-1], vhdl_name(name), Language.VHDL.value)
             found.update(str(n) for (n,) in conn.execute(f"{sql} AND language = ?", low))
         return sorted(found)
 
@@ -1644,7 +1646,7 @@ def _sql_nets_named(
                     (*kinds, leaf),
                 )
             ]
-            low = leaf.lower()
+            low = vhdl_name(leaf)
             if not any_case or low == leaf:
                 return exact
             return exact + [

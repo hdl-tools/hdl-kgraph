@@ -849,6 +849,21 @@ dropped. A database with neither shape (every port typed in an ANSI header)
 updates incrementally as before. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put, so read-only commands still open an older database.
 
+### Case-sensitive extended identifiers need no bump, but one rebuild (#436)
+
+#436 makes the VHDL pass 1 keep an extended identifier as written (`\N\`)
+in names, qualified names, node ids, attrs and refs, where it lowercased
+it; basic identifiers are still stored in lowercase. No table, column or
+IR encoding changes. A stale IR blob has lost the case (`\N\` and `\n\`
+are one name in it) and would merge two signals, so `update` must not
+reuse one: every build and update writes the meta key
+`vhdl_extended_names` (`"as written"`), and an `update` of a database
+without it does a full rebuild once when the graph holds an extended
+identifier (`SqliteStore.has_extended_vhdl_names`: a backslash in a VHDL
+node's name or attrs, or in a map, configuration or use clause). A design
+without one, and an SV design with escaped names, updates incrementally as
+before. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Directives in comments need no bump (#434)
 
 #434 makes the preprocessor ignore directives and macro names inside

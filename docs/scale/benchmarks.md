@@ -3080,6 +3080,20 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
   SDC and suppressed with it, as on main.
 
+  **VHDL extended identifiers are case-sensitive (#436).** Same build and
+  benchmark, against the run of its base (58929fe, with #413, #416, #427
+  and #446). The SoC has no VHDL file, so nothing changes: every node and
+  edge of the four graphs (compared by hash) and all four `clock_domains`
+  payloads (no SDC and sky130 SDC; no defines and `-D SYNTHESIS`) are
+  identical to the base's: 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized without the SDC, 463 / 288 · 295 / 196 with it; groups
+  253 / 115 · 193 / 89 and 133 / 111 · 97 / 84; `cdc_suppressed_count` 728
+  · 476 with the SDC; `rdc_count` 15 in all four; clock-domains row 19 607
+  · 18 741 graph tokens without the SDC, 30 710 · 29 607 with it (grep
+  22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four
+  runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on the base.
+
   **`create_generated_clock` `-source` objects read like a clock's own
   objects (#413).** Same build and benchmark, against main 40707e8's run.
   Neither the sky130 SDC nor the constraint files of the build hold a

@@ -34,6 +34,7 @@ import networkx as nx
 
 from hdl_kgraph.graph import analysis, clocks, metrics
 from hdl_kgraph.graph.analysis import HierarchyNode
+from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import Language, NodeKind
 from hdl_kgraph.viz.aggregate import aggregate, aggregate_full
 from hdl_kgraph.viz.layout import compute_layout, layout_available
@@ -254,8 +255,8 @@ def _payload(
             node_id
             for node_id, data in g.nodes(data=True)
             if data["kind"] in (NodeKind.MODULE, NodeKind.ENTITY)
-            # VHDL names are stored lowercase (case-insensitive); SV is exact.
-            and data["name"] == (top.lower() if data["language"] is Language.VHDL else top)
+            # VHDL names compare as stored (vhdl_name); SV is exact.
+            and data["name"] == (vhdl_name(top) if data["language"] is Language.VHDL else top)
             and not data["attrs"].get("unresolved")
         ]
         if not roots:  # a typo would otherwise render an empty page

@@ -67,7 +67,8 @@ library map) falls back to a full rebuild automatically, as does a database
 written by an older schema version — there is no in-place migration,
 because rebuild *is* the migration.
 So does, once, a database from before non-ANSI ports kept their type
-(#450), if it has a port without one.
+(#450), if it has a port without one, and one from before VHDL extended
+identifiers kept their case (#436), if it holds one.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

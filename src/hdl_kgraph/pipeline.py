@@ -313,6 +313,10 @@ UPDATE_PENDING_META = "update_pending"
 #: redeclaration as one typed PORT (#450). Absent from databases built before.
 PORT_DECLS_META = "port_declarations"
 
+#: ``meta`` key: the stored parse results keep a VHDL extended identifier's
+#: case (#436). Absent from databases built before.
+VHDL_NAMES_META = "vhdl_extended_names"
+
 
 def _include_order(
     discovered: list[DiscoveredFile], base: Path, options: BuildOptions, inputs: _Inputs
@@ -1726,6 +1730,8 @@ def _execute(
     # Every stored unit has #450's ports: `update` rebuilt an older database
     # with any it would read differently.
     store.set_meta(PORT_DECLS_META, "merged")
+    # And #436's extended identifiers, likewise.
+    store.set_meta(VHDL_NAMES_META, "as written")
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
     if incremental:
@@ -1914,6 +1920,10 @@ def run_update(
         # its redeclaration a SIGNAL of its own, so a multi-bit crossing can
         # read as synchronized. Only a re-parse mends that.
         return full_rebuild("database predates typed non-ANSI ports")
+    if VHDL_NAMES_META not in meta and store.has_extended_vhdl_names():
+        # Built before #436: the stored units hold `\N\` and `\n\` as one
+        # lower-case name, so an SDC object naming one can waive the other.
+        return full_rebuild("database predates case-sensitive VHDL extended identifiers")
 
     if progress is not None:
         progress("scanning for changed files")

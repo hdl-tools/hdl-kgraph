@@ -144,6 +144,7 @@ import networkx as nx
 from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
 from hdl_kgraph.graph.const_expr import split_array_dims
+from hdl_kgraph.names import EXTENDED_ID, is_extended, vhdl_name, vhdl_name_matches
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, Language, NodeKind
 
 if TYPE_CHECKING:
@@ -314,7 +315,7 @@ def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
             continue
         expr = str(attrs.get("expr_text", "")).strip()
         actual_name = g.nodes[actual]["name"]
-        if expr != actual_name and expr.lower() != actual_name:
+        if expr != actual_name and vhdl_name(expr) != actual_name:
             continue  # an expression actual is not a net alias
         for formal in _formal_ports(g, inst_id, str(attrs.get("via_port", ""))):
             bindings.append((inst_id, formal, actual, data["confidence"]))
@@ -2593,7 +2594,7 @@ def black_box_pins(
     out: set[BlackBoxPin] = set()
     for inst, _inst_name, port, expr in connections:
         name = expr.strip()
-        if not name.isidentifier():
+        if not (name.isidentifier() or is_extended(name)):
             continue
         nets = sorted(set(nets_named(name, False)))
         if not nets:
@@ -2666,7 +2667,11 @@ class BlackBoxNets:
             for inst, port, net in self._pins():
                 self._ports[port].append((inst, net))
         leaf = drop_bit_select(last)
-        ports = [port for port in self._ports if sdc_step_matches(port, leaf, True)]
+        ports = [
+            port
+            for port in self._ports
+            if sdc_step_matches(port, leaf, True) or sdc_step_matches(port, leaf, False)
+        ]
         if not ports:
             return []
         if self._cells is None:
@@ -2791,9 +2796,10 @@ def unindexed_array_step(step: str, arrayed: bool) -> bool:
     matches no element, as a plain step matches no instance of a generate
     scope (#401); ``u[*]``, ``u[1]`` and Quartus ``u:*`` are read by pass 2's
     step reader (#388), and a glob (``u*``, ``u_*``) still matches every
-    element, as a timing tool's glob does. Shared by pass 2 and the
+    element, as a timing tool's glob does. The brackets of a VHDL extended
+    identifier (``\\g[0]\\``, #436) are no index. Shared by pass 2 and the
     analyses of both builders."""
-    return arrayed and not any(ch in step for ch in "*?[(")
+    return arrayed and not any(ch in step for ch in ("*?" if is_extended(step) else "*?[("))
 
 
 def sdc_step_matches(name: str, pattern: str, vhdl: bool) -> bool:
@@ -2802,12 +2808,14 @@ def sdc_step_matches(name: str, pattern: str, vhdl: bool) -> bool:
     in a VHDL unit (*vhdl*: the instance, net or port it names is declared in
     VHDL) matches in any case (#423): VHDL identifiers are case-insensitive
     (IEEE 1076 §15.4) and pass 1 lowercases them, so ``U_X/Y_Z/N`` names
-    ``u_x/y_z/n``, as a generate label does (#352). Any other step (SV,
+    ``u_x/y_z/n``, as a generate label does (#352). An extended identifier
+    (``\\N_Ext\\``) is case-sensitive, so it matches as written only
+    (:func:`hdl_kgraph.names.vhdl_name_matches`, #436). Any other step (SV,
     Verilog) matches case-sensitively, so a path crossing languages reads
     only its VHDL steps in any case. Shared by pass 2 and the analyses of
     both builders."""
     if vhdl:
-        return fnmatch.fnmatchcase(name.lower(), pattern.lower())
+        return vhdl_name_matches(name, pattern)
     return fnmatch.fnmatchcase(name, pattern)
 
 
@@ -4011,7 +4019,7 @@ def sdc_inactive(
         vhdl = lookup()[0].vhdl(insts) if insts else set()  # #423
         step = path[-1]
         return any(
-            (name_of(inst) == step or (inst in vhdl and name_of(inst) == step.lower()))
+            (name_of(inst) == step or (inst in vhdl and name_of(inst) == vhdl_name(step)))
             and from_top(unit_of(inst), path[:-1], depth + 1)
             for inst in insts
         )
@@ -4117,8 +4125,8 @@ def graph_named(g: nx.MultiDiGraph) -> Callable[[str, str], list[str]]:
 
     def named(query: str, name: str) -> list[str]:
         found = set(by_name.get((query, name), ()))
-        if query != "black_box" and name.lower() != name:
-            found.update(n for n in by_name.get((query, name.lower()), ()) if n in vhdl)
+        if query != "black_box" and (low := vhdl_name(name)) != name:
+            found.update(n for n in by_name.get((query, low), ()) if n in vhdl)
         return sorted(found)
 
     return named
@@ -7035,7 +7043,7 @@ _ARRAY_HINT_SOURCES = frozenset(
 )
 
 #: One identifier step of an SDC path (#427).
-_PLAIN_STEP_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+_PLAIN_STEP_RE = re.compile(rf"[A-Za-z_][A-Za-z0-9_$]*|{EXTENDED_ID}")
 
 
 def array_dims(dims: object) -> int:
@@ -7046,7 +7054,7 @@ def array_dims(dims: object) -> int:
 
 #: The generate blocks around an instance in its unit and the instance
 #: itself, as path steps name them (#427): ``(names, loops, vhdl)``, the
-#: names outermost first ending with the instance's (lower case in VHDL),
+#: names outermost first ending with the instance's (:func:`vhdl_name`),
 #: ``loops[k]`` whether ``names[k]`` is a ``for`` loop.
 ScopeChain = tuple[tuple[str, ...], tuple[bool, ...], bool]
 
@@ -7077,11 +7085,11 @@ class IndexedNames:
                     continue
                 window = steps[start : start + len(names)]
                 if vhdl:
-                    window = [w.lower() for w in window]
+                    window = [vhdl_name(w) for w in window]
                 if tuple(window) != names:
                     continue
                 parent = steps[start - 1] if start else ""
-                if not start or parent in self.instances or parent.lower() in self.instances:
+                if not start or parent in self.instances or vhdl_name(parent) in self.instances:
                     return True
         return False
 
@@ -7191,7 +7199,7 @@ def add_indexed_names(
     """Add to *out* what the INSTANCE *name* with *attrs* brings (#427): its
     name, its dimensions when it is an instance array, and, when a generate
     loop is around it, its :data:`ScopeChain` (each block by its label, or
-    its IEEE 1800 §27.6 name when unnamed, #393; VHDL in lower case). Shared
+    its IEEE 1800 §27.6 name when unnamed, #393). Shared
     by both builders."""
     out.instances.add(name)
     if dims := array_dims(attrs.get("array")):
@@ -7208,7 +7216,7 @@ def add_indexed_names(
         return  # an unnamed block whose §27.6 name is not recorded (#419)
     names = [*labels, name]
     if vhdl:
-        names = [n.lower() for n in names]
+        names = [vhdl_name(n) for n in names]
     loops = (*(scope.endswith("[]") for scope in scopes), False)
     out.chains.add((tuple(names), loops, vhdl))
 
@@ -8492,13 +8500,13 @@ def graph_nets_named(g: nx.MultiDiGraph, any_case: bool = True) -> Callable[[str
         name = str(data["name"])
         by_name[name].append(node_id)
         if any_case and data.get("language") is Language.VHDL:
-            by_low[name].append(node_id)  # pass 1 lowercases VHDL names
+            by_low[name].append(node_id)  # as pass 1 stores it
             vhdl.add(node_id)
 
     def nets_named(leaf: str, glob: bool) -> list[str]:
         if not glob:
             exact = list(by_name.get(leaf, ()))
-            low = leaf.lower()
+            low = vhdl_name(leaf)
             if low == leaf:
                 return exact
             return exact + [n for n in by_low.get(low, ()) if n not in exact]

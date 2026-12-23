@@ -45,6 +45,7 @@ from hdl_kgraph.enrich.base import (
     EnrichmentResult,
 )
 from hdl_kgraph.ids import elab_node_id
+from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, Node, NodeKind
 
 _SUFFIXES = frozenset({".vhd", ".vhdl"})
@@ -93,7 +94,7 @@ class GhdlBackend:
 
 
 # ((of_entity, arch_name), instance_label) -> (resolved_entity, [hier_paths]).
-# All names lowercased to match the parser. ``hier_paths`` carries one elaborated
+# All names as ``vhdl_name`` gives them, to match the parser. ``hier_paths`` carries one elaborated
 # path per iteration; its length is the binding's multiplicity (1 for a plain
 # instantiation, >1 for an unrolled ``for ... generate``).
 _ArchKey = tuple[str, str]
@@ -287,7 +288,7 @@ def _iter(obj: Any, attr: str) -> list[Any]:
 
 
 def _name(obj: Any, attr: str | None = None) -> str:
-    """Lowercased identifier of a pyVHDLModel object or one of its symbols."""
+    """Identifier, as :func:`vhdl_name` stores it, of a pyVHDLModel object or one of its symbols."""
     if obj is None:
         return ""
     if attr is not None:
@@ -297,12 +298,12 @@ def _name(obj: Any, attr: str | None = None) -> str:
     for field in ("Identifier", "NormalizedIdentifier", "Name"):
         value = getattr(obj, field, None)
         if isinstance(value, str) and value:
-            return value.lower()
+            return vhdl_name(value)
         if value is not None and not isinstance(value, str):
             nested = _name(value)  # SymbolName -> Name -> str
             if nested:
                 return nested
-    return obj.lower() if isinstance(obj, str) else ""
+    return vhdl_name(obj) if isinstance(obj, str) else ""
 
 
 def _int(bound: Any) -> int | None:
