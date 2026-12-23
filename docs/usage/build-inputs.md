@@ -66,6 +66,16 @@ confidence, the alternative at 0.6. This keeps `` `ifndef `` include guards
 and default-`` `define `` fallbacks at full confidence while still seeing
 code hidden behind feature flags.
 
+A conditional may share a line with code or with other directives, as
+IEEE 1800 allows (#422): `` module top(...); `ifdef A sub w (); `else sub u
+(); `endif `` is read as code and directive segments in order, in this mode
+and with defines alike. Each kept segment keeps its source line and column,
+so the selected `u` stays at full confidence next to the alternative `w`.
+Directive text inside a string or a comment (also a `/* */` comment opened
+on an earlier line) is not read. A `` `define `` takes the rest of its line
+as its macro text, so a `` `endif `` after it on the same line is part of the
+macro, not the end of the conditional.
+
 ## `hdl-kgraph.toml`
 
 Repeatable inputs can live in an `hdl-kgraph.toml` at the build root

@@ -10,7 +10,8 @@ simulators carry ``+define+`` and earlier-file defines forward.
   ``\\`ifdef``/``\\`ifndef``/``\\`elsif``/``\\`else``/``\\`endif`` branch
   selection, and ``\\`include`` resolution (including-file directory first,
   then incdirs in order). Included text is spliced into the output so
-  header-defined macros are visible.
+  header-defined macros are visible. A conditional may share a line with
+  code or other directives: such a line is read as segments in order (#422).
 * Every output line carries a :class:`LineOrigin` mapping it back to the
   original file and line — node spans stay accurate after substitution.
   Directive and suppressed lines become empty output lines, and multi-line
@@ -74,6 +75,13 @@ _PREPROC_DIRECTIVES = _CONDITIONAL_DIRECTIVES | {"define", "undef", "include"}
 _DIRECTIVE_RE = re.compile(r"^\s*`(\w+)")
 _DEFINE_RE = re.compile(r"^\s*`define\s+(\w+)")
 _NAME_RE = re.compile(r"\w+")
+#: The macro name after a mid-line `ifdef / `ifndef / `elsif / `undef (#422).
+_ARG_NAME_RE = re.compile(r"[ \t]*(\w+)")
+#: The path after a mid-line `include: "file", <file> or a `MACRO (#422).
+_INCLUDE_TOKEN_RE = re.compile(r'[ \t]*(?:"[^"]*"|<[^>]*>|`\w+)')
+#: Lexical tokens that matter when looking for directives inside a line: a
+#: string literal (skipped), a comment opener, or a backtick word (#422).
+_LINE_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"?|//|/\*|`(\w+)')
 _MACRO_USE_RE = re.compile(r"`(\w+)")
 _INCLUDE_ARG_RE = re.compile(r'"([^"]+)"|<([^>]+)>')
 
@@ -233,18 +241,37 @@ class Preprocessor:
     ) -> None:
         lines = text.splitlines()
         i = 0
+        in_comment = False  # inside a /* */ comment carried over from earlier lines
         while i < len(lines):
             raw = lines[i]
             consumed = 1
             match = _DIRECTIVE_RE.match(raw)
             name = match.group(1) if match else None
             arg_start = match.end() if match else 0
-            if name == "define":
+            directives: list[tuple[int, str]] = []
+            if in_comment or "`" in raw or "/*" in raw:
+                directives, in_comment = _line_directives(raw, in_comment)
+            if name != "define" and _needs_segments(raw, match, directives):
+                # #422: a conditional after code, or several directives on one
+                # line. Lines without one never come here, so their output
+                # stays byte-identical.
+                while (
+                    any(d == "define" for _, d in directives)
+                    and raw.rstrip().endswith("\\")
+                    and i + consumed < len(lines)
+                ):
+                    raw = raw.rstrip()[:-1] + "\n" + lines[i + consumed]
+                    consumed += 1
+                    _, in_comment = _line_directives(lines[i + consumed - 1], in_comment)
+                self._process_segments(raw, directives, path, relpath, i + 1, include_stack)
+                self._emit_blanks(relpath, i + 2, consumed - 1)
+            elif name == "define":
                 # Join backslash continuations even in dead branches so body
                 # lines are never misread as directives or source text.
                 while raw.rstrip().endswith("\\") and i + consumed < len(lines):
                     raw = raw.rstrip()[:-1] + "\n" + lines[i + consumed]
                     consumed += 1
+                    _, in_comment = _line_directives(lines[i + consumed - 1], in_comment)
                 if self._emitting():
                     self._handle_define(raw, relpath, i + 1)
                 self._emit_blanks(relpath, i + 1, consumed)
@@ -269,6 +296,102 @@ class Preprocessor:
                     self._out.append(out_line)
                     self._pp.line_map.append(origin)
             i += consumed
+
+    def _process_segments(
+        self,
+        raw: str,
+        directives: list[tuple[int, str]],
+        path: Path,
+        relpath: str,
+        line: int,
+        include_stack: tuple[Path, ...],
+    ) -> None:
+        """Evaluate one line as code / directive segments, in order (#422).
+
+        A code segment is kept or dropped by the frame in force where it
+        stands, and expanded there; a directive segment updates the frame or
+        the macro table. Kept code goes out in source order, one output line
+        per run of segments with the same ``ambiguous`` flag (all mapped to
+        this source line), each padded to its source column; so code from a
+        selected branch keeps full confidence next to an alternative.
+        """
+        pieces: list[tuple[int, str, bool]] = []  # (column, expanded text, ambiguous)
+        emitted = 0
+        pos = 0
+
+        def code(end: int) -> None:
+            text = raw[pos:end]
+            if text.strip() and self._emitting():
+                origin = LineOrigin(file=relpath, line=line, ambiguous=self._ambiguous())
+                pieces.append((pos, self._expand(text, origin, stack=()), origin.ambiguous))
+
+        for start, name in directives:
+            if start < pos:  # inside an argument already consumed
+                continue
+            end = start + 1 + len(name)
+            if name in _CONDITIONAL_DIRECTIVES:
+                code(start)
+                arg = ""
+                if name in ("ifdef", "ifndef", "elsif"):
+                    found = _ARG_NAME_RE.match(raw, end)
+                    if found is not None:
+                        arg, end = found.group(1), found.end()
+                self._handle_conditional(name, arg, relpath, line)
+            elif name == "undef":
+                code(start)
+                found = _ARG_NAME_RE.match(raw, end)
+                if found is not None:
+                    end = found.end()
+                    if self._emitting():
+                        self.macros.undef(found.group(1))
+                        self._pp.macro_events.append(MacroEvent(op="undef", name=found.group(1)))
+            elif name == "define":  # the macro text runs to the end of the line
+                code(start)
+                if self._emitting():
+                    self._handle_define(raw[start:], relpath, line)
+                pos = len(raw)
+                break
+            elif name == "include":
+                code(start)
+                found = _INCLUDE_TOKEN_RE.match(raw, end)
+                if found is not None:
+                    end = found.end()
+                if self._emitting():
+                    emitted += self._emit_pieces(pieces, relpath, line, blank=True)
+                    pieces = []
+                    arg = raw[start + len("`include") : end]
+                    self._handle_include(arg, path, relpath, line, include_stack)
+            else:  # a macro use or a standard directive: part of the code
+                continue
+            pos = end
+        code(len(raw))
+        self._emit_pieces(pieces, relpath, line, blank=emitted == 0)
+
+    def _emit_pieces(
+        self, pieces: list[tuple[int, str, bool]], relpath: str, line: int, *, blank: bool
+    ) -> int:
+        """Write *pieces* as output lines (see :meth:`_process_segments`)."""
+        if not pieces:
+            if blank:
+                self._emit_blanks(relpath, line, 1)
+                return 1
+            return 0
+        groups: list[tuple[bool, str]] = []
+        for column, text, ambiguous in pieces:
+            if groups and groups[-1][0] == ambiguous:
+                joined = groups[-1][1]
+                pad = column - len(joined.rsplit("\n", 1)[-1])
+                groups[-1] = (ambiguous, joined + " " * max(pad, 1) + text)
+            else:
+                groups.append((ambiguous, " " * column + text))
+        count = 0
+        for ambiguous, joined in groups:
+            origin = LineOrigin(file=relpath, line=line, ambiguous=ambiguous)
+            for out_line in joined.rstrip().split("\n"):
+                self._out.append(out_line)
+                self._pp.line_map.append(origin)
+                count += 1
+        return count
 
     def _emitting(self) -> bool:
         return all(not f.dead and (f.selected or f.ambiguous) for f in self._cond)
@@ -517,6 +640,62 @@ class Preprocessor:
     def _relpath(self, path: Path) -> str:
         """POSIX path relative to the build root; may contain ``..``."""
         return Path(os.path.relpath(path, self.base)).as_posix()
+
+
+def _line_directives(raw: str, in_comment: bool) -> tuple[list[tuple[int, str]], bool]:
+    """Backtick words of *raw* outside strings and comments, and the comment state after.
+
+    *in_comment* says the line starts inside a ``/* */`` comment opened on an
+    earlier line; the returned flag says whether one is still open at its end.
+    Each word is ``(column of the backtick, name)``, in order (#422).
+    """
+    found: list[tuple[int, str]] = []
+    pos = 0
+    if in_comment:
+        close = raw.find("*/")
+        if close < 0:
+            return found, True
+        pos = close + 2
+    while True:
+        token = _LINE_TOKEN_RE.search(raw, pos)
+        if token is None:
+            return found, False
+        text = token.group(0)
+        if text == "//":
+            return found, False
+        if text == "/*":
+            close = raw.find("*/", token.end())
+            if close < 0:
+                return found, True
+            pos = close + 2
+            continue
+        if token.group(1) is not None:
+            found.append((token.start(), token.group(1)))
+        pos = token.end()
+
+
+def _needs_segments(
+    raw: str, match: re.Match[str] | None, directives: list[tuple[int, str]]
+) -> bool:
+    """True if *raw* holds a conditional the line-start reading would miss (#422).
+
+    That is a conditional directive after code or after another directive,
+    or code after a line-start conditional. A lone conditional at the start
+    of the line, followed by nothing but comments, keeps the line-start path.
+    """
+    conditionals = [d for d in directives if d[1] in _CONDITIONAL_DIRECTIVES]
+    if not conditionals:
+        return False
+    first_start, first = directives[0]
+    if match is None or match.start(1) - 1 != first_start:
+        return True  # code, or a line-start comment, before the first directive
+    if first not in _CONDITIONAL_DIRECTIVES or len(directives) > 1:
+        return True
+    end = match.end()
+    if first in ("ifdef", "ifndef", "elsif"):
+        found = _ARG_NAME_RE.match(raw, end)
+        end = found.end() if found is not None else end
+    return bool(_strip_comments(raw[end:]).strip())
 
 
 def _scan_parens(text: str) -> tuple[str | None, int]:
