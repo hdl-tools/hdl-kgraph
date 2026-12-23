@@ -3299,6 +3299,22 @@ Per task, median of 4 repetitions:
   of CPU (0.13 s on main); build times are the same within noise (8.5–12.8 s
   against 7.9–14.5 s).
 
+  **A directive behind code on its line is read (#432).** Same build and
+  benchmark, "main" 7870707 with #446 and #434 (6dbba7b), run again here.
+  None of the SoC's 204 HDL files has a directive behind code or a comment,
+  or code behind a directive, so the preprocessor result of every file is
+  identical to the base's, as is every table of the database but the build
+  times in `meta`, in all four runs (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`): 12 040 / 31 421 · 11 900 / 30 311 nodes / edges without
+  the SDC, 12 089 / 31 894 · 11 949 / 30 784 with it; 1 191 / 312 ·
+  771 / 212 suspects / unsynchronized without it, 463 / 288 · 295 / 196
+  with it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84; `rdc_count`
+  15. Clock-domains row 19 607 · 18 741 graph tokens without the SDC,
+  30 710 · 29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and `dft_scan_mode`
+  are listed without the SDC and suppressed with it, as on the base. Build
+  times are the same within noise (10.9–14.4 s against 10.6–15.8 s).
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in
