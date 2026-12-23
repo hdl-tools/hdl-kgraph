@@ -151,6 +151,16 @@ _HEADER_TYPES = frozenset(
 )
 
 _IDENTIFIER_TYPES = ("simple_identifier", "escaped_identifier")
+#: The children that hold the names of a non-ANSI port declaration (LRM
+#: A.2.1.2/A.2.3): net-typed or implicit ``list_of_port_identifiers``, an
+#: ``input`` variable's ``list_of_variable_identifiers``, and an ``output``
+#: variable's ``list_of_variable_port_identifiers`` (``output reg q;``,
+#: ``output logic q = 1'b0;``; #447).
+_PORT_NAME_LISTS = (
+    "list_of_port_identifiers",
+    "list_of_variable_identifiers",
+    "list_of_variable_port_identifiers",
+)
 #: Identifier-shaped words of an expression's text (genvar lookup, #224).
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
@@ -738,7 +748,7 @@ class _Walker(_WalkerBase[_Scope]):
         if decl is None:
             return
         direction = decl.type.split("_", 1)[0]  # input | output | inout
-        names = self._child(decl, "list_of_port_identifiers", "list_of_variable_identifiers")
+        names = self._child(decl, *_PORT_NAME_LISTS)
         if names is None:
             return
         for ident in self._children(names, *_IDENTIFIER_TYPES):
@@ -874,7 +884,7 @@ class _Walker(_WalkerBase[_Scope]):
                     name = self._identifier(child)
                     if name:
                         out.add(name)
-                elif kind in ("list_of_port_identifiers", "list_of_variable_identifiers"):
+                elif kind in _PORT_NAME_LISTS:
                     out.update(self._text(i) for i in self._children(child, *_IDENTIFIER_TYPES))
                 walk(child)
 
@@ -3288,6 +3298,7 @@ def _validate_sv_grammar() -> None:
         set(_Walker._DISPATCH)
         | set(_HEADER_TYPES)
         | set(_IDENTIFIER_TYPES)
+        | set(_PORT_NAME_LISTS)
         | {"conditional_generate_construct", "net_lvalue"},
         grammar="tree-sitter-systemverilog grammar",
     )

@@ -684,6 +684,15 @@ _FIXTURE_SETS = [
     ["preproc_fallback/leaf.sv", "preproc_fallback/header.sv"],
     ["preproc_fallback/leaf.sv", "preproc_fallback/ports.sv"],
     ["preproc_fallback/leaf.sv", "preproc_fallback/dup_port.sv"],
+    # #447: non-ANSI `output reg` / `output logic` ports: a hierarchical
+    # crossing through one, and a misdirected -from get_ports on one.
+    [
+        "nonansi_ports/hier/child.v",
+        "nonansi_ports/hier/top.v",
+        "nonansi_ports/hier/undriven.v",
+        "nonansi_ports/hier/clocks.sdc",
+    ],
+    ["nonansi_ports/sdc/t.v", "nonansi_ports/sdc/t.sdc"],
     # #443: headers that sort before their includer, spliced into it (a
     # guarded body, a port list, a stub branch's endmodule), and a late twin.
     ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],

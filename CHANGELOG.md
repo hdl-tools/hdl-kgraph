@@ -106,6 +106,19 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A non-ANSI `output` body declaration with a variable type sets the
+  port's direction (#447).** `output reg q;`, `output logic q;`,
+  `output var logic q;`, `output integer q;` / `output int q;` (with a
+  range, an initializer `= 1'b0`, an unpacked dimension, or several names)
+  left the PORT's `direction` empty, while `output q; reg q;`, net-typed
+  and `input` forms worked. Such a port now reads `output`, so the instance
+  drives its actual (`query drivers`, hierarchical CDC/RDC and clock/reset
+  tracing through it), an undriven one is linted (`output port 'y' is never
+  driven`) and its actual no longer is, `port_map` / `tools port-map` show
+  the direction, and a `set_false_path -from [get_ports q]` on it gets
+  #342's `sdc_port_direction` note instead of waiving the crossing behind
+  it silently. No schema or IR change.
+
 - **In discovery order, a header is parsed in its includer, not standalone
   (#443).** With no filelist, files are compiled in sorted path order, and a
   header that sorted before its includer was preprocessed and parsed alone
