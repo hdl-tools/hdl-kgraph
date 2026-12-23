@@ -73,6 +73,25 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A non-ANSI port redeclared as a net or variable is one PORT, with its
+  type and width (#450).** `output [7:0] q; reg [7:0] q;` (or `input d; wire
+  d;`, `output y; logic y;`, or the `reg` first) made a PORT without a type
+  and a SIGNAL beside it. `lint` reported every such port as an undriven and
+  an unread signal, SDC `get_nets q` bound both nodes at 0.6, a register bit
+  name (`get_cells q_reg_3_`) bound the SIGNAL and waived nothing, and an
+  8-bit crossing through a 2-flop read as one bit wide and **passed as
+  synchronized**. The redeclaration is now part of the PORT, which carries
+  `type_text` (`reg [7:0]`, with the range or signing either declaration
+  gives), `net_type`, `unpacked_dims` and `attributes`; `output reg [7:0] q;`
+  and `output [7:0] q;` record their type too. Expect fewer signals in
+  `status` and `search-nodes`, no `undriven-signal` / `unread-signal` on
+  such ports, and new `UNSYNCHRONIZED (multi_bit_n_flop)` crossings, as with
+  ANSI ports. A net of an inner scope (generate block, function, task) named
+  like a port stays its own, and with no defines a redeclaration in a skipped
+  `` `ifdef `` branch does not override the port's type. The first `update`
+  of a database built before that has a port without a type rebuilds it once
+  ("database predates typed non-ANSI ports").
+
 - **A non-ANSI `output` body declaration with a variable type sets the
   port's direction (#447).** `output reg q;`, `output logic q;`,
   `output var logic q;`, `output integer q;` / `output int q;` (with a
