@@ -23,7 +23,6 @@ from typing import Any
 import pytest
 
 from hdl_kgraph.config import BuildOptions
-from hdl_kgraph.graph.summary import BUILDERS
 from hdl_kgraph.pipeline import default_db_path, run_build, run_update
 from hdl_kgraph.schema import EdgeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
@@ -104,9 +103,9 @@ def _subsystems(root: Path) -> str | None:
     return SqliteStore(default_db_path(root)).load_summary("subsystems")
 
 
-def _summaries(root: Path) -> dict[str, str | None]:
-    store = SqliteStore(default_db_path(root))
-    return {name: store.load_summary(name) for name in BUILDERS}
+def _summaries(root: Path) -> list[tuple[str, str]]:
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        return sorted(conn.execute("SELECT * FROM summaries").fetchall())
 
 
 # -- edit-shape matrix --------------------------------------------------------
@@ -2864,13 +2863,6 @@ def test_update_with_empty_dirty_set_matches_full(
     assert report.build.bounded_link is _BOUNDED_LINK
     assert _signature(_graph(root)) == full_sig
     assert _summaries(root) == full_summaries
-
-
-def _summaries(root: Path) -> list[tuple[str, str]]:
-    import sqlite3
-
-    with sqlite3.connect(default_db_path(root)) as conn:
-        return sorted(conn.execute("SELECT * FROM summaries").fetchall())
 
 
 # -- #254: names that match no net ---------------------------------------------
