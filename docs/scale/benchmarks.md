@@ -3406,6 +3406,14 @@ Per task, median of 4 repetitions:
   runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
   suppressed with it, as on the base.
 
+  **Positional connections bind per `` `ifdef `` branch (#487).** Same build and
+  benchmark, base 7bc6579 (main with #435 and #444), run again here. The SoC
+  connects no port and overrides no parameter by position, so this only shows
+  that nothing else moves: nodes, edges and every stored summary are identical
+  to the base's in all four runs (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`), and so is the clock-domains row. Nodes / edges, suspects,
+  groups and `rdc_count` are those given for #435 below.
+
   **Ids of the third same-named declaration on a line (#435).** Same build
   and benchmark, base d03b5c2 (main 9c04852, #440, #442 and #444), run again
   here. The SoC has 37 such ids, all of unnamed `assign`s that share a line:

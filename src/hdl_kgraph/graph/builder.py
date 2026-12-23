@@ -15,10 +15,11 @@ Resolution and confidence (see :mod:`hdl_kgraph.schema`):
   reference itself is syntactically certain; the stub node carries the
   uncertainty.
 * CONNECTS/PARAMETERIZES resolve against the target's PORT/PARAMETER children
-  (positional bindings via declaration-order ``attrs["index"]``) at the
-  instantiation confidence; bindings that match no declared child of a
-  resolved target fall back to an edge to the target itself at <= 0.6 so the
-  mismatch stays visible.
+  (positional bindings via declaration-order ``attrs["index"]``, those of a
+  skipped `` `ifdef `` branch apart from the others:
+  :func:`_match_positional`) at the instantiation confidence; bindings that
+  match no declared child of a resolved target fall back to an edge to the
+  target itself at <= 0.6 so the mismatch stays visible.
 
 Graph conventions: nodes are keyed by :class:`~hdl_kgraph.schema.Node` id and
 carry ``kind``/``name``/``qualified_name``/``file``/``line_span``/
@@ -82,7 +83,7 @@ import fnmatch
 import os
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
@@ -608,6 +609,55 @@ def _lex_identifiers(expr_text: str) -> list[str]:
     return out
 
 
+def _match_positional(
+    connections: Sequence[tuple[bool, str]], declared: Sequence[bool]
+) -> list[int | None]:
+    """The port each positional connection of an instance binds to (#487), as an
+    index into *declared*; None for no port. Parameters bind alike.
+
+    *connections* holds ``(conditional, expression)`` and *declared* whether a
+    port is ``conditional``, both in source order. Conditional means that a
+    compile without defines skips the branch it stands in (both-branches mode).
+
+    1. The n-th unconditional connection binds to the n-th unconditional port,
+       as in that compile. With more such connections than ports, which that
+       compile rejects, the first conditional ports that make up the number
+       count as unconditional.
+    2. Conditional connections bind, in order, to the conditional ports that
+       stand behind as many unconditional ones; to none when there is none
+       left. When there are too many, those that repeat an unconditional
+       connection are passed over first: a port that both branches of an
+       `` `ifdef `` declare is one port (#408, #444).
+    """
+    missing = sum(not cond for cond, _ in connections) - sum(not cond for cond in declared)
+    ports: list[int] = []
+    spare: defaultdict[int, list[int]] = defaultdict(list)  # unconditional before -> ports
+    for index, cond in enumerate(declared):
+        if cond and missing <= 0:
+            spare[len(ports)].append(index)
+        else:
+            ports.append(index)
+            missing -= cond
+    bound: list[int | None] = [None] * len(connections)
+    waiting: defaultdict[int, list[int]] = defaultdict(list)
+    seen = 0
+    for at, (cond, _) in enumerate(connections):
+        if cond:
+            waiting[seen].append(at)
+        else:
+            bound[at] = ports[seen] if seen < len(ports) else None
+            seen += 1
+    unconditional = {text for cond, text in connections if not cond}
+    for before, group in waiting.items():
+        excess = len(group) - len(spare[before])
+        for at in group:
+            if excess > 0 and connections[at][1] in unconditional:
+                excess -= 1
+            elif spare[before]:
+                bound[at] = spare[before].pop(0)
+    return bound
+
+
 def _add_node(g: nx.MultiDiGraph, node: Node, unit: str = "") -> None:
     """Add (or overwrite) *node*; *unit* is its producing unit (#446), kept
     as the ``unit`` data key only when set."""
@@ -765,6 +815,10 @@ class _Linker:
         self._param_envs: dict[str, dict[str, int]] = {}
         self._insts_by_target: dict[str, list[str]] | None = None
         self._param_visiting: set[str] = set()
+        # id(positional CONNECTS / PARAMETERIZES ref) -> the refs of its list, in
+        # order (#487), and the last list matched: (first ref, target, matches).
+        self._positional: dict[int, list[UnresolvedRef]] = {}
+        self._last_match: tuple[UnresolvedRef, str, dict[int, str | None]] | None = None
         # One record per pass-2 ref, keyed by owning unit, for the ref_index.
         self.ref_records: list[RefRecord] = []
 
@@ -822,7 +876,19 @@ class _Linker:
             f"{origin}) materialized as unresolved stub"
         )
 
+    def note_positional(self, file_irs: Iterable[FileIR]) -> None:
+        """Record the positional lists of *file_irs*, whose refs resolve next:
+        what a connection binds to depends on the others of its list (#487)."""
+        for ir in file_irs:
+            lists: dict[tuple[str, EdgeKind], list[UnresolvedRef]] = {}
+            for ref in ir.unresolved_refs:
+                if ref.attrs.get("position") is not None:
+                    refs = lists.setdefault((ref.src_id, ref.edge_kind), [])
+                    refs.append(ref)
+                    self._positional[id(ref)] = refs
+
     def link(self, file_irs: list[FileIR]) -> None:
+        self.note_positional(file_irs)
         # BINDS first: configuration bindings must be on record before the
         # component instantiations they override resolve.
         deferred: list[UnresolvedRef] = []
@@ -1629,25 +1695,45 @@ class _Linker:
         raw = self.node_obj[inst_id].attrs.get("param_overrides") or ()
         if not raw:
             return {}
-        by_pos = {
-            int(p.attrs["index"]): (p.name.lower() if vhdl else p.name)
+        entries = [e for e in raw if isinstance(e, list) and len(e) in (2, 3)]
+        inst_cond = self._is_conditional(inst_id)
+        # A third element marks an override of a skipped branch (#487).
+        positional = [(len(e) == 3 and not inst_cond, str(e[1])) for e in entries if e[0] is None]
+        params = [
+            p
             for p in target_params
             if isinstance(p.attrs.get("index"), int) and not p.attrs.get("is_localparam")
-        }
+        ]
+        params.sort(key=lambda p: int(p.attrs["index"]))
+        matches = iter(_match_positional(positional, self._conditional_children(params)))
         out: dict[str, int | None] = {}
-        pos = 0
-        for entry in raw:
-            if not isinstance(entry, list) or len(entry) != 2:
-                continue
-            pname, expr = entry[0], str(entry[1])
-            if pname is None:
-                key = by_pos.get(pos)
-                pos += 1
-            else:
-                key = str(pname).lower() if vhdl else str(pname)
-            if key is not None:
-                out[key] = eval_const_int(expr, caller_env, ci=vhdl)
-        return out
+        skipped: dict[str, int | None] = {}
+        for entry in entries:
+            name = entry[0]
+            if name is None:
+                at = next(matches)
+                name = params[at].name if at is not None else None
+            if name is not None:
+                key = str(name).lower() if vhdl else str(name)
+                # Branches may each declare the parameter: the selected one counts.
+                into = skipped if len(entry) == 3 and not inst_cond else out
+                into[key] = eval_const_int(str(entry[1]), caller_env, ci=vhdl)
+        return {**skipped, **out}
+
+    def _is_conditional(self, node_id: str | None) -> bool:
+        """Whether a compile without defines skips the declaration *node_id*."""
+        node = self.node_obj.get(node_id) if node_id is not None else None
+        return node is not None and bool(node.attrs.get("conditional"))
+
+    def _conditional_children(self, kids: Sequence[Node]) -> list[bool]:
+        """Which of *kids*, ports or parameters of one design unit, are of a
+        skipped branch inside it. None when the whole unit is in one: its
+        ports are then conditional alike, and nothing tells them apart."""
+        if not any(k.attrs.get("conditional") for k in kids):
+            return [False] * len(kids)
+        if self._is_conditional(self._enclosing_unit_id(kids[0].id)):
+            return [False] * len(kids)
+        return [bool(k.attrs.get("conditional")) for k in kids]
 
     def _unit_param_env(
         self,
@@ -2902,7 +2988,6 @@ class _Linker:
             return
 
         name = ref.attrs.get("port_name") or ref.attrs.get("param_name")
-        position = ref.attrs.get("position")
         dst: str | None = None
         if name is not None:
             dst = next((k.id for k in kids if k.name == name), None)
@@ -2916,8 +3001,8 @@ class _Linker:
                 dst = next((k.id for k in kids if k.name.lower() == lowered), None)
             if dst is None and unresolved_target:
                 dst = self._stub_child(target, child_kind, str(name))
-        elif position is not None and isinstance(position, int) and position < len(kids):
-            dst = kids[position].id
+        elif ref.attrs.get("position") is not None:
+            dst = self._positional_child(ref, target, kids)
         if dst is None:
             # Named binding matching no declared child of a resolved target,
             # or positional overflow: point at the target itself so the
@@ -2934,6 +3019,31 @@ class _Linker:
                 self._derive_port_dataflow(
                     ref, port, confidence, str(ref.attrs.get("expr_text") or "")
                 )
+
+    def _positional_child(self, ref: UnresolvedRef, target: str, kids: list[Node]) -> str | None:
+        """The one of *kids*, the ports or parameters of *target* in order, that
+        the positional *ref* binds to (:func:`_match_positional`, #487)."""
+        refs = self._positional[id(ref)]
+        last = self._last_match
+        if last is None or last[0] is not refs[0] or last[1] != target:
+            inst_cond = self._is_conditional(ref.src_id)
+            text = "expr_text" if ref.edge_kind is EdgeKind.CONNECTS else "value_text"
+            matches = _match_positional(
+                [
+                    (
+                        r.confidence < CONFIDENCE_RESOLVED and not inst_cond,
+                        str(r.attrs.get(text) or ""),
+                    )
+                    for r in refs
+                ],
+                self._conditional_children(kids),
+            )
+            by_ref = {
+                id(r): kids[at].id if at is not None else None
+                for r, at in zip(refs, matches, strict=True)
+            }
+            last = self._last_match = (refs[0], target, by_ref)
+        return last[2][id(ref)]
 
     def _emit(
         self,
@@ -3160,6 +3270,7 @@ def link_incremental(
             NodeKind.CLOCK,  # a create_clock object's flat_ambiguous (#392)
         ):
             prior_graph.nodes[src]["attrs"].pop("flat_ambiguous", None)
+    linker.note_positional(file_irs)
     for ir in file_irs:
         live_unit = ir.path in dirty_files
         for ref in ir.unresolved_refs:

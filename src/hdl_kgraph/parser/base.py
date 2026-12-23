@@ -260,7 +260,9 @@ class UnresolvedRef:
     ================= ============================== ====================================
 
     Positional ``CONNECTS``/``PARAMETERIZES`` resolve against the target's
-    PORT/PARAMETER children via their declaration-order ``attrs["index"]``.
+    PORT/PARAMETER children via their declaration-order ``attrs["index"]``,
+    those of skipped `` `ifdef `` branches (``conditional`` children, refs below
+    1.0) apart from the others (#487).
     The M5 dataflow kinds (the last three rows) are **scoped**: ``target_name``
     resolves against the referring node's enclosing design unit's children,
     never globally — see :mod:`hdl_kgraph.graph.builder`. ``confidence`` on

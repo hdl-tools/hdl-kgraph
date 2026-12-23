@@ -181,6 +181,7 @@ def link_incremental_bounded(
 
         # Record every ref for the ref_index; re-resolve only the live ones
         # (dirty unit or affected src) — identical to link_incremental step 3.
+        linker.note_positional(file_irs)
         for ir in file_irs:
             live_unit = ir.path in dirty_files
             for ref in ir.unresolved_refs:
