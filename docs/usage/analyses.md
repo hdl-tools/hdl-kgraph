@@ -545,7 +545,23 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   and `sdc_clock` (a `create_clock` object) alike, so `query cdc` / `query
   rdc` print the hint on the note line. Before, the warning said
   `get_cells name 'u_x_y_z'` (the instance prefix) and the hint was
-  missing. At most 256 readings are tried per name. Since #373 a flattened step may also carry shell globs
+  missing. Since #397 a reading counts for such an object only if the
+  object (the net, the pin's port or register, or the register) exists
+  under it, as for a folded register: with `u_x/y_z` holding `n` and
+  `u_x_y/z` not, `get_nets u_x_y_z/n`, `get_pins u_x_y_z/n_reg/Q`,
+  `get_cells u_x_y_z/n_reg` and `get_pins u_x_y_z/e` name `u_x/y_z`'s
+  object, through that chain (`via`), with no warning, for
+  `set_false_path`, `set_case_analysis` and `create_clock` alike (globs
+  such as `u_x_?_z/n` too); an object under no reading
+  (`u_x_y_z/nosuch`) gets the plain "matches no net", with no
+  `flattened` hint; one under several lists only those readings. An
+  object refused this way (no reading, or several) is not bound again by
+  its bare leaf name: it has no CONSTRAINS edge (before, it had edges
+  with no `via` to every net of that name, which the analyses did not
+  waive anything by, as the path named no real instance). A real
+  instance of the prefix's name still wins (#351): with `u_x_y_z` in the
+  design, its own nets decide and no reading is tried. At most 256
+  readings are tried per name. Since #373 a flattened step may also carry shell globs
   (`*`, `?`, `[..]`): `gen_blk_*__u_sync` and `{gen_blk_[01]__u_sync}`
   match the design's flattened instance spellings across `_<n>_` indices
   and `_` joins (collapsing to `[*]` when every element of a loop or array

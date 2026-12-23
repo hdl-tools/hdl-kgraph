@@ -561,6 +561,9 @@ _FIXTURE_SETS = [
     # #392: get_nets / get_pins objects under an ambiguous flattened prefix,
     # on set_false_path, set_case_analysis and create_clock.
     ["sdc_flattened_objects/objs.sv", "sdc_flattened_objects/objs.sdc"],
+    # #397: objects under a flattened prefix that only one reading holds,
+    # none holds, or both hold.
+    ["sdc_flattened_leaf/leaf.sv", "sdc_flattened_leaf/leaf.sdc"],
     # #373.1: globs inside flattened get_cells steps.
     ["sdc_flattened_globs/globs.sv", "sdc_flattened_globs/globs.sdc"],
     # #373.2: registers folded into their instance's flattened name.
