@@ -1096,6 +1096,13 @@ class SqliteStore:
             ).fetchone()
             return bool(row[0])
 
+    def has_macro_events(self) -> bool:
+        """Whether any stored unit defines or undefines a macro."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute("SELECT 1 FROM file_irs WHERE macro_events != '[]' LIMIT 1")
+            return row.fetchone() is not None
+
     def set_meta(self, key: str, value: str) -> None:
         """Upsert a single ``meta`` key/value — e.g. post-build telemetry written
         after persist (``build_stats``). A small in-place write to the live (WAL)

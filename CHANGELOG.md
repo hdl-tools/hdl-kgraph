@@ -136,6 +136,23 @@ the major version, and schema changes ship with a migration.
   files have all been deleted since, needs one `build`. No schema or IR
   change.
 
+- **A macro that only a skipped `` `ifdef `` branch defines no longer counts
+  as defined in a build without defines (#493); this lists crossings that were
+  missed.** With `` `ifdef FAST `` / `` `define NO_BODY `` / `` `endif ``, the
+  code behind a later `` `ifndef NO_BODY `` was dropped without a warning, in
+  the same file and in every later one, though a compile without defines reads
+  it. A file guard whose macro a skipped branch set took the whole file with
+  it, and `lint` called the signals of the dropped code undriven or unread.
+  Now such a test, of the name or of an expression with it, keeps both sides:
+  the one a compile without defines reads at full confidence, the other at
+  0.6. A `` `define `` in selected code still settles it, and include guards
+  and `` `ifndef W `` / `` `define W 8 `` defaults read as before. An
+  `` `undef `` in a skipped branch no longer turns the choice around either: a
+  later `` `ifdef `` of the macro selects its own side. A use of a macro finds
+  the same text as before, and builds with defines are unchanged. `update`
+  parses a file again when a macro it tests moves between a skipped branch and
+  selected code; a database built without defines before this change is rebuilt
+  once.
 - **An instance connected by position binds as in the compile when a port or
   a connection is in an `` `ifdef `` (#487); hidden crossings are listed.**
   With no defines, a port that only a skipped branch declares took a place in

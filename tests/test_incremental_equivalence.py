@@ -24,8 +24,15 @@ from typing import Any
 import pytest
 
 from hdl_kgraph.config import BuildOptions
+from hdl_kgraph.parser.preprocessor import Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
-from hdl_kgraph.pipeline import PORT_DECLS_META, default_db_path, run_build, run_update
+from hdl_kgraph.pipeline import (
+    MACRO_READING_META,
+    PORT_DECLS_META,
+    default_db_path,
+    run_build,
+    run_update,
+)
 from hdl_kgraph.schema import EdgeKind, NodeKind
 from hdl_kgraph.storage.sqlite_store import NOT_WAL_REASON, PARTIAL_GRAPH, SqliteStore
 
@@ -9575,3 +9582,200 @@ def test_update_whose_database_changes_before_the_write_matches_a_build(
     updated = _tables(root)
     run_build(root)
     assert updated == _tables(root)
+
+
+# -- #493: a macro that only a skipped branch defines is open for a test --------
+
+_SD_SKIPPED = "`ifdef FAST\n`define NO_BODY\n`endif\n"
+_SD_SELECTED = "`ifndef FAST\n`define NO_BODY\n`endif\n"
+_SD_UNDEF = "`define NO_BODY\n`ifdef FAST\n`undef NO_BODY\n`endif\n"
+
+
+def _sd_project(root: Path, fixtures_dir: Path, config: str) -> None:
+    """a_cfg.sv holds *config*; b_top.sv behind it tests NO_BODY, and so does
+    z_late.sv, with a stored unit between them that neither sets nor tests it."""
+    fixtures = fixtures_dir / "preproc_skipped_define"
+    (root / "a_cfg.sv").write_text(config)
+    shutil.copy(fixtures / "b_top.sv", root)
+    (root / "m_mid.sv").write_text("module mid (input logic a);\nendmodule\n")
+    late = (fixtures / "wrong_side.sv").read_text()
+    assert _SD_SKIPPED in late
+    (root / "z_late.sv").write_text(late.replace(_SD_SKIPPED, ""))
+
+
+def _sd_view(root: Path) -> list[tuple[str, float]]:
+    suspects = json.loads(_clock_summary(root) or "{}")["cdc_suspects"]
+    return sorted((s["file"], s["confidence"]) for s in suspects)
+
+
+def _sd_matches_build(root: Path) -> None:
+    updated = (_signature(_graph(root)), _clock_summary(root))
+    run_build(root)
+    assert updated == (_signature(_graph(root)), _clock_summary(root))
+
+
+_SD_LISTED = [("b_top.sv", 1.0), ("z_late.sv", 1.0)]
+_SD_ALTERNATIVE = [("b_top.sv", 0.6), ("z_late.sv", 0.6)]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "view", "late"),
+    [
+        # Open either way: no other unit reads differently.
+        ("", _SD_SKIPPED, _SD_LISTED, None),
+        (_SD_SKIPPED, "", _SD_LISTED, None),
+        (_SD_SKIPPED, _SD_SELECTED, [], "`NO_BODY now defined"),
+        (_SD_SELECTED, _SD_SKIPPED, _SD_LISTED, "`NO_BODY no longer defined"),
+        ("", _SD_SELECTED, [], "`NO_BODY now defined"),
+        (_SD_SELECTED, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY changed"),
+        (_SD_UNDEF, _SD_SELECTED, [], "`NO_BODY changed"),
+        (_SD_SKIPPED, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY now defined"),
+    ],
+    ids=[
+        "gain",
+        "lose",
+        "to-selected",
+        "to-skipped",
+        "gain-selected",
+        "gain-undef",
+        "lose-undef",
+        "define-to-undef",
+    ],
+)
+def test_incremental_matches_full_macro_of_a_skipped_branch(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    before: str,
+    after: str,
+    view: list[tuple[str, float]],
+    late: str | None,
+) -> None:
+    """#493: update == build when an earlier file gains or loses a skipped
+    `` `define ``, and when it moves between a skipped branch and selected
+    code: the units that test the macro are parsed again, if they read
+    differently."""
+    _sd_project(tmp_path, fixtures_dir, before)
+    run_build(tmp_path)
+    (tmp_path / "a_cfg.sv").write_text(after)
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason is None
+    assert _sd_view(tmp_path) == view
+    changed = {"a_cfg.sv": "changed"}
+    if late is not None:
+        changed |= {"b_top.sv": late, "z_late.sv": late}
+    assert report.reparsed == changed
+    _sd_matches_build(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "config", [_SD_SKIPPED, _SD_SELECTED, _SD_UNDEF], ids=["skipped", "selected", "undef"]
+)
+def test_incremental_replays_the_branch_of_a_stored_macro(
+    tmp_path: Path, fixtures_dir: Path, config: str
+) -> None:
+    """#493: the file that sets the macro is not parsed, only its stored events
+    are replayed: a changed file behind it must find the macro as a build does."""
+    _sd_project(tmp_path, fixtures_dir, config)
+    run_build(tmp_path)
+    view = _sd_view(tmp_path)
+    _replace(tmp_path, "z_late.sv", "a_q <= d;", "a_q <= !d;")
+    report = _update_report(tmp_path)
+    assert (report.full_rebuild_reason, report.reparsed) == (None, {"z_late.sv": "changed"})
+    assert _sd_view(tmp_path) == view
+    _sd_matches_build(tmp_path)
+
+
+def test_incremental_matches_full_define_moved_within_the_testing_file(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#493: the same in one file, there and back; and its own skipped
+    `` `define `` does not hide that it depends on the file before it."""
+    shutil.copy(fixtures_dir / "preproc_skipped_define" / "plain.sv", tmp_path)
+    (tmp_path / "a_cfg.sv").write_text("")
+    run_build(tmp_path)
+    for old, new, view in (
+        ("`ifdef FAST", "`ifndef FAST", []),
+        ("`ifndef FAST", "`ifdef FAST", [("plain.sv", 1.0)]),
+    ):
+        _replace(tmp_path, "plain.sv", old, new)
+        assert _update_report(tmp_path).full_rebuild_reason is None
+        assert _sd_view(tmp_path) == view
+        _sd_matches_build(tmp_path)
+    (tmp_path / "a_cfg.sv").write_text(_SD_SELECTED)
+    assert _update_report(tmp_path).reparsed == {
+        "a_cfg.sv": "changed",
+        "plain.sv": "`NO_BODY now defined",
+    }
+    assert _sd_view(tmp_path) == []
+    _sd_matches_build(tmp_path)
+
+
+def test_incremental_matches_full_header_of_a_skipped_and_a_selected_place(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#493: a guarded header that a skipped branch includes first is read
+    again at the selected place, whichever of the two is edited."""
+    module = (fixtures_dir / "preproc_skipped_define" / "file_guard.sv").read_text()
+    guarded = module.split("`endif\n", 1)[1]
+    assert guarded.startswith("`ifndef FILE_GUARD_SV\n")
+    (tmp_path / "h.svh").write_text(guarded)
+    (tmp_path / "a.sv").write_text('`ifdef FAST\n`include "h.svh"\n`endif\n')
+    (tmp_path / "b.sv").write_text('`include "h.svh"\nmodule b (input logic a);\nendmodule\n')
+    run_build(tmp_path)
+    for name, old, new in (
+        ("b.sv", "logic a", "logic c"),
+        ("a.sv", "`ifdef FAST", "`ifndef FAST"),
+        ("a.sv", "`ifndef FAST", "`ifdef FAST"),
+        ("h.svh", "a_q <= d", "a_q <= !d"),
+    ):
+        _replace(tmp_path, name, old, new)
+        assert _update_report(tmp_path).full_rebuild_reason is None
+        assert [file for file, _ in _sd_view(tmp_path)] == ["h.svh"]
+        _sd_matches_build(tmp_path)
+
+
+@pytest.mark.parametrize("change", [True, False], ids=["another-file", "no-change"])
+def test_update_of_a_database_without_the_branch_of_a_macro_matches_full(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, change: bool
+) -> None:
+    """#493: a database built before misses the crossings and its stored events
+    do not say which branch a macro is from: it is rebuilt, once."""
+    note = Preprocessor._note_change
+
+    def old_note(self: Preprocessor, name: str, defined: bool) -> bool:
+        note(self, name, defined)
+        for frame in self._cond:
+            frame.macros.clear()
+        return False
+
+    _sd_project(tmp_path, fixtures_dir, _SD_SKIPPED)
+    monkeypatch.setattr(Preprocessor, "_note_change", old_note)
+    db = run_build(tmp_path).db_path
+    monkeypatch.undo()
+    assert _sd_view(tmp_path) == []  # missed
+    SqliteStore(db).delete_meta(MACRO_READING_META)
+    if change:
+        _replace(tmp_path, "m_mid.sv", "logic a", "logic b")
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason == "database predates macros defined per `ifdef branch"
+    assert _sd_view(tmp_path) == _SD_LISTED
+    _sd_matches_build(tmp_path)
+    assert _update_report(tmp_path).up_to_date
+
+
+@pytest.mark.parametrize("case", ["defines", "no-macros"])
+def test_update_keeps_an_older_database_no_skipped_branch_can_concern(
+    tmp_path: Path, fixtures_dir: Path, case: str
+) -> None:
+    """#493: built with defines, or without any macro, it is right as it is; the
+    update marks it as read the new way."""
+    _sd_project(tmp_path, fixtures_dir, _SD_SKIPPED if case == "defines" else "")
+    options = BuildOptions(
+        defines={"OTHER": ""} if case == "defines" else {}, bounded_link=_BOUNDED_LINK
+    )
+    store = SqliteStore(run_build(tmp_path, options=options).db_path)
+    store.delete_meta(MACRO_READING_META)
+    _replace(tmp_path, "m_mid.sv", "logic a", "logic b")
+    report = run_update(tmp_path, options=options)
+    assert (report.full_rebuild_reason, report.reparsed) == (None, {"m_mid.sv": "changed"})
+    assert MACRO_READING_META in store.load_meta()
