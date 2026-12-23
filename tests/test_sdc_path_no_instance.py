@@ -214,7 +214,7 @@ _AQ = [("signal:leaf.a_q", 1.0, False)]
         ("two.sv", "-through [get_nets {u*/a_q}]", _AQ, None),
         ("two.sv", "-to [get_cells q_reg]", _Q, None),
         ("two.sv", "-through [get_nets a_q]", _AQ, None),
-        ("two.sv", "-to [get_cells {u[12]/q_reg}]", _Q, None),
+        ("two.sv", "-to [get_cells {u[1-2]/q_reg}]", _Q, None),
         # A generate scope, and its flattened spelling, bind through `via`.
         ("noshadow.sv", "-through [get_nets g/u/a_q]", [("signal:leaf.a_q", 1.0, True)], None),
         ("noshadow.sv", "-to [get_cells g_u/q_reg]", [("port:leaf.q", 1.0, True)], None),

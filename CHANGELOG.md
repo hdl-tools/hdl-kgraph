@@ -106,6 +106,26 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An index in an SDC path step is no longer read as a glob character
+  class (#474); such a false path or tie stops hiding unrelated
+  crossings.** `[get_cells {u1[0]}]` also matched the text `u10`, so for an
+  array that is not in the build, or an index past its end, `{u1[0]}`,
+  `{u1[0]/q_reg}`, `[get_pins {u1[0]/q_reg/D}]`, `{m/u1[0]/q_reg}`, a
+  flattened `{m_u1[0]/a_q}` and `set_case_analysis 0 [get_pins
+  {u1[0]/sel_reg/Q}]` waived (or tied) the instance `u10`, with no warning;
+  the bare `{u1[0]}` did so even beside a real array `u1`, whose element
+  stayed listed. A `create_clock` on `{u1[0]/div_reg/Q}` backed the clock of
+  every `div`. Now `[N]`, `[*]` and `[N:M]` after a name are an index in
+  every step, as #298 made them in a leaf: the object names the element, or
+  matches no net, with the usual warning. **This reverses one reading**:
+  `{u[12]}` and `{u[12]/q_reg}` named `u1` and `u2`, and name element 12 of
+  `u`; write `{u[1-2]}`. `{u1[0]*}` no longer matches `u10` either. Other
+  classes (`{u[ab]}`, `{u[1-3]}`, `{u[12]*}`, `{gen_blk_[01]__u}`) read as
+  before. An SV escaped name that holds the brackets (`\u1[0] `,
+  `\g[0].u `) is now named by them (`{u1[0]}`, `{g[0].u/q_reg}`); before,
+  no object with an index reached it. The `[cdc] static` / `same_clock`
+  paths and the UPF `-elements` check read an index the same way. No schema
+  or IR change.
 - **A net whose instance path is folded into its name resolves (#417).** A
   flattened netlist writes the net `a_q` of `m/u` as `m_u_a_q`.
   `[get_nets m_u_a_q]`, `m/u_a_q` and `{m_u_a_*}` matched no net, while the

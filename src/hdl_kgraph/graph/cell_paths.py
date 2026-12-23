@@ -78,11 +78,13 @@ class CellPaths:
             and not any(selects for _name, selects in steps[:-1])
         )
         wanted = sorted(set(cells))
+        named = {steps[-1][0], "".join(steps[-1])}  # ``\\u_bb[0]`` too (#474)
         out: list[CellMatch] = []
         chained = False
         for inst in wanted:
             node = linker.node_obj[inst]
-            if not sdc_step_matches(node.name, steps[-1][0], linker._is_vhdl(inst)):
+            vhdl = linker._is_vhdl(inst)
+            if not any(sdc_step_matches(node.name, name, vhdl) for name in named):
                 continue
             own = linker._cell_chains(inst, [steps[-1]], 0) if plain else []
             if own:

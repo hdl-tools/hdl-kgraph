@@ -143,6 +143,10 @@ you edited:
   Editing one file (a `-source` or `-master_clock` in `clocks.sdc`), or the
   HDL net a `-source` names, changes what a `-group` in another file covers,
   and can add or clear `sdc_generated_clock` entries.
+- **Indexed steps re-resolve on HDL edits (#474).** `{u1[0]}` names an
+  element of the instance array `u1` or an escaped name `\u1[0] `, never
+  `u10`: adding or removing either in an HDL file flips the waiver and the
+  object's `unmatched_names` entry on the next `update`.
 - **Register-name objects re-resolve on HDL edits (#316).** A
   `set_false_path` `-from` / `-to` `get_cells a_q_reg` or `get_pins
   a_q_reg/D` names the net `a_q` only when no instance is called `a_q_reg`

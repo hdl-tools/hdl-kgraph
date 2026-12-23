@@ -616,6 +616,32 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   array or loop (before, that read as one object naming two copies and
   matched no net; the register form `{u[*]/a_q_reg}` too).
 
+  <a id="sdc-indexed-step"></a>An index in a path step is never a glob
+  character class (#474). `[0]`, `[12]`, `[*]` or `[7:0]` after a name, in
+  any step and in every query (`get_cells`, a register, `get_pins`,
+  `get_nets`, a clock's object or `-source`, `set_case_analysis`, `[cdc]
+  static`), names an element of the instance array or an iteration of the
+  loop of that name. With no such array or loop, or past its end, the
+  object matches no net, with the usual warning, also where the text would
+  match as a class: until #474 `[get_cells {u1[0]}]` and `{u1[0]/q_reg}`
+  waived the unrelated instance `u10`, silently, the bare `{u1[0]}` even
+  beside a real array `u1`. In detail:
+
+  - `u[12]` is element 12 of `u`, not `u1` and `u2`: write `u[1-2]` for
+    those. `u1[1:0]` names no element, as before: write `{u1[*]}` or one
+    index per object.
+  - Any other bracket is a class (`u[ab]`, `u[1-3]`, `u[!0]`), and so is a
+    number of several digits in the middle of a name (`u[12]*`,
+    `gen_blk_[01]__u_sync`). One digit there is an index (`u1[0]*` does not
+    match `u10`), but for one between two `_`, where a flattened name spells
+    an element (`u_[0]__a_q`).
+  - A glob elsewhere in the step keeps the index one: `{u*[0]}` names
+    element 0 of every array it matches, and no `u10`.
+  - A name that holds the brackets is named as written: `{u1[0]}`,
+    `{u1[0]/q_reg}` and `{g[0].u/a_q}` name the SystemVerilog instances
+    `\u1[0] ` and `\g[0].u ` (the backslash is no part of an escaped name),
+    `{\u1[0]\}` the VHDL extended identifier.
+
   A generate-scope instance is named apart from a same-named instance or
   instance array in its parent (#394). With `leaf u [2:0] (...)` and
   `if (1) begin : g leaf u (...); end` in one module, `g.u/q_reg/D`,
@@ -1647,7 +1673,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   any other bracket is a glob character class, so `[get_ports {x[ab]}]`
   matches the ports `xa` / `xb`, not `x`, and `[get_pins {u/x[ab]}]` the
   leaves `xa` / `xb` (the `[cdc] static` patterns read their leaf the
-  same way). A `get_clocks` object of a `set_false_path` that names no
+  same way). The steps above the leaf follow the same rule
+  ([an index is no class](#sdc-indexed-step), #474). A `get_clocks` object of a `set_false_path` that names no
   clock is a `set_false_path` entry with `query: "clocks"`, last, and the
   warning says so: `SDC set_false_path object 'nosuch' (c.sdc:3) names no
   clock; it waives nothing` (#298; `query cdc` adds `get_clocks names no

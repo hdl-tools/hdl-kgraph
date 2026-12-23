@@ -78,7 +78,6 @@ M5 — dataflow, clocks, and verification refs:
 
 from __future__ import annotations
 
-import fnmatch
 import os
 import re
 from collections import defaultdict
@@ -104,6 +103,7 @@ from hdl_kgraph.graph.clocks import (
     sdc_step_matches,
     split_sdc_path,
     unindexed_array_step,
+    without_indexes,
 )
 from hdl_kgraph.graph.const_expr import (
     array_element_count,
@@ -121,7 +121,6 @@ from hdl_kgraph.names import (
     is_extended,
     vhdl_identifiers,
     vhdl_name,
-    vhdl_name_matches,
 )
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef, within_root
 from hdl_kgraph.schema import (
@@ -287,6 +286,12 @@ def _port_name(pattern: str) -> str:
 def _is_glob(pattern: str) -> bool:
     """True if *pattern* carries an SDC/shell glob metacharacter."""
     return any(ch in pattern for ch in "*?[")
+
+
+def _is_glob_name(name: str) -> bool:
+    """:func:`_is_glob` for a name or path step that may hold an index
+    (``u1[0]``), which is no glob class (#474)."""
+    return _is_glob(without_indexes(name))
 
 
 def _is_glob_step(name: str) -> bool:
@@ -1369,13 +1374,19 @@ class _Linker:
     def _defined(self, kinds: tuple[NodeKind, ...], name: str) -> list[str]:
         """Definition ids of *kinds* the exact SDC step or leaf *name* names:
         its exact match, and a VHDL one in any case (:func:`sdc_step_matches`,
-        #423: the one pass 1 stores *name* as, :func:`vhdl_name`). Kind by
-        kind, exact matches first."""
+        #423: the one pass 1 stores *name* as, :func:`vhdl_name`), and for one
+        with an index the SV escaped name that holds it (``\\u1[0]``, #474).
+        Kind by kind, exact matches first."""
         low = vhdl_name(name)
+        escaped = f"\\{name}" if without_indexes(name) != name else ""
         out: list[str] = []
         for kind in kinds:
             exact = list(self.definitions.get((kind, name), ()))
             out.extend(exact)
+            if escaped:
+                out.extend(
+                    t for t in self.definitions.get((kind, escaped), ()) if not self._is_vhdl(t)
+                )
             if low != name:
                 out.extend(
                     t
@@ -1530,7 +1541,7 @@ class _Linker:
             return True
         if len(names) == 1:
             flat = self._flat_readings(cell_path)
-            if _is_glob(cell_path) and _FLAT_GLOB_TOKEN_RE.fullmatch(cell_path):
+            if _is_glob_name(cell_path) and _FLAT_GLOB_TOKEN_RE.fullmatch(cell_path):
                 flat = [entry for _name, entry in self._flat_glob_token_matches(cell_path)[1]]
             return any(self._path_chains(reading, holds) for reading in flat)
         found = False
@@ -1597,7 +1608,7 @@ class _Linker:
         for (name, selects), (below, _s) in zip(steps, [*steps[1:], ("", "")], strict=True):
             token = name + selects
             options = [[(name, selects)]]
-            if _is_glob(token) and _FLAT_GLOB_TOKEN_RE.fullmatch(token):
+            if _is_glob_name(token) and _FLAT_GLOB_TOKEN_RE.fullmatch(token):
                 options += [flat for _name, flat in self._flat_glob_token_matches(token)[1]]
             elif _FLAT_TOKEN_RE.fullmatch(token):
                 options += [f for f in self._flat_steps(token, as_written=True) if f != options[0]]
@@ -1782,7 +1793,7 @@ class _Linker:
             # Candidate (display_steps, chains) readings for inst_path.
             if (
                 "/" not in inst_path
-                and _is_glob(inst_path)
+                and _is_glob_name(inst_path)
                 and _FLAT_GLOB_TOKEN_RE.fullmatch(inst_path)
             ):
                 by_sp, step_entries = self._flat_glob_token_matches(inst_path)
@@ -1866,10 +1877,12 @@ class _Linker:
         (#316), and when no chain or signal matches, so the object is read
         and warned about as before. ``None`` (nothing emitted) for a
         flattened instance path under none or several of whose readings
-        the register exists (#397), a glob under none of whose readings it
-        does (:meth:`_glob_path_chains`, #418), or a path with a step that
-        names nothing (:meth:`_names_nothing`, #424): it names no register,
-        so it is not read again by its leaf name."""
+        the register exists (#397), an indexed path nothing matches
+        (:meth:`_indexes_nothing`, #474: ``u1[5]/q_reg`` past the end of
+        ``u1``), a glob under none of whose readings it does
+        (:meth:`_glob_path_chains`, #418), or a path with a step that names
+        nothing (:meth:`_names_nothing`, #424): it names no register, so it
+        is not read again by its leaf name."""
         parts = split_sdc_path(ref.target_name, sep)
         cell_part = parts[-1 if query == "cells" else -2]
         raw_parts = parts[: -1 if query == "cells" else -2]
@@ -1885,6 +1898,7 @@ class _Linker:
         if steps is None:
             steps = [(inst_path, "")]
         non_slash = (sep != "/" and sep in ref.target_name) or ":" in inst_path
+        indexed = self._indexes_nothing(inst_path, steps)
         plain = (
             not non_slash
             and "." not in inst_path
@@ -1909,7 +1923,7 @@ class _Linker:
         if glob_path:
             found = self._glob_path_chains(ref, inst_path, steps, signals, plain and not bound)
             if not found:
-                return False if found is None else None
+                return None if indexed or found is not None else False
         elif bound:  # its steps name instances: no flattened name (#351)
             found = self._path_chains(steps)
             if not found:
@@ -1927,11 +1941,12 @@ class _Linker:
             )
             if not found:
                 # No reading holds the register, or several do (#397), or a
-                # step of the path names nothing (#424).
-                return None if tried or self._names_nothing(ref, inst_path, steps) else False
+                # step of the path names nothing (#424, #474).
+                missed = indexed or tried or self._names_nothing(ref, inst_path, steps)
+                return None if missed else False
         pairs = self._bind_register_chains(found, signals)
         if not pairs:
-            return False
+            return None if indexed else False
         glob = _is_glob(leaf) or _is_glob(inst_path.replace("[*]", ""))
         glob = glob or (query == "pins" and _is_glob(parts[-1]))
         self._emit_register_pairs(ref, pairs, glob)
@@ -2072,6 +2087,17 @@ class _Linker:
             return False
         return not all(self._step_is_known(name) for name, _selects in steps)
 
+    def _indexes_nothing(self, inst_path: str, steps: list[tuple[str, str]]) -> bool:
+        """Whether the instance path *inst_path* (*steps*) that no instance
+        chain matches has an index, so it names nothing: an index past an
+        array's end or of no array (#388, #474), not an instance whose name
+        a glob reading of ``[1]`` happens to match. Not one whose ``/`` steps
+        are all instance names as written (an escaped ``g[0].u``), which the
+        analyses read, as :meth:`_names_nothing` keeps it."""
+        return any(selects for _name, selects in steps) and not all(
+            self._instances_named(token) for token in inst_path.split("/")
+        )
+
     def _step_is_known(self, name: str) -> bool:
         """Whether the SDC path step *name* (no glob) names an instance or a
         generate block around one (an unnamed block by its §27.6 name,
@@ -2105,6 +2131,16 @@ class _Linker:
         """INSTANCE ids whose name matches the SDC path step *name* (a glob
         or exact), a VHDL instance in any case (#423)."""
         return sorted(set(self._leaf_signals((NodeKind.INSTANCE,), name)))
+
+    def _instances_at(self, step: tuple[str, str]) -> list[str]:
+        """:meth:`_instances_named` for the :func:`_cell_steps` step *step*:
+        the instances its name matches, whose elements its index names, and
+        those whose own name holds the index (SV ``\\u1[0]``, #474)."""
+        name, selects = step
+        named = self._instances_named(name)
+        if not selects:
+            return named
+        return sorted({*named, *self._instances_named(name + selects)})
 
     def _unit_name(self, inst_id: str) -> tuple[str, bool]:
         """The name of the design unit declaring *inst_id* (an architecture's
@@ -2336,6 +2372,8 @@ class _Linker:
         node = self.node_obj[inst_id]
         _name, selects = steps[k]
         dims = node.attrs.get("array")
+        if selects and not dims and sdc_step_matches(node.name, _name + selects, False):
+            selects = ""  # a name that holds the index (``\\u1[0]``), as written (#474)
         if selects and not _indexes_array(dims, selects):
             return []
         if not selects and unindexed_array_step(_name, bool(dims)):
@@ -2392,7 +2430,7 @@ class _Linker:
         if j < 0:
             candidates.append(((), ()))
         else:
-            for parent in self._instances_named(steps[j][0]):
+            for parent in self._instances_at(steps[j]):
                 target = str(self.node_obj[parent].attrs.get("target", ""))
                 same = target == unit or (vhdl and vhdl_name(target) == vhdl_name(unit))
                 if not unit or not same:
@@ -2562,7 +2600,7 @@ class _Linker:
         :data:`MAX_CELL_PATHS`; with *binds*, only those it is true for
         (#418)."""
         found: list[tuple[str, tuple[str, ...], _Selects]] = []
-        for inst in self._instances_named(steps[-1][0]):
+        for inst in self._instances_at(steps[-1]):
             if binds is not None and not binds([(inst, (), ())]):
                 continue
             for via, sels in self._cell_chains(inst, steps, len(steps) - 1):
@@ -2803,7 +2841,6 @@ class _Linker:
         when every element of an indexed step matched), capped at
         :data:`MAX_CELL_PATHS`. With *binds*, only the chains it is true for
         (#397)."""
-        rx = re.compile(fnmatch.translate(token))
         suffix = _glob_literal_suffix(token)
         suffix_low = suffix.lower()
         by_spelling: dict[str, set[tuple[str, tuple[str, ...], str]]] = defaultdict(set)
@@ -2867,7 +2904,7 @@ class _Linker:
                     is_sent = any(s for _seg, _st, s in combo)
                     if not is_sent:
                         concrete_total += 1
-                    if vhdl_name_matches(flat_str, token) if vhdl else rx.match(flat_str):
+                    if sdc_step_matches(flat_str, token, vhdl):
                         if is_sent:
                             sentinel_matched = True
                         else:
@@ -2973,7 +3010,7 @@ class _Linker:
         for at, token in enumerate(path.split("/")):
             flat = frozenset({at})
             opts: list[tuple[str, list[tuple[str, str]], frozenset[int]]]
-            if _is_glob(token) and _FLAT_GLOB_TOKEN_RE.fullmatch(token):
+            if _is_glob_name(token) and _FLAT_GLOB_TOKEN_RE.fullmatch(token):
                 opts = [(op, os, flat) for op, os in self._flat_glob_token_matches(token)[1]]
                 if named is not None:
                     shared = sorted({op for op, _os, _f in opts if self._instances_named(op)})
@@ -3050,7 +3087,7 @@ class _Linker:
         exactly one is the object's, none names no object (no warning), and
         several are listed as the object's readings. *as_written* as
         :meth:`_flat_steps` takes it."""
-        if any(_is_glob(t) and _FLAT_GLOB_TOKEN_RE.fullmatch(t) for t in path.split("/")):
+        if any(_is_glob_name(t) and _FLAT_GLOB_TOKEN_RE.fullmatch(t) for t in path.split("/")):
             return self._flat_glob_chains(ref, path, suffix, binds)
         matched: dict[frozenset[_Chain], list[tuple[str, str]]] = {}
         found: list[_Chain] = []
@@ -3083,7 +3120,7 @@ class _Linker:
         else:
             self._record_flat_ambiguous(ref, path, paths)
 
-    def _resolve_cell_path(self, ref: UnresolvedRef) -> None:
+    def _resolve_cell_path(self, ref: UnresolvedRef) -> bool:
         """Resolve a ``get_cells`` object that names an instance by a
         hierarchical path or an element (#343): ``u_top/u_sync``,
         ``u_a/u_b/u_sync`` (``-hierarchical`` too), ``u_arr[1]``,
@@ -3094,8 +3131,8 @@ class _Linker:
         parent instances (by the units they instantiate) match the steps
         above it, gets one edge per matching chain: ``via``, the parent
         instances (outermost first), when there are any, and ``element``
-        when a step names only some elements of an array or loop. A path
-        that matches nothing emits nothing, as before."""
+        when a step names only some elements of an array or loop. False for
+        a path that matches nothing, which emits nothing, as before."""
         sep = self._ref_sep(ref)
         steps = _cell_steps(ref.target_name, sep=sep)
         found = self._path_chains(steps) if steps is not None else []
@@ -3112,6 +3149,7 @@ class _Linker:
                 extra["via"] = list(via)
             extra.update(_element_attrs(sels))
             self._emit(ref, inst, confidence, extra=extra or None)
+        return bool(found)
 
     def _resolve_sep_pin_path(
         self, ref: UnresolvedRef, kinds: tuple[NodeKind, ...], sep: str
@@ -3179,13 +3217,14 @@ class _Linker:
         glob_path = any(_is_glob_step(name) for name, _selects in steps)
         if plain and not glob_path:
             return False  # a plain instance path: matched by its leaf (#222)
+        misses = self._indexes_nothing(inst_path, steps)
         leaf = _pin_leaf(leaf_raw)
         found: list[_Chain] | None
         if glob_path:
             signals = self._leaf_signals(kinds, leaf)
             found = self._glob_path_chains(ref, inst_path, steps, signals, plain)
             if not found:
-                return None if indexed or found is not None else False
+                return None if misses or found is not None else False
         else:
             found = self._path_chains(steps) if len(steps) > 1 or indexed else []
         if not found:  # a flattened name (#351), warned about as the object (#392)
@@ -3200,7 +3239,7 @@ class _Linker:
                 # No reading holds the object, or several do (#397), or a
                 # step of the path names nothing (#424): it names no net, so
                 # it is not read again by its leaf name.
-                missed = indexed or tried or self._names_nothing(ref, inst_path, steps)
+                missed = misses or tried or self._names_nothing(ref, inst_path, steps)
                 return None if missed else False
         # A step's index is not a glob, a ``*`` element is, as Quartus
         # ``u:1`` / ``u:*`` read (#373).
@@ -3209,7 +3248,7 @@ class _Linker:
         )
         if self._emit_net_pairs(ref, kinds, found, leaf, glob):
             return True
-        return None if indexed else False
+        return None if misses else False
 
     def _nets_called(self, kinds: tuple[NodeKind, ...], leaf: str) -> _NetUnits:
         """:meth:`_leaf_signals` by unit (:meth:`_by_unit`), memoised: the
@@ -3409,7 +3448,7 @@ class _Linker:
     def _leaf_signals(self, kinds: tuple[NodeKind, ...], leaf: str) -> list[str]:
         """The nodes of *kinds* named *leaf* (a glob matches), anywhere, a
         VHDL one in any case (:func:`sdc_step_matches`, #423)."""
-        if _is_glob(leaf):
+        if _is_glob_name(leaf):
             return self._glob_targets(kinds, leaf)
         return self._defined(kinds, leaf)
 
@@ -3475,10 +3514,13 @@ class _Linker:
             name = _port_name(ref.target_name)
         else:
             name = ref.target_name
-        if _is_glob(name):
+        indexed = query == "cells" and drop_bit_select(name) != name
+        if indexed and self._resolve_cell_path(ref):
+            return  # an element of an array, never a glob class (#474)
+        if _is_glob_name(name):
             matches = self._unscoped(self._glob_targets(kinds, name))
             if not matches:
-                if query == "cells":
+                if query == "cells" and not indexed:
                     self._resolve_cell_path(ref)  # #343
                 return
             confidence = CONFIDENCE_UNIQUE_MATCH if len(matches) == 1 else CONFIDENCE_AMBIGUOUS
@@ -3487,7 +3529,7 @@ class _Linker:
             return
         candidates = self._unarrayed(name, self._unscoped(self._defined(kinds, name)))
         if not candidates:
-            if query == "cells":
+            if query == "cells" and not indexed:
                 self._resolve_cell_path(ref)  # a hierarchical path (#343)
             return  # constraint names an object absent from this design: skip
         confidence = CONFIDENCE_RESOLVED if len(candidates) == 1 else CONFIDENCE_AMBIGUOUS
