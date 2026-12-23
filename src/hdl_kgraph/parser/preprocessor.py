@@ -304,7 +304,11 @@ class Preprocessor:
                     pname, sep, default = piece.partition("=")
                     params.append((pname.strip(), default.strip() if sep else None))
             rest = rest[length:]
-        macro = MacroDef(name=name, params=params, body=rest.strip(), file=relpath, line=line)
+        # IEEE 1800 22.5.1: a comment in the macro text is not part of the
+        # substituted text; kept, a trailing `// ...` would swallow the rest
+        # of every line the macro is used on (the `;` after it, for one).
+        body = _strip_comments(rest).strip()
+        macro = MacroDef(name=name, params=params, body=body, file=relpath, line=line)
         self.macros.define(macro)
         self._pp.macro_defs.append(macro)
         self._pp.macro_events.append(MacroEvent(op="define", name=name, macro=macro))
@@ -532,6 +536,44 @@ def _scan_parens(text: str) -> tuple[str | None, int]:
             if depth == 0:
                 return text[1:index], index + 1
     return None, 0
+
+
+def _strip_comments(text: str) -> str:
+    """Drop ``//`` and ``/* */`` comments outside string literals.
+
+    A ``//`` comment ends at the newline (a backslash-continued body keeps
+    its later lines); a ``/* */`` comment becomes one space so the tokens
+    on either side stay apart. An unterminated ``/*`` runs to the end.
+    """
+    out: list[str] = []
+    index = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            out.append(char)
+            if char == "\\" and index + 1 < len(text):
+                out.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            index += 1
+        elif char == '"':
+            in_string = True
+            out.append(char)
+            index += 1
+        elif text.startswith("//", index):
+            newline = text.find("\n", index)
+            index = len(text) if newline < 0 else newline
+        elif text.startswith("/*", index):
+            close = text.find("*/", index + 2)
+            index = len(text) if close < 0 else close + 2
+            out.append(" ")
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
 
 
 def _split_top_commas(text: str) -> list[str]:

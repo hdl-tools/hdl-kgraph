@@ -11,6 +11,15 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A comment after a `` `define `` became part of the macro text.**
+  `` `define MODE `OTHER // note `` stored `// note` in the body, so every
+  use swallowed the rest of its line: `localparam P = `MODE ;` lost its
+  `;` and reported a syntax error that VCS and Xcelium do not. The
+  preprocessor now drops `//` and `/* */` comments from a macro body
+  (IEEE 1800 22.5.1), outside string literals, so `"http://..."` is kept.
+  A MACRO node's `body` attribute no longer carries the comment; bodies
+  without one are unchanged.
+
 - **`set_case_analysis` / `create_clock` on a register's output pin matched
   no net (#403).** `set_case_analysis 0 [get_pins p1/sel_reg/Q]` (a
   quasi-static mode flop) and `create_clock [get_pins p1/div_reg/Q]` (a
