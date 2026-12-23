@@ -644,6 +644,10 @@ _FIXTURE_SETS = [
     ["sdc_hier_pins/plain.sv", "sdc_hier_pins/joint.sdc"],
     ["sdc_hier_pins/array.sv", "sdc_hier_pins/array.sdc"],
     ["sdc_hier_pins/reset.sv", "sdc_hier_pins/joint.sdc"],
+    # #422: one-line conditionals: three alternatives of an instance on the
+    # module header line (both-branches mode), with and without a false path.
+    ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],
+    ["preproc_inline/cdc_sameline.sv"],
 ]
 
 

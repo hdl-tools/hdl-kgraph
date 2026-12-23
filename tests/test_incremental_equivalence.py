@@ -6383,3 +6383,102 @@ def test_incremental_matches_full_hier_pins(
     payload = json.loads(incremental or "{}")
     assert payload.get("cdc_suppressed", []) == []
     assert [(r["name"], r.get("flop")) for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #422: conditionals that share a line with code ---------------------------------
+
+_INLINE_TOP = (
+    '`include "defs.svh"\n'
+    "module top(input logic a);\n"
+    "`ifdef A\n"
+    "  sub w (.a(a));\n"
+    "`else\n"
+    "  sub u (.a(a));\n"
+    "`endif\n"
+    "  sub v (.a(a));\n"
+    "endmodule\n"
+)
+_INLINE_ONE_LINE = "`ifdef A sub w (.a(a)); `else sub u (.a(a)); `endif\n"
+
+
+def _inline_join(p: Path) -> None:
+    # The multi-line conditional becomes one line (and the file one line shorter).
+    text = (p / "top.sv").read_text()
+    multi = "`ifdef A\n  sub w (.a(a));\n`else\n  sub u (.a(a));\n`endif\n"
+    (p / "top.sv").write_text(text.replace(multi, _INLINE_ONE_LINE))
+
+
+def _inline_to_header(p: Path) -> None:
+    _inline_join(p)
+    _replace(p, "top.sv", "module top(input logic a);\n`ifdef", "module top(input logic a); `ifdef")
+
+
+def _inline_remove(p: Path) -> None:
+    _inline_join(p)
+    _replace(p, "top.sv", _INLINE_ONE_LINE, "")
+
+
+def _inline_define_in_header(p: Path) -> None:
+    # Only the included header changes: A becomes defined for top.sv's line.
+    _inline_join(p)
+    _update(p)
+    (p / "defs.svh").write_text("`define A\n")
+
+
+def _inline_swap_branches(p: Path) -> None:
+    _inline_to_header(p)
+    _update(p)
+    _replace(p, "top.sv", "`ifdef A", "`ifndef A")
+
+
+def _inline_instances(root: Path) -> list[tuple[str, bool]]:
+    return sorted(
+        (d["name"], bool(d["attrs"].get("conditional")))
+        for _, d in _graph(root).nodes(data=True)
+        if d["kind"].name == "INSTANCE"
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "instances"),
+    [
+        (_inline_join, [("u", False), ("v", False), ("w", True)]),
+        (_inline_to_header, [("u", False), ("v", False), ("w", True)]),
+        (_inline_remove, [("v", False)]),
+        (_inline_define_in_header, [("v", False), ("w", False)]),
+        (_inline_swap_branches, [("u", True), ("v", False), ("w", False)]),
+    ],
+    ids=["join", "to-header", "remove", "define-in-header", "swap-branches"],
+)
+def test_incremental_matches_full_one_line_conditionals(
+    tmp_path: Path, edit: Callable[[Path], None], instances: list[tuple[str, bool]]
+) -> None:
+    """#422: update == build when a conditional moves onto one line (on its
+    own or after the module header), goes away, flips its sense, or its
+    macro gets defined in an included header."""
+    (tmp_path / "sub.sv").write_text("module sub(input logic a);\nendmodule\n")
+    (tmp_path / "defs.svh").write_text("// no defines\n")
+    (tmp_path / "top.sv").write_text(_INLINE_TOP)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    assert _inline_instances(tmp_path) == instances
+
+
+@pytest.mark.parametrize("layout", ["own", "header"])
+def test_incremental_matches_full_one_line_conditional_define_change(
+    tmp_path: Path, layout: str
+) -> None:
+    """#422: a -D change on a one-line conditional: update (with the new
+    defines) == build (with them)."""
+    (tmp_path / "sub.sv").write_text("module sub(input logic a);\nendmodule\n")
+    (tmp_path / "defs.svh").write_text("// no defines\n")
+    (tmp_path / "top.sv").write_text(_INLINE_TOP)
+    _inline_join(tmp_path) if layout == "own" else _inline_to_header(tmp_path)
+    run_build(tmp_path, options=BuildOptions(defines={"A": ""}))
+    after = BuildOptions(defines={"B": ""}, bounded_link=_BOUNDED_LINK)
+    run_update(tmp_path, options=after)
+    incremental = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=BuildOptions(defines={"B": ""}))
+    assert incremental == _signature(_graph(tmp_path))
+    assert _inline_instances(tmp_path) == [("u", False), ("v", False)]
