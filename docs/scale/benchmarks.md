@@ -3080,6 +3080,23 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
   SDC and suppressed with it, as on main.
 
+  **Register pins in any case (#437).** Same build and benchmark, against
+  the run of its base (de802b5, with #412, #413, #415, #416, #418, #424 and
+  #436). The sky130 SDC writes no register pin in lower case, so nothing
+  changes: every table of the four databases but the build's own times
+  (`meta`) is identical to the base's (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`): 1 191 / 312 · 771 / 212 suspects / unsynchronized in
+  253 · 193 groups without the SDC, 463 / 288 · 295 / 196 in 133 · 97 groups
+  with it; `cdc_suppressed_count` 728 · 476 with the SDC; `rdc_count` 15 in
+  all four; clock-domains row 19 607 · 18 741 graph tokens without the SDC,
+  30 710 · 29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and `dft_scan_mode`
+  are listed without the SDC and suppressed with it, as on the base. With one
+  line added to the SDC, `set_false_path -to [get_pins
+  {u_ext_irq_sync/sync_q_reg[0]/d}]` (no defines), the base warns that it
+  matches no net; now it waives the 8 crossings its `/D` form waives
+  (455 / 280, 736 suppressed).
+
   **A Quartus `:` register path of one instance step (#412).** Same build and
   benchmark, against the run of its base (0214e86, with #413, #415, #416,
   #418, #424 and #436). The sky130 SDC writes no `:` path, so nothing

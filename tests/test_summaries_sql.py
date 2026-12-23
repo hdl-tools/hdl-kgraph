@@ -865,6 +865,15 @@ _FIXTURE_SETS = [
     ["sdc_quartus_one_level/one.sv", "sdc_quartus_one_level/one.sdc"],
     ["sdc_quartus_one_level/entity.sv", "sdc_quartus_one_level/entity.sdc"],
     ["sdc_quartus_one_level/leaf.vhd", "sdc_quartus_one_level/leaf.sdc"],
+    # #437: register pins in any case (false paths, a reset pin, a case
+    # analysis, clocks and a -source object), and a real pin called d.
+    ["sdc_register_pin_case/inp.sv", "sdc_register_pin_case/inp.sdc"],
+    ["sdc_register_pin_case/real.sv", "sdc_register_pin_case/real.sdc"],
+    ["sdc_register_pin_case/real.vhd", "sdc_register_pin_case/real.sdc"],
+    ["sdc_vhdl_case/up.vhd", "sdc_register_pin_case/up.sdc"],
+    ["sdc_register_names/rdc.sv", "sdc_register_pin_case/reset.sdc"],
+    ["sdc_register_output_pins/case.sv", "sdc_register_pin_case/case.sdc"],
+    ["sdc_register_output_pins/clock.sv", "sdc_register_pin_case/clock.sdc"],
     # #433: directives in the text of a macro: a conditional that picks the
     # unsynchronized reader of a crossing, one behind another macro, one the
     # source closes, and an `include of an instance.

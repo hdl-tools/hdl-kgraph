@@ -99,6 +99,7 @@ from hdl_kgraph.graph.clocks import (
     register_any_case,
     register_cell,
     register_net,
+    register_pin_first,
     register_role,
     sdc_step_matches,
     split_sdc_path,
@@ -1365,6 +1366,10 @@ class _Linker:
         leaf = net.rsplit("/", 1)[-1]
         match = register_cell(cell)
         assert match is not None  # register_net read it
+        if query == "pins":
+            pin = parts[-1]
+            if not register_pin_first(pin) and self._names_real_pin(ref, cell_path, pin, sep):
+                return False  # a net, port or pin really called ``d`` (#437)
         candidates = self._unshadowed(self._register_signals(leaf, match), own)
         # A cell glob matches the instances it names too (#328).
         both = _is_glob(leaf) and query == "cells"
@@ -1401,8 +1406,9 @@ class _Linker:
             # instance chain, or a flattened one names no single register
             # (#397); never fall back to bare-leaf edges without `via`.
             return not both
+        glob = _is_glob(leaf) or (query == "pins" and _is_glob(parts[-1]))  # ``[dD]``
         if len(candidates) == 1:
-            confidence = CONFIDENCE_UNIQUE_MATCH if _is_glob(leaf) else CONFIDENCE_RESOLVED
+            confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
         else:
             confidence = CONFIDENCE_AMBIGUOUS
         for target in candidates:
@@ -1426,6 +1432,45 @@ class _Linker:
                 )
             )
         return out
+
+    def _names_real_pin(self, ref: UnresolvedRef, cell_path: str, pin: str, sep: str) -> bool:
+        """Whether the register pin path *cell_path* + *pin* of *ref* names a
+        net or port called *pin* in a unit the instance path *cell_path*
+        reaches (``*_reg/d``, ``u*/q_reg/d`` where an instance ``x_reg`` has
+        a port ``d``), or a black-box cell, whose pins only the analyses know
+        (#271): by its names, through generate scopes, indexes or Quartus
+        ``:`` steps, or flattened. Such a path named that net before register
+        pins were read in any case (#437), and keeps naming it alone. Records
+        no ambiguity: the name is not resolved here."""
+        signals = self._leaf_signals(_CONSTRAINS_QUERY_KINDS["pins"], pin)
+
+        def holds(chains: list[_Chain]) -> bool:
+            return bool(self._bind_register_chains(chains, signals)) or any(
+                self._is_black_box(inst) for inst, _via, _selects in chains
+            )
+
+        if self._path_chains(_cell_steps(cell_path, sep=sep) or [(cell_path, "")], holds):
+            return True
+        if (sep != "/" and sep in ref.target_name) or ":" in ref.target_name:
+            return False  # read by its steps only (:meth:`_resolve_sep_pin_path`)
+        names = cell_path.split("/")
+        boxes = [i for i in self._instances_named(names[-1]) if self._is_black_box(i)]
+        if self._held_by_name(names, signals, boxes):
+            return True
+        if len(names) == 1:
+            flat = self._flat_readings(cell_path)
+            if _is_glob(cell_path) and _FLAT_GLOB_TOKEN_RE.fullmatch(cell_path):
+                flat = [entry for _name, entry in self._flat_glob_token_matches(cell_path)[1]]
+            return any(self._path_chains(reading, holds) for reading in flat)
+        found = False
+
+        def probe(chains: list[_Chain]) -> bool:
+            nonlocal found
+            found = found or holds(chains)
+            return False  # no reading is taken here, so none is ambiguous
+
+        self._flat_lookup(ref, cell_path, binds=probe)
+        return found
 
     def _names_instance_too(self, cell_path: str, step: str, cell: str, pin: str, sep: str) -> bool:
         """Whether the Quartus register path *cell_path* (#412), ending in the
@@ -1652,7 +1697,7 @@ class _Linker:
             return True
         if not matched_readings:
             return False
-        self._emit_register_pairs(ref, matched_pairs, matched_glob)
+        self._emit_register_pairs(ref, matched_pairs, matched_glob or _is_glob(pin_suffix))
         return True
 
     def _resolve_register_path(
@@ -1741,6 +1786,7 @@ class _Linker:
         if not pairs:
             return False
         glob = _is_glob(leaf) or _is_glob(inst_path.replace("[*]", ""))
+        glob = glob or (query == "pins" and _is_glob(parts[-1]))
         self._emit_register_pairs(ref, pairs, glob)
         return True
 
