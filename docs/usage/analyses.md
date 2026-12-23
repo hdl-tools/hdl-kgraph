@@ -529,6 +529,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   instance ids. The `clock_domains` labels of the two copies are still
   both `top.u` (#393).
 
+  A plain path does not reach into a generate scope (#401). An instance
+  in a generate block or loop is named with its scope (`g.u`, `g/u`,
+  `g_u`, `g[0].u`, `g.h.u`), never by its name alone, as a timing tool
+  reads the path: with `leaf u (...)` and `if (1) begin : g leaf u (...);
+  end` in one module, `u/q_reg/D`, `[get_cells u/q_reg]`, `-through
+  [get_nets u/a_q]`, `[get_cells u]`, `set_case_analysis 0 [get_nets
+  u/sel]` and `create_clock [get_nets u/div]` name `top.u` alone, also
+  when the copies are on other clocks (there they matched no net), one
+  level down (`m/u/...` names `m.u`), beside a generate loop and in VHDL.
+  With no `u` in the module's own scope (two blocks `g1.u` / `g2.u`, a
+  loop `g[i].u`), `u/...` and `[get_cells u]` match no net and are warned,
+  where before they reached every generate copy, silently. A leaf name
+  in `get_cells` (#329) follows the same rule: `[get_cells u_sync]` no
+  longer names a `u_sync` inside `gen_blk[i]`; write `gen_blk[*]/u_sync`.
+
   A flattened netlist name is read too (#351). Design Compiler and other
   flows that flatten the hierarchy fold a path into one name:
   `gen_blk[0].u_sync` becomes `gen_blk_0__u_sync`, `u_top/u_sync`

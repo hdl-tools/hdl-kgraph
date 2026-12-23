@@ -106,10 +106,12 @@ def _no_net(name: str, line: int = 3) -> str:
         # A path that skips a generate label: before #352 VHDL recorded none,
         # so this matched; now it matches no net, as in SV (a changed row).
         ("-to [get_cells u_mid/u_sync]", [], [_no_net("u_mid/u_sync")]),
-        # Leaf names, unchanged (#329).
-        ("-to [get_cells u_sync]", [_F], []),
+        # Leaf names (#329). An instance in a generate statement or block is
+        # named with its labels, not by its name alone (#401): u_sync and
+        # u_sn match no net (changed rows); u_mid is unchanged.
+        ("-to [get_cells u_sync]", [], [_no_net("u_sync")]),
         ("-to [get_cells u_mid]", [_F], []),
-        ("-to [get_cells u_sn]", [_N], []),
+        ("-to [get_cells u_sn]", [], [_no_net("u_sn")]),
     ],
     ids=[
         "none",

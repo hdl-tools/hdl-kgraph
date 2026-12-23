@@ -11,6 +11,27 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A plain SDC path `u/...` also named every instance `u` in a generate
+  scope of the same parent (#401).** With `leaf u (...)` and `if (1)
+  begin : g leaf u (...); end` in one module, `set_false_path -to
+  [get_pins u/q_reg/D]` (also `[get_cells u/q_reg]`, `-from [get_pins
+  u/a_q_reg/Q]`, `-through [get_nets u/a_q]`, `[get_cells u]`) waived
+  `g.u`'s crossing as well, with no warning, and `set_case_analysis 0
+  [get_nets u/sel]` / `create_clock [get_nets u/div]` reached both copies;
+  with no `u` in the module's own scope (`g1.u` / `g2.u`, a loop
+  `g[i].u`) they reached every generate copy, and with the copies on
+  other clocks the path forms matched no net. Now an instance in a
+  generate block or loop is named with its scope (`g.u`, `g/u`, `g_u`,
+  `g[0].u`, #394), never by its name alone: the analyses' name reading
+  of a path (`_SdcChains`, `case_analysis_ties`) skips such an instance
+  (a new `Hierarchy.scoped` lookup, both builders), and pass 2 no longer
+  binds a leaf name (`get_cells u`, globs too) to it. `u/...` names
+  `top.u` alone, one level down (`m/u`), in VHDL and beside loops; with
+  none it matches no net and is warned. A `get_cells` leaf name inside a
+  generate block (`u_sync` under `gen_blk[i]`, #329) now matches no net
+  too: name it `gen_blk[*]/u_sync`. Flattened names, `u[1]` / `u[*]` and
+  the #394 forms are unchanged. NetworkX and SQL; no schema change.
+
 - **An SDC path to a generate-scope instance next to a same-named instance
   array matched no net (#394).** With `leaf u [2:0] (...)` and `if (1)
   begin : g leaf u (...); end` in one module, `set_false_path -to

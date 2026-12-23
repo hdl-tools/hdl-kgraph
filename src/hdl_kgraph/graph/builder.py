@@ -2541,7 +2541,7 @@ class _Linker:
         else:
             name = ref.target_name
         if _is_glob(name):
-            matches = self._glob_targets(kinds, name)
+            matches = self._unscoped(self._glob_targets(kinds, name))
             if not matches:
                 if query == "cells":
                     self._resolve_cell_path(ref)  # #343
@@ -2553,6 +2553,7 @@ class _Linker:
         candidates: list[str] = []
         for kind in kinds:
             candidates.extend(self.definitions.get((kind, name), ()))
+        candidates = self._unscoped(candidates)
         if not candidates:
             if query == "cells":
                 self._resolve_cell_path(ref)  # a hierarchical path (#343)
@@ -2560,6 +2561,22 @@ class _Linker:
         confidence = CONFIDENCE_RESOLVED if len(candidates) == 1 else CONFIDENCE_AMBIGUOUS
         for target in candidates:
             self._emit(ref, target, confidence)
+
+    def _unscoped(self, ids: list[str]) -> list[str]:
+        """*ids* less the instances declared in a generate block of their
+        unit (#401): a plain name ``u`` names the instance ``u`` of the
+        unit's own scope, as a timing tool reads it; one in a generate block
+        is named with its scope (``g.u``, ``g/u``, ``g[0].u``,
+        :meth:`_resolve_cell_path`, #343, #394)."""
+        return [
+            i
+            for i in ids
+            if not (
+                (node := self.node_obj.get(i)) is not None
+                and node.kind is NodeKind.INSTANCE
+                and node.attrs.get("generate")
+            )
+        ]
 
     def _canonical_file_target(self, target: str) -> str:
         """Map a file-ref target onto the build-root relpath keyspace (#164);

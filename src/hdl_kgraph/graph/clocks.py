@@ -802,6 +802,9 @@ class Hierarchy(Protocol):
     def kinds(self, ids: Iterable[str]) -> dict[str, str]: ...  # node kind value
     #: the ids whose ``attrs`` carry ``cond_generate`` or ``conditional`` (#198)
     def conditional(self, ids: Iterable[str]) -> set[str]: ...
+    #: the INSTANCE ids declared in a generate block of their unit (a
+    #: non-empty ``generate`` attr, #401)
+    def scoped(self, ids: Iterable[str]) -> set[str]: ...
 
 
 class GraphHierarchy:
@@ -856,6 +859,9 @@ class GraphHierarchy:
                 or self._g.nodes[n]["attrs"].get("conditional")
             )
         }
+
+    def scoped(self, ids: Iterable[str]) -> set[str]:
+        return {n for n in ids if n in self._g and self._g.nodes[n]["attrs"].get("generate")}
 
 
 @dataclass
@@ -2366,6 +2372,7 @@ class _SdcChains:
         self._hierarchy = hierarchy
         self._name_of: Callable[[str], str] = lambda inst: name_of(step_id(inst))  # #349
         self._cached: list[tuple[Hierarchy, _Tops]] = []
+        self._scoped: dict[str, bool] = {}
 
     def _lookup(self) -> tuple[Hierarchy, _Tops]:
         if not self._cached:
@@ -2399,12 +2406,26 @@ class _SdcChains:
                 return None
         return out
 
+    def _in_scope(self, insts: Iterable[str]) -> bool:
+        """Some of the instances *insts* is declared in a generate block of
+        its unit (:meth:`Hierarchy.scoped`, #401); memoised."""
+        ids = [step_id(inst) for inst in insts]
+        fresh = sorted({i for i in ids if i not in self._scoped})
+        if fresh:
+            scoped = self._lookup()[0].scoped(fresh)
+            self._scoped.update((i, i in scoped) for i in fresh)
+        return any(self._scoped[i] for i in ids)
+
     def _named(self, chain: InstancePath, path: list[str]) -> bool:
-        """*chain* (top down) ends like *path*, all of *path* matched."""
+        """*chain* (top down) ends like *path*, all of *path* matched. An
+        instance in a generate block is named by its scope too (``g.u``,
+        ``g[0].u``, which pass 2 binds by id, #394), never by its name alone:
+        a plain step does not match it (#401)."""
         if len(chain) < len(path):
             return False
-        names = [self._name_of(inst) for inst in chain[len(chain) - len(path) :]]
-        return all(map(fnmatch.fnmatchcase, names, path))
+        window = chain[len(chain) - len(path) :]
+        names = [self._name_of(inst) for inst in window]
+        return all(map(fnmatch.fnmatchcase, names, path)) and not self._in_scope(window)
 
     def _ends(self, chain: InstancePath, path: list[str], by_id: bool) -> bool:
         """*chain* ends with the instance ids *path* (*by_id*, #394) or like
@@ -5077,16 +5098,20 @@ def case_analysis_ties(
         return lookup()[0].instances_of([unit]).get(unit, [])
 
     def reaches(unit: str, path: list[str], depth: int = 0) -> bool:
-        """Some instance named ``path[-1]`` (glob) instantiates *unit*, inside a
-        unit the rest of *path* reaches."""
+        """Some instance named ``path[-1]`` (glob), not in a generate block
+        (#401), instantiates *unit*, inside a unit the rest of *path*
+        reaches."""
         if not path:
             return True
         if depth > MAX_CONTEXT_DEPTH:
             return False
+        insts = instances(unit)
+        scoped = lookup()[0].scoped(insts) if insts else set()  # #401
         return any(
             fnmatch.fnmatchcase(name_of(inst), path[-1])
+            and inst not in scoped
             and reaches(unit_of(inst), path[:-1], depth + 1)
-            for inst in instances(unit)
+            for inst in insts
         )
 
     def is_top(unit: str) -> bool:
