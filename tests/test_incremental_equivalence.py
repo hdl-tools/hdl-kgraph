@@ -6713,6 +6713,54 @@ def test_incremental_matches_full_hier_pins(
     assert [(r["name"], r.get("flop")) for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #429: a hierarchical pin with logic before the flop ---------------------
+
+
+def _edit_pin_direct(p: Path) -> None:
+    # The flop reads the pin's port itself: the crossing is on d again.
+    _replace(p, "buf.sv", "  assign t = d;\n", "")
+    _replace(p, "buf.sv", "q <= t;", "q <= d;")
+
+
+def _edit_pin_buffered(p: Path) -> None:
+    _replace(p, "buf.sv", "  logic t;\n", "  logic t;\n  assign t = d;\n")
+    _replace(p, "buf.sv", "q <= d;", "q <= t;")
+
+
+def _edit_pin_feeds_out(p: Path) -> None:
+    # The flop moves out of u: the path leaves the instance, not covered.
+    _replace(p, "buf.sv", "  always_ff @(posedge cb) q <= t;", "  assign q = t;")
+    _replace(p, "buf.sv", ".q(q0));", ".q(y));\n  logic y;\n  always_ff @(posedge cb) q0 <= y;")
+
+
+@pytest.mark.parametrize("sdc", ["pathpins.sdc", "pathpins_joint.sdc"])
+def test_incremental_matches_full_pin_past_logic(
+    tmp_path: Path, fixtures_dir: Path, sdc: str
+) -> None:
+    """#429: update == build when the assign between ``u/d`` and the flop
+    turns into a direct read and back (waived throughout), and when the flop
+    moves out of ``u``, past ``u/q`` (listed)."""
+    src = fixtures_dir / "sdc_hier_pins"
+    shutil.copy(src / "buf.sv", tmp_path / "buf.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, net, waived in (
+        (_edit_unrelated, "t", True),
+        (_edit_pin_direct, "d", True),
+        (_edit_pin_buffered, "t", True),
+        (_edit_pin_feeds_out, "q", sdc == "pathpins_joint.sdc"),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        done = [e["signal_name"] for e in payload.get("cdc_suppressed", [])]
+        left = [e["signal_name"] for e in payload["cdc_suspects"]]
+        assert (done, left) == (([net], []) if waived else ([], [net]))
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (
