@@ -695,6 +695,13 @@ _FIXTURE_SETS = [
         f"header_provenance/unguarded/{n}"
         for n in ("leaf.sv", "guarded_late.sv", "other.sv", "zbody.svh")
     ],
+    # #434: directives inside /* */ comments: a commented-out stub in a CDC
+    # design, comments that open and close around directives, a header that
+    # leaves its comment open.
+    ["preproc_comments/cdc.sv"],
+    ["preproc_comments/branches.sv"],
+    ["preproc_comments/tail.sv"],
+    ["preproc_comments/header.sv", "preproc_comments/open.svh"],
 ]
 
 
