@@ -714,8 +714,10 @@ class _Linker:
         self._step_names: dict[str, str] | None = None
         # The flattened cell names already warned about as ambiguous (#351).
         self._flat_warned: set[tuple[str, str]] = set()
-        # Ambiguous flattened readings recorded per TIMING_CONSTRAINT (#372).
-        self.flat_ambiguous: defaultdict[str, dict[str, list[str]]] = defaultdict(dict)
+        # Ambiguous flattened readings recorded per TIMING_CONSTRAINT (#372):
+        # a list of instance paths, or ``{"paths": [...], "instance": false}``
+        # for a net, pin or register object's readings (#396).
+        self.flat_ambiguous: defaultdict[str, dict[str, Any]] = defaultdict(dict)
         # Unit parameter environments and target -> instance index, built lazily
         # for resolving parameter-bounded loops and arrays (#370).
         self._param_envs: dict[str, dict[str, int]] = {}
@@ -2010,13 +2012,17 @@ class _Linker:
         ``unmatched_names`` see it. The warning names the object's own query
         (``get_cells`` / ``get_pins`` / ``get_nets``) and says "instance
         paths" when the readings name instances, else "paths" (a net, pin
-        or register under one, #392)."""
+        or register under one, #392). The attr keeps a list for instance
+        readings, as since #372, and ``{"paths": [...], "instance": false}``
+        for the others, so the ``query cdc`` note says the same (#396)."""
         key = (ref.src_id, path)
         if key not in self._flat_warned:
             self._flat_warned.add(key)
             node = self.node_obj.get(ref.src_id)
             where = f"{node.file if node else ''}:{ref.line_span[0]}"
-            self.flat_ambiguous[ref.src_id][path] = paths
+            self.flat_ambiguous[ref.src_id][path] = (
+                paths if instance else {"paths": paths, "instance": False}
+            )
             listed = ", ".join(paths[:MAX_FLAT_LISTED])
             if len(paths) > MAX_FLAT_LISTED:
                 listed += f", +{len(paths) - MAX_FLAT_LISTED} more"

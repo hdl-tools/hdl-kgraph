@@ -5888,22 +5888,38 @@ MAX_UNMATCHED_NAMES = 10
 MAX_FLAT_LISTED = 3
 
 
+class FlatReadings(NamedTuple):
+    """An ambiguous flattened object's readings (#372) and whether they
+    are instance paths (a ``get_cells`` instance) or paths of a net, pin
+    or register under one (#392, #396)."""
+
+    paths: list[str]
+    instance: bool = True
+
+
 def flat_ambiguous_readings(
     rows: Iterable[tuple[str, Mapping[str, Any], str, int]],
-) -> dict[tuple[str, str, int], list[str]]:
+) -> dict[tuple[str, str, int], FlatReadings]:
     """Ambiguous flattened readings recorded in pass 2 (#372) on the
     ``(id, attrs, file, line)`` *rows* of constraints (``set_false_path``,
     ``set_case_analysis``) and SDC clocks (#392), keyed by ``(pattern,
     file, line)``: the object a ``get_cells`` / ``get_pins`` / ``get_nets``
-    query names, whole. Shared by both builders."""
-    out: dict[tuple[str, str, int], list[str]] = {}
+    query names, whole. A list value is instance paths (#372); a mapping
+    ``{"paths": [...], "instance": false}`` a net, pin or register
+    object's paths (#396). Shared by both builders."""
+    out: dict[tuple[str, str, int], FlatReadings] = {}
     for _id, attrs, file, line in rows:
         by_pat = attrs.get("flat_ambiguous")
         if not isinstance(by_pat, Mapping):
             continue
-        for pattern, paths in by_pat.items():
+        for pattern, value in by_pat.items():
+            instance = True
+            paths = value
+            if isinstance(value, Mapping):
+                paths = value.get("paths") or []
+                instance = bool(value.get("instance", True))
             if paths:
-                out[(str(pattern), file, line)] = [str(p) for p in paths]
+                out[(str(pattern), file, line)] = FlatReadings([str(p) for p in paths], instance)
     return out
 
 
@@ -5927,7 +5943,7 @@ def unmatched_names(
     generated: Iterable[GeneratedMiss] = (),
     port_directions: Iterable[tuple[str, str, int, str]] = (),
     port_directions_applied: Iterable[tuple[str, str, int, str, list[str]]] = (),
-    flat_ambiguous: Mapping[tuple[str, str, int], list[str]] | None = None,
+    flat_ambiguous: Mapping[tuple[str, str, int], FlatReadings] | None = None,
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -5957,8 +5973,9 @@ def unmatched_names(
     :data:`MAX_FLAT_LISTED` readings, plus ``flattened_count`` past that)
     when a flattened ``get_cells`` name read as several instance paths
     (*flat_ambiguous*, #372), or a ``get_nets`` / ``get_pins`` / register
-    object as several paths below them (#392); a ``set_case_analysis`` and
-    a ``sdc_clock`` entry carry ``flattened`` the same way (#392). Each
+    object as several paths below them (#392), then ``flattened_instance:
+    false`` for those (#396); a ``set_case_analysis`` and a ``sdc_clock``
+    entry carry ``flattened`` the same way (#392). Each
     object an SDC guard needs that does not exist (*guard_misses*,
     :attr:`SdcInactive.misses`, #283) is a ``sdc_guard`` entry with its
     ``query`` (``ports`` / ``cells``) and the ``file`` / ``line`` of the
@@ -6011,11 +6028,14 @@ def unmatched_names(
     flat_map = flat_ambiguous or {}
 
     def flat(row: dict[str, Any], pattern: str, file: str, line: int) -> None:
-        readings = flat_map.get((pattern, file, line))
-        if readings:
+        found = flat_map.get((pattern, file, line))
+        if found and found.paths:
+            readings = found.paths
             row["flattened"] = readings[:MAX_FLAT_LISTED]
             if len(readings) > MAX_FLAT_LISTED:
                 row["flattened_count"] = len(readings)
+            if not found.instance:  # a net, pin or register's paths (#396)
+                row["flattened_instance"] = False
 
     for i, text in enumerate(static):
         key = (CONFIG_STATIC_ID.format(i), static_pattern(text))

@@ -365,7 +365,10 @@ def _cdc_unmatched_note(payload: dict) -> str:
         count = int(row.get("flattened_count", len(flat)))
         extra = count - len(flat)
         listed = ", ".join(flat) + (f", +{extra} more" if extra > 0 else "")
-        return f"; reads as {count} flattened instance paths: {listed}"
+        # A net, pin or register object's readings are not instance paths,
+        # as the build warning says (#396).
+        what = "instance paths" if row.get("flattened_instance", True) else "paths"
+        return f"; reads as {count} flattened {what}: {listed}"
 
     named = ", ".join(
         f"{r['name']} ("

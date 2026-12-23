@@ -5,7 +5,8 @@ The build warning names the object's own query and the whole object, with
 its readings (``SDC get_nets name 'u_x_y_z/n' ... reads as 2 flattened
 paths (u_x/y_z/n, u_x_y/z/n)``), and its ``unmatched_names`` entry
 (``set_false_path``, ``set_case_analysis`` or ``sdc_clock``) carries
-``flattened``, so ``query cdc`` / ``query rdc`` print the hint. A plain
+``flattened`` (and ``flattened_instance: false``, #396), so ``query cdc``
+/ ``query rdc`` print the hint, "flattened paths" as the warning. A plain
 ``get_cells`` instance keeps its #372 wording.
 
 NetworkX == stored == SQL.
@@ -103,6 +104,7 @@ def test_false_path_object_warning_and_hint(
             "file": "c.sdc",
             "line": 3,
             "flattened": readings,
+            "flattened_instance": False,
         }
     ]
     for sub in ("cdc", "rdc"):
@@ -110,7 +112,7 @@ def test_false_path_object_warning_and_hint(
         assert out.exit_code == 0, out.output
         assert (
             f"note: matches no net, so it waives nothing: {name} (set_false_path, c.sdc:3; "
-            f"reads as 2 flattened instance paths: {', '.join(readings)})." in out.output
+            f"reads as 2 flattened paths: {', '.join(readings)})." in out.output
         )
 
 
@@ -131,13 +133,14 @@ def test_case_analysis_object(tmp_path: Path, fixtures_dir: Path) -> None:
             "file": "c.sdc",
             "line": 3,
             "flattened": ["u_x/y_z/n", "u_x_y/z/n"],
+            "flattened_instance": False,
         }
     ]
     out = CliRunner().invoke(main, ["query", "cdc", "--db", str(db)])
     assert out.exit_code == 0, out.output
     assert (
         "note: matches no net, so it ties or merges nothing: u_x_y_z/n (set_case_analysis, "
-        "c.sdc:3; reads as 2 flattened instance paths: u_x/y_z/n, u_x_y/z/n)." in out.output
+        "c.sdc:3; reads as 2 flattened paths: u_x/y_z/n, u_x_y/z/n)." in out.output
     )
 
 
@@ -159,12 +162,13 @@ def test_clock_object(tmp_path: Path, fixtures_dir: Path) -> None:
             "file": "c.sdc",
             "line": 3,
             "flattened": ["u_x/y_z/n", "u_x_y/z/n"],
+            "flattened_instance": False,
         }
     ]
     out = CliRunner().invoke(main, ["query", "cdc", "--db", str(db)])
     assert out.exit_code == 0, out.output
     assert (
-        "u_x_y_z/n (SDC clock z, c.sdc:3; reads as 2 flattened instance paths: "
+        "u_x_y_z/n (SDC clock z, c.sdc:3; reads as 2 flattened paths: "
         "u_x/y_z/n, u_x_y/z/n)." in out.output
     )
 
