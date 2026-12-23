@@ -7367,10 +7367,12 @@ def test_v10_database_rebuilds_once_on_update(tmp_path: Path, fixtures_dir: Path
     """#446: v10 rows carry no unit and no macro state, so a v10 database is
     rebuilt (not migrated) by its first update, then updates incrementally."""
     import sqlite3
+    from contextlib import closing
 
     root, _ = _hp_project(tmp_path, fixtures_dir, True, False)
     run_build(root)
-    with sqlite3.connect(default_db_path(root)) as conn:
+    # Close it: an open handle blocks the rebuild's swap on Windows.
+    with closing(sqlite3.connect(default_db_path(root))) as conn, conn:
         conn.execute("UPDATE meta SET value = '10' WHERE key = 'schema_version'")
     _hp_drop(root, "guarded_late.sv")
     report = run_update(root, options=BuildOptions(bounded_link=_BOUNDED_LINK))
