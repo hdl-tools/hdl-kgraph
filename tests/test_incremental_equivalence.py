@@ -7764,6 +7764,67 @@ def test_incremental_matches_full_nonansi_port_branches(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #435: ids of same-named declarations on one line come from the source -----
+
+
+def _nc_header_lines(p: Path) -> None:
+    f = p / "defs.svh"
+    f.write_text("// one\n// two\n" + f.read_text())
+
+
+def _nc_macro_rows(p: Path) -> None:
+    _replace(p, "cdc.svh", "`define LEAF(I) leaf", "`define LEAF(I) \\\n  leaf")
+
+
+def _nc_macro_longer(p: Path) -> None:
+    _replace(p, "cdc.svh", ".ca(ca)", ".ca((ca))")
+
+
+def _nc_move_line(p: Path) -> None:
+    _replace(p, "cdc.sv", "  `LEAF(3)", "\n    `LEAF(3)")
+
+
+_NC_U = ["top.u", "top.u@10", "top.u@10:126"]
+_NC_W = ["top.w", "top.w@11", "top.w@11:21"]
+
+
+@pytest.mark.parametrize(
+    ("edit", "ids"),
+    [
+        (_nc_header_lines, [*_NC_U, *_NC_W]),
+        (_nc_macro_rows, [*_NC_U, *_NC_W]),
+        (_nc_macro_longer, [*_NC_U, *_NC_W]),
+        (_nc_move_line, [*_NC_U, "top.w", "top.w@12", "top.w@12:23"]),
+    ],
+    ids=["header-lines", "macro-rows", "macro-longer", "own-line"],
+)
+def test_incremental_matches_full_source_column_ids(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], ids: list[str]
+) -> None:
+    """#435: update == build (graph, clock summary) after an edit of an
+    included header, which renames no node of the includer; an edit of the
+    includer itself moves its ids as a build does."""
+    for name in ("cdc.sv", "cdc.svh", "cdc.sdc", "defs.svh"):
+        shutil.copy(fixtures_dir / "node_id_column" / name, tmp_path / name)
+    source = (tmp_path / "cdc.sv").read_text().split("\n", 2)
+    # Same line count: the ids are the fixture's.
+    (tmp_path / "cdc.sv").write_text("\n".join(['`include "defs.svh"', *source[1:]]))
+
+    def instances() -> list[str]:
+        found = [n for n, d in _graph(tmp_path).nodes(data=True) if d["kind"].value == "instance"]
+        return sorted(n.removeprefix("cdc.sv::instance:") for n in found)
+
+    run_build(tmp_path)
+    assert instances() == [*_NC_U, *_NC_W]
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert instances() == ids
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert json.loads(incremental[1] or "{}")["cdc_suspects"]
+
+
 # -- #443: in discovery order, a header is parsed in its includer ---------------
 
 

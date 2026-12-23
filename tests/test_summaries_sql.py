@@ -803,6 +803,16 @@ _FIXTURE_SETS = [
     ["preproc_expr/lines.sv"],
     ["preproc_expr/body.sv"],
     ["preproc_expr/guard.sv", "preproc_expr/guard.svh"],
+    # #435: three and more same-named declarations on one source line: crossings
+    # in three alternatives and in three uses of a macro (with and without an
+    # SDC file), alternatives, macros, a header spliced four times, plain text.
+    ["node_id_column/cdc.sv", "node_id_column/cdc.svh"],
+    ["node_id_column/cdc.sv", "node_id_column/cdc.svh", "node_id_column/cdc.sdc"],
+    ["node_id_column/three.sv", "node_id_column/defs.svh"],
+    ["node_id_column/four.sv", "node_id_column/defs.svh"],
+    ["node_id_column/macros.sv", "node_id_column/macros.svh"],
+    ["node_id_column/spliced.sv", "node_id_column/spliced.svh"],
+    ["node_id_column/plain.sv"],
 ]
 
 
