@@ -106,6 +106,24 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `` `define ``, `` `undef `` or `` `include `` behind code on its line is
+  read (#432).** Only a line that also held a conditional was read as code
+  and directive segments (#422); on any other, a directive behind code,
+  behind a `/* c */` comment or behind another directive was passed over
+  with no warning. `` module top(...); `define USE_W `` left `USE_W`
+  undefined, so a later `` `ifdef USE_W `` took its `` `else `` branch;
+  `` module top(...); `undef USE_W `` left it defined; and `` module
+  top(...); `include "body.svh" `` did not include the file, whose instances
+  were missing (it was parsed alone instead). Each is now read where it
+  stands, in both modes, a `` `define `` with its `\` continuations. Code
+  behind an `` `undef `` or `` `include `` that starts its line, dropped
+  before, is kept: a `;` in `` `include "ports.svh"; `` now reaches the
+  parser, as it reaches a compiler. A directive word in an escaped
+  identifier (`` \a`ifdef ``) is part of the name. The header order (#443) no
+  longer counts an `` `include `` in the text of a `` `define ``, which the
+  preprocessor does not include. Lines with no directive behind code and no
+  code behind one read as before. No schema or IR change.
+
 - **A directive inside a multi-line `/* */` comment is not read (#434).** A
   line that started with a directive was read whatever comment it stood in:
   a commented-out `` `ifdef `` opened a conditional that never closed (every
