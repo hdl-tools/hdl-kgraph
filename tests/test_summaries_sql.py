@@ -763,6 +763,11 @@ _FIXTURE_SETS = [
     ["ansi_ports/forms.sv"],
     ["ansi_ports/multibit/m.sv", "ansi_ports/multibit/c.sdc"],
     ["ansi_ports/array/top.sv"],
+    # #488: ANSI ports that continue one before an `ifdef branch: an input, an
+    # output with a crossing behind it, and every form.
+    ["ansi_port_branches/lint.sv"],
+    ["ansi_port_branches/crossing.sv"],
+    ["ansi_port_branches/forms.sv", "ansi_port_branches/debug_ports.svh"],
     # #443: headers that sort before their includer, spliced into it (a
     # guarded body, a port list, a stub branch's endmodule), and a late twin.
     ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],

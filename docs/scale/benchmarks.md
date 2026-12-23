@@ -3441,6 +3441,17 @@ Per task, median of 4 repetitions:
   the SDC and suppressed with it, as on the base. The six ports cost a
   database built at the base one rebuild on its first `update`.
 
+  **An ANSI port continues no port of another `` `ifdef `` branch (#488).**
+  Same build and benchmark, base 30f99c9 (#482), run again here. No port of
+  the SoC is in a conditional and every ANSI port gives its own direction, so
+  every table of the database but the build date, times and
+  `port_declarations` in `meta` is identical to the base's in all four runs;
+  the counts are those given for #482 above. Preprocessing the SoC's 169
+  Verilog files in both-branches mode takes about 7 ms longer (131 ms against
+  124 ms, best of three times nine). A module of 4 000 ports that each
+  continue one behind a skipped port of its own takes as long to parse as
+  before (0.46 s against 0.42 s).
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in

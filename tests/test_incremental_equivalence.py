@@ -8278,3 +8278,120 @@ def test_update_of_a_database_without_continued_port_types_matches_full(
     run_build(tmp_path)
     assert updated == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
     assert _update_report(tmp_path).up_to_date
+
+
+# -- #488: an ANSI port continues no port of another `ifdef branch --------------
+
+_BR_SKIPPED = "`ifdef DBG\n  input logic dbg,\n`endif\n"
+_BR_ELSE = "`ifdef DBG\n  input logic dbg,\n`else\n  output logic [1:0] s,\n`endif\n"
+
+
+def _br_direction(p: Path) -> None:
+    _replace(p, "crossing.sv", "  input logic dbg", "  output logic dbg")
+
+
+def _br_direction_back(p: Path) -> None:
+    _replace(p, "crossing.sv", "  output logic dbg", "  input logic dbg")
+
+
+def _br_add_else(p: Path) -> None:
+    _replace(p, "crossing.sv", _BR_SKIPPED, _BR_ELSE)
+
+
+def _br_swap(p: Path) -> None:
+    _replace(p, "crossing.sv", "`ifdef DBG", "`ifndef DBG")
+
+
+def _br_view(root: Path) -> tuple[object, object, list[str]]:
+    """Direction and type of m.q, and the crossings listed."""
+    (q,) = (d for _, d in _graph(root).nodes(data=True) if d["qualified_name"] == "m.q")
+    suspects = json.loads(_clock_summary(root) or "{}")["cdc_suspects"]
+    return q["attrs"]["direction"], q["attrs"]["type_text"], [e["signal_name"] for e in suspects]
+
+
+_BR_LISTED = ("output", "output logic", ["v"])
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view"),
+    [
+        (None, _br_direction, _BR_LISTED),
+        (_br_direction, _br_direction_back, _BR_LISTED),
+        (None, _br_add_else, ("output", "output logic [1:0]", ["v"])),
+        (None, _br_swap, ("input", "input logic", [])),
+        (_br_swap, lambda p: _replace(p, "crossing.sv", "`ifndef", "`ifdef"), _BR_LISTED),
+    ],
+    ids=["skipped-direction", "skipped-direction-back", "add-else", "select", "unselect"],
+)
+def test_incremental_matches_full_port_behind_a_skipped_branch(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[object, object, list[str]],
+) -> None:
+    """#488: update == build (graph, clock summary) when the direction in a
+    skipped branch changes (q keeps its own), and when the branch becomes the
+    selected one (q follows it)."""
+    shutil.copy(fixtures_dir / "ansi_port_branches" / "crossing.sv", tmp_path)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _br_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("reading", "type_text", "reason"),
+    [
+        ("merged", None, "database predates typed continued ANSI ports"),
+        ("inherited", "input logic", "database predates ANSI ports continued per `ifdef branch"),
+        (None, None, "database predates typed non-ANSI ports"),
+    ],
+    ids=["before-482", "before-488", "before-450"],
+)
+def test_update_of_a_database_with_a_skipped_branchs_direction_matches_full(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reading: str | None,
+    type_text: str | None,
+    reason: str,
+) -> None:
+    """#488: a database built before holds q as an input, in the graph and in
+    the unit's stored parse result, which hides the crossing: an update must
+    not reuse either, also when another file is the one that changed."""
+    parse = SystemVerilogParser.parse
+
+    def old_parse(self: SystemVerilogParser, *args: Any, **kwargs: Any) -> Any:
+        ir = parse(self, *args, **kwargs)
+        for node in ir.nodes:
+            if node.qualified_name == "m.q":
+                node.attrs |= {"direction": "input", "type_text": type_text}
+                if type_text is None:
+                    del node.attrs["type_text"]
+        return ir
+
+    shutil.copy(fixtures_dir / "ansi_port_branches" / "crossing.sv", tmp_path)
+    (tmp_path / "other.sv").write_text("module other (input logic a);\nendmodule\n")
+    monkeypatch.setattr(SystemVerilogParser, "parse", old_parse)
+    db = run_build(tmp_path).db_path
+    monkeypatch.undo()
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"] == []  # missed
+    # Both close their handle, which an update on Windows needs.
+    if reading is None:
+        SqliteStore(db).delete_meta(PORT_DECLS_META)
+    else:
+        SqliteStore(db).set_meta(PORT_DECLS_META, reading)
+    _replace(tmp_path, "other.sv", "logic a", "logic b")
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason == reason
+    updated = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _br_view(tmp_path) == _BR_LISTED
+    run_build(tmp_path)
+    assert updated == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _update_report(tmp_path).up_to_date
