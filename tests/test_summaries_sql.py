@@ -648,6 +648,14 @@ _FIXTURE_SETS = [
     # module header line (both-branches mode), with and without a false path.
     ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],
     ["preproc_inline/cdc_sameline.sv"],
+    # #408: both-branches text that does not parse, parsed in select mode (a
+    # stub branch's endmodule, on its own lines and on one line; two module
+    # headers; port lists), and a port both branches declare.
+    ["preproc_fallback/leaf.sv", "preproc_fallback/stub.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/inline.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/header.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/ports.sv"],
+    ["preproc_fallback/leaf.sv", "preproc_fallback/dup_port.sv"],
 ]
 
 
