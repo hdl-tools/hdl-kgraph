@@ -76,7 +76,7 @@ matched, take their place in this order too (#322):
 | `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net | `group` |
 | `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392) | `clock`, `file`, `line` |
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
-| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392) | `file`, `line` |
+| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396) | `file`, `line` |
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
@@ -545,7 +545,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   and `sdc_clock` (a `create_clock` object) alike, so `query cdc` / `query
   rdc` print the hint on the note line. Before, the warning said
   `get_cells name 'u_x_y_z'` (the instance prefix) and the hint was
-  missing. Since #397 a reading counts for such an object only if the
+  missing. Since #396 the entry of such an object also carries
+  `flattened_instance: false` (after `flattened` / `flattened_count`),
+  and the note says "flattened paths", as the warning does: `u_x_y_z/n
+  (set_false_path, c.sdc:3; reads as 2 flattened paths: u_x/y_z/n,
+  u_x_y/z/n)`, likewise for `get_pins u_x_y_z/q_reg/D`, a register
+  `get_cells u_x_y_z/n_reg`, a folded `u_x_y_z_q_reg` and the
+  `set_case_analysis` / `create_clock` entries. A `get_cells u_x_y_z`
+  instance keeps `reads as 2 flattened instance paths: u_x/y_z, u_x_y/z`
+  and its entry has no `flattened_instance` key. Since #397 a reading counts for such an object only if the
   object (the net, the pin's port or register, or the register) exists
   under it, as for a folded register: with `u_x/y_z` holding `n` and
   `u_x_y/z` not, `get_nets u_x_y_z/n`, `get_pins u_x_y_z/n_reg/Q`,

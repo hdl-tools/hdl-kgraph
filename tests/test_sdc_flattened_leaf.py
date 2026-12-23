@@ -185,6 +185,7 @@ def test_both_readings_ambiguous_without_edges(
             "file": "c.sdc",
             "line": 3,
             "flattened": readings,
+            "flattened_instance": False,  # a pin's paths, not instances (#396)
         }
     ]
     assert _edges(graph) == []

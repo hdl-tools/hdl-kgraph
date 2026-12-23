@@ -5361,6 +5361,7 @@ _OBJS_FLAT = [
         "file": "c.sdc",
         "line": 5,
         "flattened": ["u_x/y_z/n", "u_x_y/z/n"],
+        "flattened_instance": False,
     },
     {
         "source": "sdc_clock",
@@ -5369,6 +5370,7 @@ _OBJS_FLAT = [
         "file": "c.sdc",
         "line": 6,
         "flattened": ["u_x/y_z/n", "u_x_y/z/n"],
+        "flattened_instance": False,
     },
     {
         "source": "set_false_path",
@@ -5376,6 +5378,7 @@ _OBJS_FLAT = [
         "file": "c.sdc",
         "line": 3,
         "flattened": ["u_x/y_z/n", "u_x_y/z/n"],
+        "flattened_instance": False,
     },
     {
         "source": "set_false_path",
@@ -5383,6 +5386,7 @@ _OBJS_FLAT = [
         "file": "c.sdc",
         "line": 4,
         "flattened": ["u_x/y_z/q_reg/D", "u_x_y/z/q_reg/D"],
+        "flattened_instance": False,
     },
 ]
 
@@ -5429,6 +5433,71 @@ def test_incremental_matches_full_flattened_objects(
         (r["source"], r["name"]): r for r in payload.get("unmatched_names", []) if "flattened" in r
     }
     assert flat == expected_flat
+
+
+# -- #396: flattened readings marked as paths or instance paths --------------
+
+
+def _edit_hint_disambiguate(p: Path) -> None:
+    _replace(p, "hint.sv", "mid_b u_x_y (", "mid_b u_w   (")
+
+
+def _edit_hint_introduce(p: Path) -> None:
+    _replace(p, "hint.sv", "mid_b u_w   (", "mid_b u_x_y (")
+
+
+@pytest.mark.parametrize(
+    ("start_unambiguous", "edit", "ambiguous"),
+    [
+        (False, _edit_hint_disambiguate, False),
+        (True, _edit_hint_introduce, True),
+        (False, _edit_unrelated, True),
+    ],
+    ids=["disambiguate", "introduce-ambiguity", "unrelated"],
+)
+def test_incremental_matches_full_flat_hint_wording(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start_unambiguous: bool,
+    edit: Callable[[Path], None],
+    ambiguous: bool,
+) -> None:
+    """#396: update == build (nodes, edges, clock_domains) when an HDL edit
+    clears or introduces the ambiguity: the flat_ambiguous attr's marked
+    ``{"paths", "instance": false}`` values and plain instance lists are
+    set or cleared alike, and ``flattened_instance: false`` follows."""
+    src = fixtures_dir / "sdc_flat_hint_wording"
+    sv = (src / "hint.sv").read_text()
+    if start_unambiguous:
+        sv = sv.replace("mid_b u_x_y (", "mid_b u_w   (", 1)
+    (tmp_path / "hint.sv").write_text(sv)
+    (tmp_path / "c.sdc").write_text((src / "hint.sdc").read_text())
+    run_build(tmp_path)
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    (tmp_path / "hint.sv").write_text(sv)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    marks = {
+        (r["source"], r["line"]): r.get("flattened_instance", True)
+        for r in payload.get("unmatched_names", [])
+        if "flattened" in r
+    }
+    if not ambiguous:
+        assert marks == {}
+        return
+    assert marks == {
+        ("set_case_analysis", 12): True,
+        ("set_case_analysis", 9): False,
+        ("sdc_clock", 10): False,
+        ("set_false_path", 11): True,
+        **{("set_false_path", line): False for line in range(3, 9)},
+    }
 
 
 # -- #397: only the readings that hold the object count ----------------------

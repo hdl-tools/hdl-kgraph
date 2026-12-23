@@ -711,6 +711,21 @@ stay put.
 
 
 
+### Flattened-reading kinds need no bump (#396)
+
+#396 widens the value of the optional pass-2 `flat_ambiguous` attr on
+`TIMING_CONSTRAINT` / SDC `CLOCK` nodes (#372, #392): a `get_cells`
+instance object keeps its list of instance paths, byte for byte, and a
+`get_nets` / `get_pins` / register object stores `{"paths": [...],
+"instance": false}`. `clocks.flat_ambiguous_readings` reads both, so a
+database built before reads as instance paths, as it printed then, until
+re-linked (`update` or `build`). `update` copies the attr whole, as
+before, so it equals `build`. The matching `unmatched_names` entries
+append optional `flattened_instance: false`, present only for such an
+object, so every other payload stays byte-identical. No table, column
+or IR encoding changes. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay
+put.
+
 ### Per-element `get_nets` / `get_pins` objects need no bump (#387)
 
 #387 changes no node, edge or attr. The analyses now read the `via`,

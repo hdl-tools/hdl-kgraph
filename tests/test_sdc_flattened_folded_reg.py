@@ -205,5 +205,6 @@ def test_folded_fixture_and_unmatched(tmp_path: Path, fixtures_dir: Path) -> Non
             "file": "c.sdc",
             "line": 5,
             "flattened": ["u_x/y_z/q_reg", "u_x_y/z/q_reg"],
+            "flattened_instance": False,  # a register's paths (#396)
         }
     ]

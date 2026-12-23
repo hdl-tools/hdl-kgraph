@@ -11,6 +11,24 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **The `query cdc` / `query rdc` hint called a net, pin or register
+  object's flattened readings "instance paths" (#396).** With `u_x/y_z`
+  and `u_x_y/z` in the design, `set_false_path -through [get_nets
+  u_x_y_z/n]` warned `reads as 2 flattened paths (u_x/y_z/n, u_x_y/z/n)`
+  since #392, but the note said `reads as 2 flattened instance paths:
+  u_x/y_z/n, u_x_y/z/n`. It now says `note: matches no net, so it waives
+  nothing: u_x_y_z/n (set_false_path, c.sdc:3; reads as 2 flattened
+  paths: u_x/y_z/n, u_x_y/z/n).`, as do `get_pins u_x_y_z/q_reg/D`,
+  `get_pins u_x_y_z/q`, a register `get_cells u_x_y_z/n_reg`, a folded
+  register (`u_x_y_z_q_reg`, `u_x_y_z_q_reg/D`), and the
+  `set_case_analysis` and `create_clock` objects. The `unmatched_names`
+  entry of such an object carries `flattened_instance: false`, after
+  `flattened` / `flattened_count`; the constraint's (or clock's)
+  `flat_ambiguous` attr stores its readings as `{"paths": [...],
+  "instance": false}`. A `get_cells u_x_y_z` instance keeps `flattened
+  instance paths`, its entry and attr unchanged, and a graph built
+  before keeps the old wording until re-linked. NetworkX and SQL; no
+  schema bump (an additive optional payload key).
 - **A `get_nets` / `get_pins` / register object under a flattened
   instance prefix was refused as ambiguous when only one reading of the
   prefix holds it (#397).** The readings were counted by the instance
