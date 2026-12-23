@@ -15,7 +15,7 @@ hold the object count (#397):
 
 The same for a register, ``set_case_analysis``, a clock, a generated clock's
 ``-source`` (#413) and a black-box pin (#416), in SV and VHDL. The objects a
-clock is defined on keep the edge they had when they match no net (#424).
+clock is defined on are read the same way (#424).
 
 NetworkX == stored == SQL.
 """
@@ -323,25 +323,25 @@ def test_one_name_read_two_ways_is_ambiguous(
     [("v_*", "v/y_z", 0), ("v_1*", "", 1), ("u_x_*", "", 2)],
     ids=["named", "none", "ambiguous"],
 )
-def test_a_clocks_own_object_keeps_its_edge(
+def test_a_clocks_own_object_backs_only_what_it_names(
     tmp_path: Path, fixtures_dir: Path, obj: str, glob: str, via: str, warned: int
 ) -> None:
-    """Resolved, it has its ``via``; refused, it keeps the edge by its leaf
-    name that the CLOCKED_BY promotion reads (#424)."""
+    """Resolved, it has its ``via``; refused, it has no edge, so the
+    CLOCKED_BY promotion (#223) backs no clock with it (#424)."""
     line = f"create_clock -name z -period 3 {obj % glob}"
     payload, warnings, edges = _built(tmp_path, fixtures_dir, "clk.sv", line)
-    assert edges == [("dleaf.div", via, 0.8 if via else 1.0)]
+    assert edges == ([("dleaf.div", via, 0.8)] if via else [])
     assert len(warnings) == warned
     divs = [d["min_confidence"] for d in payload["domains"] if d["clock"] == "div"]
     # Resolved, div is split per instance, as for the exact v/y_z/div.
     assert divs == ([1.0, 1.0] if via else [1.0])
 
 
-def test_a_refused_clock_glob_in_a_scope_keeps_its_edge(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_a_refused_clock_glob_in_a_scope_has_no_edge(tmp_path: Path, fixtures_dir: Path) -> None:
     """As above, where the glob's own path goes through a generate block."""
     line = "create_clock -name z -period 3 [get_nets {g/u_x_*/q2}]"
     _payload, warnings, edges = _built(tmp_path, fixtures_dir, "scope.sv", line)
-    assert edges == [("top.q2", "", 1.0)]
+    assert edges == []
     assert warnings == ["SDC clock 'z' object 'g/u_x_*/q2' (c.sdc:3) matches no net"]
 
 

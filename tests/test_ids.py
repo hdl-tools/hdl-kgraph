@@ -37,6 +37,9 @@ def test_parse_node_id_inverts_the_id_helpers() -> None:
     assert parse_node_id("rtl/fifo.sv::module:fifo") == (NodeKind.MODULE, "fifo")
     assert parse_node_id("rtl/top.v::instance:top.u_counter") == (NodeKind.INSTANCE, "u_counter")
     assert parse_node_id("rtl/fifo.sv::port:fifo.clk@7.9") == (NodeKind.PORT, "clk")
+    # #435: a third and later same-named declaration of a line.
+    assert parse_node_id("rtl/fifo.sv::port:fifo.clk@7:9") == (NodeKind.PORT, "clk")
+    assert parse_node_id("rtl/fifo.sv::port:fifo.clk@7:9#2") == (NodeKind.PORT, "clk")
 
 
 def test_parse_node_id_rejects_unknown_shapes() -> None:

@@ -96,7 +96,6 @@ from hdl_kgraph.graph.clocks import (
     REGISTER_QUERY,
     apply_sdc_clock_evidence,
     drop_bit_select,
-    is_own_object,
     register_any_case,
     register_cell,
     register_net,
@@ -1770,9 +1769,7 @@ class _Linker:
           none with a warning when one flattened name reads several ways;
         - else ``[]``: it names no net, so it is not read by its leaf name.
 
-        *plain* when every step is a bare name or glob some instance has. An
-        object a clock is defined on that names no net is read by its leaf
-        name where it was before (see :meth:`_names_nothing`)."""
+        *plain* when every step is a bare name or glob some instance has."""
         names = inst_path.split("/")
         by_name = all(map(self._instances_named, names)) and self._held_by_name(names, signals)
         if plain and by_name:
@@ -1784,7 +1781,6 @@ class _Linker:
         found = self._path_chains(steps, binds)
         if found:
             return found
-        real: list[_Chain] | None = None
         if ref.attrs.get("query") in ("pins", "nets"):
             # The pins of a black-box cell, which both queries name, are known
             # to the analyses only (#271): one of a cell the path really names
@@ -1795,16 +1791,11 @@ class _Linker:
                 cells and self._held_by_name(names, [], cells)
             ):
                 return None
-        tried = False
         if signals:
             suffix = ref.target_name[len(inst_path) :]
-            found, tried = self._flat_lookup(ref, inst_path, suffix, binds)
+            found, _tried = self._flat_lookup(ref, inst_path, suffix, binds)
         if found:
             return found
-        src = self.node_obj.get(ref.src_id)
-        if src is not None and src.kind is NodeKind.CLOCK and is_own_object(ref.attrs):
-            refused = tried and not plain and not (real or self._path_chains(steps))
-            return [] if refused else None
         return None if by_name else []
 
     def _held_by_name(
@@ -1881,16 +1872,9 @@ class _Linker:
         written (an escaped ``a.b``) is theirs to read, so it is kept. A
         glob path is :meth:`_glob_path_chains`'s (#418).
 
-        False for the objects a clock is defined on, whose edges two readers
-        do act on: the CLOCKED_BY promotion (``clocks.sdc_backed_clocks``)
-        does not check the path of one on a net it does not expand, and a
-        same-clock generated clock's group (``clocks.generated_objects``)
-        lists its own objects from their edges. Leaving them out changes a
-        clock domain's ``min_confidence`` and which warning names the
-        object."""
-        src = self.node_obj.get(ref.src_id)
-        if src is not None and src.kind is NodeKind.CLOCK and is_own_object(ref.attrs):
-            return False
+        The objects a clock is defined on are no exception: with an edge by
+        its leaf name, one that names nothing would still back the clock of
+        every net of that name (``clocks.sdc_backed_clocks``)."""
         if all(self._instances_named(token) for token in inst_path.split("/")):
             return False
         return not all(self._step_is_known(name) for name, _selects in steps)
