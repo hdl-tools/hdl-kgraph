@@ -183,6 +183,13 @@ class _Frame:
     selected: bool  # current branch is the one normal evaluation picks
     ever_selected: bool
     ambiguous: bool  # both-branches chain: non-selected branches still emit
+    # The branch being read, kept so an alternative (emitted, not selected)
+    # branch can be checked for design-unit balance when it ends (#408).
+    branch_label: str = ""  # e.g. "`ifdef TB_STUB", "`else"
+    branch_file: str = ""
+    branch_line: int = 0
+    branch_start: int = 0  # index into the output lines
+    branch_alt: bool = False
 
 
 class Preprocessor:
@@ -322,25 +329,64 @@ class Preprocessor:
             dead = not self._emitting()
             selected = defined if name == "ifdef" else not defined
             ambiguous = self.branch_mode == "both" and not defined and not dead
-            self._cond.append(
-                _Frame(dead=dead, selected=selected, ever_selected=selected, ambiguous=ambiguous)
+            frame = _Frame(
+                dead=dead, selected=selected, ever_selected=selected, ambiguous=ambiguous
             )
+            self._cond.append(frame)
+            self._open_branch(frame, name, tested, relpath, line)
             return
         if not self._cond:
             self._pp.warnings.append(f"{relpath}:{line}: `{name} without matching `ifdef")
             return
         frame = self._cond[-1]
+        self._close_branch(frame)
         if name == "elsif":
             tested = _NAME_RE.search(arg)
             defined = tested is not None and self.macros.defined(tested.group(0))
             frame.selected = not frame.ever_selected and defined
             frame.ever_selected |= frame.selected
             frame.ambiguous |= self.branch_mode == "both" and not defined and not frame.dead
+            self._open_branch(frame, name, tested, relpath, line)
         elif name == "else":
             frame.selected = not frame.ever_selected
             frame.ever_selected = True
+            self._open_branch(frame, name, None, relpath, line)
         else:  # endif
             self._cond.pop()
+
+    def _open_branch(
+        self, frame: _Frame, directive: str, tested: re.Match[str] | None, relpath: str, line: int
+    ) -> None:
+        frame.branch_label = f"`{directive}" + (f" {tested.group(0)}" if tested else "")
+        frame.branch_file = relpath
+        frame.branch_line = line
+        frame.branch_start = len(self._out)
+        frame.branch_alt = not frame.dead and frame.ambiguous and not frame.selected
+
+    def _close_branch(self, frame: _Frame) -> None:
+        """Drop an alternative branch whose design units do not balance (#408).
+
+        Both-branches mode emits a non-selected branch next to the selected
+        one. When that branch opens or closes a design unit on its own (a
+        stub ``endmodule`` before the real body, a second ``module`` header),
+        the emitted text has two of something only one compile ever sees, and
+        the unit stops parsing. Such a branch is blanked, line-for-line so
+        spans stay put, and a warning names it. Its defines, includes and
+        macro uses are still recorded, as for any other branch.
+        """
+        if not frame.branch_alt:
+            return
+        lines = self._out[frame.branch_start :]
+        keyword = _unbalanced_unit_keyword("\n".join(lines))
+        if keyword is None:
+            return
+        for index in range(frame.branch_start, len(self._out)):
+            self._out[index] = ""
+        self._pp.warnings.append(
+            f"{frame.branch_file}:{frame.branch_line}: {frame.branch_label} branch not "
+            f"emitted in both-branches mode: its `{keyword}` has no match inside the "
+            "branch; pass the compile's defines (-D) to choose a branch"
+        )
 
     def _handle_include(
         self, arg: str, path: Path, relpath: str, line: int, include_stack: tuple[Path, ...]
@@ -574,6 +620,46 @@ def _strip_comments(text: str) -> str:
             out.append(char)
             index += 1
     return "".join(out)
+
+
+#: Design-unit keywords whose open/close count must balance inside an
+#: alternative both-branches branch (#408). ``macromodule`` opens a module.
+_UNIT_KINDS = ("module", "interface", "program", "package", "primitive", "config", "checker")
+_UNIT_KEYWORD_RE = re.compile(
+    r"\b(?:(?P<qual>virtual|extern)\s+)?"
+    r"(?P<kw>(?:end)?(?:" + "|".join(_UNIT_KINDS) + r")|macromodule)\b"
+    r"(?P<cls>\s+class\b)?"
+)
+_STRING_RE = re.compile(r'"(?:\\.|[^"\\\n])*"')
+
+
+def _unbalanced_unit_keyword(text: str) -> str | None:
+    """The first design-unit keyword left unmatched in *text*, else None.
+
+    Comments and string literals are ignored. ``virtual interface`` (a
+    handle type), ``interface class`` (a class) and ``extern module`` (a
+    prototype) open nothing.
+    """
+    text = _STRING_RE.sub('""', _strip_comments(text))
+    depth = dict.fromkeys(_UNIT_KINDS, 0)
+    first: dict[str, str] = {}
+    for match in _UNIT_KEYWORD_RE.finditer(text):
+        keyword = match.group("kw")
+        if keyword.startswith("end"):
+            kind = keyword[3:]
+            depth[kind] -= 1
+        else:
+            if match.group("qual") or match.group("cls"):
+                continue
+            kind = "module" if keyword == "macromodule" else keyword
+            depth[kind] += 1
+        first.setdefault(kind, keyword)
+        if depth[kind] < 0:
+            return keyword  # closes a unit opened outside the branch
+    for kind in _UNIT_KINDS:
+        if depth[kind]:
+            return first[kind]
+    return None
 
 
 def _split_top_commas(text: str) -> list[str]:

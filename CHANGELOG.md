@@ -47,6 +47,26 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **Both-branches mode broke units whose alternative `` `ifdef `` branch
+  opens or closes a design unit on its own (#408).** With no defines,
+  both sides of an `` `ifdef `` on an undefined name are emitted, so a
+  stub branch that ends the module early (`` `ifdef TB_STUB endmodule
+  `else ... endmodule `endif ``) closed it twice, and a branch with a
+  second `module` header for the same body (`` `ifdef POWER_PINS ``
+  port lists on memory models) declared it twice: the unit reported a
+  syntax error no simulator compile does, and the graph lost what came
+  after. An alternative branch whose `module` / `interface` / `program`
+  / `package` / `primitive` / `config` / `checker` keywords do not
+  balance inside it is now not emitted (blanked line for line, so spans
+  stay put), with a build warning naming it: "`top.v:11: `ifdef TB_STUB
+  branch not emitted in both-branches mode: its `endmodule` has no match
+  inside the branch; pass the compile's defines (-D) to choose a
+  branch`". The branch's defines, includes and macro uses are still
+  recorded. Balanced alternatives (a whole alternative module, a port
+  line, `virtual interface` handles) and select mode are unchanged.
+  Memory models that now parse can add CDC suspects; see
+  [benchmarks](docs/scale/benchmarks.md).
+
 - **A comment after a `` `define `` became part of the macro text (#409).**
   `` `define MODE `OTHER // note `` stored `// note` in the body, so every
   use swallowed the rest of its line: `localparam P = `MODE ;` lost its

@@ -190,6 +190,25 @@ def test_orphaned_stub_port_is_collected(project: Path) -> None:
     _assert_incremental_matches_full(project, "drop the stub port's last binding")
 
 
+def test_unbalanced_stub_branch_flips_with_a_header_define(project: Path) -> None:
+    """#408: both-branches mode drops an alternative branch whose design units
+    do not balance. Which branch that is depends on defines a header makes, so
+    an edit to the header alone flips the emitted text of the including unit."""
+    (project / "mid.sv").write_text(
+        '`include "defs.svh"\n'
+        "module mid(input logic [7:0] a, output logic [7:0] y);\n"
+        "`ifdef TB_STUB\n"
+        "endmodule\n"
+        "`else\n"
+        "  leaf u_leaf(.a(a), .y(y));\n"
+        "endmodule\n"
+        "`endif\n"
+    )
+    _assert_incremental_matches_full(project, "add stub branch (alternative dropped)")
+    _replace(project, "defs.svh", "`define WIDTH 8\n", "`define WIDTH 8\n`define TB_STUB\n")
+    _assert_incremental_matches_full(project, "header defines TB_STUB (stub selected)")
+
+
 # -- UVM / TEST_COVERS edit shapes (#119 bounded derive_test_covers) ----------
 # The bounded re-link produces only a partial graph, so TEST_COVERS is re-derived
 # whole-design out-of-core after the scoped write. These edits change the derived

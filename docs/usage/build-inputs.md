@@ -66,6 +66,21 @@ confidence, the alternative at 0.6. This keeps `` `ifndef `` include guards
 and default-`` `define `` fallbacks at full confidence while still seeing
 code hidden behind feature flags.
 
+One kind of alternative is not emitted: a branch whose design-unit
+keywords (`module`/`endmodule`, `interface`, `program`, `package`,
+`primitive`, `config`, `checker`) do not balance inside it. A stub that
+ends the module early, or a second `module` header for the same body,
+would otherwise give the unit two of something only one compile ever sees,
+and it would stop parsing. The build warns for each one:
+
+```
+top.v:11: `ifdef TB_STUB branch not emitted in both-branches mode: its `endmodule` has no match inside the branch; pass the compile's defines (-D) to choose a branch
+```
+
+The branch's `` `define ``s and `` `include ``s still count. To read the
+design the way your simulator compiles it, pass the same defines
+(`-D`/`+define+`); that turns both-branches mode off.
+
 ## `hdl-kgraph.toml`
 
 Repeatable inputs can live in an `hdl-kgraph.toml` at the build root

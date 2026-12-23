@@ -3152,6 +3152,37 @@ Per task, median of 4 repetitions:
   `dft_scan_mode` are listed without the SDC and suppressed with it, as on
   main.
 
+  **Both-branches mode drops alternatives with unbalanced design units
+  (#408).** *Not the four-run setup above:* one regime A build
+  (`--exclude '.claude/**'`, whole tree, no SDC, no defines, so
+  both-branches mode) of `claude_verilog_test@2bb7bb44`, "main" cccb709
+  (#410 merged) against this branch; the `-D SYNTHESIS` and SDC runs were
+  not repeated (select mode is untouched by the change). 6 alternative
+  branches are now dropped, all `` `ifdef POWER_PINS `` second `module`
+  headers in the three memory-macro models (`RF_UHD_128X32_MUX2`,
+  `RF_UHD_256X32_MUX2`, `SRAM_UHD_1024X32_MUX8_BW`, two models each: an
+  `` `ifdef ARM_UD_MODEL `` fast model and the full one), and those three
+  files no longer report a parse error: **125 errors in 37 files → 122 in
+  34**. Nodes 34 630 → 35 701, edges 279 930 → 283 075, unresolved
+  734 → 713. Each macro now has both of its models (the fast model as a
+  0.6 alternative, like any balanced `` `ifdef `` branch), and the
+  `sram_1rw_*` wrappers bind `u_rf` to the full model at 0.8.
+
+  **The parsed models add CDC suspects.** `clock_domains`: suspects
+  546 → **946**, unsynchronized 237 → **637**, groups 96 → 117, sites
+  69 → 87, `cdc_suppressed_count` 949 → 981, `clock_capped_count` 5 → 15;
+  domains (88), RDC (11) and `unmatched_name_count` (1 283) are unchanged.
+  All the new crossings are read in the memory users (`mem_collar` +172,
+  `rv32i_dcache` +92, `rv32i_icache` +80, `sram_controller` +48,
+  `shared_memory` and `npu_weight_mem` +20 each, uncapped
+  `cdc_suspects`): the models' main process is a level-sensitive
+  `always @ CLK_` that detects the edge itself
+  (`CLK_ === 1'b1 && LAST_CLK === 1'b0`), so the clock net is read as data
+  and its PLL source (`pll_rnm` / `pll_ctrl_tsmc180`) shows up as the
+  driver, at 0.6. These are what the existing heuristics report on code
+  they could not read before, not a change to the analysis; most are an
+  artefact of that vendor-model style rather than real crossings.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

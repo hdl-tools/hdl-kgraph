@@ -985,7 +985,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `jtag_tap.always@380` into `apb4_register_bank`. Not modelled: the #193
   `` `ifdef `` alternative mark.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
-  defines, both branches of every `` `ifdef `` on an undefined name are kept,
+  defines, both branches of every `` `ifdef `` on an undefined name are kept
+  (except an alternative whose design units do not balance, #408; see
+  [build inputs](build-inputs.md#both-branches-mode)),
   and the declarations of the non-selected branch carry `conditional` (their
   edges are at 0.6). A crossing whose signal, driver or reader process is such
   a declaration exists in one configuration only: it carries `conditional:
