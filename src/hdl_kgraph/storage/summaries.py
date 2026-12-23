@@ -1465,6 +1465,20 @@ def _clock_decls(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[cl
     )
 
 
+def _clock_flat_rows(conn: sqlite3.Connection) -> list[tuple[str, dict[str, Any], str, int]]:
+    """The SDC clocks with ambiguous flattened objects (#392), as rows for
+    :func:`hdl_kgraph.graph.clocks.flat_ambiguous_readings`, mirroring
+    :func:`hdl_kgraph.graph.clocks.graph_clock_rows`."""
+    return [
+        (str(name), json.loads(attrs_json), str(file or ""), int(line))
+        for name, attrs_json, file, line in conn.execute(
+            "SELECT name, attrs, file, line_start FROM nodes WHERE kind = ? "
+            "AND json_extract(attrs, '$.flat_ambiguous') IS NOT NULL",
+            (NodeKind.CLOCK.value,),
+        ).fetchall()
+    ]
+
+
 def _sdc_same_clock(
     conn: sqlite3.Connection,
     black_box: clocks.BlackBoxNets | None = None,
@@ -1919,7 +1933,7 @@ def _cdc_suspects(
         _sql_generated_misses(conn, view, names, inactive, sources),
         clocks.port_direction_notes(constraints, safe.paths.misdirected),
         clocks.port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
-        clocks.false_path_flat_ambiguous(constraints),
+        clocks.flat_ambiguous_readings([*constraints, *_clock_flat_rows(conn)]),
     )
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)
