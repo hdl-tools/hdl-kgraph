@@ -1,0 +1,98 @@
+"""How VHDL identifiers compare (#436): the one place that knows.
+
+A *basic* identifier (``Data_Q``) is case-insensitive (IEEE 1076 §15.4.2);
+pass 1 stores it in lower case. An *extended* identifier (``\\N_Ext\\``,
+§15.4.3) is case-sensitive, and differs from every basic one: pass 1 stores
+it as written, its backslashes included (a doubled one inside stands for one
+and stays doubled). :func:`vhdl_name` makes that stored form,
+:func:`vhdl_name_matches` compares a stored name with a pattern.
+"""
+
+from __future__ import annotations
+
+import re
+from fnmatch import fnmatchcase
+from functools import lru_cache
+
+#: One extended identifier, as a regex to embed in others.
+EXTENDED_ID = r"\\(?:[^\\\n]|\\\\)+\\"
+
+_FOLD_RE = re.compile(rf"{EXTENDED_ID}|[^\\]+|\\")
+_EXTENDED_RE = re.compile(EXTENDED_ID)
+#: The literals and identifiers of a VHDL expression, leftmost first, so that
+#: neither ``'\'`` nor ``"a\b"`` opens an extended identifier.
+_WORDS_RE = re.compile(
+    rf"""(?P<name>{EXTENDED_ID}|[A-Za-z_][A-Za-z0-9_$]*(?!["\w$]))"""
+    r"""|'.'|(?:\d*[A-Za-z]+)?"[^"\n]*"|\w+"""
+)
+
+
+def is_extended(name: str) -> bool:
+    """Whether *name* is one VHDL extended identifier (``\\N\\``)."""
+    return _EXTENDED_RE.fullmatch(name) is not None
+
+
+def vhdl_name(text: str) -> str:
+    """The VHDL name *text* as the graph stores it: basic identifiers in
+    lower case, extended ones as written. *text* may join several
+    (``rec.\\F\\(3)`` keeps ``\\F\\``)."""
+    if "\\" not in text:
+        return text.lower()
+    return _FOLD_RE.sub(lambda m: m[0] if len(m[0]) > 2 and m[0][0] == "\\" else m[0].lower(), text)
+
+
+def vhdl_identifiers(text: str) -> list[str]:
+    """The identifiers of the VHDL expression *text*, as written, in order;
+    literals (``x"AB"``, ``'\\'``) hold none."""
+    return [m["name"] for m in _WORDS_RE.finditer(text) if m["name"]]
+
+
+def vhdl_name_matches(name: str, pattern: str) -> bool:
+    """Whether the VHDL name *name* matches the glob or exact *pattern*: its
+    basic identifiers in any case, its extended ones exactly (``\\N*`` does
+    not match ``\\n_ext\\``). In an extended identifier of the pattern
+    (``\\bus[3]\\``) the brackets are part of the name, not a glob class."""
+    if "\\" not in name:
+        return fnmatchcase(name.lower(), pattern.lower())
+    return fnmatchcase(_marked_name(name), _marked_pattern(pattern))
+
+
+def _mark(ch: str) -> str:
+    """The stand-in for the letter *ch* of an extended identifier: a private
+    character, so a pattern can tell it from a basic identifier's letter."""
+    if ch.lower() == ch.upper() or ord(ch) > 0xFFFF:
+        return ch
+    return chr(0xF0000 + ord(ch))
+
+
+@lru_cache(maxsize=4096)
+def _marked_name(name: str) -> str:
+    return _EXTENDED_RE.sub(lambda m: "".join(map(_mark, m[0])), vhdl_name(name))
+
+
+@lru_cache(maxsize=4096)
+def _marked_pattern(pattern: str) -> str:
+    """*pattern* for :func:`_marked_name`: a letter outside an extended
+    identifier of its own (``*_Ext\\``) is either a basic letter, in any
+    case, or that very letter of an extended one."""
+    out: list[str] = []
+    at = 0
+    while at < len(pattern):
+        ch = pattern[at]
+        if ch == "\\" and (whole := _EXTENDED_RE.match(pattern, at)):
+            out.extend("[[]" if c == "[" else _mark(c) for c in whole[0])
+            at = whole.end()
+            continue
+        end = pattern.find("]", at + (3 if pattern[at + 1 : at + 2] == "!" else 2))
+        if ch == "[" and end > 0:
+            body = pattern[at + 1 : end]
+            negate = "!" if body.startswith("!") else ""
+            body = body.removeprefix("!")
+            marked = "".join(map(_mark, body))
+            out.append(f"[{negate}{body.lower()}{marked if marked != body else ''}]")
+            at = end + 1
+            continue
+        mark = _mark(ch)
+        out.append(ch if mark == ch else f"[{ch.lower()}{mark}]")
+        at += 1
+    return "".join(out)

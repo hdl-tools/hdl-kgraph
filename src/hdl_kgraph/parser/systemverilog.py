@@ -103,7 +103,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import tree_sitter_systemverilog
 from tree_sitter import Language as TSLanguage
@@ -118,10 +118,11 @@ from hdl_kgraph.parser.base import (
     UnresolvedRef,
     _WalkerBase,
     error_snippet,
+    loop_nets,
     reset_test_term,
     validate_grammar,
 )
-from hdl_kgraph.parser.preprocessor import LineOrigin
+from hdl_kgraph.parser.preprocessor import BranchTest, LineOrigin, same_compile
 from hdl_kgraph.parser.sv_normalize import normalize_sv_source, original_column
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
@@ -465,6 +466,18 @@ def _merged_type(port: str, body: str) -> str:
     return " ".join(part for part in parts if part)
 
 
+class _PortHeader(NamedTuple):
+    """What an ANSI port has for a port behind it to continue (LRM §23.2.2.3,
+    #482). What is not its own is right for the compile that reads its branch,
+    and so for a port of the same branch only (#488)."""
+
+    branches: tuple[BranchTest, ...]  # what the `ifdef branches it is in take
+    direction: str
+    type_text: str
+    own_direction: bool
+    own_type: bool
+
+
 @dataclass
 class _Scope:
     """One level of the declaration-scope stack."""
@@ -474,7 +487,8 @@ class _Scope:
     kind: NodeKind | None = None
     port_index: int = 0
     param_index: int = 0
-    last_port_direction: str = ""
+    # what a later ANSI port may take over from the ones before it (#482)
+    port_headers: list[_PortHeader] = field(default_factory=list)
     # name -> PORT node, for non-ANSI direction back-fill
     ports: dict[str, Node] = field(default_factory=dict)
     # every PORT node, a name's repeated copies included (#444)
@@ -562,12 +576,22 @@ class _Walker(_WalkerBase[_Scope]):
     def _column(self, node: TSNode) -> int:
         """The source column (1-based, in characters) *node* starts at; that of
         the outermost macro use for text a macro stands for (#435)."""
+        return self._origin(node).source_column(self._output_column(node)) + 1
+
+    def _branches(self, node: TSNode) -> tuple[BranchTest, ...]:
+        """What the `` `ifdef `` branches *node* starts in depend on (#488)."""
+        origin = self._origin(node)
+        if origin.columns is None:
+            return origin.branches
+        return origin.branches_at(self._output_column(node))
+
+    def _output_column(self, node: TSNode) -> int:
+        """The column of the preprocessor's output *node* starts at."""
         row, offset = node.start_point
         before = self.source[node.start_byte - offset : node.start_byte].decode(errors="replace")
         if self._parsed_lines is None:
             self._parsed_lines = self._parsed_text.split("\n")
-        column = original_column(self._parsed_lines[row], before)
-        return self._origin_at(row).source_column(column) + 1
+        return original_column(self._parsed_lines[row], before)
 
     def _span(self, node: TSNode) -> tuple[int, int]:
         if self.line_map is None:
@@ -762,13 +786,22 @@ class _Walker(_WalkerBase[_Scope]):
             return
         direction_node = self._find_first(node, "port_direction")
         direction = self._text(direction_node) if direction_node is not None else ""
-        if direction:
-            self.scope.last_port_direction = direction
-        else:
-            # `input logic a, b` continues the direction of the previous port.
-            direction = self.scope.last_port_direction
         type_node = self._child(
             node, "net_port_header", "variable_port_header", "interface_port_header"
+        )
+        type_text = self._text(type_node) if type_node is not None else ""
+        # `output reg [7:0] y, q`: a port with neither direction nor type has
+        # those of the previous one, but not its unpacked dimensions, which
+        # belong to the name (LRM 23.2.2.3, #482). One with a type, or a
+        # `.name(expr)` port, continues at most the direction.
+        bare = not direction and not type_text and self._child(node, ".") is None
+        own_direction = bool(direction)
+        if not own_direction:
+            direction, previous_type = self._previous_port(node)
+            if bare:
+                type_text = previous_type
+        self.scope.port_headers.append(
+            _PortHeader(self._branches(node), direction, type_text, own_direction, not bare)
         )
         unpacked = "".join(self._text(d) for d in self._children(node, "unpacked_dimension"))
         conditional = self._origin(node).ambiguous
@@ -784,7 +817,7 @@ class _Walker(_WalkerBase[_Scope]):
             name,
             node,
             direction=direction or None,
-            type_text=self._text(type_node) if type_node is not None else None,
+            type_text=type_text or None,
             unpacked_dims=unpacked or None,
         )
         self.scope.port_decls[name] = [
@@ -792,10 +825,32 @@ class _Walker(_WalkerBase[_Scope]):
                 origin="header",
                 conditional=conditional,
                 direction=direction,
-                type_text=self._text(type_node) if type_node is not None else "",
+                type_text=type_text,
                 unpacked_dims=unpacked,
             )
         ]
+
+    def _previous_port(self, node: TSNode) -> tuple[str, str]:
+        """The direction and type that the ANSI port at *node* continues, as
+        the compile that reads *node* has them (#488): an unconditional port
+        continues no port of a branch that compile skips, one in a skipped
+        branch no port of another branch of the chain."""
+        here = self._branches(node)
+        headers = self.scope.port_headers
+        type_text: str | None = None
+        for header in reversed(headers):
+            same = header.branches == here
+            if not same and not (header.own_type and same_compile(here, header.branches)):
+                continue
+            if type_text is None:
+                type_text = header.type_text
+            if same or header.own_direction:
+                return header.direction, type_text
+        if type_text is None and headers:
+            # Such a list has no first port without the macros of its branches:
+            # it is only compiled with them.
+            return headers[-1].direction, headers[-1].type_text
+        return "", type_text or ""
 
     def _drop_node(self, node: Node) -> None:
         """Take back a declaration's node and its DECLARES edge."""
@@ -1637,11 +1692,11 @@ class _Walker(_WalkerBase[_Scope]):
         loop_ranges = self._loop_ranges(node) if generate else None
         loop_exprs = self._loop_exprs(node) if generate else None
         loop_vars, loop_conds = self._loop_conds(node) if generate else (None, None)
-        inst_params = (
-            [[o["param_name"], str(o["value_text"])] for o in param_overrides]
-            if param_overrides
-            else None
-        )
+        inst_params = [
+            # Marked when a compile without defines skips it (#487).
+            [attrs["param_name"], str(attrs["value_text"]), *([True] if skipped else [])]
+            for attrs, skipped in param_overrides
+        ] or None
         for hier in self._children(node, "hierarchical_instance"):
             name_node = self._child(hier, "name_of_instance")
             inst_name = self._identifier(name_node) if name_node is not None else ""
@@ -1668,6 +1723,7 @@ class _Walker(_WalkerBase[_Scope]):
                 loop_conds=loop_conds,
                 param_overrides=inst_params,
                 implicit_blocks=implicit,
+                loop_nets=self._loop_nets(hier, generate),
             )
             self.ir.unresolved_refs.append(
                 UnresolvedRef(
@@ -1678,7 +1734,7 @@ class _Walker(_WalkerBase[_Scope]):
                     confidence=self._ref_confidence(hier),
                 )
             )
-            for override in param_overrides:
+            for override, skipped in param_overrides:
                 self.ir.unresolved_refs.append(
                     UnresolvedRef(
                         edge_kind=EdgeKind.PARAMETERIZES,
@@ -1686,34 +1742,40 @@ class _Walker(_WalkerBase[_Scope]):
                         target_name=target,
                         line_span=self._span(hier),
                         attrs=dict(override),
-                        confidence=self._ref_confidence(hier),
+                        confidence=(
+                            CONFIDENCE_AMBIGUOUS if skipped else self._ref_confidence(hier)
+                        ),
                     )
                 )
             self._collect_connections(hier, inst, target, genvars)
 
-    def _collect_param_overrides(self, node: TSNode) -> list[dict[str, object]]:
+    def _collect_param_overrides(self, node: TSNode) -> list[tuple[dict[str, object], bool]]:
+        """The attrs of each parameter override of an instantiation, and whether
+        it is a positional one in a skipped `` `ifdef `` branch (#487)."""
         pva = self._child(node, "parameter_value_assignment")
         assignments = (
             self._child(pva, "list_of_parameter_value_assignments") if pva is not None else None
         )
         if assignments is None:
             return []
-        overrides: list[dict[str, object]] = []
+        overrides: list[tuple[dict[str, object], bool]] = []
         position = 0
         for child in assignments.children:
             if child.type == "named_parameter_assignment":
                 expr = self._child(child, "param_expression")
-                overrides.append(
-                    {
-                        "param_name": self._identifier(child),
-                        "position": None,
-                        "value_text": self._text(expr) if expr is not None else "",
-                    }
-                )
+                named: dict[str, object] = {
+                    "param_name": self._identifier(child),
+                    "position": None,
+                    "value_text": self._text(expr) if expr is not None else "",
+                }
+                overrides.append((named, False))
             elif child.type == "ordered_parameter_assignment":
-                overrides.append(
-                    {"param_name": None, "position": position, "value_text": self._text(child)}
-                )
+                ordered: dict[str, object] = {
+                    "param_name": None,
+                    "position": position,
+                    "value_text": self._text(child),
+                }
+                overrides.append((ordered, self._origin(child).ambiguous))
                 position += 1
         return overrides
 
@@ -1781,12 +1843,7 @@ class _Walker(_WalkerBase[_Scope]):
             scope = scope.parent
         if scope is None:
             return "genblk"
-        key = (scope.start_byte, scope.end_byte)
-        held = self._genblk_scopes.get(key)
-        if held is None:
-            held = self._genblk_scope(scope)
-            self._genblk_scopes[key] = held
-        starts, names = held
+        starts, names = self._genblk_scope_of(scope)
         number = (
             str(starts.index(construct.start_byte) + 1) if construct.start_byte in starts else ""
         )
@@ -1795,6 +1852,32 @@ class _Walker(_WalkerBase[_Scope]):
             number = f"0{number}"
             name = f"genblk{number}"
         return name
+
+    def _loop_nets(self, inst: TSNode, generate: list[str] | None) -> dict[str, int] | None:
+        """The names in the instance *inst*'s connections that a generate
+        block declares inside a ``for`` loop, each iteration its own (the
+        INSTANCE ``loop_nets`` attr, #416): each with the number of scopes
+        of its *generate* attr, outermost first, down to the declaring one.
+        ``None`` outside any loop, so an empty dict says there are none."""
+        if not generate or not any(scope.endswith("[]") for scope in generate):
+            return None
+        declared: list[frozenset[str]] = []  # per scope, innermost first
+        parent = inst.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "generate_block" and not _chain_block(parent):
+                declared.append(self._genblk_scope_of(parent)[1])
+            parent = parent.parent
+        connections = self._text(inst).partition("(")[2]  # not the instance's own name
+        return loop_nets(generate, declared[::-1], connections)
+
+    def _genblk_scope_of(self, scope: TSNode) -> tuple[list[int], frozenset[str]]:
+        """:meth:`_genblk_scope`, memoised."""
+        key = (scope.start_byte, scope.end_byte)
+        held = self._genblk_scopes.get(key)
+        if held is None:
+            held = self._genblk_scope(scope)
+            self._genblk_scopes[key] = held
+        return held
 
     def _genblk_scope(self, scope: TSNode) -> tuple[list[int], frozenset[str]]:
         """The generate constructs of the scope *scope* (a design unit or a

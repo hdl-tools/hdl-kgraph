@@ -1,0 +1,6 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+set_false_path -through [get_nets u_1__a_q]
+set_false_path -through [get_nets g_w_a_q]
+set_false_path -through [get_pins {gen_blk_[0]__w_a_q}]
+set_case_analysis 0 [get_nets {gen_blk[1]/w_a_q}]
