@@ -122,6 +122,20 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` no longer loses most of the graph where SQLite cannot enable WAL
+  (#494).** SQLite refuses WAL on a file system without shared memory, as some
+  network file systems are. There a default `update` replaced the whole
+  database with the part it had linked again: the nodes, edges and crossings
+  of every other file were gone, without a warning, and each later `update`
+  brought some files back and dropped the others. Now it rebuilds and says so
+  (`full rebuild: the database is not in WAL mode and cannot be updated in
+  place`), as it does when the database is removed or replaced while `update`
+  runs. The store refuses to save a partial graph as a database. With WAL
+  nothing changes. The next `update` that finds a change repairs a database
+  that lost files this way. One written by an unreleased version, whose lost
+  files have all been deleted since, needs one `build`. No schema or IR
+  change.
+
 - **An edit of an included header no longer renames nodes of the file that
   includes it (#435).** The third and later same-named declaration on one
   source line (three alternatives of an instance in a one-line

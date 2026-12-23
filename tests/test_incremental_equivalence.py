@@ -16,6 +16,7 @@ import json
 import random
 import shutil
 import sqlite3
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ import pytest
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.pipeline import default_db_path, run_build, run_update
 from hdl_kgraph.schema import EdgeKind
-from hdl_kgraph.storage.sqlite_store import SqliteStore
+from hdl_kgraph.storage.sqlite_store import NOT_WAL_REASON, PARTIAL_GRAPH, SqliteStore
 
 # Every equivalence/fuzz case runs under BOTH link paths — the default in-memory
 # `link_incremental` and the opt-in memory-bounded re-link (#119) — so the
@@ -8304,6 +8305,211 @@ def test_updates_in_a_row_match_a_build(tmp_path: Path, fixtures_dir: Path) -> N
         assert report.build is not None
         kept.append(report.build.summaries_kept)
     assert kept == [True, False, True, False, True]
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)
+
+
+# -- #494: a partial graph never becomes the whole database ---------------------
+# The bounded link hands `save_incremental` the delta alone. Where that cannot be
+# applied in place (no WAL, or the database changed underneath) it must rebuild;
+# the in-memory link has the whole graph, so it saves that.
+
+_CROSSING = """module {0}(input logic clk_a, input logic clk_b, input logic d, output logic q);
+  logic s;
+  always_ff @(posedge clk_a) s <= d;
+  always_ff @(posedge clk_b) q <= s;
+endmodule
+"""
+
+
+def _two_crossings(root: Path) -> None:
+    root.mkdir()
+    for name in "ab":
+        (root / f"{name}.sv").write_text(_CROSSING.format(name))
+
+
+def _crossings(root: Path) -> list[str]:
+    summary = _clock_summary(root)
+    assert summary is not None
+    return sorted(s["signal_id"] for s in json.loads(summary)["cdc_suspects"])
+
+
+def _edit_and_match_build(root: Path, reason: str | None) -> None:
+    """A comment edit's update rebuilds for *reason* on the bounded path (the
+    in-memory one never has to), and stores what a build does."""
+    f = root / "a.sv"
+    f.write_text(f.read_text() + "// comment\n")
+    report = _update_report(root)
+    assert report.full_rebuild_reason == (reason if _BOUNDED_LINK else None)
+    updated = _tables(root)
+    assert _crossings(root) == ["a.sv::signal:a.s", "b.sv::signal:b.s"]
+    assert _update_report(root).up_to_date
+    run_build(root)
+    assert updated == _tables(root)
+
+
+def test_update_without_wal_matches_a_build(tmp_path: Path, no_wal: Callable[[], None]) -> None:
+    root = tmp_path / "src"
+    _two_crossings(root)
+    run_build(root)
+    assert not SqliteStore(default_db_path(root)).in_wal_mode()
+    for _ in range(2):
+        _edit_and_match_build(root, NOT_WAL_REASON)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SQLite has no unix-dotfile VFS on Windows")
+def test_update_on_a_vfs_without_shared_memory_matches_a_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same with SQLite's own refusal, which ``no_wal`` stands in for."""
+    real = sqlite3.connect
+
+    def connect(database: Any, uri: bool = False, **kwargs: Any) -> sqlite3.Connection:
+        name = f"{database}&vfs=unix-dotfile" if uri else f"file:{database}?vfs=unix-dotfile"
+        return real(name, uri=True, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    root = tmp_path / "src"
+    _two_crossings(root)
+    run_build(root)
+    assert not SqliteStore(default_db_path(root)).in_wal_mode()
+    for _ in range(2):
+        _edit_and_match_build(root, NOT_WAL_REASON)
+
+
+def test_updates_in_a_row_without_wal_match_a_build(
+    tmp_path: Path, fixtures_dir: Path, no_wal: Callable[[], None]
+) -> None:
+    """No build in between, over edits of the HDL, the header, the SDC and the
+    file set (#494)."""
+    root = tmp_path / "src"
+    shutil.copytree(fixtures_dir / "update_refresh", root)
+    run_build(root)
+    for name in ("comment", "clock", "sdc", "header-comment", "file-added", "file-removed"):
+        _REFRESH_EDITS[name][0](root)
+        report = _update_report(root)
+        assert report.full_rebuild_reason == (NOT_WAL_REASON if _BOUNDED_LINK else None), name
+        assert _update_report(root).up_to_date, name
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="open handles block os.replace on Windows")
+def test_update_without_wal_passes_a_reader(tmp_path: Path, no_wal: Callable[[], None]) -> None:
+    """The rebuild swaps the file, so a reader in a transaction does not block it
+    (a write in place would) and keeps its snapshot."""
+    if not _BOUNDED_LINK:
+        pytest.skip("the in-memory path marks the old database, which a reader blocks")
+    root = tmp_path / "src"
+    _two_crossings(root)
+    run_build(root)
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as reader:
+        reader.execute("BEGIN")
+        before = reader.execute("SELECT * FROM files").fetchall()
+        _edit_and_match_build(root, NOT_WAL_REASON)
+        assert reader.execute("SELECT * FROM files").fetchall() == before
+
+
+@pytest.mark.parametrize("wal_again", [False, True], ids=["no-wal", "wal-again"])
+def test_update_repairs_a_database_that_lost_its_clean_files(
+    tmp_path: Path,
+    wal_again: bool,
+    no_wal: Callable[[], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#494: a database an earlier version cut down to the delta, whether SQLite
+    can enable WAL by now or not."""
+    root = tmp_path / "src"
+    _two_crossings(root)
+
+    def cut_down(self: SqliteStore, graph: Any, files: Any, **kwargs: Any) -> None:
+        graph.graph.pop(PARTIAL_GRAPH)
+        for scope in ("touched_files", "affected_srcs", "summary_inputs"):
+            del kwargs[scope]
+        self.save(graph, files, **kwargs)
+        self.begin_summary_refresh()
+
+    run_build(root)
+    with monkeypatch.context() as old_version:
+        old_version.setattr(SqliteStore, "in_wal_mode", lambda self: True)
+        old_version.setattr(SqliteStore, "save_incremental", cut_down)
+        _replace(root, "a.sv", "logic s;", "logic s; // old")
+        run_update(root, options=BuildOptions(bounded_link=True))
+    assert _crossings(root) == ["a.sv::signal:a.s"]
+    if wal_again:
+        no_wal()
+
+    report = _update_report(root)
+    assert report.full_rebuild_reason == (NOT_WAL_REASON if _BOUNDED_LINK else None)
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)
+    assert SqliteStore(default_db_path(root)).in_wal_mode() is wal_again
+
+
+def test_update_whose_database_goes_before_the_write_matches_a_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#494, with WAL: nothing is left to apply the delta to."""
+    import hdl_kgraph.pipeline as pipeline
+
+    root = tmp_path / "src"
+    _two_crossings(root)
+    run_build(root)
+    save, inputs = SqliteStore.save_incremental, pipeline.summary_inputs
+
+    def gone(self: SqliteStore, *args: Any, **kwargs: Any) -> None:
+        self.db_path.unlink()
+        save(self, *args, **kwargs)
+
+    def gone_sooner(options: BuildOptions) -> str:
+        default_db_path(root).unlink(missing_ok=True)
+        return inputs(options)
+
+    for target, name, fake in (
+        (SqliteStore, "save_incremental", gone),
+        (pipeline, "summary_inputs", gone_sooner),  # before the unfinished mark
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(target, name, fake)
+            f = root / "a.sv"
+            f.write_text(f.read_text() + "// comment\n")
+            report = _update_report(root)
+        assert report.full_rebuild_reason == (
+            "the database was removed during the update" if _BOUNDED_LINK else None
+        )
+        updated = _tables(root)
+        assert _update_report(root).up_to_date
+        run_build(root)
+        assert updated == _tables(root)
+
+
+def test_update_whose_database_changes_before_the_write_matches_a_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#494, with WAL: another version replaced the database meanwhile."""
+    root = tmp_path / "src"
+    _two_crossings(root)
+    run_build(root)
+    save = SqliteStore.save_incremental
+
+    def other_version(self: SqliteStore, *args: Any, **kwargs: Any) -> None:
+        self.set_meta("schema_version", "10")
+        save(self, *args, **kwargs)
+
+    f = root / "a.sv"
+    f.write_text(f.read_text() + "// comment\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(SqliteStore, "save_incremental", other_version)
+        report = _update_report(root)
+    if _BOUNDED_LINK:
+        assert report.full_rebuild_reason is not None
+        assert report.full_rebuild_reason.startswith("the database changed during the update: ")
+        assert "schema version '10'" in report.full_rebuild_reason
+    else:
+        assert report.full_rebuild_reason is None
     updated = _tables(root)
     run_build(root)
     assert updated == _tables(root)

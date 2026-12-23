@@ -128,7 +128,9 @@ from hdl_kgraph.parser.vhdl import DEFAULT_LIBRARY, VhdlParser
 from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
 from hdl_kgraph.storage.sqlite_store import (
+    NOT_WAL_REASON,
     FileMeta,
+    PartialGraphError,
     SchemaVersionError,
     SqliteStore,
     StoredUnit,
@@ -1706,7 +1708,8 @@ def _execute(
         scoped = report.incremental_link and dirty_files is not None
         # #446: until every step below succeeded, the database is not current
         # (the files rows carry the new hashes once the delta commits).
-        store.set_meta(UPDATE_PENDING_META, "1")
+        if db_path.is_file():  # else set_meta would create an empty one
+            store.set_meta(UPDATE_PENDING_META, "1")
         store.save_incremental(
             graph,
             files_meta,
@@ -2032,8 +2035,9 @@ def run_update(
         prior_file_warnings = store.load_file_warnings()
         prior_file_errors = store.load_file_errors()
         # The database exists and its schema/root/options matched above, so the delta
-        # write applies; save_incremental still self-checks and falls back to a full
-        # rewrite if the database changed underneath us.
+        # write applies; save_incremental still self-checks: if the database changed
+        # underneath us it rewrites it whole, or refuses the bounded path's partial
+        # graph (PartialGraphError, #494) and the update rebuilds.
 
         # Selective IR decode (#119): on the bounded path (the default, SV-only, no
         # enrich) clean units are macro-replayed from the small `macro_events` column
@@ -2042,6 +2046,10 @@ def run_update(
         # full re-link, so the path raises and we retry with the legacy full decode.
         has_vhdl = any(f.language is Language.VHDL for f in discovered)
         if options.bounded_link and not options.enrich and not has_vhdl:
+            if not store.in_wal_mode():
+                # The delta could not be written (#494). An earlier version stored
+                # it as the whole design here, which this rebuild also repairs.
+                return full_rebuild(NOT_WAL_REASON)
             macro_all = store.load_macro_events()
             if not macro_all:
                 return full_rebuild("no stored parse results")
@@ -2106,6 +2114,8 @@ def run_update(
             if not set(grown) & discovered_relpaths:
                 return full_rebuild("a package task changed under a clean caller")
             dirty.update(grown)
+        except PartialGraphError as exc:
+            return full_rebuild(str(exc))
 
 
 def scan_changes(root: Path, db_path: Path, options: BuildOptions | None = None) -> ChangeSet:
