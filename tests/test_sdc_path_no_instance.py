@@ -9,8 +9,9 @@ warning, the ``unmatched_names`` entry, the ``query cdc`` note and every
 analysis result are unchanged. A path whose steps all name something keeps
 its reading (#316).
 
-The objects a clock is defined on keep their edge: the CLOCKED_BY promotion
-and the same-clock groups read it (see the last two tests).
+The objects a clock is defined on are no exception, and there the edge did
+change a result: ``create_clock [get_nets nosuch/div]`` matched no net and
+still backed the clock ``div`` (0.4 to 1.0, see the last tests).
 
 NetworkX == stored == SQL.
 """
@@ -295,38 +296,72 @@ def test_a_path_from_a_unit_that_is_no_top(tmp_path: Path, fixtures_dir: Path) -
         assert not [w for w in report.warnings if "u1/a_q" in w]
 
 
-# -- the objects a clock is defined on keep their edge ---------------------------------
+# -- the objects a clock is defined on -------------------------------------------------
 
 
-def test_a_clock_object_keeps_its_edge_for_the_promotion(
-    tmp_path: Path, fixtures_dir: Path
+def _div_confidence(payload: dict[str, Any]) -> float:
+    (div,) = [d for d in payload["domains"] if d["clock"] == "div"]
+    return float(div["min_confidence"])
+
+
+@pytest.mark.parametrize(
+    "obj",
+    [
+        "[get_nets nosuch/div]",
+        "[get_pins nosuch/div_reg/Q]",
+        "[get_nets u1/nosuch/div]",
+        "[get_nets {nosuch*/div}]",
+    ],
+)
+def test_a_clock_object_that_names_nothing_backs_no_clock(
+    tmp_path: Path, fixtures_dir: Path, obj: str
 ) -> None:
-    """``create_clock [get_nets nosuch/div]`` matches no net, but its edge
-    promotes ``div``'s CLOCKED_BY edge (0.4 without the SDC, #223):
-    ``clocks.sdc_backed_clocks`` does not check the path on a net it does not
-    expand. Dropping the edge would change the domain's confidence."""
+    """A ``create_clock`` that matches no net does not promote the CLOCKED_BY
+    edges (#223) of the net its last step happens to be called: the domain
+    keeps the confidence it has without the line."""
     payload, warnings, graph = _built(
         tmp_path,
         fixtures_dir,
         "sdc_clock_promotion/pair.sv",
-        "create_clock -name z -period 3 [get_nets nosuch/div]",
+        f"create_clock -name z -period 3 {obj}",
     )
-    assert _edges(graph) == [("signal:dleaf.div", 1.0, False)]
-    assert warnings == ["SDC clock 'z' object 'nosuch/div' (c.sdc:3) matches no net"]
-    (div,) = [d for d in payload["domains"] if d["clock"] == "div"]
-    assert div["min_confidence"] == 1.0
+    name = obj.split(" ")[-1].strip("{}]")
+    assert _edges(graph) == []
+    assert warnings == [f"SDC clock 'z' object {name!r} (c.sdc:3) matches no net"]
+    assert _div_confidence(payload) == 0.4
 
 
-def test_a_same_clock_object_keeps_its_group_warning(tmp_path: Path, fixtures_dir: Path) -> None:
+@pytest.mark.parametrize(
+    "obj", ["[get_nets div]", "[get_nets {u*/div}]", "[get_pins {u*/div_reg/Q}]"]
+)
+def test_a_clock_object_that_names_every_copy_still_backs_its_clock(
+    tmp_path: Path, fixtures_dir: Path, obj: str
+) -> None:
+    """Every copy, as #402 asks: ``u1/div`` alone does not promote."""
+    payload, warnings, graph = _built(
+        tmp_path,
+        fixtures_dir,
+        "sdc_clock_promotion/pair.sv",
+        f"create_clock -name z -period 3 {obj}",
+    )
+    assert {e[0] for e in _edges(graph)} == {"signal:dleaf.div"}
+    assert warnings == []
+    assert _div_confidence(payload) == 1.0
+
+
+def test_a_same_clock_object_that_names_nothing_joins_no_group(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
     """A divide-by-1 clock's own object is a member of its group through its
-    edge (#413), which the warning names."""
-    _payload, warnings, graph = _built(
+    edge (#413). One that names nothing is reported as the clock object it is."""
+    payload, warnings, graph = _built(
         tmp_path,
         fixtures_dir,
         "div.sv",
         "create_generated_clock -name g -divide_by 1 -source [get_ports ca] [get_nets nosuch/div]",
     )
-    assert ("signal:dleaf.div", 1.0, False) in _edges(graph)
-    assert warnings == [
-        "SDC generated-clock object 'nosuch/div' matches no net (group: ca, nosuch/div)"
+    assert not [e for e in _edges(graph) if "div" in e[0]]
+    assert warnings == ["SDC clock 'g' object 'nosuch/div' (c.sdc:3) matches no net"]
+    assert payload["unmatched_names"] == [
+        {"source": "sdc_clock", "name": "nosuch/div", "clock": "g", "file": "c.sdc", "line": 3}
     ]
