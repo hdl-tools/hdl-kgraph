@@ -259,7 +259,10 @@ module ended at the stub's `endmodule`). Two things now happen:
   which a compile without defines skips, and it closes a design unit it
   does not open (`endmodule` without `module`); pass the compile's defines
   (-D NAME or +define+NAME) to pick one branch ``. Whole units inside one
-  branch (a module per alternative) are balanced and do not warn.
+  branch (a module per alternative) are balanced and do not warn. A macro use
+  counts as the text it stands for (#442), wherever the macro is defined:
+  `` `END_STUB `` closes a module if it stands for `endmodule`, and a macro
+  that stands for a whole module is balanced.
 - **The conditionals that break the text fall back to select mode.** When
   the both-branches text of a file has parse errors, the build looks for the
   conditionals that cause them and reads those as a compile without defines
