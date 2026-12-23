@@ -6258,6 +6258,66 @@ def test_incremental_matches_full_black_box_scope(
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #413: the -source objects of a generated clock ---------------------------
+
+
+_U = "gleaf u (.ca(ca), .cg(cg2), .d(d[1]), .q(q[1]));"
+
+
+@pytest.mark.parametrize(
+    ("design", "sdc", "edited", "old", "new", "listed", "said"),
+    [
+        # The SDC alone changes: the group moves to g's copy, or to none.
+        ("gdom.sv", "unsafe.sdc", "c.sdc", "u/div", "g.u/div", ["a_q@top.u"], []),
+        ("gdom.sv", "scope.sdc", "c.sdc", "g.u/div", "u/div", ["a_q@top.g.u@top.u"], []),
+        # The design alone changes: the block, the register or the instance
+        # the object names is renamed.
+        (
+            "gdom.sv",
+            "scope.sdc",
+            "gdom.sv",
+            "begin : g",
+            "begin : h",
+            ["a_q@top.h.u@top.u"],
+            ["g.u/div"],
+        ),
+        ("gen.sv", "register.sdc", "gen.sv", "div", "dv", ["a_q@top.p1@top.p2"], ["p1/div_reg/Q"]),
+        ("gen.sv", "register.sdc", "gen.sv", "gleaf p1", "gleaf p3", None, ["p1/div_reg/Q"]),
+        ("gdom.sv", "scope.sdc", "gdom.sv", _U, f"{_U} // touched", ["a_q@top.u"], []),
+    ],
+    ids=["sdc-to-g", "sdc-to-top", "block", "register", "instance", "unrelated"],
+)
+def test_incremental_matches_full_generated_source(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    sdc: str,
+    edited: str,
+    old: str,
+    new: str,
+    listed: list[str] | None,
+    said: list[str],
+) -> None:
+    """#413: update == build for a same-clock group whose -source object an
+    edit moves to another copy, or leaves with none."""
+    src = fixtures_dir / "sdc_generated_source"
+    shutil.copy(src / design, tmp_path / design)
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    f = tmp_path / edited
+    f.write_text(f.read_text().replace(old, new))
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    signature = _signature(_graph(tmp_path))
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert signature == _signature(_graph(tmp_path))
+    payload = json.loads(incremental or "{}")
+    ends = ["@".join([e["signal_name"], *e.get("instances", ())]) for e in payload["cdc_suspects"]]
+    assert sorted(ends) == (listed or ["a_q@top.p2@top.p3"])
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #402: the create_clock CLOCKED_BY promotion of a bound clock object ------
 
 

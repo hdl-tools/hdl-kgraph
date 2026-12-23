@@ -131,6 +131,7 @@ Everything here is name-level and evidence-scored — no elaboration:
 from __future__ import annotations
 
 import fnmatch
+import functools
 import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
@@ -2432,6 +2433,19 @@ REGISTER_CASE_PINS = frozenset({"Q"})
 #: the same domain).
 REGISTER_CLOCK_PINS = frozenset({"Q", "QN"})
 
+#: The CONSTRAINS ``role`` of a generated clock's ``-source`` object (#413).
+#: Pass 2 binds it like the clock's own objects (role ``clock_source``), but
+#: the clock is not defined there: only the readers of ``-source``
+#: (:class:`GeneratedObjects`) read these edges.
+MASTER_SOURCE_ROLE = "master_source"
+
+
+def is_own_object(attrs: Mapping[str, Any]) -> bool:
+    """Whether a CLOCK node's CONSTRAINS edge with *attrs* names a net the
+    clock is defined on, not one of its ``-source`` objects (#413)."""
+    return attrs.get("role") != MASTER_SOURCE_ROLE
+
+
 #: The :func:`register_role` of a net-tying ``set_case_analysis`` object and
 #: of a clock's own object (#403), and the register pins each may name. Both
 #: name a register by a pin, never by its ``get_cells`` cell (those commands
@@ -2452,7 +2466,8 @@ def register_role(kind: NodeKind, attrs: Mapping[str, Any], role: str) -> str | 
     a ``set_false_path`` object keeps its own *role* (#316,
     :data:`REGISTER_PINS`); a net-tying ``set_case_analysis`` object
     (:func:`ties_net`) and a clock's own object name the register's output
-    pin (#403, :data:`REGISTER_OUTPUT_ROLES`)."""
+    pin (#403, :data:`REGISTER_OUTPUT_ROLES`), and so does a generated
+    clock's ``-source`` object (#413)."""
     if kind is NodeKind.TIMING_CONSTRAINT and attrs.get("set_type") == "false_path":
         return role
     if kind is NodeKind.CLOCK:
@@ -2464,13 +2479,15 @@ def register_role(kind: NodeKind, attrs: Mapping[str, Any], role: str) -> str | 
 
 def register_object_hint(source: str, pattern: str) -> str:
     """The build-warning hint for a ``set_case_analysis`` (*source*
-    ``"set_case_analysis"``) or clock (``"sdc_clock"``) object *pattern*
-    that matches no net and reads as a synthesized register's cell or a pin
-    those commands do not read (#403, :data:`REGISTER_OUTPUT_ROLES`): name
-    its output pin. ``""`` for any other pattern."""
-    pins = REGISTER_OUTPUT_ROLES.get(
-        {"set_case_analysis": "case_analysis", "sdc_clock": "clock_source"}.get(source, "")
-    )
+    ``"set_case_analysis"``), clock (``"sdc_clock"``) or generated clock's
+    ``-source`` or same-clock (``"sdc_generated_clock"``,
+    ``"sdc_same_clock"``, #413) object *pattern* that matches no net and
+    reads as a synthesized register's cell or a pin those commands do not
+    read (#403, :data:`REGISTER_OUTPUT_ROLES`): name its output pin. ``""``
+    for any other pattern."""
+    role = "case_analysis" if source == "set_case_analysis" else "clock_source"
+    known = ("set_case_analysis", "sdc_clock", "sdc_same_clock", "sdc_generated_clock")
+    pins = REGISTER_OUTPUT_ROLES[role] if source in known else None
     if pins is None:
         return ""
     parts = split_sdc_path(pattern)
@@ -2486,13 +2503,22 @@ def register_object_hint(source: str, pattern: str) -> str:
         return ""
     out = f"{cell}/Q"
     clock = source == "sdc_clock"
+    generated = source in ("sdc_same_clock", "sdc_generated_clock")  # maybe a -source
     if not pin:
-        what = "a clock is defined on" if clock else "set_case_analysis takes"
+        what = "set_case_analysis takes"
+        if clock or generated:
+            what = "a clock is defined on" if clock else "a generated clock names"
         return f"; {what} pins and ports, not a cell: name the register's output pin {out!r}"
     if pin == "QN":
         return (
             "; 'QN' is the register's inverted output, whose constant is not carried"
             f" back to 'Q': name {out!r} with the opposite value"
+        )
+    if generated:
+        return (
+            f"; {pin!r} is an input pin of the register, which the graph does not hold:"
+            f" name the net feeding {pin!r}, or the register's output pin {out!r} for a"
+            f" clock the flop drives"
         )
     if clock:
         return (
@@ -3298,6 +3324,21 @@ class SdcObjects(_SdcChains):
                 seen |= held
         return {view.find(copy) for copy, _held in kept}
 
+    def unplaced_unit(self, obj: ClockObject) -> str:
+        """The unit declaring the net of the clock object *obj*, when *obj*
+        names several copies of it in one elaboration and so none of them
+        (:meth:`roots`): ``get_nets div``, or ``u/div`` with a ``u`` under
+        two instances. ``""`` for one that names a copy, or that no copy
+        matches (#413)."""
+        if self.roots(*obj, strict=True):
+            return ""
+        if not self.decided(*obj.via) and any(ELEM_SEP in inst for inst in obj.via):
+            return ""  # elements the analysis does not split
+        path = list(obj.via) or object_path(obj.query, obj.pattern)
+        if not self._kept(obj.net, path, bool(obj.via)):
+            return ""
+        return self._lookup()[1].unit_of_instance(obj.net)
+
     def element_exact(self, target: str, via: tuple[str, ...]) -> bool:
         """Whether a register name bound through the instance chain *via*
         with keyed elements (#350, #349) names its element's flops exactly:
@@ -3388,17 +3429,20 @@ class SdcObjects(_SdcChains):
 
 
 def black_box_objects(
-    clocks: Iterable[tuple[str, Mapping[str, Any]]], black_box: BlackBoxLookup
+    clocks: Iterable[tuple[str, Mapping[str, Any]]],
+    black_box: BlackBoxLookup,
+    key: str = "objects",
 ) -> list[tuple[str, str, BlackBoxNet]]:
     """``(clock id, pattern, net)`` of each SDC clock object, from each
     ``(CLOCK id, attrs)``, that names a black-box cell's pin (#271,
     :class:`BlackBoxNets`): pass 2 resolves none of them (the pin declares
-    no net), so they carry no CONSTRAINS edge. One that names only some
-    copies of its net (:attr:`BlackBoxNet.part`) names nothing. Shared by
-    both builders."""
+    no net), so they carry no CONSTRAINS edge. *key* is the attr naming the
+    objects: the clock's own, or ``"sources"`` for the ``-source`` ones of
+    a generated clock (#413). One that names only some copies of its net
+    (:attr:`BlackBoxNet.part`) names nothing. Shared by both builders."""
     out: set[tuple[str, str, BlackBoxNet]] = set()
     for clock_id, attrs in clocks:
-        for pattern in map(str, attrs.get("objects") or ()):
+        for pattern in map(str, attrs.get(key) or ()):
             if has_object_path(pattern):
                 out.update((clock_id, pattern, box) for box in black_box(pattern) if not box.part)
     return sorted(out)
@@ -3474,6 +3518,17 @@ def graph_black_box_objects(
     return black_box_objects(clocks, black_box or graph_black_box_nets(g))
 
 
+def reads_sources(attrs: Mapping[str, Any], included: Callable[[], bool]) -> bool:
+    """Whether the ``-source`` objects of the CLOCK with *attrs* are read
+    (#413): the clock is its source's own clock (:func:`is_sdc_same_clock`),
+    or its source names its master (no ``-master_clock``) and some
+    constraint asks for generated clocks (*included*, #311). Only then may
+    they expand a module per instance (:func:`graph_sdc_paths`)."""
+    if not attrs.get("generated") or not attrs.get("sources"):
+        return False
+    return is_sdc_same_clock(attrs) or (not attrs.get("master_clock") and included())
+
+
 def _clock_net_roots(
     g: nx.MultiDiGraph, objects: SdcObjects, black_box: BlackBoxNets | None = None
 ) -> dict[str, set[str]]:
@@ -3489,8 +3544,8 @@ def _clock_net_roots(
     for clock_id, target, data in _edges(g, EdgeKind.CONSTRAINS):
         if g.nodes[clock_id]["kind"] is not NodeKind.CLOCK:
             continue
-        if g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL):
-            attrs = data["attrs"]
+        attrs = data["attrs"]
+        if g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL) and is_own_object(attrs):
             roots[clock_id] |= objects.roots(
                 target,
                 str(attrs.get("query", "")),
@@ -3508,12 +3563,14 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
     ``set_false_path`` endpoint and net-tying ``set_case_analysis`` (#296)
     objects with an instance path, black-box pins (#271, #282) and
     ``set_false_path`` instance objects (#329) included; ``None`` when
-    there are none. The objects of an SDC command whose guard
-    fails (*inactive*, #283; decided here with no configured top when not
+    there are none. A generated clock's ``-source`` objects count where
+    they are read (:func:`reads_sources`, #413). The objects of an SDC
+    command whose guard fails (*inactive*, #283; decided here with no configured top when not
     given) are not read, so they expand nothing (#296)."""
     if inactive is None:
         inactive = graph_sdc_inactive(g)
     g = sdc_active(g, inactive)
+    included = functools.cache(lambda: graph_includes_generated(g, inactive))
     objects: list[tuple[str, str, str]] = []
     elements: list[ElementSelect] = []
     chains: list[tuple[str, str, tuple[str, ...]]] = []
@@ -3531,7 +3588,7 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
             continue
         if kind not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
-        if expands_for(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
+        if expands_for(g.nodes[src]["kind"], g.nodes[src]["attrs"], attrs.get("role"), included):
             elements += via_elements(attrs)  # #349, #387
             pattern = register_via_pattern(
                 str(attrs.get("pattern", "")),
@@ -3547,6 +3604,15 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
     named, parts, ids = box_sdc_paths(
         [
             *graph_black_box_objects(g, black_box),
+            *black_box_objects(
+                [
+                    (node, data["attrs"])
+                    for node, data in g.nodes(data=True)
+                    if data["kind"] is NodeKind.CLOCK and reads_sources(data["attrs"], included)
+                ],
+                black_box,
+                "sources",
+            ),
             *graph_black_box_constraint_objects(g, black_box),
         ]
     )
@@ -3573,12 +3639,19 @@ def is_false_path(kind: NodeKind, attrs: Mapping[str, Any]) -> bool:
     return kind is NodeKind.TIMING_CONSTRAINT and attrs.get("set_type") == "false_path"
 
 
-def expands_for(kind: NodeKind, attrs: Mapping[str, Any]) -> bool:
+def expands_for(
+    kind: NodeKind,
+    attrs: Mapping[str, Any],
+    role: object = None,
+    included: Callable[[], bool] = lambda: False,
+) -> bool:
     """True for the SDC nodes whose objects can expand a module per instance
     (:class:`SdcPaths`): a clock (#279), a ``set_false_path`` (#279) and a
-    ``set_case_analysis`` that ties a net (#296). Shared by both builders."""
+    ``set_case_analysis`` that ties a net (#296). A generated clock's
+    ``-source`` object (*role*) does when it is read (:func:`reads_sources`
+    with *included*, #413). Shared by both builders."""
     if kind is NodeKind.CLOCK:
-        return True
+        return role != MASTER_SOURCE_ROLE or reads_sources(attrs, included)
     if kind is not NodeKind.TIMING_CONSTRAINT:
         return False
     return attrs.get("set_type") == "false_path" or ties_net(attrs)
@@ -3621,11 +3694,27 @@ def cell_id_chain(
     return id_chain(step_id(target), INSTANCE_QUERY, (*via, target))
 
 
-#: One object a non-virtual SDC clock is defined on, for the #223
-#: promotion (:func:`sdc_backed_clocks`): ``(net, query, pattern, via)``,
-#: *via* the instance chain pass 2 bound it through (:func:`register_via`,
-#: keyed elements, #402); empty for an object read by name.
-ClockObject = tuple[str, str, str, tuple[str, ...]]
+class ClockObject(NamedTuple):
+    """One net an SDC clock's object names, as pass 2 bound it (a
+    CONSTRAINS edge) or its black-box pin is read (#271): the arguments of
+    :meth:`SdcObjects.roots`. A net a non-virtual clock is defined on, for
+    the #223 promotion (:func:`sdc_backed_clocks`), or one a generated
+    clock's own or ``-source`` object names (:class:`GeneratedObjects`,
+    #413)."""
+
+    net: str
+    query: str
+    pattern: str
+    #: The instance chain it was bound through (:func:`register_via`, keyed
+    #: elements, #402); empty for an object read by name.
+    via: tuple[str, ...] = ()
+
+
+def clock_object(net: str, attrs: Mapping[str, Any]) -> ClockObject:
+    """The :class:`ClockObject` of a CONSTRAINS edge to *net* with *attrs*."""
+    return ClockObject(
+        net, str(attrs.get("query", "")), str(attrs.get("pattern", "")), register_via(attrs)
+    )
 
 
 def _clock_objects(g: nx.MultiDiGraph) -> tuple[list[ClockObject], list[ElementSelect]]:
@@ -3638,14 +3727,15 @@ def _clock_objects(g: nx.MultiDiGraph) -> tuple[list[ClockObject], list[ElementS
     for clock_id, target, d in _edges(g, EdgeKind.CONSTRAINS):
         if g.nodes[clock_id]["kind"] is not NodeKind.CLOCK:
             continue
+        attrs = d["attrs"]
         if g.nodes[target]["kind"] not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
-        attrs = d["attrs"]
-        query, pattern = str(attrs.get("query", "")), str(attrs.get("pattern", ""))
-        objects.add((target, query, pattern, register_via(attrs)))
+        if not is_own_object(attrs):
+            continue
+        objects.add(clock_object(target, attrs))
         elements += via_elements(attrs)
     for _clock, pattern, box in graph_black_box_objects(g):
-        objects.add((box.net, box.query, pattern, box.via))
+        objects.add(ClockObject(box.net, box.query, pattern, box.via))
         elements += box.elements
     return sorted(objects), elements
 
@@ -3797,7 +3887,7 @@ def clock_object_split(
         if not via and not object_path(query, pattern):
             plain.add(target)
             continue
-        named.append((target, query, pattern, via))
+        named.append(ClockObject(target, query, pattern, via))
         paths.append((target, query, register_via_pattern(pattern, via, name_of, query)))
         chains += id_chain(target, query, via)
     return sorted(plain), sdc_paths(paths, name_of, elements, chains), named
@@ -5313,7 +5403,7 @@ def _declared_safe_crossings(
     objects = SdcObjects(view, lambda: GraphHierarchy(g), lambda n: str(g.nodes[n]["name"]))
     black_box = graph_black_box_nets(g)
     clock_roots = _clock_net_roots(g, objects, black_box)
-    generated = _graph_generated(g, view, clock_roots, sources, inactive)
+    generated = _graph_generated(g, objects, clock_roots, sources, inactive)
     name_roots: dict[str, set[str]] = defaultdict(set)
     for clock_id, nets in clock_roots.items():
         name_roots[g.nodes[clock_id]["name"]] |= nets
@@ -5448,12 +5538,13 @@ def instance_objects(
 
 def _graph_generated(
     g: nx.MultiDiGraph,
-    view: AliasView,
+    objects: SdcObjects,
     clock_roots: Mapping[str, set[str]],
     sources: GeneratedSources | None,
     inactive: SdcInactive = NO_INACTIVE,
 ) -> GeneratedClocks:
-    """The :class:`GeneratedClocks` of the active SDC *g* in *view* (#311);
+    """The :class:`GeneratedClocks` of the active SDC *g* in the view of
+    *objects* (#311);
     :data:`NO_GENERATED` when no constraint that is read names
     ``-include_generated_clocks`` (:func:`graph_includes_generated`).
     *sources* default to those resolved with no configured top."""
@@ -5466,8 +5557,7 @@ def _graph_generated(
     ]
     if sources is None:
         sources = graph_generated_sources(g, inactive=inactive)
-    name_of: Callable[[str], str] = lambda n: str(g.nodes[n]["name"])  # noqa: E731
-    return generated_clocks(rows, clock_roots, generated_source_roots(sources, view, name_of))
+    return generated_clocks(rows, clock_roots, generated_source_roots(sources, objects))
 
 
 def graph_includes_generated(g: nx.MultiDiGraph, inactive: SdcInactive = NO_INACTIVE) -> bool:
@@ -5480,6 +5570,34 @@ def graph_includes_generated(g: nx.MultiDiGraph, inactive: SdcInactive = NO_INAC
     )
 
 
+def graph_generated_objects(
+    g: nx.MultiDiGraph, black_box: BlackBoxNets | None = None
+) -> GeneratedObjects:
+    """:func:`generated_objects` over a materialised graph (its active SDC)."""
+    clocks = [
+        (node, data["attrs"])
+        for node, data in g.nodes(data=True)
+        if data["kind"] is NodeKind.CLOCK and data["attrs"].get("generated")
+    ]
+    if not clocks:
+        return GeneratedObjects()
+    return generated_objects(
+        clocks,
+        (
+            (
+                clock,
+                str(d["attrs"].get("role", "")),
+                clock_object(target, d["attrs"]),
+                g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL),
+            )
+            for clock, _attrs in clocks
+            for _s, target, d in g.out_edges(clock, data=True)
+            if d["kind"] is EdgeKind.CONSTRAINS
+        ),
+        black_box or graph_black_box_nets(g),
+    )
+
+
 def graph_generated_sources(
     g: nx.MultiDiGraph, tops: Iterable[str] = (), inactive: SdcInactive = NO_INACTIVE
 ) -> GeneratedSources:
@@ -5489,16 +5607,10 @@ def graph_generated_sources(
     if not graph_includes_generated(g, inactive):
         return {}
     return generated_source_nets(
-        (
-            (node, data["attrs"])
-            for node, data in g.nodes(data=True)
-            if data["kind"] is NodeKind.CLOCK
-        ),
-        graph_nets_named(g),
+        graph_generated_objects(g),
         lambda: GraphHierarchy(g),
         lambda n: str(g.nodes[n]["name"]),
         tops,
-        graph_black_box_nets(g),
     )
 
 
@@ -5514,7 +5626,7 @@ def graph_generated_misses(
     if not graph_includes_generated(g, inactive):
         return []
     objects = SdcObjects(view, lambda: GraphHierarchy(g), lambda n: str(g.nodes[n]["name"]))
-    gen = _graph_generated(g, view, _clock_net_roots(g, objects), sources, inactive)
+    gen = _graph_generated(g, objects, _clock_net_roots(g, objects), sources, inactive)
     return generated_misses(
         gen,
         lambda n: (
@@ -5522,6 +5634,7 @@ def graph_generated_misses(
             str(g.nodes[n].get("file") or ""),
             int(g.nodes[n]["line_span"][0]),
         ),
+        lambda n: unplaced_sources(g.nodes[n]["attrs"], sources.get(n, ()), objects),
     )
 
 
@@ -5860,6 +5973,7 @@ def graph_clock_object_refs(g: nx.MultiDiGraph) -> list[ClockObjectRef]:
         for clock, target, d in _edges(g, EdgeKind.CONSTRAINS)
         if g.nodes[clock]["kind"] is NodeKind.CLOCK
         and g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL)
+        and is_own_object(d["attrs"])
     )
 
 
@@ -5931,6 +6045,7 @@ def graph_clock_port_refs(g: nx.MultiDiGraph) -> list[PortRef]:
         if (
             node["kind"] is NodeKind.CLOCK
             and attrs.get("query") == "ports"
+            and is_own_object(attrs)
             and g.nodes[port]["kind"] is NodeKind.PORT
         ):
             decl = (
@@ -6698,6 +6813,18 @@ def flat_ambiguous_readings(
     return out
 
 
+def add_flattened(row: dict[str, Any], found: FlatReadings) -> None:
+    """Add the *found* readings of an ambiguous flattened object to its
+    ``unmatched_names`` entry *row* (#372, #392)."""
+    if not found.paths:
+        return
+    row["flattened"] = found.paths[:MAX_FLAT_LISTED]
+    if len(found.paths) > MAX_FLAT_LISTED:
+        row["flattened_count"] = len(found.paths)
+    if not found.instance:  # a net, pin or register's paths (#396)
+        row["flattened_instance"] = False
+
+
 def unmatched_names(
     static: Iterable[str],
     decls: Iterable[CaseDecl],
@@ -6750,8 +6877,9 @@ def unmatched_names(
     when a flattened ``get_cells`` name read as several instance paths
     (*flat_ambiguous*, #372), or a ``get_nets`` / ``get_pins`` / register
     object as several paths below them (#392), then ``flattened_instance:
-    false`` for those (#396); a ``set_case_analysis`` and a ``sdc_clock``
-    entry carry ``flattened`` the same way (#392). Each
+    false`` for those (#396); a ``set_case_analysis``, a ``sdc_clock``
+    (#392) and a ``sdc_same_clock`` entry (#413) carry ``flattened`` the
+    same way. Each
     object an SDC guard needs that does not exist (*guard_misses*,
     :attr:`SdcInactive.misses`, #283) is a ``sdc_guard`` entry with its
     ``query`` (``ports`` / ``cells``) and the ``file`` / ``line`` of the
@@ -6810,13 +6938,8 @@ def unmatched_names(
 
     def flat(row: dict[str, Any], pattern: str, file: str, line: int) -> None:
         found = flat_map.get((pattern, file, line))
-        if found and found.paths:
-            readings = found.paths
-            row["flattened"] = readings[:MAX_FLAT_LISTED]
-            if len(readings) > MAX_FLAT_LISTED:
-                row["flattened_count"] = len(readings)
-            if not found.instance:  # a net, pin or register's paths (#396)
-                row["flattened_instance"] = False
+        if found:
+            add_flattened(row, found)
 
     for i, text in enumerate(static):
         key = (CONFIG_STATIC_ID.format(i), static_pattern(text))
@@ -6837,7 +6960,9 @@ def unmatched_names(
         if i < len(groups):
             add("same_clock", text, units, group=groups[i])
         else:
-            add("sdc_same_clock", text, units, group=sdc_groups[i - len(groups)])
+            row = add("sdc_same_clock", text, units, group=sdc_groups[i - len(groups)])
+            for known in sorted(k for k in flat_map if k[0] == text)[:1]:  # #413
+                flat(row, *known)
     for decl in clock_misses:
         clock, pattern, file, line = decl
         row = add(
@@ -6880,7 +7005,7 @@ def unmatched_names(
         row["waived_count"] = count
     for objects, file, line in half_paths:
         add("sdc_half_false_path", objects, file=file, line=line)
-    for name, file, line, reason in generated:
+    for name, file, line, reason, _objects in generated:
         add("sdc_generated_clock", name, file=file, line=line, reason=reason)
     for name, file, line, role in port_directions:
         add("sdc_port_direction", name, file=file, line=line, role=role)
@@ -6903,8 +7028,11 @@ def unmatched_names(
 
 
 #: The ``unmatched_names`` sources whose object may name an instance array
-#: by a plain step (#427): a false-path, case-analysis or clock object.
-_ARRAY_HINT_SOURCES = frozenset({"set_false_path", "set_case_analysis", "sdc_clock"})
+#: by a plain step (#427): a false-path, case-analysis or clock object, or
+#: one of a same-clock generated clock (#413).
+_ARRAY_HINT_SOURCES = frozenset(
+    {"set_false_path", "set_case_analysis", "sdc_clock", "sdc_same_clock"}
+)
 
 #: One identifier step of an SDC path (#427).
 _PLAIN_STEP_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -7028,6 +7156,35 @@ def note_array_steps(rows: list[dict[str, Any]], names: Callable[[], IndexedName
             row["indexed"] = form
 
 
+def note_source_objects(
+    rows: list[dict[str, Any]],
+    generated: Iterable[GeneratedMiss],
+    readings: Mapping[tuple[str, str, int], FlatReadings],
+    names: Callable[[], IndexedNames],
+) -> None:
+    """Add to each ``sdc_generated_clock`` entry of *rows* the first of its
+    ``-source`` objects that names no net (*generated*) and that a hint
+    says how to name (#413): ``object``, then ``flattened`` (*readings*) and
+    ``indexed`` as for a clock's own object. Shared by both builders."""
+    objects = {(n, f, line): patterns for n, f, line, _reason, patterns in generated if patterns}
+    if not objects:
+        return
+    known: IndexedNames | None = None
+    for row in rows:
+        if row["source"] != "sdc_generated_clock":
+            continue
+        for pattern in objects.get((row["name"], row["file"], row["line"]), ()):
+            hint: dict[str, Any] = {}
+            if found := readings.get((pattern, row["file"], row["line"])):
+                add_flattened(hint, found)
+            known = known or names()
+            if form := indexed_form(pattern, known):
+                hint["indexed"] = form
+            if hint or register_object_hint("sdc_generated_clock", pattern):
+                row.update({"object": pattern, **hint})
+                break
+
+
 def add_indexed_names(
     out: IndexedNames, name: str, attrs: Mapping[str, Any], vhdl: bool = False
 ) -> None:
@@ -7140,8 +7297,9 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             else "matches no net"
         )
         hint = "; name one by its instance path" if units and source != "sdc_port" else ""
-        hint = hint or register_object_hint(source, name)  # #403
-        hint = hint or _array_hint(row)  # #427
+        if source != "sdc_generated_clock":  # its name is the clock's
+            hint = hint or register_object_hint(source, name)  # #403
+            hint = hint or _array_hint(row)  # #427
         if source == "static":
             lines.append(f"[cdc] static pattern {name!r} {miss}; it ties nothing{hint}")
         elif source == "same_clock":
@@ -7190,10 +7348,15 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         elif source == "sdc_generated_clock":
             where = f"{row.get('file')}:{row.get('line')}"
             why = GENERATED_REASONS.get(str(row.get("reason")), "its master is not known")
-            lines.append(
+            text = (
                 f"SDC generated clock {name!r} ({where}): {why}; "
                 "get_clocks -include_generated_clocks does not add it"
             )
+            if row.get("object"):  # a -source object with a hint (#413)
+                obj = str(row["object"])
+                why = register_object_hint(source, obj) or _array_hint(row)
+                text += f"; -source object {obj!r} matches no net{why}"
+            lines.append(text)
         elif source == "sdc_port_direction":
             where = f"{row.get('file')}:{row.get('line')}"
             role = str(row.get("role"))
@@ -8376,7 +8539,9 @@ def same_clock_groups(groups: Iterable[Iterable[str]]) -> SameClock:
 #: id, the instance names of the pattern's path)``; with a last ``True``, the
 #: path is the instance ids a black-box pin is told by (#416,
 #: :attr:`BlackBoxNet.via`).
-SameClockNet = tuple[str, tuple[str, ...]] | tuple[str, tuple[str, ...], bool]
+#: One an SDC generated clock's object names (#250) is a :class:`ClockObject`,
+#: read like the clock's own objects (#413).
+SameClockNet = tuple[str, tuple[str, ...]] | tuple[str, tuple[str, ...], bool] | ClockObject
 
 
 #: ``create_generated_clock`` attrs (the SDC pass 1, ``parser.tcl``) that
@@ -8422,32 +8587,77 @@ def sdc_same_clock_groups(clocks: Iterable[tuple[Mapping[str, Any], Iterable[str
     return same_clock_groups(groups)
 
 
-def graph_sdc_same_clock(g: nx.MultiDiGraph, black_box: BlackBoxNets | None = None) -> SameClock:
-    """:func:`sdc_same_clock_groups` over a materialised graph: a CLOCK
-    node's own objects are the patterns of its ``clock_source`` CONSTRAINS
-    edges, and those naming a black-box cell's pin (#271)."""
-    items: list[tuple[Mapping[str, Any], list[str]]] = []
-    pins: dict[str, set[str]] = defaultdict(set)
-    for clock_id, pattern, _net in graph_black_box_objects(g, black_box):
-        pins[clock_id].add(pattern)
-    for node, data in g.nodes(data=True):
-        if data["kind"] is not NodeKind.CLOCK or not is_sdc_same_clock(data["attrs"]):
-            continue
-        targets = sorted(
-            {
-                str(d["attrs"].get("pattern", ""))
-                for _s, _t, d in g.out_edges(node, data=True)
-                if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"].get("role") == "clock_source"
-            }
-            | pins.get(node, set())
-        )
-        items.append((data["attrs"], targets))
-    return sdc_same_clock_groups(items)
-
-
 def merge_sdc_same_clock(groups: SameClock, sdc: SameClock) -> SameClock:
     """The SDC-declared groups (#250) not already configured in *groups*."""
     return [group for group in sdc if group not in groups]
+
+
+@dataclass
+class SdcSameClock:
+    """The same-clock groups SDC generated clocks declare (#250), from
+    :func:`sdc_same_clock`."""
+
+    #: The groups not already configured, canonical.
+    groups: SameClock = field(default_factory=list)
+    #: Per group, the nets its objects name.
+    nets: list[list[SameClockNet]] = field(default_factory=list)
+    #: ``(group index, pattern)`` of each object that names no net copy.
+    misses: list[tuple[int, str]] = field(default_factory=list)
+    #: The units of those whose nets are only outside a top-level unit
+    #: (#269), or that name several copies of a net and so none (#413).
+    ambiguous: dict[tuple[int, str], list[str]] = field(default_factory=dict)
+
+
+def sdc_same_clock(
+    generated: GeneratedObjects,
+    configured: SameClock,
+    objects: SdcObjects,
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+) -> SdcSameClock:
+    """The groups the clocks of *generated* declare (#250,
+    :func:`sdc_same_clock_groups`) and are not in *configured*, with the
+    nets their objects name. The ``-source`` objects and the clock's own
+    are read alike (#413): as pass 2 bound them, a bare name only on a
+    top-level unit (:func:`placed_objects`), and only the net copy the path
+    names (:meth:`SdcObjects.roots`). An object that names no copy, or
+    cannot say which, adds nothing, so it merges nothing. Shared by both
+    builders."""
+    tops = list(tops)
+    own = {
+        clock: sorted(generated.own.get(clock, ()))
+        for clock, attrs in sorted(generated.attrs.items())
+        if is_sdc_same_clock(attrs)
+    }
+    group_of = {
+        clock: groups[0]
+        for clock, patterns in own.items()
+        if (groups := sdc_same_clock_groups([(generated.attrs[clock], patterns)]))
+    }
+    out = SdcSameClock(merge_sdc_same_clock(configured, same_clock_groups(group_of.values())))
+    for i, group in enumerate(out.groups):
+        nets: set[ClockObject] = set()
+        named: set[str] = set()
+        units: dict[str, set[str]] = defaultdict(set)
+        for (clock, _source, pattern), found in sorted(generated.nets.items()):
+            if group_of.get(clock) != group:
+                continue
+            held: dict[tuple[str, str], list[str]] = {}
+            for obj in placed_objects(found, hierarchy, name_of, tops, ambiguous=held):
+                if objects.roots(*obj, strict=True):
+                    nets.add(obj)
+                    named.add(pattern.strip())
+                elif unit := objects.unplaced_unit(obj):
+                    units[pattern.strip()].add(name_of(unit))
+            units[pattern.strip()].update(*held.values())
+        out.nets.append(list(sorted(nets)))
+        for pattern in group:
+            if pattern not in named:
+                out.misses.append((i, pattern))
+                if units.get(pattern):
+                    out.ambiguous[(i, pattern)] = sorted(units[pattern])
+    return out
 
 
 def same_clock_nets(
@@ -8515,7 +8725,9 @@ def same_clock_nets(
     return out
 
 
-def same_clock_roots(view: AliasView, net: SameClockNet, name_of: Callable[[str], str]) -> set[str]:
+def same_clock_roots(
+    view: AliasView, net: SameClockNet, name_of: Callable[[str], str], objects: SdcObjects
+) -> set[str]:
     """The alias roots in *view* of the per-instance copies (#180) of a
     ``[cdc] same_clock`` net (#248) that its pattern's path names: a copy
     whose instance path does not end like the pattern's path (instance
@@ -8523,7 +8735,11 @@ def same_clock_roots(view: AliasView, net: SameClockNet, name_of: Callable[[str]
     instance of the module (``u_cpu_pll_sub`` for ``u_pll_sub/core_clk``).
     A path of instance ids (#416) is compared by id; where it names some
     elements of an array or loop the analysis does not split, it names no
-    copy (as :meth:`SdcObjects.roots` with *strict*)."""
+    copy (as :meth:`SdcObjects.roots` with *strict*). An SDC generated
+    clock's object (:class:`ClockObject`, #413) is read by *objects*, those
+    of *view*."""
+    if isinstance(net, ClockObject):
+        return objects.roots(*net, strict=True)
     node, path = net[:2]
     by_id = len(net) > 2
     part = by_id and any(ELEM_SEP in inst for inst in path)
@@ -8552,9 +8768,9 @@ def same_clock_roots(view: AliasView, net: SameClockNet, name_of: Callable[[str]
 
 
 #: The ``create_generated_clock`` source nets of each generated clock
-#: (#311): CLOCK id -> the nets its ``-source`` objects resolve to
-#: (:func:`same_clock_nets`), each with its pattern's instance path.
-GeneratedSources = dict[str, list[SameClockNet]]
+#: (#311): CLOCK id -> the nets its ``-source`` objects name
+#: (:func:`generated_source_nets`).
+GeneratedSources = dict[str, list[ClockObject]]
 
 #: Why a generated clock's master is not known (#311), by ``reason``: its
 #: ``-source`` objects carry no clock (or it has none), its
@@ -8567,8 +8783,9 @@ GENERATED_REASONS = {
 }
 
 #: One generated clock whose master is not known (#311): ``(name, file,
-#: line, reason)`` (:data:`GENERATED_REASONS`).
-GeneratedMiss = tuple[str, str, int, str]
+#: line, reason, the -source patterns that name no net)``
+#: (:data:`GENERATED_REASONS`, :func:`unplaced_sources`).
+GeneratedMiss = tuple[str, str, int, str, tuple[str, ...]]
 
 
 def includes_generated(
@@ -8602,36 +8819,98 @@ def false_path_generated(attrs: Mapping[str, Any]) -> set[tuple[str, str]]:
     return {(str(r), str(p)) for r, p in attrs.get("include_generated_clocks") or ()}
 
 
-def generated_source_nets(
+@dataclass
+class GeneratedObjects:
+    """The objects of the generated clocks of an SDC (#413), as pass 2 bound
+    them: a register's output pin, a flattened or Quartus name, an array
+    element or a generate scope resolves for a ``-source`` object as for a
+    clock's own. Built by :func:`generated_objects`."""
+
+    #: CLOCK id -> its attrs.
+    attrs: dict[str, Mapping[str, Any]] = field(default_factory=dict)
+    #: CLOCK id -> the patterns of its own objects that matched something.
+    own: dict[str, set[str]] = field(default_factory=dict)
+    #: ``(CLOCK id, whether the object is a -source, pattern)`` -> its nets.
+    nets: dict[tuple[str, bool, str], set[ClockObject]] = field(default_factory=dict)
+
+
+def generated_objects(
     clocks: Iterable[tuple[str, Mapping[str, Any]]],
-    nets_named: Callable[[str, bool], Iterable[str]],
+    edges: Iterable[tuple[str, str, ClockObject, bool]],
+    black_box: BlackBoxLookup,
+) -> GeneratedObjects:
+    """The :class:`GeneratedObjects` of the generated clocks *clocks* ``(id,
+    attrs)`` (#413), from their CONSTRAINS *edges* ``(id, role, object,
+    whether it is a PORT/SIGNAL)`` and the pins of black-box cells their
+    objects name (#271). Shared by both builders."""
+    out = GeneratedObjects(attrs=dict(clocks))
+    for clock, role, obj, is_net in edges:
+        source = role == MASTER_SOURCE_ROLE
+        if not source:
+            out.own.setdefault(clock, set()).add(obj.pattern)
+        if is_net:
+            out.nets.setdefault((clock, source, obj.pattern), set()).add(obj)
+    for key in ("objects", "sources"):
+        source = key == "sources"
+        for clock, pattern, box in black_box_objects(out.attrs.items(), black_box, key):
+            if not source:
+                out.own.setdefault(clock, set()).add(pattern)
+            out.nets.setdefault((clock, source, pattern), set()).add(
+                ClockObject(box.net, box.query, pattern, box.via)
+            )
+    return out
+
+
+def placed_objects(
+    found: Iterable[ClockObject],
     hierarchy: Callable[[], Hierarchy],
     name_of: Callable[[str], str],
     tops: Iterable[str] = (),
-    black_box: BlackBoxLookup | None = None,
-) -> GeneratedSources:
-    """The source nets of each generated clock of *clocks* ``(id, attrs)``
-    (#311), resolved like an SDC clock object (:func:`clock_object_misses`):
-    the leaf by name or glob, a hierarchical path from the leaf up, an
-    ambiguous bare name only on a top-level unit, a black-box pin through
-    *black_box*. Shared by both builders."""
-    gens = sorted(
-        (cid, [str(p) for p in attrs.get("sources") or ()])
-        for cid, attrs in clocks
-        if attrs.get("generated") and attrs.get("sources")
-    )
-    if not gens:
-        return {}
-    nets = same_clock_nets(
-        [pats for _c, pats in gens],
-        nets_named,
+    roots: bool = False,
+    ambiguous: dict[tuple[str, str], list[str]] | None = None,
+) -> list[ClockObject]:
+    """The nets of *found*, those pass 2 bound one generated-clock object to
+    (#413), that the object may name (:func:`case_analysis_ties`): pass 2
+    resolves a bare name on every unit that declares it, and it names the
+    top-level one's net. Which copy of a net a path names is read per view
+    (:meth:`SdcObjects.roots`). Shared by both builders."""
+    found = sorted(found)
+    hits = case_analysis_ties(
+        [("", o.query, o.pattern, o.net, "", o.via) for o in found],
         hierarchy,
         name_of,
-        list(tops),
-        black_box=black_box,
-        roots=True,
+        tops,
+        ambiguous=ambiguous,
+        roots=roots,
     )
-    return {cid: found for (cid, _p), found in zip(gens, nets, strict=True) if found}
+    return [o for o in found if o.net in hits]
+
+
+def generated_source_nets(
+    generated: GeneratedObjects,
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+) -> GeneratedSources:
+    """The source nets of each clock of *generated* (#311), read like the
+    clock's own objects (#413): as pass 2 bound them, an ambiguous bare name
+    only on a top-level unit. Shared by both builders."""
+    tops = list(tops)
+    out: GeneratedSources = {}
+    for (clock, source, _pattern), found in sorted(generated.nets.items()):
+        if source and (nets := placed_objects(found, hierarchy, name_of, tops, roots=True)):
+            out.setdefault(clock, []).extend(nets)
+    return out
+
+
+def unplaced_sources(
+    attrs: Mapping[str, Any], nets: Iterable[ClockObject], objects: SdcObjects
+) -> tuple[str, ...]:
+    """The ``-source`` patterns of the generated clock with *attrs* that
+    name no net copy (#413); *nets* are its source nets
+    (:func:`generated_source_nets`)."""
+    placed = {o.pattern for o in nets if objects.roots(*o, strict=True)}
+    return tuple(p for p in map(str, attrs.get("sources") or ()) if p not in placed)
 
 
 @dataclass(frozen=True)
@@ -8742,29 +9021,36 @@ def generated_clocks(
     )
 
 
-def generated_source_roots(
-    sources: GeneratedSources, view: AliasView, name_of: Callable[[str], str]
-) -> dict[str, set[str]]:
-    """The alias roots in *view* of each generated clock's source nets (#311)."""
+def generated_source_roots(sources: GeneratedSources, objects: SdcObjects) -> dict[str, set[str]]:
+    """The alias roots, in the view of *objects*, of the net copies each
+    generated clock's ``-source`` objects name (#311, #413)."""
     return {
-        cid: set().union(*(same_clock_roots(view, net, name_of) for net in nets))
+        cid: set().union(*(objects.roots(*net, strict=True) for net in nets))
         for cid, nets in sources.items()
     }
 
 
 def generated_misses(
-    gen: GeneratedClocks, decl_of: Callable[[str], tuple[str, str, int]]
+    gen: GeneratedClocks,
+    decl_of: Callable[[str], tuple[str, str, int]],
+    unplaced: Callable[[str], tuple[str, ...]],
 ) -> list[GeneratedMiss]:
     """The :data:`GeneratedMiss` of each generated clock of *gen* whose
     master is not known (#311); *decl_of* gives a clock id's ``(name, file,
-    line)``."""
-    return sorted({(*decl_of(cid), reason) for cid, reason in gen.unresolved})
+    line)``, *unplaced* its :func:`unplaced_sources`."""
+    return sorted(
+        {
+            (*decl_of(cid), reason, unplaced(cid) if reason == "source" else ())
+            for cid, reason in gen.unresolved
+        }
+    )
 
 
 def same_clock_classes(
     group_nets: Iterable[Iterable[SameClockNet]],
     view: AliasView,
     name_of: Callable[[str], str],
+    objects: SdcObjects,
 ) -> tuple[dict[str, str], list[set[str]]]:
     """``(root -> class, roots per group)`` of the ``[cdc] same_clock``
     groups (#248) in *view*: the alias roots of a group's nets
@@ -8776,7 +9062,7 @@ def same_clock_classes(
     for nets in group_nets:
         roots: set[str] = set()
         for net in nets:
-            roots |= same_clock_roots(view, net, name_of)
+            roots |= same_clock_roots(view, net, name_of, objects)
         per_group.append(roots)
         ordered = sorted(roots)
         for root in ordered[1:]:
@@ -8844,14 +9130,36 @@ def apply_same_clock(
     group_nets: list[list[SameClockNet]],
     view: AliasView,
     name_of: Callable[[str], str],
+    objects: SdcObjects,
 ) -> dict[str, str]:
     """Record the ``[cdc] same_clock`` groups' nets and matched domain roots
     in *index* (#248); the root -> class map for :func:`one_clock`."""
-    classes, per_group = same_clock_classes(group_nets, view, name_of)
+    classes, per_group = same_clock_classes(group_nets, view, name_of, objects)
     domains = domain_roots(index)
     index.same_clock_nets = [list(nets) for nets in group_nets]
     index.same_clock_roots = [sorted(roots & domains) for roots in per_group]
     return classes
+
+
+def add_sdc_same_clock(
+    index: CdcIndex,
+    configured: list[list[SameClockNet]],
+    declared: SdcSameClock,
+    view: AliasView,
+    name_of: Callable[[str], str],
+    objects: SdcObjects,
+    misses: list[tuple[int, str]],
+    ambiguous: dict[tuple[int, str], list[str]],
+) -> dict[str, str]:
+    """:func:`apply_same_clock` of the *configured* groups' nets, then the
+    ones SDC declares (*declared*, #250), whose misses are added to *misses*
+    and *ambiguous* under their index past the configured groups. Shared by
+    both builders."""
+    n = len(configured)
+    misses += [(n + i, pattern) for i, pattern in declared.misses]
+    ambiguous.update({(n + i, p): units for (i, p), units in declared.ambiguous.items()})
+    nets = [*configured, *declared.nets]
+    return apply_same_clock(index, nets, view, name_of, objects) if nets else {}
 
 
 def cdc_suspects(
@@ -8884,7 +9192,7 @@ def cdc_report(
     one group is not returned, unless declared safe; it is kept in
     :attr:`CdcIndex.same_clock` after the classification, so every other
     crossing reads exactly as without the declaration. A generated clock SDC
-    declares its source's own clock (#250, :func:`graph_sdc_same_clock`) is
+    declares its source's own clock (#250, :func:`sdc_same_clock`) is
     one more group (:attr:`CdcIndex.sdc_same_clock`). *async_groups* is the
     ``[cdc] async_groups`` mode (#276, :func:`sdc_verdict`): by default an
     unsynchronized crossing between clocks SDC declares asynchronous is
@@ -8913,7 +9221,6 @@ def cdc_report(
     )
     safe = _declared_safe_crossings(g, view, inactive, sources=sources, uncovered=half_ids, top=top)
     black_box = graph_black_box_nets(g)
-    sdc_groups = merge_sdc_same_clock(groups, graph_sdc_same_clock(sdc, black_box))
 
     def process_edges(kind: EdgeKind) -> list[tuple[str, str, float]]:
         return [
@@ -8975,27 +9282,33 @@ def cdc_report(
     syncs, unsyncs = synchronizers.classify_with_reasons(index, crossings, facts, base_id)
     branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     sites = CrossingSites(view, qual_of, name_of, tops)
-    index.sdc_same_clock = sdc_groups
+    declared = sdc_same_clock(
+        graph_generated_objects(sdc, black_box),
+        groups,
+        objects,
+        lambda: GraphHierarchy(g),
+        name_of,
+        tops,
+    )
+    sdc_groups = index.sdc_same_clock = declared.groups
     misses: list[tuple[int, str]] = []
     group_ambiguous: dict[tuple[int, str], list[str]] = {}
-    classes = (
-        apply_same_clock(
-            index,
-            same_clock_nets(
-                [*groups, *sdc_groups],
-                graph_nets_named(g),
-                lambda: GraphHierarchy(g),
-                name_of,
-                tops,
-                misses,
-                black_box,
-                group_ambiguous,
-            ),
-            view,
+    configured = (
+        same_clock_nets(
+            groups,
+            graph_nets_named(g),
+            lambda: GraphHierarchy(g),
             name_of,
+            tops,
+            misses,
+            black_box,
+            group_ambiguous,
         )
-        if groups or sdc_groups
-        else {}
+        if groups
+        else []
+    )
+    classes = add_sdc_same_clock(
+        index, configured, declared, view, name_of, objects, misses, group_ambiguous
     )
     clock_ambiguous: dict[ClockDecl, list[str]] = {}
     clock_misses = clock_object_misses(
@@ -9124,6 +9437,8 @@ def cdc_report(
             )
         )
     path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())
+    generated_miss = graph_generated_misses(sdc, view, sources, inactive)
+    readings = flat_ambiguous_readings([*constraints, *graph_clock_rows(sdc)])
     index.unmatched = unmatched_names(
         static,
         case_decls_,
@@ -9141,15 +9456,18 @@ def cdc_report(
         inactive.misses,
         port_waivers(mixed, objects, sub_waived),
         half_false_path_notes(constraints, safe.paths.settle(half_ids)),
-        graph_generated_misses(sdc, view, sources, inactive),
+        generated_miss,
         port_direction_notes(constraints, safe.paths.misdirected),
         port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
-        flat_ambiguous_readings([*constraints, *graph_clock_rows(sdc)]),
+        readings,
         pin_direction_notes(
             constraints, safe.paths.hier_pins, index, name_of, crossings, view, resets
         ),
     )
     note_array_steps(index.unmatched, lambda: graph_instance_arrays(g))  # #427
+    note_source_objects(
+        index.unmatched, generated_miss, readings, lambda: graph_instance_arrays(g)
+    )  # #413
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)
     ordered = sorted(

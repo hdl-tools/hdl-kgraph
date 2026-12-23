@@ -797,6 +797,7 @@ def graph_rdc_keys(
         tops_of=tops_of,
         static_nets=static_nets or (),
         same_clock_nets=same_clock_nets or [],
+        sdc_objects=clocks.SdcObjects(view, lambda: clocks.GraphHierarchy(g), name_of),
         async_groups=async_groups,
         undecided=undecided,
     )
@@ -818,6 +819,7 @@ def finish_rdc(
     static_nets: Iterable[str] | Mapping[str, str] = (),
     names_prefetch: Callable[[list[RdcCrossing]], None] = lambda _c: None,
     same_clock_nets: list[list[clocks.SameClockNet]] | None = None,
+    sdc_objects: clocks.SdcObjects | None = None,
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
     undecided: set[str] | None = None,
 ) -> dict[str, Any]:
@@ -832,7 +834,7 @@ def finish_rdc(
     (:func:`static_hidden`) among the rest. *names_prefetch* is told the
     crossings about to be labelled. Last, a crossing whose launch and reset
     domains are one ``[cdc] same_clock`` group (#248, *same_clock_nets*,
-    matched in *view*'s own roots) is dropped and counted in
+    matched in *view*'s own roots, an SDC object's by *sdc_objects*, #413) is dropped and counted in
     ``rdc_same_clock_suppressed_count`` (by real ids, as
     :func:`static_hidden`), present only when non-zero; the caller moves
     that key among the other ``same_clock`` keys."""
@@ -850,7 +852,8 @@ def finish_rdc(
         hidden = static_hidden(found, declared_safe(run(()), safe, async_groups, index)[0])
     same_hidden = 0
     if same_clock_nets:
-        classes, _per_group = clocks.same_clock_classes(same_clock_nets, view, name_of)
+        assert sdc_objects is not None
+        classes, _per_group = clocks.same_clock_classes(same_clock_nets, view, name_of, sdc_objects)
         kept = [c for c in found if not clocks.one_clock(classes, c.launch_root, c.domain_root)]
         same_hidden = static_hidden(kept, found)
         found = kept

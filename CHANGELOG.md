@@ -106,6 +106,32 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **The `-source` objects of a `create_generated_clock`, and both objects of
+  a same-clock one, are read like a clock's own objects (#413); a plain
+  `-source` path no longer hides the crossing of a cell in a generate
+  block.** The master chain of `get_clocks -include_generated_clocks`
+  (#311) and the same-clock groups (#250) compared the net's name and its
+  instance names only. With one `u` in the module and another in generate
+  block `g`, `create_generated_clock -source [get_nets u/div] -divide_by 1
+  [get_ports cg2]` also merged `g.u`'s `div` with `cg2` and hid its CDC and
+  RDC crossings, silently, as did an own object `u/div`; and `[get_pins
+  p1/div_reg/Q]`, `p1_div_reg/Q`, `{p1:div}`, `{u[1]/div}`, `g.u/div`,
+  `genblk1.u/div` matched no net. Now pass 2 binds the `-source` objects as
+  it binds the clock's own (a CONSTRAINS edge with `role: "master_source"`),
+  so all of these name their net, VHDL names in any case and black-box pins
+  by generate scope included, and a group holds only the net copies its
+  objects name. An object that fits several copies analysed apart (a bare
+  `div`, or `u/div` with a `u` under two instances) used to merge every one
+  of them; it now merges nothing, its crossings are listed, and it is
+  warned about: name one by its instance path, or all by a glob
+  (`*/u/div`). A path into a sub-instance written `p1.div` needs `[sdc]
+  hierarchy_separator`, as for a clock's own objects. `sdc_same_clock`
+  entries of `unmatched_names` gain the hints of the other sources
+  (`flattened`, `indexed`, a register's output pin in the warning), and a
+  `sdc_generated_clock` entry whose `-source` object has such a hint gains
+  `object` plus `flattened` / `indexed`, last. `[cdc] same_clock` patterns
+  read as before. No schema or IR change.
+
 - **An SDC pin of a black-box cell follows the path rules of every other
   SDC object (#416); a plain name no longer waives the crossing of a cell
   in a generate block.** `[get_pins u_bb/A]`, on a cell whose module is

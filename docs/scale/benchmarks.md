@@ -3080,6 +3080,25 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
   SDC and suppressed with it, as on main.
 
+  **`create_generated_clock` `-source` objects read like a clock's own
+  objects (#413).** Same build and benchmark, against main 40707e8's run.
+  Neither the sky130 SDC nor the constraint files of the build hold a
+  `create_generated_clock`, so nothing changes: every edge of the four
+  graphs and all four `clock_domains` payloads (no SDC and sky130 SDC; no
+  defines and `-D SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191 /
+  312 · 771 / 212 suspects / unsynchronized without the SDC, 463 / 288 ·
+  295 / 196 with it; `cdc_suppressed_count` 728 · 476 with the SDC;
+  clock-domains row 19 607 · 18 741 graph tokens without the SDC, 30 710 ·
+  29 607 with it (grep 22 160). The only node difference is #416's
+  `loop_nets` attr. `ext_irq`, `timer_irq` and `soft_rst_q` are listed in
+  all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC
+  and suppressed with it, as on main. The CPU's asap7 SDC, added alone to
+  a fifth run without defines, does hold one: `create_generated_clock -name
+  gclk_sram -source [get_ports clk_i] -divide_by 1 [get_pins -hierarchical
+  {*u_icg/GCLK}]`. Its payload is byte-identical with and without #413 (495
+  / 232 suspects / unsynchronized, 679 hidden by the group), and the graph
+  gains 21 `master_source` edges, one per `clk_i` port.
+
   **Black-box pins follow the generate-scope and case rules (#416).** Same
   build and benchmark, against main 40707e8's run. The SoC binds 57 pins of
   unparsed cells to plain nets, none of those cells in a generate scope, and

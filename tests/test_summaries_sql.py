@@ -796,6 +796,20 @@ _FIXTURE_SETS = [
         f"header_provenance/unguarded/{n}"
         for n in ("leaf.sv", "guarded_late.sv", "other.sv", "zbody.svh")
     ],
+    # #413: -source objects of same-clock generated clocks (a plain name next
+    # to a generate block's twin, the block's copy, a register's output pin, a
+    # black-box pin, the reset view) and of a master chain (array elements,
+    # generate scopes, no index).
+    ["sdc_generated_source/gdom.sv", "sdc_generated_source/unsafe.sdc"],
+    ["sdc_generated_source/gdom.sv", "sdc_generated_source/scope.sdc"],
+    ["sdc_generated_source/unnamed.sv", "sdc_generated_source/unsafe.sdc"],
+    ["sdc_generated_source/gen.sv", "sdc_generated_source/register.sdc"],
+    ["sdc_generated_source/gen.vhd", "sdc_generated_source/register.sdc"],
+    ["sdc_generated_source/nested.sv", "sdc_generated_source/unsafe.sdc"],
+    ["sdc_generated_source/box.sv", "sdc_generated_source/box.sdc"],
+    ["sdc_generated_source/rdc.sv", "sdc_generated_source/scope.sdc"],
+    ["sdc_generated_source/chain_gen.sv", "sdc_generated_source/chain_gen.sdc"],
+    ["sdc_generated_source/chain_gen.sv", "sdc_generated_source/unindexed.sdc"],
     # #434: directives inside /* */ comments: a commented-out stub in a CDC
     # design, comments that open and close around directives, a header that
     # leaves its comment open.
