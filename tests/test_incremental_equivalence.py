@@ -8470,3 +8470,30 @@ def test_incremental_matches_full_path_no_instance(
     (tmp_path / "d.sv").write_text(text)
     (tmp_path / "other.sv").unlink(missing_ok=True)
     update([], False)
+
+
+def test_incremental_matches_full_clock_on_no_instance(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#424: the same for the object of a ``create_clock``: it backs the clock
+    ``div`` (0.4 to 1.0) only while its path names instances."""
+    design = fixtures_dir / "sdc_clock_promotion" / "pair.sv"
+    shutil.copy(design, tmp_path / "d.sv")
+    (tmp_path / "c.sdc").write_text(
+        (fixtures_dir / "sdc_path_no_instance" / "clocks.sdc").read_text()
+        + "create_clock -name z -period 3 [get_nets {nosuch*/div}]\n"
+    )
+
+    def confidence() -> float:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        (div,) = [d for d in payload["domains"] if d["clock"] == "div"]
+        return float(div["min_confidence"])
+
+    run_build(tmp_path)
+    assert confidence() == 0.4
+    for old, new, expected in (("u", "nosuch", 1.0), ("nosuch", "u", 0.4)):
+        for i in range(2):
+            _replace(tmp_path, "d.sv", f"dleaf {old}{i} (", f"dleaf {new}{i} (")
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert confidence() == expected
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))

@@ -113,13 +113,15 @@ the major version, and schema changes ship with a migration.
   `{nosuch*/a_q}` that matches no instance) was warned about (`matches no
   net`) and waived nothing, but the graph still held a CONSTRAINS edge from
   it to every net named `q`. Such an object of a `set_false_path`, a
-  `set_case_analysis` or a `create_generated_clock -source` now has no edge,
-  as `[get_cells nosuch]` and a refused flattened name (#397) already had
-  none. Warnings, `unmatched_names` and every analysis result are unchanged,
-  and so is a path whose steps all name an instance, a generate label or a
-  flattened name. The objects a clock is defined on (`create_clock
-  [get_nets nosuch/div]`) keep their edge, which the CLOCKED_BY promotion
-  (#223) and the same-clock groups (#250) read. No schema or IR change.
+  `set_case_analysis`, a `create_clock` or a `create_generated_clock` now
+  has no edge, as `[get_cells nosuch]` and a refused flattened name (#397)
+  already had none. Warnings are as before, and so is a path whose steps all
+  name an instance, a generate label or a flattened name. One result
+  changes: a `create_clock [get_nets nosuch/div]`, which matches no net, no
+  longer marks the clock `div` as backed by the SDC (#223), so its domain's
+  `min_confidence` stays at 0.4 instead of 1.0. And a divide-by-1 generated
+  clock on such an object warns `SDC clock 'g' object 'nosuch/div' matches
+  no net` instead of naming its group (#250). No schema or IR change.
 
 - **VHDL extended identifiers are case-sensitive (#436).** `\N\` and `\n\`
   are two names (IEEE 1076 §15.4.3), and pass 1 lowercased both. Two such
