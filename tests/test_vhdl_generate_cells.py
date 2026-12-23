@@ -78,6 +78,15 @@ def _no_net(name: str, line: int = 3) -> str:
     return f"SDC set_false_path object {name!r} (c.sdc:{line}) matches no net; it waives nothing"
 
 
+def _no_index(text: str, form: str) -> str:
+    """*text* with the hint of an object naming a generate loop with no
+    index, which names no iteration (#427)."""
+    return text + (
+        "; it names an instance array or generate loop without an index, which names "
+        f"no element: write {{{form}}} for every element"
+    )
+
+
 @pytest.mark.parametrize(
     ("line", "waived", "said"),
     [
@@ -86,7 +95,18 @@ def _no_net(name: str, line: int = 3) -> str:
         ("-to [get_cells {gen_blk[*]/u_sync}]", [_F], []),
         ("-to [get_cells {u_mid/gen_blk[*]/u_sync}]", [_F], []),
         ("-to [get_cells {u_mid/gen_blk[*].u_sync}]", [_F], []),
-        ("-to [get_cells u_mid/gen_blk/u_sync]", [_F], []),
+        # A loop step with no index names no iteration (#427; every
+        # iteration before).
+        (
+            "-to [get_cells u_mid/gen_blk/u_sync]",
+            [],
+            [_no_index(_no_net("u_mid/gen_blk/u_sync"), "u_mid/gen_blk[*]/u_sync")],
+        ),
+        (
+            "-to [get_cells {U_MID/GEN_BLK/U_SYNC}]",
+            [],
+            [_no_index(_no_net("U_MID/GEN_BLK/U_SYNC"), "U_MID/GEN_BLK[*]/U_SYNC")],
+        ),
         ("-to [get_cells {u_mid/GEN_BLK[*]/u_sync}]", [_F], []),
         ("-to [get_cells {u_mid/gen_blk(*)/u_sync}]", [_F], []),
         ("-to [get_cells g_if/u_si]", [_I], []),
@@ -119,6 +139,7 @@ def _no_net(name: str, line: int = 3) -> str:
         "loop-path",
         "loop-path-dot",
         "loop-no-index",
+        "loop-no-index-any-case",
         "loop-any-case",
         "loop-vhdl-index",
         "if-generate",

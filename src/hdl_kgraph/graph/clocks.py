@@ -142,6 +142,7 @@ import networkx as nx
 
 from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
+from hdl_kgraph.graph.const_expr import split_array_dims
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, Language, NodeKind
 
 if TYPE_CHECKING:
@@ -931,6 +932,9 @@ class Hierarchy(Protocol):
     #: the INSTANCE ids declared in a generate block of their unit (a
     #: non-empty ``generate`` attr, #401)
     def scoped(self, ids: Iterable[str]) -> set[str]: ...
+    #: the INSTANCE ids of instance arrays (a non-empty ``array`` attr,
+    #: #427), whose elements a path step names with an index only
+    def arrayed(self, ids: Iterable[str]) -> set[str]: ...
     #: the ids of nodes extracted from VHDL, whose names an SDC path step
     #: matches in any case (:func:`sdc_step_matches`, #423)
     def vhdl(self, ids: Iterable[str]) -> set[str]: ...
@@ -994,6 +998,9 @@ class GraphHierarchy:
 
     def scoped(self, ids: Iterable[str]) -> set[str]:
         return {n for n in ids if n in self._g and self._g.nodes[n]["attrs"].get("generate")}
+
+    def arrayed(self, ids: Iterable[str]) -> set[str]:
+        return {n for n in ids if n in self._g and self._g.nodes[n]["attrs"].get("array")}
 
     def vhdl(self, ids: Iterable[str]) -> set[str]:
         return {
@@ -2631,6 +2638,19 @@ def graph_black_box_nets(g: nx.MultiDiGraph) -> BlackBoxNets:
 MAX_SDC_CHAINS = 4096
 
 
+def unindexed_array_step(step: str, arrayed: bool) -> bool:
+    """Whether the SDC path step *step*, naming an instance that is an
+    instance array when *arrayed*, names it with no index and no glob
+    (``u`` for ``leaf u [1:0]``, #427). A timing tool names the elements of
+    an array ``u[0]``, ``u[1]`` (Vivado) or ``u:0`` (Quartus), so such a step
+    matches no element, as a plain step matches no instance of a generate
+    scope (#401); ``u[*]``, ``u[1]`` and Quartus ``u:*`` are read by pass 2's
+    step reader (#388), and a glob (``u*``, ``u_*``) still matches every
+    element, as a timing tool's glob does. Shared by pass 2 and the
+    analyses of both builders."""
+    return arrayed and not any(ch in step for ch in "*?[(")
+
+
 def sdc_step_matches(name: str, pattern: str, vhdl: bool) -> bool:
     """Whether the design name *name* matches *pattern*, one step or the
     leaf of an SDC object's path (an exact name or a glob). A step looked up
@@ -2655,6 +2675,7 @@ class _SdcChains:
         self._name_of: Callable[[str], str] = lambda inst: name_of(step_id(inst))  # #349
         self._cached: list[tuple[Hierarchy, _Tops]] = []
         self._scoped: dict[str, bool] = {}
+        self._arrayed: dict[str, bool] = {}
         self._vhdl: dict[str, bool] = {}
 
     def _lookup(self) -> tuple[Hierarchy, _Tops]:
@@ -2699,6 +2720,16 @@ class _SdcChains:
             self._scoped.update((i, i in scoped) for i in fresh)
         return any(self._scoped[i] for i in ids)
 
+    def _in_array(self, insts: Iterable[str]) -> list[bool]:
+        """Whether each of the instances *insts* is an instance array
+        (:meth:`Hierarchy.arrayed`, #427); memoised."""
+        ids = [step_id(inst) for inst in insts]
+        fresh = sorted({i for i in ids if i not in self._arrayed})
+        if fresh:
+            arrayed = self._lookup()[0].arrayed(fresh)
+            self._arrayed.update((i, i in arrayed) for i in fresh)
+        return [self._arrayed[i] for i in ids]
+
     def _in_vhdl(self, insts: Iterable[str]) -> list[bool]:
         """Whether each of the instances *insts* is declared in a VHDL unit
         (:meth:`Hierarchy.vhdl`, #423); memoised."""
@@ -2714,13 +2745,19 @@ class _SdcChains:
         naming a VHDL instance in any case (:func:`sdc_step_matches`, #423).
         An instance in a generate block is named by its scope too (``g.u``,
         ``g[0].u``, which pass 2 binds by id, #394), never by its name alone:
-        a plain step does not match it (#401)."""
+        a plain step does not match it (#401). Nor does a plain step match
+        an instance array: a timing tool names its elements with an index
+        (``u[0]``, ``u[*]``, Quartus ``u:*``), which pass 2 binds by id
+        (#388), so ``u/a_q`` names no element (:func:`unindexed_array_step`,
+        #427)."""
         if len(chain) < len(path):
             return False
         window = chain[len(chain) - len(path) :]
         names = [self._name_of(inst) for inst in window]
-        return all(map(sdc_step_matches, names, path, self._in_vhdl(window))) and not (
-            self._in_scope(window)
+        return (
+            all(map(sdc_step_matches, names, path, self._in_vhdl(window)))
+            and not self._in_scope(window)
+            and not any(map(unindexed_array_step, path, self._in_array(window)))
         )
 
     def _ends(self, chain: InstancePath, path: list[str], by_id: bool) -> bool:
@@ -5543,9 +5580,11 @@ def case_analysis_ties(
         insts = instances(unit)
         scoped = lookup()[0].scoped(insts) if insts else set()  # #401
         vhdl = lookup()[0].vhdl(insts) if insts else set()  # #423
+        arrayed = lookup()[0].arrayed(insts) if insts else set()  # #427
         return any(
             sdc_step_matches(name_of(inst), path[-1], inst in vhdl)
             and inst not in scoped
+            and not unindexed_array_step(path[-1], inst in arrayed)
             and reaches(unit_of(inst), path[:-1], depth + 1)
             for inst in insts
         )
@@ -6735,6 +6774,183 @@ def unmatched_names(
     return [rows[k] for k in sorted(rows)]
 
 
+#: The ``unmatched_names`` sources whose object may name an instance array
+#: by a plain step (#427): a false-path, case-analysis or clock object.
+_ARRAY_HINT_SOURCES = frozenset({"set_false_path", "set_case_analysis", "sdc_clock"})
+
+#: One identifier step of an SDC path (#427).
+_PLAIN_STEP_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+
+
+def array_dims(dims: object) -> int:
+    """The number of dimensions of an INSTANCE ``array`` attr (``[1:0]`` ->
+    1, ``[1:0][2:0]`` -> 2; 0 when empty or malformed, #427)."""
+    return len(split_array_dims(dims) or ())
+
+
+#: The generate blocks around an instance in its unit and the instance
+#: itself, as path steps name them (#427): ``(names, loops, vhdl)``, the
+#: names outermost first ending with the instance's (lower case in VHDL),
+#: ``loops[k]`` whether ``names[k]`` is a ``for`` loop.
+ScopeChain = tuple[tuple[str, ...], tuple[bool, ...], bool]
+
+
+@dataclass
+class IndexedNames:
+    """The names an SDC path step must index (#427): the instance arrays,
+    name -> dimensions (the fewest, for a name several share), the
+    :data:`ScopeChain` of each instance in a generate loop, and every
+    instance's name (what a step before such a chain names). Built by
+    :func:`add_indexed_names` in both builders."""
+
+    arrays: dict[str, int] = field(default_factory=dict)
+    chains: set[ScopeChain] = field(default_factory=set)
+    instances: set[str] = field(default_factory=set)
+
+    def loop_at(self, steps: list[str], i: int) -> bool:
+        """Whether the step ``steps[i]`` (names, less their indexes) names
+        a generate loop: the steps from the one naming the first block of
+        some :data:`ScopeChain` to its instance spell that chain, with
+        ``steps[i]`` on a loop, and the step before them, if any, names an
+        instance (the parent). A path that skips a level, or a block that
+        shares a loop's label elsewhere, is no such step."""
+        for names, loops, vhdl in self.chains:
+            for k, is_loop in enumerate(loops):
+                start = i - k
+                if not is_loop or start < 0 or start + len(names) > len(steps):
+                    continue
+                window = steps[start : start + len(names)]
+                if vhdl:
+                    window = [w.lower() for w in window]
+                if tuple(window) != names:
+                    continue
+                parent = steps[start - 1] if start else ""
+                if not start or parent in self.instances or parent.lower() in self.instances:
+                    return True
+        return False
+
+
+def _step_name(token: str) -> str:
+    """A path token less its index (``u[1]`` -> ``u``, ``g(0)`` -> ``g``)."""
+    return re.split(r"[\[(]", token, maxsplit=1)[0]
+
+
+def indexed_form(pattern: str, names: IndexedNames) -> str:
+    """*pattern* with each plain step naming an instance array or a generate
+    loop of *names* given an every-element index in the pattern's own style
+    (#427): ``u/a_q`` -> ``u[*]/a_q``, ``u`` -> ``u[*]``, a 2-D array
+    ``u[*][*]``, a loop ``g.u/a_q`` -> ``g[*].u/a_q``, Quartus ``u:a_q`` ->
+    ``u:*:a_q``. A loop label is read as one only when the next step names
+    what follows that loop (its next block or its instance), so a path that
+    skips a level (``outer/u`` for ``outer[i].inner[j].u``) or a block that
+    shares a loop's label gets none. A step that already has an index
+    (``u[1]``, ``u:1``) or is a glob is left as it is. ``""`` when no step
+    changes."""
+    tokens: list[str] = []  # steps and separators, alternating
+    buf: list[str] = []
+    depth = 0
+    for ch in pattern:
+        if ch in "[(":
+            depth += 1
+        elif ch in "])":
+            depth = max(0, depth - 1)
+        if depth == 0 and ch in "/:.|":
+            tokens += ["".join(buf), ch]
+            buf = []
+        else:
+            buf.append(ch)
+    tokens.append("".join(buf))
+    changed = False
+    steps = [_step_name(t) for t in tokens[::2]]
+    for i in range(0, len(tokens), 2):
+        step = tokens[i]
+        if not _PLAIN_STEP_RE.fullmatch(step):
+            continue
+        after = tokens[i + 1] if i + 1 < len(tokens) else ""
+        before = tokens[i - 1] if i else ""
+        nxt = tokens[i + 2] if i + 2 < len(tokens) else ""
+        if after == ":" and (nxt.isdigit() or nxt == "*"):
+            continue  # a Quartus index ``u:1`` / ``u:*`` (#373)
+        dims = names.arrays.get(step, 0) or int(names.loop_at(steps, i // 2))
+        if not dims:
+            continue
+        quartus = after == ":" or (not after and before == ":")
+        tokens[i] = step + (":*" if quartus else "[*]") * dims
+        changed = True
+    return "".join(tokens) if changed else ""
+
+
+def note_array_steps(rows: list[dict[str, Any]], names: Callable[[], IndexedNames]) -> None:
+    """Add ``indexed`` (last) to each false-path, case-analysis and clock
+    ``unmatched_names`` entry of *rows* whose object names an instance array
+    or a generate loop by a plain step (#427): the :func:`indexed_form` that
+    names every element. *names* lists the design's arrays and loops, read
+    only when some entry may need it. Shared by both builders."""
+    candidates = [
+        row for row in rows if row["source"] in _ARRAY_HINT_SOURCES and row.get("query") != "clocks"
+    ]
+    if not candidates:
+        return
+    known = names()
+    if not known.arrays and not known.chains:
+        return
+    for row in candidates:
+        form = indexed_form(str(row["name"]), known)
+        if form:
+            row["indexed"] = form
+
+
+def add_indexed_names(
+    out: IndexedNames, name: str, attrs: Mapping[str, Any], vhdl: bool = False
+) -> None:
+    """Add to *out* what the INSTANCE *name* with *attrs* brings (#427): its
+    name, its dimensions when it is an instance array, and, when a generate
+    loop is around it, its :data:`ScopeChain` (each block by its label, or
+    its IEEE 1800 §27.6 name when unnamed, #393; VHDL in lower case). Shared
+    by both builders."""
+    out.instances.add(name)
+    if dims := array_dims(attrs.get("array")):
+        out.arrays[name] = min(dims, out.arrays.get(name, dims))
+    scopes = [str(scope) for scope in attrs.get("generate") or ()]
+    if not any(scope.endswith("[]") for scope in scopes):
+        return
+    implicit = list(attrs.get("implicit_blocks") or ())
+    labels = [
+        scope.removesuffix("[]") or (str(implicit[at]) if at < len(implicit) else "")
+        for at, scope in enumerate(scopes)
+    ]
+    if not all(labels):
+        return  # an unnamed block whose §27.6 name is not recorded (#419)
+    names = [*labels, name]
+    if vhdl:
+        names = [n.lower() for n in names]
+    loops = (*(scope.endswith("[]") for scope in scopes), False)
+    out.chains.add((tuple(names), loops, vhdl))
+
+
+def graph_instance_arrays(g: nx.MultiDiGraph) -> IndexedNames:
+    """The instance arrays and generate loops of *g* (:func:`add_indexed_names`,
+    #427)."""
+    out = IndexedNames()
+    for _n, data in g.nodes(data=True):
+        if data["kind"] is NodeKind.INSTANCE:
+            vhdl = data.get("language") is Language.VHDL
+            add_indexed_names(out, str(data.get("name") or ""), data["attrs"], vhdl)
+    return out
+
+
+def _array_hint(row: Mapping[str, Any]) -> str:
+    """The build-warning hint of an ``unmatched_names`` entry with
+    ``indexed`` (#427), ``""`` without one."""
+    form = row.get("indexed")
+    if not form:
+        return ""
+    return (
+        "; it names an instance array or generate loop without an index, which names no element: "
+        f"write {{{form}}} for every element"
+    )
+
+
 def shape_unmatched(index: CdcIndex) -> dict[str, Any]:
     """The ``unmatched_name_count`` / ``unmatched_names`` keys of the clock
     payload (#254), present only when some name matches no net; the list
@@ -6797,6 +7013,7 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         )
         hint = "; name one by its instance path" if units and source != "sdc_port" else ""
         hint = hint or register_object_hint(source, name)  # #403
+        hint = hint or _array_hint(row)  # #427
         if source == "static":
             lines.append(f"[cdc] static pattern {name!r} {miss}; it ties nothing{hint}")
         elif source == "same_clock":
@@ -6899,7 +7116,9 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
                 miss = "names an instance no crossing passes through"  # #340
             elif row.get("query") == "cells":
                 miss = "names an instance with no flop"  # #329
-            lines.append(f"SDC set_false_path object {name!r} ({where}) {miss}; it waives nothing")
+            lines.append(
+                f"SDC set_false_path object {name!r} ({where}) {miss}; it waives nothing{hint}"
+            )
         else:
             where = f"{row.get('file')}:{row.get('line')}"
             # A false path's or case analysis's get_ports object (#281), else
@@ -8777,6 +8996,7 @@ def cdc_report(
             constraints, safe.paths.hier_pins, index, name_of, crossings, view, resets
         ),
     )
+    note_array_steps(index.unmatched, lambda: graph_instance_arrays(g))  # #427
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)
     ordered = sorted(

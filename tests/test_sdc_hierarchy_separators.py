@@ -75,6 +75,15 @@ def _no_net(name: str, line: int = 3, file: str = "c.sdc") -> str:
     return f"SDC set_false_path object {name!r} ({file}:{line}) matches no net; it waives nothing"
 
 
+def _no_index(text: str, form: str) -> str:
+    """*text*, a warning about an object that names an instance array with
+    no index, which names no element (#427), with its hint."""
+    return text + (
+        "; it names an instance array or generate loop without an index, which names no element: "
+        f"write {{{form}}} for every element"
+    )
+
+
 _SPLIT_LISTED = {
     "set_false_path -to [get_cells gen_blk:0:u_sync]\n": [_GEN1],
     "set_false_path -to [get_cells gen_blk:0:u_sync/q_reg]\n": [_GEN1],
@@ -122,10 +131,12 @@ _SPLIT_LISTED = {
             [_TOP],
             [],
         ),
+        # An array step with no index names no element (#427; every element
+        # before), hinted in the path's own style.
         (
             "set_hierarchy_separator |\nset_false_path -to [get_pins u_arr|q_reg|D]\n",
-            [_ARR],
             [],
+            [_no_index(_no_net("u_arr|q_reg|D", line=4), "u_arr[*]|q_reg|D")],
         ),
         (
             "set_hierarchy_separator |\nset_false_path -to [get_pins u_missing|u_sync|q_reg|D]\n",
