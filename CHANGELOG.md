@@ -100,6 +100,25 @@ the major version, and schema changes ship with a migration.
   header and a parameter in both branches) and the no-define parse errors
   drop from 7 in 3 files to 4 in 1 (a C file).
 
+- **SDC objects naming VHDL instances, nets, ports and registers match in
+  any case (#423).** VHDL identifiers are case-insensitive and pass 1
+  lowercases them, but an SDC path was matched as written, so
+  `[get_nets U_X/Y_Z/N]`, spelled as in the VHDL source, matched no net
+  (`matches no net; it waives nothing`) and only `u_x/y_z/n` worked; a
+  generate label already matched in any case (#352), but not the instance
+  step or the leaf next to it (`GEN_BLK(0)/U_S/n`). Now each step looked up
+  in a VHDL unit (instance steps, the leaf net, pin or port, a register's
+  `N_REG` / `N_reg` cell, globs) matches in any case, in pass 2 and in the
+  analyses (one shared helper, `clocks.sdc_step_matches`), for
+  `get_nets` / `get_pins` / `get_cells` / `get_ports` objects of
+  `set_false_path`, `set_case_analysis`, `create_clock` and
+  `create_generated_clock` (object and `-source`), and in an SDC guard
+  (`if {[llength [get_ports -quiet CA]] > 0}`, #283). `U_X/y_z/n` no longer
+  leaves an edge to the leaf that the analyses then dropped. SV and Verilog
+  steps stay case-sensitive, also in a path that crosses languages.
+  Black-box pins (#416) are unchanged. NetworkX and SQL agree; no schema
+  or IR change.
+
 - **A conditional directive that shares a line with code or another
   directive is read (#422).** The preprocessor read only one directive at
   the start of a line and blanked the line, and passed every directive

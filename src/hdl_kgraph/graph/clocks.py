@@ -142,7 +142,7 @@ import networkx as nx
 
 from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
-from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, NodeKind
+from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, Language, NodeKind
 
 if TYPE_CHECKING:
     from hdl_kgraph.graph.synchronizers import Synchronizer, Unsynchronized
@@ -931,6 +931,9 @@ class Hierarchy(Protocol):
     #: the INSTANCE ids declared in a generate block of their unit (a
     #: non-empty ``generate`` attr, #401)
     def scoped(self, ids: Iterable[str]) -> set[str]: ...
+    #: the ids of nodes extracted from VHDL, whose names an SDC path step
+    #: matches in any case (:func:`sdc_step_matches`, #423)
+    def vhdl(self, ids: Iterable[str]) -> set[str]: ...
     #: ``(name, qualified name, file, line, generate block names)`` of the
     #: INSTANCE ids (:func:`generate_scope_names`, #393)
     def step_infos(self, ids: Iterable[str]) -> dict[str, StepInfo]: ...
@@ -992,6 +995,11 @@ class GraphHierarchy:
     def scoped(self, ids: Iterable[str]) -> set[str]:
         return {n for n in ids if n in self._g and self._g.nodes[n]["attrs"].get("generate")}
 
+    def vhdl(self, ids: Iterable[str]) -> set[str]:
+        return {
+            n for n in ids if n in self._g and self._g.nodes[n].get("language") is Language.VHDL
+        }
+
     def step_infos(self, ids: Iterable[str]) -> dict[str, StepInfo]:
         out: dict[str, StepInfo] = {}
         for n in ids:
@@ -1037,6 +1045,9 @@ class InstanceContexts:
     #: path step -> how it reads where that is not its instance's name
     #: (:func:`step_labels`, #393), for the steps of the paths.
     labels: dict[str, str] = field(default_factory=dict)
+    #: the instances of the paths declared in a VHDL unit, whose names an
+    #: SDC path step matches in any case (:func:`sdc_step_matches`, #423).
+    vhdl: frozenset[str] = frozenset()
 
     def steps(self, inst: str) -> list[str]:
         """The steps the instance *inst* takes in an instance path: itself,
@@ -1265,7 +1276,8 @@ def _expand_roots(
     }
     used = {step for module_paths in paths.values() for p in module_paths for step in p}
     every = [p for module_paths in paths.values() for p in module_paths]
-    labels = step_labels(every, hierarchy.step_infos(sorted({step_id(s) for s in used})))
+    step_ids = sorted({step_id(s) for s in used})
+    labels = step_labels(every, hierarchy.step_infos(step_ids))
     return InstanceContexts(
         owner=owner,
         paths={m: sorted(p) for m, p in paths.items()},
@@ -1274,6 +1286,7 @@ def _expand_roots(
         path_conf=path_conf,
         elements={i: steps for i, steps in sorted(split.items()) if used.intersection(steps)},
         labels=labels,
+        vhdl=frozenset(hierarchy.vhdl(step_ids)),
     )
 
 
@@ -2280,9 +2293,12 @@ INSTANCE_QUERY = "instance"
 #: ``*_reg``, ``a_[pq]_reg``, #328). The two bit forms cannot both read one
 #: name: a DC suffix holds no letter, so its ``_reg`` is the name's last, and
 #: a name ending ``_reg`` has no DC bits (``x_reg_3__reg`` is the register
-#: of the signal ``x_reg_3_``).
+#: of the signal ``x_reg_3_``). The suffix in another case (``n_REG``,
+#: ``reg``) names a VHDL signal only, whose name matches in any case (#423,
+#: :func:`register_any_case`).
 _REGISTER_CELL_RE = re.compile(
-    r"^(?P<stem>(?:[A-Za-z_*?]|\[[^\]/]*\])(?:[A-Za-z0-9_$*?]|\[[^\]/]*\])*?)_reg"
+    r"^(?P<stem>(?:[A-Za-z_*?]|\[[^\]/]*\])(?:[A-Za-z0-9_$*?]|\[[^\]/]*\])*?)"
+    r"_(?P<reg>[Rr][Ee][Gg])"
     r"(?:(?:\[\s*(?:\d+|\*)\s*\])*|(?P<dc>(?:_\d+_)+))$"
 )
 
@@ -2352,6 +2368,13 @@ def register_cell(leaf: str) -> re.Match[str] | None:
     """The :data:`_REGISTER_CELL_RE` match of a register cell name *leaf*
     (``stem``; ``dc`` when its bits are Design Compiler's), or ``None``."""
     return _REGISTER_CELL_RE.match(leaf)
+
+
+def register_any_case(match: re.Match[str]) -> bool:
+    """Whether the :func:`register_cell` *match* spells its ``_reg`` suffix
+    in another case (``N_REG``): the cell of a VHDL signal named in any case
+    (#423), never of an SV or Verilog one."""
+    return match["reg"] != "reg"
 
 
 def register_net(query: str, pattern: str, role: str, sep: str = "/") -> str | None:
@@ -2598,7 +2621,7 @@ def graph_black_box_nets(g: nx.MultiDiGraph) -> BlackBoxNets:
     """:class:`BlackBoxNets` over a materialised graph."""
     return BlackBoxNets(
         lambda: black_box_pins(
-            graph_black_box_connections(g), graph_nets_named(g), GraphHierarchy(g)
+            graph_black_box_connections(g), graph_nets_named(g, any_case=False), GraphHierarchy(g)
         )
     )
 
@@ -2606,6 +2629,21 @@ def graph_black_box_nets(g: nx.MultiDiGraph) -> BlackBoxNets:
 #: Cap on the instance chains :class:`SdcObjects` enumerates for one SDC
 #: object (#262); past it the object names nothing (suppresses nothing).
 MAX_SDC_CHAINS = 4096
+
+
+def sdc_step_matches(name: str, pattern: str, vhdl: bool) -> bool:
+    """Whether the design name *name* matches *pattern*, one step or the
+    leaf of an SDC object's path (an exact name or a glob). A step looked up
+    in a VHDL unit (*vhdl*: the instance, net or port it names is declared in
+    VHDL) matches in any case (#423): VHDL identifiers are case-insensitive
+    (IEEE 1076 §15.4) and pass 1 lowercases them, so ``U_X/Y_Z/N`` names
+    ``u_x/y_z/n``, as a generate label does (#352). Any other step (SV,
+    Verilog) matches case-sensitively, so a path crossing languages reads
+    only its VHDL steps in any case. Shared by pass 2 and the analyses of
+    both builders."""
+    if vhdl:
+        return fnmatch.fnmatchcase(name.lower(), pattern.lower())
+    return fnmatch.fnmatchcase(name, pattern)
 
 
 class _SdcChains:
@@ -2617,6 +2655,7 @@ class _SdcChains:
         self._name_of: Callable[[str], str] = lambda inst: name_of(step_id(inst))  # #349
         self._cached: list[tuple[Hierarchy, _Tops]] = []
         self._scoped: dict[str, bool] = {}
+        self._vhdl: dict[str, bool] = {}
 
     def _lookup(self) -> tuple[Hierarchy, _Tops]:
         if not self._cached:
@@ -2660,16 +2699,29 @@ class _SdcChains:
             self._scoped.update((i, i in scoped) for i in fresh)
         return any(self._scoped[i] for i in ids)
 
+    def _in_vhdl(self, insts: Iterable[str]) -> list[bool]:
+        """Whether each of the instances *insts* is declared in a VHDL unit
+        (:meth:`Hierarchy.vhdl`, #423); memoised."""
+        ids = [step_id(inst) for inst in insts]
+        fresh = sorted({i for i in ids if i not in self._vhdl})
+        if fresh:
+            vhdl = self._lookup()[0].vhdl(fresh)
+            self._vhdl.update((i, i in vhdl) for i in fresh)
+        return [self._vhdl[i] for i in ids]
+
     def _named(self, chain: InstancePath, path: list[str]) -> bool:
-        """*chain* (top down) ends like *path*, all of *path* matched. An
-        instance in a generate block is named by its scope too (``g.u``,
+        """*chain* (top down) ends like *path*, all of *path* matched, a step
+        naming a VHDL instance in any case (:func:`sdc_step_matches`, #423).
+        An instance in a generate block is named by its scope too (``g.u``,
         ``g[0].u``, which pass 2 binds by id, #394), never by its name alone:
         a plain step does not match it (#401)."""
         if len(chain) < len(path):
             return False
         window = chain[len(chain) - len(path) :]
         names = [self._name_of(inst) for inst in window]
-        return all(map(fnmatch.fnmatchcase, names, path)) and not self._in_scope(window)
+        return all(map(sdc_step_matches, names, path, self._in_vhdl(window))) and not (
+            self._in_scope(window)
+        )
 
     def _ends(self, chain: InstancePath, path: list[str], by_id: bool) -> bool:
         """*chain* ends with the instance ids *path* (*by_id*, #394) or like
@@ -3703,9 +3755,13 @@ def sdc_inactive(
             return is_top(unit)
         if depth > MAX_CONTEXT_DEPTH:
             return False
+        insts = instances(unit)
+        vhdl = lookup()[0].vhdl(insts) if insts else set()  # #423
+        step = path[-1]
         return any(
-            name_of(inst) == path[-1] and from_top(unit_of(inst), path[:-1], depth + 1)
-            for inst in instances(unit)
+            (name_of(inst) == step or (inst in vhdl and name_of(inst) == step.lower()))
+            and from_top(unit_of(inst), path[:-1], depth + 1)
+            for inst in insts
         )
 
     held: dict[tuple[str, str], bool] = {}
@@ -3786,8 +3842,9 @@ def graph_named(g: nx.MultiDiGraph) -> Callable[[str, str], list[str]]:
     (``"ports"``, as :func:`graph_nets_named` keeps them), INSTANCE nodes
     (``"cells"``) and parsed PORT / SIGNAL nodes (``"nets"``, #295) by
     name, and the instances bound to a black-box port (``"black_box"``,
-    ``CELL/PORT``, #295)."""
+    ``CELL/PORT``, #295). A VHDL node matches its name in any case (#423)."""
     by_name: dict[tuple[str, str], list[str]] = defaultdict(list)
+    vhdl: set[str] = set()
     for node_id, data in g.nodes(data=True):
         kind = data["kind"]
         attrs = data.get("attrs") or {}
@@ -3799,9 +3856,20 @@ def graph_named(g: nx.MultiDiGraph) -> Callable[[str, str], list[str]]:
             by_name[("nets", str(data["name"]))].append(node_id)
         elif kind is NodeKind.INSTANCE:
             by_name[("cells", str(data["name"]))].append(node_id)
+        else:
+            continue
+        if data.get("language") is Language.VHDL:
+            vhdl.add(node_id)
     for inst, inst_name, port, _expr in graph_black_box_connections(g):
         by_name[("black_box", f"{inst_name}/{port}")].append(inst)
-    return lambda query, name: sorted(set(by_name.get((query, name), ())))
+
+    def named(query: str, name: str) -> list[str]:
+        found = set(by_name.get((query, name), ()))
+        if query != "black_box" and name.lower() != name:
+            found.update(n for n in by_name.get((query, name.lower()), ()) if n in vhdl)
+        return sorted(found)
+
+    return named
 
 
 def graph_sdc_inactive(g: nx.MultiDiGraph, tops: Iterable[str] = ()) -> SdcInactive:
@@ -5474,8 +5542,9 @@ def case_analysis_ties(
             return False
         insts = instances(unit)
         scoped = lookup()[0].scoped(insts) if insts else set()  # #401
+        vhdl = lookup()[0].vhdl(insts) if insts else set()  # #423
         return any(
-            fnmatch.fnmatchcase(name_of(inst), path[-1])
+            sdc_step_matches(name_of(inst), path[-1], inst in vhdl)
             and inst not in scoped
             and reaches(unit_of(inst), path[:-1], depth + 1)
             for inst in insts
@@ -7887,23 +7956,41 @@ def config_case_refs(
     return refs
 
 
-def graph_nets_named(g: nx.MultiDiGraph) -> Callable[[str, bool], list[str]]:
+def graph_nets_named(g: nx.MultiDiGraph, any_case: bool = True) -> Callable[[str, bool], list[str]]:
     """The ``nets_named`` lookup of :func:`config_case_refs` over *g*: the
     PORT/SIGNAL nodes pass 2 can resolve an SDC object to (parsed nodes —
-    not resolution stubs nor nodes added by enrichment, which runs after)."""
+    not resolution stubs nor nodes added by enrichment, which runs after).
+    With *any_case*, a VHDL net matches in any case, as an SDC path's leaf
+    names it (:func:`sdc_step_matches`, #423); a black-box binding's
+    expression (#271) is looked up as written (``any_case=False``)."""
     by_name: dict[str, list[str]] = defaultdict(list)
+    by_low: dict[str, list[str]] = defaultdict(list)  # VHDL nets (#423)
+    vhdl: set[str] = set()
     for node_id, data in g.nodes(data=True):
         if data["kind"] not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
         attrs = data.get("attrs") or {}
         if attrs.get("unresolved") or attrs.get("source") == "elaborated":
             continue
-        by_name[str(data["name"])].append(node_id)
+        name = str(data["name"])
+        by_name[name].append(node_id)
+        if any_case and data.get("language") is Language.VHDL:
+            by_low[name].append(node_id)  # pass 1 lowercases VHDL names
+            vhdl.add(node_id)
 
     def nets_named(leaf: str, glob: bool) -> list[str]:
         if not glob:
-            return list(by_name.get(leaf, ()))
-        return [n for name, ids in by_name.items() if fnmatch.fnmatchcase(name, leaf) for n in ids]
+            exact = list(by_name.get(leaf, ()))
+            low = leaf.lower()
+            if low == leaf:
+                return exact
+            return exact + [n for n in by_low.get(low, ()) if n not in exact]
+        return [
+            n
+            for name, ids in by_name.items()
+            for n in ids
+            if sdc_step_matches(name, leaf, n in vhdl)
+        ]
 
     return nets_named
 
@@ -8083,8 +8170,10 @@ def same_clock_roots(view: AliasView, net: SameClockNet, name_of: Callable[[str]
         ctx = ctx_path(copy)
         if ctx is not None and path:
             n = min(len(ctx), len(path))
-            names = [name_of(step_id(inst)) for inst in ctx[len(ctx) - n :]]
-            if not all(map(fnmatch.fnmatchcase, names, path[len(path) - n :])):
+            insts = [step_id(inst) for inst in ctx[len(ctx) - n :]]
+            names = [name_of(inst) for inst in insts]
+            vhdl = [inst in view.contexts.vhdl for inst in insts]  # #423
+            if not all(map(sdc_step_matches, names, path[len(path) - n :], vhdl)):
                 continue
         out.add(view.find(copy))
     return out

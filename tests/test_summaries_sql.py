@@ -270,6 +270,15 @@ _FIXTURE_SETS = [
     # nested) under a parent instance: waived, an iteration undecided, a
     # block that is not there matches no net.
     ["vhdl_generate_cells/gen.vhd", "vhdl_generate_cells/gen.sdc"],
+    # #423: VHDL instances, nets, ports and registers named in another case
+    # (set_false_path, set_case_analysis, create_clock, a generated clock's
+    # -source, below a generate label), and mixed-language paths where only
+    # the VHDL steps match in any case.
+    ["sdc_vhdl_case/up.vhd", "sdc_vhdl_case/upper.sdc"],
+    ["sdc_vhdl_case/up.vhd", "sdc_vhdl_case/clock.sdc"],
+    ["sdc_vhdl_case/gen.vhd", "sdc_vhdl_case/gen.sdc"],
+    ["sdc_vhdl_case/vt.vhd", "sdc_vhdl_case/sleaf.sv", "sdc_vhdl_case/vt.sdc"],
+    ["sdc_vhdl_case/st.sv", "sdc_vhdl_case/vleaf.vhd", "sdc_vhdl_case/st.sdc"],
     # #350: register names under an indexed path (u_arr[*]/q_reg), an
     # element (undecided), a generate loop and an if-generate block, and a
     # path that matches nothing.

@@ -30,7 +30,6 @@ cap — so RAM tracks the *answer*, not the design.
 from __future__ import annotations
 
 import dataclasses
-import fnmatch
 import json
 import sqlite3
 from collections import defaultdict
@@ -40,7 +39,7 @@ from typing import Any
 import networkx as nx
 
 from hdl_kgraph.graph import clocks, rdc, summary, synchronizers, uvm
-from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, NodeKind
+from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
     EDGE_COLUMNS,
     NODE_COLUMNS,
@@ -676,6 +675,19 @@ class _SqlHierarchy:
                     f"SELECT id FROM nodes WHERE id IN ({placeholders}) "
                     "AND json_array_length(attrs, '$.generate') > 0",
                     chunk,
+                )
+            )
+        return out
+
+    def vhdl(self, ids: Iterable[str]) -> set[str]:
+        out: set[str] = set()
+        for chunk in _chunks(set(ids)):
+            placeholders = ", ".join("?" for _ in chunk)
+            out.update(
+                node
+                for (node,) in self._conn.execute(
+                    f"SELECT id FROM nodes WHERE id IN ({placeholders}) AND language = ?",
+                    (*chunk, Language.VHDL.value),
                 )
             )
         return out
@@ -1366,7 +1378,11 @@ def _sql_named(conn: sqlite3.Connection) -> Callable[[str, str], list[str]]:
         else:
             sql = "SELECT id FROM nodes WHERE kind = ? AND name = ?"
             args = (NodeKind.INSTANCE.value, name)
-        return sorted({str(n) for (n,) in conn.execute(sql, args)})
+        found = {str(n) for (n,) in conn.execute(sql, args)}
+        if query != "black_box" and name.lower() != name:  # a VHDL node in any case (#423)
+            low = (*args[:-1], name.lower(), Language.VHDL.value)
+            found.update(str(n) for (n,) in conn.execute(f"{sql} AND language = ?", low))
+        return sorted(found)
 
     return named
 
@@ -1561,31 +1577,47 @@ def _sdc_same_clock(
     return clocks.sdc_same_clock_groups(items)
 
 
-def _sql_nets_named(conn: sqlite3.Connection) -> Callable[[str, bool], list[str]]:
+def _sql_nets_named(
+    conn: sqlite3.Connection, any_case: bool = True
+) -> Callable[[str, bool], list[str]]:
     """The ``nets_named`` lookup of :func:`hdl_kgraph.graph.clocks.config_case_refs`,
     mirroring :func:`hdl_kgraph.graph.clocks.graph_nets_named` (#237): an exact
-    leaf is one indexed lookup; a glob scans the PORT/SIGNAL names."""
+    leaf is one indexed lookup (and, with *any_case*, one for the VHDL nets
+    it names in any case, #423); a glob scans the PORT/SIGNAL names."""
     kinds = (NodeKind.PORT.value, NodeKind.SIGNAL.value)
     parsed = (
         "COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
         "AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'"
     )
+    vhdl = Language.VHDL.value
 
     def nets_named(leaf: str, glob: bool) -> list[str]:
         if not glob:
-            return [
+            exact = [
                 n
                 for (n,) in conn.execute(
                     f"SELECT id FROM nodes WHERE kind IN (?, ?) AND name = ? AND {parsed}",
                     (*kinds, leaf),
                 )
             ]
+            low = leaf.lower()
+            if not any_case or low == leaf:
+                return exact
+            return exact + [
+                n
+                for (n,) in conn.execute(
+                    f"SELECT id FROM nodes WHERE kind IN (?, ?) AND name = ? AND language = ? "
+                    f"AND {parsed}",
+                    (*kinds, low, vhdl),
+                )
+                if n not in exact
+            ]
         return [
             n
-            for n, name in conn.execute(
-                f"SELECT id, name FROM nodes WHERE kind IN (?, ?) AND {parsed}", kinds
+            for n, name, language in conn.execute(
+                f"SELECT id, name, language FROM nodes WHERE kind IN (?, ?) AND {parsed}", kinds
             )
-            if fnmatch.fnmatchcase(name, leaf)
+            if clocks.sdc_step_matches(name, leaf, any_case and language == vhdl)
         ]
 
     return nets_named
@@ -1607,7 +1639,9 @@ def _sql_black_box_nets(conn: sqlite3.Connection) -> clocks.BlackBoxNets:
                 (EdgeKind.CONNECTS.value, NodeKind.INSTANCE.value, NodeKind.PORT.value),
             )
         ]
-        return clocks.black_box_pins(rows, _sql_nets_named(conn), _SqlHierarchy(conn))
+        return clocks.black_box_pins(
+            rows, _sql_nets_named(conn, any_case=False), _SqlHierarchy(conn)
+        )
 
     return clocks.BlackBoxNets(pins)
 

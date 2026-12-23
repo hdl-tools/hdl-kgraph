@@ -3170,6 +3170,20 @@ Per task, median of 4 repetitions:
   four runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
   suppressed with it, as on main.
 
+  **VHDL names in an SDC object match in any case (#423).** Same build and
+  benchmark, "main" bbe90b6 (#421 merged), run again here. The SoC has no
+  VHDL source, so every SDC step stays case-sensitive: all four
+  `clock_domains` payloads (no SDC and sky130 SDC; no defines and `-D
+  SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191 / 312 · 771 / 212
+  suspects / unsynchronized without the SDC, 463 / 288 · 295 / 196 with
+  it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84;
+  `cdc_suppressed_count` 728 · 476 with the SDC; `rdc_count` 15 · 15 (34
+  suppressed with the SDC); `unmatched_name_count` 3 · 3 with the SDC.
+  Clock-domains row 19 664 · 18 741 graph tokens without the SDC, 30 767 ·
+  29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and `soft_rst_q`
+  are listed in all four runs; `sw_rst_n` and `dft_scan_mode` are listed
+  without the SDC and suppressed with it, as on main.
+
   **A conditional that shares a line with code is read (#422).** Same
   build and benchmark, "main" bbe90b6, run again here. The SoC writes
   every `` `ifdef `` / `` `else `` / `` `endif `` (its `SYNTHESIS`
