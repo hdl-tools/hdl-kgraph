@@ -797,6 +797,12 @@ _FIXTURE_SETS = [
     ["sdc_flattened_leaf/leaf.vhd", "sdc_flattened_leaf/leaf.sdc"],
     ["sdc_flattened_leaf/leaf.vhd", "sdc_flattened_leaf/glob.sdc"],
     ["sdc_flattened_names/flat.vhd", "sdc_flattened_names/flat_vhdl.sdc"],
+    # #415: register names beside a same-named instance in a generate block, or
+    # of the scope itself, plain, under paths and flattened.
+    *(
+        [f"sdc_register_shadow/{n}", f"sdc_register_shadow/{n.split('.')[0]}.sdc"]
+        for n in ("flop.sv", "flop.vhd", "array.sv", "loop.sv", "scopes.sv", "ambig.sv", "roles.sv")
+    ),
     # #433: directives in the text of a macro: a conditional that picks the
     # unsynchronized reader of a crossing, one behind another macro, one the
     # source closes, and an `include of an instance.

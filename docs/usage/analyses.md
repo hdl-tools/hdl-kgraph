@@ -344,8 +344,18 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   whole register), or `get_pins a_q_reg/C` (also `CK`, `CP`, `CLK`, `Q`,
   `QN`) in `-from` and `get_pins a_q_reg/D` in `-to`, with an instance
   path `u0/a_q_reg` naming `u0`'s copy only (#262). It names the net
-  `a_q` when no instance is called `a_q_reg` (an exact match wins) and a
-  clocked process drives `a_q`. A `-from` register is the launch flop and
+  `a_q` when the name is not an instance's (an exact match wins) and a
+  clocked process drives `a_q`. Only an instance the written name reaches
+  counts (#415): one in a generate block is named with its scope (`g.a_q_reg`,
+  `g/a_q_reg`), so it does not shadow the register `a_q_reg` of the module
+  around it, and under a path the instances of that path decide (`u0/a_q_reg`
+  is the register unless `u0` itself holds an instance `a_q_reg`, whatever
+  other modules hold). A glob path is a set of names: `{u*/a_q_reg}` names the
+  register of `u0` and the instance of `u1`. The flattened name of such an
+  instance (`u1_a_q_reg`, `g_a_q_reg`) is that instance's; one that also
+  reads as another register (`u_x_s_reg` for the instance `u_x/s_reg` and
+  the register `u/x_s_reg`) names neither, with the ambiguity warning. A
+  `-from` register is the launch flop and
   a `-to` register the capture flop, matched together as above even when
   it is the command's only option: `-to [get_cells qb_reg]` waives the
   crossings into `qb`, not those launched from it, where `-to [get_nets

@@ -1324,12 +1324,18 @@ class _Linker:
         """Resolve a ``set_false_path`` object naming a synthesized register
         (``get_cells a_q_reg``, ``get_pins u0/a_q_reg/D``, ``get_cells
         a_q_reg_3_``, :func:`register_net`, #316, #328) to the net ``a_q``,
-        unless an instance has the cell's name (an exact match wins) or is an
-        instance array the cell's bit selects index (``w_reg[0]`` names an
-        element of ``w_reg[3:0]``, not of a lone ``w_reg``, #328). A Design
-        Compiler bit (``a_q_reg_3_``) names a vector only. A glob stem
-        (``a_*_reg``) names every signal it matches; a cell glob also
-        matches its instances, as before. The edge's ``query`` is
+        unless the name is an instance's (an exact match wins): one called
+        as the cell, or an instance array the cell's bit selects index
+        (``w_reg[0]`` names an element of ``w_reg[3:0]``, not of a lone
+        ``w_reg``, #328). Only an instance the name can reach from its scope
+        counts (#415): one in a generate block is named with its scope
+        (``g.a_q_reg``, #401), so beside it ``a_q_reg`` is the register, and
+        under a path (``u/a_q_reg``) the instances the path names decide; a
+        glob path (``u*/a_q_reg``) names the register of one unit and the
+        instance of another (#418). A Design Compiler bit
+        (``a_q_reg_3_``) names a vector only. A glob stem (``a_*_reg``)
+        names every signal it matches; a cell glob also matches its
+        instances, as before. The edge's ``query`` is
         :data:`REGISTER_QUERY`, so the analyses match the object at the
         flop's end of a crossing and read its instance path.
         True when the object is in that form and no instance has its name,
@@ -1348,46 +1354,118 @@ class _Linker:
         if net is None:
             return False
         parts = split_sdc_path(ref.target_name, sep)
-        cell = parts[-1 if query == "cells" else -2]
-        base = drop_bit_select(cell)
-        if self._defined((NodeKind.INSTANCE,), cell) or any(
-            _indexes_array(
-                self.node_obj[i].attrs.get("array"),
-                cell[len(base) :],
-                self._array_ranges_of(i),
-            )
-            for i in self._defined((NodeKind.INSTANCE,), base)
-            if base != cell
-        ):
+        above = parts[: -1 if query == "cells" else -2]
+        cell = parts[len(above)]
+        cell_path = ref.target_name
+        if query == "pins":
+            cell_path = cell_path[: -(len(parts[-1]) + 1)]
+        namesakes = self._cells_called(cell)
+        own = self._unscoped(namesakes)
+        if own and not above:
             return False  # an instance (or an instance array's element) of that name
         leaf = net.rsplit("/", 1)[-1]
-        by_path = self._resolve_register_path(ref, query, leaf, sep=sep)
-        if by_path:
-            return not (_is_glob(leaf) and query == "cells")
-        glob = _is_glob(leaf)
         match = register_cell(cell)
         assert match is not None  # register_net read it
-        candidates = self._register_signals(leaf, match)
-        if not candidates and self._resolve_folded_register(ref, query, cell, match, sep=sep):
-            return not (glob and query == "cells")
+        candidates = self._unshadowed(self._register_signals(leaf, match), own)
+        # A cell glob matches the instances it names too (#328).
+        both = _is_glob(leaf) and query == "cells"
+        glob_path = False
+        if namesakes:
+            steps = _cell_steps(cell_path, sep=sep) or [(cell_path, "")]
+            glob_path = any(_is_glob_step(name) for name, _selects in steps[:-1])
+            real = bool(self._path_chains(steps))
+            if glob_path and self._holds_net(above, steps[:-1], candidates):
+                both = both or real  # u1's register and u2's instance (#418)
+            elif real or self._reads_flat_instance(ref, cell_path):
+                return False
+        by_path = self._resolve_register_path(ref, query, leaf, candidates, sep=sep)
+        if by_path:
+            return not both
+        if not candidates and not own and not glob_path:
+            folded = self._resolve_folded_register(ref, query, cell_path, cell, match, sep=sep)
+            if folded is None:
+                return False  # a flattened name of an instance (#415)
+            if folded:
+                return not both
+        if namesakes and above and not self._held_by_name(above, candidates):
+            # The path reaches no instance called as the cell and no such
+            # register (``g/s_reg`` with no index on the loop ``g``): not
+            # read by its leaf name, as before #415.
+            return False
         if not candidates and register_any_case(match):
             return False  # ``N_REG`` names no VHDL register: read as before (#423)
-        has_non_slash_path = len(parts) > (1 if query == "cells" else 2) and (
+        has_non_slash_path = bool(above) and (
             (sep != "/" and sep in ref.target_name) or ":" in ref.target_name
         )
         if has_non_slash_path or by_path is None:
             # A hierarchical path using a non-`/` separator failed to match any
             # instance chain, or a flattened one names no single register
             # (#397); never fall back to bare-leaf edges without `via`.
-            return not (glob and query == "cells")
+            return not both
         if len(candidates) == 1:
-            confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
+            confidence = CONFIDENCE_UNIQUE_MATCH if _is_glob(leaf) else CONFIDENCE_RESOLVED
         else:
             confidence = CONFIDENCE_AMBIGUOUS
         for target in candidates:
             self._emit(ref, target, confidence, extra={"query": REGISTER_QUERY})
-        # A cell glob matches the instances it names too (#328).
-        return not (glob and query == "cells")
+        return not both
+
+    def _cells_called(self, cell: str) -> list[str]:
+        """The instances the register cell name *cell* (its last path step)
+        is also the name of, in any scope: those called *cell*, and the
+        instance arrays its bit selects index (#328)."""
+        base = drop_bit_select(cell)
+        out = self._defined((NodeKind.INSTANCE,), cell)
+        if base != cell:
+            out.extend(
+                i
+                for i in self._defined((NodeKind.INSTANCE,), base)
+                if _indexes_array(
+                    self.node_obj[i].attrs.get("array"),
+                    cell[len(base) :],
+                    self._array_ranges_of(i),
+                )
+            )
+        return out
+
+    def _holds_net(
+        self, names: list[str], steps: list[tuple[str, str]], signals: list[str]
+    ) -> bool:
+        """Whether a real instance path that the glob path *names* (*steps*,
+        as :func:`_cell_steps` reads it) matches ends in an instance of a unit
+        declaring one of *signals*, by name or through its chain (#418)."""
+        return self._held_by_name(names, signals) or bool(
+            self._path_chains(steps, lambda c: bool(self._bind_register_chains(c, signals)))
+        )
+
+    def _reads_flat_instance(self, ref: UnresolvedRef, cell_path: str) -> bool:
+        """Whether the cell path *cell_path* of the register object *ref*
+        names an instance with flattened steps (``u_x_y/s_reg``, #351, #415).
+        Records no ambiguity: the name is not resolved here."""
+        if "/" not in cell_path:
+            return any(self._path_chains(steps) for steps in self._flat_readings(cell_path))
+        reached: list[_Chain] = []
+
+        def probe(chains: list[_Chain]) -> bool:
+            reached.extend(chains)
+            return False  # no reading is taken here, so none is ambiguous
+
+        self._flat_lookup(ref, cell_path, binds=probe)
+        return bool(reached)
+
+    def _unshadowed(self, signals: list[str], own: list[str]) -> list[str]:
+        """*signals* less those declared in a unit that also declares, in its
+        own scope, one of the instances *own* called as their register cell
+        (#415): there the name is the instance's (#316)."""
+        if not own:
+            return signals
+
+        def unit(node_id: str) -> str:
+            name, vhdl = self._unit_name(node_id)
+            return vhdl_name(name) if vhdl else name
+
+        units = {unit(inst) for inst in own}
+        return [signal for signal in signals if unit(signal) not in units]
 
     def _register_signals(self, leaf: str, match: re.Match[str]) -> list[str]:
         """The nets a register cell *match* (:func:`register_cell`) of the
@@ -1437,19 +1515,36 @@ class _Linker:
         self,
         ref: UnresolvedRef,
         query: str,
+        cell_path: str,
         cell: str,
         match: re.Match[str],
         sep: str = "/",
-    ) -> bool:
+    ) -> bool | None:
         """Resolve a register folded into its instance's flattened name (#373):
         ``u_top_u_sync_q_reg``, ``gen_blk_0__u_sync_q_reg``, ``u_arr_0__q_reg``,
         ``u_g/g_on_u_h_q_reg``, and their pin/bit forms. Splits ``match['stem']``
         at ``_`` into an instance path and a signal name in the instantiated unit,
         routing through the same ``REGISTER_QUERY`` + ``via`` + ``element`` edges
-        as :meth:`_resolve_register_path`."""
+        as :meth:`_resolve_register_path`.
+
+        The flattened name of an instance called as a register cell
+        (``u_s_reg`` for ``u/s_reg``) is the instance's there too (#415):
+        ``None`` when *cell_path* reads as instances only, to be resolved as
+        such; one that reads as an instance and as another register names
+        neither, with the ambiguity warning."""
         stem = match["stem"]
+        # The instances the flattened name is one of; a glob stem names both.
+        cells = [] if _is_glob(stem) else self._flat_readings(cell_path)
+        cells = [steps for steps in cells if self._path_chains(steps)]
         if "_" not in stem:
-            return False
+            return None if cells else False
+        # The instance paths under which the cell is an instance of the scope.
+        shadowed = {
+            (via[-1], via[:-1])
+            for steps in cells
+            for inst, via, _sels in self._path_chains(steps)
+            if via and self._unscoped([inst])
+        }
         parts = split_sdc_path(ref.target_name, sep)
         prefix = "/".join(parts[: -1 if query == "cells" else -2])
         pin_suffix = f"/{parts[-1]}" if query == "pins" else ""
@@ -1508,7 +1603,8 @@ class _Linker:
             cand_steps.append(direct)
             cand_steps.extend(self._flat_readings(inst_path))
             for steps in cand_steps:
-                chains = self._path_chains(steps)
+                # Where the cell is an instance, that wins (#316).
+                chains = [c for c in self._path_chains(steps) if c[:2] not in shadowed]
                 if not chains:
                     continue
                 pairs = self._bind_register_chains(chains, signals)
@@ -1521,6 +1617,12 @@ class _Linker:
                     matched_pairs = pairs
                     matched_glob = leaf_glob or _is_glob(inst_path.replace("[*]", ""))
 
+        if cells:
+            if not (ambig_paths or matched_readings):
+                return None
+            ambig_paths.update(
+                "/".join(n + sel for n, sel in steps) + pin_suffix for steps in cells
+            )
         if ambig_paths or len(matched_readings) > 1:
             paths = sorted(ambig_paths | set(matched_readings.values()))
             self._record_flat_ambiguous(ref, ref.target_name, paths, instance=False)
@@ -1531,14 +1633,14 @@ class _Linker:
         return True
 
     def _resolve_register_path(
-        self, ref: UnresolvedRef, query: str, leaf: str, sep: str = "/"
+        self, ref: UnresolvedRef, query: str, leaf: str, signals: list[str], sep: str = "/"
     ) -> bool | None:
         """Resolve a register name whose instance path only #343's reading
         of a ``get_cells`` path matches (#350): one with an indexed step
         (``u_arr[1]/q_reg``, ``u_arr[*]/q_reg``), a generate scope
         (``gen_blk[0].u_sync/q_reg``, ``gen_if/u_sync/q_reg``) or a step that
         names no instance. Each instance chain :meth:`_cell_chains` finds
-        for it binds the signals named *leaf* (``q``) declared in the unit
+        for it binds the *signals* named *leaf* (``q``) declared in the unit
         that instance instantiates, one edge each, with ``via`` the chain's
         instances down to and including that one (outermost first) and
         ``element`` when a step names only some elements of an array or
@@ -1575,9 +1677,6 @@ class _Linker:
         glob_path = any(_is_glob_step(name) for name, _selects in steps)
         if plain and not glob_path:
             return False  # a plain instance path: matched by name (#316)
-        match = register_cell(cell_part)
-        assert match is not None  # register_net read it
-        signals = self._register_signals(leaf, match)
         found: list[_Chain] | None
         if glob_path:
             found = self._glob_path_chains(ref, inst_path, steps, signals, plain)
