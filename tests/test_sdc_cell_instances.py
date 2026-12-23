@@ -239,6 +239,9 @@ class _Hierarchy:
     def conditional(self, ids: Any) -> set[str]:
         return set()
 
+    def scoped(self, ids: Any) -> set[str]:
+        return set()
+
 
 def test_processes_of_a_module_analysed_once() -> None:
     """Without the #279 expansion, a process of a module instantiated as u0

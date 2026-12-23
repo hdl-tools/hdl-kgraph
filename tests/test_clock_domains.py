@@ -322,6 +322,9 @@ class _DictHierarchy:
     def conditional(self, ids):
         return set()
 
+    def scoped(self, ids):
+        return set()
+
 
 def test_context_confidence_is_capped_by_its_bindings() -> None:
     """A per-instance domain rests on that instance's CONNECTS bindings, so a

@@ -303,7 +303,7 @@ endmodule
     [
         ("g_if.u_x", [("g.u_x", {})]),
         ("g_if[0].u_x", []),  # not a loop: no index
-        ("u_x", [("g.u_x", {})]),  # a leaf name, as #329
+        ("u_x", []),  # a leaf name does not reach into g_if (#401; #329 did)
         ("g_in.u_w", []),  # the path starts inside a generate block
         ("gen_blk[*].g_in.u_w", [("g.u_w", {})]),
         ("gen_blk[0].g_in.u_w/u_s", [("w.u_s", {"via": ["g.u_w"], "element": True})]),

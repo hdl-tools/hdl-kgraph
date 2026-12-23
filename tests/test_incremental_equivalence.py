@@ -5997,3 +5997,71 @@ def test_incremental_matches_full_generate_scope(
     assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
     assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #401: a plain path u/... beside a generate-scope instance g.u -------------------
+
+
+def _edit_plain_scope_drop_top(p: Path) -> None:
+    # Without top.u, u/q_reg/D names only the generate copy: no net.
+    _replace(p, "plain.sv", "  leaf u (.ca(ca), .cb(cb), .d(d[0]), .q(q[0]));\n", "")
+
+
+def _edit_plain_scope_wrap_top(p: Path) -> None:
+    # top.u moves into a block h: both copies are in generate scopes.
+    _replace(
+        p,
+        "plain.sv",
+        "  leaf u (.ca(ca), .cb(cb), .d(d[0]), .q(q[0]));\n",
+        "  if (1) begin : h\n    leaf u (.ca(ca), .cb(cb), .d(d[0]), .q(q[0]));\n  end\n",
+    )
+
+
+def _edit_plain_scope_drop_block(p: Path) -> None:
+    # Without the block g, top.u is leaf's only instance.
+    _replace(
+        p,
+        "plain.sv",
+        "  if (1) begin : g\n    leaf u (.ca(ca), .cb(cb), .d(d[1]), .q(q[1]));\n  end\n",
+        "",
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "listed", "said"),
+    [
+        (_edit_plain_scope_drop_top, [], ["leaf"], ["u/q_reg/D"]),
+        (_edit_plain_scope_wrap_top, [], ["leaf"], ["u/q_reg/D"]),
+        (_edit_plain_scope_drop_block, ["leaf"], [], []),
+        (_edit_unrelated, ["leaf@top.u"], ["leaf@top.u"], []),
+    ],
+    ids=["drop-top", "wrap-top", "drop-block", "unrelated"],
+)
+def test_incremental_matches_full_plain_generate_scope(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    listed: list[str],
+    said: list[str],
+) -> None:
+    """#401: update == build for u/q_reg/D beside the generate copy g.u when
+    an edit drops top.u, moves it into a block, or drops the block."""
+    src = fixtures_dir / "sdc_plain_generate_scope"
+    shutil.copy(src / "plain.sv", tmp_path / "plain.sv")
+    shutil.copy(src / "pins.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
+    assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said

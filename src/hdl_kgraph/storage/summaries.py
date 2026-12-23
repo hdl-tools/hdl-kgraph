@@ -661,6 +661,20 @@ class _SqlHierarchy:
             )
         return out
 
+    def scoped(self, ids: Iterable[str]) -> set[str]:
+        out: set[str] = set()
+        for chunk in _chunks(set(ids)):
+            placeholders = ", ".join("?" for _ in chunk)
+            out.update(
+                node
+                for (node,) in self._conn.execute(
+                    f"SELECT id FROM nodes WHERE id IN ({placeholders}) "
+                    "AND json_array_length(attrs, '$.generate') > 0",
+                    chunk,
+                )
+            )
+        return out
+
 
 def _json(text: object) -> Any:
     """A JSON value an SQL ``json_extract`` read as text, or ``None``."""

@@ -1,0 +1,5 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+create_clock -name c -period 3 [get_ports cc]
+create_clock -name e -period 4 [get_ports cd]
+set_false_path -to [get_pins u/q_reg/D]

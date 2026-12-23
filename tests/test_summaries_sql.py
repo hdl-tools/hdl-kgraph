@@ -596,6 +596,17 @@ _FIXTURE_SETS = [
     ["sdc_generate_scope/case.sv", "sdc_generate_scope/case.sdc"],
     ["sdc_generate_scope/clock.sv", "sdc_generate_scope/clock.sdc"],
     ["sdc_generate_scope/rdc.sv", "sdc_generate_scope/rdc.sdc"],
+    # #401: a plain u/... beside the generate copy g.u names top.u alone; with
+    # no u in top (two if blocks, a loop) it names no net.
+    ["sdc_plain_generate_scope/plain.sv", "sdc_plain_generate_scope/pins.sdc"],
+    ["sdc_plain_generate_scope/plain.sv", "sdc_plain_generate_scope/cells.sdc"],
+    ["sdc_plain_generate_scope/diff.sv", "sdc_plain_generate_scope/diff.sdc"],
+    ["sdc_plain_generate_scope/blocks.sv", "sdc_plain_generate_scope/pins.sdc"],
+    ["sdc_plain_generate_scope/loop.sv", "sdc_plain_generate_scope/cells.sdc"],
+    ["sdc_plain_generate_scope/shadow.vhd", "sdc_plain_generate_scope/vhd.sdc"],
+    ["sdc_plain_generate_scope/case.sv", "sdc_plain_generate_scope/case.sdc"],
+    ["sdc_plain_generate_scope/clock.sv", "sdc_plain_generate_scope/clock.sdc"],
+    ["sdc_plain_generate_scope/rdc.sv", "sdc_plain_generate_scope/rdc.sdc"],
 ]
 
 

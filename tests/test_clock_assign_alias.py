@@ -241,6 +241,9 @@ class _FakeHierarchy:
     def conditional(self, ids):
         return set(ids) & self._flagged
 
+    def scoped(self, ids):
+        return set()
+
 
 def test_conditional_units_climb_is_bounded() -> None:
     # T instantiates A in a generate branch, A instantiates B plainly, and R
