@@ -65,6 +65,8 @@ A change to the effective build inputs (defines, incdirs, filelists,
 library map) falls back to a full rebuild automatically, as does a database
 written by an older schema version — there is no in-place migration,
 because rebuild *is* the migration.
+So does, once, a database from before non-ANSI ports kept their type
+(#450), if it has a port without one.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

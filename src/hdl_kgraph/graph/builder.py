@@ -53,14 +53,17 @@ M5 — dataflow, clocks, and verification refs:
   PORT/SIGNAL children (an ARCHITECTURE also searches its entity's ports),
   never by global name. A unique match in scope resolves at 1.0 (× the ref's
   own evidence confidence); multiple matches follow the global ambiguity
-  contract (non-``conditional`` declaration wins, a non-ANSI port
-  redeclaration resolves to the PORT, a genuine tie emits every candidate
-  at 0.6). Names matching a PARAMETER/ENUM_MEMBER (or any other
-  non-signal child) are dropped — constants are not dataflow. Unmatched
-  names become SIGNAL stub children of the unit at ≤ 0.6, so implicit nets
-  and typos stay visible. ASSERTS_ON prefers a sibling PROPERTY/SEQUENCE
-  (``assert property (p_handshake)``) before falling back to signals. A ref
-  with no enclosing unit (e.g. a covergroup inside a class) is dropped.
+  contract (non-``conditional`` declaration wins, a PORT wins over a SIGNAL
+  of its name, a genuine tie emits every candidate at 0.6). Pass 1 folds a
+  non-ANSI port's redeclaration (``output q; reg q;``) into the PORT (#450),
+  so the PORT/SIGNAL tie is left for a generate-block net named like a port
+  and for parse results stored before that. Names matching a
+  PARAMETER/ENUM_MEMBER (or any other non-signal child) are dropped —
+  constants are not dataflow. Unmatched names become SIGNAL stub children
+  of the unit at ≤ 0.6, so implicit nets and typos stay visible. ASSERTS_ON
+  prefers a sibling PROPERTY/SEQUENCE (``assert property (p_handshake)``)
+  before falling back to signals. A ref with no enclosing unit (e.g. a
+  covergroup inside a class) is dropped.
 * Resolved CONNECTS bindings additionally derive instance-level dataflow
   from the formal port's direction: ``INSTANCE --READS--> actual`` for
   inputs, ``--DRIVES-->`` for outputs/buffers, both (≤ 0.6) for inouts.
@@ -1141,9 +1144,10 @@ class _Linker:
         child (implicit nets / typos) at ≤ 0.6. Multiple matches follow the
         same confidence contract as global resolution: the declaration the
         preprocessor did not stamp ``conditional`` (the `ifdef arm normal
-        evaluation selects) wins at 1.0, a non-ANSI port redeclaration
-        (``output y; wire y;``) resolves to the PORT — one net, not an
-        ambiguity — and a genuine tie emits every candidate at 0.6.
+        evaluation selects) wins at 1.0, a PORT wins over SIGNALs of its name
+        (a generate-block local, or a non-ANSI redeclaration ``output y; wire
+        y;`` stored before pass 1 merged them, #450) and a genuine tie emits
+        every candidate at 0.6.
         """
         matches = self._scope_index_for(unit_id).get(name, [])
         signals = [n for n in matches if n.kind in _SIGNAL_KINDS]
@@ -1199,8 +1203,8 @@ class _Linker:
             return
         # READS / DRIVES: resolve dut.<signal> against the DUT module's namespace,
         # collapsing the same ambiguities the scoped resolver does (a both-branches
-        # arm wins over its alternatives; a non-ANSI ``output y; wire y;`` is one
-        # net, the PORT — not two edges).
+        # arm wins over its alternatives; a PORT wins over a SIGNAL of its name —
+        # not two edges).
         dut_name = str(ref.attrs.get("dut_module", ""))
         for module_id in self._modules_named(dut_name):
             if self.node_obj[module_id].attrs.get("unresolved"):
