@@ -70,6 +70,22 @@ the major version, and schema changes ship with a migration.
   register pins (`u/q_reg/D`) and names that match nothing read as
   before. No schema or IR change.
 
+- **`update` keeps the design-wide summaries when an edit changes nothing they
+  read (#454).** Recomputing the clock / CDC / RDC, subsystem, power, protocol
+  and UVM summaries was about 80% of a one-file `update` on a real SoC, however
+  small the edit. Now an edit that changes no stored node or edge (a comment,
+  white space) keeps them, with the derived `TEST_COVERS` edges and the SDC
+  `create_clock` evidence: about 8 s becomes about 0.7 s on a 435-file SoC. An
+  edit that moves a line, a change of the SDC, `[build].top` or a `[cdc]`
+  setting, another version of the tool and a migration all recompute them, and
+  an unfinished earlier update rebuilds as before. A recompute now builds the
+  clock view and its scans once instead of once per summary, which saves about
+  1 s of the 7 to 9 s an edit that changes logic takes there. The meta key
+  `summary_inputs` is new; no schema bump, and the first `update` of an older
+  database recomputes as before. An interrupted `update` for a `[cdc]` change
+  alone could leave the summaries of one setting in a database called up to
+  date with the other; the next `update` now recomputes them or rebuilds.
+
 - **`clock_domains` instance paths name each copy's generate scope
   (#393); a payload label change.** An instance inside an `if` / `case`
   generate block or an unnamed generate loop was labelled by its
@@ -126,6 +142,102 @@ the major version, and schema changes ship with a migration.
   no object with an index reached it. The `[cdc] static` / `same_clock`
   paths and the UPF `-elements` check read an index the same way. No schema
   or IR change.
+
+- **`update` no longer loses most of the graph where SQLite cannot enable WAL
+  (#494).** SQLite refuses WAL on a file system without shared memory, as some
+  network file systems are. There a default `update` replaced the whole
+  database with the part it had linked again: the nodes, edges and crossings
+  of every other file were gone, without a warning, and each later `update`
+  brought some files back and dropped the others. Now it rebuilds and says so
+  (`full rebuild: the database is not in WAL mode and cannot be updated in
+  place`), as it does when the database is removed or replaced while `update`
+  runs. The store refuses to save a partial graph as a database. With WAL
+  nothing changes. The next `update` that finds a change repairs a database
+  that lost files this way. One written by an unreleased version, whose lost
+  files have all been deleted since, needs one `build`. No schema or IR
+  change.
+
+- **A macro that only a skipped `` `ifdef `` branch defines no longer counts
+  as defined in a build without defines (#493); this lists crossings that were
+  missed.** With `` `ifdef FAST `` / `` `define NO_BODY `` / `` `endif ``, the
+  code behind a later `` `ifndef NO_BODY `` was dropped without a warning, in
+  the same file and in every later one, though a compile without defines reads
+  it. A file guard whose macro a skipped branch set took the whole file with
+  it, and `lint` called the signals of the dropped code undriven or unread.
+  Now such a test, of the name or of an expression with it, keeps both sides:
+  the one a compile without defines reads at full confidence, the other at
+  0.6. A `` `define `` in selected code still settles it, and include guards
+  and `` `ifndef W `` / `` `define W 8 `` defaults read as before. An
+  `` `undef `` in a skipped branch no longer turns the choice around either: a
+  later `` `ifdef `` of the macro selects its own side. A use of a macro finds
+  the same text as before, and builds with defines are unchanged. `update`
+  parses a file again when a macro it tests moves between a skipped branch and
+  selected code; a database built without defines before this change is rebuilt
+  once.
+- **An instance connected by position binds as in the compile when a port or
+  a connection is in an `` `ifdef `` (#487); hidden crossings are listed.**
+  With no defines, a port that only a skipped branch declares took a place in
+  the list. With `` `ifdef SCAN input logic scan_en, `endif `` in front of
+  `clk, d, q`, `cap u_cap(clk_b, a_q, q);` bound `scan_en`=`clk_b`,
+  `clk`=`a_q` and `d`=`q`, all at 1.0. The crossing into the instance was
+  **missing from the CDC view**, with nothing said, and lint reported `q` as
+  undriven and unconnected. A conditional in the connection list
+  (`` `ifdef SIM clk_a, `else clk_b, `endif ``) shifted the others the same
+  way. Now the n-th unconditional connection binds to the n-th unconditional
+  port. A conditional connection binds, at 0.6, to a conditional port at the
+  same place between the unconditional ones, or to none (an edge to the
+  module, as for a connection too many). An instance with more connections
+  than a compile without defines has ports keeps the conditional ports it
+  needs. Positional parameters (`#(8)`) follow the same rules, and a
+  conditional one is now a 0.6 edge. The rules, and the cases that stay a
+  guess, are in
+  [build-inputs](docs/usage/build-inputs.md#both-branches-mode). The stored
+  `index` of a port is unchanged, as are connections by name, `.*`, builds
+  with defines, VHDL, and lists without conditionals. No schema or IR version
+  change. A database built from an unreleased commit before this one is rebuilt
+  once by `update` if it may hold such a binding; the SoC's graph is identical
+  (it connects nothing by position).
+
+- **An ANSI port continues no port of another `` `ifdef `` branch (#488);
+  this can list crossings an earlier build missed.** With no defines every
+  branch is parsed, and a port without a direction took that of the port
+  before it, even of one in a branch a compile without defines skips. With
+  `` input logic a, `ifdef DBG output logic dbg, `endif b `` the input `b` read
+  as an output, and lint said it is never driven. The other way round an
+  output read as an input: where the instance connects it to a bit of a
+  vector (`.q(v[0])`), the vector counted as never driven and the **crossing
+  on it was not listed**. Such a port now continues the port before it in the
+  compile that reads it: behind a conditional, the last port of the selected
+  branch; in a skipped branch, one of the same branch or else the port before
+  the conditional, never one of another branch of the chain; for nested
+  conditionals, several branches on one line and headers too, and for its type
+  (#482) as well. Two conditionals on the same macro count as one. A list that
+  starts in a skipped branch and gives no direction behind it reads as with
+  the macro, as before. Ports with a direction of their own, port order and
+  `index`, non-ANSI lists and builds with defines are unchanged. The next
+  `update` of a database built before rebuilds it once, if it has a port that
+  may read differently. No schema or IR change; the SoC's graph is identical.
+
+- **An ANSI port that continues the one before it has its type (#482); this
+  can list crossings an earlier build passed as synchronized.** In
+  `output reg [7:0] y, q`, `q` kept the direction but got no type, so no
+  width: an 8-bit crossing from `q` through a plain two-flop synchronizer
+  read as `n_flop/2` instead of the unsafe `multi_bit_n_flop`, without a
+  warning. A port that gives neither direction nor type now has both of the
+  port before it, as the language defines (IEEE 1800 23.2.2.3): keyword, net
+  type, signing, packed range, named type or interface, as if they were
+  written out. So the `clk, rst` of `input clk, rst` read alike in
+  `port-map`, an SDC register bit name (`q_reg_3_`) finds such a port's
+  register, and an instance array slices the vector on such a port per
+  element. A port with a direction or a type of its own starts afresh
+  (`input [7:0] a, input b` and `input logic [7:0] a, logic b` keep `b` at one
+  bit), unpacked dimensions stay with their name, and a `.name(expr)` port
+  neither takes a type nor passes one on. Non-ANSI lists were right (#450). A
+  database built before keeps the port without a type, so the next `update`
+  rebuilds it once if it has a SystemVerilog/Verilog port without one, whether
+  or not a file changed; until then, treat its `n_flop` crossings of such
+  ports as unchecked. No schema or IR change; the SoC's graph is identical.
+
 - **A `-to` input pin, or `-from` output pin, of a hierarchical instance
   waives the crossing past logic behind it (#429).** `set_false_path -to
   [get_pins u/d]` was read as the crossings on `u/d`'s own net (#391), so
@@ -250,8 +362,8 @@ the major version, and schema changes ship with a migration.
   (`{u_x_*/A}` for the cell `u_x/bb`), in SV and VHDL, for a glob in any step
   of the path (`{u_c*/u_x_*/n}`), and for a real instance in a generate block
   (`{*/u_h/n}` for `h.u_h`). An exact name keeps #351's rule: a real instance
-  of that name decides. A `create_clock` object that names no net keeps its
-  edge (#424). No schema or IR change.
+  of that name decides. No schema or IR
+  change.
 
 - **An SDC path with a step that names no instance no longer constrains
   nets it does not name (#424).** `set_false_path -to [get_cells

@@ -14,8 +14,11 @@ from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
     _MIGRATIONS,
+    NOT_WAL_REASON,
+    PARTIAL_GRAPH,
     SCHEMA_VERSION,
     FileMeta,
+    PartialGraphError,
     SchemaVersionError,
     SqliteStore,
     StoredUnit,
@@ -407,6 +410,57 @@ def test_save_incremental_falls_back_on_foreign_file(store) -> None:
     sqlite_store.save_incremental(graph, files, root=Path("."))  # must not raise
     loaded, _, _ = sqlite_store.load()
     assert "foreign.sv::module:fr" in loaded.nodes
+
+
+def test_save_incremental_without_wal_saves_a_whole_graph(store, no_wal) -> None:
+    sqlite_store, graph, files = store
+    _add_module(graph, "nowal.sv::module:nw", "nw")
+    sqlite_store.save_incremental(graph, files, root=Path("."))
+    loaded, _, _ = sqlite_store.load()
+    assert set(loaded.nodes) == set(graph.nodes)
+    assert sqlite_store.last_write_stats is None  # a full save, not a delta
+    assert not sqlite_store.in_wal_mode()
+
+
+def test_a_partial_graph_never_replaces_the_database(store, tmp_path: Path) -> None:
+    """#494: `save` refuses the bounded link's delta, and so does each case in
+    which `save_incremental` saves a whole graph instead; nothing is written."""
+    sqlite_store, _, files = store
+    partial = build_graph([SystemVerilogParser().parse(Path("m.sv"), "module m; endmodule\n")])
+    partial.graph[PARTIAL_GRAPH] = True
+    scope = {"touched_files": {"m.sv"}, "affected_srcs": set()}
+    database = sqlite_store.db_path.read_bytes()
+
+    with pytest.raises(PartialGraphError):
+        sqlite_store.save(partial, files, root=Path("."))
+    # Without its scope the delta would delete every other row.
+    with pytest.raises(PartialGraphError, match="needs the scope"):
+        sqlite_store.save_incremental(partial, files, root=Path("."))
+    assert sqlite_store.db_path.read_bytes() == database
+
+    missing = SqliteStore(tmp_path / "none" / "graph.db")
+    with pytest.raises(PartialGraphError, match="removed during the update"):
+        missing.save_incremental(partial, files, root=Path("."), **scope)
+    assert not missing.db_path.exists()
+
+    foreign = SqliteStore(tmp_path / "foreign.db")
+    foreign.db_path.write_bytes(b"garbage where a database should be\n")
+    with pytest.raises(PartialGraphError, match="changed during the update"):
+        foreign.save_incremental(partial, files, root=Path("."), **scope)
+    assert foreign.db_path.read_bytes() == b"garbage where a database should be\n"
+
+
+def test_a_partial_graph_is_not_saved_without_wal(store, no_wal) -> None:
+    sqlite_store, graph, files = store
+    sqlite_store.save(graph, files, root=Path("."))
+    before = _node_rowids(sqlite_store.db_path)
+    partial = build_graph([SystemVerilogParser().parse(Path("m.sv"), "module m; endmodule\n")])
+    partial.graph[PARTIAL_GRAPH] = True
+    with pytest.raises(PartialGraphError, match=NOT_WAL_REASON):
+        sqlite_store.save_incremental(
+            partial, files, root=Path("."), touched_files={"m.sv"}, affected_srcs=set()
+        )
+    assert _node_rowids(sqlite_store.db_path) == before
 
 
 def _downgrade_to_v7(db_path: Path) -> None:

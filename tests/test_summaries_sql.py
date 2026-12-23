@@ -801,6 +801,57 @@ _FIXTURE_SETS = [
     ["nonansi_branches/header.sv"],
     ["nonansi_branches/body.sv", "nonansi_branches/ansi.sv"],
     [f"nonansi_branches/order/{name}" for name in ("sync.v", "top.v", "clocks.sdc")],
+    # #482: ANSI ports that continue the one before them: every form, a
+    # multi-bit crossing, and an instance array that slices their actual.
+    ["ansi_ports/forms.sv"],
+    ["ansi_ports/multibit/m.sv", "ansi_ports/multibit/c.sdc"],
+    ["ansi_ports/array/top.sv"],
+    # #488: ANSI ports that continue one before an `ifdef branch: an input, an
+    # output with a crossing behind it, and every form.
+    ["ansi_port_branches/lint.sv"],
+    ["ansi_port_branches/crossing.sv"],
+    ["ansi_port_branches/forms.sv", "ansi_port_branches/debug_ports.svh"],
+    # #487: positional connections and parameters, and `ifdef branches in the
+    # port list, the connection list or both.
+    *(
+        [f"positional_ports/{name}"]
+        for name in (
+            "first.sv",
+            "nonansi.v",
+            "middle.sv",
+            "two.sv",
+            "nonansi_two.v",
+            "last.sv",
+            "named.sv",
+            "both.sv",
+            "connection.sv",
+            "branches.sv",
+            "repeated.sv",
+            "missing_define.sv",
+            "skipped_instance.sv",
+            "skipped_unit.sv",
+            "params.sv",
+        )
+    ),
+    [f"positional_ports/hier/{n}.sv" for n in ("cap", "top", "leaf", "leaf_top")],
+    # #493: a macro that only a skipped `ifdef branch defines, tested in the
+    # same file (either side, a file guard, an expression, an `elsif chain, the
+    # text of a macro), in a later file and from a header; the control.
+    *(
+        [f"preproc_skipped_define/{name}" for name in names]
+        for names in (
+            ["plain.sv"],
+            ["a_cfg.sv", "b_top.sv"],
+            ["else_side.sv"],
+            ["wrong_side.sv"],
+            ["file_guard.sv"],
+            ["expression.sv"],
+            ["chain.sv"],
+            ["macro_text.sv"],
+            ["from_header.sv", "cfg.svh"],
+            ["selected.sv"],
+        )
+    ),
     # #443: headers that sort before their includer, spliced into it (a
     # guarded body, a port list, a stub branch's endmodule), and a late twin.
     ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],

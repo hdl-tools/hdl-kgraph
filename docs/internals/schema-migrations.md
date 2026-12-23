@@ -907,6 +907,19 @@ changes what such a file parses to, not how anything is stored, and every
 released database rebuilds once for v11 (same release). `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### The current-summaries mark needs no bump (#454)
+
+#454 adds one `meta` key, `summary_inputs`: a JSON object with a digest of the
+tool, `[build].top` and the `[cdc]` settings the stored summaries, the derived
+TEST_COVERS edges and the SDC clock evidence were computed with, or
+`refreshing:<id>` from the write that changes a row until they are recomputed
+(an `update` that finds it rebuilds, as for `update_pending`).
+`update` keeps them only when the key equals its own and no row changed. A
+database without the key (older, or merged) reads as not current: its first
+`update` recomputes them, as before, and stores the key. A migration deletes
+it. A new input of a summary that is not a `nodes` / `edges` row must go into
+`pipeline.summary_inputs`. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Column suffixes of node ids need no bump (#435)
 
 #435 changes the ids of the third and later same-named SystemVerilog/Verilog
@@ -918,3 +931,81 @@ it is parsed again. As for #432 to #434, no released database can: each is v10
 or older and rebuilds once for v11 (same release). A v11 database built from
 an unreleased commit before #435 needs one `build`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### Positional bindings per branch need no bump, but one rebuild (#487)
+
+#487 makes pass 2 bind positional connections and parameter overrides with
+those of skipped `` `ifdef `` branches apart. The stored `index` and `position`
+values are unchanged. Pass 1 marks a positional override of a skipped branch
+with a third element in the INSTANCE attr `param_overrides`
+(`[null, "16", true]`; the others keep two), and gives its ref confidence 0.6.
+No table, column or IR encoding changes. But an `update` does not link a clean
+instance again, so it would keep its edges to the wrong ports, and an older IR
+blob lacks the mark. Every build and update writes a new meta key,
+`positional_bindings` (`"per-branch"`). An `update`, with or without a file
+change, of a database without it does a full rebuild once when the build has no
+defines and the graph holds a `conditional` PORT or PARAMETER, a positional
+`CONNECTS` edge at 0.6 or less, or a positional `PARAMETERIZES` edge (which did
+not say whether it was conditional). Other databases update incrementally as
+before. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Types of continued ANSI ports need no bump, but one rebuild (#482)
+
+#482 makes pass 1 give an ANSI port without direction and type (`q` in
+`output reg [7:0] y, q`) the `type_text` of the port before it. The attr is an
+existing one, and no table, column or IR encoding changes. As for #450, a
+stale IR blob is not conservative: its port has no width, so a multi-bit
+crossing reads as synchronized. The guard is #450's meta key,
+`port_declarations`, with a new value: it now names the reading of port
+declarations that every stored unit has.
+
+| Value | Written by builds | A stored port may be wrong when |
+|---|---|---|
+| absent | before #450 | it has no `type_text`, or one without a direction, or a SIGNAL has its name |
+| `merged` | from #450 to #482 | it has no `type_text`, or one without a direction |
+| `inherited` | from #482 to #488 | it is any port |
+| `per-branch` | since #488 | |
+
+An `update` that finds another value than its own does a full rebuild once if
+the graph holds a port the older reading may have wrong, with or without a file
+change, and otherwise goes on and writes its own value. One query serves the
+first two values, so a scalar non-ANSI `output q;`, or a SIGNAL with a port's
+name, costs a `merged` database one rebuild it did not need. A later change to
+how ports read adds a value, not a key. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put, so read-only commands still open an older database, with its old
+types.
+
+### Ports continued per branch need no bump, but share that rebuild (#488)
+
+#488 makes pass 1 give an ANSI port without a direction that of the port
+before it in the compile that reads it, not of one in a skipped `` `ifdef ``
+branch. No attr, table, column or IR encoding changes. A stale IR blob has the
+wrong direction, which can hide a crossing, so `port_declarations` gets the
+value `per-branch` (see the table above). Before #482 such a port has no
+`type_text`, or, with a type of its own (`logic q`), one that names no
+direction, which a non-ANSI port's never does either: again a false alarm that
+costs one rebuild. Between #482 and #488, which no release has, a continued
+port looks like one that is spelled out, so a database with any
+SystemVerilog/Verilog port is rebuilt. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put.
+
+### Macros of a skipped branch need no bump, but one rebuild (#493)
+
+#493 makes a macro that only a skipped `` `ifdef `` branch defines open for a
+later test. Two stored columns gain an optional value, and no table changes:
+
+- a `macro_events` entry of a skipped branch has `"skipped": true` (absent
+  otherwise), so a replay gives the table a build has;
+- a name in the `tested` part of `macro_deps` can be `null`: a compile without
+  defines defines it, and a skipped branch undefines it. `false` covers a macro
+  that only a skipped branch defines, as a test of it reads the same.
+
+An older database lacks both, and a unit it holds may lack the code behind such
+a test, which can hide a crossing. The events do not show which branch they are
+from, so `update` must not go by them. Every build and update writes a new meta
+key, `macro_reading` (`"per-branch"`). An `update`, with or without a file
+change, of a database without it does a full rebuild once if it was built
+without defines and any unit defines or undefines a macro. A build with defines
+reads one branch, so its database is right as it is and gets the key with its
+next update. `SCHEMA_VERSION` and `IR_CODEC_VERSION` (which covers the `ir`
+blobs) stay put, so read-only commands still open an older database.

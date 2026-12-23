@@ -304,6 +304,7 @@ def bounded_resolve(
                     linker.parent[edge.dst] = edge.src
 
         # Re-resolve only the live refs (link_incremental step 3).
+        linker.note_positional(file_irs)
         for ir in file_irs:
             live_unit = ir.path in dirty_files
             for ref in ir.unresolved_refs:

@@ -70,18 +70,70 @@ summaries (above) then raised the current budget to < 1.8 s, and
 
 ### Where the update time goes
 
-An incremental `update` re-parses only the dirty files, but by design it
-re-runs the global pass-2 link and rewrites the database transactionally
-(correct by construction — no surgical node/edge deletion). The remaining
-cost is therefore roughly:
+On the default (bounded) path an `update` costs:
 
-1. re-hash every file to detect changes (one `discover` pass),
-2. decode the stored pass-1 IR JSON for every clean unit,
-3. global pass-2 link (`build_graph`),
-4. transactional full rewrite of `graph.db`.
+1. re-hash every file to detect changes (one `discover` pass);
+2. replay the macros of the clean units and parse the dirty ones;
+3. re-link the dirty closure from SQLite, and write the rows it changes;
+4. **refresh what is computed from the whole design**: the `TEST_COVERS`
+   edges, the SDC `create_clock` evidence, and the stored summaries
+   (clocks / CDC / RDC, subsystems, power, protocols, UVM).
 
-The change-detection prelude loads only the file-hash table and the
-include/macro dependency subgraph from SQLite, never the full graph.
+Steps 1 to 3 follow the number of files and the size of the edit. Step 4
+does not: it reads the whole design however small the edit is, and it grows
+with clocking, SDC and hierarchy, not with the file count. The < 1.8 s budget
+above is for the synthetic 2000-file corpus, which has no clocks. A real SoC
+with a quarter of its files takes several times as long (below).
+
+`--no-bounded-link`, VHDL and `--enrich` re-link more than the dirty closure,
+with the prior graph or every stored unit in memory, and compute the summaries
+from that graph.
+
+#### Real SoC: the summary refresh (#454)
+
+claude_verilog_test@4f243795 without `pnr/`, `micro_p/`, `sim/` and
+`slpp_all/`: 435 files, 12,046 nodes, 31,427 edges; with the SoC's SDC
+(`sky130_soc.sdc`) 436 files, 12,095 nodes, 31,900 edges. `run_update` after an
+edit of `rtl/npu/npu_weight_mem.sv`, three runs each, the two versions in turn,
+on a shared 4-core machine (compare the columns, not the exact seconds):
+
+| edit | SDC | before | after |
+|---|---|---|---|
+| a comment at the end of the file | no | 7.5–7.9 s | **0.6–0.8 s** |
+| a comment at the end of the file | yes | 9.2–10.0 s | **0.7–1.2 s** |
+| a new register | no | 6.9–9.1 s | 6.5–7.8 s |
+| a new register | yes | 8.3–8.8 s | 7.6–8.2 s |
+
+- **An edit that changes no `nodes` or `edges` row keeps the summaries.** A
+  comment, white space or a constant the graph does not record skips step 4.
+  An edit that moves a line is not one of those: the summaries list line
+  numbers.
+- **The refresh scans the design once.** The clock view, and the binding,
+  copy, gate and select scans under it, were built again for each summary
+  that reads them. The clock, RDC and subsystem summaries now share them, so
+  an edit that changes logic pays for three alias views and not four, and for
+  the binding scan once and not four times. That is about 1 s of the
+  subsystem summary; as the table shows, not much more than the noise.
+- What remains is the CDC and RDC analysis itself (`clock_summary_sql`, 4
+  to 6 s of an update that changes logic).
+
+`bench_incremental.py` adds an assign to one leaf, so the time it checks
+against the budget includes the refresh, and then times a comment-only edit:
+1.2–1.6 s and 0.4–0.5 s in three runs.
+
+#### Real SoC: an update without WAL (#494)
+
+The same SoC without the SDC and without WAL (SQLite's `unix-dotfile` VFS), a
+comment edit of `rtl/npu/npu_weight_mem.sv`. The files are all `files` rows,
+skipped ones included; the time is one run on a loaded machine:
+
+| | nodes | edges | files | CDC suspects | `update` |
+|---|---|---|---|---|---|
+| `build` | 12,046 | 31,427 | 644 | 1,191 | – |
+| `update` before | 2,263 | 2,245 | 210 | **0** | 1.7 s |
+| `update` after (a full rebuild) | 12,046 | 31,427 | 644 | 1,191 | 19.5 s |
+
+With WAL the results and the path are the same before and after.
 
 ### Escape hatch if a larger design misses the target
 
@@ -3590,6 +3642,14 @@ Per task, median of 4 repetitions:
   runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
   suppressed with it, as on the base.
 
+  **Positional connections bind per `` `ifdef `` branch (#487).** Same build and
+  benchmark, base 7bc6579 (main with #435 and #444), run again here. The SoC
+  connects no port and overrides no parameter by position, so this only shows
+  that nothing else moves: nodes, edges and every stored summary are identical
+  to the base's in all four runs (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`), and so is the clock-domains row. Nodes / edges, suspects,
+  groups and `rdc_count` are those given for #435 below.
+
   **Ids of the third same-named declaration on a line (#435).** Same build
   and benchmark, base d03b5c2 (main 9c04852, #440, #442 and #444), run again
   here. The SoC has 37 such ids, all of unnamed `assign`s that share a line:
@@ -3607,6 +3667,57 @@ Per task, median of 4 repetitions:
   identical in all four runs; the counts are those given for #444 above.
   Preprocessing the SoC's Verilog files takes about 15 ms longer (115 ms
   against 100 ms, best of seven).
+
+  **An ANSI port that continues the one before it has its type (#482).** Same
+  build and benchmark, base 7bc6579 (with #435), run again here. Every ANSI
+  port of the SoC gives its own direction: of its 3 389 SystemVerilog/Verilog
+  ports only six have no type, all of them non-ANSI scalars (in `icg_stub.v`
+  and `tb_cpu_macro_check.v`). So no type changes, and every table of the
+  database but the build date, times and `port_declarations` in `meta` is
+  identical to the base's in all four runs (no SDC and sky130 SDC; no defines
+  and `-D SYNTHESIS`): 12 046 / 31 427 · 11 905 / 30 316 nodes / edges
+  without the SDC, 12 095 / 31 900 · 11 954 / 30 789 with it; 1 191 / 312 ·
+  771 / 212 suspects / unsynchronized without it, 463 / 288 · 295 / 196 with
+  it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84; `rdc_count` 15.
+  Clock-domains row 19 607 · 18 741 graph tokens without the SDC, 30 710 ·
+  29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are
+  listed in all four runs; `sw_rst_n` and `dft_scan_mode` are listed without
+  the SDC and suppressed with it, as on the base. The six ports cost a
+  database built at the base one rebuild on its first `update`.
+
+  **An ANSI port continues no port of another `` `ifdef `` branch (#488).**
+  Same build and benchmark, base 30f99c9 (#482), run again here. No port of
+  the SoC is in a conditional and every ANSI port gives its own direction, so
+  every table of the database but the build date, times and
+  `port_declarations` in `meta` is identical to the base's in all four runs;
+  the counts are those given for #482 above. Preprocessing the SoC's 169
+  Verilog files in both-branches mode takes about 7 ms longer (131 ms against
+  124 ms, best of three times nine). A module of 4 000 ports that each
+  continue one behind a skipped port of its own takes as long to parse as
+  before (0.46 s against 0.42 s).
+
+  **A macro that only a skipped `` `ifdef `` branch defines is open for a test
+  (#493).** Same build and benchmark, base d5157be (with #487 and #454), run
+  again here. One file of the SoC has the pattern, `rtl/soc/sram_controller.sv`:
+  `` `ifdef SRAM_SKY130 `` / `` `elsif FPGA `` define `SRAM_CTRL_2P`, which
+  seven later conditionals test. Without defines, the base read only their
+  two-port side, at full confidence, and dropped the one-port controller such a
+  compile has. Now that is read at full confidence, node for node what a build
+  with an unrelated `-D` reads, and the two-port side is kept at 0.6. Every
+  changed node, edge and reference is of that file: 12 046 / 31 427 to 12 100 /
+  31 574 nodes / edges without the SDC, 12 095 / 31 900 to 12 149 / 32 047 with
+  it. Eight crossings are new, `bus_mem_wdata` and `bus_mem_wstrb` from
+  `cdc_gray_fifo` into `sram_controller.always@273` under each of four tops,
+  all synchronized (`async_fifo`): 1 191 to 1 199 suspects in 253 to 255 groups
+  without the SDC, still 312 unsynchronized in 115; with it they are declared
+  safe (728 to 736 suppressed), so 463 / 288 in 133 / 111 stay. `rdc_count` 15.
+  The two `-D SYNTHESIS` runs are identical to the base's but for `meta`, and
+  so is the clock-domains row in all four: 19 607 · 18 741 graph tokens without
+  the SDC, 30 710 · 29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and `dft_scan_mode` are
+  listed without the SDC and suppressed with it, as on the base. Preprocessing
+  the SoC's 171 Verilog files in both-branches mode takes as long as before
+  (120 ms against 118 ms CPU time, best of three times 25).
 
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The

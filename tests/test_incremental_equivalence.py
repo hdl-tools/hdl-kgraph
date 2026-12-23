@@ -10,10 +10,13 @@ reuses the prior graph.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import random
 import shutil
+import sqlite3
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -21,9 +24,17 @@ from typing import Any
 import pytest
 
 from hdl_kgraph.config import BuildOptions
-from hdl_kgraph.pipeline import default_db_path, run_build, run_update
+from hdl_kgraph.parser.preprocessor import Preprocessor
+from hdl_kgraph.parser.systemverilog import SystemVerilogParser
+from hdl_kgraph.pipeline import (
+    MACRO_READING_META,
+    PORT_DECLS_META,
+    default_db_path,
+    run_build,
+    run_update,
+)
 from hdl_kgraph.schema import EdgeKind, NodeKind
-from hdl_kgraph.storage.sqlite_store import SqliteStore
+from hdl_kgraph.storage.sqlite_store import NOT_WAL_REASON, PARTIAL_GRAPH, SqliteStore
 
 # Every equivalence/fuzz case runs under BOTH link paths — the default in-memory
 # `link_incremental` and the opt-in memory-bounded re-link (#119) — so the
@@ -85,6 +96,7 @@ def _assert_incremental_matches_full(root: Path, label: str = "") -> None:
     _update(root)
     inc_nodes, inc_edges = _signature(_graph(root))
     inc_subsystems = _subsystems(root)
+    inc_summaries = _summaries(root)
     run_build(root)
     full_nodes, full_edges = _signature(_graph(root))
     assert inc_nodes == full_nodes, f"node mismatch after {label}"
@@ -92,10 +104,17 @@ def _assert_incremental_matches_full(root: Path, label: str = "") -> None:
     # #171: the derived subsystem summary (refreshed out-of-core on the bounded
     # path, from the in-memory graph otherwise) must match a full build too.
     assert inc_subsystems == _subsystems(root), f"subsystems mismatch after {label}"
+    # #454: `update` may keep the stored summaries; none may be stale.
+    assert inc_summaries == _summaries(root), f"summary mismatch after {label}"
 
 
 def _subsystems(root: Path) -> str | None:
     return SqliteStore(default_db_path(root)).load_summary("subsystems")
+
+
+def _summaries(root: Path) -> list[tuple[str, str]]:
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        return sorted(conn.execute("SELECT * FROM summaries").fetchall())
 
 
 # -- edit-shape matrix --------------------------------------------------------
@@ -2853,13 +2872,6 @@ def test_update_with_empty_dirty_set_matches_full(
     assert report.build.bounded_link is _BOUNDED_LINK
     assert _signature(_graph(root)) == full_sig
     assert _summaries(root) == full_summaries
-
-
-def _summaries(root: Path) -> list[tuple[str, str]]:
-    import sqlite3
-
-    with sqlite3.connect(default_db_path(root)) as conn:
-        return sorted(conn.execute("SELECT * FROM summaries").fetchall())
 
 
 # -- #254: names that match no net ---------------------------------------------
@@ -8024,6 +8036,103 @@ def test_incremental_matches_full_nonansi_port_branches(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #487: positional bindings depend on the branches of the child's lists ------
+
+
+def _pp_plain(p: Path) -> None:
+    """Every compile has scan_en and EXTRA."""
+    _replace(
+        p, "cap.sv", "`ifdef SCAN\n  input logic scan_en,\n`endif\n", "  input logic scan_en,\n"
+    )
+    _replace(
+        p,
+        "leaf.sv",
+        "`ifdef BIG\n  parameter int EXTRA = 1,\n`endif\n",
+        "  parameter int EXTRA = 1,\n",
+    )
+
+
+def _pp_conditional(p: Path) -> None:
+    _replace(
+        p, "cap.sv", "  input logic scan_en,\n", "`ifdef SCAN\n  input logic scan_en,\n`endif\n"
+    )
+    _replace(
+        p,
+        "leaf.sv",
+        "  parameter int EXTRA = 1,\n",
+        "`ifdef BIG\n  parameter int EXTRA = 1,\n`endif\n",
+    )
+
+
+def _pp_drop(p: Path) -> None:
+    _replace(p, "cap.sv", "`ifdef SCAN\n  input logic scan_en,\n`endif\n", "")
+    _replace(p, "leaf.sv", "`ifdef BIG\n  parameter int EXTRA = 1,\n`endif\n", "")
+
+
+def _pp_connection(p: Path) -> None:
+    _replace(p, "top.sv", "u_cap(clk_b,", "u_cap(\n`ifdef SIM\n clk_a,\n`else\n clk_b,\n`endif\n")
+    _replace(p, "leaf_top.sv", "#(8)", "#(\n`ifdef SIM\n 4,\n`endif\n 8)")
+
+
+def _pp_view(root: Path) -> tuple[list[tuple[str, str, float]], int, str | None]:
+    """What u_cap and u_leaf (in clean files) bind, the number of crossings,
+    and the select mark of u_leaf's sliced actual (#369: W is 8)."""
+    graph = _graph(root)
+    bound = sorted(
+        (
+            graph.nodes[v]["name"],
+            d["attrs"].get("expr_text", d["attrs"].get("value_text")),
+            d["confidence"],
+        )
+        for u, v, d in graph.edges(data=True)
+        if d["kind"] in (EdgeKind.CONNECTS, EdgeKind.PARAMETERIZES) and v.split(":")[-1] != "leaf.a"
+    )
+    (select,) = (
+        d["attrs"].get("select")
+        for u, _, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.READS and graph.nodes[u]["name"] == "u_leaf"
+    )
+    return bound, len(json.loads(_clock_summary(root))["cdc_suspects"]), select
+
+
+_PP_RIGHT = [("W", "8", 0.8), ("clk", "clk_b", 0.8), ("d", "a_q", 0.8), ("q", "q", 0.8)]
+_PP_SHIFTED = [("EXTRA", "8", 0.8), ("clk", "a_q", 0.8), ("d", "q", 0.8), ("scan_en", "clk_b", 0.8)]
+_PP_ALTERNATIVE = [("EXTRA", "4", 0.6), ("scan_en", "clk_a", 0.6)]
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view"),
+    [
+        (None, _pp_plain, (_PP_SHIFTED, 0, None)),
+        (_pp_plain, _pp_conditional, (_PP_RIGHT, 1, "static")),
+        (None, _pp_drop, (_PP_RIGHT, 1, "static")),
+        (None, _pp_connection, (sorted(_PP_RIGHT + _PP_ALTERNATIVE), 1, "static")),
+    ],
+    ids=["child-loses", "child-gains", "child-drops-port", "connection-gains"],
+)
+def test_incremental_matches_full_positional_bindings(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[list[tuple[str, str, float]], int, str | None],
+) -> None:
+    """#487: update == build (graph, clock summary) when a port or parameter
+    of the child, or a connection, gains or loses its `ifdef: the clean caller
+    is linked again."""
+    for f in (fixtures_dir / "positional_ports" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _pp_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #435: ids of same-named declarations on one line come from the source -----
 
 
@@ -8984,3 +9093,739 @@ def test_incremental_matches_full_folded_net(
         check(nets, flattened)
         run_build(tmp_path)
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #482: an ANSI port that continues the one before it has its type ----------
+
+
+def _ap_drop(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, q", "output reg y, q")
+
+
+def _ap_add(p: Path) -> None:
+    _replace(p, "m.sv", "output reg y, q", "output reg [7:0] y, q")
+
+
+def _ap_spell(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, q", "output reg [7:0] y, output reg [7:0] q")
+
+
+def _ap_shorten(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, output reg [7:0] q", "output reg [7:0] y, q")
+
+
+def _ap_scalar(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, q", "output reg [7:0] y, output reg q")
+
+
+def _ap_view(root: Path) -> tuple[str | None, str]:
+    """The type of m.q and what the 2-flop behind it is."""
+    (q,) = (d for _, d in _graph(root).nodes(data=True) if d["qualified_name"] == "m.q")
+    (entry,) = json.loads(_clock_summary(root) or "{}")["cdc_suspects"]
+    return q["attrs"].get("type_text"), entry["synchronizer"]["kind"]
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view"),
+    [
+        (None, _ap_drop, ("output reg", "n_flop")),
+        (_ap_drop, _ap_add, ("output reg [7:0]", "multi_bit_n_flop")),
+        (None, _ap_spell, ("output reg [7:0]", "multi_bit_n_flop")),
+        (_ap_spell, _ap_shorten, ("output reg [7:0]", "multi_bit_n_flop")),
+        (None, _ap_scalar, ("output reg", "n_flop")),
+    ],
+    ids=["drop-range", "add-range", "spell-out", "shorten", "own-type"],
+)
+def test_incremental_matches_full_continued_ansi_port(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[str, str],
+) -> None:
+    """#482: update == build (graph, clock summary) when the range of the first
+    port of `output reg [7:0] y, q` comes or goes: q's follows it."""
+    shutil.copytree(fixtures_dir / "ansi_ports" / "multibit", tmp_path, dirs_exist_ok=True)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _ap_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+def test_update_of_a_database_without_continued_port_types_matches_full(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#482: a database built before holds q without a type, in the graph and
+    in the unit's stored parse result: an update must not reuse either, also
+    when another file is the one that changed."""
+    parse = SystemVerilogParser.parse
+
+    def old_parse(self: SystemVerilogParser, *args: Any, **kwargs: Any) -> Any:
+        ir = parse(self, *args, **kwargs)
+        for node in ir.nodes:
+            if node.kind is NodeKind.PORT and node.name == "q":
+                node.attrs.pop("type_text", None)
+        return ir
+
+    shutil.copytree(fixtures_dir / "ansi_ports" / "multibit", tmp_path, dirs_exist_ok=True)
+    (tmp_path / "other.sv").write_text("module other (input logic a);\nendmodule\n")
+    monkeypatch.setattr(SystemVerilogParser, "parse", old_parse)
+    db = run_build(tmp_path).db_path
+    monkeypatch.undo()
+    assert _ap_view(tmp_path) == (None, "n_flop")  # the unsafe reading of main
+    # `set_meta` closes its handle, which an update on Windows needs.
+    SqliteStore(db).set_meta(PORT_DECLS_META, "merged")
+    _replace(tmp_path, "other.sv", "logic a", "logic b")
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason == "database predates typed continued ANSI ports"
+    updated = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _ap_view(tmp_path) == ("output reg [7:0]", "multi_bit_n_flop")
+    run_build(tmp_path)
+    assert updated == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _update_report(tmp_path).up_to_date
+
+
+# -- #488: an ANSI port continues no port of another `ifdef branch --------------
+
+_BR_SKIPPED = "`ifdef DBG\n  input logic dbg,\n`endif\n"
+_BR_ELSE = "`ifdef DBG\n  input logic dbg,\n`else\n  output logic [1:0] s,\n`endif\n"
+
+
+def _br_direction(p: Path) -> None:
+    _replace(p, "crossing.sv", "  input logic dbg", "  output logic dbg")
+
+
+def _br_direction_back(p: Path) -> None:
+    _replace(p, "crossing.sv", "  output logic dbg", "  input logic dbg")
+
+
+def _br_add_else(p: Path) -> None:
+    _replace(p, "crossing.sv", _BR_SKIPPED, _BR_ELSE)
+
+
+def _br_swap(p: Path) -> None:
+    _replace(p, "crossing.sv", "`ifdef DBG", "`ifndef DBG")
+
+
+def _br_view(root: Path) -> tuple[object, object, list[str]]:
+    """Direction and type of m.q, and the crossings listed."""
+    (q,) = (d for _, d in _graph(root).nodes(data=True) if d["qualified_name"] == "m.q")
+    suspects = json.loads(_clock_summary(root) or "{}")["cdc_suspects"]
+    return q["attrs"]["direction"], q["attrs"]["type_text"], [e["signal_name"] for e in suspects]
+
+
+_BR_LISTED = ("output", "output logic", ["v"])
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view"),
+    [
+        (None, _br_direction, _BR_LISTED),
+        (_br_direction, _br_direction_back, _BR_LISTED),
+        (None, _br_add_else, ("output", "output logic [1:0]", ["v"])),
+        (None, _br_swap, ("input", "input logic", [])),
+        (_br_swap, lambda p: _replace(p, "crossing.sv", "`ifndef", "`ifdef"), _BR_LISTED),
+    ],
+    ids=["skipped-direction", "skipped-direction-back", "add-else", "select", "unselect"],
+)
+def test_incremental_matches_full_port_behind_a_skipped_branch(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[object, object, list[str]],
+) -> None:
+    """#488: update == build (graph, clock summary) when the direction in a
+    skipped branch changes (q keeps its own), and when the branch becomes the
+    selected one (q follows it)."""
+    shutil.copy(fixtures_dir / "ansi_port_branches" / "crossing.sv", tmp_path)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _br_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("reading", "type_text", "reason"),
+    [
+        ("merged", None, "database predates typed continued ANSI ports"),
+        ("inherited", "input logic", "database predates ANSI ports continued per `ifdef branch"),
+        (None, None, "database predates typed non-ANSI ports"),
+    ],
+    ids=["before-482", "before-488", "before-450"],
+)
+def test_update_of_a_database_with_a_skipped_branchs_direction_matches_full(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reading: str | None,
+    type_text: str | None,
+    reason: str,
+) -> None:
+    """#488: a database built before holds q as an input, in the graph and in
+    the unit's stored parse result, which hides the crossing: an update must
+    not reuse either, also when another file is the one that changed."""
+    parse = SystemVerilogParser.parse
+
+    def old_parse(self: SystemVerilogParser, *args: Any, **kwargs: Any) -> Any:
+        ir = parse(self, *args, **kwargs)
+        for node in ir.nodes:
+            if node.qualified_name == "m.q":
+                node.attrs |= {"direction": "input", "type_text": type_text}
+                if type_text is None:
+                    del node.attrs["type_text"]
+        return ir
+
+    shutil.copy(fixtures_dir / "ansi_port_branches" / "crossing.sv", tmp_path)
+    (tmp_path / "other.sv").write_text("module other (input logic a);\nendmodule\n")
+    monkeypatch.setattr(SystemVerilogParser, "parse", old_parse)
+    db = run_build(tmp_path).db_path
+    monkeypatch.undo()
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"] == []  # missed
+    # Both close their handle, which an update on Windows needs.
+    if reading is None:
+        SqliteStore(db).delete_meta(PORT_DECLS_META)
+    else:
+        SqliteStore(db).set_meta(PORT_DECLS_META, reading)
+    _replace(tmp_path, "other.sv", "logic a", "logic b")
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason == reason
+    updated = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _br_view(tmp_path) == _BR_LISTED
+    run_build(tmp_path)
+    assert updated == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _update_report(tmp_path).up_to_date
+
+
+# -- #454: an update that changes no row keeps the design-wide summaries --------
+# `tests/test_update_summary_refresh.py` counts what runs; here every table must
+# be what a build stores, whether the refresh ran or not.
+
+
+def _tables(root: Path) -> dict[str, list[tuple[Any, ...]]]:
+    """Every table as sorted rows, but for the time and the timings of the run."""
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        names = [n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        return {
+            name: sorted(
+                (
+                    row
+                    for row in conn.execute(f"SELECT * FROM {name}")
+                    if name != "meta" or row[0] not in ("built_at", "build_stats")
+                ),
+                key=repr,
+            )
+            for name in names
+        }
+
+
+def _refresh_clock(p: Path) -> None:
+    _replace(p, "top.sv", "`CAP_CLK", "clk_a")
+
+
+#: ``(file, old, new)``, whether the summaries are kept, and the settings after.
+_REFRESH_EDITS: dict[str, tuple[Callable[[Path], None], bool, dict[str, Any]]] = {
+    "comment": (lambda p: _replace(p, "top.sv", "// the capture side", "// c"), True, {}),
+    "sdc-comment": (lambda p: _replace(p, "c.sdc", "# the launch clock", "# c"), True, {}),
+    "header-comment": (lambda p: _replace(p, "clk_def.svh", "// the", "// a"), True, {}),
+    "moved-lines": (lambda p: _replace(p, "top.sv", "// the capture side", "\n"), False, {}),
+    "clock": (_refresh_clock, False, {}),
+    "sdc": (lambda p: _replace(p, "c.sdc", "[get_ports clk_a]", "[get_ports d]"), False, {}),
+    "sdc-false-path": (
+        lambda p: _replace(
+            p,
+            "c.sdc",
+            "[get_ports clk_a]\n",
+            "[get_ports clk_a]\ncreate_clock -name b -period 7 [get_ports clk_b]\n"
+            "set_false_path -from [get_clocks a] -to [get_clocks b]\n",
+        ),
+        False,
+        {},
+    ),
+    "sdc-removed": (lambda p: (p / "c.sdc").unlink(), False, {}),
+    "cdc-static": (lambda p: None, False, {"static": ["launch_q"]}),
+    "cdc-same-clock": (lambda p: None, False, {"same_clock": [["clk_a", "clk_b"]]}),
+    "cdc-async-groups": (lambda p: None, False, {"async_groups": "all"}),
+    "cdc-and-comment": (
+        lambda p: _replace(p, "top.sv", "// the capture side", "// c"),
+        False,
+        {"same_clock": [["clk_a", "clk_b"]]},
+    ),
+    "header": (lambda p: _replace(p, "clk_def.svh", "clk_b", "clk_a"), False, {}),
+    "file-added": (_edit_unrelated, False, {}),
+    "file-removed": (lambda p: (p / "tb.sv").unlink(), False, {}),
+}
+
+
+@pytest.mark.parametrize("name", list(_REFRESH_EDITS))
+def test_update_matches_build_whether_or_not_it_keeps_the_summaries(
+    tmp_path: Path, fixtures_dir: Path, name: str
+) -> None:
+    edit, kept, settings = _REFRESH_EDITS[name]
+    root = tmp_path / "src"
+    shutil.copytree(fixtures_dir / "update_refresh", root)
+    run_build(root)
+    original = _tables(root)
+    sources = {f.name: f.read_text() for f in root.iterdir() if f.is_file()}
+
+    def check(options: dict[str, Any], kept: bool, label: str) -> None:
+        report = run_update(root, options=BuildOptions(bounded_link=_BOUNDED_LINK, **options))
+        assert report.full_rebuild_reason is None
+        assert report.build is not None and report.build.summaries_kept is kept, label
+        updated = _tables(root)
+        run_build(root, options=BuildOptions(**options))
+        assert updated == _tables(root), label
+
+    edit(root)
+    check(settings, kept, name)
+    # A second update starts from what the first one kept or recomputed.
+    _refresh_clock(root) if name != "clock" else _touch_comment(root)
+    check(settings, name == "clock", f"{name}, then another edit")
+    # The edits reverted, the settings with them.
+    for f in root.iterdir():
+        if f.is_file() and f.name not in sources:
+            f.unlink()
+    for file, text in sources.items():
+        (root / file).write_text(text)
+    check({}, False, f"{name}, reverted")
+    assert _tables(root) == original
+    if name in ("clock", "header", "cdc-same-clock", "cdc-and-comment"):
+        # Not vacuous: the edit moves the crossing the summary lists.
+        edit(root)
+        run_build(root, options=BuildOptions(**settings))
+        assert _tables(root)["summaries"] != original["summaries"]
+
+
+def test_updates_in_a_row_match_a_build(tmp_path: Path, fixtures_dir: Path) -> None:
+    """No build in between: a kept summary is the last one an update stored."""
+    root = tmp_path / "src"
+    shutil.copytree(fixtures_dir / "update_refresh", root)
+    run_build(root)
+    kept = []
+    for old, new in (
+        ("// the capture side", "// c"),
+        ("`CAP_CLK", "clk_a"),
+        ("// c", "// d"),
+        ("clk_a or negedge", "clk_b or negedge"),
+        ("// d", "// e"),
+    ):
+        _replace(root, "top.sv", old, new)
+        report = _update_report(root)
+        assert report.build is not None
+        kept.append(report.build.summaries_kept)
+    assert kept == [True, False, True, False, True]
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)
+
+
+# -- #494: a partial graph never becomes the whole database ---------------------
+# The bounded link hands `save_incremental` the delta alone. Where that cannot be
+# applied in place (no WAL, or the database changed underneath) it must rebuild;
+# the in-memory link has the whole graph, so it saves that.
+
+_CROSSING = """module {0}(input logic clk_a, input logic clk_b, input logic d, output logic q);
+  logic s;
+  always_ff @(posedge clk_a) s <= d;
+  always_ff @(posedge clk_b) q <= s;
+endmodule
+"""
+
+
+def _two_crossings(root: Path) -> None:
+    root.mkdir()
+    for name in "ab":
+        (root / f"{name}.sv").write_text(_CROSSING.format(name))
+
+
+def _crossings(root: Path) -> list[str]:
+    summary = _clock_summary(root)
+    assert summary is not None
+    return sorted(s["signal_id"] for s in json.loads(summary)["cdc_suspects"])
+
+
+def _edit_and_match_build(root: Path, reason: str | None) -> None:
+    """A comment edit's update rebuilds for *reason* on the bounded path (the
+    in-memory one never has to), and stores what a build does."""
+    f = root / "a.sv"
+    f.write_text(f.read_text() + "// comment\n")
+    report = _update_report(root)
+    assert report.full_rebuild_reason == (reason if _BOUNDED_LINK else None)
+    updated = _tables(root)
+    assert _crossings(root) == ["a.sv::signal:a.s", "b.sv::signal:b.s"]
+    assert _update_report(root).up_to_date
+    run_build(root)
+    assert updated == _tables(root)
+
+
+def test_update_without_wal_matches_a_build(tmp_path: Path, no_wal: Callable[[], None]) -> None:
+    root = tmp_path / "src"
+    _two_crossings(root)
+    run_build(root)
+    assert not SqliteStore(default_db_path(root)).in_wal_mode()
+    for _ in range(2):
+        _edit_and_match_build(root, NOT_WAL_REASON)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SQLite has no unix-dotfile VFS on Windows")
+def test_update_on_a_vfs_without_shared_memory_matches_a_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same with SQLite's own refusal, which ``no_wal`` stands in for."""
+    real = sqlite3.connect
+
+    def connect(database: Any, uri: bool = False, **kwargs: Any) -> sqlite3.Connection:
+        name = f"{database}&vfs=unix-dotfile" if uri else f"file:{database}?vfs=unix-dotfile"
+        return real(name, uri=True, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    root = tmp_path / "src"
+    _two_crossings(root)
+    run_build(root)
+    assert not SqliteStore(default_db_path(root)).in_wal_mode()
+    for _ in range(2):
+        _edit_and_match_build(root, NOT_WAL_REASON)
+
+
+def test_updates_in_a_row_without_wal_match_a_build(
+    tmp_path: Path, fixtures_dir: Path, no_wal: Callable[[], None]
+) -> None:
+    """No build in between, over edits of the HDL, the header, the SDC and the
+    file set (#494)."""
+    root = tmp_path / "src"
+    shutil.copytree(fixtures_dir / "update_refresh", root)
+    run_build(root)
+    for name in ("comment", "clock", "sdc", "header-comment", "file-added", "file-removed"):
+        _REFRESH_EDITS[name][0](root)
+        report = _update_report(root)
+        assert report.full_rebuild_reason == (NOT_WAL_REASON if _BOUNDED_LINK else None), name
+        assert _update_report(root).up_to_date, name
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="open handles block os.replace on Windows")
+def test_update_without_wal_passes_a_reader(tmp_path: Path, no_wal: Callable[[], None]) -> None:
+    """The rebuild swaps the file, so a reader in a transaction does not block it
+    (a write in place would) and keeps its snapshot."""
+    if not _BOUNDED_LINK:
+        pytest.skip("the in-memory path marks the old database, which a reader blocks")
+    root = tmp_path / "src"
+    _two_crossings(root)
+    run_build(root)
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as reader:
+        reader.execute("BEGIN")
+        before = reader.execute("SELECT * FROM files").fetchall()
+        _edit_and_match_build(root, NOT_WAL_REASON)
+        assert reader.execute("SELECT * FROM files").fetchall() == before
+
+
+@pytest.mark.parametrize("wal_again", [False, True], ids=["no-wal", "wal-again"])
+def test_update_repairs_a_database_that_lost_its_clean_files(
+    tmp_path: Path,
+    wal_again: bool,
+    no_wal: Callable[[], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#494: a database an earlier version cut down to the delta, whether SQLite
+    can enable WAL by now or not."""
+    root = tmp_path / "src"
+    _two_crossings(root)
+
+    def cut_down(self: SqliteStore, graph: Any, files: Any, **kwargs: Any) -> None:
+        graph.graph.pop(PARTIAL_GRAPH)
+        for scope in ("touched_files", "affected_srcs", "summary_inputs"):
+            del kwargs[scope]
+        self.save(graph, files, **kwargs)
+        self.begin_summary_refresh()
+
+    run_build(root)
+    with monkeypatch.context() as old_version:
+        old_version.setattr(SqliteStore, "in_wal_mode", lambda self: True)
+        old_version.setattr(SqliteStore, "save_incremental", cut_down)
+        _replace(root, "a.sv", "logic s;", "logic s; // old")
+        run_update(root, options=BuildOptions(bounded_link=True))
+    assert _crossings(root) == ["a.sv::signal:a.s"]
+    if wal_again:
+        no_wal()
+
+    report = _update_report(root)
+    assert report.full_rebuild_reason == (NOT_WAL_REASON if _BOUNDED_LINK else None)
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)
+    assert SqliteStore(default_db_path(root)).in_wal_mode() is wal_again
+
+
+def test_update_whose_database_goes_before_the_write_matches_a_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#494, with WAL: nothing is left to apply the delta to."""
+    import hdl_kgraph.pipeline as pipeline
+
+    root = tmp_path / "src"
+    _two_crossings(root)
+    run_build(root)
+    save, inputs = SqliteStore.save_incremental, pipeline.summary_inputs
+
+    def gone(self: SqliteStore, *args: Any, **kwargs: Any) -> None:
+        self.db_path.unlink()
+        save(self, *args, **kwargs)
+
+    def gone_sooner(options: BuildOptions) -> str:
+        default_db_path(root).unlink(missing_ok=True)
+        return inputs(options)
+
+    for target, name, fake in (
+        (SqliteStore, "save_incremental", gone),
+        (pipeline, "summary_inputs", gone_sooner),  # before the unfinished mark
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(target, name, fake)
+            f = root / "a.sv"
+            f.write_text(f.read_text() + "// comment\n")
+            report = _update_report(root)
+        assert report.full_rebuild_reason == (
+            "the database was removed during the update" if _BOUNDED_LINK else None
+        )
+        updated = _tables(root)
+        assert _update_report(root).up_to_date
+        run_build(root)
+        assert updated == _tables(root)
+
+
+def test_update_whose_database_changes_before_the_write_matches_a_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#494, with WAL: another version replaced the database meanwhile."""
+    root = tmp_path / "src"
+    _two_crossings(root)
+    run_build(root)
+    save = SqliteStore.save_incremental
+
+    def other_version(self: SqliteStore, *args: Any, **kwargs: Any) -> None:
+        self.set_meta("schema_version", "10")
+        save(self, *args, **kwargs)
+
+    f = root / "a.sv"
+    f.write_text(f.read_text() + "// comment\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(SqliteStore, "save_incremental", other_version)
+        report = _update_report(root)
+    if _BOUNDED_LINK:
+        assert report.full_rebuild_reason is not None
+        assert report.full_rebuild_reason.startswith("the database changed during the update: ")
+        assert "schema version '10'" in report.full_rebuild_reason
+    else:
+        assert report.full_rebuild_reason is None
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)
+
+
+# -- #493: a macro that only a skipped branch defines is open for a test --------
+
+_SD_SKIPPED = "`ifdef FAST\n`define NO_BODY\n`endif\n"
+_SD_SELECTED = "`ifndef FAST\n`define NO_BODY\n`endif\n"
+_SD_UNDEF = "`define NO_BODY\n`ifdef FAST\n`undef NO_BODY\n`endif\n"
+
+
+def _sd_project(root: Path, fixtures_dir: Path, config: str) -> None:
+    """a_cfg.sv holds *config*; b_top.sv behind it tests NO_BODY, and so does
+    z_late.sv, with a stored unit between them that neither sets nor tests it."""
+    fixtures = fixtures_dir / "preproc_skipped_define"
+    (root / "a_cfg.sv").write_text(config)
+    shutil.copy(fixtures / "b_top.sv", root)
+    (root / "m_mid.sv").write_text("module mid (input logic a);\nendmodule\n")
+    late = (fixtures / "wrong_side.sv").read_text()
+    assert _SD_SKIPPED in late
+    (root / "z_late.sv").write_text(late.replace(_SD_SKIPPED, ""))
+
+
+def _sd_view(root: Path) -> list[tuple[str, float]]:
+    suspects = json.loads(_clock_summary(root) or "{}")["cdc_suspects"]
+    return sorted((s["file"], s["confidence"]) for s in suspects)
+
+
+def _sd_matches_build(root: Path) -> None:
+    updated = (_signature(_graph(root)), _clock_summary(root))
+    run_build(root)
+    assert updated == (_signature(_graph(root)), _clock_summary(root))
+
+
+_SD_LISTED = [("b_top.sv", 1.0), ("z_late.sv", 1.0)]
+_SD_ALTERNATIVE = [("b_top.sv", 0.6), ("z_late.sv", 0.6)]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "view", "late"),
+    [
+        # Open either way: no other unit reads differently.
+        ("", _SD_SKIPPED, _SD_LISTED, None),
+        (_SD_SKIPPED, "", _SD_LISTED, None),
+        (_SD_SKIPPED, _SD_SELECTED, [], "`NO_BODY now defined"),
+        (_SD_SELECTED, _SD_SKIPPED, _SD_LISTED, "`NO_BODY no longer defined"),
+        ("", _SD_SELECTED, [], "`NO_BODY now defined"),
+        (_SD_SELECTED, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY changed"),
+        (_SD_UNDEF, _SD_SELECTED, [], "`NO_BODY changed"),
+        (_SD_SKIPPED, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY now defined"),
+    ],
+    ids=[
+        "gain",
+        "lose",
+        "to-selected",
+        "to-skipped",
+        "gain-selected",
+        "gain-undef",
+        "lose-undef",
+        "define-to-undef",
+    ],
+)
+def test_incremental_matches_full_macro_of_a_skipped_branch(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    before: str,
+    after: str,
+    view: list[tuple[str, float]],
+    late: str | None,
+) -> None:
+    """#493: update == build when an earlier file gains or loses a skipped
+    `` `define ``, and when it moves between a skipped branch and selected
+    code: the units that test the macro are parsed again, if they read
+    differently."""
+    _sd_project(tmp_path, fixtures_dir, before)
+    run_build(tmp_path)
+    (tmp_path / "a_cfg.sv").write_text(after)
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason is None
+    assert _sd_view(tmp_path) == view
+    changed = {"a_cfg.sv": "changed"}
+    if late is not None:
+        changed |= {"b_top.sv": late, "z_late.sv": late}
+    assert report.reparsed == changed
+    _sd_matches_build(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "config", [_SD_SKIPPED, _SD_SELECTED, _SD_UNDEF], ids=["skipped", "selected", "undef"]
+)
+def test_incremental_replays_the_branch_of_a_stored_macro(
+    tmp_path: Path, fixtures_dir: Path, config: str
+) -> None:
+    """#493: the file that sets the macro is not parsed, only its stored events
+    are replayed: a changed file behind it must find the macro as a build does."""
+    _sd_project(tmp_path, fixtures_dir, config)
+    run_build(tmp_path)
+    view = _sd_view(tmp_path)
+    _replace(tmp_path, "z_late.sv", "a_q <= d;", "a_q <= !d;")
+    report = _update_report(tmp_path)
+    assert (report.full_rebuild_reason, report.reparsed) == (None, {"z_late.sv": "changed"})
+    assert _sd_view(tmp_path) == view
+    _sd_matches_build(tmp_path)
+
+
+def test_incremental_matches_full_define_moved_within_the_testing_file(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#493: the same in one file, there and back; and its own skipped
+    `` `define `` does not hide that it depends on the file before it."""
+    shutil.copy(fixtures_dir / "preproc_skipped_define" / "plain.sv", tmp_path)
+    (tmp_path / "a_cfg.sv").write_text("")
+    run_build(tmp_path)
+    for old, new, view in (
+        ("`ifdef FAST", "`ifndef FAST", []),
+        ("`ifndef FAST", "`ifdef FAST", [("plain.sv", 1.0)]),
+    ):
+        _replace(tmp_path, "plain.sv", old, new)
+        assert _update_report(tmp_path).full_rebuild_reason is None
+        assert _sd_view(tmp_path) == view
+        _sd_matches_build(tmp_path)
+    (tmp_path / "a_cfg.sv").write_text(_SD_SELECTED)
+    assert _update_report(tmp_path).reparsed == {
+        "a_cfg.sv": "changed",
+        "plain.sv": "`NO_BODY now defined",
+    }
+    assert _sd_view(tmp_path) == []
+    _sd_matches_build(tmp_path)
+
+
+def test_incremental_matches_full_header_of_a_skipped_and_a_selected_place(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#493: a guarded header that a skipped branch includes first is read
+    again at the selected place, whichever of the two is edited."""
+    module = (fixtures_dir / "preproc_skipped_define" / "file_guard.sv").read_text()
+    guarded = module.split("`endif\n", 1)[1]
+    assert guarded.startswith("`ifndef FILE_GUARD_SV\n")
+    (tmp_path / "h.svh").write_text(guarded)
+    (tmp_path / "a.sv").write_text('`ifdef FAST\n`include "h.svh"\n`endif\n')
+    (tmp_path / "b.sv").write_text('`include "h.svh"\nmodule b (input logic a);\nendmodule\n')
+    run_build(tmp_path)
+    for name, old, new in (
+        ("b.sv", "logic a", "logic c"),
+        ("a.sv", "`ifdef FAST", "`ifndef FAST"),
+        ("a.sv", "`ifndef FAST", "`ifdef FAST"),
+        ("h.svh", "a_q <= d", "a_q <= !d"),
+    ):
+        _replace(tmp_path, name, old, new)
+        assert _update_report(tmp_path).full_rebuild_reason is None
+        assert [file for file, _ in _sd_view(tmp_path)] == ["h.svh"]
+        _sd_matches_build(tmp_path)
+
+
+@pytest.mark.parametrize("change", [True, False], ids=["another-file", "no-change"])
+def test_update_of_a_database_without_the_branch_of_a_macro_matches_full(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, change: bool
+) -> None:
+    """#493: a database built before misses the crossings and its stored events
+    do not say which branch a macro is from: it is rebuilt, once."""
+    note = Preprocessor._note_change
+
+    def old_note(self: Preprocessor, name: str, defined: bool) -> bool:
+        note(self, name, defined)
+        for frame in self._cond:
+            frame.macros.clear()
+        return False
+
+    _sd_project(tmp_path, fixtures_dir, _SD_SKIPPED)
+    monkeypatch.setattr(Preprocessor, "_note_change", old_note)
+    db = run_build(tmp_path).db_path
+    monkeypatch.undo()
+    assert _sd_view(tmp_path) == []  # missed
+    SqliteStore(db).delete_meta(MACRO_READING_META)
+    if change:
+        _replace(tmp_path, "m_mid.sv", "logic a", "logic b")
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason == "database predates macros defined per `ifdef branch"
+    assert _sd_view(tmp_path) == _SD_LISTED
+    _sd_matches_build(tmp_path)
+    assert _update_report(tmp_path).up_to_date
+
+
+@pytest.mark.parametrize("case", ["defines", "no-macros"])
+def test_update_keeps_an_older_database_no_skipped_branch_can_concern(
+    tmp_path: Path, fixtures_dir: Path, case: str
+) -> None:
+    """#493: built with defines, or without any macro, it is right as it is; the
+    update marks it as read the new way."""
+    _sd_project(tmp_path, fixtures_dir, _SD_SKIPPED if case == "defines" else "")
+    options = BuildOptions(
+        defines={"OTHER": ""} if case == "defines" else {}, bounded_link=_BOUNDED_LINK
+    )
+    store = SqliteStore(run_build(tmp_path, options=options).db_path)
+    store.delete_meta(MACRO_READING_META)
+    _replace(tmp_path, "m_mid.sv", "logic a", "logic b")
+    report = run_update(tmp_path, options=options)
+    assert (report.full_rebuild_reason, report.reparsed) == (None, {"m_mid.sv": "changed"})
+    assert MACRO_READING_META in store.load_meta()
