@@ -59,19 +59,14 @@ def _clock_tree(root: Path, fixtures_dir: Path, sdc: str = "clock_typo.sdc") -> 
 def test_a_dividing_generated_clock_on_no_net_is_named(tmp_path: Path, fixtures_dir: Path) -> None:
     report = run_build(_clock_tree(tmp_path, fixtures_dir))
     assert report.warnings == [
-        "SDC generated-clock object 'u_nomux/clk_o' matches no net (group: clk_i, u_nomux/clk_o)",
         "SDC clock 'scan_clk' object 'scan_clk_typo' (clocks.sdc:4) matches no net",
         "SDC clock 'div_clk' object 'u_nodiv/clk_o' (clocks.sdc:7) matches no net",
+        "SDC clock 'mux_clk' object 'u_nomux/clk_o' (clocks.sdc:9) matches no net",
     ]
     payload = _payload(tmp_path)
     assert list(payload)[-2:] == ["unmatched_name_count", "unmatched_names"]
     assert payload["unmatched_name_count"] == 3
     assert payload["unmatched_names"] == [
-        {
-            "source": "sdc_same_clock",
-            "name": "u_nomux/clk_o",
-            "group": ["clk_i", "u_nomux/clk_o"],
-        },
         {
             "source": "sdc_clock",
             "name": "scan_clk_typo",
@@ -85,6 +80,13 @@ def test_a_dividing_generated_clock_on_no_net_is_named(tmp_path: Path, fixtures_
             "clock": "div_clk",
             "file": "clocks.sdc",
             "line": 7,
+        },
+        {
+            "source": "sdc_clock",
+            "name": "u_nomux/clk_o",
+            "clock": "mux_clk",
+            "file": "clocks.sdc",
+            "line": 9,
         },
     ]
 
