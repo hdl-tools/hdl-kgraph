@@ -56,11 +56,20 @@ def _signature(graph) -> tuple[list, list]:
             tuple(data.get("line_span", (0, 0))),
             data["language"].value,
             json.dumps(data["attrs"], sort_keys=True),
+            # #446: the producing unit must match a full build's too.
+            data.get("unit", ""),
         )
         for node_id, data in graph.nodes(data=True)
     )
     edges = sorted(
-        (u, v, d["kind"].value, d["confidence"], json.dumps(d["attrs"], sort_keys=True))
+        (
+            u,
+            v,
+            d["kind"].value,
+            d["confidence"],
+            json.dumps(d["attrs"], sort_keys=True),
+            d.get("unit", ""),
+        )
         for u, v, d in graph.edges(data=True)
     )
     return nodes, edges
@@ -7132,3 +7141,241 @@ def test_incremental_matches_full_when_a_macro_header_moves(
     incremental = (_signature(_graph(tmp_path)), _io_view(tmp_path))
     run_build(tmp_path)
     assert incremental == (_signature(_graph(tmp_path)), _io_view(tmp_path))
+
+
+# -- #446: nodes a header splices into an includer belong to that includer -----
+
+_HP_INCLUDE = '`include "zbody.svh"\n'
+_HP_FILELIST = "leaf.sv\nguarded_late.sv\nother.sv\n"
+
+
+def _hp_project(
+    tmp_path: Path, fixtures_dir: Path, guarded: bool, filelist: bool
+) -> tuple[Path, BuildOptions]:
+    """The #446 layout: top (guarded_late.sv) and other (other.sv) both
+    include zbody.svh, which instantiates leaf; guarded or not."""
+    src = fixtures_dir / "header_provenance" / ("guarded" if guarded else "unguarded")
+    for name in ("guarded_late.sv", "leaf.sv", "other.sv", "zbody.svh"):
+        shutil.copy(src / name, tmp_path / name)
+    if not filelist:
+        return tmp_path, BuildOptions()
+    (tmp_path / "files.f").write_text(_HP_FILELIST)
+    return tmp_path, BuildOptions(filelists=[tmp_path / "files.f"])
+
+
+def _hp_drop(p: Path, name: str) -> None:
+    f = p / name
+    f.write_text(f.read_text().replace(_HP_INCLUDE, ""))
+
+
+def _hp_add(p: Path, name: str) -> None:
+    f = p / name
+    f.write_text(f.read_text().replace("endmodule", _HP_INCLUDE + "endmodule"))
+
+
+def _hp_instances(root: Path) -> list[str]:
+    return sorted(
+        d["qualified_name"]
+        for _, d in _graph(root).nodes(data=True)
+        if d["kind"].name == "INSTANCE"
+    )
+
+
+def _hp_dangling(root: Path) -> list[tuple[str, str, str]]:
+    """Edges whose endpoint has no node row (#446's add direction left one)."""
+    import sqlite3
+
+    conn = sqlite3.connect(default_db_path(root))
+    try:
+        return conn.execute(
+            "SELECT src, dst, kind FROM edges WHERE src NOT IN (SELECT id FROM nodes) "
+            "OR dst NOT IN (SELECT id FROM nodes)"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def _hp_check(root: Path, options: BuildOptions, label: str) -> dict[str, str]:
+    """update, then build: same graph, same subsystems, no dangling edge.
+    Returns the files the update re-parsed."""
+    report = run_update(root, options=dataclasses.replace(options, bounded_link=_BOUNDED_LINK))
+    assert report.full_rebuild_reason is None, label
+    assert _hp_dangling(root) == [], label
+    incremental = (_signature(_graph(root)), _subsystems(root), _hp_instances(root))
+    run_build(root, options=options)
+    assert incremental == (_signature(_graph(root)), _subsystems(root), _hp_instances(root)), label
+    return report.reparsed
+
+
+# Each case: (guarded, file edited, start without its include, instances after).
+_HP_CASES = [
+    # Unguarded: both includers splice the body, so each owns its own `u`.
+    (False, "guarded_late.sv", False, ["other.u"]),
+    (False, "guarded_late.sv", True, ["other.u", "top.u"]),
+    # Guarded: only the first includer splices the body (other.sv sorts later).
+    (True, "guarded_late.sv", False, ["other.u"]),
+    (True, "guarded_late.sv", True, ["top.u"]),
+    # Guarded, the second includer: its include stays empty either way.
+    (True, "other.sv", False, ["top.u"]),
+    (True, "other.sv", True, ["top.u"]),
+]
+
+
+@pytest.mark.parametrize("filelist", [False, True], ids=["discovery", "filelist"])
+@pytest.mark.parametrize(
+    ("guarded", "edited", "add", "after"),
+    _HP_CASES,
+    ids=[
+        "unguarded-drop",
+        "unguarded-add",
+        "guarded-drop-first",
+        "guarded-add-first",
+        "guarded-drop-second",
+        "guarded-add-second",
+    ],
+)
+def test_incremental_matches_full_header_provenance(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    guarded: bool,
+    edited: str,
+    add: bool,
+    after: list[str],
+    filelist: bool,
+) -> None:
+    """#446: dropping or adding the `include of an unchanged header in one of
+    its includers removes or adds that includer's spliced nodes (owned by the
+    unit, though their `file` is the header), and re-parses another includer
+    whose include guard it set or stops setting. update == build, both link
+    paths, with and without a filelist; no KeyError, no dangling edge."""
+    root, options = _hp_project(tmp_path, fixtures_dir, guarded, filelist)
+    if add:
+        _hp_drop(root, edited)
+    run_build(root, options=options)
+    (_hp_add if add else _hp_drop)(root, edited)
+    _hp_check(root, options, f"{'add' if add else 'drop'} in {edited}")
+    assert _hp_instances(root) == after
+    # And back again.
+    (_hp_drop if add else _hp_add)(root, edited)
+    _hp_check(root, options, f"undo in {edited}")
+
+
+@pytest.mark.parametrize("add", [False, True], ids=["drop", "add"])
+def test_incremental_matches_full_header_single_includer(
+    tmp_path: Path, fixtures_dir: Path, add: bool
+) -> None:
+    """#446 control: a header with one includer behaves as before."""
+    root, options = _hp_project(tmp_path, fixtures_dir, True, False)
+    (root / "other.sv").write_text(
+        "module other(input logic a, output logic y);\n  assign y = a;\nendmodule\n"
+    )
+    if add:
+        _hp_drop(root, "guarded_late.sv")
+    run_build(root)
+    (_hp_add if add else _hp_drop)(root, "guarded_late.sv")
+    _hp_check(root, options, "single includer")
+    assert _hp_instances(root) == (["top.u"] if add else [])
+
+
+@pytest.mark.parametrize("guarded", [False, True], ids=["unguarded", "guarded"])
+def test_incremental_matches_full_header_edit(
+    tmp_path: Path, fixtures_dir: Path, guarded: bool
+) -> None:
+    """#446 control: editing the shared header re-parses both includers."""
+    root, options = _hp_project(tmp_path, fixtures_dir, guarded, False)
+    run_build(root)
+    f = root / "zbody.svh"
+    f.write_text(f.read_text().replace("leaf u ", "leaf u2 "))
+    reparsed = _hp_check(root, options, "edit header")
+    assert {"guarded_late.sv", "other.sv"} <= set(reparsed)
+
+
+@pytest.mark.parametrize("filelist", [False, True], ids=["discovery", "filelist"])
+@pytest.mark.parametrize("guarded", [False, True], ids=["unguarded", "guarded"])
+def test_header_provenance_unrelated_edit_reparses_one_file(
+    tmp_path: Path, fixtures_dir: Path, guarded: bool, filelist: bool
+) -> None:
+    """#446 precision: an edit that keeps the include (and so the guard)
+    re-parses only the edited file, not the header's other includers."""
+    root, options = _hp_project(tmp_path, fixtures_dir, guarded, filelist)
+    run_build(root, options=options)
+    f = root / "guarded_late.sv"
+    f.write_text(f.read_text() + "// touched\n")
+    assert _hp_check(root, options, "touch first includer") == {"guarded_late.sv": "changed"}
+    f = root / "leaf.sv"
+    f.write_text(f.read_text() + "// touched\n")
+    assert _hp_check(root, options, "touch leaf") == {"leaf.sv": "changed"}
+
+
+@pytest.mark.parametrize("add", [False, True], ids=["drop", "add"])
+def test_incremental_matches_full_define_only_header(
+    tmp_path: Path, fixtures_dir: Path, add: bool
+) -> None:
+    """#446: a define-only header a.sv includes sets `USE_LEAF, which b.sv
+    (later, no include) tests. Dropping or adding the include re-parses b.sv
+    by its recorded macro state: its `leaf u` goes or comes, as in a build."""
+    for name in ("a.sv", "b.sv", "defs.svh", "leaf.sv"):
+        shutil.copy(fixtures_dir / "header_provenance" / "defines" / name, tmp_path / name)
+    if add:
+        f = tmp_path / "a.sv"
+        f.write_text(f.read_text().replace('`include "defs.svh"\n', ""))
+    run_build(tmp_path)
+    f = tmp_path / "a.sv"
+    if add:
+        f.write_text(f.read_text().replace("endmodule", '`include "defs.svh"\nendmodule'))
+    else:
+        f.write_text(f.read_text().replace('`include "defs.svh"\n', ""))
+    reparsed = _hp_check(tmp_path, BuildOptions(), "define-only header")
+    assert reparsed["b.sv"] == ("`USE_LEAF now defined" if add else "`USE_LEAF no longer defined")
+    # Without defines both `ifdef branches are kept: b.u stays, at the
+    # alternative marked conditional when USE_LEAF is not defined.
+    (b_u,) = [d for _, d in _graph(tmp_path).nodes(data=True) if d["qualified_name"] == "b.u"]
+    assert bool(b_u["attrs"].get("conditional")) is not add
+
+
+def test_update_that_fails_after_the_write_is_not_up_to_date(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#446: the file hashes commit with the delta, so an update that fails
+    after it (the summary refresh crashed on main) must leave the database
+    marked unfinished: the next update rebuilds and matches a build, instead
+    of reporting it up to date with a dangling edge."""
+    import hdl_kgraph.pipeline as pipeline
+
+    root, options = _hp_project(tmp_path, fixtures_dir, False, False)
+    run_build(root)
+    _hp_drop(root, "guarded_late.sv")
+
+    def boom(store: SqliteStore) -> None:
+        raise RuntimeError("summary refresh failed")
+
+    monkeypatch.setattr(pipeline, "_refresh_test_covers_from_db", boom)
+    with pytest.raises(RuntimeError, match="summary refresh failed"):
+        run_update(root, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    monkeypatch.undo()
+    report = run_update(root, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert not report.up_to_date
+    assert report.full_rebuild_reason == "the previous update did not finish"
+    incremental = _signature(_graph(root))
+    run_build(root)
+    assert incremental == _signature(_graph(root))
+    # A finished update clears the mark.
+    assert run_update(root, options=BuildOptions(bounded_link=_BOUNDED_LINK)).up_to_date
+
+
+def test_v10_database_rebuilds_once_on_update(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#446: v10 rows carry no unit and no macro state, so a v10 database is
+    rebuilt (not migrated) by its first update, then updates incrementally."""
+    import sqlite3
+    from contextlib import closing
+
+    root, _ = _hp_project(tmp_path, fixtures_dir, True, False)
+    run_build(root)
+    # Close it: an open handle blocks the rebuild's swap on Windows.
+    with closing(sqlite3.connect(default_db_path(root))) as conn, conn:
+        conn.execute("UPDATE meta SET value = '10' WHERE key = 'schema_version'")
+    _hp_drop(root, "guarded_late.sv")
+    report = run_update(root, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert report.full_rebuild_reason is not None
+    _hp_add(root, "guarded_late.sv")
+    assert run_update(root).full_rebuild_reason is None

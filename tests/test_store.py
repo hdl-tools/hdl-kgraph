@@ -167,7 +167,7 @@ def test_schema_version_mismatch_raises(store) -> None:
 def test_old_database_is_refused(store) -> None:
     """``load()`` never migrates: an older (v7) database is refused with the
     rebuild message, whatever ladder path ``migrate()`` might have taken."""
-    assert SCHEMA_VERSION == "10"
+    assert SCHEMA_VERSION == "11"
     sqlite_store, _, _ = store
     with sqlite3.connect(sqlite_store.db_path) as conn:
         conn.execute("UPDATE meta SET value = '7' WHERE key = 'schema_version'")

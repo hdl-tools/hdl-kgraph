@@ -33,6 +33,8 @@ invocations must close their argument list on the invocation line.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 from collections.abc import Sequence
@@ -177,6 +179,19 @@ class PreprocessedFile:
     #: ``(name, definition before)`` per table mutation, in order: undoing
     #: them gives the table this unit started from (#408).
     prior_macros: list[tuple[str, MacroDef | None]] = field(default_factory=list)
+    #: #446: the macro state this unit read but did not set itself, so an
+    #: earlier unit set it (or left it unset). ``tested``: name -> defined, per
+    #: `` `ifdef`` / `` `ifndef`` / `` `elsif`` (an include guard among them);
+    #: ``expanded``: name -> :func:`macro_signature` (None: undefined), per use.
+    #: ``update`` re-parses a stored unit whose recorded state no longer holds.
+    macro_tests: dict[str, bool] = field(default_factory=dict)
+    macro_expands: dict[str, str | None] = field(default_factory=dict)
+
+    def macro_deps_json(self) -> str:
+        """:attr:`macro_tests` / :attr:`macro_expands` as stored (#446)."""
+        return json.dumps(
+            {"expanded": self.macro_expands, "tested": self.macro_tests}, sort_keys=True
+        )
 
 
 class MacroTable:
@@ -206,6 +221,22 @@ class MacroTable:
     def defined(self, name: str) -> bool:
         return name in self._defs
 
+    def stale_dependency(self, deps_json: str) -> str | None:
+        """Why a unit's recorded macro state (#446) no longer holds, or None.
+
+        *deps_json* is :meth:`PreprocessedFile.macro_deps_json` as stored;
+        this table must be the one the unit would start from now."""
+        deps = json.loads(deps_json) if deps_json else {}
+        for name, defined in sorted(deps.get("tested", {}).items()):
+            if self.defined(name) != defined:
+                state = "now defined" if not defined else "no longer defined"
+                return f"`{name} {state}"
+        for name, signature in sorted(deps.get("expanded", {}).items()):
+            macro = self.get(name)
+            if (None if macro is None else macro_signature(macro)) != signature:
+                return f"`{name} changed"
+        return None
+
     def before(self, pp: PreprocessedFile) -> MacroTable:
         """A copy of this table as it was before *pp*'s unit ran (#408).
 
@@ -218,6 +249,12 @@ class MacroTable:
             else:
                 table._defs[name] = prior
         return table
+
+
+def macro_signature(macro: MacroDef) -> str:
+    """A short fingerprint of what a use of *macro* expands to (#446)."""
+    text = json.dumps([macro.file, macro.params, macro.body])
+    return hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 @dataclass
@@ -290,6 +327,7 @@ class Preprocessor:
         self._cond: list[_Frame] = []
         self._out: list[str] = []
         self._pp = pp
+        self._touched: set[str] = set()  # names this unit defined or undefined
         self._process(path, relpath, text, include_stack=(path,))
         if self._cond:
             pp.warnings.append(f"{relpath}: unterminated `ifdef at end of file")
@@ -462,7 +500,13 @@ class Preprocessor:
                 count += 1
         return count
 
+    def _note_test(self, name: str, defined: bool) -> None:
+        """Record a test of a name this unit has not set itself (#446)."""
+        if name not in self._touched:
+            self._pp.macro_tests.setdefault(name, defined)
+
     def _undef(self, name: str) -> None:
+        self._touched.add(name)
         self._pp.prior_macros.append((name, self.macros.get(name)))
         self.macros.undef(name)
         self._pp.macro_events.append(MacroEvent(op="undef", name=name))
@@ -553,6 +597,7 @@ class Preprocessor:
         # of every line the macro is used on (the `;` after it, for one).
         body = _strip_comments(rest).strip()
         macro = MacroDef(name=name, params=params, body=body, file=relpath, line=line)
+        self._touched.add(name)
         self._pp.prior_macros.append((name, self.macros.get(name)))
         self.macros.define(macro)
         self._pp.macro_defs.append(macro)
@@ -565,6 +610,8 @@ class Preprocessor:
                 self._pp.warnings.append(f"{relpath}:{line}: `{name} without a macro name")
             defined = tested is not None and self.macros.defined(tested.group(0))
             dead = not self._emitting()
+            if tested is not None and not dead:
+                self._note_test(tested.group(0), defined)
             selected = defined if name == "ifdef" else not defined
             ambiguous = self.branch_mode == "both" and not defined and not dead
             self._cond.append(
@@ -589,6 +636,8 @@ class Preprocessor:
         if name == "elsif":
             tested = _NAME_RE.search(arg)
             defined = tested is not None and self.macros.defined(tested.group(0))
+            if tested is not None and not frame.dead:
+                self._note_test(tested.group(0), defined)
             frame.selected = not frame.ever_selected and defined
             frame.ever_selected |= frame.selected
             frame.ambiguous |= self.branch_mode == "both" and not defined and not frame.dead
@@ -722,6 +771,10 @@ class Preprocessor:
                 out.append(match.group(0))  # passthrough / recursion guard
                 continue
             macro = self.macros.get(name)
+            if name not in self._touched:
+                self._pp.macro_expands.setdefault(
+                    name, None if macro is None else macro_signature(macro)
+                )
             if macro is None:
                 self._pp.macro_uses.append(
                     MacroUse(

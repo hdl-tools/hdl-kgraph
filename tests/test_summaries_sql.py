@@ -711,6 +711,16 @@ _FIXTURE_SETS = [
     ["include_order/leaf.sv", "include_order/guarded_late.sv", "include_order/zbody.svh"],
     ["include_order/leaf.sv", "include_order/ports_top.sv", "include_order/ports.svh"],
     ["include_order/leaf.sv", "include_order/stub_top.sv", "include_order/stub.svh"],
+    # #446: a header two files include (guarded: spliced into the first only;
+    # unguarded: into both), its nodes owned by the including unit.
+    [
+        f"header_provenance/guarded/{n}"
+        for n in ("leaf.sv", "guarded_late.sv", "other.sv", "zbody.svh")
+    ],
+    [
+        f"header_provenance/unguarded/{n}"
+        for n in ("leaf.sv", "guarded_late.sv", "other.sv", "zbody.svh")
+    ],
 ]
 
 
