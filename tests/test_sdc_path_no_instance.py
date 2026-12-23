@@ -252,12 +252,9 @@ def test_a_path_whose_steps_all_name_something_is_unchanged(
         ("two.sv", "-through [get_nets u2_u1/a_q]", _AQ),
         ("noshadow.sv", "-through [get_nets u/a_q]", _AQ),
         ("noshadow.sv", "-to [get_cells g/s_reg]", [("port:top.s", 1.0, False)]),
-        # A glob that matches a real instance (#418 is not fixed here).
-        (
-            "sdc_flattened_leaf/leaf.sv",
-            "-through [get_nets {u_x_*/n}]",
-            [("signal:leaf_a.n", 1.0, False)],
-        ),
+        # A glob that matches a real instance, none of whose readings holds
+        # the net (#418; before, an edge by the leaf name).
+        ("sdc_flattened_leaf/leaf.sv", "-through [get_nets {u_x_*/q0}]", []),
     ],
 )
 def test_other_unmatched_objects_are_unchanged(

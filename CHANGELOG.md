@@ -106,6 +106,23 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An SDC glob that matches a real instance is still read as a flattened
+  name (#418).** With `u_x/y_z` holding `n` and a real `u_x_y` that does
+  not, `set_false_path -through [get_nets {u_x_*/n}]` matched no net and kept
+  a CONSTRAINS edge by the bare name `n`: the glob was read as a real path
+  only, though `{u_x_*_z/n}` resolved. Only the readings that hold the object
+  count now (#397): the real instance paths first (all of them, and no
+  flattened name besides, so a glob that worked names what it named), then
+  the flattened names (through `via`; one that reads several ways is
+  ambiguous, with the warning and the `flattened` hint), else none, with no
+  edge. The same for register `get_cells` / `get_pins`, `set_case_analysis`,
+  `create_clock`, a `create_generated_clock -source` and black-box pins
+  (`{u_x_*/A}` for the cell `u_x/bb`), in SV and VHDL, for a glob in any step
+  of the path (`{u_c*/u_x_*/n}`), and for a real instance in a generate block
+  (`{*/u_h/n}` for `h.u_h`). An exact name keeps #351's rule: a real instance
+  of that name decides. A `create_clock` object that names no net keeps its
+  edge (#424). No schema or IR change.
+
 - **An SDC path with a step that names no instance no longer constrains
   nets it does not name (#424).** `set_false_path -to [get_cells
   nosuch/q_reg]` (and `g/s_reg/q_reg` where the generate block `g` holds no

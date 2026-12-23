@@ -115,7 +115,13 @@ from hdl_kgraph.graph.const_expr import (
 from hdl_kgraph.graph.provenance import EdgeKey, ProvenancePlan, node_unit, plan_provenance
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
-from hdl_kgraph.names import EXTENDED_ID, vhdl_identifiers, vhdl_name, vhdl_name_matches
+from hdl_kgraph.names import (
+    EXTENDED_ID,
+    is_extended,
+    vhdl_identifiers,
+    vhdl_name,
+    vhdl_name_matches,
+)
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef, within_root
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
@@ -280,6 +286,13 @@ def _port_name(pattern: str) -> str:
 def _is_glob(pattern: str) -> bool:
     """True if *pattern* carries an SDC/shell glob metacharacter."""
     return any(ch in pattern for ch in "*?[")
+
+
+def _is_glob_step(name: str) -> bool:
+    """:func:`_is_glob` for a step of an instance path, its index split off
+    (:func:`_cell_steps`): the brackets of a VHDL extended identifier
+    (``\\g[0]\\``, #436) are part of its name."""
+    return any(ch in name for ch in ("*?" if is_extended(name) else "*?["))
 
 
 #: A declared type that is more than one bit (#328): a packed or VHDL range,
@@ -773,6 +786,8 @@ class _Linker:
         # for resolving parameter-bounded loops and arrays (#370).
         self._param_envs: dict[str, dict[str, int]] = {}
         self._insts_by_target: dict[str, list[str]] | None = None
+        # Memo of _instances_bound_to (#418).
+        self._insts_by_unit: dict[str, list[tuple[str, str]]] | None = None
         self._param_visiting: set[str] = set()
         # One record per pass-2 ref, keyed by owning unit, for the ref_index.
         self.ref_records: list[RefRecord] = []
@@ -1531,9 +1546,10 @@ class _Linker:
         (#316), and when no chain or signal matches, so the object is read
         and warned about as before. ``None`` (nothing emitted) for a
         flattened instance path under none or several of whose readings
-        the register exists (#397), or a path with a step that names nothing
-        (:meth:`_names_nothing`, #424): it names no register, so it is not
-        read again by its leaf name."""
+        the register exists (#397), a glob under none of whose readings it
+        does (:meth:`_glob_path_chains`, #418), or a path with a step that
+        names nothing (:meth:`_names_nothing`, #424): it names no register,
+        so it is not read again by its leaf name."""
         parts = split_sdc_path(ref.target_name, sep)
         cell_part = parts[-1 if query == "cells" else -2]
         raw_parts = parts[: -1 if query == "cells" else -2]
@@ -1549,17 +1565,27 @@ class _Linker:
         if steps is None:
             steps = [(inst_path, "")]
         non_slash = (sep != "/" and sep in ref.target_name) or ":" in inst_path
-        if (
+        plain = (
             not non_slash
             and "." not in inst_path
             and not any(selects for _name, selects in steps)
             and all(self._instances_named(name) for name, _selects in steps)
-        ):
+        )
+        glob_path = any(_is_glob_step(name) for name, _selects in steps)
+        if plain and not glob_path:
             return False  # a plain instance path: matched by name (#316)
         match = register_cell(cell_part)
         assert match is not None  # register_net read it
         signals = self._register_signals(leaf, match)
-        found = self._path_chains(steps) if len(steps) > 1 or steps[0][1] or non_slash else []
+        found: list[_Chain] | None
+        if glob_path:
+            found = self._glob_path_chains(ref, inst_path, steps, signals, plain)
+            if not found:
+                return False if found is None else None
+        elif len(steps) > 1 or steps[0][1] or non_slash:
+            found = self._path_chains(steps)
+        else:
+            found = []
         if not found:  # a flattened name (#351), warned about as the object (#392)
             found, tried = self._flat_lookup(
                 ref,
@@ -1578,6 +1604,120 @@ class _Linker:
         self._emit_register_pairs(ref, pairs, glob)
         return True
 
+    def _glob_path_chains(
+        self,
+        ref: UnresolvedRef,
+        inst_path: str,
+        steps: list[tuple[str, str]],
+        signals: list[str],
+        plain: bool,
+    ) -> list[_Chain] | None:
+        """The instance chains the glob instance path *inst_path* (*steps*,
+        as :func:`_cell_steps` reads it) of the net, pin or register object
+        *ref* names (#418), *signals* the nets its leaf matches. A glob is a
+        set of names, so a real instance it matches does not decide alone,
+        as one an exact name spells does (#351): only the readings that hold
+        the object count (#397). The real ones come first:
+
+        - ``None``, to be read by its names as before (#222, #316), when a
+          real instance path it matches holds the object
+          (:meth:`_held_by_name`): it names every one that does, and no
+          flattened reading besides;
+        - else the chains through generate scopes and indexes that hold it
+          (:meth:`_path_chains`);
+        - else those of its flattened readings that do (:meth:`_flat_lookup`),
+          none with a warning when one flattened name reads several ways;
+        - else ``[]``: it names no net, so it is not read by its leaf name.
+
+        *plain* when every step is a bare name or glob some instance has."""
+        names = inst_path.split("/")
+        by_name = all(map(self._instances_named, names)) and self._held_by_name(names, signals)
+        if plain and by_name:
+            return None
+
+        def binds(chains: list[_Chain]) -> bool:
+            return bool(self._bind_register_chains(chains, signals))
+
+        found = self._path_chains(steps, binds)
+        if found:
+            return found
+        if ref.attrs.get("query") in ("pins", "nets"):
+            # The pins of a black-box cell, which both queries name, are known
+            # to the analyses only (#271): one of a cell the path really names
+            # may be the object.
+            real = self._path_chains(steps)
+            cells = [i for i in self._instances_named(names[-1]) if self._is_black_box(i)]
+            if any(self._is_black_box(inst) for inst, _via, _selects in real) or (
+                cells and self._held_by_name(names, [], cells)
+            ):
+                return None
+        if signals:
+            suffix = ref.target_name[len(inst_path) :]
+            found, _tried = self._flat_lookup(ref, inst_path, suffix, binds)
+        if found:
+            return found
+        return None if by_name else []
+
+    def _held_by_name(
+        self, names: list[str], signals: list[str], cells: Iterable[str] = ()
+    ) -> bool:
+        """Whether an instance path the steps *names* match by name alone, as
+        the analyses compare one (``clocks._SdcChains._named``), ends in an
+        instance of a unit declaring one of *signals*, or in one of *cells*
+        (#418)."""
+
+        def named(inst: str, k: int) -> bool:
+            node = self.node_obj[inst]
+            if (
+                node.attrs.get("generate")  # named with its scope (#401)
+                or unindexed_array_step(names[k], bool(node.attrs.get("array")))
+                or not sdc_step_matches(node.name, names[k], self._is_vhdl(inst))
+            ):
+                return False
+            return not k or any(
+                named(above, k - 1) for above in self._instances_bound_to(*self._unit_name(inst))
+            )
+
+        last = len(names) - 1
+        units = sorted({self._unit_name(signal) for signal in signals})
+        return any(named(inst, last) for inst in cells) or any(
+            named(inst, last) for unit in units for inst in self._instances_bound_to(*unit)
+        )
+
+    def _bound_unit(self, inst: Node) -> str:
+        """The name of the unit INSTANCE *inst* instantiates: its ``target``,
+        or the entity a VHDL configuration binds it to."""
+        target = str(inst.attrs.get("target") or "")
+        if inst.language is not Language.VHDL:
+            return target
+        if inst.attrs.get("style") == "configuration":
+            configs = self.definitions.get((NodeKind.CONFIGURATION, target), ())
+            entities = [str(self.node_obj[c].attrs.get("of_entity") or "") for c in configs]
+            return next(filter(None, entities), target)
+        binding = self._binding_for(inst)
+        return str(binding["target"]) if binding is not None else target
+
+    def _instances_bound_to(self, unit: str, vhdl: bool) -> list[str]:
+        """The INSTANCE ids that instantiate the unit named *unit*, a VHDL
+        one or a VHDL instance's in any case (:meth:`_bound_unit`)."""
+        if self._insts_by_unit is None:
+            self._insts_by_unit = defaultdict(list)
+            for _key, ids in _definition_items(self.definitions, {NodeKind.INSTANCE}):
+                for inst in ids:
+                    bound = self._bound_unit(self.node_obj[inst])
+                    self._insts_by_unit[vhdl_name(bound)].append((inst, bound))
+        return [
+            inst
+            for inst, bound in self._insts_by_unit.get(vhdl_name(unit), ())
+            if unit and (bound == unit or vhdl or self._is_vhdl(inst))
+        ]
+
+    def _is_black_box(self, inst: str) -> bool:
+        """Whether no unit the INSTANCE *inst* may instantiate is parsed."""
+        unit = vhdl_name(self._bound_unit(self.node_obj[inst]))
+        kinds = (*_SV_INSTANTIABLE, *_VHDL_INSTANTIABLE)
+        return not any(self.definitions_ci.get((kind, unit)) for kind in kinds)
+
     def _names_nothing(
         self, ref: UnresolvedRef, inst_path: str, steps: list[tuple[str, str]]
     ) -> bool:
@@ -1589,7 +1729,8 @@ class _Linker:
         by its leaf name, it would constrain every net of that name, which
         the analyses, matching each ``/`` step to an instance name, never
         act on. A path whose ``/`` steps all match an instance name as
-        written (a glob, an escaped ``a.b``) is theirs to read, so it is kept.
+        written (an escaped ``a.b``) is theirs to read, so it is kept. A
+        glob path is :meth:`_glob_path_chains`'s (#418).
 
         The objects a clock is defined on are no exception: with an edge by
         its leaf name, one that names nothing would still back the clock of
@@ -1599,19 +1740,14 @@ class _Linker:
         return not all(self._step_is_known(name) for name, _selects in steps)
 
     def _step_is_known(self, name: str) -> bool:
-        """Whether the SDC path step *name* (a glob or exact) names an
-        instance or a generate block around one (an unnamed block by its
-        §27.6 name, #419), or reads as several of those flattened into one
-        name (#351, #373)."""
+        """Whether the SDC path step *name* (no glob) names an instance or a
+        generate block around one (an unnamed block by its §27.6 name,
+        #419), or reads as several of those flattened into one name (#351)."""
         if self._instances_named(name):
             return True
         for label, vhdl in self._block_labels():
             if sdc_step_matches(label, name, vhdl) if label else _UNNAMED_BLOCK_RE.fullmatch(name):
                 return True
-        if _is_glob(name):
-            return bool(
-                _FLAT_GLOB_TOKEN_RE.fullmatch(name) and self._flat_glob_token_matches(name)[1]
-            )
         return any(reading != [(name, "")] for reading in self._flat_steps(name))
 
     def _block_labels(self) -> list[tuple[str, bool]]:
@@ -2086,13 +2222,16 @@ class _Linker:
         return "unknown", None
 
     def _path_chains(
-        self, steps: list[tuple[str, str]]
+        self, steps: list[tuple[str, str]], binds: _Binds | None = None
     ) -> list[tuple[str, tuple[str, ...], _Selects]]:
         """``(instance, via, selects)`` for each instance chain the cell
         path *steps* names (:meth:`_cell_chains`), at most
-        :data:`MAX_CELL_PATHS`."""
+        :data:`MAX_CELL_PATHS`; with *binds*, only those it is true for
+        (#418)."""
         found: list[tuple[str, tuple[str, ...], _Selects]] = []
         for inst in self._instances_named(steps[-1][0]):
+            if binds is not None and not binds([(inst, (), ())]):
+                continue
             for via, sels in self._cell_chains(inst, steps, len(steps) - 1):
                 found.append((inst, via, sels))
             if len(found) >= MAX_CELL_PATHS:
@@ -2305,7 +2444,7 @@ class _Linker:
         return options, wild_steps, True, complete
 
     def _flat_glob_token_matches(
-        self, token: str
+        self, token: str, binds: _Binds | None = None
     ) -> tuple[
         dict[str, set[tuple[str, tuple[str, ...], str]]],
         list[tuple[str, list[tuple[str, str]]]],
@@ -2316,7 +2455,8 @@ class _Linker:
         the ``(inst_id, via, display_path)`` chains that spell it, and
         *step_entries* are ``(flat_str, steps)`` pairs (collapsed to ``[*]``
         when every element of an indexed step matched), capped at
-        :data:`MAX_CELL_PATHS`."""
+        :data:`MAX_CELL_PATHS`. With *binds*, only the chains it is true for
+        (#397)."""
         rx = re.compile(fnmatch.translate(token))
         suffix = _glob_literal_suffix(token)
         suffix_low = suffix.lower()
@@ -2331,7 +2471,7 @@ class _Linker:
             if len(step_entries) >= MAX_CELL_PATHS:
                 break
             node = self.node_obj.get(inst_id)
-            if node is None:
+            if node is None or (binds is not None and not binds([(inst_id, (), ())])):
                 continue
             unit, vhdl = self._unit_name(inst_id)
             dims = node.attrs.get("array")
@@ -2428,13 +2568,10 @@ class _Linker:
         :meth:`_flat_lookup` takes and gives them."""
         tokens = path.split("/")
         if len(tokens) == 1:
-            by_spelling, step_entries = self._flat_glob_token_matches(tokens[0])
-            tried = bool(by_spelling or step_entries)
-            if binds is not None:  # only the readings that hold the object (#397)
-                by_spelling = {
-                    spelling: {e for e in entries if binds([(e[0], e[1], ())])}
-                    for spelling, entries in by_spelling.items()
-                }
+            by_spelling, step_entries = self._flat_glob_token_matches(tokens[0], binds)
+            tried = bool(step_entries) or (
+                binds is not None and bool(self._flat_glob_token_matches(tokens[0])[1])
+            )
             colliding = [
                 entries
                 for entries in by_spelling.values()
@@ -2447,8 +2584,8 @@ class _Linker:
             out: list[_Chain] = []
             seen: set[_Chain] = set()
             for _rep, steps in step_entries:
-                for ch in self._path_chains(steps):
-                    if ch not in seen and (binds is None or binds([ch])):
+                for ch in self._path_chains(steps, binds):
+                    if ch not in seen:
                         seen.add(ch)
                         out.append(ch)
                         if len(out) >= MAX_CELL_PATHS:
@@ -2456,24 +2593,64 @@ class _Linker:
             return out, tried
 
         # Multi-step `/` path where at least one step is a flattened glob.
-        readings: list[tuple[str, list[tuple[str, str]]]] = [("", [])]
-        for token in tokens:
-            if not token:
-                return [], False
+        if not all(tokens):
+            return [], False
+        if binds is None:
+            return self._flat_glob_steps(ref, path, suffix, binds, None)
+        # The real instances a glob step of a net's, pin's or register's path
+        # matches count too (#418): at once where every step names some, else
+        # when the flattened readings alone name nothing.
+        named = all(map(self._instances_named, tokens))
+        if not named:
+            found, tried = self._flat_glob_steps(ref, path, suffix, binds, None)
+            if found or (ref.src_id, path + suffix) in self._flat_warned:
+                return found, tried
+        return self._flat_glob_steps(ref, path, suffix, binds, named)
+
+    def _flat_glob_steps(
+        self,
+        ref: UnresolvedRef,
+        path: str,
+        suffix: str,
+        binds: _Binds | None,
+        named: bool | None,
+    ) -> tuple[list[_Chain], bool]:
+        """:meth:`_flat_glob_chains` for a *path* of several ``/`` steps.
+        Unless *named* is ``None``, a glob step also stands for the real
+        instances and generate labels it matches (#418), and a name that
+        reads both as a real instance and flattened is the real one's where
+        that holds the object. With *named* true (every step names some
+        instance) an exact step names its instance only (#351)."""
+        # (spelling, steps, the positions read as flattened)
+        readings: list[tuple[str, list[tuple[str, str]], frozenset[int]]]
+        readings = [("", [], frozenset())]
+        for at, token in enumerate(path.split("/")):
+            flat = frozenset({at})
+            opts: list[tuple[str, list[tuple[str, str]], frozenset[int]]]
             if _is_glob(token) and _FLAT_GLOB_TOKEN_RE.fullmatch(token):
-                _by_sp, opts = self._flat_glob_token_matches(token)
+                opts = [(op, os, flat) for op, os in self._flat_glob_token_matches(token)[1]]
+                if named is not None:
+                    shared = sorted({op for op, _os, _f in opts if self._instances_named(op)})
+                    whole = _cell_steps(token) or [(token, "")]
+                    real = [(token, whole), *((op, [(op, "")]) for op in shared)]
+                    opts = [*((op, os, frozenset[int]()) for op, os in real), *opts]
+            elif named:
+                opts = [(token, [(token, "")], frozenset())]
             elif _FLAT_TOKEN_RE.fullmatch(token):
-                opts = [(token, s) for s in self._flat_steps(token)]
+                opts = [(token, os, flat) for os in self._flat_steps(token)]
             else:
-                opts = [(token, _cell_steps(token) or [(token, "")])]
+                opts = [(token, _cell_steps(token) or [(token, "")], flat)]
             readings = [
-                (f"{rp}/{op}" if rp else op, [*rs, *os]) for rp, rs in readings for op, os in opts
+                (f"{rp}/{op}" if rp else op, [*rs, *os], rf | of)
+                for rp, rs, rf in readings
+                for op, os, of in opts
             ][:MAX_CELL_PATHS]
-        by_flat: dict[str, dict[frozenset[_Chain], str]] = defaultdict(dict)
-        out = []
-        seen = set()
+        # Per spelling, its readings: (display path, flattened positions, chains).
+        by_flat: dict[str, dict[frozenset[_Chain], tuple[str, frozenset[int], list[_Chain]]]] = (
+            defaultdict(dict)
+        )
         tried = False
-        for flat_key, steps in readings:
+        for flat_key, steps, flats in readings:
             chains = self._path_chains(steps)
             if not chains:
                 continue
@@ -2481,17 +2658,25 @@ class _Linker:
             if binds is not None and not binds(chains):
                 continue  # the object is not under this reading (#397)
             disp = "/".join(n + sel for n, sel in steps)
-            by_flat[flat_key].setdefault(frozenset(chains), disp)
-            for ch in chains:
-                if ch not in seen:
-                    seen.add(ch)
-                    out.append(ch)
-        colliding_multi = [d for d in by_flat.values() if len(d) > 1]
-        if colliding_multi:
-            paths = sorted({disp for d in colliding_multi for disp in d.values()})
-            self._record_flat_object(ref, path, suffix, paths)
+            by_flat[flat_key].setdefault(frozenset(chains), (disp, flats, chains))
+        out: dict[_Chain, None] = {}
+        paths: set[str] = set()
+        for same in by_flat.values():
+            # Of the readings of one name, a real one wins over the same with
+            # more of its steps flattened.
+            kept = [
+                (disp, chains)
+                for disp, flats, chains in same.values()
+                if not any(other < flats for _disp, other, _chains in same.values())
+            ]
+            if len(kept) > 1:
+                paths.update(disp for disp, _chains in kept)
+            for _disp, chains in kept:
+                out.update(dict.fromkeys(chains))
+        if paths:
+            self._record_flat_object(ref, path, suffix, sorted(paths))
             return [], True
-        return out[:MAX_CELL_PATHS], tried
+        return list(out)[:MAX_CELL_PATHS], tried
 
     def _flat_chains(self, ref: UnresolvedRef, path: str) -> list[_Chain]:
         """The instance chains (:meth:`_path_chains`) the ``get_cells`` name
@@ -2615,20 +2800,30 @@ class _Linker:
         of range, an absent loop iteration), which names no net rather than
         an instance whose name a glob reading of ``[1]`` happens to match,
         and for a path with a step that names nothing
-        (:meth:`_names_nothing`, #424)."""
+        (:meth:`_names_nothing`, #424) or a glob under none of whose readings
+        the net exists (:meth:`_glob_path_chains`, #418)."""
         inst_path, _slash, leaf_raw = ref.target_name.rpartition("/")
         if not inst_path or not leaf_raw:
             return False
         steps = _cell_steps(inst_path, sep=sep) or [(inst_path, "")]
         indexed = any(selects for _name, selects in steps)
-        if (
+        plain = (
             "." not in inst_path
             and not indexed
             and all(self._instances_named(name) for name, _selects in steps)
-        ):
+        )
+        glob_path = any(_is_glob_step(name) for name, _selects in steps)
+        if plain and not glob_path:
             return False  # a plain instance path: matched by its leaf (#222)
         leaf = _pin_leaf(leaf_raw)
-        found = self._path_chains(steps) if len(steps) > 1 or indexed else []
+        found: list[_Chain] | None
+        if glob_path:
+            signals = self._leaf_signals(kinds, leaf)
+            found = self._glob_path_chains(ref, inst_path, steps, signals, plain)
+            if not found:
+                return indexed or found is not None
+        else:
+            found = self._path_chains(steps) if len(steps) > 1 or indexed else []
         if not found:  # a flattened name (#351), warned about as the object (#392)
             signals = self._leaf_signals(kinds, leaf)
             found, tried = self._flat_lookup(

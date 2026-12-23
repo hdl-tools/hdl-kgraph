@@ -8497,3 +8497,85 @@ def test_incremental_matches_full_clock_on_no_instance(tmp_path: Path, fixtures_
         assert confidence() == expected
         run_build(tmp_path)
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #418: a glob step that matches a real instance and reads as flattened names -------
+
+
+def _edit_glob_leaf_b_n(p: Path) -> None:
+    # u_x_y/z holds n too: the flattened u_x_y_z reads two ways.
+    _replace(p, "d.sv", "  logic m;\n", "  logic m, n;\n  assign n = m;\n")
+
+
+def _edit_glob_real_n(p: Path) -> None:
+    # The real u_x_y holds n itself: it decides.
+    _replace(p, "d.sv", "module mid_b (", "module mid_b (output logic n, ")
+
+
+def _edit_glob_rename_real(p: Path) -> None:
+    # No u_x_* instance is left; the flattened u_x_y_z still matches.
+    _replace(p, "d.sv", "mid_b u_x_y ", "mid_b u_w ")
+
+
+def _edit_glob_drop_flat(p: Path) -> None:
+    _replace(p, "d.sv", "leaf_a y_z ", "leaf_b y_z ")
+
+
+def _edit_glob_parse_vend(p: Path) -> None:
+    # The black box gets a definition: its pins are ports of a parsed unit.
+    (p / "vend.sv").write_text("module vend (input logic A, output logic Y);\nendmodule\n")
+
+
+def _edit_glob_real_box(p: Path) -> None:
+    # A real u_x_b whose pin A decides, in place of the flattened u_x_bb.
+    _replace(p, "d.sv", "  leaf_b u_x_y (", "  vend u_x_b (.A(d0), .Y());\n  leaf_b u_x_y (")
+
+
+@pytest.mark.parametrize(
+    ("design", "obj", "edit", "before", "after"),
+    [
+        ("leaf", "[get_nets {u_x_*/n}]", _edit_glob_leaf_b_n, ["u_x/y_z"], []),
+        ("leaf", "[get_nets {u_x_*/n}]", _edit_glob_real_n, ["u_x/y_z"], ["", ""]),
+        ("leaf", "[get_nets {u_x_*/n}]", _edit_glob_rename_real, ["u_x/y_z"], ["u_x/y_z"]),
+        ("leaf", "[get_pins {u_x_*/n_reg/Q}]", _edit_glob_drop_flat, ["u_x/y_z"], []),
+        ("leaf", "[get_nets {u_x_*/n}]", _edit_unrelated, ["u_x/y_z"], ["u_x/y_z"]),
+        ("box", "[get_pins {u_x_*/A}]", _edit_glob_parse_vend, [], ["u_x/bb"]),
+        ("box", "[get_pins {u_x_*/A}]", _edit_glob_real_box, [], []),
+    ],
+    ids=["second-holds", "real-holds", "real-gone", "none-holds", "unrelated", "parse", "real-box"],
+)
+def test_incremental_matches_full_glob_flattened(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    obj: str,
+    edit: Callable[[Path], None],
+    before: list[str],
+    after: list[str],
+) -> None:
+    """#418: update == build (nodes, edges, clock_domains) when an HDL edit
+    changes which reading of a glob holds the object."""
+    topic = "sdc_flattened_leaf" if design == "leaf" else "sdc_glob_flattened"
+    text = (fixtures_dir / topic / f"{design}.sv").read_text()
+    clocks = (fixtures_dir / topic / "clocks.sdc").read_text()
+    (tmp_path / "c.sdc").write_text(f"{clocks}set_false_path -through {obj}\n")
+
+    def vias() -> list[str]:
+        graph = _graph(tmp_path)
+        return sorted(
+            "/".join(graph.nodes[v]["name"] for v in data["attrs"].get("via") or ())
+            for _src, _dst, data in graph.edges(data=True)
+            if data["kind"] is EdgeKind.CONSTRAINS and data["attrs"]["line_span"][0] == 3
+        )
+
+    (tmp_path / "d.sv").write_text(text)
+    run_build(tmp_path)
+    assert vias() == before
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    assert vias() == after
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert vias() == after
