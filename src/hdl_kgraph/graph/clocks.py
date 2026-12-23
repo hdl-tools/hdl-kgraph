@@ -4109,6 +4109,48 @@ def misdirected_port(role: str, direction: object) -> bool:
     return str(direction or "").lower() in MISDIRECTED_PORTS.get(role, frozenset())
 
 
+#: The direction words a hierarchical pin (:func:`hier_pin`, #391) is said
+#: with, by port direction.
+_PIN_DIRECTIONS: Mapping[str, str] = {
+    "input": "input",
+    "in": "input",
+    "output": "output",
+    "out": "output",
+    "buffer": "output",
+}
+
+
+#: The pin direction of a hierarchical instance that is noted in each role
+#: (:func:`hier_pin`, #391): a ``-to`` output pin, whose net the flop behind
+#: it drives, and a ``-from`` input pin, whose net that flop reads. Read as
+#: its net, neither waives that flop's crossings. A ``-to`` input pin
+#: (``u_sync/d``) or ``-from`` output pin is read as its net too, but that
+#: net is the crossing's own when the flop behind it captures or launches
+#: it, so the line does what it says and is not noted.
+NOTED_PIN_DIRECTIONS: Mapping[str, str] = {"to": "output", "from": "input"}
+
+
+def hier_pin(role: str, query: str, pattern: str, kind: NodeKind, direction: object) -> str:
+    """``"input"`` / ``"output"`` when the ``set_false_path`` *role* object
+    *pattern* of *query* matches, as a node of *kind* with *direction*, a
+    port of a hierarchical instance (``get_pins u/q``: a pin on the
+    instance's boundary, not a cell's), in a ``-from`` or ``-to`` option;
+    ``"inout"`` for such a pin of any other direction; else ``""`` (#391).
+
+    Such a pin is no path startpoint or endpoint: the path ``a_q_reg/Q ->
+    q_reg/D`` ends at the flop, before it reaches ``u/q``. It is read as its
+    net, a through point, alone and with other options alike
+    (:attr:`JointFalsePath.pins`), never as the flop behind it; a ``-to``
+    output pin and a ``-from`` input pin are noted
+    (:data:`NOTED_PIN_DIRECTIONS`, :func:`pin_direction_notes`). Shared by
+    both builders."""
+    if role not in ("from", "to") or query != "pins" or kind is not NodeKind.PORT:
+        return ""
+    if len(split_sdc_path(pattern)) < 2:
+        return ""
+    return _PIN_DIRECTIONS.get(str(direction or "").lower(), "inout")
+
+
 #: What :func:`port_direction_state` makes of a ``get_ports`` match (#342,
 #: #347, #365): read as before, noted (a joint option leaves its object out,
 #: :meth:`FalsePaths.add`), noted and dropped (it names no net), or kept as
@@ -4566,6 +4608,11 @@ class JointFalsePath:
     #: stands for every element's flop, so a crossing they alone match is
     #: undecided, as for an element instance object (#343).
     elements: frozenset[str] = frozenset()
+    #: The ``-from`` / ``-to`` pins of a hierarchical instance (``get_pins
+    #: u/q``, :func:`hier_pin`, #391): no path startpoint or endpoint, so
+    #: each is read as its net, matching only a crossing on that net, as it
+    #: is alone, never the flop that drives it or that it feeds.
+    pins: frozenset[str] = frozenset()
 
     def reads_through(self) -> bool:
         """True when some option is a ``-through`` (#327)."""
@@ -4610,10 +4657,15 @@ class JointFalsePath:
             ]
             # A -through register is matched as the launch (#328).
             launch = [(p, r) for p, r in nets if role == "through" and p in self.launch_pins]
-            nets = [(p, r) for p, r in nets if (p, r) not in launch]
+            # A hierarchical pin is read as its net (#391).
+            pins = [(p, r) for p, r in nets if role != "through" and p in self.pins]
+            nets = [(p, r) for p, r in nets if (p, r) not in launch and (p, r) not in pins]
             best = self._nets_state(role, nets, ends) if nets else NO_MATCH
             if launch:
                 best = max(best, self._nets_state("from", launch, ends))
+            for p, roots in pins:
+                if ends.net in roots:
+                    best = max(best, UNDECIDED if p in self.elements else MATCH)
             # An instance stands for the flops under it (#329).
             best = max(best, _instance_state(role, insts, ends))
             if best == NO_MATCH:
@@ -4621,6 +4673,7 @@ class JointFalsePath:
             near = _net_ends(role, ends)
             hits.extend((role, p) for p, roots in nets if roots & near)
             hits.extend((role, p) for p, roots in launch if roots & ends.launch_nets)
+            hits.extend((role, p) for p, roots in pins if ends.net in roots)
             hits.extend((role, o[0]) for o in insts if _instance_state(role, [o], ends))
             state = min(state, best)
         return state, edge_pattern(self.attrs, *hits)
@@ -4704,6 +4757,12 @@ class FalsePaths:
         #: loop that the analysis cannot tell apart (#387): a crossing on
         #: that net is undecided, not waived.
         self.element_nets: dict[str, list[tuple[str, EdgePattern]]] = defaultdict(list)
+        #: ``(constraint id, role, pattern) -> {(direction, port id)}`` of
+        #: each ``-to`` object matching an output pin, or ``-from`` object an
+        #: input pin, of a hierarchical instance (:func:`hier_pin`,
+        #: :data:`NOTED_PIN_DIRECTIONS`, #391): noted as a
+        #: ``sdc_pin_direction`` entry (:func:`pin_direction_notes`).
+        self.hier_pins: dict[tuple[str, str, str], set[tuple[str, str]]] = defaultdict(set)
 
     def covered(self, uncovered: set[str] | None = None) -> tuple[set[tuple[str, str]], set[str]]:
         """``(clock-root pairs, net roots)`` the clock-level and single-option
@@ -4729,6 +4788,7 @@ class FalsePaths:
         misdirected: Iterable[tuple[str, str]] = (),
         elements: Container[tuple[str, str]] = (),
         misdirected_applied: Mapping[tuple[str, str], Iterable[str]] | None = None,
+        pins: Mapping[tuple[str, str], Iterable[tuple[str, str]]] | None = None,
     ) -> None:
         """Record the ``set_false_path`` *tc_id* with *attrs* and its resolved
         *objects*. The ``(role, pattern)`` objects in *registers* name a flop
@@ -4763,8 +4823,19 @@ class FalsePaths:
         they alone match is undecided (:attr:`JointFalsePath.elements`;
         alone, a ``-through`` is matched as a joint one and a ``-from`` /
         ``-to`` net through :attr:`element_nets`), never waived on the net
-        every element shares."""
+        every element shares. *pins* maps each ``(role, pattern)``
+        ``-from`` / ``-to`` object matching a pin of a hierarchical instance
+        (:func:`hier_pin`, #391) to its ``(direction, port id)`` matches: no
+        path startpoint or endpoint, it is read as its net with other options
+        too (:attr:`JointFalsePath.pins`), as alone, and a ``-to`` output or
+        ``-from`` input pin is noted (:data:`NOTED_PIN_DIRECTIONS`,
+        :attr:`hier_pins`)."""
         objs = list(objects)
+        pins = pins or {}
+        for (role, pat), found in sorted(pins.items()):
+            for direction, port in sorted(set(found)):
+                if direction == NOTED_PIN_DIRECTIONS.get(role):
+                    self.hier_pins[(tc_id, role, pat)].add((direction, port))
         inst_objs = sorted((instances or {}).items())
         clock_objects = [(role, pat, set(roots)) for role, pat, roots, clock in objs if clock]
         nets = [(role, pat, roots) for role, pat, roots, clock in objs if not clock]
@@ -4850,6 +4921,7 @@ class FalsePaths:
             if inst_objs
             else (),
             frozenset(pat for o_role, pat in (o[:2] for o in objs) if (o_role, pat) in elements),
+            frozenset(pat for _role, pat in pins),
         )
         self.joint.append(joint)
         if joint.through_instance():
@@ -5056,6 +5128,7 @@ def _declared_safe_crossings(
             lost: dict[tuple[str, str], set[str]] = defaultdict(set)
             cells: dict[tuple[str, str], set[CellObject]] = defaultdict(set)
             elements: set[tuple[str, str]] = set()
+            pins: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
             for _, tgt, data in g.out_edges(tc_id, data=True):
                 if data["kind"] is not EdgeKind.CONSTRAINS:
                     continue
@@ -5098,6 +5171,15 @@ def _declared_safe_crossings(
                         # name in the option still does (#348).
                         roots = frozenset()
                     found.append(((role, pattern, roots, False), query == "ports"))
+                    pin = hier_pin(
+                        role,
+                        query,
+                        pattern,
+                        g.nodes[tgt]["kind"],
+                        g.nodes[tgt]["attrs"].get("direction"),
+                    )
+                    if pin and roots:
+                        pins[(role, pattern)].add((pin, tgt))  # #391
                     if query == REGISTER_QUERY:
                         registers.add((role, pattern))  # #316
                     elif query == "ports":
@@ -5119,6 +5201,7 @@ def _declared_safe_crossings(
                 wrong,
                 elements,
                 applied_wrong,
+                pins,
             )
     return DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
@@ -6131,6 +6214,92 @@ def port_direction_applied_notes(
     )
 
 
+#: One ``sdc_pin_direction`` note (:func:`pin_direction_notes`, #391):
+#: ``(pattern, file, line, role, direction, flop)``, *flop* the object that
+#: names the flop behind the pin (``u/q_reg/D``, ``u/a_q_reg``), or ``""``.
+PinNote = tuple[str, str, int, str, str, str]
+
+
+def _brace(obj: str) -> str:
+    """*obj* as a Tcl word: braced unless it is a plain path (``u/q_reg/D``;
+    ``{u[1]/q_reg/D}``, ``{u:1:q_reg/D}``)."""
+    return obj if re.fullmatch(r"[\w/.]+", obj) else f"{{{obj}}}"
+
+
+def pin_flop_option(role: str, flop: str) -> str:
+    """The option naming the flop *flop* of a ``sdc_pin_direction`` note
+    (#391): ``-to [get_pins u/q_reg/D]`` for a pin, ``-from [get_cells
+    u/a_q_reg]`` for a cell."""
+    cell = register_cell(split_sdc_path(flop)[-1]) is not None
+    return f"-{role} [{'get_cells' if cell else 'get_pins'} {_brace(flop)}]"
+
+
+def pin_direction_notes(
+    constraints: Iterable[ConstraintRow],
+    hier_pins: Mapping[tuple[str, str, str], Iterable[tuple[str, str]]],
+    index: CdcIndex,
+    name_of: Callable[[str], str],
+    crossings: Iterable[Crossing] = (),
+    view: AliasView | None = None,
+    resets: Container[tuple[str, str]] = (),
+) -> list[PinNote]:
+    """The ``set_false_path`` ``-from`` / ``-to`` objects matching an input
+    or output pin of a hierarchical instance (:attr:`FalsePaths.hier_pins`,
+    #391), each a :data:`PinNote`. Its flop is a clocked process of
+    *index* inside the instance on the pin's port that captures (``-to``)
+    or launches (``-from``) one of *crossings*: the one that drives an
+    output pin (``q_reg`` for ``u/q``), or one that reads an input pin,
+    named by the net it drives (``a_q_reg``); the first by name when there
+    are several. A ``-to`` names it by its data pin (``q_reg/D``), unless
+    each crossing it captures enters through its reset (in *resets*, the
+    ``(process, net root)`` pairs of :func:`reset_reads`, roots from
+    *view*), where it and a ``-from`` name its cell. Shared by both
+    builders."""
+    if not hier_pins:
+        return []
+    rows = {tc_id: (file, line) for tc_id, _attrs, file, line in constraints}
+    launchers: set[str] = set()
+    data: dict[str, bool] = {}  # capturer -> captures through its data
+    for sig, driver, _r, proc, _rr, _c in crossings:
+        launchers.add(driver)
+        root = view.find(sig) if view is not None else sig
+        data[proc] = data.get(proc, False) or (proc, root) not in resets
+    clocked = sorted({*index.proc_domain, *index.ambiguous})
+    out: set[PinNote] = set()
+    for (tc_id, role, pattern), found in sorted(hier_pins.items()):
+        if tc_id not in rows:
+            continue
+        parts = split_sdc_path(pattern)
+        inst = pattern[: -(len(parts[-1]) + 1)]
+        for direction in sorted({d for d, _p in found}):
+            ports = {p for d, p in found if d == direction}
+            names: dict[str, bool] = {}  # flop net name -> named by its data pin
+            for proc in clocked:
+                if proc not in (data if role == "to" else launchers):
+                    continue
+                if direction == "output":
+                    nets = {
+                        name_of(base_id(n))
+                        for _r, _c, n in index.drives.get(proc, ())
+                        if base_id(n) in ports
+                    }
+                elif any(base_id(n) in ports for _r, _c, n in index.reads.get(proc, ())):
+                    nets = {name_of(base_id(n)) for _r, _c, n in index.drives.get(proc, ())}
+                else:
+                    continue
+                for net in nets:
+                    names[net] = names.get(net, False) or (role == "to" and data[proc])
+            flop = ""
+            if names:
+                first = sorted(names)[0]
+                # The pattern itself when its leaf is the net's name, so the
+                # hint keeps the user's own spelling (``{u:1:q}``, #373).
+                cell = pattern if parts[-1] == first else f"{inst}/{first}"
+                flop = f"{cell}_reg" + ("/D" if names[first] else "")
+            out.add((pattern, *rows[tc_id], role, direction, flop))
+    return sorted(out)
+
+
 def half_false_path_notes(
     constraints: Iterable[ConstraintRow], uncovered: Container[str]
 ) -> list[tuple[str, str, int]]:
@@ -6201,6 +6370,7 @@ UNMATCHED_SOURCES = (
     "sdc_undecided_false_path",
     "sdc_generated_clock",
     "sdc_port_direction",
+    "sdc_pin_direction",
 )
 
 
@@ -6313,6 +6483,7 @@ def unmatched_names(
     port_directions: Iterable[tuple[str, str, int, str]] = (),
     port_directions_applied: Iterable[tuple[str, str, int, str, list[str]]] = (),
     flat_ambiguous: Mapping[tuple[str, str, int], FlatReadings] | None = None,
+    pin_directions: Iterable[PinNote] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -6367,7 +6538,12 @@ def unmatched_names(
     *port_directions* entry (:func:`port_direction_notes`, #342: a
     ``set_false_path`` ``-from`` object matching an output port, or ``-to``
     object matching an input port) is a ``sdc_port_direction`` entry with
-    ``file`` / ``line`` and ``role`` (``from`` / ``to``). Shared by both
+    ``file`` / ``line`` and ``role`` (``from`` / ``to``). Each
+    *pin_directions* entry (:func:`pin_direction_notes`, #391: a ``-from``
+    / ``-to`` object matching an input or output pin of a hierarchical
+    instance) is a ``sdc_pin_direction`` entry with ``file`` / ``line``,
+    ``role``, ``direction`` (``input`` / ``output``) and, when one is found,
+    ``flop`` (the object naming the flop behind the pin). Shared by both
     builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
@@ -6474,6 +6650,19 @@ def unmatched_names(
         add("sdc_port_direction", name, file=file, line=line, role=role)
     for name, file, line, role, units in port_directions_applied:
         add("sdc_port_direction", name, units, file=file, line=line, role=role, applied=True)
+    for name, file, line, role, direction, flop in pin_directions:
+        if flop:
+            add(
+                "sdc_pin_direction",
+                name,
+                file=file,
+                line=line,
+                role=role,
+                direction=direction,
+                flop=flop,
+            )
+        else:
+            add("sdc_pin_direction", name, file=file, line=line, role=role, direction=direction)
     return [rows[k] for k in sorted(rows)]
 
 
@@ -6615,6 +6804,24 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
                     f"SDC set_false_path -{role} object {name!r} ({where}) "
                     f"{PORT_DIRECTION_MISS[role]}"
                 )
+        elif source == "sdc_pin_direction":
+            where = f"{row.get('file')}:{row.get('line')}"
+            role = str(row.get("role"))
+            direction = str(row.get("direction"))
+            end = "endpoint" if role == "to" else "startpoint"
+            flop = str(row.get("flop") or "")
+            way = "into" if role == "to" else "out of"
+            hint = (
+                f", not those {way} the flop behind it; name that flop "
+                f"({pin_flop_option(role, flop)})"
+                if flop
+                else "; to waive a flop's crossings, name the flop"
+            )
+            lines.append(
+                f"SDC set_false_path -{role} object {name!r} ({where}) matches an {direction} "
+                f"pin of a hierarchical instance, which is no path {end}: it is read as its net, "
+                f"waiving only the crossings on that net{hint}"
+            )
         elif source == "set_false_path":
             where = f"{row.get('file')}:{row.get('line')}"
             if row.get("query") == "clocks":
@@ -8389,7 +8596,11 @@ def cdc_report(
     # The joint false paths (#314) read each crossing's ends; those they
     # cannot match are noted.
     joint = bool(safe.paths.joint)
-    resets = reset_reads(view, process_edges(EdgeKind.RESETS)) if joint else set()
+    resets = (
+        reset_reads(view, process_edges(EdgeKind.RESETS))
+        if joint or safe.paths.hier_pins  # #391: a pin note's flop
+        else set()
+    )
     undecided: set[str] = set()
     suspects: list[CdcSuspect] = []
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):
@@ -8473,6 +8684,9 @@ def cdc_report(
         port_direction_notes(constraints, safe.paths.misdirected),
         port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
         flat_ambiguous_readings([*constraints, *graph_clock_rows(sdc)]),
+        pin_direction_notes(
+            constraints, safe.paths.hier_pins, index, name_of, crossings, view, resets
+        ),
     )
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)

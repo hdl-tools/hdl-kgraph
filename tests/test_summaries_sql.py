@@ -637,6 +637,13 @@ _FIXTURE_SETS = [
     ["cdc_generate_labels/ifdef.sv", "cdc_generate_labels/ifdef.sdc"],
     ["cdc_generate_labels/blocks.vhd", "cdc_generate_labels/vhd.sdc"],
     ["cdc_generate_labels/rdc.sv", "cdc_generate_labels/rdc.sdc"],
+    # #391: a -to output pin / -from input pin of a hierarchical instance,
+    # alone and joint, plain and array (read as its net, noted with the flop
+    # behind it), and an RDC crossing into the flop behind an output pin.
+    ["sdc_hier_pins/plain.sv", "sdc_hier_pins/single.sdc"],
+    ["sdc_hier_pins/plain.sv", "sdc_hier_pins/joint.sdc"],
+    ["sdc_hier_pins/array.sv", "sdc_hier_pins/array.sdc"],
+    ["sdc_hier_pins/reset.sv", "sdc_hier_pins/joint.sdc"],
 ]
 
 

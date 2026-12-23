@@ -6323,3 +6323,63 @@ def test_incremental_matches_full_generate_labels(
 
     assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
     assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
+
+
+# -- #391: a -to / -from pin of a hierarchical instance ----------------------------
+
+
+def _edit_hier_pin_add(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_ports cb]\n", "[get_ports cb]\nset_false_path -to [get_pins u/q]\n")
+
+
+def _edit_hier_pin_add_joint(p: Path) -> None:
+    _replace(
+        p,
+        "c.sdc",
+        "[get_ports cb]\n",
+        "[get_ports cb]\nset_false_path -from [get_clocks a] -to [get_pins u/q]\n",
+    )
+
+
+def _edit_hier_pin_remove(p: Path) -> None:
+    _replace(p, "c.sdc", "set_false_path -from [get_pins v/d]\n", "")
+
+
+def _edit_hier_pin_flop(p: Path) -> None:
+    # q_reg no longer drives q: no flop is behind u/q.
+    _replace(p, "plain.sv", "always_ff @(posedge cb) q <= a_q;", "assign q = a_q;")
+
+
+@pytest.mark.parametrize(
+    ("sdc", "edit", "said"),
+    [
+        ("clocks.sdc", _edit_hier_pin_add, [("u/q", "u/q_reg/D")]),
+        ("clocks.sdc", _edit_hier_pin_add_joint, [("u/q", "u/q_reg/D")]),
+        ("single.sdc", _edit_hier_pin_remove, [("u/q", "u/q_reg/D")]),
+        ("single.sdc", _edit_hier_pin_flop, [("u/q", None), ("v/d", None)]),
+        ("single.sdc", _edit_unrelated, [("u/q", "u/q_reg/D"), ("v/d", "v/a_q_reg")]),
+    ],
+    ids=["add", "add-joint", "remove", "flop-gone", "unrelated"],
+)
+def test_incremental_matches_full_hier_pins(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    sdc: str,
+    edit: Callable[[Path], None],
+    said: list[tuple[str, str | None]],
+) -> None:
+    """#391: update == build after adding and removing a hierarchical-pin
+    false path (alone and joint) and after the flop behind the pin goes;
+    the crossings stay listed throughout."""
+    src = fixtures_dir / "sdc_hier_pins"
+    shutil.copy(src / "plain.sv", tmp_path / "plain.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert payload.get("cdc_suppressed", []) == []
+    assert [(r["name"], r.get("flop")) for r in payload.get("unmatched_names", [])] == said
