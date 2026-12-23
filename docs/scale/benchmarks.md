@@ -3406,6 +3406,24 @@ Per task, median of 4 repetitions:
   runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
   suppressed with it, as on the base.
 
+  **Ids of the third same-named declaration on a line (#435).** Same build
+  and benchmark, base d03b5c2 (main 9c04852, #440, #442 and #444), run again
+  here. The SoC has 37 such ids, all of unnamed `assign`s that share a line:
+  the 35 in `tb_axi4_crossbar.sv`, for example, go from `assign@150@150.150` to
+  `assign@150@150:73`. Five more `assign` processes, each a fourth or later
+  one of its line, had the id of the third and were missing: two in
+  `tb_axi4_crossbar.sv` (lines 181 and 189), one in `tools/dft/toy.v` (line
+  16) and two in `dft_clk_switch_xrun_glitch.sv` (line 3). They are nodes of
+  their own now, each with its DECLARES edge, and the third keeps only its own
+  drives and reads. So nodes / edges go from 12 041 / 31 422 to 12 046 /
+  31 427 (no defines) and from 11 900 / 30 311 to 11 905 / 30 316
+  (`-D SYNTHESIS`), and with the sky130 SDC from 12 090 / 31 895 to 12 095 /
+  31 900 and from 11 949 / 30 784 to 11 954 / 30 789. Every other id, node and
+  edge, every warning and every stored summary (`clock_domains` included) is
+  identical in all four runs; the counts are those given for #444 above.
+  Preprocessing the SoC's Verilog files takes about 15 ms longer (115 ms
+  against 100 ms, best of seven).
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in

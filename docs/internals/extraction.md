@@ -210,6 +210,27 @@ block are attributed to the enclosing module), but the blocks themselves do
 not appear as scopes. If one of these matters to you, an issue with the
 smallest HDL file that needs it is the most useful contribution.
 
+## Node ids
+
+A declaration's id is `<file>::<kind>:<dotted scope path>`, for example
+`rtl/top.v::instance:top.u_counter`. Where several declarations of a file
+share kind and path (the branches of an `` `ifdef `` in both-branches mode),
+the first one keeps that id and the others append where they stand:
+
+| Declaration | Id ends in | Example |
+|---|---|---|
+| first | the path | `top.u` |
+| second, or the next on a line of its own | `@<line>` | `top.u@4` |
+| SystemVerilog/Verilog: that id is taken too (a third one on a line, or a third copy of a spliced header) | `@<line>:<column>` | `top.u@4:86` |
+| ... and that one too (several from one macro use) | `@<line>:<column>#<n>` | `top.m@8:3#2` |
+
+Line and column are those of the source file, counted from 1, the column in
+characters (#435). Text that a macro stands for is at the line and column of
+the macro's use; `#2`, `#3`, ... count what one use declares, in order. So no
+edit of another file moves an id, a header's macros included, unless it
+changes which of these declarations there are. Treat ids as opaque keys: the
+line and kind of a node are in its own fields.
+
 ## Confidence: the honest contract
 
 Every cross-file edge carries a confidence score, so the graph is explicit

@@ -106,6 +106,23 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An edit of an included header no longer renames nodes of the file that
+  includes it (#435).** The third and later same-named declaration on one
+  source line (three alternatives of an instance in a one-line
+  `` `ifdef A … `elsif B … `else … `endif ``) got an id that ended in a row of
+  the *preprocessed* text: two comment lines more in the header made
+  `top.u@4.7` a `top.u@4.9`. Its id now ends in the source column of the
+  declaration, `top.u@4:86` (1-based, in characters). Text a macro stands for
+  is at the column of the macro's use, so where one use declares several, a
+  counter follows: `top.m@8:3`, `top.m@8:3#2`. The same goes for a header
+  spliced more than twice. The first two ids (`top.u`, `top.u@4`) and every
+  other id are unchanged. **Declarations that were lost are back:** a fourth
+  one on the same output row (four `assign`s on one line, four uses of a
+  macro) had the third one's id and was missing from the graph. In the other
+  direction, two files that include one header now share the header's third
+  declaration as they share its first two. No schema or IR change; the
+  unreleased schema v11 (#446) already rebuilds every released database once.
+
 - **A non-ANSI port that several `` `ifdef `` branches declare follows the
   branch a compile without defines selects (#444).** With no defines, the
   header kept the first copy of a repeated name: with `` `ifdef SYNTHESIS d,
@@ -412,7 +429,7 @@ the major version, and schema changes ship with a migration.
   and alternative code becomes one output line per run, so the selected
   side stays at full confidence. Lines with no such conditional are
   unchanged. Node ids of same-named alternatives on one line keep their
-  `@<line>` suffix; a third one's extra suffix (an output row) can change.
+  `@<line>` suffix; a third one's extra suffix changes (#435, above).
 
 - **A comment after a `` `define `` became part of the macro text (#409).**
   `` `define MODE `OTHER // note `` stored `// note` in the body, so every

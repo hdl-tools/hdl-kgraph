@@ -122,7 +122,7 @@ from hdl_kgraph.parser.base import (
     validate_grammar,
 )
 from hdl_kgraph.parser.preprocessor import LineOrigin
-from hdl_kgraph.parser.sv_normalize import normalize_sv_source
+from hdl_kgraph.parser.sv_normalize import normalize_sv_source, original_column
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_HEURISTIC,
@@ -503,12 +503,16 @@ class _Walker(_WalkerBase[_Scope]):
         source: bytes,
         line_map: Sequence[LineOrigin] | None = None,
         extern_tasks: Mapping[str, str] | None = None,
+        text: str = "",
     ) -> None:
         self.ir = ir
         self.relpath = relpath
         self.language = language
         self.source = source
         self.line_map = line_map
+        #: What *source* was normalized from, and its lines on first use (#435).
+        self._parsed_text = text
+        self._parsed_lines: list[str] | None = None
         self.scopes: list[_Scope] = []
         self._used_ids: set[str] = set()
         self._header_file_ids: set[str] = set()
@@ -555,6 +559,16 @@ class _Walker(_WalkerBase[_Scope]):
             return LineOrigin(file=self.relpath, line=row + 1)
         return self.line_map[min(row, len(self.line_map) - 1)]
 
+    def _column(self, node: TSNode) -> int:
+        """The source column (1-based, in characters) *node* starts at; that of
+        the outermost macro use for text a macro stands for (#435)."""
+        row, offset = node.start_point
+        before = self.source[node.start_byte - offset : node.start_byte].decode(errors="replace")
+        if self._parsed_lines is None:
+            self._parsed_lines = self._parsed_text.split("\n")
+        column = original_column(self._parsed_lines[row], before)
+        return self._origin_at(row).source_column(column) + 1
+
     def _span(self, node: TSNode) -> tuple[int, int]:
         if self.line_map is None:
             return _line_span(node)
@@ -590,7 +604,13 @@ class _Walker(_WalkerBase[_Scope]):
         if node_id in self._used_ids:
             node_id = f"{node_id}@{origin.line}"
             if node_id in self._used_ids:  # e.g. the same header spliced twice
-                node_id = f"{node_id}.{ts_node.start_point[0] + 1}"
+                # Only source positions: a row or column of the preprocessed
+                # text moves with edits to other files (#435).
+                node_id = f"{node_id}:{self._column(ts_node)}"
+            base, again = node_id, 1
+            while node_id in self._used_ids:  # e.g. one macro declares them all
+                again += 1
+                node_id = f"{base}#{again}"
         self._used_ids.add(node_id)
         if origin.ambiguous:
             attrs["conditional"] = True
@@ -3545,7 +3565,7 @@ class SystemVerilogParser:
         source = normalize_sv_source(text).encode()
         try:
             tree = self._parser.parse(source)
-            walker = _Walker(ir, relpath, language, source, line_map, extern_tasks)
+            walker = _Walker(ir, relpath, language, source, line_map, extern_tasks, text)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
             # #170: recognise protocol port groups from the unit's own ports.

@@ -156,6 +156,23 @@ DEFAULT_MAX_INCLUDE_DEPTH = 64
 DEFAULT_MAX_EXPANSION_DEPTH = 64
 
 
+class ColumnSpan(NamedTuple):
+    """Where a run of expanded text comes from (#435); it ends where the next
+    one starts. All columns are 0-based and count characters."""
+
+    at: int  # where the run starts in the expanded text
+    column: int  # the source column of its first character
+    fixed: bool  # a macro's text: all of it stands at the use's column
+
+
+class ColumnMap(NamedTuple):
+    """The runs of the text one source line expands to, in order, and where in
+    that text an output line starts (a macro's text may have several) (#435)."""
+
+    spans: Sequence[ColumnSpan]
+    start: int
+
+
 @dataclass(frozen=True)
 class LineOrigin:
     """Original source location of one expanded output line."""
@@ -163,6 +180,20 @@ class LineOrigin:
     file: str  # relpath of the file the line came from
     line: int  # 1-based line number in that file
     ambiguous: bool = False  # from a non-selected both-branches region
+    # None: every character is at its source column, as in a line without a
+    # macro use or a directive. No part of the line's identity.
+    columns: ColumnMap | None = field(default=None, compare=False)
+
+    def source_column(self, column: int) -> int:
+        """The source column of the character at *column* of the output line."""
+        if self.columns is None:
+            return column
+        spans, start = self.columns
+        at = start + column
+        for span in reversed(spans):
+            if span.at <= at:
+                return span.column if span.fixed else span.column + at - span.at
+        return column  # before the first run, on the first line
 
 
 @dataclass
@@ -511,12 +542,11 @@ class Preprocessor:
                 self._emit_blanks(relpath, i + 1, 1)
             else:
                 origin = LineOrigin(file=relpath, line=i + 1, ambiguous=self._ambiguous())
-                expanded = self._expand(raw, origin, stack=(), carried=carried)
+                spans: list[ColumnSpan] = []
+                expanded = self._expand(raw, origin, stack=(), carried=carried, spans=spans)
                 if origin.ambiguous:
                     self._count_units(expanded, [(raw, carried, ())])
-                for out_line in expanded.split("\n"):
-                    self._out.append(out_line)
-                    self._pp.line_map.append(origin)
+                self._emit_lines(expanded, origin, spans)
                 written = True
             i += consumed
             hidden = scans[i - 1].after == _COMMENT and not written
@@ -557,7 +587,7 @@ class Preprocessor:
         Replacing changes what is ahead, never what is behind a position, so
         the places kept across it are given as characters left on the line.
         """
-        pieces: list[tuple[int, str, bool]] = []  # (column, expanded text, ambiguous)
+        pieces: list[_Piece] = []
         emitted = 0
         width = len(raw)
         pos = 0  # *raw* is read up to here
@@ -565,6 +595,7 @@ class Preprocessor:
         # source column, and what it starts inside of. *parts* is the text as
         # :meth:`_count_units` takes it.
         source = expanded = ""
+        spans: list[ColumnSpan] = []  # where *expanded* comes from (#435)
         parts: list[tuple[str, str, tuple[str, ...]]] = []
         column = 0
         inside = carried
@@ -588,7 +619,13 @@ class Preprocessor:
                 if self._emitting():
                     names = tuple(name for name, _ in reading)
                     state = _CODE if source else inside
-                    expanded += self._expand(part, origin, stack=names, carried=state)
+                    base, at = len(expanded), used_at if names else width - len(raw) + pos
+                    spans.append(ColumnSpan(base, at, fixed=bool(names)))
+                    inner: list[ColumnSpan] | None = None if names else []
+                    expanded += self._expand(part, origin, names, carried=state, spans=inner)
+                    spans.extend(
+                        ColumnSpan(base + s.at, at + s.column, s.fixed) for s in inner or ()
+                    )
                     parts.append((part, state, names))
                 source += part
                 pos = stop
@@ -600,7 +637,7 @@ class Preprocessor:
                 ambiguous = self._ambiguous()
                 if ambiguous:
                     self._count_units(expanded, parts)
-                pieces.append((column, expanded, ambiguous))
+                pieces.append(_Piece(column, expanded, ambiguous, spans))
 
         ahead = [(width - start, name) for start, name in reversed(words)]  # next word last
         unread = width  # the words before it are read
@@ -678,7 +715,7 @@ class Preprocessor:
                 continue
             pos, unread = end, len(raw) - end
             source = expanded = ""
-            parts = []
+            spans, parts = [], []
             in_macro = any(behind < unread for _, behind in reading)
             column = used_at if in_macro else width - unread
             inside = _CODE
@@ -686,31 +723,43 @@ class Preprocessor:
         self._emit_pieces(pieces, relpath, line, blank=emitted == 0)
         return True
 
-    def _emit_pieces(
-        self, pieces: list[tuple[int, str, bool]], relpath: str, line: int, *, blank: bool
-    ) -> int:
+    def _emit_pieces(self, pieces: list[_Piece], relpath: str, line: int, *, blank: bool) -> int:
         """Write *pieces* as output lines (see :meth:`_process_segments`)."""
         if not pieces:
             if blank:
                 self._emit_blanks(relpath, line, 1)
                 return 1
             return 0
-        groups: list[tuple[bool, str]] = []
-        for column, text, ambiguous in pieces:
+        groups: list[tuple[bool, str, list[ColumnSpan]]] = []
+        for column, text, ambiguous, spans in pieces:
             if groups and groups[-1][0] == ambiguous:
-                joined = groups[-1][1]
-                pad = column - len(joined.rsplit("\n", 1)[-1])
-                groups[-1] = (ambiguous, joined + " " * max(pad, 1) + text)
+                _, joined, known = groups.pop()
+                joined += " " * max(column - len(joined.rsplit("\n", 1)[-1]), 1)
             else:
-                groups.append((ambiguous, " " * column + text))
+                joined, known = " " * column, []
+            known += [span._replace(at=len(joined) + span.at) for span in spans]
+            groups.append((ambiguous, joined + text, known))
         count = 0
-        for ambiguous, joined in groups:
+        for ambiguous, joined, spans in groups:
             origin = LineOrigin(file=relpath, line=line, ambiguous=ambiguous)
-            for out_line in joined.rstrip().split("\n"):
-                self._out.append(out_line)
-                self._pp.line_map.append(origin)
-                count += 1
+            count += self._emit_lines(joined.rstrip(), origin, spans)
         return count
+
+    def _emit_lines(self, text: str, origin: LineOrigin, spans: Sequence[ColumnSpan]) -> int:
+        """Write *text*, whose runs come from *spans* (#435), as output lines."""
+        lines = text.split("\n")
+        self._out += lines
+        if not spans:
+            self._pp.line_map += [origin] * len(lines)
+            return len(lines)
+        start = 0
+        for out_line in lines:
+            columns = ColumnMap(spans, start)
+            self._pp.line_map.append(
+                LineOrigin(origin.file, origin.line, origin.ambiguous, columns)
+            )
+            start += len(out_line) + 1
+        return len(lines)
 
     def _note_test(self, name: str, defined: bool) -> None:
         """Record a test of a name this unit has not set itself (#446)."""
@@ -1040,7 +1089,12 @@ class Preprocessor:
     # -- macro expansion -----------------------------------------------------------
 
     def _expand(
-        self, text: str, origin: LineOrigin, stack: tuple[str, ...], carried: str = _CODE
+        self,
+        text: str,
+        origin: LineOrigin,
+        stack: tuple[str, ...],
+        carried: str = _CODE,
+        spans: list[ColumnSpan] | None = None,
     ) -> str:
         """Expand the macro uses of *text*, which starts inside *carried*.
 
@@ -1048,10 +1102,19 @@ class Preprocessor:
         macro, nor a dependency on it (#434). A directive in an expansion is
         text here: :meth:`_process_segments` reads those that count (#433).
         A use behind ``//`` whose expansion has several lines is copied too,
-        or all but the first of them would come out as code."""
+        or all but the first of them would come out as code. *spans*, if given,
+        gets the runs of the result that a macro use moves (#435)."""
         if "`" not in text:
             return text
         out: list[str] = []
+
+        def moved(start: int, stop: int) -> None:
+            """The last of *out* stands for the use at *start* up to *stop*."""
+            if spans is not None:
+                size = sum(map(len, out[:-1]))
+                spans.append(ColumnSpan(size, start, fixed=True))
+                spans.append(ColumnSpan(size + len(out[-1]), stop, fixed=False))
+
         pos = 0
         scan = _scan(text, carried) if carried or "/*" in text or "//" in text else _PLAIN_SCAN
         comments = scan.comments
@@ -1070,9 +1133,11 @@ class Preprocessor:
             pos = match.end()
             if name == "__FILE__":
                 out.append(f'"{origin.file}"')
+                moved(match.start(), pos)
                 continue
             if name == "__LINE__":
                 out.append(str(origin.line))
+                moved(match.start(), pos)
                 continue
             if name in _STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
                 out.append(match.group(0))  # passthrough / recursion guard
@@ -1101,6 +1166,7 @@ class Preprocessor:
             if "\n" in replacement and any(b <= match.start() < e for b, e in scan.remarks):
                 replacement = text[match.start() : pos]
             out.append(replacement)
+            moved(match.start(), pos)
         return "".join(out)
 
     def _code_text(self, text: str, carried: str, stack: tuple[str, ...]) -> str:
@@ -1174,6 +1240,15 @@ class Preprocessor:
     def _relpath(self, path: Path) -> str:
         """POSIX path relative to the build root; may contain ``..``."""
         return Path(os.path.relpath(path, self.base)).as_posix()
+
+
+class _Piece(NamedTuple):
+    """A run of kept code of one line (:meth:`Preprocessor._process_segments`)."""
+
+    column: int
+    text: str  # expanded
+    ambiguous: bool
+    spans: list[ColumnSpan]  # where *text* comes from (#435)
 
 
 class _Scan(NamedTuple):

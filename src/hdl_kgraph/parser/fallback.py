@@ -177,7 +177,12 @@ class _Search:
         pp = self.expand(conditionals)
         self.result.expanded.append(pp)
         for known in self.readings:
-            if known.pp.text == pp.text and known.pp.line_map == pp.line_map:
+            if (
+                known.pp.text == pp.text
+                and known.pp.line_map == pp.line_map
+                # Not compared by the line map; node ids depend on it (#435).
+                and [o.columns for o in known.pp.line_map] == [o.columns for o in pp.line_map]
+            ):
                 return Reading(pp, known.ir)
         reading = Reading(pp, self.parse(pp))
         self.readings.append(reading)
