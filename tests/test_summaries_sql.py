@@ -693,6 +693,18 @@ _FIXTURE_SETS = [
         "nonansi_ports/hier/clocks.sdc",
     ],
     ["nonansi_ports/sdc/t.v", "nonansi_ports/sdc/t.sdc"],
+    # #450: ports redeclared as a net or variable, one PORT with its type:
+    # across a hierarchy, in every form, per scope and `ifdef branch, named by
+    # get_nets, and as a multi-bit crossing.
+    [
+        "nonansi_redecl/hier/child.v",
+        "nonansi_redecl/hier/top.v",
+        "nonansi_redecl/hier/undriven.v",
+        "nonansi_redecl/hier/clocks.sdc",
+    ],
+    ["nonansi_redecl/forms.sv", "nonansi_redecl/scopes.sv", "nonansi_redecl/branches.sv"],
+    ["nonansi_redecl/sdc/m.v", "nonansi_redecl/sdc/c.sdc"],
+    ["nonansi_redecl/multibit/m.v", "nonansi_redecl/multibit/c.sdc"],
     # #443: headers that sort before their includer, spliced into it (a
     # guarded body, a port list, a stub branch's endmodule), and a late twin.
     ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],

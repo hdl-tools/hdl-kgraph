@@ -6932,6 +6932,87 @@ def test_incremental_matches_full_nonansi_output_reg(
     assert [(s["signal_name"], s["reader_domain"]) for s in payload["cdc_suspects"]] == listed
 
 
+# -- #450: a port's redeclaration is part of the port -------------------------
+
+
+def _rd_drop(p: Path) -> None:
+    _replace(p, "m.v", "  output [7:0] q;\n  reg [7:0] q;\n", "  output q;\n")
+
+
+def _rd_add(p: Path) -> None:
+    _replace(p, "m.v", "  output q;\n", "  output [7:0] q;\n  reg [7:0] q;\n")
+
+
+def _rd_typed(p: Path) -> None:
+    _replace(p, "m.v", "  output [7:0] q;\n  reg [7:0] q;\n", "  output reg [7:0] q;\n")
+
+
+def _rd_add_back(p: Path) -> None:
+    _replace(p, "m.v", "  output reg [7:0] q;\n", "  output [7:0] q;\n  reg [7:0] q;\n")
+
+
+def _rd_reverse(p: Path) -> None:
+    _replace(p, "m.v", "  output [7:0] q;\n  reg [7:0] q;\n", "  reg [7:0] q;\n  output [7:0] q;\n")
+
+
+def _rd_view(root: Path) -> tuple[list[tuple], list[tuple]]:
+    """The nodes named q with their type, and the SDC objects' nodes."""
+    graph = _graph(root)
+    nodes = [
+        (n, d["attrs"].get("type_text")) for n, d in graph.nodes(data=True) if d["name"] == "q"
+    ]
+    bound = [
+        (dst, d["confidence"])
+        for _s, dst, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.CONSTRAINS and graph.nodes[dst]["name"] == "q"
+    ]
+    return sorted(nodes), sorted(bound)
+
+
+_RD_PORT = "m.v::port:m.q"
+_RD_WIDE = ([(_RD_PORT, "reg [7:0]")], [(_RD_PORT, 1.0)])
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view", "kind"),
+    [
+        (None, _rd_drop, ([(_RD_PORT, None)], [(_RD_PORT, 1.0)]), "n_flop"),
+        (_rd_drop, _rd_add, _RD_WIDE, "multi_bit_n_flop"),
+        (None, _rd_typed, _RD_WIDE, "multi_bit_n_flop"),
+        (_rd_typed, _rd_add_back, _RD_WIDE, "multi_bit_n_flop"),
+        (None, _rd_reverse, _RD_WIDE, "multi_bit_n_flop"),
+    ],
+    ids=["remove", "add", "to-typed", "from-typed", "reverse"],
+)
+def test_incremental_matches_full_nonansi_redeclaration(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[list[tuple], list[tuple]],
+    kind: str,
+) -> None:
+    """#450: update == build (graph, clock summary) when a port gains, loses
+    or moves its redeclaration, and with it the width that decides whether a
+    2-flop synchronizes the crossing; the clean SDC file's get_nets follows."""
+    for f in (fixtures_dir / "nonansi_redecl" / "multibit").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    # A hold-only false path waives nothing (#280): the crossing stays listed.
+    with (tmp_path / "c.sdc").open("a") as sdc:
+        sdc.write("set_false_path -hold -through [get_nets q]\n")
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _rd_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    (entry,) = json.loads(incremental[1] or "{}")["cdc_suspects"]
+    assert entry["synchronizer"]["kind"] == kind
+
+
 # -- #443: in discovery order, a header is parsed in its includer ---------------
 
 

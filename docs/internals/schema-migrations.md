@@ -786,3 +786,22 @@ names no element of an instance array, and (pass 2, from the existing
 only when non-empty; it is computed with the summary, not stored
 elsewhere. No table, column, edge attr or IR encoding changes;
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Typed non-ANSI ports need no bump, but one rebuild (#450)
+
+#450 makes pass 1 fold a non-ANSI port's redeclaration (`output [7:0] q;
+reg [7:0] q;`) into the PORT, which gains the optional `type_text`,
+`net_type`, `unpacked_dims`, `is_net` and `attributes` attrs a SIGNAL has,
+and no longer emit a SIGNAL for it. No table, column or IR encoding changes,
+and an older IR blob still links as before: the linker keeps sending a
+PORT/SIGNAL tie to the PORT (#54). But a stale blob is not conservative
+here: its port has no width, so a multi-bit crossing through a 2-flop reads
+as synchronized. So `update` must not reuse one. Every build and update
+writes a new meta key, `port_declarations` (`"merged"`). An `update`, with
+or without a file change, of a database without it does a full rebuild once
+when the graph holds a SystemVerilog/Verilog PORT without `type_text` or a
+SIGNAL with a PORT's qualified name; the stored graph cannot tell a scalar
+`output q;`, or `b` of an ANSI `input a, b`, from a port whose width was
+dropped. A database with neither shape (every port typed in an ANSI header)
+updates incrementally as before. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put, so read-only commands still open an older database.
