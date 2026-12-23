@@ -7687,6 +7687,83 @@ def test_incremental_matches_full_nonansi_redeclaration(
     assert entry["synchronizer"]["kind"] == kind
 
 
+# -- #444: a non-ANSI port follows the branch a define-less compile selects ---
+
+_PB_LIST = "module sync(\n`{0} FPGA\n"
+_PB_BODY = "en;\n`{0} FPGA\n"
+
+
+def _pb_swap_list(p: Path) -> None:
+    _replace(p, "sync.v", _PB_LIST.format("ifdef"), _PB_LIST.format("ifndef"))
+
+
+def _pb_swap_list_back(p: Path) -> None:
+    _replace(p, "sync.v", _PB_LIST.format("ifndef"), _PB_LIST.format("ifdef"))
+
+
+def _pb_swap_body(p: Path) -> None:
+    _replace(p, "sync.v", _PB_BODY.format("ifndef"), _PB_BODY.format("ifdef"))
+
+
+def _pb_swap_body_back(p: Path) -> None:
+    _replace(p, "sync.v", _PB_BODY.format("ifdef"), _PB_BODY.format("ifndef"))
+
+
+def _pb_view(root: Path) -> tuple[list[str], str, list[str]]:
+    """sync's ports by index, q's direction, and the edges between top.x and
+    the instance (in another, clean, file)."""
+    graph = _graph(root)
+    ports = {
+        d["attrs"]["index"]: d
+        for _, d in graph.nodes(data=True)
+        if d["kind"].value == "port" and d["file"] == "sync.v"
+    }
+    names = [ports[i]["name"] for i in range(5)]
+    (q,) = (d for d in ports.values() if d["name"] == "q")
+    x = "top.v::signal:top.x"
+    kinds = [
+        d["kind"].value for u, v, d in graph.edges(data=True) if x in (u, v) and "u_sync" in u + v
+    ]
+    return names, q["attrs"]["direction"], kinds
+
+
+_PB_OTHER = ["clk_b", "clk_a", "q", "d", "en"]
+_PB_SELECTED = ["clk_a", "clk_b", "d", "q", "en"]
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view"),
+    [
+        (None, _pb_swap_list, (_PB_OTHER, "output", ["reads"])),
+        (_pb_swap_list, _pb_swap_list_back, (_PB_SELECTED, "output", ["drives"])),
+        (None, _pb_swap_body, (_PB_SELECTED, "input", ["reads"])),
+        (_pb_swap_body, _pb_swap_body_back, (_PB_SELECTED, "output", ["drives"])),
+    ],
+    ids=["swap-list", "swap-list-back", "swap-body", "swap-body-back"],
+)
+def test_incremental_matches_full_nonansi_port_branches(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[list[str], str, list[str]],
+) -> None:
+    """#444: update == build (graph, clock summary) when the branches of a
+    port list, or of a port's body declaration, trade places: the positional
+    connections of the clean top.v follow the selected one."""
+    for f in (fixtures_dir / "nonansi_branches" / "order").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _pb_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #443: in discovery order, a header is parsed in its includer ---------------
 
 

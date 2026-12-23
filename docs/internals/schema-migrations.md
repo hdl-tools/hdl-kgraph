@@ -851,3 +851,11 @@ what such a file parses to and its stored `macro_deps` (`tested` now holds
 every name of the expression; before, none), not how anything is stored, and
 every released database rebuilds once for v11 (same release).
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Ports of the selected branch need no bump (#444)
+
+#444 makes pass 1 take a non-ANSI port's node, index, direction and type from
+the branch a compile without defines selects. As for #432 to #434, that
+changes what such a file parses to, not how anything is stored, and every
+released database rebuilds once for v11 (same release). `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.

@@ -422,7 +422,7 @@ def _line_span(node: TSNode) -> tuple[int, int]:
 
 @dataclass(frozen=True)
 class _PortDecl:
-    """What one declaration of a port says about its type (#450).
+    """What one declaration of a port says about its direction and type (#450).
 
     A non-ANSI port may be declared twice in the body, as a port
     (``output [7:0] q;``) and as a net or variable (``reg [7:0] q;``, LRM
@@ -433,6 +433,7 @@ class _PortDecl:
     origin: str
     #: From an `` `ifdef `` branch a compile without defines skips.
     conditional: bool
+    direction: str = ""
     type_text: str = ""
     net_type: str = ""
     unpacked_dims: str = ""
@@ -476,6 +477,10 @@ class _Scope:
     last_port_direction: str = ""
     # name -> PORT node, for non-ANSI direction back-fill
     ports: dict[str, Node] = field(default_factory=dict)
+    # every PORT node, a name's repeated copies included (#444)
+    port_nodes: list[Node] = field(default_factory=list)
+    # names of ports the header does not list, made by a body declaration
+    body_ports: set[str] = field(default_factory=set)
     # name -> every declaration of that port so far (#450)
     port_decls: dict[str, list[_PortDecl]] = field(default_factory=dict)
     # name -> SIGNAL nodes the unit body declares outside any inner block, for
@@ -746,24 +751,28 @@ class _Walker(_WalkerBase[_Scope]):
             node, "net_port_header", "variable_port_header", "interface_port_header"
         )
         unpacked = "".join(self._text(d) for d in self._children(node, "unpacked_dimension"))
-        if not self._keep_ansi_port(name, node):
-            return
-        port = self._new_node(
-            NodeKind.PORT,
+        conditional = self._origin(node).ambiguous
+        prior = self.scope.ports.get(name)
+        if (
+            prior is not None
+            and not self._replaces_port(name, node)
+            and conditional
+            and not prior.attrs.get("conditional")
+        ):
+            return  # the skipped copy gives way
+        self._new_port(
             name,
             node,
             direction=direction or None,
             type_text=self._text(type_node) if type_node is not None else None,
             unpacked_dims=unpacked or None,
-            index=self.scope.port_index,
         )
-        self.scope.port_index += 1
-        self.scope.ports[name] = port
         self.scope.port_decls[name] = [
             _PortDecl(
                 origin="header",
-                conditional=self._origin(node).ambiguous,
-                type_text=port.attrs.get("type_text", ""),
+                conditional=conditional,
+                direction=direction,
+                type_text=self._text(type_node) if type_node is not None else "",
                 unpacked_dims=unpacked,
             )
         ]
@@ -776,39 +785,42 @@ class _Walker(_WalkerBase[_Scope]):
         ]
         self._used_ids.discard(node.id)
 
-    def _keep_ansi_port(self, name: str, node: TSNode) -> bool:
-        """Declare one port once when both-branches mode repeats it (#408).
+    def _new_port(self, name: str, node: TSNode, **attrs: object) -> Node:
+        """The PORT *name* at the next index of the current scope."""
+        port = self._new_node(NodeKind.PORT, name, node, **attrs, index=self.scope.port_index)
+        self.scope.port_index += 1
+        self.scope.ports[name] = port
+        self.scope.port_nodes.append(port)
+        return port
 
-        An `` `ifdef `` port list whose branches both declare *name* yields
-        it twice; the copy from a branch a compile without defines skips
-        (``conditional``) gives way to the other, and the later ports keep
-        the indices that compile gives them. Two conditional copies (both
-        alternatives skipped) or two plain ones (a real duplicate) stay."""
-        prior = self.scope.ports.get(name)
-        if prior is None:
-            return True
-        prior_conditional = bool(prior.attrs.get("conditional"))
-        if prior_conditional == self._origin(node).ambiguous:
-            return True
-        if not prior_conditional:  # this copy is the conditional one
+    def _replaces_port(self, name: str, node: TSNode) -> bool:
+        """Whether the copy of port *name* at *node* replaces the ones before
+        it, which are then taken back (#408, #444).
+
+        An `` `ifdef `` port list whose branches all declare *name* yields
+        one copy per branch in both-branches mode. Those from the branches a
+        compile without defines skips (``conditional``) give way to the
+        other, and the later ports keep the indices that compile gives them.
+        Skipped copies only, or two plain ones (a real duplicate), do not."""
+        copies = [port for port in self.scope.port_nodes if port.name == name]
+        if self._origin(node).ambiguous or not all(p.attrs.get("conditional") for p in copies):
             return False
-        self._drop_node(prior)
-        index = prior.attrs["index"]
-        for port in self.scope.ports.values():
-            if port is not prior and port.attrs.get("index", -1) > index:
-                port.attrs["index"] -= 1
-        self.scope.port_index -= 1
+        for copy in copies:
+            self._drop_node(copy)
+            self.scope.port_nodes.remove(copy)
+            for port in self.scope.port_nodes:
+                if port.attrs["index"] > copy.attrs["index"]:
+                    port.attrs["index"] -= 1
+            self.scope.port_index -= 1
         return True
 
     def _on_nonansi_port(self, node: TSNode) -> None:
         # `port` inside a non-ANSI header's list_of_ports: name + index now;
         # direction and type are back-filled by the body's declarations.
         name = self._identifier(node) or self._text(node).strip()
-        if not name or name in self.scope.ports:
+        if not name or (name in self.scope.ports and not self._replaces_port(name, node)):
             return
-        port = self._new_node(NodeKind.PORT, name, node, index=self.scope.port_index)
-        self.scope.port_index += 1
-        self.scope.ports[name] = port
+        self._new_port(name, node)
 
     def _on_port_declaration(self, node: TSNode) -> None:
         decl = self._child(node, "input_declaration", "output_declaration", "inout_declaration")
@@ -818,7 +830,6 @@ class _Walker(_WalkerBase[_Scope]):
         names = self._child(decl, *_PORT_NAME_LISTS)
         if names is None:
             return
-        conditional = self._origin(node).ambiguous
         type_text, net_type = self._port_type(decl)
         for ident in self._children(names, *_IDENTIFIER_TYPES):
             name = self._text(ident)
@@ -828,18 +839,16 @@ class _Walker(_WalkerBase[_Scope]):
                 unpacked += self._text(dim)
                 dim = dim.next_named_sibling
             port = self.scope.ports.get(name)
-            if port is not None:
-                port.attrs["direction"] = direction
-            else:
-                port = self._new_node(
-                    NodeKind.PORT, name, node, direction=direction, index=self.scope.port_index
-                )
-                self.scope.port_index += 1
-                self.scope.ports[name] = port
+            # A listed port keeps the header's copy, whichever branch this is.
+            if port is None or (name in self.scope.body_ports and self._replaces_port(name, node)):
+                port = self._new_port(name, node, direction=direction)
+                self.scope.body_ports.add(name)
             self.scope.port_decls.setdefault(name, []).append(
                 _PortDecl(
                     origin="port",
-                    conditional=conditional,
+                    # `input a, `ifdef X d, `endif b;`: a name of a skipped branch
+                    conditional=self._origin(node).ambiguous or self._origin(ident).ambiguous,
+                    direction=direction,
                     type_text=type_text,
                     net_type=net_type,
                     unpacked_dims=unpacked,
@@ -880,9 +889,10 @@ class _Walker(_WalkerBase[_Scope]):
         return declared.conditional or not port.attrs.get("conditional")
 
     def _type_port(self, name: str) -> None:
-        """Set the type attrs of port *name* from its declarations so far,
-        whatever their order (#450). A declaration from a skipped branch
-        (``conditional``) counts only when no other one is left."""
+        """Set the direction and type attrs of port *name* from its
+        declarations so far, whatever their order (#450). A declaration from a
+        skipped branch (``conditional``) counts only when no other one is left
+        (#444). Of several directions the last counts."""
         decls = self.scope.port_decls[name]
         decls = [d for d in decls if not d.conditional] or decls
         first: dict[str, _PortDecl] = {}
@@ -891,6 +901,7 @@ class _Walker(_WalkerBase[_Scope]):
         none = _PortDecl(origin="", conditional=False)
         header, port, body = (first.get(o, none) for o in ("header", "port", "body"))
         attrs: dict[str, object] = {
+            "direction": next((d.direction for d in reversed(decls) if d.direction), None),
             "type_text": header.type_text or _merged_type(port.type_text, body.type_text),
             "net_type": body.net_type or port.net_type,
             "unpacked_dims": header.unpacked_dims or body.unpacked_dims or port.unpacked_dims,
