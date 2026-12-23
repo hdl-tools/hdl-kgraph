@@ -48,7 +48,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, NamedTuple
@@ -132,8 +132,9 @@ _BLANK_RE = re.compile(r"(?:\s|/\*.*?(?:\*/|\Z))*", re.DOTALL)
 #: ``/* */`` comment, or a string literal continued with a backslash.
 _CODE, _COMMENT, _STRING = "", "/*", '"'
 _MACRO_USE_RE = re.compile(r"`(\w+)")
-#: A string literal (skipped) or a plain word, for :func:`_unit_words` (#408).
-_WORD_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"?|\\\S+|[A-Za-z_]\w*')
+#: A string literal (skipped), a plain word, or a macro use that stays in the
+#: text (which is no keyword), for :func:`_unit_words` (#408).
+_WORD_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"?|\\\S+|`?[A-Za-z_]\w*')
 #: Design-unit (and class) keywords: each opener -> its closer (#408).
 _UNIT_OPENERS = {
     "module": "endmodule",
@@ -147,10 +148,29 @@ _UNIT_OPENERS = {
     "config": "endconfig",
 }
 _UNIT_CLOSERS = {closer: opener for opener, closer in reversed(_UNIT_OPENERS.items())}
+#: Matches in every text that holds one of them (each closer ends in an opener).
+_UNIT_HINT_RE = re.compile(rf"(?:{'|'.join(_UNIT_OPENERS)})\b")
 _INCLUDE_ARG_RE = re.compile(r'"([^"]+)"|<([^>]+)>')
 
 DEFAULT_MAX_INCLUDE_DEPTH = 64
 DEFAULT_MAX_EXPANSION_DEPTH = 64
+
+
+class ColumnSpan(NamedTuple):
+    """Where a run of expanded text comes from (#435); it ends where the next
+    one starts. All columns are 0-based and count characters."""
+
+    at: int  # where the run starts in the expanded text
+    column: int  # the source column of its first character
+    fixed: bool  # a macro's text: all of it stands at the use's column
+
+
+class ColumnMap(NamedTuple):
+    """The runs of the text one source line expands to, in order, and where in
+    that text an output line starts (a macro's text may have several) (#435)."""
+
+    spans: Sequence[ColumnSpan]
+    start: int
 
 
 @dataclass(frozen=True)
@@ -160,6 +180,20 @@ class LineOrigin:
     file: str  # relpath of the file the line came from
     line: int  # 1-based line number in that file
     ambiguous: bool = False  # from a non-selected both-branches region
+    # None: every character is at its source column, as in a line without a
+    # macro use or a directive. No part of the line's identity.
+    columns: ColumnMap | None = field(default=None, compare=False)
+
+    def source_column(self, column: int) -> int:
+        """The source column of the character at *column* of the output line."""
+        if self.columns is None:
+            return column
+        spans, start = self.columns
+        at = start + column
+        for span in reversed(spans):
+            if span.at <= at:
+                return span.column if span.fixed else span.column + at - span.at
+        return column  # before the first run, on the first line
 
 
 @dataclass
@@ -204,6 +238,12 @@ class IncludeEvent:
     resolved: str | None  # header relpath, None if not found
 
 
+#: A conditional as warnings name it: ``(file, line, "`ifdef NAME")``. Every
+#: reading of one (in a header included twice, or a macro used twice on a
+#: line) has the same name.
+Conditional = tuple[str, int, str]
+
+
 @dataclass
 class PreprocessedFile:
     """Expansion result for one compilation unit."""
@@ -218,11 +258,18 @@ class PreprocessedFile:
     included_relpaths: set[str] = field(default_factory=set)
     warnings: list[str] = field(default_factory=list)
     #: Both-branches mode: every conditional that kept a branch normal
-    #: evaluation skips, as ``(file, line, "`ifdef NAME")`` in order (#408).
-    ambiguous_conditionals: list[tuple[str, int, str]] = field(default_factory=list)
+    #: evaluation skips, in order (#408).
+    ambiguous_conditionals: list[Conditional] = field(default_factory=list)
     #: The subset whose skipped branch opens or closes a design unit it does
     #: not close or open (each also got a warning) (#408).
-    structural_conditionals: list[tuple[str, int, str]] = field(default_factory=list)
+    structural_conditionals: list[Conditional] = field(default_factory=list)
+    #: Both-branches mode: ``(first row, last row, conditional)`` in the output
+    #: text, for every conditional whose skipped branches kept code or changed
+    #: a macro, in the order they end (#440).
+    alternatives: list[tuple[int, int, Conditional]] = field(default_factory=list)
+    #: The conditionals :meth:`Preprocessor.selecting` was to resolve that are
+    #: not in a branch this text drops, in order (#440).
+    resolved_conditionals: list[Conditional] = field(default_factory=list)
     #: ``(name, definition before)`` per table mutation, in order: undoing
     #: them gives the table this unit started from (#408).
     prior_macros: list[tuple[str, MacroDef | None]] = field(default_factory=list)
@@ -293,13 +340,17 @@ class MacroTable:
                 return f"`{name} changed"
         return None
 
+    def copy(self) -> MacroTable:
+        table = MacroTable()
+        table._defs = dict(self._defs)
+        table.directive_names = set(self.directive_names)
+        return table
+
     def before(self, pp: PreprocessedFile) -> MacroTable:
         """A copy of this table as it was before *pp*'s unit ran (#408).
 
         Valid only while *pp* is the last unit preprocessed against it."""
-        table = MacroTable()
-        table._defs = dict(self._defs)
-        table.directive_names = set(self.directive_names)
+        table = self.copy()
         for name, prior in reversed(pp.prior_macros):
             if prior is None:
                 table.undef(name)
@@ -333,6 +384,7 @@ class _Frame:
     ever_selected: bool
     ambiguous: bool  # both-branches chain: non-selected branches still emit
     never: bool = False  # current branch: an `elsif known to be false (#453)
+    resolved: bool = False  # read in select mode, whatever the mode (#440)
     # #408: where the chain starts, and the current branch's directive/line
     file: str = ""
     line: int = 0
@@ -342,6 +394,8 @@ class _Frame:
     # closer keyword -> openers minus closers seen in the current branch
     units: dict[str, int] = field(default_factory=dict)
     kept: bool = False  # a skipped branch of this chain emitted code
+    changed: bool = False  # ... or defined or undefined a macro (#440)
+    row: int = 0  # the output row the chain starts at (#440)
 
 
 class Preprocessor:
@@ -364,26 +418,34 @@ class Preprocessor:
         self.auto_incdirs = [Path(d).resolve() for d in auto_incdirs]
         self.macros = macros if macros is not None else MacroTable()
         self.branch_mode = branch_mode
+        # The conditionals read in select mode whatever the mode, and recorded
+        # as such; None is all of them (#440).
+        self._resolved: frozenset[Conditional] | None = frozenset()
         self.max_include_depth = max_include_depth
         self.max_expansion_depth = max_expansion_depth
         # Memoize resolution so a header included from many files is stat'd once.
         self._include_cache: dict[tuple[Path, str], Path | None] = {}
 
-    def selecting(self, macros: MacroTable) -> Preprocessor:
-        """A select-mode twin of this preprocessor over *macros* (#408).
+    def selecting(
+        self, macros: MacroTable, conditionals: Iterable[Conditional] | None = None
+    ) -> Preprocessor:
+        """A twin of this preprocessor over *macros* that reads every
+        conditional in select mode (#408), or only *conditionals* (#440): the
+        others keep every branch, as here.
 
         Shares the include search and cache; used to re-expand one unit whose
         both-branches text does not parse."""
         twin = Preprocessor(
             base=self.base,
             macros=macros,
-            branch_mode="select",
+            branch_mode="select" if conditionals is None else self.branch_mode,
             max_include_depth=self.max_include_depth,
             max_expansion_depth=self.max_expansion_depth,
         )
         twin.incdirs = self.incdirs
         twin.auto_incdirs = self.auto_incdirs
         twin._include_cache = self._include_cache
+        twin._resolved = None if conditionals is None else frozenset(conditionals)
         return twin
 
     def preprocess(self, path: Path, text: str | None = None) -> PreprocessedFile:
@@ -399,7 +461,8 @@ class Preprocessor:
         self._process(path, relpath, text, include_stack=(path,))
         if self._cond:
             pp.warnings.append(f"{relpath}: unterminated `ifdef at end of file")
-            self._cond.clear()
+            while self._cond:
+                self._close(self._cond.pop())
         pp.text = "\n".join(self._out) + ("\n" if self._out else "")
         return pp
 
@@ -479,12 +542,11 @@ class Preprocessor:
                 self._emit_blanks(relpath, i + 1, 1)
             else:
                 origin = LineOrigin(file=relpath, line=i + 1, ambiguous=self._ambiguous())
+                spans: list[ColumnSpan] = []
+                expanded = self._expand(raw, origin, stack=(), carried=carried, spans=spans)
                 if origin.ambiguous:
-                    self._count_units(raw, carried)
-                expanded = self._expand(raw, origin, stack=(), carried=carried)
-                for out_line in expanded.split("\n"):
-                    self._out.append(out_line)
-                    self._pp.line_map.append(origin)
+                    self._count_units(expanded, [(raw, carried, ())])
+                self._emit_lines(expanded, origin, spans)
                 written = True
             i += consumed
             hidden = scans[i - 1].after == _COMMENT and not written
@@ -525,13 +587,16 @@ class Preprocessor:
         Replacing changes what is ahead, never what is behind a position, so
         the places kept across it are given as characters left on the line.
         """
-        pieces: list[tuple[int, str, bool]] = []  # (column, expanded text, ambiguous)
+        pieces: list[_Piece] = []
         emitted = 0
         width = len(raw)
         pos = 0  # *raw* is read up to here
         # The current code segment: its text as read and as expanded, its
-        # source column, and what it starts inside of.
+        # source column, and what it starts inside of. *parts* is the text as
+        # :meth:`_count_units` takes it.
         source = expanded = ""
+        spans: list[ColumnSpan] = []  # where *expanded* comes from (#435)
+        parts: list[tuple[str, str, tuple[str, ...]]] = []
         column = 0
         inside = carried
         # The macros whose text is being read, innermost last: the name, and
@@ -554,7 +619,14 @@ class Preprocessor:
                 if self._emitting():
                     names = tuple(name for name, _ in reading)
                     state = _CODE if source else inside
-                    expanded += self._expand(part, origin, stack=names, carried=state)
+                    base, at = len(expanded), used_at if names else width - len(raw) + pos
+                    spans.append(ColumnSpan(base, at, fixed=bool(names)))
+                    inner: list[ColumnSpan] | None = None if names else []
+                    expanded += self._expand(part, origin, names, carried=state, spans=inner)
+                    spans.extend(
+                        ColumnSpan(base + s.at, at + s.column, s.fixed) for s in inner or ()
+                    )
+                    parts.append((part, state, names))
                 source += part
                 pos = stop
 
@@ -564,8 +636,8 @@ class Preprocessor:
             if source.strip() and self._emitting():
                 ambiguous = self._ambiguous()
                 if ambiguous:
-                    self._count_units(source, inside)
-                pieces.append((column, expanded, ambiguous))
+                    self._count_units(expanded, parts)
+                pieces.append(_Piece(column, expanded, ambiguous, spans))
 
         ahead = [(width - start, name) for start, name in reversed(words)]  # next word last
         unread = width  # the words before it are read
@@ -643,6 +715,7 @@ class Preprocessor:
                 continue
             pos, unread = end, len(raw) - end
             source = expanded = ""
+            spans, parts = [], []
             in_macro = any(behind < unread for _, behind in reading)
             column = used_at if in_macro else width - unread
             inside = _CODE
@@ -650,31 +723,43 @@ class Preprocessor:
         self._emit_pieces(pieces, relpath, line, blank=emitted == 0)
         return True
 
-    def _emit_pieces(
-        self, pieces: list[tuple[int, str, bool]], relpath: str, line: int, *, blank: bool
-    ) -> int:
+    def _emit_pieces(self, pieces: list[_Piece], relpath: str, line: int, *, blank: bool) -> int:
         """Write *pieces* as output lines (see :meth:`_process_segments`)."""
         if not pieces:
             if blank:
                 self._emit_blanks(relpath, line, 1)
                 return 1
             return 0
-        groups: list[tuple[bool, str]] = []
-        for column, text, ambiguous in pieces:
+        groups: list[tuple[bool, str, list[ColumnSpan]]] = []
+        for column, text, ambiguous, spans in pieces:
             if groups and groups[-1][0] == ambiguous:
-                joined = groups[-1][1]
-                pad = column - len(joined.rsplit("\n", 1)[-1])
-                groups[-1] = (ambiguous, joined + " " * max(pad, 1) + text)
+                _, joined, known = groups.pop()
+                joined += " " * max(column - len(joined.rsplit("\n", 1)[-1]), 1)
             else:
-                groups.append((ambiguous, " " * column + text))
+                joined, known = " " * column, []
+            known += [span._replace(at=len(joined) + span.at) for span in spans]
+            groups.append((ambiguous, joined + text, known))
         count = 0
-        for ambiguous, joined in groups:
+        for ambiguous, joined, spans in groups:
             origin = LineOrigin(file=relpath, line=line, ambiguous=ambiguous)
-            for out_line in joined.rstrip().split("\n"):
-                self._out.append(out_line)
-                self._pp.line_map.append(origin)
-                count += 1
+            count += self._emit_lines(joined.rstrip(), origin, spans)
         return count
+
+    def _emit_lines(self, text: str, origin: LineOrigin, spans: Sequence[ColumnSpan]) -> int:
+        """Write *text*, whose runs come from *spans* (#435), as output lines."""
+        lines = text.split("\n")
+        self._out += lines
+        if not spans:
+            self._pp.line_map += [origin] * len(lines)
+            return len(lines)
+        start = 0
+        for out_line in lines:
+            columns = ColumnMap(spans, start)
+            self._pp.line_map.append(
+                LineOrigin(origin.file, origin.line, origin.ambiguous, columns)
+            )
+            start += len(out_line) + 1
+        return len(lines)
 
     def _note_test(self, name: str, defined: bool) -> None:
         """Record a test of a name this unit has not set itself (#446)."""
@@ -688,19 +773,42 @@ class Preprocessor:
                 name, None if macro is None else macro_signature(macro)
             )
 
-    def _undef(self, name: str) -> None:
+    def _note_change(self, name: str) -> None:
+        """Record that this unit sets the macro *name* now, what it was before
+        (#408), and the skipped branch that does it (#440)."""
         self._touched.add(name)
         self._pp.prior_macros.append((name, self.macros.get(name)))
+        for frame in reversed(self._cond):
+            if not frame.selected:
+                frame.changed = True
+                return
+
+    def _close(self, frame: _Frame) -> None:
+        """Record where the text of a chain that ends here stands (#440)."""
+        if frame.kept or frame.changed:
+            self._pp.alternatives.append(
+                (frame.row, len(self._out), (frame.file, frame.line, frame.directive))
+            )
+
+    def _undef(self, name: str) -> None:
+        self._note_change(name)
         self.macros.undef(name)
         self._pp.macro_events.append(MacroEvent(op="undef", name=name))
 
-    def _count_units(self, text: str, carried: str) -> None:
-        """Count design-unit keywords of a kept line a compile skips (#408).
+    def _count_units(
+        self, expanded: str, parts: Sequence[tuple[str, str, tuple[str, ...]]]
+    ) -> None:
+        """Count design-unit keywords of a kept line a compile skips (#408),
+        in the text its macro uses stand for (#442).
 
-        They go to the innermost frame on a branch normal evaluation skips:
-        that frame's branch holds the line whichever branches the frames
-        inside it pick."""
-        words = _unit_words(text, carried)
+        *expanded* is the line's output; *parts* is what it was expanded from:
+        each source text, what that starts inside of, and the macros whose text
+        it is part of. The keywords go to the innermost frame on a branch
+        normal evaluation skips: that frame's branch holds the line whichever
+        branches the frames inside it pick."""
+        words: list[str] = []
+        if _UNIT_HINT_RE.search(expanded):
+            words = _unit_words("".join(self._code_text(*part) for part in parts), parts[0][1])
         for frame in reversed(self._cond):
             if not frame.selected:
                 if not frame.kept:
@@ -782,8 +890,7 @@ class Preprocessor:
             rest = rest[length:]
         body = rest.strip()
         macro = MacroDef(name=name, params=params, body=body, file=relpath, line=line)
-        self._touched.add(name)
-        self._pp.prior_macros.append((name, self.macros.get(name)))
+        self._note_change(name)
         self.macros.define(macro)
         self._pp.macro_defs.append(macro)
         self._pp.macro_events.append(MacroEvent(op="define", name=name, macro=macro))
@@ -793,16 +900,21 @@ class Preprocessor:
             dead = not self._emitting()
             true, decided, directive = self._test(name, arg, relpath, line, dead)
             selected = true if name == "ifdef" else not true
+            resolved = self._resolved is None or (relpath, line, directive) in self._resolved
+            if resolved and not dead:
+                self._pp.resolved_conditionals.append((relpath, line, directive))
             self._cond.append(
                 _Frame(
                     dead=dead,
                     selected=selected,
                     ever_selected=selected,
-                    ambiguous=self.branch_mode == "both" and not decided and not dead,
+                    ambiguous=self.branch_mode == "both" and not (decided or dead or resolved),
+                    resolved=resolved,
                     file=relpath,
                     line=line,
                     directive=directive,
                     branch_line=line,
+                    row=len(self._out),
                 )
             )
             return
@@ -816,7 +928,9 @@ class Preprocessor:
             true, decided, frame.branch = self._test(name, arg, relpath, line, frame.dead)
             frame.selected = not frame.ever_selected and true
             frame.ever_selected |= frame.selected
-            frame.ambiguous |= self.branch_mode == "both" and not decided and not frame.dead
+            frame.ambiguous |= self.branch_mode == "both" and not (
+                decided or frame.dead or frame.resolved
+            )
             frame.never = decided and not true
             frame.branch_line = line
         elif name == "else":
@@ -825,7 +939,7 @@ class Preprocessor:
             frame.never = False
             frame.branch, frame.branch_line = "`else", line
         else:  # endif
-            self._cond.pop()
+            self._close(self._cond.pop())
 
     def _test(
         self, name: str, arg: str, relpath: str, line: int, dead: bool
@@ -975,7 +1089,12 @@ class Preprocessor:
     # -- macro expansion -----------------------------------------------------------
 
     def _expand(
-        self, text: str, origin: LineOrigin, stack: tuple[str, ...], carried: str = _CODE
+        self,
+        text: str,
+        origin: LineOrigin,
+        stack: tuple[str, ...],
+        carried: str = _CODE,
+        spans: list[ColumnSpan] | None = None,
     ) -> str:
         """Expand the macro uses of *text*, which starts inside *carried*.
 
@@ -983,10 +1102,19 @@ class Preprocessor:
         macro, nor a dependency on it (#434). A directive in an expansion is
         text here: :meth:`_process_segments` reads those that count (#433).
         A use behind ``//`` whose expansion has several lines is copied too,
-        or all but the first of them would come out as code."""
+        or all but the first of them would come out as code. *spans*, if given,
+        gets the runs of the result that a macro use moves (#435)."""
         if "`" not in text:
             return text
         out: list[str] = []
+
+        def moved(start: int, stop: int) -> None:
+            """The last of *out* stands for the use at *start* up to *stop*."""
+            if spans is not None:
+                size = sum(map(len, out[:-1]))
+                spans.append(ColumnSpan(size, start, fixed=True))
+                spans.append(ColumnSpan(size + len(out[-1]), stop, fixed=False))
+
         pos = 0
         scan = _scan(text, carried) if carried or "/*" in text or "//" in text else _PLAIN_SCAN
         comments = scan.comments
@@ -1005,9 +1133,11 @@ class Preprocessor:
             pos = match.end()
             if name == "__FILE__":
                 out.append(f'"{origin.file}"')
+                moved(match.start(), pos)
                 continue
             if name == "__LINE__":
                 out.append(str(origin.line))
+                moved(match.start(), pos)
                 continue
             if name in _STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
                 out.append(match.group(0))  # passthrough / recursion guard
@@ -1036,7 +1166,29 @@ class Preprocessor:
             if "\n" in replacement and any(b <= match.start() < e for b, e in scan.remarks):
                 replacement = text[match.start() : pos]
             out.append(replacement)
+            moved(match.start(), pos)
         return "".join(out)
+
+    def _code_text(self, text: str, carried: str, stack: tuple[str, ...]) -> str:
+        """*text* with the macro uses in its code expanded, as :meth:`_expand`
+        does, but not those in a string literal: a quote in such a macro's text
+        would make code of the rest of the string (#442). Records nothing."""
+        if "`" not in text:
+            return text
+        out: list[str] = []
+        pos = 0
+        for start, name in _scan(text, carried).words:
+            macro = self._expandable(name, stack) if start >= pos else None
+            if macro is None:
+                continue
+            body, end, _ = _substitute(macro, text, start + 1 + len(name))
+            if body is None:
+                continue
+            if len(stack) < self.max_expansion_depth:
+                body = self._code_text(body, _CODE, (*stack, name))
+            out += (text[pos:start], body)
+            pos = end
+        return "".join(out) + text[pos:]
 
     def _expandable(self, name: str, stack: tuple[str, ...]) -> MacroDef | None:
         """The macro a use of *name* expands, inside the macros of *stack*."""
@@ -1088,6 +1240,15 @@ class Preprocessor:
     def _relpath(self, path: Path) -> str:
         """POSIX path relative to the build root; may contain ``..``."""
         return Path(os.path.relpath(path, self.base)).as_posix()
+
+
+class _Piece(NamedTuple):
+    """A run of kept code of one line (:meth:`Preprocessor._process_segments`)."""
+
+    column: int
+    text: str  # expanded
+    ambiguous: bool
+    spans: list[ColumnSpan]  # where *text* comes from (#435)
 
 
 class _Scan(NamedTuple):

@@ -318,18 +318,18 @@ def test_ambiguous_case_analysis_and_clock(
 
 
 @pytest.mark.parametrize("obj", ["h/u_x_y_n", "{h*/u_x_y_n}"])
-def test_an_ambiguous_clock_object_keeps_its_leaf_edge(
+def test_an_ambiguous_clock_object_binds_nothing(
     tmp_path: Path, fixtures_dir: Path, obj: str
 ) -> None:
-    """``other.u_x_y_n`` has the leaf name the CLOCKED_BY promotion reads a
-    clock's own object by (#424); a false path on it binds nothing."""
+    """Not ``other.u_x_y_n`` either, which only shares the leaf name: the
+    CLOCKED_BY promotion would back that net's clock with it (#424)."""
     design = "under.sv"
     line = f"create_clock -name z -period 3 [get_nets {obj}]"
     _payload, warnings, edges = _built(tmp_path / "clock", fixtures_dir, design, line)
     prefix = obj.strip("{}").split("/")[0]
     paths = (f"{prefix}/u_x/y_n", f"{prefix}/u_x_y/n")
     assert warnings[0] == _ambiguous("get_nets", obj.strip("{}"), *paths)
-    assert edges == [("other.u_x_y_n", "", "")]
+    assert edges == []
     line = f"set_false_path -through [get_nets {obj}]"
     payload, warnings, edges = _built(tmp_path / "path", fixtures_dir, design, line)
     assert warnings[0] == _ambiguous("get_nets", obj.strip("{}"), *paths)

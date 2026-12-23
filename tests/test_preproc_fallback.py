@@ -14,6 +14,9 @@ no longer declares a port twice when both branches of a port list hold it.
 either. It falls back when the select-mode text has fewer errors, none of them
 new, and loses no design unit or instance of shared code; the warning says
 what remains, and a rejected fallback says why.
+
+#440 (which conditionals of the file fall back) is in
+``test_preproc_fallback_conditionals.py``.
 """
 
 from __future__ import annotations
@@ -141,17 +144,25 @@ _ALTERNATIVES = [
         "2 error(s): alternatives.sv:9: syntax error near `endmodule`",
         "`ifdef TB_STUB at alternatives.sv:4",
         "1 error(s) remain: alternatives.sv:14: syntax error near `assign =`; "
-        "dropped with the skipped branches: instance s at alternatives.sv:5, "
-        "instance v at alternatives.sv:13",
+        "dropped with the skipped branches: instance s at alternatives.sv:5",
     ),
 ]
 _NEW_ERROR = [
     _closes("new_error.sv", 4, "`ifdef TB_STUB"),
     _closes("new_error.sv", 17, "`ifdef TB_STUB"),
-    _rejected(
+    _partial(
         "new_error.sv",
         "3 error(s): new_error.sv:9: syntax error near `endmodule`",
-        "a new error there: new_error.sv:25: syntax error near `a `AND`",
+        "`ifdef TB_STUB at new_error.sv:4, `ifdef TB_STUB at new_error.sv:17",
+        "1 error(s) remain: new_error.sv:28: syntax error near `assign =`",
+    ),
+]
+_ONLY_NEW_ERROR = [
+    _closes("only_new_error.sv", 4, "`ifdef TB_STUB"),
+    _rejected(
+        "only_new_error.sv",
+        "2 error(s): only_new_error.sv:6: syntax error near `assign =`",
+        "a new error there: only_new_error.sv:17: syntax error near `a `AND`",
     ),
 ]
 _LOSES = [
@@ -195,10 +206,14 @@ _CASES = [
     ("swallowed.sv", [], ["other.v", "top.u"], _SWALLOWED, 1),
     # One header line, two errors in either text.
     ("header_error.sv", [], ["top.u"], _HEADER_ERROR, 2),
-    # The skipped branches' instances go, and the warning names them.
-    ("alternatives.sv", [], ["other.v", "top.u"], _ALTERNATIVES, 1),
+    # The stub branch's instance goes, and the warning names it; the other
+    # conditional keeps its alternative of `other.v` (#440).
+    ("alternatives.sv", [], ["other.v", "other.v", "top.u"], _ALTERNATIVES, 1),
+    # The selected branches of all three conditionals have a new error; those
+    # of the two stubs have none (#440).
+    ("new_error.sv", [], ["top.u", "top2.u"], _NEW_ERROR, 1),
     # Fewer errors, but a new one: the both-branches result stays.
-    ("new_error.sv", [], [], _NEW_ERROR, 3),
+    ("only_new_error.sv", [], [], _ONLY_NEW_ERROR, 2),
     # Fewer errors, none new, but the parser loses `w`: it stays too.
     ("loses.sv", [], ["top.other.v", "top.other.w", "top.top.u"], _LOSES, 3),
     # Nothing to gain: the alternative `v` stays.
@@ -342,13 +357,13 @@ def test_errors_beyond_the_recorded_ones_are_compared(tmp_path: Path) -> None:
     assert report.parse_error_count == 25
     assert "(26 error(s): top.sv:6: " in report.preproc_warnings[-1]
     assert "; 25 error(s) remain: top.sv:9: " in report.preproc_warnings[-1]
-    # Two stubs: 27 errors, or 26 with a new one in the last line.
-    new = "`ifdef OPS\n`define AND &\n`endif\nmodule n(input a, output y);\n"
-    new += "  assign y = a `AND a;\nendmodule\n"
-    (tmp_path / "top.sv").write_text(stub + stub.replace("top", "top2") + real + new)
+    # Two errors in the stub: 27, or 26 with a new one in the last line.
+    stub = stub.replace("TB_STUB\n", "TB_STUB\n`define AND &\n  assign = ;\n")
+    new = "module n(input a, output y);\n  assign y = a `AND a;\nendmodule\n"
+    (tmp_path / "top.sv").write_text(stub + real + new)
     report = run_build(tmp_path)
     assert report.parse_error_count == 27
-    assert report.preproc_warnings[-1].endswith("parse no better (a new error there: top.sv:94)")
+    assert report.preproc_warnings[-1].endswith("parse no better (a new error there: top.sv:86)")
 
 
 def test_an_error_in_a_macro_is_at_the_line_that_uses_it(tmp_path: Path) -> None:
