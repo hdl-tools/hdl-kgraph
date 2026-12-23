@@ -1629,9 +1629,7 @@ class _Linker:
           none with a warning when one flattened name reads several ways;
         - else ``[]``: it names no net, so it is not read by its leaf name.
 
-        *plain* when every step is a bare name or glob some instance has. An
-        object a clock is defined on that names no net is read by its leaf
-        name where it was before (see :meth:`_names_nothing`)."""
+        *plain* when every step is a bare name or glob some instance has."""
         names = inst_path.split("/")
         by_name = all(map(self._instances_named, names)) and self._held_by_name(names, signals)
         if plain and by_name:
@@ -1643,7 +1641,6 @@ class _Linker:
         found = self._path_chains(steps, binds)
         if found:
             return found
-        real: list[_Chain] | None = None
         if ref.attrs.get("query") in ("pins", "nets"):
             # The pins of a black-box cell, which both queries name, are known
             # to the analyses only (#271): one of a cell the path really names
@@ -1654,16 +1651,11 @@ class _Linker:
                 cells and self._held_by_name(names, [], cells)
             ):
                 return None
-        tried = False
         if signals:
             suffix = ref.target_name[len(inst_path) :]
-            found, tried = self._flat_lookup(ref, inst_path, suffix, binds)
+            found, _tried = self._flat_lookup(ref, inst_path, suffix, binds)
         if found:
             return found
-        src = self.node_obj.get(ref.src_id)
-        if src is not None and src.kind is NodeKind.CLOCK and is_own_object(ref.attrs):
-            refused = tried and not plain and not (real or self._path_chains(steps))
-            return [] if refused else None
         return None if by_name else []
 
     def _held_by_name(
