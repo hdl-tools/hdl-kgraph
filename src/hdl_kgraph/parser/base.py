@@ -299,10 +299,16 @@ class FileIR:
     # Reported like preprocessor warnings and stored on the file's row, not
     # in the IR encoding (a reused unit carries its row's warnings forward).
     warnings: list[str] = field(default_factory=list, compare=False)
+    # SystemVerilog: the first and last row of the parsed text each error
+    # covers, in the order (and for all) of the errors that have a location.
+    # Only for comparing two parses of one file (#441); never stored.
+    error_rows: list[tuple[int, int]] = field(default_factory=list, compare=False)
 
-    def record_parse_error(self, message: str) -> None:
+    def record_parse_error(self, message: str, rows: tuple[int, int] | None = None) -> None:
         """Count one parse error, keeping the first MAX_PARSE_ERRORS details."""
         self.parse_error_count += 1
+        if rows is not None:
+            self.error_rows.append(rows)
         if len(self.parse_errors) < MAX_PARSE_ERRORS:
             self.parse_errors.append(message)
 
