@@ -106,6 +106,30 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **VHDL extended identifiers are case-sensitive (#436).** `\N\` and `\n\`
+  are two names (IEEE 1076 §15.4.3), and pass 1 lowercased both. Two such
+  signals of an architecture became one name, every reference bound both,
+  and each seemed driven by both processes: a signal of one clock was
+  listed as a crossing, and `set_false_path -through [get_nets {u_x/\n\}]`
+  waived the crossing of `\N\`, silently. An SDC path matched an extended
+  name in any case. Pass 1 now stores an extended identifier as written,
+  backslashes included, wherever a VHDL name goes: signals, ports, records,
+  entities, architectures, packages, components, configurations, generics
+  and the labels of instances, processes and generate statements, with
+  their references and maps. Basic identifiers are lowercased and match in
+  any case as before. In an SDC path the extended step is exact and the
+  basic steps beside it are not (`{U_X/\N_Ext\}` and `{u_x/\N_Ext\}` name
+  the net, `{U_X/\N_EXT\}` matches no net and warns), for the objects of
+  clocks, generated-clock sources, exceptions, case analysis, guards and
+  black-box pins, for globs and flattened names, in pass 2 and in both
+  builders of the analyses. `search`, `drivers`, `instances-of` and their
+  MCP twins read a name the same way. Across languages a basic name still
+  binds in any case; an extended one binds a Verilog module only when its
+  escaped name is spelled the same. A `/` or `:` inside an extended name is
+  still read as a separator in an SDC path (no net, with the warning). The
+  first `update` of a database that holds an extended identifier is a full
+  rebuild; no schema change.
+
 - **The `-source` objects of a `create_generated_clock`, and both objects of
   a same-clock one, are read like a clock's own objects (#413); a plain
   `-source` path no longer hides the crossing of a cell in a generate

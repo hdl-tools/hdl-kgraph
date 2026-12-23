@@ -779,7 +779,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   to a sub-module's port by name), declares nothing. A glob path
   (`u*/src_q`) covers every copy it matches; a net with a single copy (a
   top-level port, a module instantiated once) keeps its verdict.
-- <a id="sdc-vhdl-case"></a>**VHDL names in an SDC object match in any case (#423).** VHDL
+- <a id="sdc-vhdl-case"></a>**VHDL names in an SDC object match in any case (#423), extended identifiers as written (#436).** Basic VHDL
   identifiers are case-insensitive (IEEE 1076 §15.4) and the VHDL parser
   lowercases them, so each step of an SDC object's path that is looked up
   in a VHDL unit matches in any case: an instance step (in the top-level
@@ -797,7 +797,32 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   SV or Verilog step stays case-sensitive, also in a path that crosses
   languages: under an SV top `U_X/n` does not name the instance `u_x`, and
   under a VHDL top `U_X/nq` does not name the SV net `Nq`. Black-box pins
-  (#271) are matched as before.
+  (#271) follow the same rules (#416).
+
+  An extended identifier (`\N\`) is case-sensitive (IEEE 1076 §15.4.3).
+  Pass 1 stores it as written, backslashes included, as every name it can
+  be: `\N\`, `\n\` and the basic `n` are three signals, and likewise for
+  entities, architectures, packages, ports, generics and labels. In an SDC
+  path such a step matches in the exact case and the basic steps next to it
+  in any case: `{U_X/\N\}` and `{u_x/\N\}` name `u_x`'s `\N\`,
+  `{U_X/\n\}` only another net, if there is one; `{U_X/n}` names neither.
+  Globs too: `{U_X/\N*}` finds `\N_Ext\`, `{U_X/\n*}` does not, `{U_X/*}`
+  finds both. The brackets of a whole extended identifier are part of the
+  name (`{\bus[3]\}`). The tools that take a name (`search`, `drivers`,
+  `instances-of`, their MCP twins, `[cdc] static`) read it the same way.
+  Tcl needs a space between a backslash and a closing brace: write
+  `{U_X/\N\ }`. The SDC reader takes `{U_X/\N\}` as well, but the braces
+  of such a file do not balance, so its `if` and `foreach` commands are
+  not evaluated and the lines in them are read as they stand.
+
+  Limits, all of which list a crossing rather than hide it: a `/` or `:`
+  inside an extended identifier is read as a path separator, so
+  `{u_x/\a/b\}` matches no net (with the warning; a glob such as `{u_x/*}`
+  finds it), and the register cell of an extended signal (`\N\_reg`) is
+  not read: name the net. In a mixed-language design a basic VHDL name
+  binds a Verilog module in any case, as before; an extended one binds only
+  a module or port whose escaped name is spelled the same, backslashes
+  included, never the plain `Leaf` for `\Leaf\`.
 - <a id="sdc-instance-expansion"></a>**An SDC path naming one instance expands its module (#279).** A module
   that makes its own clocks (an MMCM black box, a PLL or divider model, a
   generated clock net) and is instantiated twice has no clock port bound to

@@ -7,10 +7,12 @@ Implementation notes:
   The tree is walked manually with a ``node.type`` dispatch table, mirroring
   :mod:`hdl_kgraph.parser.systemverilog`; node-type names and subtree shapes
   were confirmed with ``scripts/grammar_bakeoff.py --dump-tree``.
-* VHDL identifiers are case-insensitive: every extracted name is normalized
-  to lowercase in this layer (not the grammar), with the original casing
-  preserved in ``attrs["original_name"]`` when it differed. Node ids and
-  qualified names are therefore all-lowercase too.
+* Basic VHDL identifiers are case-insensitive: every extracted name is
+  normalized to lowercase in this layer (not the grammar), with the original
+  casing preserved in ``attrs["original_name"]`` when it differed; so are
+  node ids and qualified names. An extended identifier (``\\N_Ext\\``) is
+  case-sensitive and is kept as written, backslashes included, wherever a
+  name is (:func:`hdl_kgraph.names.vhdl_name`, #436).
 * The grammar lexes identifiers it knows from the standard libraries as
   ``library_type``/``library_namespace``/``library_constant_*`` rather than
   ``identifier`` (e.g. a generic named ``WIDTH``), so names are extracted
@@ -63,6 +65,7 @@ from tree_sitter import Parser as TSParser
 
 from hdl_kgraph.graph import protocols
 from hdl_kgraph.ids import decl_node_id, file_node_id
+from hdl_kgraph.names import EXTENDED_ID, vhdl_identifiers, vhdl_name
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     FileIR,
@@ -95,6 +98,10 @@ DEFAULT_LIBRARY = "work"
 _CLOCK_NAME_RE = re.compile(r"(?:^|_)(?:clk|clock)(?:_?n|_?b)?$", re.IGNORECASE)
 
 
+#: A selected name ``lib.unit``, split at its last dot outside an extended
+#: identifier.
+_SELECTED_RE = re.compile(rf"(.+)\.({EXTENDED_ID}|[^.\\]*)", re.DOTALL)
+
 #: The concurrent statements that open a level of the design hierarchy
 #: inside an architecture (#352): a ``for ... generate`` (its body is one
 #: block per iteration), an ``if`` / ``case ... generate`` and a ``block``.
@@ -105,16 +112,18 @@ _SCOPE_STATEMENTS = frozenset(
 )
 #: Where the upward climb for those statements stops.
 _SCOPE_STOP = frozenset({"architecture_definition", "design_unit"})
+#: A label or loop parameter, basic or extended.
+_ID = rf"(?:[A-Za-z]\w*|{EXTENDED_ID})"
 #: A ``for ... generate`` header with literal bounds (#349):
 #: ``gen_blk : for i in 0 to 3 generate``.
 _LOOP_RANGE_RE = re.compile(
-    r"\s*[A-Za-z]\w*\s*:\s*for\s+\w+\s+in\s+(\d+)\s+(to|downto)\s+(\d+)\s+generate\b",
+    rf"\s*{_ID}\s*:\s*for\s+{_ID}\s+in\s+(\d+)\s+(to|downto)\s+(\d+)\s+generate\b",
     re.IGNORECASE,
 )
 #: A ``for ... generate`` header with symbolic bounds (#370):
 #: ``gen_p : for i in 0 to N - 1 generate``.
 _LOOP_EXPR_RE = re.compile(
-    r"\s*[A-Za-z]\w*\s*:\s*for\s+\w+\s+in\s+(.+?)\s+(to|downto)\s+(.+?)\s+generate\b",
+    rf"\s*{_ID}\s*:\s*for\s+{_ID}\s+in\s+(.+?)\s+(to|downto)\s+(.+?)\s+generate\b",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -170,7 +179,7 @@ class _Walker(_WalkerBase[_Scope]):
     # -- small helpers -------------------------------------------------------
 
     def _norm(self, node: TSNode) -> str:
-        return self._text(node).lower()
+        return vhdl_name(self._text(node))
 
     def _named_texts(self, node: TSNode) -> list[str]:
         """Texts of named children — identifiers regardless of how they lexed."""
@@ -184,11 +193,12 @@ class _Walker(_WalkerBase[_Scope]):
         return ""
 
     def _new_node(self, kind: NodeKind, name: str, ts_node: TSNode, **attrs: object) -> Node:
-        """Create a node (name lowercased) in the current scope + DECLARES edge."""
-        lowered = name.lower()
-        if lowered != name:
+        """Create a node (name as :func:`vhdl_name` stores it) in the current
+        scope + DECLARES edge."""
+        stored = vhdl_name(name)
+        if stored != name:
             attrs["original_name"] = name
-        qualified = self.scope.child_path(lowered)
+        qualified = self.scope.child_path(stored)
         node_id = decl_node_id(self.relpath, kind, qualified)
         if node_id in self._used_ids:
             node_id = f"{node_id}@{ts_node.start_point[0] + 1}"
@@ -196,7 +206,7 @@ class _Walker(_WalkerBase[_Scope]):
         node = Node(
             id=node_id,
             kind=kind,
-            name=lowered,
+            name=stored,
             qualified_name=qualified,
             file=self.relpath,
             line_span=_line_span(ts_node),
@@ -222,7 +232,7 @@ class _Walker(_WalkerBase[_Scope]):
             UnresolvedRef(
                 edge_kind=kind,
                 src_id=src_id,
-                target_name=target.lower(),
+                target_name=vhdl_name(target),
                 line_span=_line_span(ts_node),
                 attrs={k: v for k, v in attrs.items() if v is not None},
                 confidence=confidence,
@@ -251,12 +261,12 @@ class _Walker(_WalkerBase[_Scope]):
     def _on_library_clause(self, node: TSNode) -> None:
         names = self._child(node, "logical_name_list")
         if names is not None:
-            self._known_libraries.update(t.lower() for t in self._named_texts(names))
+            self._known_libraries.update(vhdl_name(t) for t in self._named_texts(names))
 
     def _on_use_clause(self, node: TSNode) -> None:
         name_list = self._child(node, "selected_name_list") or node
         for selected in self._children(name_list, "selected_name", "name"):
-            parts = [t.lower() for t in self._named_texts(selected)]
+            parts = [vhdl_name(t) for t in self._named_texts(selected)]
             if not parts:
                 continue
             library: str | None = None
@@ -310,7 +320,7 @@ class _Walker(_WalkerBase[_Scope]):
     def _on_architecture(self, node: TSNode) -> None:
         name = self._unit_name(node)
         entity_node = self._child(node, "name")
-        of_entity = self._text(entity_node).lower() if entity_node is not None else ""
+        of_entity = vhdl_name(self._text(entity_node)) if entity_node is not None else ""
         if not name:
             self._visit_children(node)
             return
@@ -337,7 +347,7 @@ class _Walker(_WalkerBase[_Scope]):
         kind = NodeKind.PACKAGE_BODY if is_body else NodeKind.VHDL_PACKAGE
         attrs: dict[str, object] = {"library": self.library}
         if is_body:
-            attrs["of_package"] = name.lower()
+            attrs["of_package"] = vhdl_name(name)
         pkg = self._new_node(kind, name, node, **attrs)
         self._flush_uses(pkg, node)
         self._visit_in_scope(node, pkg)
@@ -429,7 +439,7 @@ class _Walker(_WalkerBase[_Scope]):
         if spec is not None:
             sens_list = self._child(spec, "sensitivity_list")
             if sens_list is not None:
-                sensitivity = [self._text(n).lower() for n in sens_list.children if n.is_named]
+                sensitivity = [vhdl_name(self._text(n)) for n in sens_list.children if n.is_named]
         proc = self._new_node(NodeKind.PROCESS, name, node, sensitivity=sensitivity)
         body = self._child(node, "sequential_block")
         if body is not None:
@@ -448,7 +458,7 @@ class _Walker(_WalkerBase[_Scope]):
         if node.type == "name":
             first = next((c for c in node.children if c.is_named), None)
             if first is not None and first.type == "identifier":
-                out.append((self._text(first).lower(), node))
+                out.append((vhdl_name(self._text(first)), node))
             for child in node.children:
                 if child.is_named and child is not first:
                     self._collect_names(child, out)
@@ -510,7 +520,7 @@ class _Walker(_WalkerBase[_Scope]):
         for target in targets:
             root = next((c for c in target.children if c.is_named), None)
             if root is not None and root.type == "identifier":
-                emit(EdgeKind.DRIVES, self._text(root).lower(), target, role="lhs")
+                emit(EdgeKind.DRIVES, vhdl_name(self._text(root)), target, role="lhs")
         for name, site in names:
             if site.id in target_ids:
                 continue
@@ -565,7 +575,7 @@ class _Walker(_WalkerBase[_Scope]):
         if target is not None:
             root = next((c for c in target.children if c.is_named), None)
             if root is not None and root.type == "identifier":
-                self._ref(EdgeKind.DRIVES, proc.id, self._text(root).lower(), target, role="lhs")
+                self._ref(EdgeKind.DRIVES, proc.id, vhdl_name(self._text(root)), target, role="lhs")
         names: list[tuple[str, TSNode]] = []
         self._collect_names(node, names)
         seen: set[str] = set()
@@ -681,12 +691,15 @@ class _Walker(_WalkerBase[_Scope]):
                     if cur.type == "signal_declaration":
                         held = self._child(cur, "identifier_list")
                         if held is not None:
-                            names.update(n.lower() for n in self._named_texts(held))
+                            names.update(vhdl_name(n) for n in self._named_texts(held))
                     elif cur.type not in _SCOPE_STATEMENTS:
                         stack.extend(c for c in cur.children if c.is_named)
                 declared.append(frozenset(names))
             parent = parent.parent
-        return loop_nets(generate, declared[::-1], self._text(node).lower())
+        text = vhdl_name(self._text(node))
+        # An extended identifier is one name, no word inside it is (#436).
+        words = vhdl_identifiers(text) if "\\" in text else None
+        return loop_nets(generate, declared[::-1], text, words)
 
     def _loop_ranges(self, node: TSNode) -> list[list[int] | None] | None:
         """The index range ``[low, high]`` of each ``for ... generate``
@@ -849,8 +862,8 @@ class _Walker(_WalkerBase[_Scope]):
             library = self._norm(lib_ns)
         name = self._child(unit, "name")
         target = self._norm(name) if name is not None else ""
-        if "." in target:
-            library, _, target = target.rpartition(".")
+        if m := _SELECTED_RE.fullmatch(target):
+            library, target = m.groups()
         # A trailing identifier outside the name is the architecture:
         # ``entity work.alu(rtl)``.
         architecture = None
@@ -892,7 +905,7 @@ class _Walker(_WalkerBase[_Scope]):
     def _on_configuration(self, node: TSNode) -> None:
         name = self._unit_name(node)
         entity_node = self._child(node, "name")
-        of_entity = self._text(entity_node).lower() if entity_node is not None else ""
+        of_entity = vhdl_name(self._text(entity_node)) if entity_node is not None else ""
         if not name:
             return
         cfg = self._new_node(
@@ -909,7 +922,7 @@ class _Walker(_WalkerBase[_Scope]):
             )
         for block in self._children(node, "block_configuration"):
             arch_node = self._child(block, "name")
-            arch = self._text(arch_node).lower() if arch_node is not None else None
+            arch = vhdl_name(self._text(arch_node)) if arch_node is not None else None
             for comp_cfg in self._children(block, "component_configuration"):
                 self._component_configuration(cfg, of_entity, arch, comp_cfg)
 
@@ -924,7 +937,7 @@ class _Walker(_WalkerBase[_Scope]):
         component_node = self._child(spec, "name")
         if inst_list is None or component_node is None:
             return
-        labels = [self._text(c).lower() for c in inst_list.children if c.is_named]
+        labels = [vhdl_name(self._text(c)) for c in inst_list.children if c.is_named]
         instances: object = labels
         if len(labels) == 1 and labels[0] in ("all", "others"):
             instances = labels[0]

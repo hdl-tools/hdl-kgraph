@@ -115,6 +115,7 @@ from hdl_kgraph.graph.const_expr import (
 from hdl_kgraph.graph.provenance import EdgeKey, ProvenancePlan, node_unit, plan_provenance
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
+from hdl_kgraph.names import EXTENDED_ID, vhdl_identifiers, vhdl_name, vhdl_name_matches
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef, within_root
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
@@ -377,10 +378,11 @@ MAX_CELL_PATHS = 256
 _FLAT_SELECT_RE = re.compile(r"_(\d+)_")
 #: A ``get_cells`` path step a flattening tool may have folded (#351): one
 #: plain identifier (no select, generate dot or glob).
-_FLAT_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+_FLAT_TOKEN_RE = re.compile(rf"(?:[A-Za-z_]|{EXTENDED_ID})(?:[A-Za-z0-9_$]|{EXTENDED_ID})*")
 #: A ``get_cells`` path step with a glob that a flattening tool may have
-#: folded (#373): identifier characters plus shell-glob metacharacters.
-_FLAT_GLOB_TOKEN_RE = re.compile(r"[A-Za-z0-9_$*?\[\]\-!^]+")
+#: folded (#373): identifier characters (or a whole VHDL extended
+#: identifier, #436) plus shell-glob metacharacters.
+_FLAT_GLOB_TOKEN_RE = re.compile(rf"(?:[A-Za-z0-9_$*?\[\]\-!^]|{EXTENDED_ID})+")
 #: Sentinel index probed against unknown-bound loops/arrays to detect wildcards
 #: such as ``*`` that match arbitrary indices (#373).
 _GLOB_WILD_SENTINEL = 99999
@@ -596,11 +598,16 @@ def _select_shape(expr_text: str) -> tuple[str, str] | None:
     return head.group(1), rest
 
 
-def _lex_identifiers(expr_text: str) -> list[str]:
-    """Identifier-shaped tokens of an actual expression, in order, deduped."""
+def _lex_identifiers(expr_text: str, vhdl: bool = False) -> list[str]:
+    """Identifier-shaped tokens of an actual expression, in order, deduped. A
+    VHDL extended identifier is one token (#436)."""
     seen: set[str] = set()
     out: list[str] = []
-    for token in _IDENT_RE.findall(_LITERAL_RE.sub(" ", expr_text)):
+    if vhdl and "\\" in expr_text:
+        tokens = vhdl_identifiers(expr_text)
+    else:
+        tokens = _IDENT_RE.findall(_LITERAL_RE.sub(" ", expr_text))
+    for token in tokens:
         if token.lower() in _EXPR_KEYWORDS or token in seen:
             continue
         seen.add(token)
@@ -780,7 +787,7 @@ class _Linker:
                 self.node_obj[node.id] = node
                 self.node_file[node.id] = ir.path
                 self.definitions[(node.kind, node.name)].append(node.id)
-                self.definitions_ci[(node.kind, node.name.lower())].append(node.id)
+                self.definitions_ci[(node.kind, vhdl_name(node.name))].append(node.id)
         for ir in file_irs:
             for edge in ir.local_edges:
                 key = (edge.src, edge.dst, edge.kind)
@@ -949,10 +956,11 @@ class _Linker:
     def _cross_language(
         self, kinds: tuple[NodeKind, ...], name: str
     ) -> tuple[list[str], float] | None:
-        """Case-insensitive cross-language name match, capped at 0.8."""
+        """Case-insensitive cross-language name match, capped at 0.8; a VHDL
+        extended name matches only itself (#436)."""
         candidates: list[str] = []
         for kind in kinds:
-            candidates.extend(self.definitions_ci.get((kind, name.lower()), ()))
+            candidates.extend(self.definitions_ci.get((kind, vhdl_name(name)), ()))
         if not candidates:
             return None
         if len(candidates) == 1:
@@ -1187,7 +1195,7 @@ class _Linker:
         )
         if exact:
             return exact
-        lowered = name.lower()
+        lowered = vhdl_name(name)
         return list(self.definitions_ci.get((NodeKind.MODULE, lowered), ())) + list(
             self.definitions_ci.get((NodeKind.ENTITY, lowered), ())
         )
@@ -1258,10 +1266,11 @@ class _Linker:
         a VHDL one in any case (:func:`sdc_step_matches`, #423)."""
         out: list[str] = []
         for (_kind, name), ids in _definition_items(self.definitions, set(kinds)):
-            if fnmatch.fnmatchcase(name, pattern):
-                out.extend(ids)
-            elif sdc_step_matches(name, pattern, True):
-                out.extend(i for i in ids if self._is_vhdl(i))
+            exact = sdc_step_matches(name, pattern, False)
+            if exact == sdc_step_matches(name, pattern, True):
+                out.extend(ids if exact else ())
+            else:  # one of the two: a VHDL name or any other
+                out.extend(i for i in ids if self._is_vhdl(i) is not exact)
         return out
 
     def _is_vhdl(self, node_id: str) -> bool:
@@ -1273,9 +1282,9 @@ class _Linker:
     def _defined(self, kinds: tuple[NodeKind, ...], name: str) -> list[str]:
         """Definition ids of *kinds* the exact SDC step or leaf *name* names:
         its exact match, and a VHDL one in any case (:func:`sdc_step_matches`,
-        #423: pass 1 lowercases VHDL names, so the one named *name*
-        lowercased). Kind by kind, exact matches first."""
-        low = name.lower()
+        #423: the one pass 1 stores *name* as, :func:`vhdl_name`). Kind by
+        kind, exact matches first."""
+        low = vhdl_name(name)
         out: list[str] = []
         for kind in kinds:
             exact = list(self.definitions.get((kind, name), ()))
@@ -1402,7 +1411,7 @@ class _Linker:
             target = str(self.node_obj[inst].attrs.get("target", ""))
             for sig in signals:
                 unit, vhdl = units[sig]
-                if unit and (unit == target or (vhdl and unit.lower() == target.lower())):
+                if unit and (unit == target or (vhdl and vhdl_name(unit) == vhdl_name(target))):
                     pairs.append((sig, inst, via, sels))
         return pairs
 
@@ -1590,7 +1599,7 @@ class _Linker:
         if unit is not None and unit.kind is NodeKind.ARCHITECTURE:
             ent_name = str(unit.attrs.get("of_entity") or "")
             if ent_name:
-                for ent_id in self.definitions_ci.get((NodeKind.ENTITY, ent_name.lower()), ()):
+                for ent_id in self.definitions_ci.get((NodeKind.ENTITY, vhdl_name(ent_name)), ()):
                     params.extend(
                         c for c in self.children.get(ent_id, ()) if c.kind is NodeKind.PARAMETER
                     )
@@ -1608,12 +1617,12 @@ class _Linker:
                     tgt = str(node.attrs.get("target") or "")
                     if tgt:
                         by_target[tgt].append(inst_id)
-                        low = tgt.lower()
+                        low = vhdl_name(tgt)
                         if low != tgt:
                             by_target[low].append(inst_id)
             self._insts_by_target = by_target
         if vhdl:
-            return self._insts_by_target.get(unit_name.lower(), [])
+            return self._insts_by_target.get(vhdl_name(unit_name), [])
         return self._insts_by_target.get(unit_name, [])
 
     def _eval_overrides(
@@ -1630,7 +1639,7 @@ class _Linker:
         if not raw:
             return {}
         by_pos = {
-            int(p.attrs["index"]): (p.name.lower() if vhdl else p.name)
+            int(p.attrs["index"]): (vhdl_name(p.name) if vhdl else p.name)
             for p in target_params
             if isinstance(p.attrs.get("index"), int) and not p.attrs.get("is_localparam")
         }
@@ -1644,7 +1653,7 @@ class _Linker:
                 key = by_pos.get(pos)
                 pos += 1
             else:
-                key = str(pname).lower() if vhdl else str(pname)
+                key = vhdl_name(str(pname)) if vhdl else str(pname)
             if key is not None:
                 out[key] = eval_const_int(expr, caller_env, ci=vhdl)
         return out
@@ -1694,7 +1703,7 @@ class _Linker:
                         for p in params:
                             if p.attrs.get("is_localparam"):
                                 continue
-                            key = p.name.lower() if vhdl else p.name
+                            key = vhdl_name(p.name) if vhdl else p.name
                             if key in ov:
                                 per_param[key].append(ov[key])
                             else:
@@ -1712,7 +1721,7 @@ class _Linker:
             for _ in range(len(params) + 1):
                 changed = False
                 for p in params:
-                    key = p.name.lower() if vhdl else p.name
+                    key = vhdl_name(p.name) if vhdl else p.name
                     if key in env or key in blocked:
                         continue
                     default = p.attrs.get("default")
@@ -1806,7 +1815,7 @@ class _Linker:
             return []  # an array's elements are named with an index (#427)
         unit_id = self._enclosing_unit_id(inst_id)
         unit, vhdl = self._unit_name(inst_id)
-        # VHDL (#352): labels are lowercased in pass 1 and match in any case,
+        # VHDL (#352): labels match as every VHDL name (sdc_step_matches),
         # and a loop index may be written gen_blk(0).
         loop_select = _VHDL_LOOP_SELECT_RE if vhdl else _LOOP_SELECT_RE
         blocks: list[str] = []  # the blocks' labels, innermost first (#349)
@@ -1832,7 +1841,7 @@ class _Linker:
                 if _UNNAMED_BLOCK_RE.fullmatch(block):
                     self._warn_unnamed_unknown(node, block)
                 return []
-            if not fnmatch.fnmatchcase(shown, block.lower() if vhdl else block):
+            if not sdc_step_matches(shown, block, vhdl):
                 return []
             if str(scope).endswith("[]"):
                 index = loop_select.fullmatch(block_selects) if block_selects else None
@@ -1858,7 +1867,8 @@ class _Linker:
         else:
             for parent in self._instances_named(steps[j][0]):
                 target = str(self.node_obj[parent].attrs.get("target", ""))
-                if not unit or (target != unit and not (vhdl and target.lower() == unit.lower())):
+                same = target == unit or (vhdl and vhdl_name(target) == vhdl_name(unit))
+                if not unit or not same:
                     continue
                 for via, above in self._cell_chains(parent, steps, j):
                     candidates.append(((*via, parent), above))
@@ -1953,10 +1963,10 @@ class _Linker:
         loop_vars = node.attrs.get("loop_vars")
         if not conds or not loop_vars or len(loop_vars) != len(loop_ats):
             return "all", None
-        var_names = [str(v).lower() if vhdl else str(v) for v in loop_vars]
+        var_names = [vhdl_name(str(v)) if vhdl else str(v) for v in loop_vars]
         if any(not v for v in var_names):
             return "unknown", None
-        base_env = {k.lower() if vhdl else k: val for k, val in env.items()}
+        base_env = {vhdl_name(k) if vhdl else k: val for k, val in env.items()}
 
         def _holds(idx_vals: tuple[int, ...]) -> bool | None:
             iter_env = {**base_env, **dict(zip(var_names, idx_vals, strict=True))}
@@ -2033,7 +2043,7 @@ class _Linker:
 
     def _known_steps(self) -> dict[str, str]:
         """Every instance name and generate-block label of the design, keyed
-        by itself and by its lowercased form (VHDL, #352), for reading a
+        by itself and by its VHDL form (:func:`vhdl_name`, #352), for reading a
         flattened cell name (#351)."""
         if self._step_names is None:
             names: set[str] = set()
@@ -2047,7 +2057,7 @@ class _Linker:
                         label = str(scope).removesuffix("[]")
                         if label:
                             names.add(label)
-            known = {name.lower(): name for name in sorted(names)}
+            known = {vhdl_name(name): name for name in sorted(names)}
             known.update((name, name) for name in names)
             self._step_names = known
         return self._step_names
@@ -2250,7 +2260,6 @@ class _Linker:
         when every element of an indexed step matched), capped at
         :data:`MAX_CELL_PATHS`."""
         rx = re.compile(fnmatch.translate(token))
-        rx_ci = re.compile(fnmatch.translate(token.lower()))
         suffix = _glob_literal_suffix(token)
         suffix_low = suffix.lower()
         by_spelling: dict[str, set[tuple[str, tuple[str, ...], str]]] = defaultdict(set)
@@ -2269,9 +2278,9 @@ class _Linker:
             unit, vhdl = self._unit_name(inst_id)
             dims = node.attrs.get("array")
             if suffix and not dims:
-                nm = node.name.lower() if vhdl else node.name
+                nm = vhdl_name(node.name) if vhdl else node.name
                 sf = suffix_low if vhdl else suffix
-                if not (nm.endswith(sf) or sf.endswith(nm)):
+                if "\\" not in nm and not (nm.endswith(sf) or sf.endswith(nm)):
                     continue
             # Climb parent chains (BFS, outermost first in via, depth <= 12).
             vias: list[tuple[str, ...]] = [()]
@@ -2309,14 +2318,12 @@ class _Linker:
                 concrete_total = 0
                 concrete_matched: list[tuple[str, list[tuple[str, str]]]] = []
                 sentinel_matched = False
-                pat = rx_ci if vhdl else rx
                 for combo in product(*(opts for opts, _w, _ix, _c in per_inst)):
                     flat_str = "_".join(seg for seg, _st, _s in combo)
                     is_sent = any(s for _seg, _st, s in combo)
                     if not is_sent:
                         concrete_total += 1
-                    test_str = flat_str.lower() if vhdl else flat_str
-                    if pat.match(test_str):
+                    if vhdl_name_matches(flat_str, token) if vhdl else rx.match(flat_str):
                         if is_sent:
                             sentinel_matched = True
                         else:
@@ -2731,7 +2738,8 @@ class _Linker:
         flows = _PORT_DIRECTION_FLOW.get(direction)
         if flows is None or not actual_text or actual_text == ".*":
             return
-        identifiers = _lex_identifiers(actual_text)
+        vhdl = self._src_language(ref) is Language.VHDL
+        identifiers = _lex_identifiers(actual_text, vhdl)
         if not identifiers:
             return  # a constant actual: no dataflow
         unit_id = self._enclosing_unit_id(ref.src_id)
@@ -2740,9 +2748,8 @@ class _Linker:
         base = confidence if len(identifiers) == 1 else min(confidence, CONFIDENCE_AMBIGUOUS)
         if len(flows) > 1:  # inout: direction is a guess either way
             base = min(base, CONFIDENCE_AMBIGUOUS)
-        vhdl = self._src_language(ref) is Language.VHDL
         resolved = [
-            (name, *self._scoped_signal_target(unit_id, name.lower() if vhdl else name))
+            (name, *self._scoped_signal_target(unit_id, vhdl_name(name) if vhdl else name))
             for name in identifiers
         ]
         static_base = None if vhdl else self._static_select_base(ref, actual_text, resolved)
@@ -2910,10 +2917,11 @@ class _Linker:
                 self._src_language(ref),
                 target_node.language,
             ):
-                # VHDL names are case-insensitive: a VHDL formal must match an
-                # SV port (and vice versa) regardless of casing.
-                lowered = str(name).lower()
-                dst = next((k.id for k in kids if k.name.lower() == lowered), None)
+                # A basic VHDL name is case-insensitive: a VHDL formal must
+                # match an SV port (and vice versa) regardless of casing. An
+                # extended one matches only itself (#436).
+                lowered = vhdl_name(str(name))
+                dst = next((k.id for k in kids if vhdl_name(k.name) == lowered), None)
             if dst is None and unresolved_target:
                 dst = self._stub_child(target, child_kind, str(name))
         elif position is not None and isinstance(position, int) and position < len(kids):
@@ -3117,7 +3125,7 @@ def link_incremental(
         linker.node_obj[node_id] = node
         if not node.attrs.get("unresolved"):
             linker.definitions[(node.kind, node.name)].append(node_id)
-            linker.definitions_ci[(node.kind, node.name.lower())].append(node_id)
+            linker.definitions_ci[(node.kind, vhdl_name(node.name))].append(node_id)
     for src, dst, data in prior_graph.edges(data=True):
         if data["kind"] is EdgeKind.DECLARES:
             linker.children[src].append(linker.node_obj[dst])

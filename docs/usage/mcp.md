@@ -159,7 +159,8 @@ Every list-returning tool paginates: responses carry
 `{total, offset, count, truncated, items}`, with `limit` clamped to 500.
 Confidence scores follow the project convention (1.0 resolved, 0.8 unique
 cross-file match, 0.6 ambiguous, 0.4 heuristic); VHDL names match
-case-insensitively everywhere.
+case-insensitively everywhere, except an extended identifier (`\N\`), which
+matches as written.
 
 | Tool | Arguments | Answers |
 |---|---|---|

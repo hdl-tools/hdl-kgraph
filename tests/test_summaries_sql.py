@@ -757,6 +757,13 @@ _FIXTURE_SETS = [
     ["sdc_generated_source/rdc.sv", "sdc_generated_source/scope.sdc"],
     ["sdc_generated_source/chain_gen.sv", "sdc_generated_source/chain_gen.sdc"],
     ["sdc_generated_source/chain_gen.sv", "sdc_generated_source/unindexed.sdc"],
+    # #436: VHDL extended identifiers, told apart by case only (nets, labels,
+    # ports, generate loops, black-box pins, clocks, a guard).
+    *(
+        [f"sdc_vhdl_extended/{n}.vhd", f"sdc_vhdl_extended/{n}.sdc"]
+        for n in ("two", "ext", "names", "box", "loop", "div", "ports")
+    ),
+    ["sdc_vhdl_extended/mixed.vhd", "sdc_vhdl_extended/mixed.sv"],
 ]
 
 

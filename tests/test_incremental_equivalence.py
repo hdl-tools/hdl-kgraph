@@ -22,7 +22,7 @@ import pytest
 
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.pipeline import default_db_path, run_build, run_update
-from hdl_kgraph.schema import EdgeKind
+from hdl_kgraph.schema import EdgeKind, NodeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 
 # Every equivalence/fuzz case runs under BOTH link paths — the default in-memory
@@ -7058,6 +7058,99 @@ def test_incremental_matches_full_nonansi_output_reg(
     assert _na_view(tmp_path) == ("output", ["top.u_child"])
     payload = json.loads(incremental[2] or "{}")
     assert [(s["signal_name"], s["reader_domain"]) for s in payload["cdc_suspects"]] == listed
+
+
+# -- #436: VHDL extended identifiers are case-sensitive ------------------------
+
+
+def _ext_signals(root: Path) -> list[str]:
+    return sorted(
+        d["qualified_name"]
+        for _n, d in _graph(root).nodes(data=True)
+        if d["kind"] is NodeKind.SIGNAL
+    )
+
+
+@pytest.mark.parametrize(
+    ("design", "edit", "signals", "waived"),
+    [
+        # The SDC file names U_X/\N_Ext\ and U_X/\n*: another line waives it.
+        ("ext", ("\\N_Ext\\", "\\n_ext\\"), ["rtl.\\n_ext\\", "rtl.plain"], ["\\n_ext\\"]),
+        ("ext", ("\\N_Ext\\", "n_ext"), ["rtl.n_ext", "rtl.plain"], []),
+        # The two signals of one architecture trade places.
+        ("two", ("\\N\\", "\\m\\"), ["rtl.\\m\\", "rtl.\\n\\"], []),
+        ("two", None, ["rtl.\\N\\", "rtl.\\n\\"], ["\\n\\"]),
+    ],
+    ids=["other-case", "to-basic", "rename", "swap"],
+)
+def test_incremental_matches_full_extended_identifiers(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    edit: tuple[str, str] | None,
+    signals: list[str],
+    waived: list[str],
+) -> None:
+    """#436: update == build (graph and clock summary, NetworkX == SQL) when a
+    signal's extended identifier changes case only."""
+    src = fixtures_dir / "sdc_vhdl_extended"
+    for name in (f"{design}.vhd", f"{design}.sdc"):
+        shutil.copy(src / name, tmp_path / name)
+    run_build(tmp_path)
+    before = _ext_signals(tmp_path)
+    vhd = tmp_path / f"{design}.vhd"
+    text = vhd.read_text()
+    if edit is None:
+        new = text.replace("\\N\\", "\\@\\").replace("\\n\\", "\\N\\").replace("\\@\\", "\\n\\")
+    else:
+        new = text.replace(*edit)
+    assert new != text
+    for content, expected in ((new, signals), (text, before)):
+        vhd.write_text(content)
+        _update(tmp_path)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        if content is new:
+            payload = json.loads(incremental[1] or "{}")
+            assert [s["signal_name"] for s in payload.get("cdc_suppressed", ())] == waived
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert _ext_signals(tmp_path) == expected
+
+
+def test_incremental_matches_full_extended_unit_and_port(tmp_path: Path) -> None:
+    r"""#436: an entity renamed from ``\Leaf\`` to ``\leaf\``, and its port
+    ``\P\`` to ``\p\``, in another file than the instance."""
+    leaf = "entity \\Leaf\\ is port (\\P\\ : in bit); end entity;\n"
+    (tmp_path / "leaf.vhd").write_text(leaf)
+    (tmp_path / "top.vhd").write_text(
+        "entity top is port (s : in bit); end entity;\narchitecture a of top is begin\n"
+        "  u : entity work.\\Leaf\\ port map (\\P\\ => s);\nend architecture;\n"
+    )
+    run_build(tmp_path)
+
+    def bound() -> list[str]:
+        graph = _graph(tmp_path)
+        return sorted(
+            {
+                v
+                for _u, v, d in graph.edges(data=True)
+                if d["kind"] in (EdgeKind.INSTANTIATES, EdgeKind.CONNECTS)
+            }
+        )
+
+    full = ["leaf.vhd::entity:\\Leaf\\", "leaf.vhd::port:\\Leaf\\.\\P\\"]
+    assert bound() == full
+    for text, expected in (
+        (leaf.replace("\\P\\", "\\p\\"), full[:1]),
+        (leaf.replace("\\Leaf\\", "\\leaf\\"), []),
+        (leaf, full),
+    ):
+        (tmp_path / "leaf.vhd").write_text(text)
+        _update(tmp_path)
+        incremental = _signature(_graph(tmp_path))
+        assert [v for v in bound() if v in full] == expected
+        run_build(tmp_path)
+        assert incremental == _signature(_graph(tmp_path))
 
 
 # -- #450: a port's redeclaration is part of the port -------------------------
