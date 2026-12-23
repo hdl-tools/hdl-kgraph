@@ -7240,6 +7240,95 @@ def test_incremental_matches_full_macro_body_define_change(tmp_path: Path) -> No
     assert _inline_instances(tmp_path) == [("u", False), ("v", False)]
 
 
+# -- #453: conditionals on an expression over macro names ------------------------------
+
+_EX_CFG = "module cfg(input logic a);\nendmodule\n"
+
+
+def _ex_project(root: Path) -> None:
+    """top.sv tests ``A`` and ``B`` in one expression, and guard.svh, which it
+    includes, ``G`` and ``H``; nothing defines them yet, and a_cfg.sv compiles
+    before it."""
+    (root / "a_cfg.sv").write_text(_EX_CFG)
+    (root / "sub.sv").write_text("module sub(input logic a);\nendmodule\n")
+    (root / "guard.svh").write_text("`ifndef (G || H)\n`define G\n  sub v (.a(a));\n`endif\n")
+    (root / "top.sv").write_text(
+        'module top(input logic a);\n`include "guard.svh"\n'
+        "`ifdef (A && B)\n  sub w (.a(a));\n`else\n  sub u (.a(a));\n`endif\nendmodule\n"
+    )
+
+
+def _ex_define(*names: str) -> Callable[[Path], None]:
+    def edit(p: Path) -> None:
+        (p / "a_cfg.sv").write_text("".join(f"`define {name}\n" for name in names) + _EX_CFG)
+
+    return edit
+
+
+def _ex_or(p: Path) -> None:
+    _replace(p, "top.sv", "A && B", "A || B")
+    _update(p)
+    _ex_define("A")(p)
+
+
+def _ex_unreadable(p: Path) -> None:
+    _replace(p, "top.sv", "(A && B)", "(A && )")
+
+
+_EX_V, _EX_W = ("v", False), ("w", False)
+_EX_OPEN = [("u", False), ("w", True)]
+
+
+@pytest.mark.parametrize(
+    ("before", "edit", "instances", "reason"),
+    [
+        # The second name starts and stops being defined, with the first one
+        # defined (it decides the branch) and not (`A && B` is false anyway).
+        (_ex_define("A"), _ex_define("A", "B"), [_EX_V, _EX_W], "`B now defined"),
+        (_ex_define("A", "B"), _ex_define("A"), [*_EX_OPEN, _EX_V], "`B no longer defined"),
+        (None, _ex_define("B"), [*_EX_OPEN, _EX_V], "`B now defined"),
+        (_ex_define("B"), _ex_define(), [*_EX_OPEN, _EX_V], "`B no longer defined"),
+        # `A || B` is true already.
+        (_ex_or, _ex_define("A", "B"), [_EX_V, _EX_W], "`B now defined"),
+        # The second name of the include guard.
+        (None, _ex_define("H"), _EX_OPEN, "`H now defined"),
+        (_ex_define("H"), _ex_define(), [*_EX_OPEN, _EX_V], "`H no longer defined"),
+        # Not readable: counts as false.
+        (None, _ex_unreadable, [*_EX_OPEN, _EX_V], "changed"),
+    ],
+    ids=[
+        "define-second",
+        "undefine-second",
+        "define-second-skipped",
+        "undefine-second-skipped",
+        "define-second-settled",
+        "define-guard-name",
+        "undefine-guard-name",
+        "unreadable",
+    ],
+)
+def test_incremental_matches_full_expression_conditionals(
+    tmp_path: Path,
+    before: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    instances: list[tuple[str, bool]],
+    reason: str,
+) -> None:
+    """#453: update == build when any name of an expression is set or unset in
+    an earlier file, also one the others decide without."""
+    _ex_project(tmp_path)
+    if before is not None:
+        before(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason is None
+    cfg = {} if reason == "changed" else {"a_cfg.sv": "changed"}
+    assert report.reparsed == {**cfg, "top.sv": reason}
+    _assert_incremental_matches_full(tmp_path, reason)
+    assert _inline_instances(tmp_path) == sorted(instances)
+
+
 # -- #408: both-branches text that does not parse falls back to select mode ------
 
 _FB_BODY = "  leaf u (.ca(ca), .cb(cb), .d(d), .q(q));\nendmodule\n"
@@ -7324,6 +7413,71 @@ def test_incremental_matches_full_select_fallback(
     instances, warnings = _fb_view(tmp_path)
     assert instances == ["top.u"]
     assert len(warnings) == warned
+
+
+def _fb_fix_error(p: Path) -> None:
+    # The only real error goes: the file falls back cleanly.
+    _replace(p, "top.sv", "  assign = ;\n", "  wire w = a;\n")
+
+
+def _fb_other_error(p: Path) -> None:
+    # A macro only the skipped branch defines: a new error in the selected
+    # branches, and as many as before, so the both-branches text stays.
+    _replace(p, "top.sv", "  assign q = d;\n", "`define AND &\n")
+    _replace(p, "top.sv", "  assign = ;\n", "  wire w = a `AND a;\n  assign = ;\n")
+
+
+def _fb_no_stub(p: Path) -> None:
+    # No conditional left: no fallback to try, the real error stays.
+    _replace(p, "top.sv", _FB_STUB, _FB_BODY)
+
+
+def _fb_leaf_only(p: Path) -> None:
+    # The clean unit's errors and warnings are carried forward.
+    _replace(p, "leaf.sv", "q <= a_q;", "q <= ~a_q;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "errors", "instances", "warned"),
+    [
+        (_fb_fix_error, 0, ["top.u"], ["; pass the compile's defines"]),
+        (_fb_other_error, 2, [], ["parse no better (2 error(s) there)"]),
+        (_fb_no_stub, 1, ["top.u"], []),
+        (_fb_leaf_only, 1, ["top.u"], ["; 1 error(s) remain: top.sv:13: "]),
+    ],
+    ids=["fix-error", "other-error", "no-stub", "other-file"],
+)
+def test_incremental_matches_full_partial_fallback(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    errors: int,
+    instances: list[str],
+    warned: list[str],
+) -> None:
+    """#441: update == build (graph, file warnings and errors, clock summary)
+    when a file that fell back with a real error left is edited."""
+    shutil.copy(fixtures_dir / "preproc_fallback" / "leaf.sv", tmp_path / "leaf.sv")
+    shutil.copy(fixtures_dir / "preproc_fallback" / "broken.sv", tmp_path / "top.sv")
+
+    def view() -> tuple[object, ...]:
+        _g, files, _m = SqliteStore(default_db_path(tmp_path)).load()
+        found = sorted((f.path, f.parse_error_count, f.parse_errors) for f in files)
+        return _signature(_graph(tmp_path)), _fb_view(tmp_path), found, _clock_summary(tmp_path)
+
+    assert run_build(tmp_path).parse_error_count == 1
+    assert _fb_view(tmp_path)[0] == ["top.u"]
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = view()
+    report = run_build(tmp_path)
+    assert incremental == view()
+    assert report.parse_error_count == errors
+    found, warnings = _fb_view(tmp_path)
+    assert found == instances
+    fallback = [w for w in warnings if w.startswith("top.sv: both-branches text")]
+    assert len(fallback) == len(warned)
+    assert all(part in w for part, w in zip(warned, fallback, strict=True))
 
 
 @pytest.mark.parametrize(

@@ -92,6 +92,7 @@ from hdl_kgraph.incremental import (
     newly_resolvable_includes,
     shared_ref_srcs,
 )
+from hdl_kgraph.parser import reparse
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.parser.c import CParser, CppParser
 from hdl_kgraph.parser.filelist import (
@@ -577,31 +578,50 @@ def _select_fallback(
     found: DiscoveredFile, ir: FileIR, pp: PreprocessedFile, twin: Preprocessor
 ) -> tuple[FileIR, PreprocessedFile]:
     """Parse *found* with the branches a compile without defines selects, if
-    its both-branches text (*ir*, *pp*) does not parse and that text does (#408).
+    its both-branches text (*ir*, *pp*) does not parse and that text does
+    (#408), or parses better: with fewer errors, none of them new, and no
+    design unit or instance of shared code lost (#441, :mod:`.parser.reparse`).
 
     The unit is a file with its headers spliced in, the granularity the
     preprocessor and the parser work at. Only the parsed text changes: the
     unit's preprocessor record (*pp*: macro table events, includes, macro
     uses) stays the both-branches one the build applied, so later units, the
     stored replay log and ``update``'s dependency closure are unchanged. A
-    warning names the conditionals and the first error the fallback avoids.
+    warning names the conditionals and the first error the fallback avoids,
+    and the errors that remain; or it says why the fallback was rejected.
     """
     selected = twin.preprocess(found.path)
+    fallback: FileIR | None = None
     try:
         fallback = _parse_sv_task(found.relpath, selected.text, selected.line_map)
-    except Exception:  # noqa: BLE001 — keep the both-branches result
-        return ir, pp
-    if fallback.parse_error_count:
-        return ir, pp
+        rejected = reparse.rejection(fallback, selected.line_map, ir, pp.line_map)
+    except Exception as exc:  # noqa: BLE001 — keep the both-branches result
+        rejected = f"{type(exc).__name__}: {exc}"
+    count = ir.parse_error_count
+    if fallback is None or rejected:
+        first = f": {ir.parse_errors[0]}" if ir.parse_errors else ""
+        note = (
+            f"{found.relpath}: both-branches text does not parse ({count} error(s){first}); "
+            "kept it, as the branches a compile without defines selects parse no better "
+            f"({rejected})"
+        )
+        return ir, replace(pp, warnings=[*pp.warnings, note])
     conditionals = list(dict.fromkeys(pp.structural_conditionals or pp.ambiguous_conditionals))
     named = ", ".join(f"{d} at {f}:{line}" for f, line, d in conditionals[:3])
     if len(conditionals) > 3:
         named += f" and {len(conditionals) - 3} more"
-    count = ir.parse_error_count
-    first = f": {ir.parse_errors[0]}" if ir.parse_errors else ""
+    avoided = reparse.avoided_error(fallback, selected.line_map, ir, pp.line_map)
+    remaining = ""
+    if fallback.parse_error_count:
+        remaining = f"{fallback.parse_error_count} error(s) remain: {fallback.parse_errors[0]}; "
+        dropped = reparse.dropped_alternatives(fallback, ir)
+        if dropped:
+            remaining += f"dropped with the skipped branches: {dropped}; "
     note = (
-        f"{found.relpath}: both-branches text does not parse ({count} error(s){first}); "
+        f"{found.relpath}: both-branches text does not parse ({count} error(s)"
+        f"{f': {avoided}' if avoided else ''}); "
         f"parsed the branches a compile without defines selects instead ({named}); "
+        f"{remaining}"
         "pass the compile's defines (-D NAME or +define+NAME) to choose the branches"
     )
     return fallback, replace(
