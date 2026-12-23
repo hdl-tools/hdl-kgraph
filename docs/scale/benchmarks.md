@@ -3092,6 +3092,16 @@ Per task, median of 4 repetitions:
   defines), a register no such instance shares its name with, both give the
   same payload (455 / 280, 736 suppressed).
 
+  **An index in a path step is no glob class (#474).** Same build and
+  benchmark with the sky130 SDC, against the run of its base (6727a52, with
+  #429 and #478). That SDC names no object by an index and no instance of the
+  SoC has a name that holds one, so nothing changes: every table of both
+  databases (no defines and `-D SYNTHESIS`) but the build's own times
+  (`meta`) is identical to the base's: 463 / 288 · 295 / 196 suspects /
+  unsynchronized in 133 · 97 groups; `cdc_suppressed_count` 728 · 476;
+  `rdc_count` 15 · 15; clock-domains row 30 710 · 29 607 graph tokens (grep
+  22 160).
+
   **A hierarchical pin with logic behind it (#429).** Same build and
   benchmark, against the run of its base (b79e3bb, with #412, #413, #415,
   #416, #417, #418, #424, #436 and #437). The sky130 SDC names no pin of a
