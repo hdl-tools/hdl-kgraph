@@ -816,3 +816,13 @@ SIGNAL with a PORT's qualified name; the stored graph cannot tell a scalar
 dropped. A database with neither shape (every port typed in an ANSI header)
 updates incrementally as before. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put, so read-only commands still open an older database.
+
+### Directives in comments need no bump (#434)
+
+#434 makes the preprocessor ignore directives and macro names inside
+`/* */` comments, which changes what a file with commented-out directives
+parses to, and its stored `macro_deps`, not how anything is stored. A unit
+stored before would keep its old reading in `update` until it changes, but
+every released database is v10 or older and rebuilds once for v11 (#446,
+same release), which re-parses it. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put.
