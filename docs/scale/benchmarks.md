@@ -3331,6 +3331,18 @@ Per task, median of 4 repetitions:
   with 8 000 uses of a macro that holds an `` `ifdef `` / `` `else ``, takes
   0.4 s.
 
+  **A conditional on an expression is evaluated (#453).** Same build and
+  benchmark, "main" 7870707 with #446, #434, #432 and #433 (6066917), run
+  again here. None of the SoC's HDL files has a parenthesised condition, so
+  the preprocessor result of every file is identical to the base's, in both
+  modes, as is every table of the database but the build date and times in
+  `meta`, in all four runs (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`): the node, edge, suspect, group and `rdc_count` numbers,
+  the clock-domains row and the five signals are those given for #432 and
+  #433 above. Build times are the same within noise (9.3–13.8 s against
+  9.6–13.9 s); preprocessing the SoC and the test fixtures in both modes
+  takes 0.6 s of CPU on either.
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in

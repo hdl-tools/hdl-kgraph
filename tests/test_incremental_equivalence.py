@@ -7121,6 +7121,95 @@ def test_incremental_matches_full_macro_body_define_change(tmp_path: Path) -> No
     assert _inline_instances(tmp_path) == [("u", False), ("v", False)]
 
 
+# -- #453: conditionals on an expression over macro names ------------------------------
+
+_EX_CFG = "module cfg(input logic a);\nendmodule\n"
+
+
+def _ex_project(root: Path) -> None:
+    """top.sv tests ``A`` and ``B`` in one expression, and guard.svh, which it
+    includes, ``G`` and ``H``; nothing defines them yet, and a_cfg.sv compiles
+    before it."""
+    (root / "a_cfg.sv").write_text(_EX_CFG)
+    (root / "sub.sv").write_text("module sub(input logic a);\nendmodule\n")
+    (root / "guard.svh").write_text("`ifndef (G || H)\n`define G\n  sub v (.a(a));\n`endif\n")
+    (root / "top.sv").write_text(
+        'module top(input logic a);\n`include "guard.svh"\n'
+        "`ifdef (A && B)\n  sub w (.a(a));\n`else\n  sub u (.a(a));\n`endif\nendmodule\n"
+    )
+
+
+def _ex_define(*names: str) -> Callable[[Path], None]:
+    def edit(p: Path) -> None:
+        (p / "a_cfg.sv").write_text("".join(f"`define {name}\n" for name in names) + _EX_CFG)
+
+    return edit
+
+
+def _ex_or(p: Path) -> None:
+    _replace(p, "top.sv", "A && B", "A || B")
+    _update(p)
+    _ex_define("A")(p)
+
+
+def _ex_unreadable(p: Path) -> None:
+    _replace(p, "top.sv", "(A && B)", "(A && )")
+
+
+_EX_V, _EX_W = ("v", False), ("w", False)
+_EX_OPEN = [("u", False), ("w", True)]
+
+
+@pytest.mark.parametrize(
+    ("before", "edit", "instances", "reason"),
+    [
+        # The second name starts and stops being defined, with the first one
+        # defined (it decides the branch) and not (`A && B` is false anyway).
+        (_ex_define("A"), _ex_define("A", "B"), [_EX_V, _EX_W], "`B now defined"),
+        (_ex_define("A", "B"), _ex_define("A"), [*_EX_OPEN, _EX_V], "`B no longer defined"),
+        (None, _ex_define("B"), [*_EX_OPEN, _EX_V], "`B now defined"),
+        (_ex_define("B"), _ex_define(), [*_EX_OPEN, _EX_V], "`B no longer defined"),
+        # `A || B` is true already.
+        (_ex_or, _ex_define("A", "B"), [_EX_V, _EX_W], "`B now defined"),
+        # The second name of the include guard.
+        (None, _ex_define("H"), _EX_OPEN, "`H now defined"),
+        (_ex_define("H"), _ex_define(), [*_EX_OPEN, _EX_V], "`H no longer defined"),
+        # Not readable: counts as false.
+        (None, _ex_unreadable, [*_EX_OPEN, _EX_V], "changed"),
+    ],
+    ids=[
+        "define-second",
+        "undefine-second",
+        "define-second-skipped",
+        "undefine-second-skipped",
+        "define-second-settled",
+        "define-guard-name",
+        "undefine-guard-name",
+        "unreadable",
+    ],
+)
+def test_incremental_matches_full_expression_conditionals(
+    tmp_path: Path,
+    before: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    instances: list[tuple[str, bool]],
+    reason: str,
+) -> None:
+    """#453: update == build when any name of an expression is set or unset in
+    an earlier file, also one the others decide without."""
+    _ex_project(tmp_path)
+    if before is not None:
+        before(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason is None
+    cfg = {} if reason == "changed" else {"a_cfg.sv": "changed"}
+    assert report.reparsed == {**cfg, "top.sv": reason}
+    _assert_incremental_matches_full(tmp_path, reason)
+    assert _inline_instances(tmp_path) == sorted(instances)
+
+
 # -- #408: both-branches text that does not parse falls back to select mode ------
 
 _FB_BODY = "  leaf u (.ca(ca), .cb(cb), .d(d), .q(q));\nendmodule\n"
