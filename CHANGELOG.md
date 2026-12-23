@@ -106,6 +106,22 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A skipped branch that opens or closes a design unit through a macro warns
+  (#442).** With no defines, a branch a compile skips gets a warning when it
+  opens or closes a design unit it does not close or open (#408), but the scan
+  read the source text of its lines. `` `END_STUB `` for `endmodule` got no
+  warning, and `` `CLOSE(module, top) `` for `endmodule : top` one that said
+  the branch *opens* a module. The scan now reads the text the macro uses
+  stand for: with arguments, through nested macros and token pasting, from a
+  header, a macro's own conditional (#433) or the command line, as each macro
+  is defined at the use. A macro that stands for a whole module is balanced,
+  and a keyword that a macro drops, or in a string or a comment, does not
+  count. The search for the conditionals that break a file (#440) starts from
+  such a branch too, so a file may keep an alternative it lost: with the stub
+  nested in another skipped branch, only the stub is resolved. Files whose
+  skipped branches use no such macro, and builds with defines, are unchanged.
+  No schema or IR change; the SoC's graph and warnings are identical.
+
 - **Only the conditionals that break a file fall back to their selected
   branch (#440).** With no defines, a file whose both-branches text does not
   parse was parsed with *every* conditional resolved to the branch a compile

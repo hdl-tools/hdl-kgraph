@@ -715,6 +715,22 @@ _FIXTURE_SETS = [
         "preproc_fallback/macro_value.sv",
     ],
     ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv", "preproc_fallback/guard_pair.sv"],
+    # #442: a skipped branch that closes the module through a macro: beside a
+    # real error, with arguments, inside another skipped branch, through a
+    # conditional in the macro's text and from a header; and a whole module.
+    *(
+        ["preproc_fallback/leaf.sv", "preproc_fallback/fast_leaf.sv"]
+        + [f"preproc_structural_macro/{name}" for name in names]
+        for names in (
+            ["stub.sv"],
+            ["broken.sv"],
+            ["args.sv"],
+            ["nested.sv"],
+            ["body.sv"],
+            ["header.sv", "stub_macros.svh"],
+            ["balanced.sv"],
+        )
+    ),
     # #447: non-ANSI `output reg` / `output logic` ports: a hierarchical
     # crossing through one, and a misdirected -from get_ports on one.
     [

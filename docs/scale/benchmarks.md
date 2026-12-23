@@ -3378,6 +3378,20 @@ Per task, median of 4 repetitions:
   the parse time is the same within noise (twelve runs each: 1.8–3.3 s
   against 1.8–3.4 s).
 
+  **The design-unit scan reads macro expansions (#442).** Same build and
+  benchmark, base 6dafc80 (main and #440), run again here. No skipped branch
+  of the SoC opens or closes a design unit, in its source or through a macro,
+  so no warning comes or goes: every table of the database but the build date
+  and times in `meta` is identical to the base's in all four runs (no SDC and
+  sky130 SDC; no defines and `-D SYNTHESIS`), warnings and the
+  `clock_domains` payload included; the counts are those given for #440
+  above. Preprocessing the SoC's 204 Verilog files in both-branches mode takes
+  as long as before (122 ms against 124 ms, best of seven), and so does a
+  skipped branch of 24 000 lines with a macro use each (761 ms against
+  757 ms). A line is expanded a second time only if its output holds
+  a design-unit keyword: 24 000 lines that each use a macro standing for a
+  whole module take 0.68 s instead of 0.35 s.
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in

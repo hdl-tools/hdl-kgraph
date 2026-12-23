@@ -132,8 +132,9 @@ _BLANK_RE = re.compile(r"(?:\s|/\*.*?(?:\*/|\Z))*", re.DOTALL)
 #: ``/* */`` comment, or a string literal continued with a backslash.
 _CODE, _COMMENT, _STRING = "", "/*", '"'
 _MACRO_USE_RE = re.compile(r"`(\w+)")
-#: A string literal (skipped) or a plain word, for :func:`_unit_words` (#408).
-_WORD_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"?|\\\S+|[A-Za-z_]\w*')
+#: A string literal (skipped), a plain word, or a macro use that stays in the
+#: text (which is no keyword), for :func:`_unit_words` (#408).
+_WORD_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"?|\\\S+|`?[A-Za-z_]\w*')
 #: Design-unit (and class) keywords: each opener -> its closer (#408).
 _UNIT_OPENERS = {
     "module": "endmodule",
@@ -147,6 +148,8 @@ _UNIT_OPENERS = {
     "config": "endconfig",
 }
 _UNIT_CLOSERS = {closer: opener for opener, closer in reversed(_UNIT_OPENERS.items())}
+#: Matches in every text that holds one of them (each closer ends in an opener).
+_UNIT_HINT_RE = re.compile(rf"(?:{'|'.join(_UNIT_OPENERS)})\b")
 _INCLUDE_ARG_RE = re.compile(r'"([^"]+)"|<([^>]+)>')
 
 DEFAULT_MAX_INCLUDE_DEPTH = 64
@@ -508,9 +511,9 @@ class Preprocessor:
                 self._emit_blanks(relpath, i + 1, 1)
             else:
                 origin = LineOrigin(file=relpath, line=i + 1, ambiguous=self._ambiguous())
-                if origin.ambiguous:
-                    self._count_units(raw, carried)
                 expanded = self._expand(raw, origin, stack=(), carried=carried)
+                if origin.ambiguous:
+                    self._count_units(expanded, [(raw, carried, ())])
                 for out_line in expanded.split("\n"):
                     self._out.append(out_line)
                     self._pp.line_map.append(origin)
@@ -559,8 +562,10 @@ class Preprocessor:
         width = len(raw)
         pos = 0  # *raw* is read up to here
         # The current code segment: its text as read and as expanded, its
-        # source column, and what it starts inside of.
+        # source column, and what it starts inside of. *parts* is the text as
+        # :meth:`_count_units` takes it.
         source = expanded = ""
+        parts: list[tuple[str, str, tuple[str, ...]]] = []
         column = 0
         inside = carried
         # The macros whose text is being read, innermost last: the name, and
@@ -584,6 +589,7 @@ class Preprocessor:
                     names = tuple(name for name, _ in reading)
                     state = _CODE if source else inside
                     expanded += self._expand(part, origin, stack=names, carried=state)
+                    parts.append((part, state, names))
                 source += part
                 pos = stop
 
@@ -593,7 +599,7 @@ class Preprocessor:
             if source.strip() and self._emitting():
                 ambiguous = self._ambiguous()
                 if ambiguous:
-                    self._count_units(source, inside)
+                    self._count_units(expanded, parts)
                 pieces.append((column, expanded, ambiguous))
 
         ahead = [(width - start, name) for start, name in reversed(words)]  # next word last
@@ -672,6 +678,7 @@ class Preprocessor:
                 continue
             pos, unread = end, len(raw) - end
             source = expanded = ""
+            parts = []
             in_macro = any(behind < unread for _, behind in reading)
             column = used_at if in_macro else width - unread
             inside = _CODE
@@ -739,13 +746,20 @@ class Preprocessor:
         self.macros.undef(name)
         self._pp.macro_events.append(MacroEvent(op="undef", name=name))
 
-    def _count_units(self, text: str, carried: str) -> None:
-        """Count design-unit keywords of a kept line a compile skips (#408).
+    def _count_units(
+        self, expanded: str, parts: Sequence[tuple[str, str, tuple[str, ...]]]
+    ) -> None:
+        """Count design-unit keywords of a kept line a compile skips (#408),
+        in the text its macro uses stand for (#442).
 
-        They go to the innermost frame on a branch normal evaluation skips:
-        that frame's branch holds the line whichever branches the frames
-        inside it pick."""
-        words = _unit_words(text, carried)
+        *expanded* is the line's output; *parts* is what it was expanded from:
+        each source text, what that starts inside of, and the macros whose text
+        it is part of. The keywords go to the innermost frame on a branch
+        normal evaluation skips: that frame's branch holds the line whichever
+        branches the frames inside it pick."""
+        words: list[str] = []
+        if _UNIT_HINT_RE.search(expanded):
+            words = _unit_words("".join(self._code_text(*part) for part in parts), parts[0][1])
         for frame in reversed(self._cond):
             if not frame.selected:
                 if not frame.kept:
@@ -1088,6 +1102,27 @@ class Preprocessor:
                 replacement = text[match.start() : pos]
             out.append(replacement)
         return "".join(out)
+
+    def _code_text(self, text: str, carried: str, stack: tuple[str, ...]) -> str:
+        """*text* with the macro uses in its code expanded, as :meth:`_expand`
+        does, but not those in a string literal: a quote in such a macro's text
+        would make code of the rest of the string (#442). Records nothing."""
+        if "`" not in text:
+            return text
+        out: list[str] = []
+        pos = 0
+        for start, name in _scan(text, carried).words:
+            macro = self._expandable(name, stack) if start >= pos else None
+            if macro is None:
+                continue
+            body, end, _ = _substitute(macro, text, start + 1 + len(name))
+            if body is None:
+                continue
+            if len(stack) < self.max_expansion_depth:
+                body = self._code_text(body, _CODE, (*stack, name))
+            out += (text[pos:start], body)
+            pos = end
+        return "".join(out) + text[pos:]
 
     def _expandable(self, name: str, stack: tuple[str, ...]) -> MacroDef | None:
         """The macro a use of *name* expands, inside the macros of *stack*."""

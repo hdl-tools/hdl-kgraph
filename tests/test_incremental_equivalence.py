@@ -7498,6 +7498,45 @@ def test_incremental_matches_full_macro_only_the_fallback_reads(
     assert incremental == (_signature(_graph(tmp_path)), _fb_view(tmp_path))
 
 
+# -- #442: a branch that closes its module through a macro ---------------------
+
+
+@pytest.mark.parametrize("empties", [True, False], ids=["to-empty", "to-endmodule"])
+@pytest.mark.parametrize("where", ["top.sv", "macros.svh", "a.sv"])
+def test_incremental_matches_full_structural_macro(
+    tmp_path: Path, fixtures_dir: Path, where: str, empties: bool
+) -> None:
+    """update == build (graph, file warnings, clock summary) when the macro at
+    the end of a skipped branch stops standing for ``endmodule``, or starts to:
+    one of the file itself, of a header, or of an earlier file."""
+    shutil.copy(fixtures_dir / "preproc_fallback" / "leaf.sv", tmp_path / "leaf.sv")
+    closes, empty = "`define END_STUB endmodule\n", "`define END_STUB\n"
+    head = {"top.sv": closes, "macros.svh": '`include "macros.svh"\n'}.get(where, "")
+    stub = (fixtures_dir / "preproc_structural_macro" / "stub.sv").read_text()
+    (tmp_path / "top.sv").write_text(stub.replace(closes, head))
+    if where != "top.sv":
+        (tmp_path / where).write_text(closes)
+    before, after = (closes, empty) if empties else (empty, closes)
+    if not empties:
+        _replace(tmp_path, where, closes, empty)
+    run_build(tmp_path)
+    assert len(_fb_view(tmp_path)[1]) == (2 if empties else 0)
+    _replace(tmp_path, where, before, after)
+    _update(tmp_path)
+    incremental = (_signature(_graph(tmp_path)), _fb_view(tmp_path), _clock_summary(tmp_path))
+    report = run_build(tmp_path)
+    instances, warnings = _fb_view(tmp_path)
+    assert incremental == (
+        _signature(_graph(tmp_path)),
+        (instances, warnings),
+        _clock_summary(tmp_path),
+    )
+    assert report.parse_error_count == 0
+    assert instances == ["top.u"]
+    assert len([w for w in warnings if "closes a design unit" in w]) == (not empties)
+    assert len(warnings) == (0 if empties else 2)
+
+
 # -- #447: a non-ANSI `output reg` port ---------------------------------------
 
 _NA = "nonansi_ports"
