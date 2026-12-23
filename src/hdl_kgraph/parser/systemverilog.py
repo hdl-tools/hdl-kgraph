@@ -474,7 +474,9 @@ class _Scope:
     kind: NodeKind | None = None
     port_index: int = 0
     param_index: int = 0
+    # what an ANSI port that gives neither takes over from the one before it
     last_port_direction: str = ""
+    last_port_type: str = ""
     # name -> PORT node, for non-ANSI direction back-fill
     ports: dict[str, Node] = field(default_factory=dict)
     # every PORT node, a name's repeated copies included (#444)
@@ -770,6 +772,15 @@ class _Walker(_WalkerBase[_Scope]):
         type_node = self._child(
             node, "net_port_header", "variable_port_header", "interface_port_header"
         )
+        type_text = self._text(type_node) if type_node is not None else ""
+        if direction_node is None and not type_text and self._child(node, ".") is None:
+            # `output reg [7:0] y, q`: a port with neither direction nor type
+            # has those of the previous one, but not its unpacked dimensions,
+            # which belong to the name (LRM 23.2.2.3, #482).
+            type_text = self.scope.last_port_type
+        else:
+            # A port with either, or a `.name(expr)` port, starts afresh.
+            self.scope.last_port_type = type_text
         unpacked = "".join(self._text(d) for d in self._children(node, "unpacked_dimension"))
         conditional = self._origin(node).ambiguous
         prior = self.scope.ports.get(name)
@@ -784,7 +795,7 @@ class _Walker(_WalkerBase[_Scope]):
             name,
             node,
             direction=direction or None,
-            type_text=self._text(type_node) if type_node is not None else None,
+            type_text=type_text or None,
             unpacked_dims=unpacked or None,
         )
         self.scope.port_decls[name] = [
@@ -792,7 +803,7 @@ class _Walker(_WalkerBase[_Scope]):
                 origin="header",
                 conditional=conditional,
                 direction=direction,
-                type_text=self._text(type_node) if type_node is not None else "",
+                type_text=type_text,
                 unpacked_dims=unpacked,
             )
         ]

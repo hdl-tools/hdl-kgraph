@@ -3424,6 +3424,23 @@ Per task, median of 4 repetitions:
   Preprocessing the SoC's Verilog files takes about 15 ms longer (115 ms
   against 100 ms, best of seven).
 
+  **An ANSI port that continues the one before it has its type (#482).** Same
+  build and benchmark, base 7bc6579 (with #435), run again here. Every ANSI
+  port of the SoC gives its own direction: of its 3 389 SystemVerilog/Verilog
+  ports only six have no type, all of them non-ANSI scalars (in `icg_stub.v`
+  and `tb_cpu_macro_check.v`). So no type changes, and every table of the
+  database but the build date, times and `port_declarations` in `meta` is
+  identical to the base's in all four runs (no SDC and sky130 SDC; no defines
+  and `-D SYNTHESIS`): 12 046 / 31 427 · 11 905 / 30 316 nodes / edges
+  without the SDC, 12 095 / 31 900 · 11 954 / 30 789 with it; 1 191 / 312 ·
+  771 / 212 suspects / unsynchronized without it, 463 / 288 · 295 / 196 with
+  it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84; `rdc_count` 15.
+  Clock-domains row 19 607 · 18 741 graph tokens without the SDC, 30 710 ·
+  29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are
+  listed in all four runs; `sw_rst_n` and `dft_scan_mode` are listed without
+  the SDC and suppressed with it, as on the base. The six ports cost a
+  database built at the base one rebuild on its first `update`.
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in
