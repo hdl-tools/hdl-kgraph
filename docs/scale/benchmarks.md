@@ -3080,6 +3080,26 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
   SDC and suppressed with it, as on main.
 
+  **The create_clock promotion reads a bound clock object by its chain
+  (#402).** Same build and benchmark, "main" a0c089d (#401 merged), run
+  again here. None of the SoC's clock objects is bound through an
+  instance chain (76 CONSTRAINS edges from clocks without the sky130 SDC,
+  118 with it, none with a `via`; the sky130 `create_clock`s are on
+  `get_ports clk_i` / `cpu_clk_i` / `tck_i`), so every object is read by
+  name as before: the CLOCKED_BY edges are identical to main's (220 · 217,
+  4 · 0 promoted to `sdc_create_clock` without the SDC, 5 · 0 with it),
+  and all four `clock_domains` payloads (no SDC and sky130 SDC; no
+  defines and `-D SYNTHESIS`) are byte-identical to main's (`cmp`):
+  1 191 / 312 · 771 / 212 suspects / unsynchronized without the SDC,
+  463 / 288 · 295 / 196 with it; groups 253 / 115 · 193 / 89 and
+  133 / 111 · 97 / 84; `cdc_suppressed_count` 728 · 476 with the SDC;
+  `rdc_count` 15 · 15 (34 suppressed with the SDC);
+  `unmatched_name_count` 3 · 3 with the SDC; clock-domains row 19 496 ·
+  18 649 graph tokens without the SDC, 30 563 · 29 501 with it (grep
+  22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all
+  four runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC
+  and suppressed with it, as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
