@@ -92,6 +92,26 @@ the major version, and schema changes ship with a migration.
   Black-box pins (#416) are unchanged. NetworkX and SQL agree; no schema
   or IR change.
 
+- **A conditional directive that shares a line with code or another
+  directive is read (#422).** The preprocessor read only one directive at
+  the start of a line and blanked the line, and passed every directive
+  after code through to the parser untouched. A whole
+  `` `ifdef A sub w (); `else sub u (); `endif `` on its own line lost both
+  branches and left the `` `ifdef `` open to the end of the file (with
+  `-D B` every later line, `endmodule` included, was dropped; the only sign
+  was `unterminated `ifdef at end of file`); after code, on a module header
+  line, every branch was kept at full confidence with any defines, so
+  `-D A` still had `u`. Each line holding a conditional after code, code
+  after a conditional, or several directives is now read as segments in
+  order (`` `ifdef `` / `` `ifndef `` / `` `elsif `` / `` `else `` /
+  `` `endif ``, plus `` `undef ``, `` `include `` and `` `define ``, which
+  takes the rest of the line), outside strings and comments. Kept code keeps
+  its source line and column; in both-branches mode a line mixing selected
+  and alternative code becomes one output line per run, so the selected
+  side stays at full confidence. Lines with no such conditional are
+  unchanged. Node ids of same-named alternatives on one line keep their
+  `@<line>` suffix; a third one's extra suffix (an output row) can change.
+
 - **A comment after a `` `define `` became part of the macro text (#409).**
   `` `define MODE `OTHER // note `` stored `// note` in the body, so every
   use swallowed the rest of its line: `localparam P = `MODE ;` lost its

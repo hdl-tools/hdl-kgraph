@@ -3184,6 +3184,23 @@ Per task, median of 4 repetitions:
   are listed in all four runs; `sw_rst_n` and `dft_scan_mode` are listed
   without the SDC and suppressed with it, as on main.
 
+  **A conditional that shares a line with code is read (#422).** Same
+  build and benchmark, "main" bbe90b6, run again here. The SoC writes
+  every `` `ifdef `` / `` `else `` / `` `endif `` (its `SYNTHESIS`
+  alternatives included) alone at the start of its line: none of its 204
+  HDL files has a line that takes the new segment reading, so the
+  preprocessor output is unchanged. All four `clock_domains` payloads (no
+  SDC and sky130 SDC; no defines and `-D SYNTHESIS`) are byte-identical to
+  main's (`cmp`), as are the node / edge counts (12 050 / 31 431 · 11 900 /
+  30 311 without the SDC, 12 099 / 31 904 · 11 949 / 30 784 with it):
+  1 191 / 312 · 771 / 212 suspects / unsynchronized without the SDC,
+  463 / 288 · 295 / 196 with it; groups 253 / 115 · 193 / 89 and
+  133 / 111 · 97 / 84; `rdc_count` 15 · 15. Clock-domains row 19 664 ·
+  18 741 graph tokens without the SDC, 30 767 · 29 607 with it (grep
+  22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four
+  runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
