@@ -73,6 +73,26 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **In discovery order, a header is parsed in its includer, not standalone
+  (#443).** With no filelist, files are compiled in sorted path order, and a
+  header that sorted before its includer was preprocessed and parsed alone
+  first. A guarded header (`` `ifndef BODY_SVH `define BODY_SVH … `endif ``)
+  then set its guard in the shared macro table, so its includer's
+  `` `include `` came out empty and its instances **disappeared with no
+  error or warning**: renaming `zbody.svh` to `body.svh` removed `top.u`. A
+  fragment header reported a parse error of its own (`ports.svh:2: missing
+  ;`, `stub.svh:2: syntax error near endmodule`). Now the build scans the
+  literal `` `include``s of the discovered SystemVerilog/Verilog files and
+  moves every file another one includes after the files nobody includes, so
+  it is spliced into its includer and skipped as `included`, whichever way
+  it sorts. A header nobody includes still parses standalone; one included
+  only from a branch the compile skips parses standalone after the rest.
+  Filelist order is unchanged: there a header listed first is the
+  simulator's own unit. `update` stores the moved files (`include_order`
+  meta key) and re-parses a file that moves and the files using its macros;
+  a database built before this change rebuilds once on its first `update`
+  with changes when any file moves. See
+  [build inputs](docs/usage/build-inputs.md#compile-order-and-headers).
 - **Both-branches text that does not parse falls back to the selected
   branches (#408).** With no defines, every branch of an `` `ifdef `` on an
   undefined name is kept; a stub branch that closes its module early

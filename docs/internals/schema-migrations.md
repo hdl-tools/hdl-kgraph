@@ -753,3 +753,15 @@ older IR blob lacks the attr, so an unnamed block reads as plain
 until the file is re-parsed (`update` re-parses what changed; one
 `build` refreshes the rest). `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
+
+### Discovery include order needs no bump (#443)
+
+#443 moves, in discovery order (no filelist), every file another
+discovered file `` `include``s after the files nobody includes, and records
+the moved files, in their new order, in a new `include_order` meta key (a
+JSON list; `[]` when nothing moved or with a filelist). No table, column or
+IR encoding changes. A database built before #443 has no key: its stored
+units were preprocessed in plain sorted order, so `update` with a file
+change does a full rebuild once when the current tree moves any file, and
+updates incrementally as before when it moves none. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.

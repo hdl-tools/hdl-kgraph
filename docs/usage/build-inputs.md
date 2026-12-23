@@ -58,6 +58,38 @@ accept. Files are compiled *in filelist order*, threading one macro table
 through all files the way simulators carry `+define+` and earlier-file
 defines forward.
 
+## Compile order and headers
+
+With a filelist, its order is the compile's: a file listed before the file
+that `` `include``s it is compiled as a unit of its own first, exactly as a
+simulator does (an include guard it sets then empties the later
+`` `include ``).
+
+Without a filelist (sources discovered under the root, or `sources` globs),
+files are compiled in sorted path order, and a header is parsed in its
+includer, not as a unit of its own (#443). Before pass 0, the build scans
+the literal `` `include "…" `` / `` `include <…> `` directives of the
+discovered SystemVerilog/Verilog files (outside comments and strings, in
+every branch of a conditional; `` `include `MACRO `` is not scanned) and
+resolves them with the same search as above. Every discovered file that
+another one includes (`.svh`, `.vh`, `.sv`, `.v` alike; not a C `.h`,
+which is parsed as C) is moved after the files nobody includes, keeping
+their sorted order. Its includer then splices it and the header is
+skipped as `included`. Before, a header that sorted before its includer
+(`body.svh` before `top.sv`, but not `zbody.svh`) was preprocessed alone
+first: a guarded header defined its guard, so its includer's
+`` `include `` came out empty and its instances disappeared with no
+warning, and a fragment header (a port list, a stub's `endmodule`)
+reported a parse error of its own.
+
+A header that no file includes still parses standalone where it sorts. A
+header included only from a branch the compile skips (with `-D`) is not
+spliced, and parses standalone after the other files. A header included
+from several files is spliced into the first one in compile order.
+`update` keeps the same order: it stores the moved files and re-parses a
+file that moves (an `` `include `` added, removed or renamed) and the files
+that use its macros.
+
 ## Both-branches mode
 
 When no defines are given at all, conditionals on undefined names emit

@@ -3229,6 +3229,20 @@ Per task, median of 4 repetitions:
   to 30 710 with it (grep 22 160). `ext_irq`, `timer_irq`, `soft_rst_q`,
   `sw_rst_n` and `dft_scan_mode` are listed as on main in all four runs.
 
+  **In discovery order, a header is parsed in its includer (#443).** Same
+  build and benchmark, "main" 7849283, run again here, no SDC. None of the
+  SoC's discovered files is the target of a literal `` `include ``: its
+  only two (`tools/verif/gls/*/tb_*_cpu_check.sv`) are
+  `` `include `PROBE_FILE ``, which the scan does not read. So nothing
+  moves (`include_order` is `[]`), and every stored summary of both runs
+  (no defines and `-D SYNTHESIS`) is byte-identical to main's, as are the
+  node / edge counts (12 040 / 31 421 · 11 900 / 30 311), the file
+  table (nothing skipped as `included`), 4 parse errors (the C file), 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized, groups 253 / 115 · 193 / 89, `rdc_count` 15 · 15, and
+  the clock-domains row (19 607 · 18 741 graph tokens, grep 22 160).
+  `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode`
+  are listed as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
