@@ -121,6 +121,20 @@ on a shared 4-core machine (compare the columns, not the exact seconds):
 against the budget includes the refresh, and then times a comment-only edit:
 1.2–1.6 s and 0.4–0.5 s in three runs.
 
+#### Real SoC: an update without WAL (#494)
+
+The same SoC without the SDC and without WAL (SQLite's `unix-dotfile` VFS), a
+comment edit of `rtl/npu/npu_weight_mem.sv`. The files are all `files` rows,
+skipped ones included; the time is one run on a loaded machine:
+
+| | nodes | edges | files | CDC suspects | `update` |
+|---|---|---|---|---|---|
+| `build` | 12,046 | 31,427 | 644 | 1,191 | – |
+| `update` before | 2,263 | 2,245 | 210 | **0** | 1.7 s |
+| `update` after (a full rebuild) | 12,046 | 31,427 | 644 | 1,191 | 19.5 s |
+
+With WAL the results and the path are the same before and after.
+
 ### Escape hatch if a larger design misses the target
 
 The full-rewrite save and whole-graph re-link are the first things to
