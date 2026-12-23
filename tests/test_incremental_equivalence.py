@@ -8579,3 +8579,73 @@ def test_incremental_matches_full_glob_flattened(
     run_build(tmp_path)
     assert incremental == _clock_summary(tmp_path)
     assert vias() == after
+
+
+# -- #415: a register name beside a same-named instance in a generate block --------------
+
+_SHADOW_BLOCK = "  if (1) begin : g\n    leaf s_reg (.ca(ca), .cb(cb), .d(e), .q(q));\n  end\n"
+_SHADOW_OWN = "  leaf s_reg (.ca(ca), .cb(cb), .d(e), .q(q));\n"
+
+
+@pytest.mark.parametrize(
+    ("design", "block", "own", "obj", "register", "instance"),
+    [
+        ("flop.sv", _SHADOW_BLOCK, _SHADOW_OWN, "[get_cells s_reg]", ["top.s"], ["top.s_reg"]),
+        ("flop.sv", _SHADOW_BLOCK, _SHADOW_OWN, "[get_pins s_reg/D]", ["top.s"], []),
+        (
+            "flop.vhd",
+            "  g : if true generate\n    s_reg : entity work.leaf"
+            " port map (ca => ca, cb => cb, d => e, q => q);\n  end generate;\n",
+            "  s_reg : entity work.leaf port map (ca => ca, cb => cb, d => e, q => q);\n",
+            "[get_cells s_reg]",
+            ["rtl.s"],
+            ["rtl.s_reg"],
+        ),
+        ("scopes.sv", _SHADOW_BLOCK, _SHADOW_OWN, "[get_cells u/s_reg]", ["mid.s"], ["mid.s_reg"]),
+        ("scopes.sv", _SHADOW_BLOCK, _SHADOW_OWN, "[get_cells u_s_reg]", ["mid.s"], ["mid.s_reg"]),
+    ],
+    ids=["cells", "pins", "vhdl", "path", "flattened"],
+)
+def test_incremental_matches_full_register_shadow(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    block: str,
+    own: str,
+    obj: str,
+    register: list[str],
+    instance: list[str],
+) -> None:
+    """#415: update == build (graph and clock summary) when an HDL edit moves
+    ``s_reg`` out of its generate block, where it wins over the register of
+    the flop ``s``, and back into it."""
+    src = fixtures_dir / "sdc_register_shadow"
+    shutil.copy(src / design, tmp_path / design)
+    line = f"set_false_path -to {obj}\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(targets: list[str]) -> None:
+        graph = _graph(tmp_path)
+        bound = sorted(
+            dst.rsplit(":", 1)[-1]
+            for _s, dst, d in graph.edges(data=True)
+            if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"]["line_span"][0] == 3
+        )
+        assert bound == targets
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert payload.get("cdc_suppressed_count", 0) == len(targets)
+        assert ("unmatched_names" in payload) is (not targets)
+
+    run_build(tmp_path)
+    check(register)
+    text = (src / design).read_text()
+    assert block in text
+    for edited, targets in ((text.replace(block, own), instance), (text, register)):
+        (tmp_path / design).write_text(edited)
+        report = _update_report(tmp_path)
+        if design.endswith(".sv"):  # VHDL is linked in full
+            _assert_took_incremental_link(report)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(targets)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))

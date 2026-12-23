@@ -106,6 +106,26 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An instance in a generate block no longer hides a flop's register name
+  (#415).** With a flop `s` in `top` and `if (1) begin : g leaf s_reg (...);
+  end`, `set_false_path -to [get_cells s_reg]` and `[get_pins s_reg/D]`
+  matched no net: any instance called `s_reg` won, though a plain name
+  cannot name `g.s_reg` (#401), so the flop could not be named at all. Now
+  only an instance the written name reaches wins: `s_reg` is `top`'s flop
+  unless `s_reg` is an instance of a module's own scope, `u/s_reg` is `u`'s
+  flop unless `u` itself holds an instance `s_reg` (one of an unrelated
+  module hid it too), and `g.s_reg` / `g/s_reg` stay the instance. The same
+  with a bit select beside an instance array (`{s_reg[0]}`), under a
+  flattened or indexed path (`u_x_y/s_reg`, `{u[1]/s_reg}`), and for
+  `set_case_analysis`, `create_clock` and a `create_generated_clock
+  -source`, in SV and VHDL. A glob path names both kinds (`{[uv]/s_reg}`:
+  `u`'s flop and `v`'s instance). **Two flattened spellings change:**
+  `v_s_reg`, where `v` holds an instance `s_reg`, waived the flop `v/s` and
+  now names the instance, as `v/s_reg` does (`g_s_reg` for `g.s_reg` matched
+  nothing); and one that reads as an instance and as another register
+  (`u_x/s_reg`, `u/x_s_reg`) now names neither, with the ambiguity warning.
+  No schema or IR change.
+
 - **An SDC glob that matches a real instance is still read as a flattened
   name (#418).** With `u_x/y_z` holding `n` and a real `u_x_y` that does
   not, `set_false_path -through [get_nets {u_x_*/n}]` matched no net and kept
