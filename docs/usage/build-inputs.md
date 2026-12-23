@@ -228,6 +228,31 @@ confidence, the alternative at 0.6. This keeps `` `ifndef `` include guards
 and default-`` `define `` fallbacks at full confidence while still seeing
 code hidden behind feature flags.
 
+A macro that is defined only in branches such a compile skips counts as
+undefined when it is tested later (#493), in the same file or a later one, as a
+name or in an expression:
+
+```systemverilog
+`ifdef FAST
+`define NO_BODY
+`endif
+`ifndef NO_BODY   // read at full confidence: without defines, NO_BODY is not set
+...
+`else             // kept at 0.6: a build with FAST reads this side
+...
+`endif
+```
+
+- A `` `define `` in code that such a compile reads settles the test, before
+  or after the skipped one: only the side it selects is kept.
+- Up to the end of the skipped branch that defines it, the macro is defined, so
+  an include guard in there works as usual. A guarded header that a skipped
+  branch includes first is read again where selected code includes it.
+- An `` `undef `` in a skipped branch works the same way round: a later
+  `` `ifdef `` selects its own side, and keeps the other at 0.6.
+- Only tests look at this. A *use* of a macro gets the text defined last,
+  whichever branch that is in.
+
 A conditional may [share a line with
 code](#directives-that-share-a-line-with-code) or with other directives
 (#422): `` module top(...); `ifdef A sub w (); `else sub u

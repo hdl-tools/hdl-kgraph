@@ -768,6 +768,24 @@ _FIXTURE_SETS = [
     ["ansi_port_branches/lint.sv"],
     ["ansi_port_branches/crossing.sv"],
     ["ansi_port_branches/forms.sv", "ansi_port_branches/debug_ports.svh"],
+    # #493: a macro that only a skipped `ifdef branch defines, tested in the
+    # same file (either side, a file guard, an expression, an `elsif chain, the
+    # text of a macro), in a later file and from a header; the control.
+    *(
+        [f"preproc_skipped_define/{name}" for name in names]
+        for names in (
+            ["plain.sv"],
+            ["a_cfg.sv", "b_top.sv"],
+            ["else_side.sv"],
+            ["wrong_side.sv"],
+            ["file_guard.sv"],
+            ["expression.sv"],
+            ["chain.sv"],
+            ["macro_text.sv"],
+            ["from_header.sv", "cfg.svh"],
+            ["selected.sv"],
+        )
+    ),
     # #443: headers that sort before their includer, spliced into it (a
     # guarded body, a port list, a stub branch's endmodule), and a late twin.
     ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],
