@@ -69,9 +69,9 @@ Without a filelist (sources discovered under the root, or `sources` globs),
 files are compiled in sorted path order, and a header is parsed in its
 includer, not as a unit of its own (#443). Before pass 0, the build scans
 the literal `` `include "…" `` / `` `include <…> `` directives of the
-discovered SystemVerilog/Verilog files (wherever they stand on a line, but
-outside comments, strings and the text of a `` `define ``; in every branch
-of a conditional; `` `include `MACRO `` is not scanned) and
+discovered SystemVerilog/Verilog files (wherever they stand on a line, also
+in the text of a `` `define ``, but outside comments and strings; in every
+branch of a conditional; `` `include `MACRO `` is not scanned) and
 resolves them with the same search as above. Every discovered file that
 another one includes (`.svh`, `.vh`, `.sv`, `.v` alike; not a C `.h`,
 which is parsed as C) is moved after the files nobody includes, keeping
@@ -111,8 +111,50 @@ where it stands and keeps its source line and column:
   text they are.
 
 A directive word behind `//`, in a `/* */` comment, in a string literal or in
-an escaped identifier (`` \a`undef ``) is not a directive. One that a macro
-use expands to is not read either.
+an escaped identifier (`` \a`undef ``) is not a directive.
+
+## Directives in the text of a macro
+
+A macro's text may hold directives, and they are read **where the macro is
+used**, as if its text stood there in place of the use (#433):
+
+```systemverilog
+`define PICK `ifdef A sub w (); `else sub u (); `endif
+module top;
+  `PICK      // -D A: w. -D B: u. No defines: u, and w at 0.6.
+endmodule
+```
+
+- **The macro table is the one at the use**, not at the `` `define ``: a
+  `` `define A `` between the two makes the use above take `w`, and `update`
+  re-parses the file with the use when an earlier file starts or stops
+  defining `A`. Names passed as arguments (`` `ifdef T `` with `T` a
+  parameter), macros used inside a branch, and macros that only reach a
+  conditional through another macro work the same.
+- **Everything reads from the line of the use**, also a text continued over
+  several lines with `\`.
+- **A conditional may be left open or closed by the text**: after
+  `` `define WHEN(T) `ifdef T ``, `` `WHEN(A) `` goes on into the source lines
+  up to their `` `else `` / `` `endif ``. One that is never closed gets the
+  usual `` unterminated `ifdef at end of file ``. A macro named in a branch
+  that is skipped is not expanded, so an `` `endif `` in it does not end the
+  skipping (Verilator, Icarus and slang agree); both-branches mode keeps the
+  branch, and does read it.
+- **`` `define `` and `` `undef `` act at the use.** The text of such a
+  `` `define `` ends at the end of its line: one of the macro's own lines, or
+  else the source line, so with `` `define SET `define X 1 `` the code behind
+  `` `SET `` on its line becomes part of `X`, as in Verilator and slang. Put
+  such a use on a line of its own.
+- **`` `include `` splices the file at the use**, searched from the
+  directory of the file with the use, and recorded as included by it.
+- **`` `undefineall ``** is not supported, here or in the source: it is left
+  to the parser and undefines nothing.
+- **Limits**: a macro is not expanded inside its own text, and at 64 nested
+  macros the text is left as it is, with a warning.
+
+A macro named in a comment or a string literal never has its directives
+read. One named behind `//` whose text has several lines is left there as
+written; before, all but the first of those lines came out as code.
 
 ## Directives in comments
 
@@ -150,7 +192,9 @@ so the selected `u` stays at full confidence next to the alternative `w`.
 Directive text inside a string or a comment is not read (see
 [Directives in comments](#directives-in-comments)). A `` `define `` takes the
 rest of its line as its macro text, so a `` `endif `` after it on the same
-line is part of the macro, not the end of the conditional.
+line is part of the macro, not the end of the conditional. A conditional in
+the text of a macro is evaluated at each use of the macro (see [Directives in
+the text of a macro](#directives-in-the-text-of-a-macro)).
 
 Keeping both branches can make text a compiler never sees (#408). A stub
 branch that closes its module early, two alternative module headers, or

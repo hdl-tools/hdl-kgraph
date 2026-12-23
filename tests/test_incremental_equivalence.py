@@ -6984,6 +6984,143 @@ def test_incremental_matches_full_midline_directives(
     assert _inline_instances(tmp_path) == sorted(instances)
 
 
+# -- #433: directives in the text of a macro ------------------------------------------
+
+_MB_CFG = "module cfg(input logic a);\nendmodule\n"
+_MB_PICK = "`define PICK `ifdef A sub w (.a(a)); `else sub u (.a(a)); `endif\n"
+
+
+def _mb_project(root: Path) -> None:
+    """top.sv uses two macros of an earlier file: PICK, the only reader of
+    ``A``, and BODY, which includes body.svh."""
+    (root / "a_cfg.sv").write_text(_MB_CFG)
+    (root / "b_macros.sv").write_text(
+        f'{_MB_PICK}`define BODY `include "body.svh"\nmodule macros;\nendmodule\n'
+    )
+    (root / "body.svh").write_text("  sub v (.a(a));\n")
+    (root / "sub.sv").write_text("module sub(input logic a);\nendmodule\n")
+    (root / "top.sv").write_text("module top(input logic a);\n  `PICK\n  `BODY\nendmodule\n")
+
+
+def _mb_define(p: Path) -> None:
+    _replace(p, "a_cfg.sv", "module cfg", "`define A\nmodule cfg")
+
+
+def _mb_define_back(p: Path) -> None:
+    _mb_define(p)
+    _update(p)
+    (p / "a_cfg.sv").write_text(_MB_CFG)
+
+
+def _mb_define_in_macro(p: Path) -> None:
+    _replace(p, "a_cfg.sv", "module cfg", "`define ON `define A\n`ON\nmodule cfg")
+
+
+def _mb_edit_macro(p: Path) -> None:
+    _replace(p, "b_macros.sv", "`ifdef A", "`ifndef A")
+
+
+def _mb_drop_conditional(p: Path) -> None:
+    _replace(p, "b_macros.sv", _MB_PICK, "`define PICK sub u (.a(a));\n")
+
+
+def _mb_edit_header(p: Path) -> None:
+    (p / "body.svh").write_text("  sub v2 (.a(a));\n")
+
+
+def _mb_header_reads(p: Path) -> None:
+    """The header, reached only through BODY, starts to test ``A`` too."""
+    (p / "body.svh").write_text("`ifndef A\n  sub v (.a(a));\n`endif\n")
+    _update(p)
+    _mb_define(p)
+
+
+def _mb_drop_use(p: Path) -> None:
+    _replace(p, "top.sv", "  `BODY\n", "")
+    (p / "body.svh").write_text("`define HDR_ONLY\n")
+
+
+_MB_ALT = [("u", False), ("w", True)]
+
+
+@pytest.mark.parametrize(
+    ("edit", "instances", "reparsed"),
+    [
+        (
+            _mb_define,
+            [("v", False), ("w", False)],
+            {"a_cfg.sv": "changed", "top.sv": "`A now defined"},
+        ),
+        (
+            _mb_define_back,
+            [("v", False), *_MB_ALT],
+            {"a_cfg.sv": "changed", "top.sv": "`A no longer defined"},
+        ),
+        (
+            _mb_define_in_macro,
+            [("v", False), ("w", False)],
+            {"a_cfg.sv": "changed", "top.sv": "`A now defined"},
+        ),
+        (
+            _mb_edit_macro,
+            [("u", True), ("v", False), ("w", False)],
+            {"b_macros.sv": "changed", "top.sv": "uses `PICK"},
+        ),
+        (
+            _mb_drop_conditional,
+            [("u", False), ("v", False)],
+            {"b_macros.sv": "changed", "top.sv": "uses `PICK"},
+        ),
+        (_mb_edit_header, [("v2", False), *_MB_ALT], None),
+        (_mb_header_reads, [("w", False)], None),
+        (_mb_drop_use, _MB_ALT, None),
+    ],
+    ids=[
+        "define",
+        "define-back",
+        "define-in-a-macro",
+        "edit-macro",
+        "drop-conditional",
+        "edit-header",
+        "header-reads",
+        "drop-use",
+    ],
+)
+def test_incremental_matches_full_macro_body_directives(
+    tmp_path: Path,
+    edit: Callable[[Path], None],
+    instances: list[tuple[str, bool]],
+    reparsed: dict[str, str] | None,
+) -> None:
+    """#433: update == build when a name that only a macro's text tests is
+    set, the macro changes, or the header its text includes does; the files
+    that depend on it are re-parsed (*reparsed*: exactly these)."""
+    _mb_project(tmp_path)
+    run_build(tmp_path)
+    assert _inline_instances(tmp_path) == [("u", False), ("v", False), ("w", True)]
+    edit(tmp_path)
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason is None
+    if reparsed is None:
+        assert "top.sv" in report.reparsed
+    else:
+        assert report.reparsed == reparsed
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    assert _inline_instances(tmp_path) == sorted(instances)
+
+
+def test_incremental_matches_full_macro_body_define_change(tmp_path: Path) -> None:
+    """#433: a -D change on a name only a macro's text tests."""
+    _mb_project(tmp_path)
+    run_build(tmp_path, options=BuildOptions(defines={"A": ""}))
+    assert _inline_instances(tmp_path) == [("v", False), ("w", False)]
+    run_update(tmp_path, options=BuildOptions(defines={"B": ""}, bounded_link=_BOUNDED_LINK))
+    incremental = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=BuildOptions(defines={"B": ""}))
+    assert incremental == _signature(_graph(tmp_path))
+    assert _inline_instances(tmp_path) == [("u", False), ("v", False)]
+
+
 # -- #408: both-branches text that does not parse falls back to select mode ------
 
 _FB_BODY = "  leaf u (.ca(ca), .cb(cb), .d(d), .q(q));\nendmodule\n"
