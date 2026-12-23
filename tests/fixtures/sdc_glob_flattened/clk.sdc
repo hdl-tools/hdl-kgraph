@@ -1,0 +1,5 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+create_clock -name z -period 3 [get_nets {v_*/div}]
+create_generated_clock -name g -divide_by 1 -source [get_nets {v_*/div}] [get_nets {u_x_*/div}]
+set_case_analysis 0 [get_nets {v_1*/div}]

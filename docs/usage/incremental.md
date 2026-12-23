@@ -66,8 +66,14 @@ A change to the effective build inputs (defines, incdirs, filelists,
 library map) falls back to a full rebuild automatically, as does a database
 written by an older schema version — there is no in-place migration,
 because rebuild *is* the migration.
-So does, once, a database from before non-ANSI ports kept their type
-(#450), if it has a port without one.
+So does, once, a database from before every port kept its type, if it has a
+SystemVerilog/Verilog port without one: non-ANSI ports (#450), and ANSI ports
+that continue the one before them, as `q` in `output reg [7:0] y, q` (#482).
+The same goes for one from before such a port continued no port of another
+`` `ifdef `` branch (#488), if it has a port that gives no direction in its
+header.
+So does one from before VHDL extended identifiers kept their case (#436), if
+it holds one.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save
@@ -148,10 +154,19 @@ you edited:
   (checked when the reference is re-resolved) and a clocked process drives
   `a_q` (checked by the analysis). Turning `a_q` into a flop, renaming it or
   adding an instance `a_q_reg` in an HDL file flips the waiver, and the
-  object's `set_false_path` entry, on the next `update`. Since #328 the
-  same holds for a Design Compiler bit (`a_q_reg_3_`: turning `a_q` into a
-  vector or a scalar), a glob stem, and `w_reg[0]` beside an instance
-  `w_reg` (making `w_reg` an instance array, or no longer one).
+  object's `set_false_path` entry, on the next `update`; so does moving that
+  instance into a generate block, where it no longer has the plain name
+  (#415), or out of it. A Quartus path `m:leaf:s_reg` is read again when an
+  instance `s_reg` of the unit `leaf` comes or goes under `m` (#478).
+  Since #328 the same holds for a Design Compiler bit (`a_q_reg_3_`: turning
+  `a_q` into a vector or a scalar), a glob stem, and `w_reg[0]` beside an
+  instance `w_reg` (making `w_reg` an instance array, or no longer one). Since
+  #437 it holds for a glob path with a lower-case pin (`{u*/s_reg/d}`:
+  renaming the port `d` of the instance it names leaves the registers it
+  matches).
+  A net folded into its instance's name (`m_u_a_q`, #417) is read again
+  too: a real net or instance of that name takes it over, and a second
+  reading that holds the net makes it ambiguous.
 - **Port directions of joint false paths (#342).** Whether a
   `get_ports` object of a false path with several options is a `-from`
   output port or a `-to` input port is read from the port's current

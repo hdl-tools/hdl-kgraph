@@ -1,0 +1,10 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+# #424: a step of each path names no instance; the last one is read by name.
+set_false_path -to [get_cells nosuch/q_reg]
+set_false_path -from [get_clocks a] -to [get_pins u1/nosuch/q_reg/D]
+set_false_path -through [get_nets nosuch/a_q]
+set_false_path -through [get_nets {nosuch*/a_*}]
+set_case_analysis 0 [get_nets nosuch/a_q]
+create_clock -name z -period 3 [get_pins nosuch/a_q_reg/Q]
+set_false_path -to [get_cells u1/q_reg]

@@ -43,6 +43,7 @@ from hdl_kgraph.graph.builder import (
     _Linker,
 )
 from hdl_kgraph.graph.provenance import EdgeKey, ProvenancePlan, node_unit, plan_provenance
+from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import NODE_COLUMNS, UNIT_COLUMN
@@ -291,7 +292,7 @@ def _splice_plan(
         linker.node_obj[node_id] = node
         if not known:
             linker.definitions[(node.kind, node.name)].append(node_id)
-            linker.definitions_ci[(node.kind, node.name.lower())].append(node_id)
+            linker.definitions_ci[(node.kind, vhdl_name(node.name))].append(node_id)
     for ir in file_irs:
         if ir.path not in dirty_files:
             continue
@@ -301,7 +302,7 @@ def _splice_plan(
             builder._add_node(linker.graph, node)
             linker.node_obj[node.id] = node
             linker.definitions[(node.kind, node.name)].append(node.id)
-            linker.definitions_ci[(node.kind, node.name.lower())].append(node.id)
+            linker.definitions_ci[(node.kind, vhdl_name(node.name))].append(node.id)
     for (src, dst, kind), (unit, edge) in plan.edges.items():
         linker._ensure_endpoint(src, kind, dst, unit)
         linker._ensure_endpoint(dst, kind, src, unit)
@@ -626,13 +627,15 @@ class _LazyDefs:
         if key in self._cache:
             return self._cache[key]
         kind, name = key
-        col = "lower(name)" if self._ci else "name"
+        where = "lower(name) = lower(?)" if self._ci else "name = ?"
         rows = self._conn.execute(
-            f"SELECT id, file, attrs, unit FROM nodes WHERE kind = ? AND {col} = ?",
+            f"SELECT id, name, file, attrs, unit FROM nodes WHERE kind = ? AND {where}",
             (kind.value, name),
         )
         ids: list[str] = []
-        for nid, file, attrs, unit in rows:
+        for nid, stored, file, attrs, unit in rows:
+            if self._ci and "\\" in stored and vhdl_name(stored) != name:
+                continue  # a VHDL extended name in another case (#436)
             if _owned(unit, file, self._dirty):
                 continue
             if json.loads(attrs).get("unresolved"):
@@ -655,15 +658,14 @@ class _LazyDefs:
         if base is None:
             base = defaultdict(list)
             placeholders = ", ".join("?" for _ in kinds)
-            col = "lower(name)" if self._ci else "name"
             for nid, kind, name, file, attrs, unit in self._conn.execute(
-                f"SELECT id, kind, {col}, file, attrs, unit FROM nodes "
+                "SELECT id, kind, name, file, attrs, unit FROM nodes "
                 f"WHERE kind IN ({placeholders})",
                 tuple(k.value for k in kinds),
             ):
                 if _owned(unit, file, self._dirty) or json.loads(attrs).get("unresolved"):
                     continue
-                base[(NodeKind(kind), name)].append(nid)
+                base[(NodeKind(kind), vhdl_name(name) if self._ci else name)].append(nid)
             self._kind_cache[cache_key] = base
         merged: dict[tuple[NodeKind, str], list[str]] = {k: list(v) for k, v in base.items()}
         for key, ids in self._overlay.items():

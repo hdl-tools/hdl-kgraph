@@ -21,8 +21,9 @@ from typing import Any
 import pytest
 
 from hdl_kgraph.config import BuildOptions
-from hdl_kgraph.pipeline import default_db_path, run_build, run_update
-from hdl_kgraph.schema import EdgeKind
+from hdl_kgraph.parser.systemverilog import SystemVerilogParser
+from hdl_kgraph.pipeline import PORT_DECLS_META, default_db_path, run_build, run_update
+from hdl_kgraph.schema import EdgeKind, NodeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 
 # Every equivalence/fuzz case runs under BOTH link paths — the default in-memory
@@ -6199,6 +6200,125 @@ def test_incremental_matches_full_plain_generate_loop(
     assert [(r["name"], r.get("indexed")) for r in payload.get("unmatched_names", [])] == said
 
 
+_BOX_TOP = "bbcell u_bb (.A(a), .Y(y));"
+_BOX_IN_G = f"if (1) begin : g\n    {_BOX_TOP}\n  end"
+
+
+@pytest.mark.parametrize(
+    ("design", "obj", "old", "new", "waived", "listed", "said"),
+    [
+        ("plain.sv", "u_bb/A", _BOX_TOP, _BOX_IN_G, [], ["a"], ["u_bb/A"]),
+        ("plain.sv", "g/u_bb/A", _BOX_TOP, _BOX_IN_G, ["a"], [], []),
+        ("gen.sv", "u_bb/A", _BOX_IN_G, _BOX_TOP, ["a"], [], []),
+        ("gen.sv", "g/u_bb/A", _BOX_IN_G, _BOX_TOP, [], ["a"], ["g/u_bb/A"]),
+        # A loop's own net becomes the module's.
+        ("loop.sv", "{h[0].u_in/A}", "    logic n;\n", "", ["n"], ["a", "b"], []),
+        # Another copy is bound to the net the object names.
+        ("both.sv", "g.u_bb/A", ".A(b)", ".A(a)", ["a"], ["b"], []),
+        (
+            "both.sv",
+            "g.u_bb/A",
+            "module top",
+            "module other; endmodule\nmodule top",
+            ["b"],
+            ["a"],
+            [],
+        ),
+    ],
+    ids=["into-g", "into-g-named", "out-of-g", "out-of-g-named", "loop-net", "rebind", "unrelated"],
+)
+def test_incremental_matches_full_black_box_scope(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    obj: str,
+    old: str,
+    new: str,
+    waived: list[str],
+    listed: list[str],
+    said: list[str],
+) -> None:
+    """#416: update == build for a false path on a black-box pin when an edit
+    moves the cell into or out of a generate block, or its net."""
+    src = fixtures_dir / "sdc_black_box_scope"
+    shutil.copy(src / design, tmp_path / design)
+    sdc = (src / "clocks.sdc").read_text()
+    (tmp_path / "c.sdc").write_text(sdc + f"set_false_path -through [get_pins {obj}]\n")
+    run_build(tmp_path)
+    _replace(tmp_path, design, old, new)
+    if design == "loop.sv":
+        _replace(tmp_path, design, "  logic a, b;", "  logic a, b, n;")
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert sorted(e["signal_name"] for e in payload.get("cdc_suppressed", ())) == waived
+    names = [e["signal_name"] for e in payload["cdc_suspects"] if not e.get("declared_safe")]
+    assert sorted(names) == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #413: the -source objects of a generated clock ---------------------------
+
+
+_U = "gleaf u (.ca(ca), .cg(cg2), .d(d[1]), .q(q[1]));"
+
+
+@pytest.mark.parametrize(
+    ("design", "sdc", "edited", "old", "new", "listed", "said"),
+    [
+        # The SDC alone changes: the group moves to g's copy, or to none.
+        ("gdom.sv", "unsafe.sdc", "c.sdc", "u/div", "g.u/div", ["a_q@top.u"], []),
+        ("gdom.sv", "scope.sdc", "c.sdc", "g.u/div", "u/div", ["a_q@top.g.u@top.u"], []),
+        # The design alone changes: the block, the register or the instance
+        # the object names is renamed.
+        (
+            "gdom.sv",
+            "scope.sdc",
+            "gdom.sv",
+            "begin : g",
+            "begin : h",
+            ["a_q@top.h.u@top.u"],
+            ["g.u/div"],
+        ),
+        ("gen.sv", "register.sdc", "gen.sv", "div", "dv", ["a_q@top.p1@top.p2"], ["p1/div_reg/Q"]),
+        ("gen.sv", "register.sdc", "gen.sv", "gleaf p1", "gleaf p3", None, ["p1/div_reg/Q"]),
+        ("gdom.sv", "scope.sdc", "gdom.sv", _U, f"{_U} // touched", ["a_q@top.u"], []),
+    ],
+    ids=["sdc-to-g", "sdc-to-top", "block", "register", "instance", "unrelated"],
+)
+def test_incremental_matches_full_generated_source(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    sdc: str,
+    edited: str,
+    old: str,
+    new: str,
+    listed: list[str] | None,
+    said: list[str],
+) -> None:
+    """#413: update == build for a same-clock group whose -source object an
+    edit moves to another copy, or leaves with none."""
+    src = fixtures_dir / "sdc_generated_source"
+    shutil.copy(src / design, tmp_path / design)
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    f = tmp_path / edited
+    f.write_text(f.read_text().replace(old, new))
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    signature = _signature(_graph(tmp_path))
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert signature == _signature(_graph(tmp_path))
+    payload = json.loads(incremental or "{}")
+    ends = ["@".join([e["signal_name"], *e.get("instances", ())]) for e in payload["cdc_suspects"]]
+    assert sorted(ends) == (listed or ["a_q@top.p2@top.p3"])
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #402: the create_clock CLOCKED_BY promotion of a bound clock object ------
 
 
@@ -6592,6 +6712,54 @@ def test_incremental_matches_full_hier_pins(
     payload = json.loads(incremental or "{}")
     assert payload.get("cdc_suppressed", []) == []
     assert [(r["name"], r.get("flop")) for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #429: a hierarchical pin with logic before the flop ---------------------
+
+
+def _edit_pin_direct(p: Path) -> None:
+    # The flop reads the pin's port itself: the crossing is on d again.
+    _replace(p, "buf.sv", "  assign t = d;\n", "")
+    _replace(p, "buf.sv", "q <= t;", "q <= d;")
+
+
+def _edit_pin_buffered(p: Path) -> None:
+    _replace(p, "buf.sv", "  logic t;\n", "  logic t;\n  assign t = d;\n")
+    _replace(p, "buf.sv", "q <= d;", "q <= t;")
+
+
+def _edit_pin_feeds_out(p: Path) -> None:
+    # The flop moves out of u: the path leaves the instance, not covered.
+    _replace(p, "buf.sv", "  always_ff @(posedge cb) q <= t;", "  assign q = t;")
+    _replace(p, "buf.sv", ".q(q0));", ".q(y));\n  logic y;\n  always_ff @(posedge cb) q0 <= y;")
+
+
+@pytest.mark.parametrize("sdc", ["pathpins.sdc", "pathpins_joint.sdc"])
+def test_incremental_matches_full_pin_past_logic(
+    tmp_path: Path, fixtures_dir: Path, sdc: str
+) -> None:
+    """#429: update == build when the assign between ``u/d`` and the flop
+    turns into a direct read and back (waived throughout), and when the flop
+    moves out of ``u``, past ``u/q`` (listed)."""
+    src = fixtures_dir / "sdc_hier_pins"
+    shutil.copy(src / "buf.sv", tmp_path / "buf.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, net, waived in (
+        (_edit_unrelated, "t", True),
+        (_edit_pin_direct, "d", True),
+        (_edit_pin_buffered, "t", True),
+        (_edit_pin_feeds_out, "q", sdc == "pathpins_joint.sdc"),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        done = [e["signal_name"] for e in payload.get("cdc_suppressed", [])]
+        left = [e["signal_name"] for e in payload["cdc_suspects"]]
+        assert (done, left) == (([net], []) if waived else ([], [net]))
 
 
 # -- #423: SDC objects naming VHDL names in any case -------------------------
@@ -7606,6 +7774,99 @@ def test_incremental_matches_full_nonansi_output_reg(
     assert [(s["signal_name"], s["reader_domain"]) for s in payload["cdc_suspects"]] == listed
 
 
+# -- #436: VHDL extended identifiers are case-sensitive ------------------------
+
+
+def _ext_signals(root: Path) -> list[str]:
+    return sorted(
+        d["qualified_name"]
+        for _n, d in _graph(root).nodes(data=True)
+        if d["kind"] is NodeKind.SIGNAL
+    )
+
+
+@pytest.mark.parametrize(
+    ("design", "edit", "signals", "waived"),
+    [
+        # The SDC file names U_X/\N_Ext\ and U_X/\n*: another line waives it.
+        ("ext", ("\\N_Ext\\", "\\n_ext\\"), ["rtl.\\n_ext\\", "rtl.plain"], ["\\n_ext\\"]),
+        ("ext", ("\\N_Ext\\", "n_ext"), ["rtl.n_ext", "rtl.plain"], []),
+        # The two signals of one architecture trade places.
+        ("two", ("\\N\\", "\\m\\"), ["rtl.\\m\\", "rtl.\\n\\"], []),
+        ("two", None, ["rtl.\\N\\", "rtl.\\n\\"], ["\\n\\"]),
+    ],
+    ids=["other-case", "to-basic", "rename", "swap"],
+)
+def test_incremental_matches_full_extended_identifiers(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    edit: tuple[str, str] | None,
+    signals: list[str],
+    waived: list[str],
+) -> None:
+    """#436: update == build (graph and clock summary, NetworkX == SQL) when a
+    signal's extended identifier changes case only."""
+    src = fixtures_dir / "sdc_vhdl_extended"
+    for name in (f"{design}.vhd", f"{design}.sdc"):
+        shutil.copy(src / name, tmp_path / name)
+    run_build(tmp_path)
+    before = _ext_signals(tmp_path)
+    vhd = tmp_path / f"{design}.vhd"
+    text = vhd.read_text()
+    if edit is None:
+        new = text.replace("\\N\\", "\\@\\").replace("\\n\\", "\\N\\").replace("\\@\\", "\\n\\")
+    else:
+        new = text.replace(*edit)
+    assert new != text
+    for content, expected in ((new, signals), (text, before)):
+        vhd.write_text(content)
+        _update(tmp_path)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        if content is new:
+            payload = json.loads(incremental[1] or "{}")
+            assert [s["signal_name"] for s in payload.get("cdc_suppressed", ())] == waived
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert _ext_signals(tmp_path) == expected
+
+
+def test_incremental_matches_full_extended_unit_and_port(tmp_path: Path) -> None:
+    r"""#436: an entity renamed from ``\Leaf\`` to ``\leaf\``, and its port
+    ``\P\`` to ``\p\``, in another file than the instance."""
+    leaf = "entity \\Leaf\\ is port (\\P\\ : in bit); end entity;\n"
+    (tmp_path / "leaf.vhd").write_text(leaf)
+    (tmp_path / "top.vhd").write_text(
+        "entity top is port (s : in bit); end entity;\narchitecture a of top is begin\n"
+        "  u : entity work.\\Leaf\\ port map (\\P\\ => s);\nend architecture;\n"
+    )
+    run_build(tmp_path)
+
+    def bound() -> list[str]:
+        graph = _graph(tmp_path)
+        return sorted(
+            {
+                v
+                for _u, v, d in graph.edges(data=True)
+                if d["kind"] in (EdgeKind.INSTANTIATES, EdgeKind.CONNECTS)
+            }
+        )
+
+    full = ["leaf.vhd::entity:\\Leaf\\", "leaf.vhd::port:\\Leaf\\.\\P\\"]
+    assert bound() == full
+    for text, expected in (
+        (leaf.replace("\\P\\", "\\p\\"), full[:1]),
+        (leaf.replace("\\Leaf\\", "\\leaf\\"), []),
+        (leaf, full),
+    ):
+        (tmp_path / "leaf.vhd").write_text(text)
+        _update(tmp_path)
+        incremental = _signature(_graph(tmp_path))
+        assert [v for v in bound() if v in full] == expected
+        run_build(tmp_path)
+        assert incremental == _signature(_graph(tmp_path))
+
+
 # -- #450: a port's redeclaration is part of the port -------------------------
 
 
@@ -8279,3 +8540,707 @@ def test_v10_database_rebuilds_once_on_update(tmp_path: Path, fixtures_dir: Path
     assert report.full_rebuild_reason is not None
     _hp_add(root, "guarded_late.sv")
     assert run_update(root).full_rebuild_reason is None
+
+
+# -- #424: a path step that names no instance -----------------------------------
+
+
+def _ni_rename_u2(p: Path) -> None:
+    _replace(p, "d.sv", "leaf u2 (", "leaf nosuch (")
+
+
+def _ni_add_unit(p: Path) -> None:
+    # An instance nosuch of another module in a new file: d.sv is clean.
+    (p / "other.sv").write_text(
+        "module sub(input logic i);\nendmodule\nmodule other(input logic i);\n"
+        "  sub nosuch (.i(i));\nendmodule\n"
+    )
+
+
+def _ni_add_s_reg(p: Path) -> None:
+    _replace(p, "d.sv", "leaf u (", "leaf s_reg (")
+
+
+@pytest.mark.parametrize(
+    ("design", "obj", "add", "named", "waived"),
+    [
+        ("two.sv", "-to [get_cells nosuch/q_reg]", _ni_rename_u2, ["leaf.q", "top.q"], True),
+        ("two.sv", "-through [get_nets nosuch/a_q]", _ni_rename_u2, ["leaf.a_q"], True),
+        ("two.sv", "-through [get_nets nosuch/a_q]", _ni_add_unit, ["leaf.a_q"], False),
+        ("two.sv", "-through [get_nets {n*/a_q}]", _ni_rename_u2, ["leaf.a_q"], True),
+        ("noshadow.sv", "-to [get_cells g/s_reg/q_reg]", _ni_add_s_reg, ["leaf.q"], True),
+    ],
+    ids=["register", "net", "other-file", "glob", "scope"],
+)
+def test_incremental_matches_full_path_no_instance(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    obj: str,
+    add: Callable[[Path], None],
+    named: list[str],
+    waived: bool,
+) -> None:
+    """#424: update == build (graph and clock summary) when an edit adds the
+    instance a clean SDC file's path names, and when it goes again: the path
+    binds its net only while each of its steps names something."""
+    src = fixtures_dir / "sdc_path_no_instance"
+    shutil.copy(src / design, tmp_path / "d.sv")
+    text = (src / design).read_text()
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + f"set_false_path {obj}\n")
+
+    def check(targets: list[str], suppressed: bool) -> None:
+        graph = _graph(tmp_path)
+        bound = sorted(
+            dst.rsplit(":", 1)[-1]
+            for _s, dst, d in graph.edges(data=True)
+            if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"]["line_span"][0] == 3
+        )
+        assert bound == targets
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert bool(payload.get("cdc_suppressed_count")) is suppressed
+        assert ("unmatched_names" in payload) is not suppressed
+
+    def update(targets: list[str], suppressed: bool) -> None:
+        report = _update_report(tmp_path)
+        _assert_took_incremental_link(report)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(targets, suppressed)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+    run_build(tmp_path)
+    check([], False)
+    add(tmp_path)
+    update(named, waived)
+    (tmp_path / "d.sv").write_text(text)
+    (tmp_path / "other.sv").unlink(missing_ok=True)
+    update([], False)
+
+
+def test_incremental_matches_full_clock_on_no_instance(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#424: the same for the object of a ``create_clock``: it backs the clock
+    ``div`` (0.4 to 1.0) only while its path names instances."""
+    design = fixtures_dir / "sdc_clock_promotion" / "pair.sv"
+    shutil.copy(design, tmp_path / "d.sv")
+    (tmp_path / "c.sdc").write_text(
+        (fixtures_dir / "sdc_path_no_instance" / "clocks.sdc").read_text()
+        + "create_clock -name z -period 3 [get_nets {nosuch*/div}]\n"
+    )
+
+    def confidence() -> float:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        (div,) = [d for d in payload["domains"] if d["clock"] == "div"]
+        return float(div["min_confidence"])
+
+    run_build(tmp_path)
+    assert confidence() == 0.4
+    for old, new, expected in (("u", "nosuch", 1.0), ("nosuch", "u", 0.4)):
+        for i in range(2):
+            _replace(tmp_path, "d.sv", f"dleaf {old}{i} (", f"dleaf {new}{i} (")
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert confidence() == expected
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #418: a glob step that matches a real instance and reads as flattened names -------
+
+
+def _edit_glob_leaf_b_n(p: Path) -> None:
+    # u_x_y/z holds n too: the flattened u_x_y_z reads two ways.
+    _replace(p, "d.sv", "  logic m;\n", "  logic m, n;\n  assign n = m;\n")
+
+
+def _edit_glob_real_n(p: Path) -> None:
+    # The real u_x_y holds n itself: it decides.
+    _replace(p, "d.sv", "module mid_b (", "module mid_b (output logic n, ")
+
+
+def _edit_glob_rename_real(p: Path) -> None:
+    # No u_x_* instance is left; the flattened u_x_y_z still matches.
+    _replace(p, "d.sv", "mid_b u_x_y ", "mid_b u_w ")
+
+
+def _edit_glob_drop_flat(p: Path) -> None:
+    _replace(p, "d.sv", "leaf_a y_z ", "leaf_b y_z ")
+
+
+def _edit_glob_parse_vend(p: Path) -> None:
+    # The black box gets a definition: its pins are ports of a parsed unit.
+    (p / "vend.sv").write_text("module vend (input logic A, output logic Y);\nendmodule\n")
+
+
+def _edit_glob_real_box(p: Path) -> None:
+    # A real u_x_b whose pin A decides, in place of the flattened u_x_bb.
+    _replace(p, "d.sv", "  leaf_b u_x_y (", "  vend u_x_b (.A(d0), .Y());\n  leaf_b u_x_y (")
+
+
+@pytest.mark.parametrize(
+    ("design", "obj", "edit", "before", "after"),
+    [
+        ("leaf", "[get_nets {u_x_*/n}]", _edit_glob_leaf_b_n, ["u_x/y_z"], []),
+        ("leaf", "[get_nets {u_x_*/n}]", _edit_glob_real_n, ["u_x/y_z"], ["", ""]),
+        ("leaf", "[get_nets {u_x_*/n}]", _edit_glob_rename_real, ["u_x/y_z"], ["u_x/y_z"]),
+        ("leaf", "[get_pins {u_x_*/n_reg/Q}]", _edit_glob_drop_flat, ["u_x/y_z"], []),
+        ("leaf", "[get_nets {u_x_*/n}]", _edit_unrelated, ["u_x/y_z"], ["u_x/y_z"]),
+        ("box", "[get_pins {u_x_*/A}]", _edit_glob_parse_vend, [], ["u_x/bb"]),
+        ("box", "[get_pins {u_x_*/A}]", _edit_glob_real_box, [], []),
+    ],
+    ids=["second-holds", "real-holds", "real-gone", "none-holds", "unrelated", "parse", "real-box"],
+)
+def test_incremental_matches_full_glob_flattened(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    obj: str,
+    edit: Callable[[Path], None],
+    before: list[str],
+    after: list[str],
+) -> None:
+    """#418: update == build (nodes, edges, clock_domains) when an HDL edit
+    changes which reading of a glob holds the object."""
+    topic = "sdc_flattened_leaf" if design == "leaf" else "sdc_glob_flattened"
+    text = (fixtures_dir / topic / f"{design}.sv").read_text()
+    clocks = (fixtures_dir / topic / "clocks.sdc").read_text()
+    (tmp_path / "c.sdc").write_text(f"{clocks}set_false_path -through {obj}\n")
+
+    def vias() -> list[str]:
+        graph = _graph(tmp_path)
+        return sorted(
+            "/".join(graph.nodes[v]["name"] for v in data["attrs"].get("via") or ())
+            for _src, _dst, data in graph.edges(data=True)
+            if data["kind"] is EdgeKind.CONSTRAINS and data["attrs"]["line_span"][0] == 3
+        )
+
+    (tmp_path / "d.sv").write_text(text)
+    run_build(tmp_path)
+    assert vias() == before
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    assert vias() == after
+    _assert_incremental_matches_full(tmp_path, edit.__name__)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert vias() == after
+
+
+# -- #415: a register name beside a same-named instance in a generate block --------------
+
+_SHADOW_BLOCK = "  if (1) begin : g\n    leaf s_reg (.ca(ca), .cb(cb), .d(e), .q(q));\n  end\n"
+_SHADOW_OWN = "  leaf s_reg (.ca(ca), .cb(cb), .d(e), .q(q));\n"
+
+
+@pytest.mark.parametrize(
+    ("design", "block", "own", "obj", "register", "instance"),
+    [
+        ("flop.sv", _SHADOW_BLOCK, _SHADOW_OWN, "[get_cells s_reg]", ["top.s"], ["top.s_reg"]),
+        ("flop.sv", _SHADOW_BLOCK, _SHADOW_OWN, "[get_pins s_reg/D]", ["top.s"], []),
+        (
+            "flop.vhd",
+            "  g : if true generate\n    s_reg : entity work.leaf"
+            " port map (ca => ca, cb => cb, d => e, q => q);\n  end generate;\n",
+            "  s_reg : entity work.leaf port map (ca => ca, cb => cb, d => e, q => q);\n",
+            "[get_cells s_reg]",
+            ["rtl.s"],
+            ["rtl.s_reg"],
+        ),
+        ("scopes.sv", _SHADOW_BLOCK, _SHADOW_OWN, "[get_cells u/s_reg]", ["mid.s"], ["mid.s_reg"]),
+        ("scopes.sv", _SHADOW_BLOCK, _SHADOW_OWN, "[get_cells u_s_reg]", ["mid.s"], ["mid.s_reg"]),
+    ],
+    ids=["cells", "pins", "vhdl", "path", "flattened"],
+)
+def test_incremental_matches_full_register_shadow(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    block: str,
+    own: str,
+    obj: str,
+    register: list[str],
+    instance: list[str],
+) -> None:
+    """#415: update == build (graph and clock summary) when an HDL edit moves
+    ``s_reg`` out of its generate block, where it wins over the register of
+    the flop ``s``, and back into it."""
+    src = fixtures_dir / "sdc_register_shadow"
+    shutil.copy(src / design, tmp_path / design)
+    line = f"set_false_path -to {obj}\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(targets: list[str]) -> None:
+        graph = _graph(tmp_path)
+        bound = sorted(
+            dst.rsplit(":", 1)[-1]
+            for _s, dst, d in graph.edges(data=True)
+            if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"]["line_span"][0] == 3
+        )
+        assert bound == targets
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert payload.get("cdc_suppressed_count", 0) == len(targets)
+        assert ("unmatched_names" in payload) is (not targets)
+
+    run_build(tmp_path)
+    check(register)
+    text = (src / design).read_text()
+    assert block in text
+    for edited, targets in ((text.replace(block, own), instance), (text, register)):
+        (tmp_path / design).write_text(edited)
+        report = _update_report(tmp_path)
+        if design.endswith(".sv"):  # VHDL is linked in full
+            _assert_took_incremental_link(report)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(targets)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #412: a Quartus register path of one instance step ----------------------------------
+
+_ONE_LEVEL_P1 = "  cleaf p1 (.ca(ca), .cb(cb), .d(d[0]), .s(s[0]), .q(q[0]));\n"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "set_false_path -from [get_cells {p1:a_q_reg}]",
+        "set_false_path -to [get_pins {p1:q_reg:D}]",
+        "set_case_analysis 0 [get_pins {p1:sel_reg/Q}]",
+    ],
+)
+@pytest.mark.parametrize(
+    "edited",
+    [
+        _ONE_LEVEL_P1.replace(" p1 ", " p3 "),
+        "  if (1) begin : g\n" + _ONE_LEVEL_P1 + "  end\n",
+    ],
+    ids=["renamed", "in-a-generate-block"],
+)
+def test_incremental_matches_full_quartus_one_level(
+    tmp_path: Path, fixtures_dir: Path, line: str, edited: str
+) -> None:
+    """#412: update == build when an HDL edit takes away the instance ``p1``
+    that the one-step path ``p1:a_q_reg`` names (the object then matches no
+    net), and gives it back."""
+    text = (fixtures_dir / "sdc_register_output_pins" / "case.sv").read_text()
+    assert _ONE_LEVEL_P1 in text
+    (tmp_path / "case.sv").write_text(text)
+    clocks = (fixtures_dir / "sdc_quartus_one_level" / "case.sdc").read_text().split("set_")[0]
+    (tmp_path / "c.sdc").write_text(clocks + line + "\n")
+
+    def check(named: bool) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert ("unmatched_names" not in payload) is named
+        copies = [c for e in payload["cdc_suspects"] for c in e.get("instances", ())]
+        assert (copies == ["top.p2"]) is named
+
+    run_build(tmp_path)
+    check(True)
+    for source, named in ((text.replace(_ONE_LEVEL_P1, edited), False), (text, True)):
+        (tmp_path / "case.sv").write_text(source)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(named)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #478: Quartus's entity:instance name below a path --------------------------------------
+
+_ENTITY_S_REG = "  leaf s_reg (.ca(ca), .cb(cb), .d(d), .q(q[0]));\n"
+
+
+@pytest.mark.parametrize("obj", ["m:leaf:s_reg", "w:m:leaf:s_reg", "w_m/leaf:s_reg"])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (_ENTITY_S_REG, ""),
+        (_ENTITY_S_REG, _ENTITY_S_REG.replace("leaf", "other")),
+        ("  mid m (", "  bare m ("),
+    ],
+    ids=["removed", "another-unit", "path-above"],
+)
+def test_incremental_matches_full_quartus_entity(
+    tmp_path: Path, fixtures_dir: Path, obj: str, old: str, new: str
+) -> None:
+    """#478: update == build when an HDL edit takes away the instance
+    ``s_reg`` of the unit ``leaf`` under ``m`` (the path then names the
+    register of ``m/leaf``), and gives it back. Each module is in its own
+    file, so the edit is in another one than the register's."""
+    text = (fixtures_dir / "sdc_quartus_entity" / "deep.sv").read_text()
+    modules = ["module " + part for part in text.split("\nmodule ")[1:]]
+    mid = next(m for m in modules if m.startswith("module mid("))
+    modules.append(mid.replace("module mid(", "module bare(").replace(_ENTITY_S_REG, ""))
+    for n, module in enumerate(modules):
+        (tmp_path / f"m{n}.sv").write_text(module.rstrip() + "\n")
+    (at,) = [n for n, module in enumerate(modules) if old in module]
+    clocks = (fixtures_dir / "sdc_quartus_entity" / "deep.sdc").read_text().split("set_")[0]
+    (tmp_path / "c.sdc").write_text(f"{clocks}set_false_path -to [get_cells {{{obj}}}]\n")
+
+    def check(waived: bool) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert ("unmatched_names" not in payload) is waived
+        assert payload.get("cdc_suppressed_count", 0) == int(waived)
+
+    run_build(tmp_path)
+    check(False)
+    edited = modules[at].replace(old, new).rstrip() + "\n"
+    for source, waived in ((edited, True), (modules[at].rstrip() + "\n", False)):
+        (tmp_path / f"m{at}.sv").write_text(source)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(waived)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #437: a register pin in any case ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("design", "cell"),
+    [("sdc_register_pin_case/inp.sv", "u/q_reg"), ("sdc_vhdl_case/up.vhd", "u_x/y_z/q_reg")],
+    ids=["sv", "vhdl"],
+)
+def test_incremental_matches_full_register_pin_case(
+    tmp_path: Path, fixtures_dir: Path, design: str, cell: str
+) -> None:
+    """#437: update == build for an SDC edit from ``/D`` to ``/d`` and on to
+    a pin that names nothing."""
+    shutil.copy(fixtures_dir / design, tmp_path)
+    clocks = (
+        "create_clock -name a -period 5 [get_ports ca]\n"
+        "create_clock -name b -period 7 [get_ports cb]\n"
+    )
+    payloads = []
+    for n, (pin, waived) in enumerate((("D", 1), ("d", 1), ("Ena", 1), ("sclr", 0), ("d", 1))):
+        line = f"set_false_path -to [get_pins {cell}/{pin}]\n"
+        (tmp_path / "c.sdc").write_text(clocks + line)
+        if n:
+            _update_report(tmp_path)
+            incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        run_build(tmp_path)
+        full = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert not n or incremental == full
+        payloads.append(json.loads(full[1] or "{}"))
+        assert len(payloads[-1].get("cdc_suppressed", [])) == waived
+    assert payloads[0] == payloads[1] == payloads[2] == payloads[4]
+
+
+def test_incremental_matches_full_real_pin_beside_a_register(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#437: ``{u*/s_reg/d}`` names the port ``d`` of the instance u1/s_reg;
+    renaming that port in the HDL leaves the flop s of u2, and back."""
+    text = (fixtures_dir / "sdc_register_pin_case" / "real.sv").read_text()
+    renamed = text
+    for old, new in (
+        ("cb, d, output logic q);\n  always_ff", "cb, e, output logic q);\n  always_ff"),
+        ("q <= d;\nendmodule\nmodule one", "q <= e;\nendmodule\nmodule one"),
+        ("leaf s_reg (.cb(cb), .d(x)", "leaf s_reg (.cb(cb), .e(x)"),
+    ):
+        assert renamed.count(old) == 1
+        renamed = renamed.replace(old, new)
+    (tmp_path / "real.sv").write_text(text)
+    (tmp_path / "c.sdc").write_text(
+        "create_clock -name a -period 5 [get_ports ca]\n"
+        "create_clock -name b -period 7 [get_ports cb]\n"
+        "set_false_path -to [get_pins {u*/s_reg/d}]\n"
+    )
+
+    def named() -> set[str]:
+        return {
+            dst.split("::")[-1]
+            for _src, dst, data in _graph(tmp_path).edges(data=True)
+            if data["kind"] is EdgeKind.CONSTRAINS and data["attrs"].get("query") == "registers"
+        }
+
+    run_build(tmp_path)
+    assert named() == set()
+    for source, registers in ((renamed, {"signal:two.s"}), (text, set())):
+        (tmp_path / "real.sv").write_text(source)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert named() == registers
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #417: a net with its instance path folded into its name ------------------------------
+
+_FOLDED_REAL = "  logic m_u_a_q;\n  always_ff @(posedge ca) m_u_a_q <= d[0];\n"
+
+
+@pytest.mark.parametrize(
+    ("obj", "old", "new", "after", "hint"),
+    [
+        # A real net of that name: it wins.
+        ("m_u_a_q", "  mid m (", _FOLDED_REAL + "  mid m (", [("top.m_u_a_q", "")], None),
+        # A second reading, mid's own u_a_q: ambiguous.
+        ("m_u_a_q", "  leaf u (", "  logic u_a_q;\n  leaf u (", [], ["m/u/a_q", "m/u_a_q"]),
+        # Under the path m it is a real net, which wins.
+        ("m/u_a_q", "  leaf u (", "  logic u_a_q;\n  leaf u (", [("mid.u_a_q", "")], None),
+        # An instance of that name.
+        ("m_u_a_q", "  mid m (", "  leaf m_u_a_q ();\n  mid m (", [], None),
+        # The only reading goes.
+        ("m_u_a_q", "  leaf u (", "  leaf w (", [], None),
+    ],
+    ids=["real-net", "second-reading", "real-under-path", "real-instance", "reading-gone"],
+)
+def test_incremental_matches_full_folded_net(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    obj: str,
+    old: str,
+    new: str,
+    after: list[tuple[str, str]],
+    hint: list[str] | None,
+) -> None:
+    """#417: update == build (graph and clock summary) when an HDL edit
+    changes what a folded net name of a clean SDC file names, and back."""
+    src = fixtures_dir / "sdc_folded_net"
+    text = (src / "net.sv").read_text()
+    (tmp_path / "net.sv").write_text(text)
+    line = f"set_false_path -through [get_nets {obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(nets: list[tuple[str, str]], flattened: list[str] | None) -> None:
+        graph = _graph(tmp_path)
+        bound = sorted(
+            (
+                dst.rsplit(":", 1)[-1],
+                "/".join(graph.nodes[v]["name"] for v in d["attrs"].get("via") or ()),
+            )
+            for _s, dst, d in graph.edges(data=True)
+            if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"]["line_span"][0] == 3
+        )
+        assert bound == nets
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        rows = payload.get("unmatched_names", [])
+        assert [row.get("flattened") for row in rows if not nets] == ([] if nets else [flattened])
+
+    run_build(tmp_path)
+    folded = [("leaf.a_q", "m/u")]
+    check(folded, None)
+    assert text.count(old) == 1
+    for edited, nets, flattened in ((text.replace(old, new), after, hint), (text, folded, None)):
+        (tmp_path / "net.sv").write_text(edited)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(nets, flattened)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #482: an ANSI port that continues the one before it has its type ----------
+
+
+def _ap_drop(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, q", "output reg y, q")
+
+
+def _ap_add(p: Path) -> None:
+    _replace(p, "m.sv", "output reg y, q", "output reg [7:0] y, q")
+
+
+def _ap_spell(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, q", "output reg [7:0] y, output reg [7:0] q")
+
+
+def _ap_shorten(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, output reg [7:0] q", "output reg [7:0] y, q")
+
+
+def _ap_scalar(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, q", "output reg [7:0] y, output reg q")
+
+
+def _ap_view(root: Path) -> tuple[str | None, str]:
+    """The type of m.q and what the 2-flop behind it is."""
+    (q,) = (d for _, d in _graph(root).nodes(data=True) if d["qualified_name"] == "m.q")
+    (entry,) = json.loads(_clock_summary(root) or "{}")["cdc_suspects"]
+    return q["attrs"].get("type_text"), entry["synchronizer"]["kind"]
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view"),
+    [
+        (None, _ap_drop, ("output reg", "n_flop")),
+        (_ap_drop, _ap_add, ("output reg [7:0]", "multi_bit_n_flop")),
+        (None, _ap_spell, ("output reg [7:0]", "multi_bit_n_flop")),
+        (_ap_spell, _ap_shorten, ("output reg [7:0]", "multi_bit_n_flop")),
+        (None, _ap_scalar, ("output reg", "n_flop")),
+    ],
+    ids=["drop-range", "add-range", "spell-out", "shorten", "own-type"],
+)
+def test_incremental_matches_full_continued_ansi_port(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[str, str],
+) -> None:
+    """#482: update == build (graph, clock summary) when the range of the first
+    port of `output reg [7:0] y, q` comes or goes: q's follows it."""
+    shutil.copytree(fixtures_dir / "ansi_ports" / "multibit", tmp_path, dirs_exist_ok=True)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _ap_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+def test_update_of_a_database_without_continued_port_types_matches_full(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#482: a database built before holds q without a type, in the graph and
+    in the unit's stored parse result: an update must not reuse either, also
+    when another file is the one that changed."""
+    parse = SystemVerilogParser.parse
+
+    def old_parse(self: SystemVerilogParser, *args: Any, **kwargs: Any) -> Any:
+        ir = parse(self, *args, **kwargs)
+        for node in ir.nodes:
+            if node.kind is NodeKind.PORT and node.name == "q":
+                node.attrs.pop("type_text", None)
+        return ir
+
+    shutil.copytree(fixtures_dir / "ansi_ports" / "multibit", tmp_path, dirs_exist_ok=True)
+    (tmp_path / "other.sv").write_text("module other (input logic a);\nendmodule\n")
+    monkeypatch.setattr(SystemVerilogParser, "parse", old_parse)
+    db = run_build(tmp_path).db_path
+    monkeypatch.undo()
+    assert _ap_view(tmp_path) == (None, "n_flop")  # the unsafe reading of main
+    # `set_meta` closes its handle, which an update on Windows needs.
+    SqliteStore(db).set_meta(PORT_DECLS_META, "merged")
+    _replace(tmp_path, "other.sv", "logic a", "logic b")
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason == "database predates typed continued ANSI ports"
+    updated = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _ap_view(tmp_path) == ("output reg [7:0]", "multi_bit_n_flop")
+    run_build(tmp_path)
+    assert updated == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _update_report(tmp_path).up_to_date
+
+
+# -- #488: an ANSI port continues no port of another `ifdef branch --------------
+
+_BR_SKIPPED = "`ifdef DBG\n  input logic dbg,\n`endif\n"
+_BR_ELSE = "`ifdef DBG\n  input logic dbg,\n`else\n  output logic [1:0] s,\n`endif\n"
+
+
+def _br_direction(p: Path) -> None:
+    _replace(p, "crossing.sv", "  input logic dbg", "  output logic dbg")
+
+
+def _br_direction_back(p: Path) -> None:
+    _replace(p, "crossing.sv", "  output logic dbg", "  input logic dbg")
+
+
+def _br_add_else(p: Path) -> None:
+    _replace(p, "crossing.sv", _BR_SKIPPED, _BR_ELSE)
+
+
+def _br_swap(p: Path) -> None:
+    _replace(p, "crossing.sv", "`ifdef DBG", "`ifndef DBG")
+
+
+def _br_view(root: Path) -> tuple[object, object, list[str]]:
+    """Direction and type of m.q, and the crossings listed."""
+    (q,) = (d for _, d in _graph(root).nodes(data=True) if d["qualified_name"] == "m.q")
+    suspects = json.loads(_clock_summary(root) or "{}")["cdc_suspects"]
+    return q["attrs"]["direction"], q["attrs"]["type_text"], [e["signal_name"] for e in suspects]
+
+
+_BR_LISTED = ("output", "output logic", ["v"])
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view"),
+    [
+        (None, _br_direction, _BR_LISTED),
+        (_br_direction, _br_direction_back, _BR_LISTED),
+        (None, _br_add_else, ("output", "output logic [1:0]", ["v"])),
+        (None, _br_swap, ("input", "input logic", [])),
+        (_br_swap, lambda p: _replace(p, "crossing.sv", "`ifndef", "`ifdef"), _BR_LISTED),
+    ],
+    ids=["skipped-direction", "skipped-direction-back", "add-else", "select", "unselect"],
+)
+def test_incremental_matches_full_port_behind_a_skipped_branch(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[object, object, list[str]],
+) -> None:
+    """#488: update == build (graph, clock summary) when the direction in a
+    skipped branch changes (q keeps its own), and when the branch becomes the
+    selected one (q follows it)."""
+    shutil.copy(fixtures_dir / "ansi_port_branches" / "crossing.sv", tmp_path)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _br_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("reading", "type_text", "reason"),
+    [
+        ("merged", None, "database predates typed continued ANSI ports"),
+        ("inherited", "input logic", "database predates ANSI ports continued per `ifdef branch"),
+        (None, None, "database predates typed non-ANSI ports"),
+    ],
+    ids=["before-482", "before-488", "before-450"],
+)
+def test_update_of_a_database_with_a_skipped_branchs_direction_matches_full(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reading: str | None,
+    type_text: str | None,
+    reason: str,
+) -> None:
+    """#488: a database built before holds q as an input, in the graph and in
+    the unit's stored parse result, which hides the crossing: an update must
+    not reuse either, also when another file is the one that changed."""
+    parse = SystemVerilogParser.parse
+
+    def old_parse(self: SystemVerilogParser, *args: Any, **kwargs: Any) -> Any:
+        ir = parse(self, *args, **kwargs)
+        for node in ir.nodes:
+            if node.qualified_name == "m.q":
+                node.attrs |= {"direction": "input", "type_text": type_text}
+                if type_text is None:
+                    del node.attrs["type_text"]
+        return ir
+
+    shutil.copy(fixtures_dir / "ansi_port_branches" / "crossing.sv", tmp_path)
+    (tmp_path / "other.sv").write_text("module other (input logic a);\nendmodule\n")
+    monkeypatch.setattr(SystemVerilogParser, "parse", old_parse)
+    db = run_build(tmp_path).db_path
+    monkeypatch.undo()
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"] == []  # missed
+    # Both close their handle, which an update on Windows needs.
+    if reading is None:
+        SqliteStore(db).delete_meta(PORT_DECLS_META)
+    else:
+        SqliteStore(db).set_meta(PORT_DECLS_META, reading)
+    _replace(tmp_path, "other.sv", "logic a", "logic b")
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason == reason
+    updated = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _br_view(tmp_path) == _BR_LISTED
+    run_build(tmp_path)
+    assert updated == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _update_report(tmp_path).up_to_date
