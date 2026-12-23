@@ -1220,6 +1220,7 @@ def _declared_safe_crossings(
             cells: dict[tuple[str, str], set[clocks.CellObject]] = defaultdict(set)
             elements: set[tuple[str, str]] = set()
             pins: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+            pin_paths: list[tuple[str, str, clocks.PinPath]] = []
             for dst, dkind, role, query, pattern, via, element, selects, direction in conn.execute(
                 "SELECT e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
                 "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern'), "
@@ -1266,6 +1267,11 @@ def _declared_safe_crossings(
                     )
                     if pin and obj_roots:
                         pins[obj].add((pin, str(dst)))  # #391
+                        if pin == clocks.PATH_PIN_DIRECTIONS[obj[0]]:  # #429
+                            found_paths = objects.pin_paths(
+                                str(dst), str(query or ""), obj[1], reg_via
+                            )
+                            pin_paths.extend((*obj, p) for p in found_paths)
                     if query == clocks.REGISTER_QUERY:
                         registers.add(obj)  # #316
                     elif query == "ports":
@@ -1289,6 +1295,7 @@ def _declared_safe_crossings(
                 elements,
                 applied_wrong,
                 pins,
+                pin_paths,
             )
     return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
