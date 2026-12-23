@@ -787,6 +787,20 @@ blob without the attr matches no unnamed block with such a step, and pass
 column, edge attr or IR encoding changes; `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### Black-box pins in generate scopes need no bump (#416)
+
+#416 adds one optional attr in pass 1: `loop_nets` on an SV or VHDL
+`INSTANCE` inside a generate `for` loop, the names in its connections that
+a block in a loop declares, each with the number of scopes of the
+instance's `generate` attr down to the declaring one (`{}` when there are
+none). The analyses read it for an SDC object on a black-box cell's pin
+that names some iterations only. A database from before the attr lacks it,
+so such a false path stays undecided (its crossings are listed) and such a
+case analysis or clock matches no net, until the file is parsed again; it
+hides nothing. The black-box lookup itself reads stored nodes and edges.
+No table, column, edge attr or IR encoding changes; `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
 ### Unindexed instance-array steps need no bump (#427)
 
 #427 makes pass 2 and the analyses read the existing `INSTANCE` `array`
@@ -797,6 +811,24 @@ names no element of an instance array, and (pass 2, from the existing
 only when non-empty; it is computed with the summary, not stored
 elsewhere. No table, column, edge attr or IR encoding changes;
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### `-source` objects of generated clocks need no bump (#413)
+
+#413 makes the SDC pass 1 emit a CONSTRAINS ref for each `-source` object of
+a `create_generated_clock`, with a new `role`, `master_source`, next to the
+`clock_source` refs of the clock's own objects; pass 2 resolves both the
+same way. The readers of the nets a clock is defined on skip the new role
+(`clocks.is_own_object`). The graph so gains CONSTRAINS edges from generated
+clocks to their sources. In the `clock_domains` payload, `sdc_same_clock`
+entries of `unmatched_names` gain optional `flattened` / `indexed` keys and
+`sdc_generated_clock` entries optional `object`, `flattened` and `indexed`
+keys, last and present only when non-empty. No table, column, node or edge
+kind, or IR encoding changes. An older v11 IR blob of an `.sdc` file lacks
+the refs: its `-source` objects then name no net, so the clock merges and
+inherits nothing and is warned about, which can only list a crossing, never
+hide one. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; one full `build`
+picks the refs up for the constraint files `update` does not touch (a
+database of a released version is rebuilt anyway, #446).
 
 ### Typed non-ANSI ports need no bump, but one rebuild (#450)
 
@@ -816,6 +848,21 @@ SIGNAL with a PORT's qualified name; the stored graph cannot tell a scalar
 dropped. A database with neither shape (every port typed in an ANSI header)
 updates incrementally as before. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put, so read-only commands still open an older database.
+
+### Case-sensitive extended identifiers need no bump, but one rebuild (#436)
+
+#436 makes the VHDL pass 1 keep an extended identifier as written (`\N\`)
+in names, qualified names, node ids, attrs and refs, where it lowercased
+it; basic identifiers are still stored in lowercase. No table, column or
+IR encoding changes. A stale IR blob has lost the case (`\N\` and `\n\`
+are one name in it) and would merge two signals, so `update` must not
+reuse one: every build and update writes the meta key
+`vhdl_extended_names` (`"as written"`), and an `update` of a database
+without it does a full rebuild once when the graph holds an extended
+identifier (`SqliteStore.has_extended_vhdl_names`: a backslash in a VHDL
+node's name or attrs, or in a map, configuration or use clause). A design
+without one, and an SV design with escaped names, updates incrementally as
+before. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
 ### Directives in comments need no bump (#434)
 

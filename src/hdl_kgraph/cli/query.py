@@ -199,6 +199,28 @@ _OWN_NOTE_SOURCES = (
 )
 
 
+def _flat_hint(row: dict) -> str:
+    """The readings of an ambiguous flattened object (#372), ``""`` without."""
+    flat = list(row.get("flattened") or [])
+    if not flat:
+        return ""
+    count = int(row.get("flattened_count", len(flat)))
+    extra = count - len(flat)
+    listed = ", ".join(flat) + (f", +{extra} more" if extra > 0 else "")
+    # A net, pin or register object's readings are not instance paths,
+    # as the build warning says (#396).
+    what = "instance paths" if row.get("flattened_instance", True) else "paths"
+    return f"; reads as {count} flattened {what}: {listed}"
+
+
+def _indexed_hint(row: dict) -> str:
+    """The indexed form of an object naming an instance array or generate
+    loop with no index, which names no element (#427), ``""`` without."""
+    if not row.get("indexed"):
+        return ""
+    return f"; an instance array or generate loop needs an index: {row['indexed']}"
+
+
 def _cdc_unmatched_note(payload: dict) -> str:
     """One line naming the ``[cdc] static`` / ``same_clock`` names and SDC
     case-analysis / generated-clock (#254), clock (#264) and false-path
@@ -245,6 +267,10 @@ def _cdc_unmatched_note(payload: dict) -> str:
         + ", ".join(
             f"{r['name']} ({r.get('file')}:{r.get('line')}; "
             + GENERATED_REASONS.get(str(r.get("reason")), "its master is not known")
+            # The -source object, when a hint says how to name it (#413).
+            + (f": {r['object']}" if r.get("object") else "")
+            + _flat_hint(r)
+            + _indexed_hint(r)
             + ")"
             for r in generated
         )
@@ -377,19 +403,6 @@ def _cdc_unmatched_note(payload: dict) -> str:
         "sdc_same_clock": "SDC generated clock",
         "set_false_path": "set_false_path",
     }
-
-    def _flat_hint(row: dict) -> str:
-        flat = list(row.get("flattened") or [])
-        if not flat:
-            return ""
-        count = int(row.get("flattened_count", len(flat)))
-        extra = count - len(flat)
-        listed = ", ".join(flat) + (f", +{extra} more" if extra > 0 else "")
-        # A net, pin or register object's readings are not instance paths,
-        # as the build warning says (#396).
-        what = "instance paths" if row.get("flattened_instance", True) else "paths"
-        return f"; reads as {count} flattened {what}: {listed}"
-
     named = ", ".join(
         f"{r['name']} ("
         + (
@@ -417,12 +430,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
         )
         + (", declared only outside the top-level units" if r.get("declared_in") else "")
         + _flat_hint(r)
-        # An instance array named with no index names no element (#427).
-        + (
-            f"; an instance array or generate loop needs an index: {r['indexed']}"
-            if r.get("indexed")
-            else ""
-        )
+        + _indexed_hint(r)
         + ")"
         for r in rows
     )

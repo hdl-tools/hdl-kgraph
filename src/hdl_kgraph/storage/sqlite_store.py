@@ -920,6 +920,34 @@ class SqliteStore:
             ).fetchone()
             return row is not None
 
+    def has_extended_vhdl_names(self) -> bool:
+        """Whether a database built before #436 may hold a VHDL extended
+        identifier (``\\N\\``), which it stores in lower case: some VHDL node,
+        or stub a VHDL file may refer to, with a backslash in its name or
+        attrs, or a map, configuration or use clause with one. An SV escaped
+        name in a mixed design is a false alarm that costs one rebuild."""
+        # In the JSON of attrs a backslash is written twice.
+        with self._connect() as conn:
+            self._check_version(conn)
+            vhdl = Language.VHDL.value
+            row = conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM nodes WHERE language = ?) AND ("
+                "EXISTS (SELECT 1 FROM nodes WHERE (language = ? "
+                "OR json_extract(attrs, '$.unresolved')) "
+                "AND (instr(name, char(92)) OR instr(attrs, char(92, 92)))) "
+                "OR EXISTS (SELECT 1 FROM edges WHERE kind IN (?, ?, ?, ?) "
+                "AND instr(attrs, char(92, 92))))",
+                (
+                    vhdl,
+                    vhdl,
+                    EdgeKind.CONNECTS.value,
+                    EdgeKind.PARAMETERIZES.value,
+                    EdgeKind.BINDS.value,
+                    EdgeKind.USES_PACKAGE.value,
+                ),
+            ).fetchone()
+            return bool(row[0])
+
     def set_meta(self, key: str, value: str) -> None:
         """Upsert a single ``meta`` key/value — e.g. post-build telemetry written
         after persist (``build_stats``). A small in-place write to the live (WAL)

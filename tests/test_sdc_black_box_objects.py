@@ -114,7 +114,8 @@ def test_false_path_to_a_black_box_pin_covers_the_reset_crossing(
 def test_black_box_constraint_objects_roles() -> None:
     """Only a net-tying ``set_case_analysis`` (``to``) and ``set_false_path``
     (every endpoint role) objects with an instance path are looked up."""
-    nets = {"u_x/O": ["n_o"], "u_x/I": ["n_i"], "u_x/T": ["n_t"]}
+    n_o, n_i, n_t = map(clocks.BlackBoxNet, ("n_o", "n_i", "n_t"))
+    nets = {"u_x/O": [n_o], "u_x/I": [n_i], "u_x/T": [n_t]}
     items = [
         ("fp", {"set_type": "false_path", "from": ["u_x/I"], "through": ["u_x/T"], "to": ["c"]}),
         ("ca", {"set_type": "case_analysis", "value": "1", "to": ["u_x/O"]}),
@@ -122,8 +123,8 @@ def test_black_box_constraint_objects_roles() -> None:
         ("mc", {"set_type": "multicycle_path", "to": ["u_x/O"]}),
     ]
     objects = clocks.black_box_constraint_objects(items, lambda p: nets.get(p, []))
-    assert objects == [("ca", "u_x/O", "n_o"), ("fp", "u_x/I", "n_i"), ("fp", "u_x/T", "n_t")]
+    assert objects == [("ca", "u_x/O", n_o), ("fp", "u_x/I", n_i), ("fp", "u_x/T", n_t)]
     attrs = dict(items)
     assert clocks.black_box_case_refs(objects, attrs.__getitem__) == [
-        ("ca", clocks.BLACK_BOX_QUERY, "u_x/O", "n_o", "1")
+        ("ca", clocks.BLACK_BOX_QUERY, "u_x/O", "n_o", "1", ())
     ]
