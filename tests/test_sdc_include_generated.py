@@ -221,8 +221,7 @@ def test_edges_of_the_pass_one_and_the_source_nets() -> None:
     # No generated clock with a source: nothing to resolve.
     assert (
         clocks.generated_source_nets(
-            [("c", {}), ("g", {"generated": True})],
-            lambda _leaf, _glob: [],
+            clocks.GeneratedObjects({"g": {"generated": True}}),
             lambda: (_ for _ in ()).throw(AssertionError("no hierarchy needed")),
             str,
         )

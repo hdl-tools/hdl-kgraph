@@ -630,6 +630,28 @@ _FIXTURE_SETS = [
     ["sdc_plain_instance_array/rdc.sv", "sdc_plain_instance_array/rdc.sdc"],
     ["sdc_plain_instance_array/gloop.sv", "sdc_plain_instance_array/gloop.sdc"],
     ["sdc_plain_instance_array/gloop.sv", "sdc_plain_instance_array/star.sdc"],
+    # #416: black-box pins in generate scopes, loops, arrays, scoped copies and
+    # VHDL, for false paths, case analysis, clocks and RDC.
+    ["sdc_black_box_scope/both.sv", "sdc_black_box_scope/plain.sdc"],
+    ["sdc_black_box_scope/both.sv", "sdc_black_box_scope/slash.sdc"],
+    ["sdc_black_box_scope/both.sv", "sdc_black_box_scope/flat.sdc"],
+    ["sdc_black_box_scope/gen.sv", "sdc_black_box_scope/plain.sdc"],
+    ["sdc_black_box_scope/gen.sv", "sdc_black_box_scope/slash.sdc"],
+    ["sdc_black_box_scope/flat.sv", "sdc_black_box_scope/flat.sdc"],
+    ["sdc_black_box_scope/shadow.sv", "sdc_black_box_scope/slash.sdc"],
+    ["sdc_black_box_scope/loop.sv", "sdc_black_box_scope/loops.sdc"],
+    ["sdc_black_box_scope/loop.sv", "sdc_black_box_scope/part.sdc"],
+    ["sdc_black_box_scope/loop.sv", "sdc_black_box_scope/plain.sdc"],
+    ["sdc_black_box_scope/loop.vhd", "sdc_black_box_scope/part.sdc"],
+    ["sdc_black_box_scope/pin.sv", "sdc_black_box_scope/copy.sdc"],
+    ["sdc_black_box_scope/elem.sv", "sdc_black_box_scope/one.sdc"],
+    ["sdc_black_box_scope/elem.sv", "sdc_black_box_scope/iter.sdc"],
+    ["sdc_black_box_scope/elem.sv", "sdc_black_box_scope/case_elem.sdc"],
+    ["sdc_black_box_scope/case.sv", "sdc_black_box_scope/case.sdc"],
+    ["sdc_black_box_scope/pll.sv", "sdc_black_box_scope/pll.sdc"],
+    ["sdc_black_box_scope/rdc.sv", "sdc_black_box_scope/rdc.sdc"],
+    ["sdc_black_box_scope/gen.vhd", "sdc_black_box_scope/vhd.sdc"],
+    ["sdc_black_box_scope/plain.vhd", "sdc_black_box_scope/plain.sdc"],
     # #402: the create_clock CLOCKED_BY promotion of a clock object bound
     # through an instance chain (an element, Quartus, a generate copy).
     ["sdc_clock_promotion/array.sv", "sdc_clock_promotion/element.sdc"],
@@ -667,6 +689,27 @@ _FIXTURE_SETS = [
     ["sdc_hier_pins/plain.sv", "sdc_hier_pins/joint.sdc"],
     ["sdc_hier_pins/array.sv", "sdc_hier_pins/array.sdc"],
     ["sdc_hier_pins/reset.sv", "sdc_hier_pins/joint.sdc"],
+    # #429: a -to input / -from output pin with logic before the flop: waived
+    # past the pin (alone, joint, two levels, elements), listed beside it, and
+    # undecided where only some paths pass it or a module is analysed once.
+    ["sdc_hier_pins/buf.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/comb.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/comb.sv", "sdc_hier_pins/pathpins_joint.sdc"],
+    ["sdc_hier_pins/comb.vhd", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/outcomb.sv", "sdc_hier_pins/pathpins_joint.sdc"],
+    ["sdc_hier_pins/levels.sv", "sdc_hier_pins/levels.sdc"],
+    ["sdc_hier_pins/elements.sv", "sdc_hier_pins/elements.sdc"],
+    ["sdc_hier_pins/shares.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/behind.sv", "sdc_hier_pins/pathpins_joint.sdc"],
+    ["sdc_hier_pins/converge_one.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/converge_back.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/shared.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/shared_inner.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/shared_out.sv", "sdc_hier_pins/pathpins_joint.sdc"],
+    ["sdc_hier_pins/combreset.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/selects.sv", "sdc_hier_pins/pathpins.sdc"],
+    ["sdc_hier_pins/selects_out.sv", "sdc_hier_pins/pathpins_joint.sdc"],
+    ["sdc_hier_pins/selects_twin.sv", "sdc_hier_pins/pathpins.sdc"],
     # #422: one-line conditionals: three alternatives of an instance on the
     # module header line (both-branches mode), with and without a false path.
     ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],
@@ -779,6 +822,20 @@ _FIXTURE_SETS = [
         f"header_provenance/unguarded/{n}"
         for n in ("leaf.sv", "guarded_late.sv", "other.sv", "zbody.svh")
     ],
+    # #413: -source objects of same-clock generated clocks (a plain name next
+    # to a generate block's twin, the block's copy, a register's output pin, a
+    # black-box pin, the reset view) and of a master chain (array elements,
+    # generate scopes, no index).
+    ["sdc_generated_source/gdom.sv", "sdc_generated_source/unsafe.sdc"],
+    ["sdc_generated_source/gdom.sv", "sdc_generated_source/scope.sdc"],
+    ["sdc_generated_source/unnamed.sv", "sdc_generated_source/unsafe.sdc"],
+    ["sdc_generated_source/gen.sv", "sdc_generated_source/register.sdc"],
+    ["sdc_generated_source/gen.vhd", "sdc_generated_source/register.sdc"],
+    ["sdc_generated_source/nested.sv", "sdc_generated_source/unsafe.sdc"],
+    ["sdc_generated_source/box.sv", "sdc_generated_source/box.sdc"],
+    ["sdc_generated_source/rdc.sv", "sdc_generated_source/scope.sdc"],
+    ["sdc_generated_source/chain_gen.sv", "sdc_generated_source/chain_gen.sdc"],
+    ["sdc_generated_source/chain_gen.sv", "sdc_generated_source/unindexed.sdc"],
     # #434: directives inside /* */ comments: a commented-out stub in a CDC
     # design, comments that open and close around directives, a header that
     # leaves its comment open.
@@ -793,6 +850,77 @@ _FIXTURE_SETS = [
     ["preproc_midline/def_cont.sv"],
     ["preproc_midline/undef.sv"],
     ["preproc_midline/inc_code.sv", "preproc_midline/body.svh"],
+    # #436: VHDL extended identifiers, told apart by case only (nets, labels,
+    # ports, generate loops, black-box pins, clocks, a guard).
+    *(
+        [f"sdc_vhdl_extended/{n}.vhd", f"sdc_vhdl_extended/{n}.sdc"]
+        for n in ("two", "ext", "names", "box", "loop", "div", "ports")
+    ),
+    ["sdc_vhdl_extended/mixed.vhd", "sdc_vhdl_extended/mixed.sv"],
+    # #424: SDC paths with a step that names no instance (false paths, a case
+    # analysis, a clock, -source objects).
+    *(
+        [f"sdc_path_no_instance/{n}.sv", f"sdc_path_no_instance/{n}.sdc"]
+        for n in ("two", "noshadow", "div")
+    ),
+    # #418: globs whose steps match real instances and read as flattened names,
+    # and the VHDL twins of the flattened fixtures.
+    *(
+        [f"sdc_glob_flattened/{n}", f"sdc_glob_flattened/{n.split('.')[0]}.sdc"]
+        for n in (
+            *("both.sv", "many.sv", "shadow.sv", "scope.sv", "steps.sv"),
+            *("box.sv", "boxreal.sv", "clk.sv", "cfg.vhd"),
+        )
+    ),
+    ["sdc_flattened_leaf/leaf.sv", "sdc_flattened_leaf/glob.sdc"],
+    ["sdc_flattened_leaf/leaf.vhd", "sdc_flattened_leaf/leaf.sdc"],
+    ["sdc_flattened_leaf/leaf.vhd", "sdc_flattened_leaf/glob.sdc"],
+    # #417: nets whose instance path is folded into their name.
+    *(
+        [f"sdc_folded_net/{n}", f"sdc_folded_net/{n.split('.')[0]}.sdc"]
+        for n in (
+            "net.sv",
+            "net.vhd",
+            "real.sv",
+            "elems.sv",
+            "ambig.sv",
+            "taken.sv",
+            "clk.sv",
+            "under.sv",
+        )
+    ),
+    ["sdc_flattened_names/flat.vhd", "sdc_flattened_names/flat_vhdl.sdc"],
+    # #415: register names beside a same-named instance in a generate block, or
+    # of the scope itself, plain, under paths and flattened.
+    *(
+        [f"sdc_register_shadow/{n}", f"sdc_register_shadow/{n.split('.')[0]}.sdc"]
+        for n in ("flop.sv", "flop.vhd", "array.sv", "loop.sv", "scopes.sv", "ambig.sv", "roles.sv")
+    ),
+    # #412: Quartus register paths of one instance step (false paths, a case
+    # analysis, a clock, a -source object, an ambiguous u, entity:instance).
+    ["sdc_register_output_pins/case.sv", "sdc_quartus_one_level/case.sdc"],
+    ["sdc_register_output_pins/clock.sv", "sdc_quartus_one_level/clock.sdc"],
+    ["sdc_generated_source/gen.sv", "sdc_quartus_one_level/source.sdc"],
+    ["sdc_generated_source/nested.sv", "sdc_quartus_one_level/nested.sdc"],
+    ["sdc_quartus_one_level/one.sv", "sdc_quartus_one_level/one.sdc"],
+    ["sdc_quartus_one_level/entity.sv", "sdc_quartus_one_level/entity.sdc"],
+    ["sdc_quartus_one_level/leaf.vhd", "sdc_quartus_one_level/leaf.sdc"],
+    # #478: Quartus's entity:instance name below a path, in scopes and arrays,
+    # folded and in VHDL.
+    ["sdc_quartus_entity/deep.sv", "sdc_quartus_entity/deep.sdc"],
+    ["sdc_quartus_entity/scopes.sv", "sdc_quartus_entity/scopes.sdc"],
+    ["sdc_quartus_entity/arrays.sv", "sdc_quartus_entity/arrays.sdc"],
+    ["sdc_quartus_entity/folded.sv", "sdc_quartus_entity/folded.sdc"],
+    ["sdc_quartus_entity/deep.vhd", "sdc_quartus_entity/deep_vhdl.sdc"],
+    # #437: register pins in any case (false paths, a reset pin, a case
+    # analysis, clocks and a -source object), and a real pin called d.
+    ["sdc_register_pin_case/inp.sv", "sdc_register_pin_case/inp.sdc"],
+    ["sdc_register_pin_case/real.sv", "sdc_register_pin_case/real.sdc"],
+    ["sdc_register_pin_case/real.vhd", "sdc_register_pin_case/real.sdc"],
+    ["sdc_vhdl_case/up.vhd", "sdc_register_pin_case/up.sdc"],
+    ["sdc_register_names/rdc.sv", "sdc_register_pin_case/reset.sdc"],
+    ["sdc_register_output_pins/case.sv", "sdc_register_pin_case/case.sdc"],
+    ["sdc_register_output_pins/clock.sv", "sdc_register_pin_case/clock.sdc"],
     # #433: directives in the text of a macro: a conditional that picks the
     # unsynchronized reader of a crossing, one behind another macro, one the
     # source closes, and an `include of an instance.

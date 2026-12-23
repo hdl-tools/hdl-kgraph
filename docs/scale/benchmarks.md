@@ -3080,6 +3080,180 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
   SDC and suppressed with it, as on main.
 
+  **Quartus's `entity:instance` name at any depth (#478).** Same build and
+  benchmark with the sky130 SDC, against the run of its base (b1c83f6, with
+  #412, #413, #415, #416, #417, #418, #424, #436 and #437). That SDC writes no
+  `:` path, so nothing changes: every table of both databases (no defines
+  and `-D SYNTHESIS`) but the build's own times (`meta`) is identical to the
+  base's: 463 / 288 · 295 / 196 suspects / unsynchronized in 133 · 97 groups;
+  `cdc_suppressed_count` 728 · 476; `rdc_count` 15 · 15; clock-domains row
+  30 710 · 29 607 graph tokens (grep 22 160). With one line added to the
+  SDC, `set_false_path -to [get_cells {u_soc:u_ext_irq_sync:sync_q_reg}]` (no
+  defines), a register no such instance shares its name with, both give the
+  same payload (455 / 280, 736 suppressed).
+
+  **A hierarchical pin with logic behind it (#429).** Same build and
+  benchmark, against the run of its base (b79e3bb, with #412, #413, #415,
+  #416, #417, #418, #424, #436 and #437). The sky130 SDC names no pin of a
+  hierarchical module, so nothing changes: every table of the four databases
+  but the build's own times (`meta`) is identical to the base's (no SDC and
+  sky130 SDC; no defines and `-D SYNTHESIS`): 1 191 / 312 · 771 / 212
+  suspects / unsynchronized in 253 · 193 groups without the SDC, 463 / 288 ·
+  295 / 196 in 133 · 97 groups with it; `cdc_suppressed_count` 728 · 476
+  with the SDC; `rdc_count` 15 in all four; clock-domains row 19 607 ·
+  18 741 graph tokens without the SDC, 30 710 · 29 607 with it (grep
+  22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four
+  runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on the base. With one line added to the SDC,
+  `set_false_path -to [get_pins */status_i]` (no defines), the base waives
+  nothing more and says nothing; now it waives the 21 crossings of the MBIST
+  status synchronizers behind that port, the same ones `-through` waives
+  (442 / 267, 749 suppressed). A glob over many such pins costs build time:
+  `*/scan_mode_i` adds about 3 s to the 4 s clock summary.
+
+  **A net folded into its instance path's name (#417).** Same build and
+  benchmark, against the run of its base (32e36ca, with #412, #413, #415,
+  #416, #418, #424, #436 and #437). The sky130 SDC writes no such name, so
+  nothing changes: every table of the four databases but the build's own
+  times (`meta`) is identical to the base's (no SDC and sky130 SDC; no
+  defines and `-D SYNTHESIS`): 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized in 253 · 193 groups without the SDC, 463 / 288 · 295 / 196
+  in 133 · 97 groups with it; `cdc_suppressed_count` 728 · 476 with the SDC;
+  `rdc_count` 15 in all four; clock-domains row 19 607 · 18 741 graph tokens
+  without the SDC, 30 710 · 29 607 with it (grep 22 160). `ext_irq`,
+  `timer_irq` and `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as on
+  the base. With one line added to the SDC, `set_false_path -through
+  [get_nets u_ext_irq_sync_d_i]` (no defines), the base warns that it matches
+  no net; now it waives the 12 crossings `u_ext_irq_sync/d_i` waives
+  (451 / 276, 740 suppressed).
+
+  **Register pins in any case (#437).** Same build and benchmark, against
+  the run of its base (de802b5, with #412, #413, #415, #416, #418, #424 and
+  #436). The sky130 SDC writes no register pin in lower case, so nothing
+  changes: every table of the four databases but the build's own times
+  (`meta`) is identical to the base's (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`): 1 191 / 312 · 771 / 212 suspects / unsynchronized in
+  253 · 193 groups without the SDC, 463 / 288 · 295 / 196 in 133 · 97 groups
+  with it; `cdc_suppressed_count` 728 · 476 with the SDC; `rdc_count` 15 in
+  all four; clock-domains row 19 607 · 18 741 graph tokens without the SDC,
+  30 710 · 29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and `dft_scan_mode`
+  are listed without the SDC and suppressed with it, as on the base. With one
+  line added to the SDC, `set_false_path -to [get_pins
+  {u_ext_irq_sync/sync_q_reg[0]/d}]` (no defines), the base warns that it
+  matches no net; now it waives the 8 crossings its `/D` form waives
+  (455 / 280, 736 suppressed).
+
+  **A Quartus `:` register path of one instance step (#412).** Same build and
+  benchmark, against the run of its base (0214e86, with #413, #415, #416,
+  #418, #424 and #436). The sky130 SDC writes no `:` path, so nothing
+  changes: every table of the four databases but the build's own times
+  (`meta`) is identical to the base's (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`): 1 191 / 312 · 771 / 212 suspects / unsynchronized in
+  253 · 193 groups without the SDC, 463 / 288 · 295 / 196 in 133 · 97 groups
+  with it; `cdc_suppressed_count` 728 · 476 with the SDC; `rdc_count` 15 in
+  all four; clock-domains row 19 607 · 18 741 graph tokens without the SDC,
+  30 710 · 29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and `dft_scan_mode`
+  are listed without the SDC and suppressed with it, as on the base. With one
+  line added to the SDC, `set_false_path -to [get_cells
+  {u_ext_irq_sync:sync_q_reg}]` (no defines), the base warns that it matches
+  no net; now it waives the 8 crossings `u_ext_irq_sync/sync_q_reg` waives
+  (455 / 280, 736 suppressed).
+
+  **An instance in a generate block does not hide a register name (#415).**
+  Same build and benchmark, against the run of its base (58b84e5, with #413,
+  #416, #418, #424 and #436). The SoC has 18 instances with `_reg` in their
+  name (`u_regbank`, `u_regfile`, `u_pll_regs`, `u_regs_rm`), none of them a
+  register cell's name, and the sky130 SDC names no register by a plain
+  path, so nothing changes: every table of the four databases but the
+  build's own times (`meta`) is identical to the base's (no SDC and sky130
+  SDC; no defines and `-D SYNTHESIS`): 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized in 253 · 193 groups without the SDC, 463 / 288 · 295 / 196
+  in 133 · 97 groups with it; `cdc_suppressed_count` 728 · 476 with the SDC;
+  `rdc_count` 15 in all four; clock-domains row 19 607 · 18 741 graph tokens
+  without the SDC, 30 710 · 29 607 with it (grep 22 160). `ext_irq`,
+  `timer_irq` and `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as on
+  the base.
+
+  **A glob that matches a real instance is still read as a flattened name
+  (#418).** Same build and benchmark, against the run of its base (9a04ae3,
+  with #413, #416, #424 and #436). The sky130 SDC writes no hierarchical
+  object path, so nothing changes: every table of the four databases but the
+  build's own times (`meta`) is identical to the base's (no SDC and sky130
+  SDC; no defines and `-D SYNTHESIS`): 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized in 253 · 193 groups without the SDC, 463 / 288 · 295 / 196
+  in 133 · 97 groups with it; `cdc_suppressed_count` 728 · 476 with the SDC;
+  `rdc_count` 15 in all four; clock-domains row 19 607 · 18 741 graph tokens
+  without the SDC, 30 710 · 29 607 with it (grep 22 160). `ext_irq`,
+  `timer_irq` and `soft_rst_q` are listed in all four runs; `sw_rst_n` and
+  `dft_scan_mode` are listed without the SDC and suppressed with it, as on
+  the base.
+
+  **An SDC path with a step that names no instance binds nothing (#424).**
+  Same build and benchmark, against the run of its base (6ec80ef, with #413,
+  #416, #432 and #436). The sky130 SDC writes no hierarchical object path
+  (its `get_cells` / `get_nets` / `get_pins` are `-filter` and `-of_objects`
+  queries), so nothing changes: every table of the four databases but the
+  build's own times (`meta`) is identical to the base's (no SDC and sky130
+  SDC; no defines and `-D SYNTHESIS`): 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized without the SDC, 463 / 288 · 295 / 196 with it; groups
+  253 / 115 · 193 / 89 and 133 / 111 · 97 / 84; `cdc_suppressed_count` 728
+  · 476 with the SDC; `rdc_count` 15 in all four; clock-domains row 19 607
+  · 18 741 graph tokens without the SDC, 30 710 · 29 607 with it (grep
+  22 160). With one line added to the SDC, `set_false_path -to [get_cells
+  nosuch/u_x/state_q_reg]`, the base holds 12 edges to the design's
+  `state_q` nets and this version none; every stored summary is the same.
+
+  **VHDL extended identifiers are case-sensitive (#436).** Same build and
+  benchmark, against the run of its base (58929fe, with #413, #416, #427
+  and #446). The SoC has no VHDL file, so nothing changes: every node and
+  edge of the four graphs (compared by hash) and all four `clock_domains`
+  payloads (no SDC and sky130 SDC; no defines and `-D SYNTHESIS`) are
+  identical to the base's: 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized without the SDC, 463 / 288 · 295 / 196 with it; groups
+  253 / 115 · 193 / 89 and 133 / 111 · 97 / 84; `cdc_suppressed_count` 728
+  · 476 with the SDC; `rdc_count` 15 in all four; clock-domains row 19 607
+  · 18 741 graph tokens without the SDC, 30 710 · 29 607 with it (grep
+  22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four
+  runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on the base.
+
+  **`create_generated_clock` `-source` objects read like a clock's own
+  objects (#413).** Same build and benchmark, against main 40707e8's run.
+  Neither the sky130 SDC nor the constraint files of the build hold a
+  `create_generated_clock`, so nothing changes: every edge of the four
+  graphs and all four `clock_domains` payloads (no SDC and sky130 SDC; no
+  defines and `-D SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191 /
+  312 · 771 / 212 suspects / unsynchronized without the SDC, 463 / 288 ·
+  295 / 196 with it; `cdc_suppressed_count` 728 · 476 with the SDC;
+  clock-domains row 19 607 · 18 741 graph tokens without the SDC, 30 710 ·
+  29 607 with it (grep 22 160). The only node difference is #416's
+  `loop_nets` attr. `ext_irq`, `timer_irq` and `soft_rst_q` are listed in
+  all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC
+  and suppressed with it, as on main. The CPU's asap7 SDC, added alone to
+  a fifth run without defines, does hold one: `create_generated_clock -name
+  gclk_sram -source [get_ports clk_i] -divide_by 1 [get_pins -hierarchical
+  {*u_icg/GCLK}]`. Its payload is byte-identical with and without #413 (495
+  / 232 suspects / unsynchronized, 679 hidden by the group), and the graph
+  gains 21 `master_source` edges, one per `clk_i` port.
+
+  **Black-box pins follow the generate-scope and case rules (#416).** Same
+  build and benchmark, against main 40707e8's run. The SoC binds 57 pins of
+  unparsed cells to plain nets, none of those cells in a generate scope, and
+  the sky130 SDC names pins by `-hierarchical -filter` and `-of_objects`
+  queries only, so no object reads a black-box path another way. All four
+  `clock_domains` payloads (no SDC and sky130 SDC; no defines and `-D
+  SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191 / 312 · 771 / 212
+  suspects / unsynchronized without the SDC, 463 / 288 · 295 / 196 with it;
+  `cdc_suppressed_count` 728 · 476 with the SDC; clock-domains row 19 607 ·
+  18 741 graph tokens without the SDC, 30 710 · 29 607 with it (grep
+  22 160), as on main. `ext_irq`, `timer_irq` and `soft_rst_q` are listed
+  in all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
+  SDC and suppressed with it, as on main.
+
   **An unindexed step into an instance array or generate loop names no
   element (#427).** Same build and benchmark, "main" 40707e8 (#448
   merged), run again here. The SoC has no instance array (no `INSTANCE`
