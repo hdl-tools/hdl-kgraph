@@ -884,6 +884,28 @@ class SqliteStore:
             row = conn.execute("SELECT payload FROM summaries WHERE name = ?", (name,)).fetchone()
             return row[0] if row else None
 
+    def has_split_port_declarations(self) -> bool:
+        """Whether a database built before #450 may hold a Verilog port that a
+        parse now reads differently: one without a type (a non-ANSI port never
+        had one; neither has ``b`` of an ANSI ``input a, b``, a false alarm
+        that costs one rebuild), or one with a SIGNAL of the same name."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind IN (?, ?) AND language IN (?, ?) "
+                "AND json_extract(attrs, '$.unresolved') IS NULL "
+                "GROUP BY file, qualified_name HAVING COUNT(DISTINCT kind) = 2 "
+                "OR SUM(kind = ? AND json_extract(attrs, '$.type_text') IS NULL) > 0 LIMIT 1",
+                (
+                    NodeKind.PORT.value,
+                    NodeKind.SIGNAL.value,
+                    Language.VERILOG.value,
+                    Language.SYSTEMVERILOG.value,
+                    NodeKind.PORT.value,
+                ),
+            ).fetchone()
+            return row is not None
+
     def set_meta(self, key: str, value: str) -> None:
         """Upsert a single ``meta`` key/value — e.g. post-build telemetry written
         after persist (``build_stats``). A small in-place write to the live (WAL)

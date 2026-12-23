@@ -307,6 +307,10 @@ INCLUDE_ORDER_META = "include_order"
 #: claimed up to date, and the next ``update`` rebuilds it.
 UPDATE_PENDING_META = "update_pending"
 
+#: ``meta`` key: the stored parse results have a port and its body
+#: redeclaration as one typed PORT (#450). Absent from databases built before.
+PORT_DECLS_META = "port_declarations"
+
 
 def _include_order(
     discovered: list[DiscoveredFile], base: Path, options: BuildOptions, inputs: _Inputs
@@ -1688,6 +1692,9 @@ def _execute(
     # The files moved after their includers (#443), so `update` re-parses
     # the ones whose position changes.
     store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
+    # Every stored unit has #450's ports: `update` rebuilt an older database
+    # with any it would read differently.
+    store.set_meta(PORT_DECLS_META, "merged")
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
     if incremental:
@@ -1870,6 +1877,12 @@ def run_update(
     inputs = _resolve_inputs(options, base)
     if meta.get("options_hash") != options_hash(base, options, inputs):
         return full_rebuild("build options changed (defines/incdirs/sources/libraries)")
+
+    if PORT_DECLS_META not in meta and store.has_split_port_declarations():
+        # Built before #450: a stored unit gives a non-ANSI port no width and
+        # its redeclaration a SIGNAL of its own, so a multi-bit crossing can
+        # read as synchronized. Only a re-parse mends that.
+        return full_rebuild("database predates typed non-ANSI ports")
 
     if progress is not None:
         progress("scanning for changed files")

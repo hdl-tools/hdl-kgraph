@@ -3080,6 +3080,27 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
   SDC and suppressed with it, as on main.
 
+  **An unindexed step into an instance array or generate loop names no
+  element (#427).** Same build and benchmark, "main" 40707e8 (#448
+  merged), run again here. The SoC has no instance array (no `INSTANCE`
+  with an `array` attr) and 35 instances inside generate loops (21 with
+  `-D SYNTHESIS`, of 48 / 32 in generate scopes), but the sky130 SDC's
+  `get_nets` / `get_pins` / `get_cells` are `-hierarchical -filter` (globs
+  such as `*${inst_token}*sync_q*`) and `-of_objects` queries, which the
+  rule leaves alone, so no object names an array or loop with no index. Every edge of the four
+  graphs (530 CONSTRAINS edges with the SDC, 105 without) and all four
+  `clock_domains` payloads (no SDC and sky130 SDC; no defines and `-D
+  SYNTHESIS`) are byte-identical to main's own run (`cmp`): 1 191 / 312 ·
+  771 / 212 suspects / unsynchronized without the SDC, 463 / 288 · 295 /
+  196 with it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84;
+  `cdc_suppressed_count` 728 · 476 with the SDC; `rdc_count` 15 · 15 (34
+  suppressed with the SDC); `unmatched_name_count` 3 · 3 with the SDC,
+  none with `indexed`; clock-domains row 19 607 · 18 741 graph tokens
+  without the SDC, 30 710 · 29 607 with it (grep 22 160), as on main.
+  `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all four runs;
+  `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on main.
+
   **The create_clock promotion reads a bound clock object by its chain
   (#402).** Same build and benchmark, "main" a0c089d (#401 merged), run
   again here. None of the SoC's clock objects is bound through an
@@ -3245,6 +3266,21 @@ Per task, median of 4 repetitions:
   Clock-domains row 19 664 to 19 607 graph tokens without the SDC, 30 767
   to 30 710 with it (grep 22 160). `ext_irq`, `timer_irq`, `soft_rst_q`,
   `sw_rst_n` and `dft_scan_mode` are listed as on main in all four runs.
+
+  **A non-ANSI port redeclared as a net or variable is one typed PORT
+  (#450).** Same build and benchmark, "main" 40707e8, run again here. The
+  SoC's only non-ANSI ports are six scalars declared once
+  (`tools/formal/fixtures/icg_stub.v`, `tb_cpu_macro_check.v`), so nothing
+  merges: every node, edge, stored parse result and summary is identical to
+  main's in all four runs (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`): 12 040 / 31 421 · 11 900 / 30 311 nodes / edges without
+  the SDC, 12 089 / 31 894 · 11 949 / 30 784 with it; 1 191 / 312 ·
+  771 / 212 suspects / unsynchronized without it, 463 / 288 · 295 / 196
+  with it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84; `rdc_count`
+  15. Clock-domains row 19 607 · 18 741 graph tokens without the SDC,
+  30 710 · 29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and `dft_scan_mode`
+  are listed without the SDC and suppressed with it, as on main.
 
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The

@@ -616,6 +616,20 @@ _FIXTURE_SETS = [
     ["sdc_plain_generate_scope/case.sv", "sdc_plain_generate_scope/case.sdc"],
     ["sdc_plain_generate_scope/clock.sv", "sdc_plain_generate_scope/clock.sdc"],
     ["sdc_plain_generate_scope/rdc.sv", "sdc_plain_generate_scope/rdc.sdc"],
+    # #427: a plain step into an instance array or generate loop (u/a_q,
+    # get_cells u, Quartus u:a_q, g.u/a_q) names no element and is warned;
+    # {u[*]/a_q}, u[1] and globs do.
+    ["sdc_plain_instance_array/array.sv", "sdc_plain_instance_array/plain.sdc"],
+    ["sdc_plain_instance_array/array.sv", "sdc_plain_instance_array/star.sdc"],
+    ["sdc_plain_instance_array/array.sv", "sdc_plain_instance_array/element.sdc"],
+    ["sdc_plain_instance_array/array2d.sv", "sdc_plain_instance_array/plain.sdc"],
+    ["sdc_plain_instance_array/nested.sv", "sdc_plain_instance_array/nested.sdc"],
+    ["sdc_plain_instance_array/loop.sv", "sdc_plain_instance_array/loop.sdc"],
+    ["sdc_plain_instance_array/case.sv", "sdc_plain_instance_array/case.sdc"],
+    ["sdc_plain_instance_array/clock.sv", "sdc_plain_instance_array/clock.sdc"],
+    ["sdc_plain_instance_array/rdc.sv", "sdc_plain_instance_array/rdc.sdc"],
+    ["sdc_plain_instance_array/gloop.sv", "sdc_plain_instance_array/gloop.sdc"],
+    ["sdc_plain_instance_array/gloop.sv", "sdc_plain_instance_array/star.sdc"],
     # #402: the create_clock CLOCKED_BY promotion of a clock object bound
     # through an instance chain (an element, Quartus, a generate copy).
     ["sdc_clock_promotion/array.sv", "sdc_clock_promotion/element.sdc"],
@@ -679,6 +693,18 @@ _FIXTURE_SETS = [
         "nonansi_ports/hier/clocks.sdc",
     ],
     ["nonansi_ports/sdc/t.v", "nonansi_ports/sdc/t.sdc"],
+    # #450: ports redeclared as a net or variable, one PORT with its type:
+    # across a hierarchy, in every form, per scope and `ifdef branch, named by
+    # get_nets, and as a multi-bit crossing.
+    [
+        "nonansi_redecl/hier/child.v",
+        "nonansi_redecl/hier/top.v",
+        "nonansi_redecl/hier/undriven.v",
+        "nonansi_redecl/hier/clocks.sdc",
+    ],
+    ["nonansi_redecl/forms.sv", "nonansi_redecl/scopes.sv", "nonansi_redecl/branches.sv"],
+    ["nonansi_redecl/sdc/m.v", "nonansi_redecl/sdc/c.sdc"],
+    ["nonansi_redecl/multibit/m.v", "nonansi_redecl/multibit/c.sdc"],
     # #443: headers that sort before their includer, spliced into it (a
     # guarded body, a port list, a stub branch's endmodule), and a late twin.
     ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],

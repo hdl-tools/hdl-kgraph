@@ -6078,6 +6078,127 @@ def test_incremental_matches_full_plain_generate_scope(
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #427: a plain path u/... into an instance array u [1:0] ------------------------
+
+
+def _edit_array_add_index(p: Path) -> None:
+    # The SDC object gains the every-element index: both elements waived.
+    _replace(p, "c.sdc", "[get_nets u/a_q]", "[get_nets {u[*]/a_q}]")
+
+
+def _edit_array_drop_index(p: Path) -> None:
+    # The index is dropped: the object names no element again.
+    _replace(p, "c.sdc", "[get_nets {u[*]/a_q}]", "[get_nets u/a_q]")
+
+
+def _edit_array_to_scalar(p: Path) -> None:
+    # u is no longer an array: u/a_q names it.
+    _replace(
+        p,
+        "array.sv",
+        "leaf u [1:0] (.ca(ca), .cb(cb), .d(d), .q(q));",
+        "leaf u (.ca(ca), .cb(cb), .d(d[0]), .q(q[0]));",
+    )
+
+
+def _edit_scalar_to_array(p: Path) -> None:
+    # The other way: a scalar u becomes an array, which u/a_q no longer names.
+    _replace(
+        p,
+        "array.sv",
+        "leaf u (.ca(ca), .cb(cb), .d(d[0]), .q(q[0]));",
+        "leaf u [1:0] (.ca(ca), .cb(cb), .d(d), .q(q));",
+    )
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "waived", "listed", "said"),
+    [
+        ("plain", _edit_array_add_index, ["leaf"], [], []),
+        ("star", _edit_array_drop_index, [], ["leaf"], [("u/a_q", "u[*]/a_q")]),
+        ("plain", _edit_array_to_scalar, ["leaf"], [], []),
+        ("scalar", _edit_scalar_to_array, [], ["leaf"], [("u/a_q", "u[*]/a_q")]),
+        ("plain", _edit_unrelated, [], ["leaf"], [("u/a_q", "u[*]/a_q")]),
+    ],
+    ids=["add-index", "drop-index", "array-to-scalar", "scalar-to-array", "unrelated"],
+)
+def test_incremental_matches_full_plain_instance_array(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: str,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    listed: list[str],
+    said: list[tuple[str, str | None]],
+) -> None:
+    """#427: update == build for -through [get_nets u/a_q] into the instance
+    array u [1:0] when an edit adds or drops the SDC object's index, or turns
+    the array into a plain instance or back."""
+    src = fixtures_dir / "sdc_plain_instance_array"
+    shutil.copy(src / "array.sv", tmp_path / "array.sv")
+    sdc = (src / "clocks.sdc").read_text()
+    obj = "{u[*]/a_q}" if start == "star" else "u/a_q"
+    (tmp_path / "c.sdc").write_text(sdc + f"set_false_path -through [get_nets {obj}]\n")
+    if start == "scalar":
+        _edit_array_to_scalar(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
+    assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
+    assert [(r["name"], r.get("indexed")) for r in payload.get("unmatched_names", [])] == said
+
+
+@pytest.mark.parametrize(
+    ("obj", "edited", "waived", "listed", "said"),
+    [
+        ("g.u/a_q", "{g[*].u/a_q}", ["leaf"], [], []),
+        ("{g[*].u/a_q}", "g.u/a_q", [], ["leaf"], [("g.u/a_q", "g[*].u/a_q")]),
+        ("g/u/a_q", "{g[0]/u/a_q}", ["leaf@top.g[0].u"], ["leaf@top.g[1].u"], []),
+    ],
+    ids=["add-index", "drop-index", "add-one-index"],
+)
+def test_incremental_matches_full_plain_generate_loop(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    obj: str,
+    edited: str,
+    waived: list[str],
+    listed: list[str],
+    said: list[tuple[str, str | None]],
+) -> None:
+    """#427: update == build for -through [get_nets g.u/a_q] into the
+    generate loop g when the SDC object gains or loses the loop's index."""
+    src = fixtures_dir / "sdc_plain_instance_array"
+    shutil.copy(src / "gloop.sv", tmp_path / "gloop.sv")
+    sdc = (src / "clocks.sdc").read_text()
+    (tmp_path / "c.sdc").write_text(sdc + f"set_false_path -through [get_nets {obj}]\n")
+    run_build(tmp_path)
+    _replace(tmp_path, "c.sdc", f"[get_nets {obj}]", f"[get_nets {edited}]")
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
+    assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
+    assert [(r["name"], r.get("indexed")) for r in payload.get("unmatched_names", [])] == said
+
+
 # -- #402: the create_clock CLOCKED_BY promotion of a bound clock object ------
 
 
@@ -6340,7 +6461,8 @@ def test_incremental_matches_full_generate_labels(
 
 def _edit_unnamed_add_construct(p: Path) -> None:
     # A construct ahead of the others renumbers the unnamed blocks: the loop
-    # becomes genblk2 (waived whole), the first if genblk3 (tied).
+    # becomes genblk2 (named with no index, so it waives no iteration, #427;
+    # waived whole before), the first if genblk3 (tied).
     _replace(p, "three.sv", "  for (genvar i", "  if (0) begin : z\n  end\n  for (genvar i")
 
 
@@ -6351,8 +6473,9 @@ def _edit_unnamed_name_block(p: Path) -> None:
 
 
 def _edit_unnamed_sdc_block(p: Path) -> None:
-    # The SDC alone changes: genblk7 (no block) becomes genblk1 (the loop).
-    _replace(p, "c.sdc", "genblk7.u", "genblk1.u")
+    # The SDC alone changes: genblk7 (no block) becomes the loop genblk1,
+    # every iteration ([*]: a loop step with no index names none, #427).
+    _replace(p, "c.sdc", "[get_pins genblk7.u/q_reg/D]", "[get_pins {genblk1[*].u/q_reg/D}]")
 
 
 @pytest.mark.parametrize(
@@ -6360,9 +6483,9 @@ def _edit_unnamed_sdc_block(p: Path) -> None:
     [
         (
             _edit_unnamed_add_construct,
-            ["cleaf@top.genblk2[*].u"],
-            ["cleaf@top.genblk4.u"],
-            ["genblk7.u/q_reg/D"],
+            [],
+            ["cleaf@top.genblk2[*].u@top.genblk4.u"],
+            ["genblk2.u/q_reg/D", "genblk7.u/q_reg/D"],
         ),
         (
             _edit_unnamed_name_block,
@@ -6816,6 +6939,87 @@ def test_incremental_matches_full_nonansi_output_reg(
     assert _na_view(tmp_path) == ("output", ["top.u_child"])
     payload = json.loads(incremental[2] or "{}")
     assert [(s["signal_name"], s["reader_domain"]) for s in payload["cdc_suspects"]] == listed
+
+
+# -- #450: a port's redeclaration is part of the port -------------------------
+
+
+def _rd_drop(p: Path) -> None:
+    _replace(p, "m.v", "  output [7:0] q;\n  reg [7:0] q;\n", "  output q;\n")
+
+
+def _rd_add(p: Path) -> None:
+    _replace(p, "m.v", "  output q;\n", "  output [7:0] q;\n  reg [7:0] q;\n")
+
+
+def _rd_typed(p: Path) -> None:
+    _replace(p, "m.v", "  output [7:0] q;\n  reg [7:0] q;\n", "  output reg [7:0] q;\n")
+
+
+def _rd_add_back(p: Path) -> None:
+    _replace(p, "m.v", "  output reg [7:0] q;\n", "  output [7:0] q;\n  reg [7:0] q;\n")
+
+
+def _rd_reverse(p: Path) -> None:
+    _replace(p, "m.v", "  output [7:0] q;\n  reg [7:0] q;\n", "  reg [7:0] q;\n  output [7:0] q;\n")
+
+
+def _rd_view(root: Path) -> tuple[list[tuple], list[tuple]]:
+    """The nodes named q with their type, and the SDC objects' nodes."""
+    graph = _graph(root)
+    nodes = [
+        (n, d["attrs"].get("type_text")) for n, d in graph.nodes(data=True) if d["name"] == "q"
+    ]
+    bound = [
+        (dst, d["confidence"])
+        for _s, dst, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.CONSTRAINS and graph.nodes[dst]["name"] == "q"
+    ]
+    return sorted(nodes), sorted(bound)
+
+
+_RD_PORT = "m.v::port:m.q"
+_RD_WIDE = ([(_RD_PORT, "reg [7:0]")], [(_RD_PORT, 1.0)])
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view", "kind"),
+    [
+        (None, _rd_drop, ([(_RD_PORT, None)], [(_RD_PORT, 1.0)]), "n_flop"),
+        (_rd_drop, _rd_add, _RD_WIDE, "multi_bit_n_flop"),
+        (None, _rd_typed, _RD_WIDE, "multi_bit_n_flop"),
+        (_rd_typed, _rd_add_back, _RD_WIDE, "multi_bit_n_flop"),
+        (None, _rd_reverse, _RD_WIDE, "multi_bit_n_flop"),
+    ],
+    ids=["remove", "add", "to-typed", "from-typed", "reverse"],
+)
+def test_incremental_matches_full_nonansi_redeclaration(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[list[tuple], list[tuple]],
+    kind: str,
+) -> None:
+    """#450: update == build (graph, clock summary) when a port gains, loses
+    or moves its redeclaration, and with it the width that decides whether a
+    2-flop synchronizes the crossing; the clean SDC file's get_nets follows."""
+    for f in (fixtures_dir / "nonansi_redecl" / "multibit").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    # A hold-only false path waives nothing (#280): the crossing stays listed.
+    with (tmp_path / "c.sdc").open("a") as sdc:
+        sdc.write("set_false_path -hold -through [get_nets q]\n")
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _rd_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    (entry,) = json.loads(incremental[1] or "{}")["cdc_suspects"]
+    assert entry["synchronizer"]["kind"] == kind
 
 
 # -- #443: in discovery order, a header is parsed in its includer ---------------
