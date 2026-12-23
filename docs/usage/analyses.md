@@ -712,7 +712,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - the `sdc_create_clock` promotion of CLOCKED_BY edges (#223) reads the
     same expansion: a clock on one instance's net promotes the
     module-level edge only when every instance in that elaboration is
-    constrained.
+    constrained. A clock object pass 2 bound through an instance chain
+    (`g.u/div` beside an array `u` or an instance `v`, `{u[1]/div}`,
+    `{u:1:div}`) is read by that chain, as the clock view reads it
+    (#387, #394), not by its names (#402): `{u[1]/div}` on a two-element
+    array, or `g.u/div` beside `v`, promotes nothing, and `g.u/div` plus
+    `v/div` promotes the edge. On an array with constant bounds each
+    element is its own copy (#349), so `{u[0]/div}` plus `{u[1]/div}`
+    promotes it; when the elements are not split (bounds unknown), an
+    object naming one element backs no copy, so naming each element one
+    by one promotes nothing either, while `{u[*]/div}` does.
 - **Each suspect is classified by its synchronizer (#190), never dropped.**
   `synchronizer` is `null` or `{kind, stages, confidence, evidence}`, and
   `unsynchronized_count` (next to `cdc_suspect_count`) counts the `null` ones

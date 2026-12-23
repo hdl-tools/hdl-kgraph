@@ -6065,3 +6065,68 @@ def test_incremental_matches_full_plain_generate_scope(
     assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
     assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+# -- #402: the create_clock CLOCKED_BY promotion of a bound clock object ------
+
+
+def _clocked_by(root: Path) -> list[tuple[str, str, float, str | None]]:
+    graph = _graph(root)
+    return sorted(
+        (src, dst, float(d["confidence"]), d["attrs"].get("evidence"))
+        for src, dst, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.CLOCKED_BY
+    )
+
+
+def _edit_promotion_drop_v_clock(p: Path) -> None:
+    # The SDC alone changes: g.u/div constrains one copy of two.
+    _replace(p, "c.sdc", "create_clock -name e -period 3 [get_nets v/div]\n", "")
+
+
+def _edit_promotion_drop_v(p: Path) -> None:
+    # Without v, g.u is dleaf's only instance (v/div names nothing).
+    _replace(
+        p, "beside_inst.sv", "  dleaf v (.ca(ca), .cb(cb), .pre(pre), .d(d[0]), .q(q[0]));\n", ""
+    )
+
+
+def _edit_promotion_add_w(p: Path) -> None:
+    # A third, unconstrained copy w.
+    _replace(
+        p,
+        "beside_inst.sv",
+        "  dleaf v (",
+        "  dleaf w (.ca(ca), .cb(cb), .pre(pre), .d(d[2]), .q(q[2]));\n  dleaf v (",
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "promoted"),
+    [
+        (_edit_promotion_drop_v_clock, False),
+        (_edit_promotion_drop_v, True),
+        (_edit_promotion_add_w, False),
+        (_edit_unrelated, True),
+    ],
+    ids=["drop-v-clock", "drop-v", "add-w", "unrelated"],
+)
+def test_incremental_matches_full_clock_promotion(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], promoted: bool
+) -> None:
+    """#402: update == build for g.u/div + v/div (every copy constrained,
+    promoted) when an edit drops the v clock, drops v, or adds a third
+    copy: the CLOCKED_BY edges and the clock payload."""
+    src = fixtures_dir / "sdc_clock_promotion"
+    shutil.copy(src / "beside_inst.sv", tmp_path / "beside_inst.sv")
+    shutil.copy(src / "both.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    edges = _clocked_by(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert edges == _clocked_by(tmp_path)
+    div = [(conf, ev) for _s, dst, conf, ev in edges if dst.endswith("dleaf.div")]
+    assert div == [(1.0, "sdc_create_clock") if promoted else (0.4, "ambiguous_sensitivity")]

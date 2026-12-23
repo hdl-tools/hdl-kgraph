@@ -11,6 +11,25 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **The `create_clock` CLOCKED_BY promotion (#223) read a clock object
+  bound through an instance chain by its names (#402).** With `dleaf u
+  [1:0]`, `create_clock [get_nets {u[1]/div}]` (or `{u:1:div}`)
+  promoted `dleaf`'s module-level CLOCKED_BY edge on `div` to `1.0,
+  sdc_create_clock`, and the `div` domain's `min_confidence` to 1.0,
+  although `u[0]`'s copy was unconstrained; so did `g.u/div` beside an
+  array `u` or an instance `v`, and `{u[*]/div}` beside a generate copy
+  `g.u`. `g.u/div` plus `v/div` (every copy constrained) did not promote
+  it. The promotion now carries each clock object's `via` / `selects`
+  from its CONSTRAINS edge, splits the module by the object's instance
+  ids and elements as the clock view does (#394, #349), and reads the
+  object by its chain (`SdcObjects.roots(..., via, strict=True)`, #387):
+  an edge is promoted only when every copy in the elaboration is
+  constrained. An object naming one element of an array the analysis
+  does not split (bounds unknown) backs no copy. Objects read by name
+  are unchanged. On the issue's rows the clock payload outside `domains`
+  (the CDC lists and counts) is unchanged. NetworkX and SQL
+  (`sdc_backed_clocks_sql`); no schema change.
+
 - **A plain SDC path `u/...` also named every instance `u` in a generate
   scope of the same parent (#401).** With `leaf u (...)` and `if (1)
   begin : g leaf u (...); end` in one module, `set_false_path -to

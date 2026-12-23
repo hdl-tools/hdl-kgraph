@@ -607,6 +607,15 @@ _FIXTURE_SETS = [
     ["sdc_plain_generate_scope/case.sv", "sdc_plain_generate_scope/case.sdc"],
     ["sdc_plain_generate_scope/clock.sv", "sdc_plain_generate_scope/clock.sdc"],
     ["sdc_plain_generate_scope/rdc.sv", "sdc_plain_generate_scope/rdc.sdc"],
+    # #402: the create_clock CLOCKED_BY promotion of a clock object bound
+    # through an instance chain (an element, Quartus, a generate copy).
+    ["sdc_clock_promotion/array.sv", "sdc_clock_promotion/element.sdc"],
+    ["sdc_clock_promotion/array.sv", "sdc_clock_promotion/quartus.sdc"],
+    ["sdc_clock_promotion/beside_array.sv", "sdc_clock_promotion/scope.sdc"],
+    ["sdc_clock_promotion/beside_array.sv", "sdc_clock_promotion/every.sdc"],
+    ["sdc_clock_promotion/beside_inst.sv", "sdc_clock_promotion/scope.sdc"],
+    ["sdc_clock_promotion/beside_inst.sv", "sdc_clock_promotion/both.sdc"],
+    ["sdc_clock_promotion/unsized.sv", "sdc_clock_promotion/element.sdc"],
 ]
 
 

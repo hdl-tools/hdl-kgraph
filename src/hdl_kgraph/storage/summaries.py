@@ -431,24 +431,29 @@ def sdc_backed_clocks_sql(
     # A clock whose guard fails (#283) backs nothing; as for the NetworkX
     # twin, the guard is decided with the configured tops (#295).
     skip = _sql_sdc_inactive(conn, tops).nodes
-    objects = {
-        (str(dst), str(query or ""), str(pattern or ""))
-        for src, dst, query, pattern in conn.execute(
-            "SELECT DISTINCT e.src, e.dst, json_extract(e.attrs, '$.query'), "
-            "json_extract(e.attrs, '$.pattern') FROM edges e "
-            "JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
-            "WHERE e.kind = ? AND sn.kind = ? AND dn.kind IN (?, ?)",
-            (
-                EdgeKind.CONSTRAINS.value,
-                NodeKind.CLOCK.value,
-                NodeKind.PORT.value,
-                NodeKind.SIGNAL.value,
-            ),
-        )
-        if src not in skip
-    }
+    objects: set[clocks.ClockObject] = set()
+    elements: list[clocks.ElementSelect] = []
+    for src, dst, query, pattern, via, selects in conn.execute(
+        "SELECT DISTINCT e.src, e.dst, json_extract(e.attrs, '$.query'), "
+        "json_extract(e.attrs, '$.pattern'), json_extract(e.attrs, '$.via'), "
+        "json_extract(e.attrs, '$.selects') FROM edges e "
+        "JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
+        "WHERE e.kind = ? AND sn.kind = ? AND dn.kind IN (?, ?)",
+        (
+            EdgeKind.CONSTRAINS.value,
+            NodeKind.CLOCK.value,
+            NodeKind.PORT.value,
+            NodeKind.SIGNAL.value,
+        ),
+    ):
+        if src in skip:
+            continue
+        reg_via = _register_via(query, via, selects)  # #402
+        objects.add((str(dst), str(query or ""), str(pattern or ""), reg_via))
+        elements += clocks.via_elements({"via": _json(via), "selects": _json(selects)})
     objects |= {
-        (net, clocks.BLACK_BOX_QUERY, p) for _c, p, net in _sql_black_box_objects(conn, skip=skip)
+        (net, clocks.BLACK_BOX_QUERY, p, ())
+        for _c, p, net in _sql_black_box_objects(conn, skip=skip)
     }
     if not objects:
         return set()
@@ -461,7 +466,7 @@ def sdc_backed_clocks_sql(
         clocked,
         lambda: _SqlHierarchy(conn),
         _assign_copies(conn),
-        *clocks.clock_object_split(sorted(objects), _Names(conn).name),
+        *clocks.clock_object_split(sorted(objects), _Names(conn).name, elements),
     )
 
 

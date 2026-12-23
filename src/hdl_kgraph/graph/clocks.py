@@ -3165,18 +3165,31 @@ def cell_id_chain(
     return id_chain(step_id(target), INSTANCE_QUERY, (*via, target))
 
 
-def _clock_objects(g: nx.MultiDiGraph) -> list[tuple[str, str, str]]:
-    """``(net, query, pattern)`` of each object a non-virtual SDC clock is
+#: One object a non-virtual SDC clock is defined on, for the #223
+#: promotion (:func:`sdc_backed_clocks`): ``(net, query, pattern, via)``,
+#: *via* the instance chain pass 2 bound it through (:func:`register_via`,
+#: keyed elements, #402); empty for an object read by name.
+ClockObject = tuple[str, str, str, tuple[str, ...]]
+
+
+def _clock_objects(g: nx.MultiDiGraph) -> tuple[list[ClockObject], list[ElementSelect]]:
+    """The :data:`ClockObject` of each object a non-virtual SDC clock is
     defined on (M10): a PORT/SIGNAL, or a black-box cell's pin naming the
-    net bound to it (#271)."""
-    objects = {
-        (target, str(d["attrs"].get("query", "")), str(d["attrs"].get("pattern", "")))
-        for clock_id, target, d in _edges(g, EdgeKind.CONSTRAINS)
-        if g.nodes[clock_id]["kind"] is NodeKind.CLOCK
-        and g.nodes[target]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL)
-    }
-    objects |= {(net, BLACK_BOX_QUERY, p) for _c, p, net in graph_black_box_objects(g)}
-    return sorted(objects)
+    net bound to it (#271); and the elements of an instance array or loop
+    their ``via`` names (:func:`via_elements`, #402)."""
+    objects: set[ClockObject] = set()
+    elements: list[ElementSelect] = []
+    for clock_id, target, d in _edges(g, EdgeKind.CONSTRAINS):
+        if g.nodes[clock_id]["kind"] is not NodeKind.CLOCK:
+            continue
+        if g.nodes[target]["kind"] not in (NodeKind.PORT, NodeKind.SIGNAL):
+            continue
+        attrs = d["attrs"]
+        query, pattern = str(attrs.get("query", "")), str(attrs.get("pattern", ""))
+        objects.add((target, query, pattern, register_via(attrs)))
+        elements += via_elements(attrs)
+    objects |= {(net, BLACK_BOX_QUERY, p, ()) for _c, p, net in graph_black_box_objects(g)}
+    return sorted(objects), elements
 
 
 def sdc_backed_clocks(
@@ -3186,6 +3199,7 @@ def sdc_backed_clocks(
     copies: Iterable[Copy],
     targets: Iterable[str],
     sdc: SdcPaths | None = None,
+    bound: Iterable[ClockObject] = (),
 ) -> set[tuple[str, str]]:
     """The CLOCKED_BY ``(src, clock)`` pairs an SDC clock on *targets* backs (#223).
 
@@ -3216,10 +3230,18 @@ def sdc_backed_clocks(
     such an object backs only the copy it names (:meth:`SdcObjects.roots`):
     with ``u0`` constrained and ``u1`` not, the module-level edge is no
     longer promoted. On a net not expanded it backs every copy, as before.
+
+    *bound* are those objects as :data:`ClockObject` (#402,
+    :func:`clock_object_split`): one pass 2 bound through an instance chain
+    (``g.u/div``, ``{u[1]/div}``, ``u:1:div``) is read by that chain as the
+    clock view reads it (:meth:`SdcObjects.roots` with *via*, strict), on a
+    net expanded or not, and *sdc* carries its instance ids
+    (:attr:`SdcPaths.chains`) and elements so the expansion splits the
+    copies it names. One with no *via* is read by name, as before.
     """
     plain = sorted(set(targets))
-    named = sorted(set(sdc.objects)) if sdc is not None else []
-    targets = sorted({*plain, *(t for t, _q, _p in named)})
+    named = sorted(set(bound))
+    targets = sorted({*plain, *(t for t, _q, _p, _v in named)})
     if not targets:
         return set()
     clocked = sorted(set(clocked))
@@ -3236,9 +3258,12 @@ def sdc_backed_clocks(
         assert sdc is not None
         objects = SdcObjects(view, hierarchy_once, sdc.name_of)
         ctx = view.contexts
-        for target, query, pattern in named:
-            if ctx is not None and target in ctx.owner:
-                backed |= objects.roots(target, query, pattern)
+        for target, query, pattern, via in named:
+            if via or (ctx is not None and target in ctx.owner):
+                # A bound object is read by its chain even on a net not
+                # expanded: an element the analysis does not split backs
+                # nothing (strict, as for the clock view, #387, #402).
+                backed |= objects.roots(target, query, pattern, via, strict=True)
             else:
                 backed |= view.roots_of(target)
     backed -= set(view.collapses)
@@ -3279,7 +3304,7 @@ def graph_sdc_backed_clocks(
 ) -> set[tuple[str, str]]:
     """:func:`sdc_backed_clocks` over a materialised graph; *clocked* defaults
     to every CLOCKED_BY pair."""
-    objects = _clock_objects(g)
+    objects, elements = _clock_objects(g)
     if not objects:
         return set()
     if clocked is None:
@@ -3289,20 +3314,35 @@ def graph_sdc_backed_clocks(
         clocked,
         lambda: GraphHierarchy(g),
         assign_copies(g),
-        *clock_object_split(objects, lambda n: str(g.nodes[n]["name"])),
+        *clock_object_split(objects, lambda n: str(g.nodes[n]["name"]), elements),
     )
 
 
 def clock_object_split(
-    objects: Iterable[tuple[str, str, str]], name_of: Callable[[str], str]
-) -> tuple[list[str], SdcPaths | None]:
-    """The *targets* and *sdc* of :func:`sdc_backed_clocks` from the clock
-    ``(net, query, pattern)`` objects: the nets of the objects with no
-    instance path, and the :class:`SdcPaths` of the others (#296). Shared
-    by both builders."""
-    objects = list(objects)
-    plain = sorted({t for t, q, p in objects if not object_path(q, p)})
-    return plain, sdc_paths(objects, name_of)
+    objects: Iterable[ClockObject],
+    name_of: Callable[[str], str],
+    elements: Iterable[ElementSelect] = (),
+) -> tuple[list[str], SdcPaths | None, list[ClockObject]]:
+    """The *targets*, *sdc* and *bound* of :func:`sdc_backed_clocks` from
+    the clock objects: the nets of the objects with no instance path, the
+    :class:`SdcPaths` of the others (#296) and those others. An object
+    bound through an instance chain (#402) is expanded as the clock view
+    expands it (:func:`graph_sdc_paths`): its path read as its chain's
+    names (:func:`register_via_pattern`), its instance ids
+    (:func:`id_chain`) and the *elements* its chain names. Shared by both
+    builders."""
+    plain: set[str] = set()
+    named: list[ClockObject] = []
+    paths: list[tuple[str, str, str]] = []
+    chains: list[tuple[str, str, tuple[str, ...]]] = []
+    for target, query, pattern, via in sorted(set(objects)):
+        if not via and not object_path(query, pattern):
+            plain.add(target)
+            continue
+        named.append((target, query, pattern, via))
+        paths.append((target, query, register_via_pattern(pattern, via, name_of, query)))
+        chains += id_chain(target, query, via)
+    return sorted(plain), sdc_paths(paths, name_of, elements, chains), named
 
 
 def apply_sdc_clock_evidence(g: nx.MultiDiGraph, tops: Iterable[str] = ()) -> set[str]:
