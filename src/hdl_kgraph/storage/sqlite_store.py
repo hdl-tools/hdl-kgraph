@@ -27,7 +27,10 @@ stored IRs for unchanged files and persists the re-linked result through
 ``save_incremental()``, which diffs the new graph against the stored rows and
 writes only the delta (UPSERT changed nodes/edges/file rows, delete vanished
 ones) under a single WAL transaction — so a one-file edit pays a write cost
-proportional to the change, not the whole design. Migration policy: the
+proportional to the change, not the whole design. Where SQLite cannot enable
+WAL it is a full ``save()`` instead, which takes only a whole graph: the
+bounded link's partial one is refused (:class:`PartialGraphError`) and
+``update`` rebuilds. Migration policy: the
 database is a derived cache. ``update``/``watch`` first try
 :meth:`SqliteStore.migrate`, which upgrades an older schema in place when a
 registered, IR-compatible ladder step exists (e.g. adding the ``summaries``
@@ -92,6 +95,14 @@ SCHEMA_VERSION = "11"
 #: interrupted or overtaken refresh is never taken for a current one.
 SUMMARY_INPUTS_META = "summary_inputs"
 _REFRESHING = "refreshing:"
+
+#: Graph attribute of a graph that holds only part of the design (the delta of
+#: ``graph.bounded_link``). Such a graph can only be applied to the database it
+#: was linked against: :meth:`SqliteStore.save` refuses it (#494).
+PARTIAL_GRAPH = "partial"
+
+#: Why a partial graph cannot be written where SQLite does not enable WAL.
+NOT_WAL_REASON = "the database is not in WAL mode and cannot be updated in place"
 
 # How long a reader waits on a residual write lock before giving up.
 _BUSY_TIMEOUT_MS = 5_000
@@ -168,6 +179,12 @@ CREATE TABLE IF NOT EXISTS summaries (
   payload TEXT NOT NULL
 );
 """
+
+
+class PartialGraphError(RuntimeError):
+    """A write would have replaced the database with a :data:`PARTIAL_GRAPH`
+    (#494). Nothing was written; the message says why the graph could not be
+    applied in place. The caller must rebuild."""
 
 
 class SchemaVersionError(RuntimeError):
@@ -450,8 +467,11 @@ class SqliteStore:
         old or the new complete database, and a crashed build leaves the
         previous one intact (plus a harmless ``.tmp`` leftover).
         *summary_inputs* is what *summaries* were computed from besides the
-        graph (:data:`SUMMARY_INPUTS_META`).
+        graph (:data:`SUMMARY_INPUTS_META`). Raises :class:`PartialGraphError`,
+        with nothing written, when *graph* is not the whole design.
         """
+        if graph.graph.get(PARTIAL_GRAPH):
+            raise PartialGraphError("a partial graph cannot replace the database")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self.db_path.with_name(self.db_path.name + ".tmp")
         _unlink_db(tmp_path)  # leftover (db + sidecars) from a crashed build
@@ -535,7 +555,8 @@ class SqliteStore:
         WAL mode under a single ``BEGIN IMMEDIATE`` transaction: a concurrent
         reader never blocks the writer, and a crash mid-write rolls back to the
         previous database. Falls back to a full :meth:`save` when the database
-        is missing, foreign, or on an incompatible schema.
+        is missing, foreign, on an incompatible schema, or cannot use WAL; a
+        :data:`PARTIAL_GRAPH` raises :class:`PartialGraphError` instead (#494).
 
         The loaded result is identical to a full ``save()`` of the same graph;
         this is the contract ``test_update_graph_matches_full_rebuild`` pins.
@@ -548,14 +569,21 @@ class SqliteStore:
         :meth:`mark_summaries_current`.
         """
 
-        def full_save() -> None:
+        partial = bool(graph.graph.get(PARTIAL_GRAPH))
+        if partial and (touched_files is None or affected_srcs is None):
+            # Unscoped, the delta would delete every row the graph lacks.
+            raise PartialGraphError("a partial graph needs the scope of its delta")
+
+        def full_save(why: str) -> None:
+            if partial:
+                raise PartialGraphError(why)
             self.save(
                 graph, files, root, units, options_hash, discrepancies, ref_records, summaries
             )
             self.begin_summary_refresh()  # the caller ends it, as after a delta
 
         if not self.db_path.is_file():
-            full_save()
+            full_save("the database was removed during the update")
             return
         conn = sqlite3.connect(self.db_path)
         conn.isolation_level = None  # we drive BEGIN/COMMIT explicitly
@@ -563,9 +591,9 @@ class SqliteStore:
             conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
             try:
                 self._check_version(conn)
-            except SchemaVersionError:
+            except SchemaVersionError as exc:
                 conn.close()
-                full_save()
+                full_save(f"the database changed during the update: {exc}")
                 return
             mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()
             if mode is None or str(mode[0]).lower() != "wal":
@@ -574,7 +602,7 @@ class SqliteStore:
                 # a concurrent reader, so fall back to the full save(), whose
                 # os.replace swap is non-blocking regardless of journal mode.
                 conn.close()
-                full_save()
+                full_save(NOT_WAL_REASON)
                 return
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -664,6 +692,13 @@ class SqliteStore:
             yield conn
         finally:
             conn.close()
+
+    def in_wal_mode(self) -> bool:
+        """Whether the database is in WAL mode, as :meth:`save` leaves it
+        wherever SQLite can enable WAL (#494)."""
+        with self._connect() as conn:
+            row = conn.execute("PRAGMA journal_mode").fetchone()
+        return row is not None and str(row[0]).lower() == "wal"
 
     def migrate(self) -> str:
         """Upgrade an older-schema database to ``SCHEMA_VERSION`` in place when a
@@ -1077,6 +1112,13 @@ class SqliteStore:
                 ),
             ).fetchone()
             return bool(row[0])
+
+    def has_macro_events(self) -> bool:
+        """Whether any stored unit defines or undefines a macro."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute("SELECT 1 FROM file_irs WHERE macro_events != '[]' LIMIT 1")
+            return row.fetchone() is not None
 
     def set_meta(self, key: str, value: str) -> None:
         """Upsert a single ``meta`` key/value — e.g. post-build telemetry written

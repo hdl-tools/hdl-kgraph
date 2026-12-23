@@ -10,11 +10,11 @@ report. Everything is name-level and evidence-scored; UPF is never evaluated.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from fnmatch import fnmatchcase
 from typing import Any
 
 import networkx as nx
 
+from hdl_kgraph.graph.clocks import sdc_step_matches
 from hdl_kgraph.schema import EdgeKind, NodeKind
 
 
@@ -31,7 +31,7 @@ def _element_resolved(decl: str, resolved: list[str]) -> bool:
         return False
     for r in resolved:
         leaf = r.rsplit(".", 1)[-1]
-        if decl in (r, leaf) or fnmatchcase(r, decl) or fnmatchcase(leaf, decl):
+        if decl in (r, leaf) or any(sdc_step_matches(name, decl, False) for name in (r, leaf)):
             return True
     return False
 

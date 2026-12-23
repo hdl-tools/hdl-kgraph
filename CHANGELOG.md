@@ -135,6 +135,59 @@ the major version, and schema changes ship with a migration.
   file changed (`macro state not recorded`). No schema or IR change; the SoC's
   graph is identical.
 
+- **An index in an SDC path step is no longer read as a glob character
+  class (#474); such a false path or tie stops hiding unrelated
+  crossings.** `[get_cells {u1[0]}]` also matched the text `u10`, so for an
+  array that is not in the build, or an index past its end, `{u1[0]}`,
+  `{u1[0]/q_reg}`, `[get_pins {u1[0]/q_reg/D}]`, `{m/u1[0]/q_reg}`, a
+  flattened `{m_u1[0]/a_q}` and `set_case_analysis 0 [get_pins
+  {u1[0]/sel_reg/Q}]` waived (or tied) the instance `u10`, with no warning;
+  the bare `{u1[0]}` did so even beside a real array `u1`, whose element
+  stayed listed. A `create_clock` on `{u1[0]/div_reg/Q}` backed the clock of
+  every `div`. Now `[N]`, `[*]` and `[N:M]` after a name are an index in
+  every step, as #298 made them in a leaf: the object names the element, or
+  matches no net, with the usual warning. **This reverses one reading**:
+  `{u[12]}` and `{u[12]/q_reg}` named `u1` and `u2`, and name element 12 of
+  `u`; write `{u[1-2]}`. `{u1[0]*}` no longer matches `u10` either. Other
+  classes (`{u[ab]}`, `{u[1-3]}`, `{u[12]*}`, `{gen_blk_[01]__u}`) read as
+  before. An SV escaped name that holds the brackets (`\u1[0] `,
+  `\g[0].u `) is now named by them (`{u1[0]}`, `{g[0].u/q_reg}`); before,
+  no object with an index reached it. The `[cdc] static` / `same_clock`
+  paths and the UPF `-elements` check read an index the same way. No schema
+  or IR change.
+
+- **`update` no longer loses most of the graph where SQLite cannot enable WAL
+  (#494).** SQLite refuses WAL on a file system without shared memory, as some
+  network file systems are. There a default `update` replaced the whole
+  database with the part it had linked again: the nodes, edges and crossings
+  of every other file were gone, without a warning, and each later `update`
+  brought some files back and dropped the others. Now it rebuilds and says so
+  (`full rebuild: the database is not in WAL mode and cannot be updated in
+  place`), as it does when the database is removed or replaced while `update`
+  runs. The store refuses to save a partial graph as a database. With WAL
+  nothing changes. The next `update` that finds a change repairs a database
+  that lost files this way. One written by an unreleased version, whose lost
+  files have all been deleted since, needs one `build`. No schema or IR
+  change.
+
+- **A macro that only a skipped `` `ifdef `` branch defines no longer counts
+  as defined in a build without defines (#493); this lists crossings that were
+  missed.** With `` `ifdef FAST `` / `` `define NO_BODY `` / `` `endif ``, the
+  code behind a later `` `ifndef NO_BODY `` was dropped without a warning, in
+  the same file and in every later one, though a compile without defines reads
+  it. A file guard whose macro a skipped branch set took the whole file with
+  it, and `lint` called the signals of the dropped code undriven or unread.
+  Now such a test, of the name or of an expression with it, keeps both sides:
+  the one a compile without defines reads at full confidence, the other at
+  0.6. A `` `define `` in selected code still settles it, and include guards
+  and `` `ifndef W `` / `` `define W 8 `` defaults read as before. An
+  `` `undef `` in a skipped branch no longer turns the choice around either: a
+  later `` `ifdef `` of the macro selects its own side. A use of a macro finds
+  the same text as before, and builds with defines are unchanged. `update`
+  parses a file again when a macro it tests moves between a skipped branch and
+  selected code; a database built without defines before this change is rebuilt
+  once.
+
 - **An instance connected by position binds as in the compile when a port or
   a connection is in an `` `ifdef `` (#487); hidden crossings are listed.**
   With no defines, a port that only a skipped branch declares took a place in

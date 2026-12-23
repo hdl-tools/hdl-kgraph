@@ -989,6 +989,27 @@ port looks like one that is spelled out, so a database with any
 SystemVerilog/Verilog port is rebuilt. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Macros of a skipped branch need no bump, but one rebuild (#493)
+
+#493 makes a macro that only a skipped `` `ifdef `` branch defines open for a
+later test. Two stored columns gain an optional value, and no table changes:
+
+- a `macro_events` entry of a skipped branch has `"skipped": true` (absent
+  otherwise), so a replay gives the table a build has;
+- a name in the `tested` part of `macro_deps` can be `null`: a compile without
+  defines defines it, and a skipped branch undefines it. `false` covers a macro
+  that only a skipped branch defines, as a test of it reads the same.
+
+An older database lacks both, and a unit it holds may lack the code behind such
+a test, which can hide a crossing. The events do not show which branch they are
+from, so `update` must not go by them. Every build and update writes a new meta
+key, `macro_reading` (`"per-branch"`). An `update`, with or without a file
+change, of a database without it does a full rebuild once if it was built
+without defines and any unit defines or undefines a macro. A build with defines
+reads one branch, so its database is right as it is and gets the key with its
+next update. `SCHEMA_VERSION` and `IR_CODEC_VERSION` (which covers the `ir`
+blobs) stay put, so read-only commands still open an older database.
+
 ### Lost macro state needs no bump (#483)
 
 #483 keeps `file_irs.macro_deps` of a file that calls another file's package

@@ -2288,6 +2288,32 @@ def drop_bit_select(name: str) -> str:
     return name[: match.start()]
 
 
+#: The indexes of an SDC name or path step (#474), wherever they stand: a bit
+#: or element (``[3]``), every one (``[*]``) or a range (``[7:0]``). A number
+#: of several digits in the middle of a name (``u[12]*``) is left a glob
+#: class, as #298 reads it: only one that ends a step is an index. ``keep`` is
+#: what holds none: a VHDL extended identifier, whose brackets are its own
+#: (``\\g[0]\\``, #436), and a digit between two ``_`` (``u_[0]__q``), where a
+#: flattened name spells an element (``u_0__q``, #351).
+_INDEX_RE = re.compile(
+    rf"(?P<keep>{EXTENDED_ID}|(?<=_)\[\d\](?=_))"
+    r"|(?<=[^\[!^])\[\s*(?:\d+\s*:\s*\d+|\d|\*|\d+(?=\s*\](?:$|[\[./:])))\s*\]"
+)
+
+
+def without_indexes(name: str) -> str:
+    """*name* less every index in it (``g[0].u*`` -> ``g.u*``): what may
+    still make it a glob (#474)."""
+    return _INDEX_RE.sub(lambda m: m["keep"] or "", name) if "[" in name else name
+
+
+@functools.lru_cache(maxsize=4096)
+def _literal_indexes(pattern: str) -> str:
+    """The glob *pattern* with the brackets of its indexes as plain text, so
+    ``u1[0]`` matches the name ``u1[0]`` and not ``u10`` (#474)."""
+    return _INDEX_RE.sub(lambda m: m["keep"] or m[0].replace("[", "[[]", 1), pattern)
+
+
 #: The query kind pass 2 stores on the CONSTRAINS edge of a ``set_false_path``
 #: ``get_cells`` / ``get_pins`` object it resolved through a synthesized
 #: register name (#316, :func:`register_net`): ``get_cells u0/a_q_reg`` ->
@@ -2860,8 +2886,15 @@ def sdc_step_matches(name: str, pattern: str, vhdl: bool) -> bool:
     (``\\N_Ext\\``) is case-sensitive, so it matches as written only
     (:func:`hdl_kgraph.names.vhdl_name_matches`, #436). Any other step (SV,
     Verilog) matches case-sensitively, so a path crossing languages reads
-    only its VHDL steps in any case. Shared by pass 2 and the analyses of
-    both builders."""
+    only its VHDL steps in any case. An index (``u1[0]``) is never a glob
+    class, so it does not match ``u10`` (#474): it matches a name that holds
+    it, such as the SV escaped name ``\\u1[0]``, whose backslash is no part
+    of the name (IEEE 1800 §5.6.1). Shared by pass 2 and the analyses of both
+    builders."""
+    if "[" in pattern and (literal := _literal_indexes(pattern)) != pattern:
+        pattern = literal
+        if not vhdl and name[:1] == "\\" and fnmatch.fnmatchcase(name[1:], pattern):
+            return True
     if vhdl:
         return vhdl_name_matches(name, pattern)
     return fnmatch.fnmatchcase(name, pattern)
