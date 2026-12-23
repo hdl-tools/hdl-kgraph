@@ -43,7 +43,7 @@ import json
 import os
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -92,7 +92,7 @@ from hdl_kgraph.incremental import (
     newly_resolvable_includes,
     shared_ref_srcs,
 )
-from hdl_kgraph.parser import reparse
+from hdl_kgraph.parser import fallback, reparse
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.parser.c import CParser, CppParser
 from hdl_kgraph.parser.filelist import (
@@ -106,6 +106,7 @@ from hdl_kgraph.parser.filelist import (
 )
 from hdl_kgraph.parser.perl import PerlParser
 from hdl_kgraph.parser.preprocessor import (
+    Conditional,
     LineOrigin,
     MacroTable,
     PreprocEmitter,
@@ -575,48 +576,62 @@ def _parse_sln_task(relpath: str, text: str) -> FileIR:
 
 
 def _select_fallback(
-    found: DiscoveredFile, ir: FileIR, pp: PreprocessedFile, twin: Preprocessor
+    found: DiscoveredFile,
+    ir: FileIR,
+    pp: PreprocessedFile,
+    preprocessor: Preprocessor,
+    macros: MacroTable,
 ) -> tuple[FileIR, PreprocessedFile]:
-    """Parse *found* with the branches a compile without defines selects, if
-    its both-branches text (*ir*, *pp*) does not parse and that text does
-    (#408), or parses better: with fewer errors, none of them new, and no
+    """Parse *found*, whose both-branches text (*ir*, *pp*) does not parse,
+    with the conditionals that break it resolved to the branches a compile
+    without defines selects (#408, #440: :mod:`.parser.fallback`), if that
+    text parses or parses better: with fewer errors, none of them new, and no
     design unit or instance of shared code lost (#441, :mod:`.parser.reparse`).
+    *macros* is the table the unit started from.
 
     The unit is a file with its headers spliced in, the granularity the
     preprocessor and the parser work at. Only the parsed text changes: the
     unit's preprocessor record (*pp*: macro table events, includes, macro
     uses) stays the both-branches one the build applied, so later units, the
-    stored replay log and ``update``'s dependency closure are unchanged. A
-    warning names the conditionals and the first error the fallback avoids,
-    and the errors that remain; or it says why the fallback was rejected.
+    stored replay log and ``update``'s dependency closure are unchanged; it
+    gains only the macro state that the other texts read (#446), as the
+    result depends on it. A warning names the conditionals, the first error
+    the fallback avoids, the errors that remain, and what goes with the
+    skipped branches; or it says why the fallback was rejected.
     """
-    selected = twin.preprocess(found.path)
-    fallback: FileIR | None = None
-    try:
-        fallback = _parse_sv_task(found.relpath, selected.text, selected.line_map)
-        rejected = reparse.rejection(fallback, selected.line_map, ir, pp.line_map)
-    except Exception as exc:  # noqa: BLE001 — keep the both-branches result
-        rejected = f"{type(exc).__name__}: {exc}"
+
+    def expand(conditionals: Sequence[Conditional] | None) -> PreprocessedFile:
+        return preprocessor.selecting(macros.copy(), conditionals).preprocess(found.path)
+
+    def parse(text: PreprocessedFile) -> FileIR:
+        return _parse_sv_task(found.relpath, text.text, text.line_map)
+
+    result = fallback.resolve(fallback.Reading(pp, ir), expand, parse)
+    tests, expands = dict(pp.macro_tests), dict(pp.macro_expands)
+    for text in result.expanded:
+        tests = {**text.macro_tests, **tests}
+        expands = {**text.macro_expands, **expands}
+    pp = replace(pp, macro_tests=tests, macro_expands=expands)
     count = ir.parse_error_count
-    if fallback is None or rejected:
+    if result.reading is None:
         first = f": {ir.parse_errors[0]}" if ir.parse_errors else ""
         note = (
             f"{found.relpath}: both-branches text does not parse ({count} error(s){first}); "
             "kept it, as the branches a compile without defines selects parse no better "
-            f"({rejected})"
+            f"({result.rejected})"
         )
         return ir, replace(pp, warnings=[*pp.warnings, note])
-    conditionals = list(dict.fromkeys(pp.structural_conditionals or pp.ambiguous_conditionals))
-    named = ", ".join(f"{d} at {f}:{line}" for f, line, d in conditionals[:3])
-    if len(conditionals) > 3:
-        named += f" and {len(conditionals) - 3} more"
-    avoided = reparse.avoided_error(fallback, selected.line_map, ir, pp.line_map)
+    new, text = result.reading.ir, result.reading.pp
+    named = ", ".join(f"{d} at {f}:{line}" for f, line, d in result.conditionals[:3])
+    if len(result.conditionals) > 3:
+        named += f" and {len(result.conditionals) - 3} more"
+    avoided = reparse.avoided_error(new, text.line_map, ir, pp.line_map)
     remaining = ""
-    if fallback.parse_error_count:
-        remaining = f"{fallback.parse_error_count} error(s) remain: {fallback.parse_errors[0]}; "
-        dropped = reparse.dropped_alternatives(fallback, ir)
-        if dropped:
-            remaining += f"dropped with the skipped branches: {dropped}; "
+    if new.parse_error_count:
+        remaining = f"{new.parse_error_count} error(s) remain: {new.parse_errors[0]}; "
+    dropped = reparse.dropped_alternatives(new, ir)
+    if dropped:
+        remaining += f"dropped with the skipped branches: {dropped}; "
     note = (
         f"{found.relpath}: both-branches text does not parse ({count} error(s)"
         f"{f': {avoided}' if avoided else ''}); "
@@ -624,9 +639,7 @@ def _select_fallback(
         f"{remaining}"
         "pass the compile's defines (-D NAME or +define+NAME) to choose the branches"
     )
-    return fallback, replace(
-        pp, text=selected.text, line_map=selected.line_map, warnings=[*pp.warnings, note]
-    )
+    return new, replace(pp, text=text.text, line_map=text.line_map, warnings=[*pp.warnings, note])
 
 
 def _effective_jobs(options: BuildOptions, candidates: int, candidate_bytes: int) -> int:
@@ -1265,9 +1278,7 @@ def _execute(
             pp = entry.pp
             assert pp is not None
             if ir.parse_error_count and entry.select_macros is not None:
-                ir, pp = _select_fallback(
-                    found, ir, pp, preprocessor.selecting(entry.select_macros)
-                )
+                ir, pp = _select_fallback(found, ir, pp, preprocessor, entry.select_macros)
             # One emitter per unit keeps each stored IR self-contained; the
             # linker dedupes repeats across units by first occurrence.
             PreprocEmitter().emit(pp, ir)

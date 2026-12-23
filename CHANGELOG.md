@@ -218,13 +218,15 @@ the major version, and schema changes ship with a migration.
   `{nosuch*/a_q}` that matches no instance) was warned about (`matches no
   net`) and waived nothing, but the graph still held a CONSTRAINS edge from
   it to every net named `q`. Such an object of a `set_false_path`, a
-  `set_case_analysis` or a `create_generated_clock -source` now has no edge,
-  as `[get_cells nosuch]` and a refused flattened name (#397) already had
-  none. Warnings, `unmatched_names` and every analysis result are unchanged,
-  and so is a path whose steps all name an instance, a generate label or a
-  flattened name. The objects a clock is defined on (`create_clock
-  [get_nets nosuch/div]`) keep their edge, which the CLOCKED_BY promotion
-  (#223) and the same-clock groups (#250) read. No schema or IR change.
+  `set_case_analysis`, a `create_clock` or a `create_generated_clock` now
+  has no edge, as `[get_cells nosuch]` and a refused flattened name (#397)
+  already had none. Warnings are as before, and so is a path whose steps all
+  name an instance, a generate label or a flattened name. One result
+  changes: a `create_clock [get_nets nosuch/div]`, which matches no net, no
+  longer marks the clock `div` as backed by the SDC (#223), so its domain's
+  `min_confidence` stays at 0.4 instead of 1.0. And a divide-by-1 generated
+  clock on such an object warns `SDC clock 'g' object 'nosuch/div' matches
+  no net` instead of naming its group (#250). No schema or IR change.
 
 - **VHDL extended identifiers are case-sensitive (#436).** `\N\` and `\n\`
   are two names (IEEE 1076 §15.4.3), and pass 1 lowercased both. Two such
@@ -298,6 +300,83 @@ the major version, and schema changes ship with a migration.
   declare waived both before. `set_case_analysis` with a glob that reaches
   one net through several instances now ties each of them, not one.
 
+- **An edit of an included header no longer renames nodes of the file that
+  includes it (#435).** The third and later same-named declaration on one
+  source line (three alternatives of an instance in a one-line
+  `` `ifdef A … `elsif B … `else … `endif ``) got an id that ended in a row of
+  the *preprocessed* text: two comment lines more in the header made
+  `top.u@4.7` a `top.u@4.9`. Its id now ends in the source column of the
+  declaration, `top.u@4:86` (1-based, in characters). Text a macro stands for
+  is at the column of the macro's use, so where one use declares several, a
+  counter follows: `top.m@8:3`, `top.m@8:3#2`. The same goes for a header
+  spliced more than twice. The first two ids (`top.u`, `top.u@4`) and every
+  other id are unchanged. **Declarations that were lost are back:** a fourth
+  one on the same output row (four `assign`s on one line, four uses of a
+  macro) had the third one's id and was missing from the graph. In the other
+  direction, two files that include one header now share the header's third
+  declaration as they share its first two. No schema or IR change; the
+  unreleased schema v11 (#446) already rebuilds every released database once.
+
+- **A non-ANSI port that several `` `ifdef `` branches declare follows the
+  branch a compile without defines selects (#444).** With no defines, the
+  header kept the first copy of a repeated name: with `` `ifdef SYNTHESIS d,
+  `else d, dbg, `endif `` the port `d`, which every compile has, was
+  `conditional`, with the skipped line and a 0.6 `DECLARES`, and its
+  `reg d;` stayed a SIGNAL beside it. The body took the last direction, so
+  `` `ifndef BIDIR input logic d; `else inout wire d; `endif `` read `inout`.
+  When the branches list the ports in another order, an instance connected by
+  position bound the skipped order: clocks swapped, the output's net without a
+  driver, and a crossing behind it **missing from the CDC view**. The header
+  copy, port order, direction, type and attributes now all come from the
+  selected branch, as #408 did for ANSI lists; the two share the code, which
+  also drops *every* skipped copy of a port that three branches of an ANSI
+  `` `elsif `` chain declare (one stayed as a second port). A port of a skipped
+  branch only stays at 0.6; two plain copies, and skipped copies only, read as
+  before. Builds with defines, and files without such conditionals, are
+  unchanged. No schema or IR change; the SoC's graph is identical.
+
+- **A skipped branch that opens or closes a design unit through a macro warns
+  (#442).** With no defines, a branch a compile skips gets a warning when it
+  opens or closes a design unit it does not close or open (#408), but the scan
+  read the source text of its lines. `` `END_STUB `` for `endmodule` got no
+  warning, and `` `CLOSE(module, top) `` for `endmodule : top` one that said
+  the branch *opens* a module. The scan now reads the text the macro uses
+  stand for: with arguments, through nested macros and token pasting, from a
+  header, a macro's own conditional (#433) or the command line, as each macro
+  is defined at the use. A macro that stands for a whole module is balanced,
+  and a keyword that a macro drops, or in a string or a comment, does not
+  count. The search for the conditionals that break a file (#440) starts from
+  such a branch too, so a file may keep an alternative it lost: with the stub
+  nested in another skipped branch, only the stub is resolved. Files whose
+  skipped branches use no such macro, and builds with defines, are unchanged.
+  No schema or IR change; the SoC's graph and warnings are identical.
+
+- **Only the conditionals that break a file fall back to their selected
+  branch (#440).** With no defines, a file whose both-branches text does not
+  parse was parsed with *every* conditional resolved to the branch a compile
+  without defines selects (#408). So one stub branch in a file also dropped
+  the 0.6 alternatives of the conditionals that parse, changed the node ids
+  of their selected copies (`u_alt@15` to `u_alt`), and left a module that
+  only an alternative instantiates an orphan top; nothing said so. The build
+  now looks for the conditionals that break the text, resolves only those
+  (an `` `elsif `` chain as a whole, a nested one on its own; in headers and
+  macro texts too), and keeps every branch of the others. The result is never
+  worse than before: where resolving all of them helped, the new text has no
+  more errors and every design unit and instance that one had. A file is
+  parsed again at most 8 times (usually twice; once if it has one
+  conditional, or if its errors are all in shared code); when that is not
+  enough, a conditional may be resolved that need not be. The warning names
+  exactly the conditionals resolved, now also in a file that then parses the
+  design units and instances dropped with them (`...; dropped with the
+  skipped branches: instance u at top.sv:10; ...`), and one whose skipped
+  branch only defines a macro. A file where resolving every conditional adds
+  an error can now fall back too. `update` also re-parses such a file when a
+  macro that only the text it fell back to reads changes in an earlier file;
+  before, it kept the old result. Files whose both-branches text parses, and
+  builds with defines, are unchanged. No schema or IR change. On the SoC,
+  `trng.sv` keeps its 0.6 `INSECURE` parameter (+1 node, +1 edge); every
+  other result is identical.
+
 - **A file with a real syntax error falls back to the selected branches too
   (#441).** With no defines, a file whose both-branches text does not parse
   is parsed from the branches a compile without defines selects (#408), but
@@ -316,8 +395,7 @@ the major version, and schema changes ship with a migration.
   without defines selects parse no better (a new error there: ...)`), also in
   a file whose only errors are in shared code. Files that parse, that hold no such
   conditional, or whose selected branches parse cleanly, and builds with
-  defines, are unchanged, and a file is still parsed at most twice. No schema
-  or IR change; the SoC's graph is identical.
+  defines, are unchanged. No schema or IR change; the SoC's graph is identical.
 
 - **`` `ifdef ``, `` `ifndef `` and `` `elsif `` read an expression over macro
   names (#453).** IEEE 1800-2023 allows `` `ifdef (A && !B) ``, with `!`,
@@ -493,9 +571,9 @@ the major version, and schema changes ship with a migration.
   without defines sees, when that text parses, with a build warning naming
   the conditionals and the first error avoided (`top.sv: both-branches text
   does not parse (...); parsed the branches a compile without defines
-  selects instead (`ifdef TB_STUB at top.sv:4); ...`). The fallback is per
-  file (with its headers): such a file keeps none of its 0.6 alternatives.
-  Its macro definitions, uses and includes stay the both-branches ones, so
+  selects instead (`ifdef TB_STUB at top.sv:4); ...`). Only the
+  conditionals that break the text are resolved so (#440, above). The file's
+  macro definitions, uses and includes stay the both-branches ones, so
   later files, `update`'s replay and its dependency closure are unchanged.
   A branch a compile skips that opens or closes a design unit it does not
   close or open (`module`, `interface`, `package`, `class`, ... and their
@@ -545,7 +623,7 @@ the major version, and schema changes ship with a migration.
   and alternative code becomes one output line per run, so the selected
   side stays at full confidence. Lines with no such conditional are
   unchanged. Node ids of same-named alternatives on one line keep their
-  `@<line>` suffix; a third one's extra suffix (an output row) can change.
+  `@<line>` suffix; a third one's extra suffix changes (#435, above).
 
 - **A comment after a `` `define `` became part of the macro text (#409).**
   `` `define MODE `OTHER // note `` stored `// note` in the body, so every
