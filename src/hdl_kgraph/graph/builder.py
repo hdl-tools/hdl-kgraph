@@ -95,6 +95,7 @@ from hdl_kgraph.graph.clocks import (
     drop_bit_select,
     register_cell,
     register_net,
+    register_role,
     split_sdc_path,
 )
 from hdl_kgraph.graph.const_expr import (
@@ -1238,11 +1239,17 @@ class _Linker:
         True when the object is in that form and no instance has its name,
         whether or not the net exists (one that does not is left unresolved,
         and warned about as before)."""
-        role = str(ref.attrs.get("role", ""))
+        src = self.node_obj.get(ref.src_id)
+        if src is None:
+            return False
+        # A net-tying set_case_analysis or a clock's object names a register
+        # by its output pin only (#403, register_role).
+        role = register_role(src.kind, src.attrs, str(ref.attrs.get("role", "")))
+        if role is None:
+            return False
         sep = self._ref_sep(ref)
         net = register_net(query, ref.target_name, role, sep=sep)
-        src = self.node_obj.get(ref.src_id)
-        if net is None or src is None or src.attrs.get("set_type") != "false_path":
+        if net is None:
             return False
         parts = split_sdc_path(ref.target_name, sep)
         cell = parts[-1 if query == "cells" else -2]
