@@ -6130,3 +6130,125 @@ def test_incremental_matches_full_clock_promotion(
     assert edges == _clocked_by(tmp_path)
     div = [(conf, ev) for _s, dst, conf, ev in edges if dst.endswith("dleaf.div")]
     assert div == [(1.0, "sdc_create_clock") if promoted else (0.4, "ambiguous_sensitivity")]
+
+
+# -- #403: set_case_analysis / create_clock on a register's output pin --------------
+
+
+def _edit_reg_pin_rename_sel(p: Path) -> None:
+    # The flop sel is renamed: p1/sel_reg/Q names no register.
+    _replace(p, "case.sv", "logic a_q, sel, m;", "logic a_q, sl, m;")
+    _replace(p, "case.sv", "sel <= s;", "sl <= s;")
+    _replace(p, "case.sv", "assign m = sel ?", "assign m = sl ?")
+
+
+def _edit_reg_pin_rename_p1(p: Path) -> None:
+    # The instance p1 is renamed: p1/sel_reg/Q names no instance.
+    _replace(p, "case.sv", "cleaf p1 (", "cleaf p3 (")
+
+
+def _edit_reg_pin_sdc_p2(p: Path) -> None:
+    # The SDC alone changes: the tie moves to p2's flop.
+    _replace(p, "c.sdc", "p1/sel_reg/Q", "p2/sel_reg/Q")
+
+
+def _edit_reg_pin_sdc_input(p: Path) -> None:
+    # The SDC alone changes: the input pin D ties nothing.
+    _replace(p, "c.sdc", "p1/sel_reg/Q", "p1/sel_reg/D")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed", "said"),
+    [
+        (_edit_reg_pin_rename_sel, ["cleaf@top.p1@top.p2"], ["p1/sel_reg/Q"]),
+        (_edit_reg_pin_rename_p1, ["cleaf@top.p2@top.p3"], ["p1/sel_reg/Q"]),
+        (_edit_reg_pin_sdc_p2, ["cleaf@top.p1"], []),
+        (_edit_reg_pin_sdc_input, ["cleaf@top.p1@top.p2"], ["p1/sel_reg/D"]),
+        (_edit_unrelated, ["cleaf@top.p2"], []),
+    ],
+    ids=["rename-sel", "rename-p1", "sdc-p2", "sdc-input", "unrelated"],
+)
+def test_incremental_matches_full_register_output_pin_case(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    listed: list[str],
+    said: list[str],
+) -> None:
+    """#403: update == build for set_case_analysis on p1/sel_reg/Q when an
+    edit renames the flop or the instance, or moves the tie in the SDC."""
+    src = fixtures_dir / "sdc_register_output_pins"
+    shutil.copy(src / "case.sv", tmp_path / "case.sv")
+    shutil.copy(src / "case.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload["cdc_suspects"] if not e.get("declared_safe")) == listed
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said
+
+
+def _edit_reg_pin_rename_div(p: Path) -> None:
+    # The divider flop is renamed: p1/div_reg/Q names no register.
+    _replace(p, "clock.sv", "logic div, a_q, s1;", "logic dv, a_q, s1;")
+    _replace(p, "clock.sv", "div <= ~div;", "dv <= ~dv;")
+    _replace(p, "clock.sv", "posedge div)", "posedge dv)")
+
+
+def _edit_reg_pin_sdc_clock_pin(p: Path) -> None:
+    # The SDC alone changes: a clock on the flop's clock pin clocks nothing.
+    _replace(p, "c.sdc", "p1/div_reg/Q", "p1/div_reg/CK")
+
+
+def _edit_reg_pin_sdc_both(p: Path) -> None:
+    # The SDC alone changes: the clock also names p2's flop.
+    _replace(p, "c.sdc", "[get_pins p1/div_reg/Q]", "[get_pins {p1/div_reg/Q p2/div_reg/Q}]")
+
+
+@pytest.mark.parametrize(
+    ("edit", "waived", "said"),
+    [
+        (_edit_reg_pin_rename_div, [], ["p1/div_reg/Q"]),
+        (_edit_reg_pin_sdc_clock_pin, [], ["p1/div_reg/CK"]),
+        (_edit_reg_pin_sdc_both, ["dleaf@top.p1@top.p2"], []),
+        (_edit_unrelated, ["dleaf@top.p1"], []),
+    ],
+    ids=["rename-div", "sdc-clock-pin", "sdc-both", "unrelated"],
+)
+def test_incremental_matches_full_register_output_pin_clock(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    waived: list[str],
+    said: list[str],
+) -> None:
+    """#403: update == build for create_clock on p1/div_reg/Q, the
+    CLOCKED_BY promotion included, when an edit renames the flop or the SDC
+    moves the clock."""
+    src = fixtures_dir / "sdc_register_output_pins"
+    shutil.copy(src / "clock.sv", tmp_path / "clock.sv")
+    shutil.copy(src / "clock.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    edges = _clocked_by(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    assert edges == _clocked_by(tmp_path)
+    payload = json.loads(incremental or "{}")
+
+    def end(e: dict[str, Any]) -> str:
+        module = str(e["reader_id"]).split("::process:")[1].split(".")[0]
+        return "@".join([module, *e.get("instances", ())])
+
+    assert sorted(end(e) for e in payload.get("cdc_suppressed", ())) == waived
+    assert [r["name"] for r in payload.get("unmatched_names", [])] == said

@@ -11,6 +11,29 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`set_case_analysis` / `create_clock` on a register's output pin matched
+  no net (#403).** `set_case_analysis 0 [get_pins p1/sel_reg/Q]` (a
+  quasi-static mode flop) and `create_clock [get_pins p1/div_reg/Q]` (a
+  divider flop) warned "matches no net" in every design, flat,
+  hierarchical or generate scope, because pass 2 read `<signal>_reg`
+  names for `set_false_path` only (#316): the tie or clock did nothing,
+  so the crossings it should remove stayed listed and the clock-based
+  false paths on it waived nothing. Pass 2 now reads a register's output
+  pin of a net-tying `set_case_analysis` (`Q`) and of a clock's own
+  object (`create_clock` / `create_generated_clock`, `Q` or `QN`) as the
+  net the flop drives, through the same register readings as a
+  `-through` pin (plain, Vivado bit, flattened #373, generate scope #394
+  / #401, array element and loop #387 / #388, custom hierarchy
+  separator), so it ties or clocks exactly what the net form
+  (`p1/sel`, `p1/div`) does: the same `clock_domains` payload and
+  CLOCKED_BY promotion (#223, #402). An input pin (`D`, `CK`, a reset),
+  `QN` for `set_case_analysis` and a `get_cells` cell still match no net
+  (a constant there is not carried through the flop, a clock there reaches
+  that one flop, and neither command takes a cell), and their warning now
+  names the output pin to use. `set_false_path` register names are read
+  as before. NetworkX and SQL; no schema change (the edges carry
+  `query: "registers"`, as #316's do).
+
 - **The `create_clock` CLOCKED_BY promotion (#223) read a clock object
   bound through an instance chain by its names (#402).** With `dleaf u
   [1:0]`, `create_clock [get_nets {u[1]/div}]` (or `{u:1:div}`)

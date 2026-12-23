@@ -2210,10 +2210,14 @@ def register_net(query: str, pattern: str, role: str, sep: str = "/") -> str | N
     ``u0/a_q_reg_3_/D`` -> ``u0/a_q``; a glob stem stays a glob,
     ``a_*_reg`` -> ``a_*``). The bits of a bus register name the whole net,
     as a ``get_nets`` bit does (#281). A path passes a net, not a cell, so a
-    ``-through`` names a register by its output pin only."""
-    pins = REGISTER_PINS.get(role)
-    if pins is None or query not in ("cells", "pins") or (query, role) == ("cells", "through"):
+    ``-through`` names a register by its output pin only. The roles of
+    :data:`REGISTER_OUTPUT_ROLES` (a ``set_case_analysis`` or clock object,
+    #403) read their pins the same way."""
+    pins = REGISTER_PINS.get(role, REGISTER_OUTPUT_ROLES.get(role))
+    if pins is None or query not in ("cells", "pins"):
         return None
+    if query == "cells" and role not in ("from", "to"):
+        return None  # a -through, case analysis or clock names a pin (#403)
     parts = split_sdc_path(pattern, sep)
     if query == "pins":
         if len(parts) < 2 or parts[-1] not in pins:
@@ -2223,6 +2227,93 @@ def register_net(query: str, pattern: str, role: str, sep: str = "/") -> str | N
     if match is None:
         return None
     return "/".join([*parts[:-1], match["stem"]])
+
+
+#: The register pins a net-tying ``set_case_analysis`` object (#403) may
+#: name: the output ``Q``, read as the net the flop drives (``sel_reg/Q``
+#: ties ``sel``). A constant on ``QN`` is the complement on another pin, and
+#: a timing tool does not carry it back through the flop to ``Q``'s loads,
+#: so the graph, which holds the one net ``sel``, does not tie it.
+REGISTER_CASE_PINS = frozenset({"Q"})
+
+#: The register pins an SDC clock's own object (``create_clock``,
+#: ``create_generated_clock``, #403) may name: the outputs, read as the net
+#: the flop drives (``div_reg/Q`` clocks ``div``; ``QN`` toggles with it, in
+#: the same domain).
+REGISTER_CLOCK_PINS = frozenset({"Q", "QN"})
+
+#: The :func:`register_role` of a net-tying ``set_case_analysis`` object and
+#: of a clock's own object (#403), and the register pins each may name. Both
+#: name a register by a pin, never by its ``get_cells`` cell (those commands
+#: take pins and ports), and never by an input pin (``D``, ``CK``, a reset):
+#: a constant there is not propagated through the flop, and a clock defined
+#: there reaches that one flop, not the net feeding it, neither of which the
+#: graph holds.
+REGISTER_OUTPUT_ROLES: dict[str, frozenset[str]] = {
+    "case_analysis": REGISTER_CASE_PINS,
+    "clock_source": REGISTER_CLOCK_PINS,
+}
+
+
+def register_role(kind: NodeKind, attrs: Mapping[str, Any], role: str) -> str | None:
+    """The role a ``get_cells`` / ``get_pins`` object of the SDC node of
+    *kind* and *attrs* is read with as a synthesized register name
+    (:func:`register_net`), or ``None`` for one that never names a register:
+    a ``set_false_path`` object keeps its own *role* (#316,
+    :data:`REGISTER_PINS`); a net-tying ``set_case_analysis`` object
+    (:func:`ties_net`) and a clock's own object name the register's output
+    pin (#403, :data:`REGISTER_OUTPUT_ROLES`)."""
+    if kind is NodeKind.TIMING_CONSTRAINT and attrs.get("set_type") == "false_path":
+        return role
+    if kind is NodeKind.CLOCK:
+        return "clock_source"
+    if kind is NodeKind.TIMING_CONSTRAINT and ties_net(attrs):
+        return "case_analysis"
+    return None
+
+
+def register_object_hint(source: str, pattern: str) -> str:
+    """The build-warning hint for a ``set_case_analysis`` (*source*
+    ``"set_case_analysis"``) or clock (``"sdc_clock"``) object *pattern*
+    that matches no net and reads as a synthesized register's cell or a pin
+    those commands do not read (#403, :data:`REGISTER_OUTPUT_ROLES`): name
+    its output pin. ``""`` for any other pattern."""
+    pins = REGISTER_OUTPUT_ROLES.get(
+        {"set_case_analysis": "case_analysis", "sdc_clock": "clock_source"}.get(source, "")
+    )
+    if pins is None:
+        return ""
+    parts = split_sdc_path(pattern)
+    if register_cell(parts[-1]) is not None:
+        cell, pin = pattern, ""
+    elif (
+        len(parts) >= 2
+        and register_cell(parts[-2]) is not None
+        and parts[-1] in _ALL_REGISTER_PINS - pins
+    ):
+        cell, pin = pattern[: -(len(parts[-1]) + 1)], parts[-1]
+    else:
+        return ""
+    out = f"{cell}/Q"
+    clock = source == "sdc_clock"
+    if not pin:
+        what = "a clock is defined on" if clock else "set_case_analysis takes"
+        return f"; {what} pins and ports, not a cell: name the register's output pin {out!r}"
+    if pin == "QN":
+        return (
+            "; 'QN' is the register's inverted output, whose constant is not carried"
+            f" back to 'Q': name {out!r} with the opposite value"
+        )
+    if clock:
+        return (
+            f"; {pin!r} is an input pin of the register, and a clock defined there reaches"
+            f" that flop alone, which the graph does not hold: name the register's output"
+            f" pin {out!r} for a clock the flop drives, or the net feeding {pin!r}"
+        )
+    return (
+        f"; {pin!r} is an input pin of the register, and a constant there is not carried"
+        f" through the flop: name its output pin {out!r} to tie the net it drives"
+    )
 
 
 def register_pin(pattern: str, sep: str = "/") -> str:
@@ -5270,11 +5361,13 @@ def chained_clock_objects(
     #387, #388) that names some net (:meth:`SdcObjects.roots`, strict): the
     chain matched it, so :func:`clock_object_misses` does not read its
     pattern again by name. One whose elements the analysis does not split
-    names no net and stays a miss. Shared by both builders."""
+    names no net and stays a miss. A register output pin (#403,
+    :data:`REGISTER_QUERY`) was matched by its register name, chained or
+    not, and is not read again as a pin. Shared by both builders."""
     out: set[tuple[str, str]] = set()
     for clock, target, query, pattern, via in refs:
         if (
-            via
+            (via or query == REGISTER_QUERY)
             and (clock, pattern) not in out
             and objects.roots(target, query, pattern, via, strict=True)
         ):
@@ -6292,6 +6385,7 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             else "matches no net"
         )
         hint = "; name one by its instance path" if units and source != "sdc_port" else ""
+        hint = hint or register_object_hint(source, name)  # #403
         if source == "static":
             lines.append(f"[cdc] static pattern {name!r} {miss}; it ties nothing{hint}")
         elif source == "same_clock":

@@ -1,0 +1,5 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+create_clock -name z -period 3 [get_pins {u[1]/div_reg/Q}]
+create_clock -name y -period 3 [get_pins {gl[1].v/div_reg/Q}]
+set_false_path -from [get_clocks {z y}] -to [get_clocks b]

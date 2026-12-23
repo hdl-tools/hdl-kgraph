@@ -616,6 +616,17 @@ _FIXTURE_SETS = [
     ["sdc_clock_promotion/beside_inst.sv", "sdc_clock_promotion/scope.sdc"],
     ["sdc_clock_promotion/beside_inst.sv", "sdc_clock_promotion/both.sdc"],
     ["sdc_clock_promotion/unsized.sv", "sdc_clock_promotion/element.sdc"],
+    # #403: set_case_analysis / create_clock on a register's output pin
+    # (p1/sel_reg/Q) name the net the flop drives; input pins and cells warn.
+    ["sdc_register_output_pins/case.sv", "sdc_register_output_pins/case.sdc"],
+    ["sdc_register_output_pins/case.sv", "sdc_register_output_pins/unread.sdc"],
+    ["sdc_register_output_pins/case_gen.sv", "sdc_register_output_pins/case_gen.sdc"],
+    ["sdc_register_output_pins/case_arr.sv", "sdc_register_output_pins/case_arr.sdc"],
+    ["sdc_register_output_pins/case_flat.sv", "sdc_register_output_pins/case_flat.sdc"],
+    ["sdc_register_output_pins/clock.sv", "sdc_register_output_pins/clock.sdc"],
+    ["sdc_register_output_pins/clock_gen.sv", "sdc_register_output_pins/clock_gen.sdc"],
+    ["sdc_register_output_pins/clock_arr.sv", "sdc_register_output_pins/clock_arr.sdc"],
+    ["sdc_register_output_pins/clock_flat.sv", "sdc_register_output_pins/clock_flat.sdc"],
 ]
 
 
