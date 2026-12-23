@@ -379,8 +379,8 @@ def test_two_conditional_arms_stay_ambiguous(tmp_path: Path) -> None:
 
 
 def test_nonansi_port_redeclaration_is_one_net_not_an_ambiguity(tmp_path: Path) -> None:
-    """`output y; wire y;` declares one net twice (PORT + SIGNAL); dataflow
-    resolves to the PORT at full confidence instead of downgrading to 0.6."""
+    """`output y; wire y;` declares one net twice: one PORT (#450; it was a
+    PORT and a SIGNAL), and dataflow resolves to it at full confidence."""
     ir = SystemVerilogParser().parse(
         Path("nonansi.v"),
         "module nonansi(a, y);\n  input a;\n  output y;\n  wire y;\n  assign y = a;\nendmodule\n",
@@ -391,10 +391,27 @@ def test_nonansi_port_redeclaration_is_one_net_not_an_ambiguity(tmp_path: Path) 
         for n, d in g.nodes(data=True)
         if d["name"] == "y" and d["kind"] in (NodeKind.PORT, NodeKind.SIGNAL)
     }
-    assert set(y_nodes.values()) == {NodeKind.PORT, NodeKind.SIGNAL}
+    assert list(y_nodes.values()) == [NodeKind.PORT]
     drives = [
         (v, d) for _, v, d in g.edges(data=True) if d["kind"] is EdgeKind.DRIVES and v in y_nodes
     ]
     assert len(drives) == 1
     assert y_nodes[drives[0][0]] is NodeKind.PORT
     assert drives[0][1]["confidence"] == 1.0
+
+
+def test_a_port_and_a_signal_of_its_name_tie_to_the_port() -> None:
+    """The tie-break of #54 still serves a generate-block net named like a
+    port, and parse results stored before #450, which hold a redeclaration
+    as a SIGNAL of its own."""
+    ir = SystemVerilogParser().parse(
+        Path("t.v"),
+        "module t(a, y);\n  input a;\n  output y;\n  if (1) begin : g\n    wire y;\n  end\n"
+        "  assign y = a;\nendmodule\n",
+    )
+    g = build_graph([ir])
+    assert "t.v::signal:t.y" in g
+    drives = [
+        (v, d["confidence"]) for _, v, d in g.edges(data=True) if d["kind"] is EdgeKind.DRIVES
+    ]
+    assert drives == [("t.v::port:t.y", 1.0)]
