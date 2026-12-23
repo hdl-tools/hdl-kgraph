@@ -281,12 +281,23 @@ class PreprocessedFile:
     #: ``update`` re-parses a stored unit whose recorded state no longer holds.
     macro_tests: dict[str, bool] = field(default_factory=dict)
     macro_expands: dict[str, str | None] = field(default_factory=dict)
+    #: #484: the includes that only the other texts of the file have, the one in
+    #: use or not, when the both-branches text does not parse: the choice
+    #: depends on them. None when no other text was tried.
+    fallback_includes: list[IncludeEvent] | None = None
 
     def macro_deps_json(self) -> str:
-        """:attr:`macro_tests` / :attr:`macro_expands` as stored (#446)."""
-        return json.dumps(
-            {"expanded": self.macro_expands, "tested": self.macro_tests}, sort_keys=True
-        )
+        """:attr:`macro_tests` / :attr:`macro_expands` as stored (#446), with
+        the headers of :attr:`fallback_includes` and the includes among them
+        that resolve to no file (#484)."""
+        deps: dict[str, object] = {"expanded": self.macro_expands, "tested": self.macro_tests}
+        if self.fallback_includes is not None:
+            events = self.fallback_includes
+            deps["fallback"] = {
+                "included": sorted({e.resolved for e in events if e.resolved is not None}),
+                "unresolved": sorted({e.path_text for e in events if e.resolved is None}),
+            }
+        return json.dumps(deps, sort_keys=True)
 
 
 class MacroTable:

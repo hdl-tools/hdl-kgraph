@@ -107,6 +107,7 @@ from hdl_kgraph.parser.filelist import (
 from hdl_kgraph.parser.perl import PerlParser
 from hdl_kgraph.parser.preprocessor import (
     Conditional,
+    IncludeEvent,
     LineOrigin,
     MacroTable,
     PreprocEmitter,
@@ -588,10 +589,13 @@ def _select_fallback(
     The unit is a file with its headers spliced in, the granularity the
     preprocessor and the parser work at. Only the parsed text changes: the
     unit's preprocessor record (*pp*: macro table events, includes, macro
-    uses) stays the both-branches one the build applied, so later units, the
-    stored replay log and ``update``'s dependency closure are unchanged; it
-    gains only the macro state that the other texts read (#446), as the
-    result depends on it. A warning names the conditionals, the first error
+    uses) stays the both-branches one the build applied, so later units and
+    the stored replay log are unchanged. It gains the macro state that the
+    other texts read (#446) and the headers they include (#484), as the result
+    depends on both, and the text in use its INCLUDES edges. A header that the
+    both-branches text does not include is still parsed as a unit of its own:
+    later units see the macros it defines, which this unit's record does not
+    have. A warning names the conditionals, the first error
     the fallback avoids, the errors that remain, and what goes with the
     skipped branches; or it says why the fallback was rejected.
     """
@@ -607,12 +611,19 @@ def _select_fallback(
     for text in result.expanded:
         tests = {**text.macro_tests, **tests}
         expands = {**text.macro_expands, **expands}
-    pp = replace(pp, macro_tests=tests, macro_expands=expands)
+    known = {_include_key(event) for event in pp.includes}
+    others = {_include_key(e): e for text in result.expanded for e in text.includes}
+    pp = replace(
+        pp,
+        macro_tests=tests,
+        macro_expands=expands,
+        fallback_includes=[event for key, event in others.items() if key not in known],
+    )
     count = ir.parse_error_count
     if result.reading is None:
         first = f": {ir.parse_errors[0]}" if ir.parse_errors else ""
         note = (
-            f"{found.relpath}: both-branches text does not parse ({count} error(s){first}); "
+            f"{found.relpath}: {fallback.NOTE}{count} error(s){first}); "
             "kept it, as the branches a compile without defines selects parse no better "
             f"({result.rejected})"
         )
@@ -629,13 +640,34 @@ def _select_fallback(
     if dropped:
         remaining += f"dropped with the skipped branches: {dropped}; "
     note = (
-        f"{found.relpath}: both-branches text does not parse ({count} error(s)"
+        f"{found.relpath}: {fallback.NOTE}{count} error(s)"
         f"{f': {avoided}' if avoided else ''}); "
         f"parsed the branches a compile without defines selects instead ({named}); "
         f"{remaining}"
         "pass the compile's defines (-D NAME or +define+NAME) to choose the branches"
     )
-    return new, replace(pp, text=text.text, line_map=text.line_map, warnings=[*pp.warnings, note])
+    added = [event for event in text.includes if _include_key(event) not in known]
+    # A header the text in use lacks is content the graph lacks.
+    places = tuple(f"{e.file}:{e.line}: " for e in added if e.resolved is None)
+    missing = [w for w in text.warnings if w.startswith(places) and "`include" in w]
+    return new, replace(
+        pp,
+        text=text.text,
+        line_map=text.line_map,
+        includes=[*pp.includes, *added],
+        warnings=[*pp.warnings, *dict.fromkeys(missing), note],
+    )
+
+
+def _include_key(event: IncludeEvent) -> tuple[str, int, str, str | None]:
+    return event.file, event.line, event.path_text, event.resolved
+
+
+def _spliced_headers(lite: tuple[str, str, str]) -> list[str]:
+    """The headers a clean unit may splice nodes of (*lite*: its row without
+    the IR), those that only a fallback text includes too (#484)."""
+    other = json.loads(lite[2]).get("fallback") or {"included": []}
+    return [*json.loads(lite[1]), *other["included"]]
 
 
 def _effective_jobs(options: BuildOptions, candidates: int, candidate_bytes: int) -> int:
@@ -1593,7 +1625,7 @@ def _execute(
             report,
             root=base,
             hierarchy_separator=options.hierarchy_separator,
-            included={p: json.loads(macro_lite[p][1]) for p in clean_set},
+            included={p: _spliced_headers(macro_lite[p]) for p in clean_set},
         )
     else:
         graph, ref_records = _link_pass2(
@@ -1932,7 +1964,10 @@ def run_update(
     )
     # Units stored without the macro state they read (#483): whether they are
     # current is unknown, so they are parsed again, with or without a change.
-    unknown = store.load_units_without_macro_deps()
+    unknown = {path: "macro state not recorded" for path in store.load_units_without_macro_deps()}
+    # Likewise those that fell back before #484, without the other texts' headers.
+    for path in store.load_units_without_fallback_includes(fallback.NOTE):
+        unknown.setdefault(path, "fallback includes not recorded")
     if not changes and not cdc_changed and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
@@ -1975,8 +2010,8 @@ def run_update(
     dirty = dirty_closure(dependencies, seeds)
     dirty.update(newly_resolvable_includes(dependencies, changes.added))
     dirty.update({path: "added" for path in changes.added})
-    for path in unknown:
-        dirty.setdefault(path, "macro state not recorded")
+    for path, why in unknown.items():
+        dirty.setdefault(path, why)
     discovered_relpaths = {found.relpath for found in discovered}
 
     def attempt() -> UpdateReport:
