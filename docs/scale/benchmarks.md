@@ -3676,7 +3676,7 @@ Per task, median of 4 repetitions:
   (#493).** Same build and benchmark, base d5157be (with #487 and #454), run
   again here. One file of the SoC has the pattern, `rtl/soc/sram_controller.sv`:
   `` `ifdef SRAM_SKY130 `` / `` `elsif FPGA `` define `SRAM_CTRL_2P`, which
-  eight later conditionals test. Without defines, the base read only their
+  seven later conditionals test. Without defines, the base read only their
   two-port side, at full confidence, and dropped the one-port controller such a
   compile has. Now that is read at full confidence, node for node what a build
   with an unrelated `-D` reads, and the two-port side is kept at 0.6. Every
