@@ -2262,6 +2262,176 @@ def test_incremental_matches_full_package_task_synchronizers(
         assert incremental != before
 
 
+# -- #483: the macros a caller of another file's package task read ---------------
+
+_PTM_SIM = {"SIM": None}  # any define: one branch of a conditional is read
+
+
+def _ptm_project(tmp_path: Path, fixtures_dir: Path, cfg: str) -> Path:
+    for f in (fixtures_dir / "package_task_macros").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    (tmp_path / "a_cfg.sv").write_text(cfg)
+    return tmp_path
+
+
+def _ptm_options(defines: dict[str, str | None]) -> BuildOptions:
+    return BuildOptions(defines=dict(defines), bounded_link=_BOUNDED_LINK)
+
+
+def _tables(db: Path) -> dict[str, list[tuple[Any, ...]]]:
+    """Every table an ``update`` must leave as a ``build`` writes it."""
+    import sqlite3
+    from contextlib import closing
+
+    names = ("files", "nodes", "edges", "file_irs", "ref_index", "summaries")
+    # Close it: an open handle blocks the rebuild's swap on Windows.
+    with closing(sqlite3.connect(db)) as conn:
+        return {t: sorted(conn.execute(f"SELECT * FROM {t}"), key=repr) for t in names}
+
+
+def _assert_tables_match_build(root: Path, options: BuildOptions, label: str) -> None:
+    fresh = root.parent / f"{root.name}-fresh.db"
+    run_build(root, db_path=fresh, options=options)
+    updated, built = _tables(default_db_path(root)), _tables(fresh)
+    for name, rows in built.items():
+        assert updated[name] == rows, f"{name} differ after {label}"
+
+
+def _unsynchronized(root: Path) -> set[str]:
+    payload = json.loads(_clock_summary(root) or "{}")
+    return {
+        e["reader_id"].rpartition(":")[2]
+        for e in payload["cdc_suspects"]
+        if e.get("why") == "no_synchronizer"
+    }
+
+
+def _macro_deps(root: Path) -> dict[str, str]:
+    units = SqliteStore(default_db_path(root)).load_units()
+    return {path: unit.macro_deps for path, unit in units.items()}
+
+
+def _set_macro_deps(root: Path, path: str, deps: str) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(default_db_path(root))) as conn, conn:
+        conn.execute("UPDATE file_irs SET macro_deps = ? WHERE path = ?", (deps, path))
+
+
+@pytest.mark.parametrize("defines", [_PTM_SIM, {}], ids=["one-branch", "both-branches"])
+@pytest.mark.parametrize(
+    ("caller", "reader", "texts"),
+    [
+        # An earlier file starts, stops and again starts defining the macro.
+        ("tested.sv", "tested.always@12", ["", "`define BYPASS\n", "", "`define BYPASS\n"]),
+        # The macro is added, changed, removed and added with another text.
+        (
+            "expanded.sv",
+            "expanded.always@9",
+            ["", "`define SRC a_q\n", "`define SRC d\n", "", "`define SRC a_q\n"],
+        ),
+    ],
+    ids=["tested", "expanded"],
+)
+def test_incremental_matches_full_package_task_caller_macros(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    caller: str,
+    reader: str,
+    texts: list[str],
+    defines: dict[str, str | None],
+) -> None:
+    """#483: a file whose clocked process calls a package task of another file
+    is parsed again when a macro it tests or expands changes in an earlier file.
+    On main its row lost what it read, and the crossing stayed hidden."""
+    root = _ptm_project(tmp_path, fixtures_dir, texts[0])
+    options = _ptm_options(defines)
+    run_build(root, options=options)
+    for number, text in enumerate(texts[1:], start=1):
+        (root / "a_cfg.sv").write_text(text)
+        report = run_update(root, options=options)
+        assert report.full_rebuild_reason is None
+        # The other caller does not read this macro.
+        assert set(report.reparsed) == {"a_cfg.sv", caller}
+        _assert_tables_match_build(root, options, f"edit {number}")
+        if defines or "SRC" in text:
+            # With both branches kept, the BYPASS reader is always there.
+            assert (reader in _unsynchronized(root)) == ("BYPASS" in text or "a_q" in text)
+
+
+def test_package_task_caller_records_what_it_read(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#483: the row of a caller holds the macro state that the same file
+    without the call holds, so an edit of no macro it read leaves it alone."""
+    root = _ptm_project(tmp_path, fixtures_dir, "`define SRC d\n")
+    options = _ptm_options(_PTM_SIM)
+    run_build(root, options=options)
+    deps = _macro_deps(root)
+    assert json.loads(deps["tested.sv"]) == {"expanded": {}, "tested": {"BYPASS": False}}
+    assert set(json.loads(deps["expanded.sv"])["expanded"]) == {"SRC"}
+    # `SRC's file is edited, so its users are parsed again; tested.sv is not.
+    (root / "a_cfg.sv").write_text("`define SRC d\n`define OTHER 1\n")
+    assert set(run_update(root, options=options).reparsed) == {"a_cfg.sv", "expanded.sv"}
+    f = root / "sync_pkg.sv"
+    f.write_text(f.read_text() + "// touched\n")
+    assert run_update(root, options=options).reparsed == {"sync_pkg.sv": "changed"}
+    _assert_tables_match_build(root, options, "unrelated edits")
+    for name in ("tested.sv", "expanded.sv"):
+        f = root / name
+        f.write_text(f.read_text().replace("sync_pkg::sync2(a_q, s1, s2);", "s2 = s1; s1 = a_q;"))
+    run_build(root, options=options)
+    assert _macro_deps(root) == deps
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["no-change", "edit"])
+def test_update_repairs_a_database_that_lost_macro_state(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, edit: bool
+) -> None:
+    """#483: a database written before the fix holds ``{}`` for a caller, and
+    its last update may already have left it stale. The next update parses
+    those units again, once, with or without a change, and no other file."""
+    root = _ptm_project(tmp_path, fixtures_dir, "")
+    options = _ptm_options(_PTM_SIM)
+    run_build(root, options=options)
+    _set_macro_deps(root, "tested.sv", "{}")
+    # What an update did before the fix: it trusts the empty state.
+    with monkeypatch.context() as before:
+        before.setattr(SqliteStore, "load_units_without_macro_deps", lambda self: [])
+        (root / "a_cfg.sv").write_text("`define BYPASS\n")
+        assert set(run_update(root, options=options).reparsed) == {"a_cfg.sv"}
+        assert run_update(root, options=options).up_to_date
+    assert "tested.always@12" not in _unsynchronized(root)
+
+    expected = {"tested.sv": "macro state not recorded"}
+    if edit:
+        f = root / "sync_pkg.sv"
+        f.write_text(f.read_text() + "// touched\n")
+        expected["sync_pkg.sv"] = "changed"
+    report = run_update(root, options=options)
+    assert report.full_rebuild_reason is None
+    assert report.reparsed == expected
+    assert "tested.always@12" in _unsynchronized(root)
+    _assert_tables_match_build(root, options, "repair")
+    assert run_update(root, options=options).up_to_date
+
+
+def test_units_without_a_preprocessor_are_not_reparsed(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#483 control: ``{}`` is the normal macro state of a VHDL, SDC, Python or
+    C unit, and does not make an update parse it again."""
+    root = _ptm_project(tmp_path, fixtures_dir, "`define SRC d\n")
+    (root / "e.vhd").write_text("entity e is end e;\narchitecture a of e is begin end a;\n")
+    (root / "c.sdc").write_text("create_clock -name clk_a -period 10 [get_ports clk_a]\n")
+    (root / "m.c").write_text("int f(void) { return 0; }\n")
+    options = _ptm_options(_PTM_SIM)
+    run_build(root, options=options)
+    assert {p for p, deps in _macro_deps(root).items() if deps == "{}"} == {
+        "e.vhd",
+        "c.sdc",
+        "m.c",
+    }
+    assert run_update(root, options=options).up_to_date
+
+
 # -- #237: the `[cdc] static` config list -------------------------------------
 
 

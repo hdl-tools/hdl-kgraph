@@ -871,3 +871,17 @@ it is parsed again. As for #432 to #434, no released database can: each is v10
 or older and rebuilds once for v11 (same release). A v11 database built from
 an unreleased commit before #435 needs one `build`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### Lost macro state needs no bump (#483)
+
+#483 keeps `file_irs.macro_deps` of a file that calls another file's package
+task. Such a file is parsed twice, and the second parse stored the column's
+default, `{}`, so `update` compared nothing and left the file as it was. No
+table, column or IR encoding changes. `{}` is still what a unit without a
+preprocessor (VHDL, SDC, C, ...) has, but a preprocessed unit that read no
+macro has `{"expanded": {}, "tested": {}}`, so the rows written before are
+known by it: every `update` looks for `{}` on a SystemVerilog/Verilog unit and
+parses those units again, with or without a file change, as the update before
+may already have left them stale. That happens once, and not to a database
+without such a row. No meta key is needed, and no full rebuild.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

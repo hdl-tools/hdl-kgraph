@@ -775,12 +775,9 @@ def _resolve_package_tasks(
         fresh = parser.parse(Path(relpath), pp.text, line_map=pp.line_map, extern_tasks=extern)
         PreprocEmitter().emit(pp, fresh)
         irs[position] = fresh
-        stored = units[relpath]
-        units[relpath] = StoredUnit(
-            ir=ir_codec.ir_to_json(fresh),
-            macro_events=stored.macro_events,
-            included=stored.included,
-        )
+        # Only the IR is new: what the unit read (`macro_deps`, #483) and set
+        # is the same text's.
+        units[relpath] = replace(units[relpath], ir=ir_codec.ir_to_json(fresh))
 
 
 def _link_pass2(
@@ -1933,11 +1930,14 @@ def run_update(
         or meta.get("cdc_async_groups", json.dumps(DEFAULT_ASYNC_GROUPS))
         != async_groups_meta(options)
     )
-    if not changes and not cdc_changed:
+    # Units stored without the macro state they read (#483): whether they are
+    # current is unknown, so they are parsed again, with or without a change.
+    unknown = store.load_units_without_macro_deps()
+    if not changes and not cdc_changed and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
         return report
-    if not changes:
+    if not changes and not unknown:
         if progress is not None:
             progress("recomputing summaries ([cdc] static, same_clock or async_groups changed)")
         # Every stored unit is reused as is.
@@ -1975,6 +1975,8 @@ def run_update(
     dirty = dirty_closure(dependencies, seeds)
     dirty.update(newly_resolvable_includes(dependencies, changes.added))
     dirty.update({path: "added" for path in changes.added})
+    for path in unknown:
+        dirty.setdefault(path, "macro state not recorded")
     discovered_relpaths = {found.relpath for found in discovered}
 
     def attempt() -> UpdateReport:

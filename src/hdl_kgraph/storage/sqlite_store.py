@@ -817,6 +817,23 @@ class SqliteStore:
                 )
             }
 
+    def load_units_without_macro_deps(self) -> list[str]:
+        """The preprocessed units whose row lacks the macro state they read.
+
+        Before #483 a caller of another file's package task was stored so.
+        ``{}`` is the normal value of a unit without a preprocessor only; a
+        preprocessed one that read no macro has ``{"expanded": {}, "tested": {}}``."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                path
+                for (path,) in conn.execute(
+                    "SELECT path FROM file_irs JOIN files USING (path) "
+                    "WHERE macro_deps = '{}' AND language IN (?, ?) ORDER BY path",
+                    (Language.VERILOG.value, Language.SYSTEMVERILOG.value),
+                )
+            ]
+
     def load_units_for(self, paths: set[str]) -> dict[str, StoredUnit]:
         """Full stored units (incl. the ``ir`` blob) for just *paths* — the
         dirty/affected units the bounded re-link actually decodes (#119)."""

@@ -774,6 +774,8 @@ _FIXTURE_SETS = [
         f"header_provenance/unguarded/{n}"
         for n in ("leaf.sv", "guarded_late.sv", "other.sv", "zbody.svh")
     ],
+    # #483: callers of another file's package task that test and expand macros.
+    [f"package_task_macros/{n}" for n in ("a_cfg.sv", "sync_pkg.sv", "tested.sv", "expanded.sv")],
     # #434: directives inside /* */ comments: a commented-out stub in a CDC
     # design, comments that open and close around directives, a header that
     # leaves its comment open.

@@ -106,6 +106,19 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` follows the macros of a file that calls another file's package
+  task (#483).** A file whose clocked process calls such a task (#284) is
+  parsed a second time, with the task's body, and was then stored without the
+  macros it tests and expands. When an earlier file started or stopped
+  defining one, or changed it, `update` did not parse the caller again and the
+  next one said up to date: a crossing in an `` `ifdef `` branch that
+  `` `define BYPASS `` turned on stayed **missing from the CDC view**. `build`
+  was right. The record is now kept, so `update` parses the caller again
+  (`` `BYPASS now defined ``) and equals a build. Files that an older version
+  stored without it are parsed again by the next `update`, once, even when no
+  file changed (`macro state not recorded`). No schema or IR change; the SoC's
+  graph is identical.
+
 - **An edit of an included header no longer renames nodes of the file that
   includes it (#435).** The third and later same-named declaration on one
   source line (three alternatives of an instance in a one-line
