@@ -3246,6 +3246,23 @@ Per task, median of 4 repetitions:
   to 30 710 with it (grep 22 160). `ext_irq`, `timer_irq`, `soft_rst_q`,
   `sw_rst_n` and `dft_scan_mode` are listed as on main in all four runs.
 
+  **A non-ANSI `output reg` / `output logic` port gets its direction
+  (#447).** Same build and benchmark, "main" ce9552a, run again here. The
+  SoC declares its ports ANSI-style (its only `output reg` lines sit in
+  header port lists), so no PORT changes direction: of 3 434 PORT nodes,
+  the same 45 carry none (all `unresolved:port:` stubs of unresolved
+  standard cells), and every stored summary (`clock_domains` included) is
+  byte-identical to main's in all four runs (no SDC and sky130 SDC; no
+  defines and `-D SYNTHESIS`), as are the node / edge counts (12 040 /
+  31 421 · 11 900 / 30 311 without the SDC, 12 089 / 31 894 · 11 949 /
+  30 784 with it): 1 191 / 312 · 771 / 212 suspects / unsynchronized
+  without the SDC, 463 / 288 · 295 / 196 with it; groups 253 / 115 ·
+  193 / 89 and 133 / 111 · 97 / 84; `rdc_count` 15 · 15. Clock-domains row
+  19 607 · 18 741 graph tokens without the SDC, 30 710 · 29 607 with it
+  (grep 22 160). `ext_irq`, `timer_irq` and `soft_rst_q` are listed in all
+  four runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
+  suppressed with it, as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
