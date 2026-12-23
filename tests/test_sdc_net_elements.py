@@ -102,6 +102,15 @@ def _ties_nothing(name: str, line: int = 3) -> str:
     return f"SDC set_case_analysis target {name!r} (c.sdc:{line}) matches no net; it ties nothing"
 
 
+def _no_index(text: str, form: str) -> str:
+    """*text*, a warning about an object that names an instance array with
+    no index, which names no element (#427), with its hint."""
+    return text + (
+        "; it names an instance array or generate loop without an index, which names no element: "
+        f"write {{{form}}} for every element"
+    )
+
+
 @pytest.mark.parametrize(
     ("design", "lines", "waived", "listed", "said"),
     [
@@ -243,10 +252,15 @@ def test_via_elements() -> None:
         # Past the element cap: not split, so it ties nothing, and says so
         # (before: every element).
         (["{ub:3:sel}"], ["bleaf", "cleaf", "pleaf"], [_ties_nothing("ub:3:sel")]),
-        # Unchanged: every element (``*``, a path to the array), an index
-        # out of range.
+        # Unchanged: every element (``*``), an index out of range. A path
+        # to the array with no index ties no element (#427; every element
+        # before).
         (["{u:*:sel}"], ["bleaf", "pleaf"], []),
-        (["u/sel"], ["bleaf", "pleaf"], []),
+        (
+            ["u/sel"],
+            ["bleaf", "cleaf", "pleaf"],
+            [_no_index(_ties_nothing("u/sel"), "u[*]/sel")],
+        ),
         (["{u:7:sel}"], ["bleaf", "cleaf", "pleaf"], [_ties_nothing("u:7:sel")]),
     ],
     ids=["none", "array-element", "plain-instance", "past-cap", "every", "path", "out-of-range"],

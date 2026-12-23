@@ -11,6 +11,39 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **An SDC path that names an instance array or a generate loop with no
+  index names no element (#427); such a false path no longer waives
+  anything.** Two documented readings are reversed: "`[*]`, or no index at
+  all, names every element" held for instance arrays, and a loop step with
+  no index named every iteration. With `leaf u [1:0] (...)`,
+  `set_false_path -through [get_nets u/a_q]` (and `[get_pins u/a_q]`,
+  `[get_cells u/q_reg]`, `[get_pins u/q_reg/D]`, `[get_cells u]`, Quartus
+  `{u:a_q}`, a step above a plain instance such as `m/v/a_q`, an array in a
+  generate loop `{g[*].u/a_q}`) waived the crossing in every element,
+  silently; with `for (...) begin : g leaf u (...); end`, so did
+  `g/u/a_q`, `g.u/a_q`, `[get_cells g/u]`, Quartus `{g:u:a_q}`, an
+  unnamed loop's `genblk1.u` and a VHDL `u_mid/gen_blk/u_sync`; and
+  `set_case_analysis` / `create_clock` on such a path tied or clocked
+  every element. A timing tool names the elements `u[0]`, `g[0].u` (or
+  `u:0`, `g:0:u`) and matches nothing for that form, so the crossing is
+  still timed there. Now the object matches no net, as a plain path into
+  a generate scope does (#401): the crossing stays listed in the CDC and
+  RDC views, the build warns (`...; it names an instance array or
+  generate loop without an index, which names no element: write
+  {u[*]/a_q} for every element`, in the path's own style:
+  `{u[*][*]/a_q}` for a 2-D array, `{g[*].u/a_q}` / `{g[*]/u/a_q}` for a
+  loop, `{u:*:a_q}` / `{g:*:u:a_q}` for Quartus), and the
+  `unmatched_names` entry (`set_false_path`, `set_case_analysis`,
+  `sdc_clock`) gains `indexed` (last, only when present), which `query
+  cdc` / `query rdc` print on the note line. Add `[*]` to keep waiving
+  every element. `{u[*]/a_q}`, `{u[1]/a_q}`, `{u:*:a_q}`, `{u[*]}`,
+  `{g[*].u/a_q}`, `{g[0]/u/a_q}`, `gen_blk(0)`, the flattened elements
+  `u_1_` / `g_0__u` and globs (`u*/a_q`, `u_*`, `{genblk*.u}`) read as
+  before, as do `if` / `case` generate blocks (`g.u`, `genblk2.u`). Pass 2
+  binds no plain `get_cells u` to an array and no plain loop step
+  (`clocks.unindexed_array_step`), and the analyses of both builders skip
+  such an array step (`Hierarchy.arrayed`). No schema or IR change.
+
 - **A `set_false_path` `-from` / `-to` pin of a hierarchical instance is read
   as its net in every form (#391); the joint form waives less.**
   `get_pins u/q`, where `q` is an output port of the module `u`
@@ -73,25 +106,6 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
-- **A non-ANSI port redeclared as a net or variable is one PORT, with its
-  type and width (#450).** `output [7:0] q; reg [7:0] q;` (or `input d; wire
-  d;`, `output y; logic y;`, or the `reg` first) made a PORT without a type
-  and a SIGNAL beside it. `lint` reported every such port as an undriven and
-  an unread signal, SDC `get_nets q` bound both nodes at 0.6, a register bit
-  name (`get_cells q_reg_3_`) bound the SIGNAL and waived nothing, and an
-  8-bit crossing through a 2-flop read as one bit wide and **passed as
-  synchronized**. The redeclaration is now part of the PORT, which carries
-  `type_text` (`reg [7:0]`, with the range or signing either declaration
-  gives), `net_type`, `unpacked_dims` and `attributes`; `output reg [7:0] q;`
-  and `output [7:0] q;` record their type too. Expect fewer signals in
-  `status` and `search-nodes`, no `undriven-signal` / `unread-signal` on
-  such ports, and new `UNSYNCHRONIZED (multi_bit_n_flop)` crossings, as with
-  ANSI ports. A net of an inner scope (generate block, function, task) named
-  like a port stays its own, and with no defines a redeclaration in a skipped
-  `` `ifdef `` branch does not override the port's type. The first `update`
-  of a database built before that has a port without a type rebuilds it once
-  ("database predates typed non-ANSI ports").
-
 - **A directive inside a multi-line `/* */` comment is not read (#434).** A
   line that started with a directive was read whatever comment it stood in:
   a commented-out `` `ifdef `` opened a conditional that never closed (every
@@ -130,6 +144,25 @@ the major version, and schema changes ship with a migration.
   (`nodes.unit`, `edges.unit`, `file_irs.macro_deps`): a v10 database
   rebuilds once on its first `update`. `build` output is unchanged apart
   from the new `unit` column.
+
+- **A non-ANSI port redeclared as a net or variable is one PORT, with its
+  type and width (#450).** `output [7:0] q; reg [7:0] q;` (or `input d; wire
+  d;`, `output y; logic y;`, or the `reg` first) made a PORT without a type
+  and a SIGNAL beside it. `lint` reported every such port as an undriven and
+  an unread signal, SDC `get_nets q` bound both nodes at 0.6, a register bit
+  name (`get_cells q_reg_3_`) bound the SIGNAL and waived nothing, and an
+  8-bit crossing through a 2-flop read as one bit wide and **passed as
+  synchronized**. The redeclaration is now part of the PORT, which carries
+  `type_text` (`reg [7:0]`, with the range or signing either declaration
+  gives), `net_type`, `unpacked_dims` and `attributes`; `output reg [7:0] q;`
+  and `output [7:0] q;` record their type too. Expect fewer signals in
+  `status` and `search-nodes`, no `undriven-signal` / `unread-signal` on
+  such ports, and new `UNSYNCHRONIZED (multi_bit_n_flop)` crossings, as with
+  ANSI ports. A net of an inner scope (generate block, function, task) named
+  like a port stays its own, and with no defines a redeclaration in a skipped
+  `` `ifdef `` branch does not override the port's type. The first `update`
+  of a database built before that has a port without a type rebuilds it once
+  ("database predates typed non-ANSI ports").
 
 - **A non-ANSI `output` body declaration with a variable type sets the
   port's direction (#447).** `output reg q;`, `output logic q;`,
