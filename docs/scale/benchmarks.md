@@ -3080,6 +3080,21 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
   SDC and suppressed with it, as on main.
 
+  **An SDC path with a step that names no instance binds nothing (#424).**
+  Same build and benchmark, against the run of its base (6ec80ef, with #413,
+  #416, #432 and #436). The sky130 SDC writes no hierarchical object path
+  (its `get_cells` / `get_nets` / `get_pins` are `-filter` and `-of_objects`
+  queries), so nothing changes: every table of the four databases but the
+  build's own times (`meta`) is identical to the base's (no SDC and sky130
+  SDC; no defines and `-D SYNTHESIS`): 1 191 / 312 · 771 / 212 suspects /
+  unsynchronized without the SDC, 463 / 288 · 295 / 196 with it; groups
+  253 / 115 · 193 / 89 and 133 / 111 · 97 / 84; `cdc_suppressed_count` 728
+  · 476 with the SDC; `rdc_count` 15 in all four; clock-domains row 19 607
+  · 18 741 graph tokens without the SDC, 30 710 · 29 607 with it (grep
+  22 160). With one line added to the SDC, `set_false_path -to [get_cells
+  nosuch/u_x/state_q_reg]`, the base holds 12 edges to the design's
+  `state_q` nets and this version none; every stored summary is the same.
+
   **VHDL extended identifiers are case-sensitive (#436).** Same build and
   benchmark, against the run of its base (58929fe, with #413, #416, #427
   and #446). The SoC has no VHDL file, so nothing changes: every node and

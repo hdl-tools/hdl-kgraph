@@ -8394,3 +8394,106 @@ def test_v10_database_rebuilds_once_on_update(tmp_path: Path, fixtures_dir: Path
     assert report.full_rebuild_reason is not None
     _hp_add(root, "guarded_late.sv")
     assert run_update(root).full_rebuild_reason is None
+
+
+# -- #424: a path step that names no instance -----------------------------------
+
+
+def _ni_rename_u2(p: Path) -> None:
+    _replace(p, "d.sv", "leaf u2 (", "leaf nosuch (")
+
+
+def _ni_add_unit(p: Path) -> None:
+    # An instance nosuch of another module in a new file: d.sv is clean.
+    (p / "other.sv").write_text(
+        "module sub(input logic i);\nendmodule\nmodule other(input logic i);\n"
+        "  sub nosuch (.i(i));\nendmodule\n"
+    )
+
+
+def _ni_add_s_reg(p: Path) -> None:
+    _replace(p, "d.sv", "leaf u (", "leaf s_reg (")
+
+
+@pytest.mark.parametrize(
+    ("design", "obj", "add", "named", "waived"),
+    [
+        ("two.sv", "-to [get_cells nosuch/q_reg]", _ni_rename_u2, ["leaf.q", "top.q"], True),
+        ("two.sv", "-through [get_nets nosuch/a_q]", _ni_rename_u2, ["leaf.a_q"], True),
+        ("two.sv", "-through [get_nets nosuch/a_q]", _ni_add_unit, ["leaf.a_q"], False),
+        ("two.sv", "-through [get_nets {n*/a_q}]", _ni_rename_u2, ["leaf.a_q"], True),
+        ("noshadow.sv", "-to [get_cells g/s_reg/q_reg]", _ni_add_s_reg, ["leaf.q"], True),
+    ],
+    ids=["register", "net", "other-file", "glob", "scope"],
+)
+def test_incremental_matches_full_path_no_instance(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    design: str,
+    obj: str,
+    add: Callable[[Path], None],
+    named: list[str],
+    waived: bool,
+) -> None:
+    """#424: update == build (graph and clock summary) when an edit adds the
+    instance a clean SDC file's path names, and when it goes again: the path
+    binds its net only while each of its steps names something."""
+    src = fixtures_dir / "sdc_path_no_instance"
+    shutil.copy(src / design, tmp_path / "d.sv")
+    text = (src / design).read_text()
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + f"set_false_path {obj}\n")
+
+    def check(targets: list[str], suppressed: bool) -> None:
+        graph = _graph(tmp_path)
+        bound = sorted(
+            dst.rsplit(":", 1)[-1]
+            for _s, dst, d in graph.edges(data=True)
+            if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"]["line_span"][0] == 3
+        )
+        assert bound == targets
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert bool(payload.get("cdc_suppressed_count")) is suppressed
+        assert ("unmatched_names" in payload) is not suppressed
+
+    def update(targets: list[str], suppressed: bool) -> None:
+        report = _update_report(tmp_path)
+        _assert_took_incremental_link(report)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(targets, suppressed)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+    run_build(tmp_path)
+    check([], False)
+    add(tmp_path)
+    update(named, waived)
+    (tmp_path / "d.sv").write_text(text)
+    (tmp_path / "other.sv").unlink(missing_ok=True)
+    update([], False)
+
+
+def test_incremental_matches_full_clock_on_no_instance(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#424: the same for the object of a ``create_clock``: it backs the clock
+    ``div`` (0.4 to 1.0) only while its path names instances."""
+    design = fixtures_dir / "sdc_clock_promotion" / "pair.sv"
+    shutil.copy(design, tmp_path / "d.sv")
+    (tmp_path / "c.sdc").write_text(
+        (fixtures_dir / "sdc_path_no_instance" / "clocks.sdc").read_text()
+        + "create_clock -name z -period 3 [get_nets {nosuch*/div}]\n"
+    )
+
+    def confidence() -> float:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        (div,) = [d for d in payload["domains"] if d["clock"] == "div"]
+        return float(div["min_confidence"])
+
+    run_build(tmp_path)
+    assert confidence() == 0.4
+    for old, new, expected in (("u", "nosuch", 1.0), ("nosuch", "u", 0.4)):
+        for i in range(2):
+            _replace(tmp_path, "d.sv", f"dleaf {old}{i} (", f"dleaf {new}{i} (")
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert confidence() == expected
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))

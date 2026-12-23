@@ -234,16 +234,15 @@ def _clock_c(graph: Any) -> list[tuple[str, list[str], float]]:
 def test_create_clock(tmp_path: Path, fixtures_dir: Path) -> None:
     """A clock on ``genblk2.u/cb`` binds genblk2's copy only (before: every
     copy, at 0.6); ``genblk7.u/cb`` names no pin and reads as an unknown
-    path does (``nosuch/cb``: by its leaf, at 0.6, with the warning)."""
+    path does (``nosuch/cb``: nothing, with the warning, #424)."""
     three = fixtures_dir / _DIR / "three.sv"
     _p, said, graph = _build(tmp_path, three, "create_clock -name c [get_pins genblk2.u/cb]")
     assert _clock_c(graph) == [("port:cleaf.cb", ["instance:top.u@14"], 1.0)]
     assert said == []
-    unknown = [("port:cleaf.cb", [], 0.6), ("port:top.cb", [], 0.6)]
     for at, path in enumerate(("genblk7.u/cb", "nosuch/cb")):
         line = f"create_clock -name c [get_pins {path}]"
         _p, said, graph = _build(tmp_path / str(at), three, line)
-        assert _clock_c(graph) == unknown
+        assert _clock_c(graph) == []
         assert said == [f"SDC clock 'c' object '{path}' (c.sdc:3) matches no net"]
 
 
