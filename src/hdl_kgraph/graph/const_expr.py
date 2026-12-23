@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
+from hdl_kgraph.names import EXTENDED_ID, vhdl_name
+
 _TOKEN_RE = re.compile(
     r"\s*(?:"
     r"(?P<based>(?:\d[\d_]*)?'[sS]?(?:[dD][0-9_]+|[hH][0-9a-fA-F_]+|[bB][01_]+|[oO][0-7_]+))"
@@ -20,6 +22,8 @@ _TOKEN_RE = re.compile(
     r"|(?P<op>\*\*|<<|>>|<=|>=|==|!=|/=|&&|\|\||[+\-*/%&|^~!<>=?:()])"
     r")"
 )
+#: A VHDL extended identifier (#436).
+_EXTENDED_RE = re.compile(rf"\s*(?P<ident>{EXTENDED_ID})")
 _BASED_RE = re.compile(r"'(?:[sS])?([dDhHbBoO])([0-9a-fA-F_]+)$")
 _BASES = {"d": 10, "h": 16, "b": 2, "o": 8}
 _MAX_SHIFT = 64
@@ -30,7 +34,7 @@ def _tokenize(expr: str, ci: bool) -> list[tuple[str, str]] | None:
     pos = 0
     n = len(expr)
     while pos < n:
-        m = _TOKEN_RE.match(expr, pos)
+        m = _TOKEN_RE.match(expr, pos) or (_EXTENDED_RE.match(expr, pos) if ci else None)
         if m is None:
             return None
         pos = m.end()
@@ -65,7 +69,7 @@ def _tokenize(expr: str, ci: bool) -> list[tuple[str, str]] | None:
 class _Parser:
     def __init__(self, tokens: list[tuple[str, str]], env: Mapping[str, int], ci: bool) -> None:
         self._toks = tokens
-        self._env = {k.lower(): v for k, v in env.items()} if ci else env
+        self._env = {vhdl_name(k): v for k, v in env.items()} if ci else env
         self._ci = ci
         self._i = 0
 
@@ -262,7 +266,7 @@ class _Parser:
             return 0 if arg <= 1 else (arg - 1).bit_length()
         if kind == "ident":
             self._i += 1
-            key = text.lower() if self._ci else text
+            key = vhdl_name(text) if self._ci else text
             return self._env.get(key)
         if self._eat("("):
             val = self._ternary()

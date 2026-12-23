@@ -54,13 +54,17 @@ _H = "hsync"  # ah into u_g/g_on/u_h
 
 
 def _built(
-    root: Path, fixtures_dir: Path, sdc: str, sdc_name: str = "clocks.sdc"
+    root: Path,
+    fixtures_dir: Path,
+    sdc: str,
+    sdc_name: str = "clocks.sdc",
+    design: str = "flat.sv",
 ) -> tuple[dict[str, Any], list[str], Any]:
-    """The clock payload, SDC warnings and graph of flat.sv with
+    """The clock payload, SDC warnings and graph of *design* with
     ``clocks.sdc`` plus *sdc* (or the fixture *sdc_name* alone), checked
     NetworkX == stored == SQL."""
     root.mkdir(parents=True, exist_ok=True)
-    shutil.copy(fixtures_dir / _DIR / "flat.sv", root / "flat.sv")
+    shutil.copy(fixtures_dir / _DIR / design, root / design)
     text = (fixtures_dir / _DIR / sdc_name).read_text()
     (root / "c.sdc").write_text(text + sdc)
     report = run_build(root, options=BuildOptions())
@@ -308,3 +312,52 @@ def test_flat_steps() -> None:
         [("u_top", ""), ("u_sync", ""), ("gen_blk", "[0]"), ("u_sync", "")],
         [("u_top_u_sync", ""), ("gen_blk", "[0]"), ("u_sync", "")],
     ]
+
+
+# -- the VHDL twin (#418) --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("obj", "waived"),
+    [
+        ("[get_cells u_top_u_sync]", ["msync"]),
+        ("[get_cells u_top_u_sync/q_reg]", ["msync"]),
+        ("[get_cells u_top_u_sync_q_reg]", ["msync"]),  # a folded register (#373)
+        ("[get_cells gen_blk_0__u_sync]", ["gsync@rtl.gen_blk[0].u_sync"]),
+        ("[get_cells gen_blk_0__u_sync/q_reg]", ["gsync@rtl.gen_blk[0].u_sync"]),
+        ("[get_cells gen_blk_1__u_sync_q_reg]", ["gsync@rtl.gen_blk[1].u_sync"]),
+        ("[get_cells {gen_blk_*__u_sync/q_reg}]", ["gsync"]),
+        ("[get_cells {GEN_BLK_*__U_SYNC/Q_REG}]", ["gsync"]),
+        ("[get_cells gen_if_u_gi/q_reg]", ["isync@rtl.gen_if.u_gi"]),
+        ("[get_pins gen_if_u_gi_q_reg/D]", ["isync@rtl.gen_if.u_gi"]),
+    ],
+)
+def test_vhdl_names(tmp_path: Path, fixtures_dir: Path, obj: str, waived: list[str]) -> None:
+    payload, warnings, _graph = _built(
+        tmp_path, fixtures_dir, f"set_false_path -to {obj}\n", design="flat.vhd"
+    )
+    ends = [
+        "@".join([str(e["reader_id"]).rsplit(".", 1)[1].removesuffix("_ff"), *e["instances"]])
+        for e in payload["cdc_suppressed"]
+    ]
+    assert (ends, warnings) == (waived, [])
+
+
+@pytest.mark.parametrize(
+    ("name", "paths"),
+    [
+        ("u_x_y_z", "instance paths (u_x/y_z, u_x_y/z)"),
+        ("u_x_y_z/q_reg", "paths (u_x/y_z/q_reg, u_x_y/z/q_reg)"),
+        ("u_x_y_z_q_reg", "paths (u_x/y_z/q_reg, u_x_y/z/q_reg)"),
+    ],
+)
+def test_vhdl_ambiguous_names(tmp_path: Path, fixtures_dir: Path, name: str, paths: str) -> None:
+    payload, warnings, _graph = _built(
+        tmp_path, fixtures_dir, f"set_false_path -to [get_cells {name}]\n", design="flat.vhd"
+    )
+    assert warnings == [
+        f"SDC get_cells name {name!r} (c.sdc:3) reads as 2 flattened {paths}; "
+        "it names none of them, so name one by its path",
+        _no_net(name),
+    ]
+    assert _waived(payload) == []

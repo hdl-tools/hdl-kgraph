@@ -26,6 +26,7 @@ from hdl_kgraph.graph import analysis, lint, summary
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser, _merged_type
 from hdl_kgraph.pipeline import (
     PORT_DECLS_META,
+    PORT_DECLS_READING,
     BuildOptions,
     default_db_path,
     run_build,
@@ -413,4 +414,4 @@ def test_update_of_an_older_ansi_database_stays_incremental(tmp_path: Path) -> N
     update = run_update(tmp_path)
     assert update.full_rebuild_reason is None
     assert update.reparsed == {"a.sv": "changed"}
-    assert SqliteStore(db).load_meta()[PORT_DECLS_META] == "merged"
+    assert SqliteStore(db).load_meta()[PORT_DECLS_META] == PORT_DECLS_READING

@@ -156,6 +156,22 @@ DEFAULT_MAX_INCLUDE_DEPTH = 64
 DEFAULT_MAX_EXPANSION_DEPTH = 64
 
 
+class BranchTest(NamedTuple):
+    """A condition a branch of an `` `ifdef `` chain depends on (#488)."""
+
+    condition: str  # as written, a name or an expression; "" once decided
+    holds: bool  # what it must be for a compile to read the branch
+    default: bool  # what it is with the macros defined where it is tested
+
+
+def same_compile(here: Sequence[BranchTest], other: Sequence[BranchTest]) -> bool:
+    """Whether the compile that reads the branch *here*, and defines no more
+    than that takes, reads the branch *other* too (#488). Conditions are the
+    same if they are written the same."""
+    assumed = {test.condition: test.holds for test in here if test.condition}
+    return all(assumed.get(test.condition, test.default) == test.holds for test in other)
+
+
 class ColumnSpan(NamedTuple):
     """Where a run of expanded text comes from (#435); it ends where the next
     one starts. All columns are 0-based and count characters."""
@@ -163,6 +179,9 @@ class ColumnSpan(NamedTuple):
     at: int  # where the run starts in the expanded text
     column: int  # the source column of its first character
     fixed: bool  # a macro's text: all of it stands at the use's column
+    # What the `ifdef branches the run is in depend on, if the line has code of
+    # several; None: LineOrigin.branches (#488).
+    branches: tuple[BranchTest, ...] | None = None
 
 
 class ColumnMap(NamedTuple):
@@ -183,6 +202,19 @@ class LineOrigin:
     # None: every character is at its source column, as in a line without a
     # macro use or a directive. No part of the line's identity.
     columns: ColumnMap | None = field(default=None, compare=False)
+    # Both-branches mode: what the `ifdef branches the line is in depend on, the
+    # selected ones included (#488). Not compared either: it follows from
+    # where in the text the line is.
+    branches: tuple[BranchTest, ...] = field(default=(), compare=False)
+
+    def branches_at(self, column: int) -> tuple[BranchTest, ...]:
+        """*branches* for the character at *column* of the output line."""
+        if self.columns is not None:
+            spans, start = self.columns
+            for span in reversed(spans):
+                if span.at <= start + column:
+                    return self.branches if span.branches is None else span.branches
+        return self.branches
 
     def source_column(self, column: int) -> int:
         """The source column of the character at *column* of the output line."""
@@ -376,6 +408,11 @@ def macro_signature(macro: MacroDef) -> str:
     return hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:16]
 
 
+def _branch_test(directive: str, decided: bool, holds: bool, default: bool) -> BranchTest:
+    """The test of a *directive*, as warnings name it (`` `ifdef NAME``)."""
+    return BranchTest("" if decided else directive.partition(" ")[2], holds, default)
+
+
 def _names_directive(macro: MacroDef) -> bool:
     """True if the text of *macro* names a preprocessor directive, or takes
     the name behind a backtick from a parameter (#433)."""
@@ -407,6 +444,7 @@ class _Frame:
     kept: bool = False  # a skipped branch of this chain emitted code
     changed: bool = False  # ... or defined or undefined a macro (#440)
     row: int = 0  # the output row the chain starts at (#440)
+    tests: tuple[BranchTest, ...] = ()  # what the current branch takes (#488)
 
 
 class Preprocessor:
@@ -466,6 +504,7 @@ class Preprocessor:
         if text is None:
             text = path.read_text(errors="replace")
         self._cond: list[_Frame] = []
+        self._branches: tuple[BranchTest, ...] = ()  # of every frame of _cond (#488)
         self._out: list[str] = []
         self._pp = pp
         self._touched: set[str] = set()  # names this unit defined or undefined
@@ -552,7 +591,12 @@ class Preprocessor:
             elif not self._emitting():
                 self._emit_blanks(relpath, i + 1, 1)
             else:
-                origin = LineOrigin(file=relpath, line=i + 1, ambiguous=self._ambiguous())
+                origin = LineOrigin(
+                    file=relpath,
+                    line=i + 1,
+                    ambiguous=self._ambiguous(),
+                    branches=self._branches,
+                )
                 spans: list[ColumnSpan] = []
                 expanded = self._expand(raw, origin, stack=(), carried=carried, spans=spans)
                 if origin.ambiguous:
@@ -648,7 +692,7 @@ class Preprocessor:
                 ambiguous = self._ambiguous()
                 if ambiguous:
                     self._count_units(expanded, parts)
-                pieces.append(_Piece(column, expanded, ambiguous, spans))
+                pieces.append(_Piece(column, expanded, ambiguous, self._branches, spans))
 
         ahead = [(width - start, name) for start, name in reversed(words)]  # next word last
         unread = width  # the words before it are read
@@ -742,13 +786,13 @@ class Preprocessor:
                 return 1
             return 0
         groups: list[tuple[bool, str, list[ColumnSpan]]] = []
-        for column, text, ambiguous, spans in pieces:
+        for column, text, ambiguous, branches, spans in pieces:
             if groups and groups[-1][0] == ambiguous:
                 _, joined, known = groups.pop()
                 joined += " " * max(column - len(joined.rsplit("\n", 1)[-1]), 1)
             else:
                 joined, known = " " * column, []
-            known += [span._replace(at=len(joined) + span.at) for span in spans]
+            known += [span._replace(at=len(joined) + span.at, branches=branches) for span in spans]
             groups.append((ambiguous, joined + text, known))
         count = 0
         for ambiguous, joined, spans in groups:
@@ -767,7 +811,7 @@ class Preprocessor:
         for out_line in lines:
             columns = ColumnMap(spans, start)
             self._pp.line_map.append(
-                LineOrigin(origin.file, origin.line, origin.ambiguous, columns)
+                LineOrigin(origin.file, origin.line, origin.ambiguous, columns, origin.branches)
             )
             start += len(out_line) + 1
         return len(lines)
@@ -907,6 +951,11 @@ class Preprocessor:
         self._pp.macro_events.append(MacroEvent(op="define", name=name, macro=macro))
 
     def _handle_conditional(self, name: str, arg: str, relpath: str, line: int) -> None:
+        self._switch_branch(name, arg, relpath, line)
+        if self.branch_mode == "both":
+            self._branches = tuple(test for frame in self._cond for test in frame.tests)
+
+    def _switch_branch(self, name: str, arg: str, relpath: str, line: int) -> None:
         if name in ("ifdef", "ifndef"):
             dead = not self._emitting()
             true, decided, directive = self._test(name, arg, relpath, line, dead)
@@ -926,6 +975,7 @@ class Preprocessor:
                     directive=directive,
                     branch_line=line,
                     row=len(self._out),
+                    tests=(_branch_test(directive, decided, name == "ifdef", true),),
                 )
             )
             return
@@ -935,6 +985,9 @@ class Preprocessor:
         frame = self._cond[-1]
         if frame.units:
             self._end_branch(frame)
+        if name != "endif":  # the test of the branch that ends here fails
+            last = frame.tests[-1]
+            frame.tests = (*frame.tests[:-1], last._replace(holds=not last.holds))
         if name == "elsif":
             true, decided, frame.branch = self._test(name, arg, relpath, line, frame.dead)
             frame.selected = not frame.ever_selected and true
@@ -943,6 +996,7 @@ class Preprocessor:
                 decided or frame.dead or frame.resolved
             )
             frame.never = decided and not true
+            frame.tests += (_branch_test(frame.branch, decided, True, true),)
             frame.branch_line = line
         elif name == "else":
             frame.selected = not frame.ever_selected
@@ -1259,6 +1313,7 @@ class _Piece(NamedTuple):
     column: int
     text: str  # expanded
     ambiguous: bool
+    branches: tuple[BranchTest, ...]
     spans: list[ColumnSpan]  # where *text* comes from (#435)
 
 

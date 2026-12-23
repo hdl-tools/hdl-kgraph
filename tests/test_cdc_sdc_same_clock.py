@@ -145,8 +145,11 @@ def test_an_option_value_is_never_the_clock_object() -> None:
         "-divide_by 1\n"
         "create_clock -name v -period 10 -waveform {0 5}\n",
     )
-    refs = [(r.src_id.rsplit(":", 1)[-1], r.target_name) for r in ir.unresolved_refs]
-    assert refs == [("a", "u_mux/clk_o")]
+    refs = [
+        (r.src_id.rsplit(":", 1)[-1], r.target_name, r.attrs["role"]) for r in ir.unresolved_refs
+    ]
+    # The -source object has a ref under a role of its own (#413).
+    assert refs == [("a", "u_mux/clk_o", "clock_source"), ("a", "clk_i", "master_source")]
     virtual = {n.name: n.attrs.get("virtual") for n in ir.nodes if n.kind is NodeKind.CLOCK}
     assert virtual == {"a": None, "v": True}
 

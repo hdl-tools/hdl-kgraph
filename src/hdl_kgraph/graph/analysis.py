@@ -18,6 +18,7 @@ from typing import Any
 import networkx as nx
 
 from hdl_kgraph.discovery import SUFFIXES
+from hdl_kgraph.names import vhdl_name, vhdl_name_matches
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import FileMeta
 
@@ -185,8 +186,8 @@ def instances_of(g: nx.MultiDiGraph, name: str) -> list[dict[str, Any]]:
             NodeKind.ENTITY,
         ):
             continue
-        # VHDL names are stored lowercase and match case-insensitively.
-        wanted = name.lower() if data["language"] is Language.VHDL else name
+        # A basic VHDL name matches case-insensitively (see vhdl_name).
+        wanted = vhdl_name(name) if data["language"] is Language.VHDL else name
         if data["name"] != wanted:
             continue
         for inst_id, _, edge in _edges_of_kind(g, target_id, EdgeKind.INSTANTIATES, reverse=True):
@@ -342,7 +343,7 @@ def impact_seeds(g: nx.MultiDiGraph, files: list[FileMeta], target: str) -> list
         node_id
         for node_id, data in g.nodes(data=True)
         if data["kind"] in IMPACT_UNIT_KINDS
-        and data["name"] == (target.lower() if data["language"] is Language.VHDL else target)
+        and data["name"] == (vhdl_name(target) if data["language"] is Language.VHDL else target)
         and not data["attrs"].get("unresolved")
     ]
 
@@ -385,10 +386,10 @@ def signal_drivers(
         if data["kind"] not in (NodeKind.SIGNAL, NodeKind.PORT):
             continue
         is_vhdl = data["language"] is Language.VHDL
-        if data["name"] != (signal.lower() if is_vhdl else signal):
+        if data["name"] != (vhdl_name(signal) if is_vhdl else signal):
             continue
         unit_name, unit_names = _signal_unit_names(g, node_id)
-        if module is not None and (module.lower() if is_vhdl else module) not in unit_names:
+        if module is not None and (vhdl_name(module) if is_vhdl else module) not in unit_names:
             continue
         for src, _, edge in g.in_edges(node_id, data=True):
             if edge["kind"] is not kind:
@@ -425,7 +426,9 @@ INSTANTIABLE_KINDS = frozenset(
 
 def _match_name(data: dict[str, Any], wanted: str) -> bool:
     """Node-name equality with the project's VHDL case-insensitivity rule."""
-    return bool(data["name"] == (wanted.lower() if data["language"] is Language.VHDL else wanted))
+    return bool(
+        data["name"] == (vhdl_name(wanted) if data["language"] is Language.VHDL else wanted)
+    )
 
 
 def resolve_unit(
@@ -567,7 +570,8 @@ def search_nodes(
     """Nodes matching a *name* glob, optionally filtered by kind and file glob.
 
     The pattern matches the node ``name`` (``qualified_name`` too when it
-    contains a ``.``); VHDL nodes match case-insensitively. Unresolved stubs
+    contains a ``.``); VHDL nodes match case-insensitively, an extended
+    identifier (``\\N\\``) excepted (#436). Unresolved stubs
     are included and flagged so callers can filter them.
     """
     kind_set = frozenset(kinds) if kinds is not None else None
@@ -578,9 +582,8 @@ def search_nodes(
             continue
         if file is not None and not fnmatchcase(data["file"] or "", file):
             continue
-        pattern = name.lower() if data["language"] is Language.VHDL else name
-        subject = data["name"].lower() if data["language"] is Language.VHDL else data["name"]
-        if not fnmatchcase(subject, pattern) and not (
+        matches = vhdl_name_matches if data["language"] is Language.VHDL else fnmatchcase
+        if not matches(data["name"], name) and not (
             qualified and fnmatchcase(data["qualified_name"], name)
         ):
             continue

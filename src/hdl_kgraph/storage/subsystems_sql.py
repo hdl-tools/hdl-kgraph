@@ -23,11 +23,15 @@ from typing import Any
 
 from hdl_kgraph.graph import subsystems
 from hdl_kgraph.schema import EdgeKind, NodeKind
-from hdl_kgraph.storage.summaries import _chunks, clock_view_sql, reset_view_sql
+from hdl_kgraph.storage.summaries import SharedViews, _chunks, reset_view_sql
 
 
-def subsystem_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
-    """The ``subsystems`` payload from SQLite (see the module docstring)."""
+def subsystem_summary_sql(
+    conn: sqlite3.Connection, views: SharedViews | None = None
+) -> dict[str, Any]:
+    """The ``subsystems`` payload from SQLite (see the module docstring).
+    *views* are the views another summary of the same refresh built (#454)."""
+    views = views or SharedViews(conn)
     facts = subsystems.SubsystemFacts()
     unit_kinds = sorted(subsystems.SUBSYSTEM_UNIT_KINDS)
     kind_ph = ", ".join("?" for _ in unit_kinds)
@@ -114,7 +118,7 @@ def subsystem_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
     ]
 
     facts.net_class = subsystems.classify_nets(
-        {b[1] for b in facts.bindings}, clock_view_sql(conn), reset_view_sql(conn)[0]
+        {b[1] for b in facts.bindings}, views.clock_view(), reset_view_sql(conn, views)[0]
     )
 
     for chunk in _chunks({c[3] for c in facts.children}):
