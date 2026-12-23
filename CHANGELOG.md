@@ -106,6 +106,22 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`` `ifdef ``, `` `ifndef `` and `` `elsif `` read an expression over macro
+  names (#453).** IEEE 1800-2023 allows `` `ifdef (A && !B) ``, with `!`,
+  `&&`, `||`, `->`, `<->` and parentheses. It was not read: `` `ifdef (…) ``
+  and `` `elsif (…) `` were never taken, whatever was defined, so the graph
+  got the `` `else `` branch (the `` `elsif `` with no warning), and
+  `` `ifndef (…) `` left the expression in the text, which then did not parse.
+  Now it is evaluated with the standard's precedence wherever a plain name
+  works: behind code, in the text of a macro (arguments are substituted
+  first), with comments in it, and over several lines. With no defines, both
+  branches are kept unless the defined names settle it. `update` re-parses
+  the file when any name in it is set or unset elsewhere. One that cannot be
+  read counts as false, with a warning that names it, its line and what
+  became of the branch, and none of it is taken for code. An `` `elsif ``
+  with no condition at all now warns as `` `ifdef `` does. Conditionals on a
+  plain name read as before. No schema or IR change.
+
 - **Directives in the text of a macro are read where it is used (#433).** A
   macro whose text holds a conditional (`` `define PICK `ifdef A … `else …
   `endif ``) was expanded with the directives left in the text and never

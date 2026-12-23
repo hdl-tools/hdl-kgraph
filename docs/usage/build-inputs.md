@@ -156,6 +156,51 @@ A macro named in a comment or a string literal never has its directives
 read. One named behind `//` whose text has several lines is left there as
 written; before, all but the first of those lines came out as code.
 
+## Conditions: a name or an expression
+
+`` `ifdef ``, `` `ifndef `` and `` `elsif `` take a macro name, or IEEE
+1800-2023 §22.6's expression over macro names in parentheses (#453):
+
+```systemverilog
+`ifdef (USE_FIFO && !(SIM || FPGA))
+  fifo u_fifo (.*);
+`elsif (ASIC -> HAS_SRAM)
+  sram_wrap u_ram (.*);
+`endif
+```
+
+- **Operators**, tightest first: `!`, `&&`, `||`, then `->` (implies) and
+  `<->` (both or neither), which associate to the right. A name is true when
+  it is defined; its value does not matter (`-D A=0` defines `A`).
+- **It may stand wherever a plain name may**: at the start of a line, behind
+  code, in the text of a macro. It may hold comments and run over several
+  lines. It ends with the `)` that closes it, and what follows on that line
+  is code. One that a macro's text opens must close on the line of the use.
+- **Macro arguments are substituted first**, as text: with
+  `` `define PICK(X, Y) `ifdef (X && Y) ``, `` `PICK(A, B || C) `` tests
+  `(A && B || C)`, that is `(A && B) || C`; write `` `PICK(A, (B || C)) `` for
+  the other reading. A macro *used* in an expression (`` (`M && B) ``) is not
+  expanded: the expression cannot be read.
+- **With no defines** (see [Both-branches mode](#both-branches-mode)) an
+  undefined name is open, a defined one is not. An expression that the
+  defined names settle picks one branch, as a defined plain name does: once
+  the source defines `A`, `(A || B)` is true and `(!A)` false whatever `B` is.
+  Any other keeps the branches like an undefined name: the one with all open
+  names undefined at full confidence, the others at 0.6. An `` `elsif ``
+  that is settled as false is not kept. Each open name counts
+  on its own wherever it stands: `(B || !B)` is open.
+- **`update` tracks every name in it**, also one the others decide without:
+  if an earlier file starts or stops defining `B`, a file with
+  `` `ifdef (A && B) `` is re-parsed, whether or not `A` is defined.
+- **One that cannot be read counts as false and warns**, `` `elsif `` too:
+  `` top.sv:4: `ifdef (A && ): cannot read the condition (expected a macro
+  name before ')'); it counts as false, so the `ifdef branch is skipped ``
+  (with no defines: `is kept only as an alternative`). None of it is taken for
+  code. One with no closing `)` ends with the line up to which it could be
+  read. An expression without parentheses (`` `ifdef !A ``) warns the same
+  way; in `` `ifdef A && B `` the condition is `A`, and the rest is code, as
+  for a compiler.
+
 ## Directives in comments
 
 Commented-out code stays out (#434). Inside a `/* */` comment, on whichever

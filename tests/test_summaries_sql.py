@@ -742,6 +742,14 @@ _FIXTURE_SETS = [
     ["preproc_macro_body/nested.sv"],
     ["preproc_macro_body/open.sv"],
     ["preproc_macro_body/include.sv", "preproc_macro_body/body.svh"],
+    # #453: conditionals on an expression: one that picks the unsynchronized
+    # reader of a crossing, an `elsif chain, one over several lines, one in a
+    # macro's text, and an include guard.
+    ["preproc_expr/cdc.sv"],
+    ["preproc_expr/elsif.sv"],
+    ["preproc_expr/lines.sv"],
+    ["preproc_expr/body.sv"],
+    ["preproc_expr/guard.sv", "preproc_expr/guard.svh"],
 ]
 
 
