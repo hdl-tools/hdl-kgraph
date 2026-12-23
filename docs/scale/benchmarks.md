@@ -3170,6 +3170,20 @@ Per task, median of 4 repetitions:
   four runs; `sw_rst_n` and `dft_scan_mode` are listed without the SDC and
   suppressed with it, as on main.
 
+  **VHDL names in an SDC object match in any case (#423).** Same build and
+  benchmark, "main" bbe90b6 (#421 merged), run again here. The SoC has no
+  VHDL source, so every SDC step stays case-sensitive: all four
+  `clock_domains` payloads (no SDC and sky130 SDC; no defines and `-D
+  SYNTHESIS`) are byte-identical to main's (`cmp`): 1 191 / 312 · 771 / 212
+  suspects / unsynchronized without the SDC, 463 / 288 · 295 / 196 with
+  it; groups 253 / 115 · 193 / 89 and 133 / 111 · 97 / 84;
+  `cdc_suppressed_count` 728 · 476 with the SDC; `rdc_count` 15 · 15 (34
+  suppressed with the SDC); `unmatched_name_count` 3 · 3 with the SDC.
+  Clock-domains row 19 664 · 18 741 graph tokens without the SDC, 30 767 ·
+  29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and `soft_rst_q`
+  are listed in all four runs; `sw_rst_n` and `dft_scan_mode` are listed
+  without the SDC and suppressed with it, as on main.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
