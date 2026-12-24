@@ -352,6 +352,7 @@ _FIXTURE_SETS = [
     # the same net, or said when left alone.
     ["sdc_split_false_path/split.sv", "sdc_split_warning/rise.sdc", "sdc_split_warning/fall.sdc"],
     ["sdc_split_false_path/split.sv", "sdc_split_warning/alias.sdc"],
+    ["sdc_split_false_path/split.sv", "sdc_split_warning/alias_pin.sdc"],
     ["sdc_split_false_path/split.sv", "sdc_split_warning/rise.sdc"],
     # #309: get_* flags dropped (-quiet, -hierarchical, -nocase) or making
     # the command not read (-filter, -of_objects).

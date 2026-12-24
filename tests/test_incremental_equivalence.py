@@ -3621,7 +3621,7 @@ def _edit_drop_fall(p: Path) -> None:
 
 def _edit_fall_by_alias(p: Path) -> None:
     # The -fall half names the same net through u_sub/x: still completed.
-    _replace(p, "fall.sdc", "[get_nets a_q]", "[get_pins u_sub/x]")
+    _replace(p, "fall.sdc", "[get_nets a_q]", "[get_nets u_sub/x]")
 
 
 @pytest.mark.parametrize(

@@ -164,7 +164,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   nothing. Since #307 the warning is said after linking, from the same
   cover both builders waive through: it names only the commands that the
   false paths of all SDC files of the build, by any name of the same net
-  (`get_nets a_q` and `get_pins u_sub/x`), leave uncovered, one line per
+  (`get_nets a_q` and `get_nets u_sub/x`; `get_pins u_sub/x` completes only
+  the crossings that pass the pin, #515), leave uncovered, one line per
   SDC file, and each is a `sdc_half_false_path` entry of `unmatched_names`
   (`name`: the command's objects; `file`, `line`), in the order of the
   [source table](#sdcxdc-support-at-a-glance). A half whose objects match no net or clock pair at all (only
