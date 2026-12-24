@@ -154,15 +154,18 @@ its place (#508), if a SystemVerilog/Verilog instance is connected by position,
 or has no connection in a file with a parse error.
 So does one from before a signal declared by a type name alone (`byte_t q;`)
 kept its type (#514), if it holds one.
-A database from before unpacked dimensions counted for a net's width (#509) is
-not rebuilt: if it holds an array that was read as one bit (`logic q [7:0]`), the
-next `update` computes the summaries again from the stored graph, once.
-So is one from before a false path on a pin kept to that pin (#515), if some
-`set_false_path` names a port with `get_pins`, and one from before a crossing
-needed every launching register waived (#517) or a false path kept to the
-instance it names (#516), if some `set_false_path` names anything but clocks.
-So is one from before a path that fits instances of two modules named nothing
-(#521), under the same condition or if a clock is defined on a path.
+So does one from before a process said which one element of a net it reads (`q[1]`,
+#548), if a SystemVerilog/Verilog process reads a net of more than one bit; so
+one from before unpacked dimensions counted for a net's width (#509) is rebuilt
+too.
+A database from before a false path on a pin kept to that pin (#515) is not
+rebuilt: if some `set_false_path` names a port with `get_pins`, the next `update`
+computes the summaries again from the stored graph, once.
+So it does for one from before a crossing needed every launching register waived
+(#517) or a false path kept to the instance it names (#516), if some
+`set_false_path` names anything but clocks.
+So it does for one from before a path that fits instances of two modules named
+nothing (#521), under the same condition or if a clock is defined on a path.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

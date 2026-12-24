@@ -3865,6 +3865,19 @@ Per task, median of 4 repetitions:
   crossing starts or ends at one, so `edges`, `files` and `summaries` are
   byte-identical in all four runs, and so is the clock-domains row.
 
+  **One constant element crosses as one bit (#548).** Base: 7490c44 (#516), same
+  exclusions. 335 processes (330 with `-D SYNTHESIS`) record which element of a
+  net they read, and 83 units the hierarchical references, block labels and
+  reads without an edge in their text (22, 63 and 8 of them); no edge changes.
+  The references are testbenches looking into the design (`u_wr_ptr_to_rd.d_i`)
+  and struct members, and leave no crossing wide. One signal's crossings change,
+  the false alarm of #509: `soc_top.pmu_cpu_iso_en`, under four tops, goes back
+  from `multi_bit_n_flop` to `n_flop`. Its register `iso_en_q [N_DOM]` has another
+  element that leaves the block, but none that reaches the capture clock. Every
+  crossing of all four runs is the one from before #509, and so are the counts
+  and the clock-domains row (19 607 · 18 741 graph tokens without the SDC,
+  30 710 · 29 607 with it).
+
   **`update` resolves a shared header as `build` does (#497).** Base ce22bf2
   (with #509), the whole repository, no defines and `-D SYNTHESIS`. No like-named
   modules of the SoC share a header, so every row of every table is

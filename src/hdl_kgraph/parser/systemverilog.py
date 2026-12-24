@@ -100,7 +100,7 @@ Implementation notes:
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -167,6 +167,47 @@ _PORT_NAME_LISTS = (
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 _COMMENT_TYPES = frozenset({"one_line_comment", "block_comment"})
+
+#: The dimensions behind a declared name (``logic q [4];``, ``typedef logic b_t [4];``).
+_UNPACKED_DIMS = (
+    "unpacked_dimension",
+    "unsized_dimension",
+    "associative_dimension",
+    "queue_dimension",
+)
+#: The names a text selects from (``q [``), and an index that may be a constant:
+#: numbers, names, ``$clog2`` and operators (#548).
+_SELECTED_RE = re.compile(r"(?<![\w$.`])([A-Za-z_]\w*)\s*\[")
+_CONSTANT_INDEX_RE = re.compile(r"(?:\$clog2\b|[\w'+\-*/%()<>])+")
+
+#: What may hold a dot that is none of the code: a comment or a string. And an
+#: escaped identifier, which may hold any of the three (#548).
+_OPAQUE_RE = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\])*"|\\\S+""", re.DOTALL)
+#: A name behind the dot of a hierarchical reference or a member (``u.q``,
+#: ``g[0].q``), not one of a named connection (``.q(w)``).
+_MEMBER_RE = re.compile(r"(?<=[\w$\]])\s*\.\s*(\\?[A-Za-z_][\w$]*|\\[\w$]+)")
+
+_ESCAPE = "\\"
+#: The label of a block, in front of it or behind its ``begin``.
+_BLOCK_RE = re.compile(
+    r"(?<![\w$\\])(?:(\\?[A-Za-z_][\w$]*|\\[\w$]+)\s*:\s*(?:begin|fork)(?![\w$])"
+    r"|(?:begin|fork)\s*:\s*(\\?[A-Za-z_][\w$]*|\\[\w$]+))"
+)
+
+#: What reads nets of its design unit without a process, connection or
+#: assignment that says so in the graph (#548): each name in it counts.
+_UNSEEN_TYPES = frozenset(
+    {
+        "ERROR",
+        "checker_instantiation",
+        "class_declaration",
+        "clocking_declaration",
+        "let_declaration",
+        "net_alias",
+        "procedural_continuous_assignment",
+        "udp_instantiation",
+    }
+)
 
 #: The name :func:`_fill_leading_blanks` puts in a leading blank of a
 #: positional connection list, ``cap u(, clk, d)`` (#508).
@@ -478,6 +519,59 @@ def _merged_type(port: str, body: str) -> str:
     return " ".join(part for part in parts if part)
 
 
+def _plain_code(text: str) -> str:
+    """The SystemVerilog *text* without comments and strings, characters of an
+    escaped identifier that no plain one has as ``_``."""
+
+    def plain(match: re.Match[str]) -> str:
+        held = match[0]
+        return _ESCAPE + re.sub(r"[^\w$]", "_", held[1:]) if held[0] == _ESCAPE else " "
+
+    return _OPAQUE_RE.sub(plain, text)
+
+
+def _member_names(code: str) -> set[str]:
+    """The names behind a dot in *code* (:func:`_plain_code`), each with the one
+    before the dot (``u.q`` of ``top.u[0].q[2]``, ``.q`` if it is no plain name):
+    every net a hierarchical reference in it can end at is among them (#548)."""
+    return {
+        f"{_name_before(code, match.start())}.{match[1].lstrip(_ESCAPE)}"
+        for match in _MEMBER_RE.finditer(code)
+    }
+
+
+def _name_before(code: str, end: int) -> str:
+    """The name that ends at *end* in *code*, but for its selects (``u`` of
+    ``u[0]``); ``""`` for anything else."""
+    depth = 0
+    while end and (depth or code[end - 1] in "] \t\r\n"):
+        end -= 1
+        depth += {"]": 1, "[": -1}.get(code[end], 0)
+    start = end
+    while start and (code[start - 1].isalnum() or code[start - 1] in "_$"):
+        start -= 1
+    name = code[start:end]
+    return "" if name[:1].isdigit() or code[:start].endswith("`") else name
+
+
+def _by_origin(decls: list[_PortDecl]) -> tuple[_PortDecl, _PortDecl, _PortDecl]:
+    """The first header, port and body declaration of one port's *decls*."""
+    first: dict[str, _PortDecl] = {}
+    for decl in decls:
+        first.setdefault(decl.origin, decl)
+    none = _PortDecl(origin="", conditional=False)
+    return first.get("header", none), first.get("port", none), first.get("body", none)
+
+
+def _declared_type(decls: list[_PortDecl]) -> tuple[str, str]:
+    """``(type text, unpacked dimensions)`` that *decls* give one port."""
+    header, port, body = _by_origin(decls)
+    return (
+        header.type_text or _merged_type(port.type_text, body.type_text),
+        header.unpacked_dims or body.unpacked_dims or port.unpacked_dims,
+    )
+
+
 class _PortHeader(NamedTuple):
     """What an ANSI port has for a port behind it to continue (LRM §23.2.2.3,
     #482). What is not its own is right for the compile that reads its branch,
@@ -738,10 +832,102 @@ class _Walker(_WalkerBase[_Scope]):
         self._subs = {**self._file_subroutines(node), **self._unit_subroutines(node)}
         self._unit_names = self._unit_signal_names(node)
         self._imports = self._unit_imports(node)
+        self._record_unseen(unit, node)
         try:
             self._visit_in_scope(node, unit)
         finally:
             self._subs, self._unit_names, self._imports = saved
+
+    def _record_unseen(self, unit: Node, node: TSNode) -> None:
+        """Record on the design unit *unit* what its text reads that no edge
+        shows (#548):
+
+        * ``member_names``: the ends of its hierarchical references (``u.q``),
+          whichever module they are of;
+        * ``block_names``: the labels of its blocks, each of which may stand
+          before the name of a net of the unit;
+        * ``unseen_reads``: ``{by: [names]}``, the nets of the unit read in a
+          construct that is no process, assignment or connection of the graph.
+          *by* is ``""``, or the name (a function, a named block, a modport
+          port) that has to be among some ``member_names`` for a reader outside.
+        """
+        code = _plain_code(self._text(node))
+        for key, held in (
+            ("member_names", _member_names(code)),
+            ("block_names", {(a or b).lstrip(_ESCAPE) for a, b in _BLOCK_RE.findall(code)}),
+        ):
+            if held:
+                unit.attrs[key] = sorted(held)
+        found: dict[str, set[str]] = {}
+
+        def names(region: TSNode) -> set[str]:
+            idents: list[TSNode] = []
+            self._find_all(region, frozenset(_IDENTIFIER_TYPES), idents)
+            return {self._text(ident) for ident in idents}
+
+        def note(by: str, read: Iterable[str]) -> None:
+            found.setdefault(by, set()).update(self._unit_names.intersection(read))
+
+        def walk(at: TSNode) -> None:
+            for child in at.children:
+                kind = child.type
+                if kind in _UNIT_DECL_TYPES or kind == "package_declaration":
+                    continue
+                if kind in _UNSEEN_TYPES:
+                    note("", names(child))
+                    continue
+                if kind in ("initial_construct", "final_construct"):
+                    note("", self._procedural_reads(child))
+                elif kind == "modport_simple_port":
+                    note(self._identifier(child), names(child))
+                elif kind in ("seq_block", "par_block") and self._child(
+                    child, "block_item_declaration"
+                ):
+                    holder = child.parent.parent if child.parent is not None else None
+                    label = self._identifier(child) or (
+                        self._identifier(holder) if holder is not None else ""
+                    )
+                    if label:
+                        note(label, names(child))
+                walk(child)
+
+        walk(node)
+        for sub in self._subs.values():
+            if sub.decl is not None:
+                note(sub.name, self._sub_effects(sub)[0])
+        unseen = {by: sorted(read) for by, read in sorted(found.items()) if read}
+        if unseen:
+            unit.attrs["unseen_reads"] = unseen
+
+    def _procedural_reads(self, region: TSNode) -> set[str]:
+        """The names *region* reads, not those it only assigns."""
+        assigned: list[TSNode] = []
+        assignments: list[TSNode] = []
+        self._find_all(region, _ASSIGNMENT_TYPES, assignments)
+        for assignment in assignments:
+            lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+            if lvalue is not None:
+                self._lvalue_roots(lvalue, assigned)
+        idents: list[TSNode] = []
+        self._collect_signal_idents(region, idents)
+        written = {n.id for n in assigned}
+        return {self._hier_root(n) for n in idents if n.id not in written}
+
+    def record_file_members(self, root: TSNode) -> None:
+        """``member_names`` of what the file holds outside its modules,
+        interfaces and programs (packages, classes, tasks, code that did not
+        parse), on the first declaration of the file itself. Its FILE node, if
+        there is none: a header's may come from the file that includes it."""
+        members: set[str] = set()
+        for child in root.children:
+            if child.type not in _UNIT_DECL_TYPES:
+                members |= _member_names(_plain_code(self._text(child)))
+        if members:
+            own = [n for n in self.ir.nodes if n.file == self.relpath]
+            holder = next((n for n in own if n.kind is not NodeKind.FILE), own[0])
+            holder.attrs["member_names"] = sorted(
+                members.union(holder.attrs.get("member_names", ()))
+            )
 
     def _on_package(self, node: TSNode) -> None:
         name = self._identifier(node)
@@ -815,32 +1001,53 @@ class _Walker(_WalkerBase[_Scope]):
         self.scope.port_headers.append(
             _PortHeader(self._branches(node), direction, type_text, own_direction, not bare)
         )
-        unpacked = "".join(self._text(d) for d in self._children(node, "unpacked_dimension"))
+        unpacked = "".join(self._text(d) for d in self._children(node, *_UNPACKED_DIMS))
         conditional = self._origin(node).ambiguous
+        declared = _PortDecl(
+            origin="header",
+            conditional=conditional,
+            direction=direction,
+            type_text=type_text,
+            unpacked_dims=unpacked,
+        )
+        skipped: list[_PortDecl] = []
         prior = self.scope.ports.get(name)
-        if (
-            prior is not None
-            and not self._replaces_port(name, node)
-            and conditional
-            and not prior.attrs.get("conditional")
-        ):
-            return  # the skipped copy gives way
-        self._new_port(
+        if prior is not None:
+            decls = self.scope.port_decls.get(name, [])
+            if self._replaces_port(name, node):
+                skipped = decls
+            elif conditional and not prior.attrs.get("conditional"):
+                decls.append(declared)  # the skipped copy gives way
+                self._mark_other_type(prior, decls)
+                return
+        port = self._new_port(
             name,
             node,
             direction=direction or None,
             type_text=type_text or None,
             unpacked_dims=unpacked or None,
         )
-        self.scope.port_decls[name] = [
-            _PortDecl(
-                origin="header",
-                conditional=conditional,
-                direction=direction,
-                type_text=type_text,
-                unpacked_dims=unpacked,
+        self.scope.port_decls[name] = [*skipped, declared]
+        self._mark_other_type(port, self.scope.port_decls[name])
+
+    @staticmethod
+    def _mark_other_type(port: Node, decls: list[_PortDecl]) -> None:
+        """Mark *port* (``other_type``) when a skipped `` `ifdef `` branch
+        declares it with another type than the one it is stored with: one
+        element of it is then not taken for one bit (#548)."""
+        kept = [d for d in decls if not d.conditional]
+        skipped = [d for d in decls if d.conditional]
+        if kept:
+            other = _declared_type(skipped)
+            differs = any(other) and other != _declared_type(kept)
+        else:
+            differs = len({(d.origin, d.type_text, d.unpacked_dims) for d in skipped}) > len(
+                {d.origin for d in skipped}
             )
-        ]
+        if differs:
+            port.attrs["other_type"] = True
+        else:
+            port.attrs.pop("other_type", None)
 
     def _previous_port(self, node: TSNode) -> tuple[str, str]:
         """The direction and type that the ANSI port at *node* continues, as
@@ -922,7 +1129,7 @@ class _Walker(_WalkerBase[_Scope]):
             name = self._text(ident)
             unpacked = ""
             dim = ident.next_named_sibling
-            while dim is not None and dim.type == "unpacked_dimension":
+            while dim is not None and dim.type in _UNPACKED_DIMS:
                 unpacked += self._text(dim)
                 dim = dim.next_named_sibling
             port = self.scope.ports.get(name)
@@ -980,18 +1187,15 @@ class _Walker(_WalkerBase[_Scope]):
         declarations so far, whatever their order (#450). A declaration from a
         skipped branch (``conditional``) counts only when no other one is left
         (#444). Of several directions the last counts."""
-        decls = self.scope.port_decls[name]
-        decls = [d for d in decls if not d.conditional] or decls
-        first: dict[str, _PortDecl] = {}
-        for decl in decls:
-            first.setdefault(decl.origin, decl)
-        none = _PortDecl(origin="", conditional=False)
-        header, port, body = (first.get(o, none) for o in ("header", "port", "body"))
+        every = self.scope.port_decls[name]
+        decls = [d for d in every if not d.conditional] or every
+        _header, port, body = _by_origin(decls)
+        type_text, unpacked = _declared_type(decls)
         attrs: dict[str, object] = {
             "direction": next((d.direction for d in reversed(decls) if d.direction), None),
-            "type_text": header.type_text or _merged_type(port.type_text, body.type_text),
+            "type_text": type_text,
             "net_type": body.net_type or port.net_type,
-            "unpacked_dims": header.unpacked_dims or body.unpacked_dims or port.unpacked_dims,
+            "unpacked_dims": unpacked,
             "is_net": body.is_net,
             "attributes": body.attributes,
         }
@@ -1001,9 +1205,13 @@ class _Walker(_WalkerBase[_Scope]):
                 node.attrs.pop(key, None)
             else:
                 node.attrs[key] = value
+        self._mark_other_type(node, every)
 
     def _on_parameter_declaration(self, node: TSNode) -> None:
         self._count_subtree_errors(node)
+        types = self._child(node, "type_parameter_declaration")
+        if types is not None:
+            self._on_type_parameters(types)
         is_localparam = node.type == "local_parameter_declaration"
         assignments = self._child(node, "list_of_param_assignments", "list_of_type_assignments")
         if assignments is None:
@@ -1040,7 +1248,16 @@ class _Walker(_WalkerBase[_Scope]):
                 kind = NodeKind.ENUM
             elif self._child(data_type, "struct_union") is not None:
                 kind = NodeKind.STRUCT
-        type_node = self._new_node(kind, name, node)
+        # What it names, for the width of one element of a variable (#548).
+        typed = data_type if kind is NodeKind.TYPEDEF else None
+        dims = "".join(self._text(d) for d in self._children(node, *_UNPACKED_DIMS))
+        type_node = self._new_node(
+            kind,
+            name,
+            node,
+            type_text=self._text(typed) if typed is not None else None,
+            unpacked_dims=(dims or None) if typed is not None else None,
+        )
         if kind is NodeKind.ENUM and data_type is not None:
             self.scopes.append(_Scope(node_id=type_node.id, path=type_node.qualified_name))
             try:
@@ -1050,6 +1267,28 @@ class _Walker(_WalkerBase[_Scope]):
                         self._new_node(NodeKind.ENUM_MEMBER, member_name, member)
             finally:
                 self.scopes.pop()
+
+    def _on_type_parameters(self, node: TSNode) -> None:
+        """``parameter type b_t = logic``: the names are noted on the unit, as
+        what a variable of that type is, no typedef says (#548)."""
+        found: list[TSNode] = []
+        self._find_all(node, frozenset({"type_assignment"}), found)
+        names = {name for name in map(self._identifier, found) if name}
+        for unit in self._scope_nodes():
+            unit.attrs["type_parameters"] = sorted(
+                names.union(unit.attrs.get("type_parameters", ()))
+            )
+
+    def _on_defparam(self, node: TSNode) -> None:
+        """``defparam u.K = 3;``: the override itself is not modelled, so the
+        unit is marked: no parameter's value is certain (#548)."""
+        self._count_subtree_errors(node)
+        for unit in self._scope_nodes():
+            unit.attrs["defparam"] = True
+
+    def _scope_nodes(self) -> list[Node]:
+        """The node of the scope being walked (none at file scope)."""
+        return [n for n in self.ir.nodes if n.id == self.scope.node_id and len(self.scopes) > 1]
 
     # -- functions and tasks ----------------------------------------------------------
 
@@ -2405,7 +2644,75 @@ class _Walker(_WalkerBase[_Scope]):
         for c in calls:
             keep |= c[4]
         self._record_select_drops(proc, picks, idents, drive_ids, keep)
+        called = {name for c in calls for name in c[4]}
+        self._record_elements(proc, body, reads - called, locals_)
         return reads
+
+    def _record_elements(
+        self, proc: Node, region: TSNode, reads: set[str], locals_: set[str]
+    ) -> None:
+        """Record ``attrs["elements"]`` (#548): ``{name: [index texts]}``, the
+        one element *proc* reads of each net *reads* names, where that is all
+        it says of the net: every mention of the name in *region* is a read of
+        that same constant-looking element (``q[1]``, ``q[K]``, ``q[1][2]``).
+
+        A name left out is read whole, for all the graph knows: a slice, two
+        elements, a method (``q.or()``), a member, an event control, an index
+        naming a local or a generate loop's variable. Whether a name in an
+        index is a constant is for the linked design to say
+        (:mod:`hdl_kgraph.graph.elements`).
+        """
+        selected = reads.intersection(_SELECTED_RE.findall(self._text(region)))
+        if not selected:
+            return
+        mentions: list[TSNode] = []
+        self._find_all(region, frozenset(_IDENTIFIER_TYPES), mentions)
+        variable = locals_ | self._loop_genvars(region)
+        found: dict[str, set[tuple[str, ...]]] = {}
+        whole: set[str] = set()
+        for mention in mentions:
+            name = self._text(mention)
+            if name not in selected or name in whole:
+                continue
+            element = self._constant_element(mention, variable)
+            if element is None:
+                whole.add(name)
+            else:
+                found.setdefault(name, set()).add(element)
+        elements = {
+            name: list(next(iter(indices)))
+            for name, indices in sorted(found.items())
+            if name not in whole and len(indices) == 1
+        }
+        if elements:
+            proc.attrs["elements"] = elements
+
+    def _constant_element(self, mention: TSNode, variable: set[str]) -> tuple[str, ...] | None:
+        """The index texts when the identifier *mention* is the whole base of a
+        plain element select, no index naming one of *variable*; else None."""
+        base = mention.parent
+        if base is None or base.type != "hierarchical_identifier" or base.child_count != 1:
+            return None
+        primary = base.parent
+        if primary is None or primary.type != "primary" or primary.child_count != 2:
+            return None
+        select = primary.children[1]
+        if select.type != "select" or select.child_count != 1:
+            return None
+        bits = select.children[0]
+        if bits.type != "bit_select":
+            return None
+        indices: list[str] = []
+        for child in bits.children:
+            if child.type in ("[", "]"):
+                continue
+            text = "".join(self._text(child).split())
+            if child.type != "expression" or not _CONSTANT_INDEX_RE.fullmatch(text):
+                return None
+            if not variable.isdisjoint(_WORD_RE.findall(text)):
+                return None
+            indices.append(text)
+        return tuple(indices) or None
 
     @staticmethod
     def _inside(node: TSNode, regions: list[TSNode]) -> bool:
@@ -2709,7 +3016,7 @@ class _Walker(_WalkerBase[_Scope]):
         the PORT of this unit it redeclares (``output q; reg q;``, #450)."""
         net_type = self._text(net_type_node) if net_type_node is not None else ""
         type_text = self._text(type_node) if type_node is not None else ""
-        unpacked = "".join(self._text(d) for d in self._children(decl, "unpacked_dimension"))
+        unpacked = "".join(self._text(d) for d in self._children(decl, *_UNPACKED_DIMS))
         attributes = self._attribute_instances(node)
         declared_net: bool | None = is_net
         if is_net and type_node is None and net_type_node is None:
@@ -2784,6 +3091,7 @@ class _Walker(_WalkerBase[_Scope]):
         picks: dict[tuple[str, str], list[TSNode]] = {}
         self._pick_points(expr, picks)
         self._record_select_drops(proc, picks, idents, set(), self._call_reads(expr))
+        self._record_elements(proc, expr, seen - self._call_reads(expr), set())
         pair = self._alias_pair(name, expr)
         self._alias_facts(proc, decl, [pair] if pair is not None else [])
         if pair is None and (gate := self._gate_fact(name, expr)) is not None:
@@ -2967,6 +3275,8 @@ class _Walker(_WalkerBase[_Scope]):
             self._collect_signal_idents(expr, in_idents)
         keep = out_index | genvars | {n for lv in sides for n in roots(lv)}
         self._record_select_drops(proc, picks, in_idents, set(), keep)
+        gate_reads = {name for kind, name in emitted if kind is EdgeKind.READS}
+        self._record_elements(proc, inst, gate_reads, set())
         # Bare-name forms are the #198 / #216 facts of the equivalent assign.
         bare_outs = [self._bare_lvalue(lv) for lv in outs]
         bare_ins = [self._bare_name(expr) for expr in inputs]
@@ -3628,6 +3938,7 @@ class _Walker(_WalkerBase[_Scope]):
         "port_declaration": _on_port_declaration,
         "parameter_declaration": _on_parameter_declaration,
         "local_parameter_declaration": _on_parameter_declaration,
+        "type_parameter_declaration": _on_type_parameters,
         "type_declaration": _on_type_declaration,
         "function_declaration": _on_function,
         "task_declaration": _on_task,
@@ -3635,6 +3946,7 @@ class _Walker(_WalkerBase[_Scope]):
         "dpi_import_export": _on_dpi,
         "module_instantiation": _on_instantiation,
         "package_import_declaration": _on_import,
+        "parameter_override": _on_defparam,
         # M5: dataflow + clocks
         "net_declaration": _on_net_declaration,
         "data_declaration": _on_data_declaration,
@@ -3723,6 +4035,7 @@ class SystemVerilogParser:
             walker = _Walker(ir, relpath, language, source, line_map, extern_tasks, text)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
+            walker.record_file_members(tree.root_node)
             # #170: recognise protocol port groups from the unit's own ports.
             protocols.annotate_ir(ir)
         except Exception as exc:  # defensive: a walker bug must not abort the build

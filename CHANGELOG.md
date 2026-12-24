@@ -122,6 +122,29 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **One constant element of a register crosses as one bit (#548).** `assign w =
+  q[1];` through two flops was judged by the width of `q`, so a proper
+  synchronizer of one bit read `multi_bit_n_flop`, unsynchronized, for a packed
+  vector as for an unpacked array. It is now `n_flop`, written with a number or a
+  constant (`q[K]`), read directly, through an `assign` or through ports. All
+  reads of the register that can reach the capture clock count together: a second
+  element, a slice, a variable index, an enable or a reset taken from it leaves
+  the crossing wide. So does whatever the graph cannot decide: an element that is
+  itself a vector, a type name that is not known to be one plain vector, a
+  parameter whose value differs or is not known, a black box or a `bind` on the
+  net, another declaration in a skipped `` `ifdef `` branch. The graph has no edge
+  for a hierarchical reference (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL
+  external name), so such a name anywhere in the design leaves the nets it can
+  mean wide; so do an `initial` block, a `let`, a clocking block or a modport
+  expression that reads the register. On the SoC only the four
+  crossings of #509 change back (`soc_top.pmu_cpu_iso_en` under four tops), so
+  every count is the one from before #509 (`unsynchronized_count` 312 and 212
+  with `-D SYNTHESIS`). With this, a queue or dynamic array (`logic q [$]`)
+  counts as multi-bit; it had been read as one element. A VHDL process records
+  no register transfers, so its crossings read `unknown` as before. The first
+  `update` of a database that has a process reading a multi-bit net rebuilds it
+  once (`cdc_reading` is now `elements`). No schema or IR version change.
+
 - **`update` no longer fails with `KeyError: 'kind'` when an undeclared net's
   port goes (#495).** With `leaf u(.a(n));` and no `n` in the parent, an edit
   that took `leaf`'s port `a` away, or `leaf` itself, or its file, ended with a
@@ -262,15 +285,9 @@ the major version, and schema changes ship with a migration.
   synchronizer module; an unknown size (`[N]`) counts as many, as in a packed
   range. `[0:0]` and `[1]` are one element. FIFO memories do not depend on
   this check and read as before. One constant element (`assign w = q[1];`)
-  counts as the whole array, as one bit of a packed vector does: a possible
-  false alarm, on the safe side. On the SoC four crossings change, one signal
-  under four tops, and they are such a false alarm; no `async_fifo` row changes
-  (`unsynchronized_count` 312 to 324 without defines, where eight rows of the
-  synchronizer's skipped branches count with them, and 212 to 216 with
-  `-D SYNTHESIS`). An `update` of an
-  older database that holds such an array computes the summaries again, once,
-  also with no file changed (new meta key `cdc_reading`). No schema or IR
-  version change.
+  is judged on its own (#548, above). An older database that holds such an
+  array is rebuilt by its next `update`, also with no file changed (new meta key
+  `cdc_reading`). No schema or IR version change.
 
 - **A blank positional connection keeps its place (#508); hidden crossings are
   listed.** `cap u_cap(, clk_b, a_q, q);` leaves the first port open (IEEE 1800

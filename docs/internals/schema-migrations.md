@@ -1144,10 +1144,13 @@ guard is #509's meta key, `cdc_reading`, with a new value:
 | absent | before #509 | as given for #509, or as below |
 | `unpacked-dims` | from #509 to #515 | some `set_false_path` object names a port by `get_pins` |
 | `through-pins` | from #515 to #517 | as given for #517 |
+| `every-launcher` | from #517 to #516 | as given for #516 |
+| `merged-instances` | from #516 to #548 | as given for #548 |
+| `elements` | since #548 | |
 
 An `update` that finds an older value computes the summaries again from the
 stored rows, once, if the graph holds what the later readings judge otherwise;
-nothing is parsed or linked.
+nothing is parsed or linked, unless #548 asks for a rebuild.
 
 ### A crossing with several launchers needs no bump, but new summaries (#517)
 
@@ -1176,3 +1179,33 @@ computed; the CONSTRAINS edges are as before. `cdc_reading` gets the value
 `module-paths`; an `update` of a database with an older one computes the
 summaries again, once, under the condition of #517 or if a clock object or
 `-source` has a path. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### One element of a net needs no bump, but one rebuild (#548)
+
+#548 judges a crossing by one bit when only one constant element of the net
+crosses. For that pass 1 records new optional attrs:
+
+- PROCESS `elements`: `{"q": ["1"]}`, the index texts of the one element the
+  process reads of a net, if that is all it reads of it.
+- TYPEDEF `type_text` and `unpacked_dims`: what the name stands for.
+- PORT `other_type`: a skipped `` `ifdef `` branch declares the port with another
+  type.
+- design units: `defparam` and `type_parameters`, which make a parameter's value
+  or a type's name uncertain; `member_names`, the ends of the hierarchical
+  references in the unit's text (`["u.q"]` for `top.u[0].q[2]`); `unseen_reads`,
+  `{by: [nets]}`, the unit's nets read in a construct without edges, where `by`
+  is `""` or the function, named block or modport port that a reference has to
+  name; `block_names`, the labels of its blocks. What a file holds outside its
+  units puts its `member_names` on the file's first declaration, as does a VHDL
+  file with external names.
+
+It also records the unpacked dimensions `[]`, `[$]` and `[string]` of ports and
+signals, which had been left out, so a queue counted as one element.
+
+Without these attrs a crossing counts as wide, the safe side, but `update` would
+then not give what `build` gives, and a queue would keep passing as one bit. The
+guard is `cdc_reading` once more, with the new value `elements` (see the table
+above). An `update` that finds an older value, or none, does a full rebuild once
+if a SystemVerilog/Verilog process reads a port or signal of more than one bit,
+with or without a file change. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put,
+and read-only commands show an older database's summary as stored.

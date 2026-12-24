@@ -1248,6 +1248,27 @@ class SqliteStore:
                 )
             ]
 
+    def load_read_types(self) -> list[tuple[str, str]]:
+        """The distinct ``(type_text, unpacked_dims)`` of the ports and signals
+        a SystemVerilog/Verilog process reads (#548)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                (str(type_text), str(dims))
+                for type_text, dims in conn.execute(
+                    "SELECT DISTINCT COALESCE(json_extract(n.attrs, '$.type_text'), ''), "
+                    "COALESCE(json_extract(n.attrs, '$.unpacked_dims'), '') "
+                    "FROM edges e JOIN nodes n ON n.id = e.dst JOIN nodes p ON p.id = e.src "
+                    "WHERE e.kind = ? AND p.kind = ? AND p.language IN (?, ?)",
+                    (
+                        EdgeKind.READS.value,
+                        NodeKind.PROCESS.value,
+                        Language.VERILOG.value,
+                        Language.SYSTEMVERILOG.value,
+                    ),
+                )
+            ]
+
     def has_false_path_objects(self) -> bool:
         """Whether some ``set_false_path`` names a net, pin, port or cell, not
         clocks only (#517), or has an object with a path, which may be a pin of

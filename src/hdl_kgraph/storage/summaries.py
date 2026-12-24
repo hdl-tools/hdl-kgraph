@@ -41,6 +41,15 @@ import networkx as nx
 
 from hdl_kgraph.graph import clocks, rdc, summary, synchronizers, uvm
 from hdl_kgraph.graph.cell_paths import sql_cell_paths
+from hdl_kgraph.graph.elements import (
+    UNSEEN_ATTRS,
+    Decl,
+    PortRead,
+    decl_from,
+    decl_scope,
+    odd_connection,
+    port_read_from,
+)
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
@@ -2051,8 +2060,6 @@ def _cdc_suspects(
         synchronizers.launch_cones(index, facts, clocks.base_id),
         undecided,
     )
-    syncs, unsyncs = synchronizers.classify_with_reasons(index, raw, facts, clocks.base_id)
-    branches = synchronizers.branch_alternatives(raw, syncs, facts, clocks.base_id)
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
     base = clocks.base_id
@@ -2095,6 +2102,11 @@ def _cdc_suspects(
     classes = clocks.add_sdc_same_clock(
         index, configured, declared, view, names.name, objects, misses, group_ambiguous
     )
+    elements = clocks.element_reads(_SqlDesign(conn), index, view, names.name, classes)
+    syncs, unsyncs = synchronizers.classify_with_reasons(
+        index, raw, facts, clocks.base_id, elements
+    )
+    branches = synchronizers.branch_alternatives(raw, syncs, facts, clocks.base_id)
     clock_ambiguous: dict[clocks.ClockDecl, list[str]] = {}
     clock_misses = clocks.clock_object_misses(
         _clock_decls(conn, skip),
@@ -2272,6 +2284,105 @@ def _cdc_suspects(
         )
     )
     return suspects, index
+
+
+class _SqlDesign:
+    """SQL twin of :class:`hdl_kgraph.graph.clocks.GraphDesign` (#548)."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def named(self, name: str) -> list[Decl]:
+        # Every kind, for the (kind, name) index.
+        kinds = [k.value for k in NodeKind]
+        rows = self._conn.execute(
+            "SELECT id, kind, name, qualified_name, file, language, attrs FROM nodes "
+            f"WHERE kind IN ({', '.join('?' for _ in kinds)}) AND name = ?",
+            (*kinds, name),
+        )
+        return [
+            decl_from(nid, kind, held, qualified, file, language, json.loads(attrs))
+            for nid, kind, held, qualified, file, language, attrs in rows.fetchall()
+        ]
+
+    def overrides(self, unit: str) -> list[list[Any]]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT i.id, json_extract(i.attrs, '$.param_overrides') "
+            "FROM nodes u JOIN edges e ON e.dst = u.id AND e.kind = ? "
+            "JOIN nodes i ON i.id = e.src "
+            "WHERE u.qualified_name = ? AND i.id NOT LIKE 'elab:%'",
+            (EdgeKind.INSTANTIATES.value, unit),
+        )
+        return [json.loads(raw) if raw else [] for _id, raw in rows.fetchall()]
+
+    def port_reads(self) -> Iterator[PortRead]:
+        rows = self._conn.execute(
+            "SELECT e.src, p.id, e.dst, n.name, json_extract(e.attrs, '$.expr_text'), "
+            "json_extract(e.attrs, '$.select'), json_extract(i.attrs, '$.array') "
+            "FROM edges e JOIN nodes n ON n.id = e.dst JOIN nodes i ON i.id = e.src "
+            "JOIN edges u ON u.src = e.src AND u.kind = ? "
+            "JOIN edges d ON d.src = u.dst AND d.kind = ? "
+            "JOIN nodes p ON p.id = d.dst AND p.kind = ? "
+            "AND p.name = json_extract(e.attrs, '$.via_port') "
+            "WHERE e.kind = ? AND json_extract(e.attrs, '$.derived') = 'connects'",
+            (
+                EdgeKind.INSTANTIATES.value,
+                EdgeKind.DECLARES.value,
+                NodeKind.PORT.value,
+                EdgeKind.READS.value,
+            ),
+        )
+        for row in rows.fetchall():
+            yield port_read_from(*row)
+
+    def odd_connections(self) -> Iterator[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT i.qualified_name, i.name, json_extract(e.attrs, '$.expr_text'), "
+            "json_extract(e.attrs, '$.port_name'), p.kind, "
+            "json_extract(p.attrs, '$.unresolved'), json_extract(p.attrs, '$.direction') "
+            "FROM edges e JOIN nodes p ON p.id = e.dst JOIN nodes i ON i.id = e.src "
+            "WHERE e.kind = ?",
+            (EdgeKind.CONNECTS.value,),
+        )
+        for qualified, name, expr, port_name, *port in rows.fetchall():
+            row = odd_connection(qualified, name, expr, port_name, (port[0], port[1], port[2]))
+            if row is not None:
+                yield row
+
+    def nets(self, scope: str) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT id, qualified_name, name FROM nodes WHERE kind IN (?, ?)",
+            (NodeKind.SIGNAL.value, NodeKind.PORT.value),
+        )
+        return [nid for nid, held, name in rows.fetchall() if decl_scope(held, name) == scope]
+
+    def all_nets(self) -> Iterator[tuple[str, str, str]]:
+        yield from self._conn.execute(
+            "SELECT id, qualified_name, name FROM nodes WHERE kind IN (?, ?)",
+            (NodeKind.SIGNAL.value, NodeKind.PORT.value),
+        ).fetchall()
+
+    def unseen(self) -> Iterator[tuple[str, Any, Any, Any]]:
+        rows = self._conn.execute(
+            "SELECT qualified_name, attrs FROM nodes WHERE "
+            + " OR ".join("attrs LIKE ?" for _key in UNSEEN_ATTRS),
+            [f'%"{key}"%' for key in UNSEEN_ATTRS],
+        )
+        for qualified, raw in rows.fetchall():
+            attrs = json.loads(raw)
+            found = [attrs.get(key) for key in UNSEEN_ATTRS]
+            if any(found):
+                yield qualified, found[0], found[1], found[2]
+
+    def uncertain(self) -> tuple[bool, bool]:
+        def some(where: str, *args: str) -> bool:
+            row = self._conn.execute(f"SELECT 1 FROM nodes WHERE {where} LIMIT 1", args)
+            return row.fetchone() is not None
+
+        return (
+            some("json_extract(attrs, '$.defparam')"),
+            some("kind = ? AND json_extract(attrs, '$.unresolved')", NodeKind.PACKAGE.value),
+        )
 
 
 class _SqlSyncFacts(synchronizers.MappingFacts):

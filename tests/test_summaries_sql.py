@@ -900,6 +900,18 @@ _FIXTURE_SETS = [
     ["unpacked_width/same.sv"],
     ["unpacked_width/element.sv"],
     ["unpacked_width/hier/sync.sv", "unpacked_width/hier/top.sv"],
+    # #548: one constant element of a wide register
+    ["constant_element/one_bit.sv"],
+    ["constant_element/wide.sv"],
+    [
+        "constant_element/hier/launch.sv",
+        "constant_element/hier/mid.sv",
+        "constant_element/hier/pick.sv",
+        "constant_element/hier/top.sv",
+    ],
+    ["constant_element/mixed/launch.vhd", "constant_element/mixed/pick.sv"],
+    ["constant_element/vhdl.vhd"],
+    ["constant_element/unseen/refs.sv", "constant_element/unseen/external.vhd"],
     # #514: signals declared by a type name.
     ["typedef_width/types.sv", "typedef_width/named.sv"],
     ["typedef_width/types.sv", "typedef_width/same.sv"],

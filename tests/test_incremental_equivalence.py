@@ -8850,6 +8850,152 @@ def test_incremental_matches_full_unpacked_width(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #548: one constant element of a register crosses as one bit ---------------
+
+
+def _ce_second_added(p: Path) -> None:
+    _replace(p, "mid.sv", "pick u_b", "pick #(.K(2)) u_b")
+
+
+def _ce_second_removed(p: Path) -> None:
+    _replace(p, "mid.sv", "pick #(.K(2)) u_b", "pick u_b")
+
+
+def _ce_default(p: Path) -> None:
+    _replace(p, "pick.sv", "K = 1", "K = 3")
+
+
+def _ce_defparam(p: Path) -> None:
+    (p / "other.sv").write_text("module other;\n  defparam top.u_mid.u_a.K = 2;\nendmodule\n")
+
+
+def _ce_undefparam(p: Path) -> None:
+    (p / "other.sv").write_text("module other;\nendmodule\n")
+
+
+def _ce_whole_reader(p: Path) -> None:
+    (p / "other.sv").write_text(
+        "module other(input logic clk, input logic [7:0] r, output logic [7:0] o);\n"
+        "  always_ff @(posedge clk) o <= r;\nendmodule\n"
+    )
+
+
+def _ce_box(p: Path) -> None:
+    _replace(p, "top.sv", "  mid u_mid", "  other u_other (.clk(cb), .r(bus), .o());\n  mid u_mid")
+
+
+def _ce_other(text: str) -> Callable[[Path], None]:
+    """other.sv holds *text*: a file that nothing of the crossing is in."""
+
+    def edit(p: Path) -> None:
+        (p / "other.sv").write_text(text)
+
+    return edit
+
+
+_ce_reference = _ce_other(
+    "module other(input logic clk, output logic o);\n"
+    "  always_ff @(posedge clk) o <= top.u_launch.a_q[2];\nendmodule\n"
+)
+#: Of the port the register comes to; no node or edge but the module says so.
+_ce_function = _ce_other(
+    "module other;\n  function logic f();\n    return top.u_mid.r[2];\n  endfunction\nendmodule\n"
+)
+_ce_package = _ce_other(
+    "package other;\n  function logic f();\n    return top.bus[2];\n  endfunction\nendpackage\n"
+)
+_ce_emptied = _ce_other("package other;\nendpackage\n")
+
+
+def _ce_watch(value: str) -> Callable[[Path], None]:
+    def edit(p: Path) -> None:
+        (p / "watch.vhd").write_text(
+            "entity watch is port (o : out bit); end entity;\n"
+            f"architecture a of watch is begin\n  o <= {value};\nend architecture;\n"
+        )
+
+    return edit
+
+
+_ce_external = _ce_watch("<<signal .top.BUS : bit_vector(7 downto 0)>>(2)")
+_ce_no_external = _ce_watch("'0'")
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "one_bit"),
+    [
+        ((), _ce_second_added, False),
+        ((_ce_second_added,), _ce_second_removed, True),
+        # Both readers then pick bit 3, or u_b alone keeps its override.
+        ((), _ce_default, True),
+        ((_ce_second_added,), _ce_default, False),
+        # In a file of its own: nothing of the crossing is parsed again.
+        ((_ce_undefparam,), _ce_defparam, False),
+        ((_ce_defparam,), _ce_undefparam, True),
+        ((), _ce_defparam, False),
+        # A black box's connection, then the module that is behind it.
+        ((), _ce_box, False),
+        ((_ce_box,), _ce_whole_reader, False),
+        ((_ce_whole_reader,), _ce_box, False),
+        ((_ce_box, _ce_whole_reader), _ce_undefparam, False),
+        # A hierarchical reference in a file of its own.
+        ((), _ce_reference, False),
+        ((_ce_reference,), _ce_undefparam, True),
+        ((_ce_undefparam,), _ce_function, False),
+        ((_ce_function,), _ce_undefparam, True),
+        ((_ce_emptied,), _ce_package, False),
+        ((_ce_package,), _ce_emptied, True),
+        ((), _ce_external, False),
+        ((_ce_external,), _ce_no_external, True),
+    ],
+    ids=[
+        "second_added",
+        "second_removed",
+        "default",
+        "default_and_override",
+        "defparam_added",
+        "defparam_removed",
+        "defparam_file_added",
+        "box_added",
+        "box_defined",
+        "whole_reader_added",
+        "whole_reader_loses_its_ports",
+        "reference_added",
+        "reference_removed",
+        "reference_in_a_function_added",
+        "reference_in_a_function_removed",
+        "reference_in_a_package_added",
+        "reference_in_a_package_removed",
+        "external_name_added",
+        "external_name_removed",
+    ],
+)
+def test_incremental_matches_full_constant_element(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: tuple[Callable[[Path], None], ...],
+    edit: Callable[[Path], None],
+    one_bit: bool,
+) -> None:
+    """#548: update == build when an edit elsewhere adds or removes the read of
+    a second element, or changes which one is read."""
+    for f in (fixtures_dir / "constant_element" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    for step in start:
+        step(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    kinds = {
+        (entry["synchronizer"] or {}).get("kind")
+        for entry in json.loads(incremental[1] or "")["cdc_suspects"]
+    }
+    assert ("n_flop" in kinds, "multi_bit_n_flop" in kinds) == (one_bit, not one_bit)
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #514: a signal declared by a type name counts as wide ---------------------
 
 

@@ -368,9 +368,11 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: the pin's net (#515); before ``every-launcher`` one from a register waived a
 #: crossing that others launch, too (#517); before ``merged-instances`` one on
 #: a net waived the crossings of other instances that share a module (#516); before
-#: ``module-paths`` an SDC path that fits instances of two modules named both
-#: (#521). The graph is right as it is, so ``update`` recomputes the summaries of a database
-#: with an older reading once, if it holds what the later ones read otherwise
+#: ``module-paths`` an SDC path that fits instances of two modules named both (#521);
+#: before ``elements`` no stored process said which one element of a net it reads
+#: (#548). ``update`` rebuilds a database from before that one once, if a process
+#: reads a net of several bits. For the others the graph is right as it is, so it
+#: recomputes the summaries once, if the database holds what they read otherwise
 #: (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
 CDC_READINGS = (
@@ -379,15 +381,21 @@ CDC_READINGS = (
     "every-launcher",
     "merged-instances",
     "module-paths",
+    "elements",
 )
 CDC_READING = CDC_READINGS[-1]
 
 
+def _later_readings(reading: str | None) -> tuple[str, ...]:
+    """The :data:`CDC_READINGS` that came after *reading*."""
+    return CDC_READINGS[CDC_READINGS.index(reading) + 1 if reading in CDC_READINGS else 0 :]
+
+
 def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
     """What the stored clock summary, computed with *reading*
-    (:data:`CDC_READING_META`), may have judged wrongly, or ``""``."""
-    since = CDC_READINGS.index(reading) + 1 if reading in CDC_READINGS else 0
-    later = CDC_READINGS[since:]
+    (:data:`CDC_READING_META`), may have judged wrongly from a graph that is
+    right, or ``""``."""
+    later = _later_readings(reading)
     if "unpacked-dims" in later and any(
         many_elements(dims) and not multi_bit(type_text)
         for type_text, dims in store.load_unpacked_net_types()
@@ -2157,6 +2165,14 @@ def run_update(
         # skipped branch defines, and its events do not tell that macro from
         # one every compile has (#493). Only a re-parse mends that.
         return full_rebuild("database predates macros defined per `ifdef branch")
+
+    if "elements" in _later_readings(meta.get(CDC_READING_META)) and any(
+        multi_bit(type_text) or many_elements(dims) for type_text, dims in store.load_read_types()
+    ):
+        # Built before #548: no unit says that a process reads one element only,
+        # so its crossing counts as wide. Before #509 one of an array of single
+        # bits counted as one bit, which hid it. Only a re-parse mends both.
+        return full_rebuild("database predates the elements a process reads")
 
     if progress is not None:
         progress("scanning for changed files")
