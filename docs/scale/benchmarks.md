@@ -3829,6 +3829,11 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **A pin that a path only passes is said (#518).** Base and fix give the same
+  four clock payloads, byte for byte: the SoC's SDC names no pin. Build time is
+  the same within the noise (CPU, 10.8 · 11.4 · 9.7 · 10.2 s before, 10.9 ·
+  11.3 · 9.8 · 10.2 s after).
+
   **An SDC path that fits two modules names nothing (#521).** Base and fix give
   the same four clock payloads, byte for byte: the SoC's SDC names ports and
   clocks only. Build time is the same within the noise; the nets of the SDC
@@ -3905,6 +3910,13 @@ Per task, median of 4 repetitions:
   measured as for #497: every row of every table is byte-identical to the
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
+
+  **`update` follows headers that are no source files (#543).** Base 7490c44
+  with #495, measured as for #497: every row of every table is byte-identical to
+  the base's, as the SoC has no `` `include `` at all. The cost shows in a
+  synthetic design of 1 000 files that each splice 20 headers of 20 directories
+  and name one that is missing: an `update` without a change takes about 0.9 to
+  1.0 s instead of 0.7 to 0.8 s, and the build is as fast within the noise.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%

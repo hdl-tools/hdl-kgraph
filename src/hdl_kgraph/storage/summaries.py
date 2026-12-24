@@ -135,6 +135,7 @@ def clock_summary_sql(
     ambiguous = clocks.shape_ambiguous(index, names.qual, names.name)
     rdc_undecided: set[str] = set()
     rdc_passed: set[tuple[str, str]] = set()
+    rdc_fed: dict[clocks.FedPin, set[str]] = {}
     rdc_keys = _rdc_keys(
         conn,
         clocked,
@@ -148,9 +149,11 @@ def clock_summary_sql(
         rdc_passed,
         index.sdc_top_ports,
         views,
+        rdc_fed,
     )
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
+    clocks.note_fed_through(index, rdc_fed)  # #518
     names.prefetch({clocks.base_id(n) for roots in index.same_clock_roots for n in roots})
     return summary.assemble_clock_payload(
         summary.analysis_status(bool(view.collapses), ambiguous[0]),
@@ -982,6 +985,7 @@ def _rdc_keys(
     passed: set[tuple[str, str]] | None = None,
     top_ports: Container[tuple[str, str, str]] = (),
     views: SharedViews | None = None,
+    fed: dict[clocks.FedPin, set[str]] | None = None,
 ) -> dict[str, Any]:
     """The reset-domain-crossing keys (#225), mirroring
     :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite;
@@ -990,7 +994,7 @@ def _rdc_keys(
     are the generated clocks' source nets (#311); *passed* collects the
     ``-through`` instance objects some crossing passes through (#340);
     *top_ports* are the false paths' top-level ``get_ports`` matches
-    (#347)."""
+    (#347); *fed* collects the pins the listed crossings only pass (#518)."""
     resets = conn.execute(
         "SELECT e.src, e.dst, e.confidence, json_extract(e.attrs, '$.is_async'), n.kind "
         "FROM edges e JOIN nodes n ON n.id = e.src WHERE e.kind = ?",
@@ -1051,6 +1055,7 @@ def _rdc_keys(
         clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name, _sql_black_box_nets(conn)),
         async_groups,
         undecided,
+        fed,
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -2171,6 +2176,7 @@ def _cdc_suspects(
     # not listed, unless declared safe: kept in the index, after the
     # classification above, so the others read as without the declaration.
     rows = []
+    listed: list[clocks.FeedKey] = []  # #518
     for row in zip(raw, syncs, unsyncs, branches, strict=True):
         sig, driver, root, proc, reader_root, _conf = row[0]
         unsynchronized = synchronizers.counts_unsynchronized(row[1], row[3])
@@ -2195,6 +2201,8 @@ def _cdc_suspects(
             index.same_clock.append(row[0])
             continue
         rows.append((*row, verdict))
+        if not verdict[0]:
+            listed.append(clocks.feed_key(sig, root, (proc,), reader_root))
         # Waived, but not without the sub-module get_ports matches (#294).
         if (
             verdict[0]
@@ -2238,6 +2246,7 @@ def _cdc_suspects(
     )  # #413
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)
+    clocks.note_fed_through(index, clocks.fed_nets(safe.paths, listed, names.name))
     suspects: list[dict[str, Any]] = [
         {
             "signal_id": base(sig),

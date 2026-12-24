@@ -122,6 +122,32 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` follows an included header that is no source file (#543); it no
+  longer hides a crossing.** A header with another suffix (`` `include
+  "body.inc" ``), one in a `+incdir+` directory that no filelist names, and one
+  that an `exclude` pattern matches had no recorded hash: after an edit
+  `update` said "up to date", and `query cdc` gave the old result, for example
+  a synchronizer that is gone. Every file now records what its includes
+  resolved to and the hash of what was read, and `update` and `detect-changes`
+  check both. That also covers a missing header that is created, one that is
+  removed, and one that now comes first in the search. `detect-changes` lists
+  the header, `watch` reacts to it. An older database has the files with an
+  include parsed again once (`included files not recorded`). Also fixed: with a
+  macro named `fallback` in an `` `ifdef `` every `update` failed with
+  `KeyError: 'fallback'`. No schema or IR version change.
+
+- **A false path to or from a pin that a path only passes is said (#518).**
+  `set_false_path -to [get_pins u/d]` waives nothing on a path that enters `u`
+  at `d`, leaves it again and ends in a flop of the parent, and neither does
+  `-from [get_pins u/q]` where no flop of `u` launches the path. That is as
+  intended and stays, but nothing said so. Such a line is now a
+  `sdc_pin_feed_through` entry of `unmatched_names` (`file`, `line`, `role`,
+  and `listed`, the nets of the crossings that stay listed), a build warning
+  and a `query cdc` / `query rdc` note; `-through` the pin waives such a
+  crossing. No crossing is newly waived or listed. An `update` of an older
+  database with a `get_pins` false path computes the summaries again, once.
+  No schema or IR version change.
+
 - **A `` `define `` in a skipped `` `ifdef `` branch no longer changes the macro for
   later code (#511); hidden crossings are listed.** Without defines, the last
   `` `define `` or `` `undef `` read gave a macro its text, whichever branch it was
@@ -188,6 +214,8 @@ the major version, and schema changes ship with a migration.
   older database without such an edge parses the file again, once (`module of an
   undeclared net not recorded`). No schema or IR change; the SoC's graph is
   identical.
+
+
 
 - **An SDC path that fits instances of two different modules names nothing
   (#521); hidden crossings are listed.** With `leaf p` in `top` and `other p`

@@ -19,13 +19,14 @@ import sqlite3
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import bounded_link, builder
-from hdl_kgraph.parser.preprocessor import Preprocessor
+from hdl_kgraph.incremental import ChangeSet
+from hdl_kgraph.parser.preprocessor import PreprocessedFile, Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.pipeline import (
     HEADER_SCOPE_META,
@@ -36,6 +37,7 @@ from hdl_kgraph.pipeline import (
     default_db_path,
     run_build,
     run_update,
+    scan_changes,
 )
 from hdl_kgraph.schema import EdgeKind, NodeKind
 from hdl_kgraph.storage import sqlite_store
@@ -7129,6 +7131,58 @@ def test_incremental_matches_full_ambiguous_modules(tmp_path: Path, fixtures_dir
         assert json.loads(incremental or "{}").get("cdc_suppressed_count", 0) == waived
 
 
+# -- #518: a false path to a pin that a path only passes ---------------------
+
+
+def _edit_flop_in_pass(p: Path) -> None:
+    _replace(
+        p,
+        "mixed.sv",
+        "  assign o = ~d;\n",
+        "  logic o_q;\n  always_ff @(posedge cb) o_q <= t;\n  assign o = o_q;\n",
+    )
+
+
+def _edit_no_flop_in_pass(p: Path) -> None:
+    _replace(
+        p,
+        "mixed.sv",
+        "  logic o_q;\n  always_ff @(posedge cb) o_q <= t;\n  assign o = o_q;\n",
+        "  assign o = ~d;\n",
+    )
+
+
+def _edit_through_pin(p: Path) -> None:
+    _replace(p, "c.sdc", "-to [get_pins u/d]", "-through [get_pins u/d]")
+
+
+def test_incremental_matches_full_pin_feed_through(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#518: update == build as a flop inside ``u`` ends the path past the pin
+    and goes again, and as the SDC says ``-through``."""
+    src = fixtures_dir / "sdc_pin_feed_through"
+    shutil.copy(src / "mixed.sv", tmp_path / "mixed.sv")
+    shutil.copy(src / "to.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _fed_nets(tmp_path) == [["w"]]
+    for edit, fed in (
+        (_edit_flop_in_pass, []),
+        (_edit_no_flop_in_pass, [["w"]]),
+        (_edit_through_pin, []),
+        (_edit_unrelated, []),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        assert _fed_nets(tmp_path) == fed
+
+
+def _fed_nets(root: Path) -> list[list[str]]:
+    rows = json.loads(_clock_summary(root) or "{}").get("unmatched_names", [])
+    return [r["listed"] for r in rows if r["source"] == "sdc_pin_feed_through"]
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (
@@ -7906,7 +7960,8 @@ def test_update_repairs_a_database_without_fallback_includes(
     options = _fi_project(tmp_path, fixtures_dir, _FI_SYNC)
     run_build(tmp_path, options=options)
     current = json.loads(_macro_deps(tmp_path)["top.sv"])
-    del current["fallback"]
+    for key in ("fallback", "includes", "headers"):  # the last two came with #543
+        del current[key]
     _set_macro_deps(tmp_path, "top.sv", json.dumps(current, sort_keys=True))
     with contextlib.closing(sqlite3.connect(default_db_path(tmp_path))) as conn, conn:
         conn.execute("DELETE FROM edges WHERE kind = 'includes'")
@@ -7920,6 +7975,7 @@ def test_update_repairs_a_database_without_fallback_includes(
             before.setattr(
                 SqliteStore, "load_units_without_fallback_includes", lambda self, note: []
             )
+            before.setattr(SqliteStore, "load_units_without_include_records", lambda self: [])
             old = BuildOptions(bounded_link=False)
             assert run_update(tmp_path, options=old).reparsed == {"body.svh": "changed"}
             assert run_update(tmp_path, options=old).up_to_date
@@ -11631,5 +11687,217 @@ def test_update_rebuilds_instead_of_storing_a_dangling_edge(
     assert _hp_dangling(tmp_path) == []
     updated = _tables(tmp_path)
     assert _update_report(tmp_path).up_to_date
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+# -- #543: a header that is no source file of the build ---------------------------
+# Nothing in the `files` table tells its content: it has another suffix, a
+# filelist does not name it, or an exclude pattern matches it.
+
+
+def _uh_write(root: Path, fixtures_dir: Path, files: dict[str, str | None]) -> None:
+    """*files*: path in the project -> fixture, or None to remove it."""
+    for name, fixture in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if fixture is None:
+            path.unlink()
+        else:
+            shutil.copy(fixtures_dir / "update_unlisted_header" / fixture, path)
+
+
+class _Uh(NamedTuple):
+    files: dict[str, str]
+    edit: dict[str, str | None]
+    changes: ChangeSet
+    reparsed: dict[str, str]
+    before: int  # unsynchronized crossings
+    after: int
+    exclude: tuple[str, ...] = ()
+
+
+_UH_LISTED = {"list.f": "list.f", "top.sv": "top_svh.sv"}
+_UH_CASES = {
+    "suffix": _Uh(
+        {"top.sv": "top_inc.sv", "body.inc": "sync.inc"},
+        {"body.inc": "flop.inc"},
+        ChangeSet(changed=["body.inc"]),
+        {"top.sv": "includes body.inc"},
+        0,
+        1,
+    ),
+    "nested": _Uh(
+        {"top.sv": "top_outer.sv", "outer.inc": "outer.inc", "body.inc": "sync.inc"},
+        {"body.inc": "flop.inc"},
+        ChangeSet(changed=["body.inc"]),
+        {"top.sv": "includes outer.inc"},
+        0,
+        1,
+    ),
+    "not-in-filelist": _Uh(
+        _UH_LISTED | {"inc/body.svh": "sync.inc"},
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(changed=["inc/body.svh"]),
+        {"top.sv": "includes inc/body.svh"},
+        0,
+        1,
+    ),
+    "created": _Uh(
+        _UH_LISTED,
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(added=["inc/body.svh"]),
+        {"top.sv": "include 'body.svh' now resolvable"},
+        0,
+        1,
+    ),
+    "removed": _Uh(
+        _UH_LISTED | {"inc/body.svh": "flop.inc"},
+        {"inc/body.svh": None},
+        ChangeSet(removed=["inc/body.svh"]),
+        {"top.sv": "includes inc/body.svh"},
+        1,
+        0,
+    ),
+    "found-earlier": _Uh(
+        _UH_LISTED | {"inc/body.svh": "sync.inc"},
+        {"first/body.svh": "flop.inc"},
+        ChangeSet(added=["first/body.svh"]),
+        {"top.sv": "include 'body.svh' now reads first/body.svh"},
+        0,
+        1,
+    ),
+    "excluded": _Uh(
+        {"top.sv": "top_svh.sv", "body.svh": "sync.inc"},
+        {"body.svh": "flop.inc"},
+        ChangeSet(changed=["body.svh"]),
+        {"body.svh": "changed", "top.sv": "includes body.svh"},
+        0,
+        1,
+        exclude=("body.*",),
+    ),
+    "macro": _Uh(
+        {"a.sv": "user_a.sv", "top.sv": "user_b.sv", "sync.inc": "define_sync.inc"},
+        {"sync.inc": "define_flop.inc"},
+        ChangeSet(changed=["sync.inc"]),
+        {"a.sv": "includes sync.inc", "top.sv": "uses `SYNC"},
+        0,
+        1,
+    ),
+    "listed": _Uh(  # the control: a source file
+        {"top.sv": "top_svh.sv", "body.svh": "sync.inc"},
+        {"body.svh": "flop.inc"},
+        ChangeSet(changed=["body.svh"]),
+        {"body.svh": "changed", "top.sv": "includes body.svh"},
+        0,
+        1,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_UH_CASES))
+def test_incremental_matches_full_after_an_edit_of_an_unlisted_header(
+    tmp_path: Path, fixtures_dir: Path, name: str
+) -> None:
+    case = _UH_CASES[name]
+    _uh_write(tmp_path, fixtures_dir, dict(case.files))
+    filelists = [tmp_path / "list.f"] if "list.f" in case.files else []
+
+    def options() -> BuildOptions:
+        return BuildOptions(
+            filelists=filelists, exclude=list(case.exclude), bounded_link=_BOUNDED_LINK
+        )
+
+    db = default_db_path(tmp_path)
+    run_build(tmp_path, options=options())
+    assert len(_unsynchronized(tmp_path)) == case.before
+    assert scan_changes(tmp_path, db, options()) == ChangeSet()
+    assert run_update(tmp_path, options=options()).up_to_date
+
+    _uh_write(tmp_path, fixtures_dir, case.edit)
+    assert scan_changes(tmp_path, db, options()) == case.changes
+    report = run_update(tmp_path, options=options())
+    assert (report.reparsed, report.full_rebuild_reason) == (case.reparsed, None)
+    assert len(_unsynchronized(tmp_path)) == case.after
+    assert scan_changes(tmp_path, db, options()) == ChangeSet()
+    updated = _tables(tmp_path)
+    assert run_update(tmp_path, options=options()).up_to_date
+    run_build(tmp_path, options=options())
+    assert updated == _tables(tmp_path)
+
+
+def test_update_of_a_header_outside_the_root(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#543: a header of an ``--incdir`` beside the build root."""
+    root, vendor = tmp_path / "rtl", tmp_path / "vendor"
+    _uh_write(root, fixtures_dir, {"top.sv": "top_inc.sv", "../vendor/body.inc": "sync.inc"})
+    options = BuildOptions(incdirs=[vendor], bounded_link=_BOUNDED_LINK)
+    run_build(root, options=options)
+    _uh_write(vendor, fixtures_dir, {"body.inc": "flop.inc"})
+    changes = scan_changes(root, default_db_path(root), options)
+    assert changes == ChangeSet(changed=["../vendor/body.inc"])
+    report = run_update(root, options=options)
+    assert report.reparsed == {"top.sv": "includes ../vendor/body.inc"}
+    updated = _tables(root)
+    run_build(root, options=options)
+    assert updated == _tables(root)
+    assert len(_unsynchronized(root)) == 1
+
+
+def test_update_records_the_headers_of_an_older_database_once(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#543: a database from before does not tell what an include read, so the
+    files with one are parsed again, also with no change; others are not."""
+    _uh_write(tmp_path, fixtures_dir, {"top.sv": "top_inc.sv", "body.inc": "sync.inc"})
+    (tmp_path / "missing.sv").write_text('`include "no.svh"\nmodule missing;\nendmodule\n')
+    (tmp_path / "other.sv").write_text("module other;\nendmodule\n")
+    run_build(tmp_path)
+    with contextlib.closing(sqlite3.connect(default_db_path(tmp_path))) as conn, conn:
+        conn.execute(
+            "UPDATE file_irs SET macro_deps = json_remove(macro_deps, '$.includes', '$.headers') "
+            "WHERE json_extract(macro_deps, '$.includes') IS NOT NULL"
+        )
+    _uh_write(tmp_path, fixtures_dir, {"body.inc": "flop.inc"})
+    report = _update_report(tmp_path)
+    why = "included files not recorded"
+    assert (report.reparsed, report.full_rebuild_reason) == (
+        {"missing.sv": why, "top.sv": why},
+        None,
+    )
+    assert len(_unsynchronized(tmp_path)) == 1
+    updated = _tables(tmp_path)
+    assert _update_report(tmp_path).up_to_date
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_update_sees_a_header_edited_while_the_build_ran(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#543: the hash is of the text that was parsed, not of the file later."""
+    _uh_write(tmp_path, fixtures_dir, {"top.sv": "top_inc.sv", "body.inc": "sync.inc"})
+    preprocess = Preprocessor.preprocess
+
+    def then_edit(self: Preprocessor, path: Path, text: str | None = None) -> PreprocessedFile:
+        result = preprocess(self, path, text)
+        _uh_write(tmp_path, fixtures_dir, {"body.inc": "flop.inc"})
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Preprocessor, "preprocess", then_edit)
+        run_build(tmp_path)
+    assert _unsynchronized(tmp_path) == set()
+    assert _update_report(tmp_path).reparsed == {"top.sv": "includes body.inc"}
+    assert len(_unsynchronized(tmp_path)) == 1
+
+
+def test_update_with_a_macro_named_fallback(tmp_path: Path) -> None:
+    """The record of the macros a file reads was taken for the one of its
+    fallback texts (#484): every update failed with ``KeyError: 'fallback'``."""
+    (tmp_path / "a.sv").write_text("`ifdef fallback\nmodule a;\nendmodule\n`endif\n")
+    run_build(tmp_path)
+    (tmp_path / "b.sv").write_text("module b;\nendmodule\n")
+    assert _update_report(tmp_path).reparsed == {"b.sv": "added"}
+    updated = _tables(tmp_path)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)

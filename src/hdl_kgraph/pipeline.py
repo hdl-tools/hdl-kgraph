@@ -41,12 +41,14 @@ import functools
 import hashlib
 import json
 import os
+import posixpath
+import sqlite3
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import networkx as nx
 
@@ -115,6 +117,7 @@ from hdl_kgraph.parser.preprocessor import (
     PreprocEmitter,
     PreprocessedFile,
     Preprocessor,
+    header_hash,
 )
 from hdl_kgraph.parser.python import PythonParser
 from hdl_kgraph.parser.sln import SlnParser
@@ -380,9 +383,11 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: a net waived the crossings of other instances that share a module (#516); before
 #: ``module-paths`` an SDC path that fits instances of two modules named both (#521);
 #: before ``elements`` no stored process said which one element of a net it reads
-#: (#548). ``update`` rebuilds a database from before that one once, if a process
-#: reads a net of several bits. For the others the graph is right as it is, so it
-#: recomputes the summaries once, if the database holds what they read otherwise
+#: (#548); before ``fed-through-pins`` a ``-to`` / ``-from`` pin that a path only
+#: passes had no note (#518). ``update`` rebuilds a database from before ``elements``
+#: once, if a process reads a net of several bits. For the others the graph is right
+#: as it is, so it recomputes the summaries once, if the database holds what they
+#: read otherwise
 #: (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
 CDC_READINGS = (
@@ -392,6 +397,7 @@ CDC_READINGS = (
     "merged-instances",
     "module-paths",
     "elements",
+    "fed-through-pins",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -421,6 +427,8 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "false paths that keep to the instance they name"
     if "module-paths" in later and (store.has_false_path_objects() or store.has_clock_paths()):
         return "SDC paths that fit two modules naming nothing"
+    if "fed-through-pins" in later and store.has_false_path_pins():
+        return "the note for false paths on a pin that a path only passes"
     return ""
 
 
@@ -747,9 +755,11 @@ def _select_fallback(
 
     result = fallback.resolve(fallback.Reading(pp, ir), expand, parse)
     tests, expands = dict(pp.macro_tests), dict(pp.macro_expands)
+    hashes = dict(pp.header_hashes)
     for text in result.expanded:
         tests = {**text.macro_tests, **tests}
         expands = {**text.macro_expands, **expands}
+        hashes = {**text.header_hashes, **hashes}
     known = {_include_key(event) for event in pp.includes}
     others = {_include_key(e): e for text in result.expanded for e in text.includes}
     pp = replace(
@@ -757,6 +767,7 @@ def _select_fallback(
         macro_tests=tests,
         macro_expands=expands,
         fallback_includes=[event for key, event in others.items() if key not in known],
+        header_hashes=hashes,
     )
     count = ir.parse_error_count
     if result.reading is None:
@@ -2202,6 +2213,7 @@ def run_update(
     discovered = _discover(root, base, options, inputs, max_kb)
     current = _current_hashes(base, inputs, discovered)
     changes = diff_hashes(stored_hashes, current)
+    stale = _changed_includes(store, base, options, inputs, discovered, current, changes)
     discovered, include_order = _include_order(discovered, base, options, inputs)
     # A `[cdc] static` change (#237) is applied like an SDC edit: it changes
     # no node or edge, only the whole-design summaries. With file changes the
@@ -2232,6 +2244,11 @@ def run_update(
             unknown.setdefault(path, "confidence of an undeclared net too high")
         for path in store.load_units_with_undeclared_orphans():
             unknown.setdefault(path, "module of an undeclared net not recorded")
+    # And those with an include from before #543: what it read is not known.
+    for path in store.load_units_without_include_records():
+        unknown.setdefault(path, "included files not recorded")
+    for path, why in stale.items():
+        unknown.setdefault(path, why)
     if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
@@ -2388,11 +2405,96 @@ def scan_changes(root: Path, db_path: Path, options: BuildOptions | None = None)
         if options.max_file_size_kb is not None
         else DEFAULT_MAX_FILE_SIZE_KB
     )
-    stored_hashes = SqliteStore(db_path).load_file_hashes()
+    store = SqliteStore(db_path)
+    stored_hashes = store.load_file_hashes()
     inputs = _resolve_inputs(options, base)
     discovered = _discover(root, base, options, inputs, max_kb)
     current = _current_hashes(base, inputs, discovered)
-    return diff_hashes(stored_hashes, current)
+    changes = diff_hashes(stored_hashes, current)
+    _changed_includes(store, base, options, inputs, discovered, current, changes)
+    return changes
+
+
+def included_names(db_path: Path) -> frozenset[str]:
+    """The file names (without directory) that the sources of a stored build
+    include, found or not (#543); none without a readable database."""
+    try:
+        records = SqliteStore(db_path).load_include_records()
+    except (OSError, sqlite3.Error, SchemaVersionError):
+        return frozenset()
+    return frozenset(
+        PurePosixPath(name).name
+        for includes, _ in records.values()
+        for names in includes.values()
+        for name in names
+    )
+
+
+def _changed_includes(
+    store: SqliteStore,
+    base: Path,
+    options: BuildOptions,
+    inputs: _Inputs,
+    discovered: list[DiscoveredFile],
+    current: Mapping[str, str],
+    changes: ChangeSet,
+) -> dict[str, str]:
+    """The stored units an include of which reads something else now, with the
+    reason (#543). The headers go into *changes*.
+
+    A header need not be a source file: it may have another suffix
+    (``body.inc``), or a filelist does not name it, or a skip guard applies to
+    it. *current* has no hash of it then. Every include is looked up again, by
+    the search a build does, so a header that appears, goes, or now stands
+    before another one in the search counts too."""
+    finder = Preprocessor(
+        base=base,
+        incdirs=inputs.incdirs,
+        auto_incdirs=source_dirs(discovered, base) if options.auto_incdirs else [],
+    )
+
+    @functools.cache
+    def now(header: str) -> str | None:
+        """The hash of *header*; None if there is no such file."""
+        path = base / header
+        if not path.is_file():
+            return None
+        try:
+            return current.get(header) or header_hash(path.read_bytes())
+        except OSError:
+            return header_hash(None)
+
+    find = functools.cache(finder.find_include)  # the same for every file of a directory
+    stale: dict[str, str] = {}
+    changed, added, removed = set(changes.changed), set(changes.added), set(changes.removed)
+    records = store.load_include_records()
+    read = {header for _, headers in records.values() for header in headers}
+    for path, (includes, headers) in records.items():
+        for header, before in headers.items():
+            if now(header) not in (None, before):
+                stale.setdefault(path, f"includes {header}")
+                changed.add(header)
+        for includer, names in includes.items():
+            directory = posixpath.dirname(includer)
+            for name, target in names.items():
+                found = find(name, directory)
+                if found == target:
+                    continue
+                if target is None:
+                    why = f"include {name!r} now resolvable"
+                elif found is None:
+                    why = f"include {name!r} no longer resolvable"
+                else:
+                    why = f"include {name!r} now reads {found}"
+                stale.setdefault(path, why)
+                if target is not None and now(target) is None:
+                    removed.add(target)
+                if found is not None and found not in read and found not in current:
+                    added.add(found)
+    changes.changed = sorted(changed)
+    changes.added = sorted(added)
+    changes.removed = sorted(removed)
+    return stale
 
 
 def _current_hashes(

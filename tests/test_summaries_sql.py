@@ -753,6 +753,17 @@ _FIXTURE_SETS = [
     ["sdc_ambiguous_modules/no_top.sv", "sdc_ambiguous_modules/regs.sdc"],
     ["sdc_ambiguous_modules/same_module.sv", "sdc_ambiguous_modules/regs.sdc"],
     ["sdc_ambiguous_modules/tops.sv", "sdc_ambiguous_modules/chain.sdc"],
+    # #518: a -to input and a -from output pin that the path only passes, past
+    # an inverter, a copy, beside flops of its own; into a reset; many nets.
+    ["sdc_pin_feed_through/base.sv", "sdc_pin_feed_through/to.sdc"],
+    ["sdc_pin_feed_through/base.vhd", "sdc_pin_feed_through/from.sdc"],
+    ["sdc_pin_feed_through/copy.sv", "sdc_pin_feed_through/from.sdc"],
+    ["sdc_pin_feed_through/direct.sv", "sdc_pin_feed_through/to.sdc"],
+    ["sdc_pin_feed_through/mixed.sv", "sdc_pin_feed_through/to.sdc"],
+    ["sdc_pin_feed_through/launchers.sv", "sdc_pin_feed_through/to.sdc"],
+    ["sdc_pin_feed_through/reset.sv", "sdc_pin_feed_through/from.sdc"],
+    ["sdc_pin_feed_through/wide.sv", "sdc_pin_feed_through/to.sdc"],
+    ["sdc_pin_feed_through/twins.sv", "sdc_pin_feed_through/to.sdc"],
     # #422: one-line conditionals: three alternatives of an instance on the
     # module header line (both-branches mode), with and without a false path.
     ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],
