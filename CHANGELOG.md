@@ -174,6 +174,28 @@ the major version, and schema changes ship with a migration.
   an instance `s_reg` of the unit `leaf`, still names no register. No schema
   or IR change.
 
+- **Quartus's `entity:instance` name is no register at any depth (#478).**
+  Where `m` holds `leaf s_reg (...);` (an instance `s_reg` of the unit
+  `leaf`) beside an instance called `leaf` with a flop `s`, `{leaf:s_reg}`
+  matches no net (#412), but `set_false_path -to [get_cells
+  {m:leaf:s_reg}]` and `[get_pins {m:leaf:s_reg:D}]` waived the flop's
+  crossing, silently: the check covered a path of one or more plain `/`
+  steps only. It now covers every register path with a `:` before its cell,
+  so these match no net too, with the warning: several `:` steps, a generate
+  scope (`g:leaf:s_reg`), an array or loop index, a flattened path
+  (`w_m/leaf:s_reg`), a glob (`{m:le*:s_reg}`), a declared
+  `set_hierarchy_separator`, an element of an instance array
+  (`{leaf:s_reg[0]}`), a register folded into its instance's name
+  (`m:leaf:u_s_reg`), a unit whose name is also a flattened path
+  (`c_leaf:s_reg`, not `c/leaf`'s `s`), and VHDL in any case. A
+  `get_nets` / `get_pins` name that would be read as flattened or folded
+  (`{leaf:u_n}`, #417) is not either where it is such a name. Only an
+  instance the path above `leaf:s_reg` may reach counts: with a flop `s` in
+  `n/leaf` and no `s_reg` in `n`, `{n:leaf:s_reg}` still names the flop, and
+  `{n/leaf:s_reg}`, which any `s_reg` of the design blocked, now does too. A
+  path with a `/` before the cell (`m/leaf/s_reg`) has no such reading and is
+  unchanged. No schema or IR change.
+
 - **An instance in a generate block no longer hides a flop's register name
   (#415).** With a flop `s` in `top` and `if (1) begin : g leaf s_reg (...);
   end`, `set_false_path -to [get_cells s_reg]` and `[get_pins s_reg/D]`

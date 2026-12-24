@@ -3080,6 +3080,18 @@ Per task, median of 4 repetitions:
   all four runs; `sw_rst_n` and `dft_scan_mode` are listed without the
   SDC and suppressed with it, as on main.
 
+  **Quartus's `entity:instance` name at any depth (#478).** Same build and
+  benchmark with the sky130 SDC, against the run of its base (b1c83f6, with
+  #412, #413, #415, #416, #417, #418, #424, #436 and #437). That SDC writes no
+  `:` path, so nothing changes: every table of both databases (no defines
+  and `-D SYNTHESIS`) but the build's own times (`meta`) is identical to the
+  base's: 463 / 288 · 295 / 196 suspects / unsynchronized in 133 · 97 groups;
+  `cdc_suppressed_count` 728 · 476; `rdc_count` 15 · 15; clock-domains row
+  30 710 · 29 607 graph tokens (grep 22 160). With one line added to the
+  SDC, `set_false_path -to [get_cells {u_soc:u_ext_irq_sync:sync_q_reg}]` (no
+  defines), a register no such instance shares its name with, both give the
+  same payload (455 / 280, 736 suppressed).
+
   **A hierarchical pin with logic behind it (#429).** Same build and
   benchmark, against the run of its base (b79e3bb, with #412, #413, #415,
   #416, #417, #418, #424, #436 and #437). The sky130 SDC names no pin of a

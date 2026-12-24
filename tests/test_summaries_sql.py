@@ -900,6 +900,13 @@ _FIXTURE_SETS = [
     ["sdc_quartus_one_level/one.sv", "sdc_quartus_one_level/one.sdc"],
     ["sdc_quartus_one_level/entity.sv", "sdc_quartus_one_level/entity.sdc"],
     ["sdc_quartus_one_level/leaf.vhd", "sdc_quartus_one_level/leaf.sdc"],
+    # #478: Quartus's entity:instance name below a path, in scopes and arrays,
+    # folded and in VHDL.
+    ["sdc_quartus_entity/deep.sv", "sdc_quartus_entity/deep.sdc"],
+    ["sdc_quartus_entity/scopes.sv", "sdc_quartus_entity/scopes.sdc"],
+    ["sdc_quartus_entity/arrays.sv", "sdc_quartus_entity/arrays.sdc"],
+    ["sdc_quartus_entity/folded.sv", "sdc_quartus_entity/folded.sdc"],
+    ["sdc_quartus_entity/deep.vhd", "sdc_quartus_entity/deep_vhdl.sdc"],
     # #437: register pins in any case (false paths, a reset pin, a case
     # analysis, clocks and a -source object), and a real pin called d.
     ["sdc_register_pin_case/inp.sv", "sdc_register_pin_case/inp.sdc"],
