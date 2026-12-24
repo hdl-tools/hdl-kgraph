@@ -81,7 +81,7 @@ matched, take their place in this order too (#322):
 | `sdc_clock_copies` | An own object of an SDC clock that fits several copies of a net which are analysed as one, so that the clock is defined on each (#532); `copies` / `copy_count` as for `sdc_clock` | `clock`, `file`, `line` |
 | `sdc_clock_source` | A `-source` object of a generated clock that matches no net, so the clock has no master from it (#533); not one that an `sdc_same_clock` or `sdc_generated_clock` entry covers. Optional keys as for `sdc_clock` | `clock`, `file`, `line` |
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
-| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`); optional `below`, last, when a `get_cells` name without a path or `-hierarchical` has instances below the top level only: at most three paths that name them, plus `below_count` past that, or `top_units` when `[build].top` names several units, one inside the other, that each hold one (#521); the same for a register, pin or net name without a path, after `declared_in`, the modules that have one (#582) | `file`, `line` |
+| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`); optional `below`, last, when a `get_cells` name without a path or `-hierarchical` has instances below the top level only: at most three paths that name them, plus `below_count` past that, or `top_units` when `[build].top` names several units, one inside the other, that each hold one (#521); the same for a register, pin or net name without a path, after `declared_in`, the modules that have one (#582); and for a path whose first step is only further down than the top level, then `relative: true` and, where the object also reads as a flattened name from the top level, `flattened_name_of` with those paths (#647) | `file`, `line` |
 | `set_clock_groups` | A `-group` object that names no clock, so its command declares nothing for it (#531); `matches` (at most 3, plus `match_count` past that) when it is a pattern: a group is read by name only | `file`, `line` |
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
@@ -587,10 +587,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - `current_instance` and XDC's `SCOPED_TO_REF` are not read: a file scoped to a
     block is read like one for the top level.
 
-  `-hierarchical` does not reach into a generate block (`g.p`, #401), and a
-  name with a path is read from the leaf up as before, with or without it, for
-  `get_cells`, `get_pins`, `get_nets` and register names alike: `{p/q_reg}`
-  still fits the `p` of `w` when `top` has none.
+  `-hierarchical` does not reach into a generate block (`g.p`, #401). A
+  name with a path [starts at the top level](#sdc-path-from-top) too.
 
   <a id="sdc-top-level-names"></a>**So is a register, pin or net name without a
   path (#582).** `[get_cells a_q_reg]`, `[get_pins a_q_reg/Q]`, `[get_nets a_q]`
@@ -621,6 +619,39 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   neither. `get_ports` keeps its own rule (#269), Quartus' `get_registers`
   is not read at all, and the `[cdc] static` and `[cdc] same_clock` patterns of
   `hdl-kgraph.toml` keep theirs.
+
+  <a id="sdc-path-from-top"></a>**A path starts at the top level (#647).** With
+  `leaf p` in `mid`, and `mid x` and `mid y` in `top`, `p/r` names nothing: `p` is
+  no instance of the top level. A timing tool looks for it there and finds
+  nothing, while the graph took the `p` of every level, so `set_false_path
+  -through [get_nets p/r]` hid the crossings of `x/p` and `y/p`. The rule holds for
+  paths to instances, nets, registers and pins (those of black-box cells
+  included), in each form a path has: `p/r`, Quartus's `p:r`, a flattened `p_r`,
+  another `set_hierarchy_separator`, and a first step in a generate block or an
+  array (`g.p/r`, `p[0]/r`). It holds for the objects of `set_false_path`,
+  `create_clock`, `create_generated_clock` (its own and `-source`) and
+  `set_case_analysis`. The top level is the one of
+  [`get_cells p`](#sdc-top-level-cells): the unit `[build].top` names, which wins
+  where both have the name, and every unit that nothing instantiates, so
+  `u_chip/x/p/r` still works from a testbench around `top`. **A block's own SDC file
+  in a build with the unit around it names nothing any more**, unless `[build].top`
+  is the block. The build says so: `SDC set_false_path object 'p/r' (c.sdc:3)
+  matches no net; it waives nothing; a path starts at the top level, and this one
+  fits only further down: write the full path (x/p/r, y/p/r), or set [build].top to
+  the unit the file is for` (`below` and `relative` in the entry).
+
+  | with a `p` in `x` and in `y`, none in `top` | names, before | now |
+  |---|---|---|
+  | `p/r`, `{p:r}`, `p_r`, `p/r_reg`, `p/r_reg/Q` | those of `x/p` and `y/p` | nothing, with the warning |
+  | `x/p/r`, `x_p_r` | that of `x/p` | that of `x/p` |
+  | `{*/p/r}`, and `-hierarchical` with `p/r` | those of both | those of both |
+
+  A path with `-hierarchical`, or with a glob as its first step (`*/p/r`, `p_*`), is
+  read at every level, as before. Where the copies are analysed apart, a path with
+  `-hierarchical` still has to [say which one](#sdc-ambiguous-path), and only the
+  glob names them all. For a path with `/` that also reads as a flattened name of
+  the top level (`u_v/r` for `u/v/r`), the warning gives that one too
+  (`flattened_name_of`); it is not taken in its place.
 
   A `-through` instance (#340; undecided before) stands for the paths
   through its pins, as timing tools read a hierarchical cell given to
@@ -682,8 +713,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   as steps: the last is the instance, the steps before it are the
   generate blocks around it in its module, then its parent instance
   (which must instantiate that module), and so on up. The first step
-  may sit in any module, since SDC paths are relative to the current
-  design. A glob may stand in any step (`u_*/u_sync`). The path then
+  must be in a [top-level unit](#sdc-path-from-top) (#647). A glob may stand in any step (`u_*/u_sync`). The path then
   names that instance only where it is reached through those parents:
   with `mid u_top (...);` and `outer u_a (...);` (holding `mid u_b`),
   `-to [get_cells u_top/u_sync]` waives the crossing into
@@ -1143,7 +1173,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (`create_clock [get_pins u0/clk_b]`, and through it `set_clock_groups`
   and clock-to-clock `set_false_path`), covers only the copies whose
   instance path ends like the object's path (instance-name globs, from the
-  leaf up; above a copy's own path through the hierarchy): `u1`'s crossing
+  leaf up; above a copy's own path through the hierarchy), if the path
+  [starts at the top level](#sdc-path-from-top) (#647): `u1`'s crossing
   stays listed. The error is on the side of reporting too much: an object
   that names no copy, or one copy of two in one elaboration without saying
   which (a bare `get_nets src_q`, a `get_ports clk_i` that pass 2 matched
@@ -1155,7 +1186,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   *instance path* makes an object name every copy. One in the net, register
   or pin after it does not say which instance is meant (#477): with a `u`
   under both `x` and `y`, `{u/a_*}`, `{u:a_*}`, `{u_a_*}`, `{u_a_*_reg}` and
-  `{u:u_bb:*}` (a black-box cell) match no net, as `u/a_q` does, while
+  `{u:u_bb:*}` (a black-box cell) match no net, as `u/a_q` does (since #647 also
+  because they start [below the top level](#sdc-path-from-top)), while
   `{x:u:a_*}` names `x`'s copy and `{*:u:a_*}` both. The same holds where the
   two `u` are in different modules (`x` an `m1`, `y` an `m2`), for an exact
   name too (`{u:a_q}`, `u_a_q_reg`). Before, the `:` and flattened forms
@@ -1163,9 +1195,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   are not ambiguous: a `u` under each of two top-level modules, or in each
   arm of an `if`-generate. Not covered: `set_case_analysis` ties every
   copy an ambiguous path fits, in each form, and `[get_cells -hierarchical
-  u]` names every instance it matches. With both `u` of one
-  module, on the same clocks and in different parents, `{u:a_q}` matches no
-  net, while `u/a_q` still waives the crossing they share.
+  u]` names every instance it matches.
 
   <a id="sdc-two-modules"></a>The two instances need not be of one module
   (#521). With `leaf p` in `top` and `other p` in `top.w`, `{p/q_reg}`,
@@ -1173,8 +1203,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   match no net: nothing is waived, and the build warns. Before, both
   crossings were waived, with no warning. The instance at the top does not
   win: write a path that only one fits (`w/p/q_reg`), or a glob that means
-  every one (`{p*/q_reg}`). A path that one instance fits is right wherever it
-  stands (`p/q_reg` is `top.w.p`'s if `top` has no `p`), and two `p` that no
+  every one (`{p*/q_reg}`). If `top` has no `p`, `p/q_reg` names nothing, not
+  `top.w.p`'s: a path [starts at the top level](#sdc-path-from-top) (#647). Two `p` that no
   one elaboration holds together (two top-level modules, the arms of an
   `if`-generate) both keep the waiver.
 - <a id="sdc-vhdl-case"></a>**VHDL names in an SDC object match in any case (#423), extended identifiers as written (#436).** Basic VHDL
@@ -1511,8 +1541,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   The narrowing:
   - a hierarchical path (`u_dft_ctrl/scan_mode_o`, globs allowed) keeps the
     nets declared in a unit the path's instances reach, matched from the
-    leaf up (the first instance may be under any parent: SDC paths are
-    relative to the current design);
+    leaf up, if its first instance is one of the [top
+    level](#sdc-path-from-top) (#647);
   - a name without a path is one of the [top level](#sdc-top-level-names)
     (#582; until then a name that one net has tied it wherever it is), and with
     `-hierarchical` ties every net of that name;
@@ -2165,9 +2195,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `-nocase` and `-include_generated_clocks` are dropped, wherever the query appears (a clock's objects
   or `-source`, `-from` / `-through` / `-to` and their `-rise_*` /
   `-fall_*` forms, `set_case_analysis`, `-group`, delay and multicycle
-  objects): `-hierarchical` is how paths are matched already (from the
-  leaf up), but for a name without one, which is a
-  name of the [top level](#sdc-top-level-cells) without it (#521, #582); and
+  objects): without `-hierarchical` a name is one of the [top
+  level](#sdc-top-level-cells) (#521, #582) and a path [starts
+  there](#sdc-path-from-top) (#647); and
   `-nocase` could only add objects whose names differ by
   letter case. `-include_generated_clocks` is recorded and modelled since
   #311 (next item). Any

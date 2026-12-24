@@ -11,6 +11,26 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **An SDC path starts at the top level (#647). Waivers, clocks and ties of a
+  block's own SDC file can stop working.** `set_false_path -through [get_nets p/r]`
+  waived the crossings of `x/p/r` and `y/p/r`, though `top` has no `p`: a path was
+  matched at any depth, without a word. A timing tool matches nothing there. Now a
+  path whose first step is only further down names nothing, for `set_false_path`,
+  `create_clock`, `create_generated_clock` (with `-source`) and
+  `set_case_analysis`, in each form of a path (`p/r`, `p:r`, `p_r`, `g.p/r`,
+  `p[0]/r_reg/Q`, black-box pins, VHDL in any case), in the CDC and RDC reports.
+  The build warns with what to write (`... matches no net; it waives nothing; a
+  path starts at the top level, and this one fits only further down: write the full
+  path (x/p/r, y/p/r), or set [build].top to the unit the file is for`). The top
+  level is `[build].top`, which wins, and every unit that nothing instantiates, as
+  for a name without a path. This reverses the documented reading that a path one
+  instance fits is right wherever it stands. A path that fits at the top level and
+  further down, one with `-hierarchical`, one that a glob starts (`*/p/r`) and the
+  `[cdc]` patterns of the config read as before. The `unmatched_names` entries carry
+  `below` / `below_count` / `top_units`, then `relative` and `flattened_name_of`,
+  last. An `update` of an older database brings its summary up to date, once. No
+  schema or IR version change.
+
 - **A register, pin or net named without a path is one of the top level only
   (#582). Waivers, clocks and ties can stop working.** `[get_cells a_q_reg]`,
   `[get_pins a_q_reg/Q]`, `[get_nets a_q]` and globs (`{*_q_reg}`) stood for the

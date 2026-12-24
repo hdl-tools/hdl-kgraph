@@ -3846,6 +3846,12 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **An SDC path starts at the top level (#647).** Base and fix give the same four
+  clock payloads, byte for byte (no SDC and the sky130 SDC, no defines and `-D
+  SYNTHESIS`): the SoC's SDC holds no path that is read. Build time is the same
+  within the noise (CPU, 13.1 · 13.6 · 11.8 · 12.1 s before, 13.1 · 13.5 · 11.6 ·
+  13.0 s after).
+
   **An SDC path through an instance with a `/` in its name (#529).** Base and fix
   give the same four clock payloads, byte for byte: the SoC has no such instance.
   Build time is the same within the noise (CPU, 10.8 · 11.5 · 9.4 · 10.1 s after).

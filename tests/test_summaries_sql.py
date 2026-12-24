@@ -831,6 +831,18 @@ _FIXTURE_SETS = [
     ["sdc_top_level_names/no_top.sv", "sdc_top_level_names/every.sdc"],
     ["sdc_top_level_names/base.vhd", "sdc_top_level_names/pins.sdc"],
     ["sdc_top_level_names/copies.sv", "sdc_top_level_names/copies.sdc"],
+    # #647: a path that starts further down than the top level: a net, a register,
+    # flattened, in a generate block, an array and a black-box cell, of a clock and
+    # a case analysis, VHDL; the full path; -hierarchical.
+    ["sdc_path_from_top/issue.sv", "sdc_path_from_top/low.sdc"],
+    ["sdc_path_from_top/issue.sv", "sdc_path_from_top/reg.sdc"],
+    ["sdc_path_from_top/issue.sv", "sdc_path_from_top/flat.sdc"],
+    ["sdc_path_from_top/issue.sv", "sdc_path_from_top/top.sdc"],
+    ["sdc_path_from_top/issue.vhd", "sdc_path_from_top/low.sdc"],
+    ["sdc_path_from_top/forms.sv", "sdc_path_from_top/forms.sdc"],
+    ["sdc_path_from_top/forms.sv", "sdc_path_from_top/every.sdc"],
+    ["sdc_path_from_top/clk.sv", "sdc_path_from_top/clk.sdc"],
+    ["sdc_path_from_top/trap.sv", "sdc_path_from_top/trap.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],

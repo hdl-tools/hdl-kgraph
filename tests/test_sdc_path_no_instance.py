@@ -271,9 +271,8 @@ def test_other_unmatched_objects_are_unchanged(
 
 
 def test_a_path_from_a_unit_that_is_no_top(tmp_path: Path, fixtures_dir: Path) -> None:
-    """``mid``'s constraints name ``leaf``'s net from ``mid`` down (#269):
-    the path's first step is an instance of a lower unit, with or without a
-    configured top."""
+    """``mid``'s constraints name ``leaf``'s net from ``mid`` down (#269), with
+    ``mid`` the configured top only (#647)."""
     design = fixtures_dir / _DIR / "two.sv"
     wrapped = tmp_path / "src"
     wrapped.mkdir()
@@ -293,7 +292,11 @@ def test_a_path_from_a_unit_that_is_no_top(tmp_path: Path, fixtures_dir: Path) -
         report = run_build(root, options=BuildOptions(top=list(top)))
         graph, _f, _m = SqliteStore(default_db_path(root)).load()
         assert _edges(graph) == _AQ
-        assert not [w for w in report.warnings if "u1/a_q" in w]
+        assert _waived(summary.clock_summary(graph, top)) == (["mid.u1"] if top == ("mid",) else [])
+        said = [w for w in report.warnings if "u1/a_q" in w]
+        assert [w.split("write ")[1].split(", or")[0] for w in said] == (
+            [] if top == ("mid",) else ["the full path (m/u1/a_q)"]
+        )
 
 
 # -- the objects a clock is defined on -------------------------------------------------

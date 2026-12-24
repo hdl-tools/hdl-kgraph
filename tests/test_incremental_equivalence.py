@@ -7422,6 +7422,36 @@ def test_incremental_matches_full_top_level_names(tmp_path: Path, fixtures_dir: 
         assert waived == [net.replace(".sel", ".a_q") for net in tied]
 
 
+# -- #647: a path that starts further down than the top level ----------------
+
+
+def test_incremental_matches_full_path_from_top(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#647: update == build as the unit that holds ``p`` becomes the top level and
+    stops being it, and as the SDC says ``-hierarchical`` and writes the full path."""
+    src = fixtures_dir / "sdc_path_from_top"
+    blocks, top = (src / "issue.sv").read_text().split("module top", 1)
+    (tmp_path / "blocks.sv").write_text(blocks)
+    (tmp_path / "top.sv").write_text("module top" + top)
+    low = (src / "low.sdc").read_text()
+    (tmp_path / "c.sdc").write_text(low)
+    run_build(tmp_path)
+    every = low.replace("[get_nets p/r]", "[get_pins -hierarchical p/r_reg/Q]")
+    for name, text, waived in (
+        ("top.sv", "module top; endmodule\n", [[]]),
+        ("top.sv", "module top" + top, []),
+        ("c.sdc", every, [[]]),
+        ("c.sdc", (src / "top.sdc").read_text(), [["top.x.p"]]),
+        ("c.sdc", low, []),
+    ):
+        (tmp_path / name).write_text(text)
+        _update(tmp_path)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        payload = json.loads(incremental[1] or "{}")
+        assert [e.get("instances", []) for e in payload.get("cdc_suppressed", [])] == waived
+
+
 # -- #531: a clock name in braces --------------------------------------------
 
 

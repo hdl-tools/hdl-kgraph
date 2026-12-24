@@ -150,9 +150,6 @@ def test_a_clock_on_such_an_object_is_on_no_net(
         ("base.sv", "-to [get_cells {*/p/q_reg}]", ["other"]),
         ("base.sv", "-to [get_cells {p*/q_reg}]", ["leaf", "other"]),
         ("base.sv", "-through [get_nets {*:a_q}]", ["leaf", "other"]),
-        # One p: also with an SDC file written for wrap.
-        ("no_top.sv", "-to [get_cells {p/q_reg}]", ["other"]),
-        ("no_top.sv", "-through [get_nets {p:a_q}]", ["other"]),
         # No design holds both p.
         ("tops.sv", "-to [get_cells {p/q_reg}]", ["leaf", "other"]),
         ("tops.sv", "-through [get_nets {p:a_q}]", ["leaf", "other"]),

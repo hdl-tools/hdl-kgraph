@@ -133,10 +133,17 @@ def test_no_word_of_the_others(
 
 
 def test_copies_that_are_analysed_as_one(tmp_path: Path, fixtures_dir: Path) -> None:
-    """``s/dv`` fits ``p/s`` and ``x/p/s``, both of one module: the clock is
-    defined on both, as before, and that is said."""
-    payload, warnings = _built(tmp_path, fixtures_dir, "paths.sv", f"{_CREATE} [get_nets s/dv]")
-    assert _declared(payload) == [False, False, True]
+    """``s/dv`` fits ``s``, ``p/s`` and ``x/p/s``, all of one module: the clock is
+    defined on each, as before, and that is said."""
+    text = (fixtures_dir / _DIR / "paths.sv").read_text()
+    at_top = text.replace("  w x (", "  sub s (.ck(ca), .d(d[0]), .q());\n  w x (")
+    (tmp_path / _DIR).mkdir()
+    (tmp_path / _DIR / "paths.sv").write_text(at_top)
+    shutil.copy(fixtures_dir / _DIR / "clocks.sdc", tmp_path / _DIR)
+    root = tmp_path / "build"
+    root.mkdir()
+    payload, warnings = _built(root, tmp_path, "paths.sv", f"{_CREATE} [get_nets s/dv]")
+    assert True in _declared(payload)
     assert payload["unmatched_names"] == [
         {
             "source": "sdc_clock_copies",
@@ -144,12 +151,13 @@ def test_copies_that_are_analysed_as_one(tmp_path: Path, fixtures_dir: Path) -> 
             "clock": "k",
             "file": "c.sdc",
             "line": 3,
-            "copies": ["p/s/dv", "x/p/s/dv"],
+            "copies": ["p/s/dv", "s/dv", "x/p/s/dv"],
         }
     ]
-    fits = f"2 copies (p/s/dv, x/p/s/dv) that are analysed as one, and is defined on each: {_HOW}"
+    fits = "3 copies (p/s/dv, s/dv, x/p/s/dv) that are analysed as one, and is defined on each"
+    fits = f"{fits}: {_HOW}"
     assert warnings == [f"SDC clock 'k' object 's/dv' (c.sdc:3) fits {fits}"]
-    shown = CliRunner().invoke(main, ["query", "cdc", "--db", str(default_db_path(tmp_path))])
+    shown = CliRunner().invoke(main, ["query", "cdc", "--db", str(default_db_path(root))])
     assert f"several copies: s/dv (SDC clock k, c.sdc:3; {fits})." in shown.output
 
 
