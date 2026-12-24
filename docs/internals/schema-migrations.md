@@ -1162,3 +1162,11 @@ into one per instance, with their `instances` and `instance_contexts`.
 `cdc_reading` gets the value `merged-instances`; an `update` of a database with
 an older one computes the summaries again under the condition of #517.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### SDC paths that fit two modules need no bump, but new summaries (#521)
+
+#521 compares the nets one SDC object is bound to when the summaries are
+computed; the CONSTRAINS edges are as before. `cdc_reading` gets the value
+`module-paths`; an `update` of a database with an older one computes the
+summaries again, once, under the condition of #517 or if a clock object or
+`-source` has a path. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

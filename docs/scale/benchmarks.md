@@ -3829,6 +3829,11 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **An SDC path that fits two modules names nothing (#521).** Base and fix give
+  the same four clock payloads, byte for byte: the SoC's SDC names ports and
+  clocks only. Build time is the same within the noise; the nets of the SDC
+  objects are read once, and only if some object has an instance path.
+
   **A false path keeps to the instance it names (#516).** Base and fix give the
   same four clock payloads, byte for byte: the SoC's SDC names ports and clocks
   only, which split nothing. Build time is the same within the noise (CPU,

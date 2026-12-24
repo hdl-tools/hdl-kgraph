@@ -158,6 +158,8 @@ So is one from before a false path on a pin kept to that pin (#515), if some
 `set_false_path` names a port with `get_pins`, and one from before a crossing
 needed every launching register waived (#517) or a false path kept to the
 instance it names (#516), if some `set_false_path` names anything but clocks.
+So is one from before a path that fits instances of two modules named nothing
+(#521), under the same condition or if a clock is defined on a path.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save
