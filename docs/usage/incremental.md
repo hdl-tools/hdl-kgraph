@@ -231,8 +231,11 @@ So it does for one from before a crossing needed every launching register waived
 `set_false_path` names anything but clocks.
 So it does for one from before a path that fits instances of two modules named
 nothing (#521), under the same condition or if a clock is defined on a path.
-So it does for one from before a pin that a path only passes was said (#518), if
-some `set_false_path` names a port with `get_pins`.
+So it does for one from before a pin that a path only passes was said (#518), or
+before a `-to` inout pin read as an input one (#522), if some `set_false_path`
+names a port with `get_pins`.
+So it does for one from before a half false path through a net was judged past
+logic (#523), if some `set_false_path` names anything but clocks.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save
@@ -360,14 +363,16 @@ you edited:
 - **Pins a path only passes (#518).** Whether the path past a `-to` / `-from`
   pin ends in a flop of the instance is read from the current HDL: adding a
   flop inside `u` removes the `sdc_pin_feed_through` entry and the warning on
-  the next `update`, and removing it brings them back.
+  the next `update`, and removing it brings them back. So do the pin's
+  direction (`input` to `inout`) and whether the path ends in a reset (#522).
 - **The half false path warning is said after linking (#307).** A
   `set_false_path` with only `-setup` / `-hold`, `-rise` / `-fall` or a
   one-edge object is checked against the false paths of every SDC file of
   the build, by any name of the same net. Removing the matching half in
   `b.sdc`, or naming it by another name, adds or clears the
   `sdc_half_false_path` entry and the build warning for a command in
-  `a.sdc`, which was not edited.
+  `a.sdc`, which was not edited. An HDL edit that adds or removes a crossing
+  past logic does so for a `-through` half (#523).
 - **Undecided joint false paths (#314).** Whether `-from` / `-through` /
   `-to` options can be matched together depends on the RTL: a crossing
   stays listed with a `sdc_undecided_false_path` entry while the `-to` (or

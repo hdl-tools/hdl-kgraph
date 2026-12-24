@@ -358,7 +358,8 @@ def test_halves(
 
 @pytest.mark.parametrize("clock", ["", "-from [get_clocks a] "])
 def test_reset_past_a_pin_is_unchanged(tmp_path: Path, fixtures_dir: Path, clock: str) -> None:
-    """A crossing into a reset past the pin stays listed, in both views."""
+    """A crossing into a reset past the pin stays listed, in both views, and is
+    said since #522."""
     _w, before, plain, _x = _built(tmp_path / "none", fixtures_dir, "combreset.sv")
     waived, listed, payload, _y = _built(
         tmp_path / "to", fixtures_dir, "combreset.sv", f"{clock}-to [get_pins u/r]"
@@ -366,7 +367,7 @@ def test_reset_past_a_pin_is_unchanged(tmp_path: Path, fixtures_dir: Path, clock
     assert waived == []
     assert listed == before == ["rn"]
     assert payload.get("rdc_crossings") == plain.get("rdc_crossings")
-    assert _said(payload) == []
+    assert _said(payload) == [("sdc_pin_feed_through", "u/r")]
 
 
 # -- _pin_state ------------------------------------------------------------------------------
