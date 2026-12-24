@@ -39,7 +39,7 @@ from typing import Any
 
 import networkx as nx
 
-from hdl_kgraph.graph import clocks, rdc, shared_cells, summary, synchronizers, uvm
+from hdl_kgraph.graph import clocks, rdc, shared_cells, summary, synchronizers, ties, uvm
 from hdl_kgraph.graph.bit_reach import BitReach
 from hdl_kgraph.graph.bits import (
     COPY_ATTRS,
@@ -1218,6 +1218,7 @@ def _rdc_keys(
         taken.expressions(views.expressions),
         lambda: _net_reads(conn),
         views.clock_bits(taken),
+        ties.modules_of(static_nets),
     )
     view.has = taken.has
     index = rdc.rdc_index(
@@ -2607,6 +2608,25 @@ def _cdc_suspects(
         else []
     )
 
+    bindings = clocks.bit_bindings(taken.bindings(views.bindings), view.bits)
+    linked = [
+        *taken.bindings(views.selects),
+        *clocks.expression_operands(taken.expressions(views.expressions)),
+    ]
+    # The modules with a tied net on some instances only (#657).
+    named: dict[str, set[ties.Naming]] = {}
+    clocks.case_analysis_ties(case_refs, lambda: _SqlHierarchy(conn), names.name, tops, named=named)
+    scope = ties.tie_scope(
+        named,
+        bindings,
+        linked,
+        lambda: _SqlHierarchy(conn, inactive),
+        names.name,
+        lambda: views.directions,
+    )
+    if ties.apart(scope.modules, view):
+        view = views.clock_view(inactive, taken, scope.modules)
+
     reach: list[BitReach] = []
 
     def analyse(view: clocks.AliasView) -> shared_cells.Analysis:
@@ -2619,21 +2639,24 @@ def _cdc_suspects(
         objects = clocks.SdcObjects(
             view, lambda: _SqlHierarchy(conn, inactive), names.name, black_box
         )
+        namings: dict[str, set[ties.Naming]] = {}
+        tied = clocks.case_analysis_ties(
+            case_refs,
+            lambda: _SqlHierarchy(conn),
+            names.name,
+            tops,
+            matched,
+            case_ambiguous,
+            narrow=objects.tied,
+            named=namings,
+        )
         raw, index = clocks.cdc_analysis(
             view,
             clocked,
             reads,
             drives,
             resets_whole,
-            clocks.case_analysis_ties(
-                case_refs,
-                lambda: _SqlHierarchy(conn),
-                names.name,
-                tops,
-                matched,
-                case_ambiguous,
-                narrow=objects.tied,
-            ),
+            ties.Ties(tied, (n for n, by in namings.items() if scope.pin(n, by)), scope),
             facts,
             defer=True,
         )
@@ -2644,20 +2667,18 @@ def _cdc_suspects(
             bits = BitReach(views.bit_facts, index, view, facts)
         reach[:] = [bits]
         raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id, bits)
+        unheld = ties.not_held(namings, index.static_nets, matched)
         return shared_cells.Analysis(
-            raw, index, safe, objects, half_ids, matched, case_ambiguous, bits
+            raw, index, safe, objects, half_ids, matched, case_ambiguous, bits, unheld
         )
 
     # The modules whose instances the verdicts have to tell apart (#656).
     settled = shared_cells.settle(
         view,
-        lambda cells: views.clock_view(inactive, taken, cells),
+        lambda cells: views.clock_view(inactive, taken, [*scope.modules, *cells]),
         analyse,
-        clocks.bit_bindings(taken.bindings(views.bindings), view.bits),
-        [
-            *taken.bindings(views.selects),
-            *clocks.expression_operands(taken.expressions(views.expressions)),
-        ],
+        bindings,
+        linked,
         facts,
         lambda: _SqlHierarchy(conn),
         apart,
@@ -2881,6 +2902,7 @@ def _cdc_suspects(
             tops,
             generated_miss,
         ),
+        unheld=found.unheld,
     )
     clocks.note_array_steps(index.unmatched, lambda: _sql_instance_arrays(conn))  # #427
     clocks.note_low_objects(
