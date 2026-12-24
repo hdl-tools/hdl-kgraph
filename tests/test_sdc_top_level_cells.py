@@ -293,10 +293,15 @@ def test_update_leaves_other_older_databases_alone(tmp_path: Path, fixtures_dir:
     assert run_update(tmp_path).up_to_date
 
 
-def test_a_module_that_another_top_uses_under_another_name(tmp_path: Path) -> None:
+@pytest.mark.parametrize("limit", [4096, 1])
+def test_a_module_that_another_top_uses_under_another_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
     """``p`` is a leaf in the unused ``spare``, a deeper one in ``top.w`` and no
-    name of ``top.v``. All are one analysis of leaf, so the crossing is not
-    waived for ``spare``'s sake: it stays listed, and that is said."""
+    name of ``top.v``. The crossing in ``spare`` is waived, the others are not
+    (#584). Past the limit all are one analysis of leaf, so none is waived for
+    ``spare``'s sake, and that is said."""
+    monkeypatch.setattr(clocks, "MAX_CONTEXTS", limit)
     ports = "(input logic ca, cb, d, output logic q);\n"
     bind = "(.ca(ca), .cb(cb), .d(d), .q(q));\n"
     (tmp_path / "d.sv").write_text(
@@ -313,6 +318,11 @@ def test_a_module_that_another_top_uses_under_another_name(tmp_path: Path) -> No
     )
     warnings = [w for w in run_build(tmp_path).warnings if "set_false_path" in w]
     payload = _payload(tmp_path)
+    if limit > 1:
+        assert [e["instances"] for e in payload["cdc_suppressed"]] == [["spare.p"]]
+        assert [e["instances"] for e in payload["cdc_suspects"]] == [["top.v", "wrap.p"]]
+        assert ("unmatched_names" in payload, warnings) == (False, [])
+        return
     assert (len(payload["cdc_suspects"]), payload.get("cdc_suppressed", [])) == (1, [])
     assert [u["source"] for u in payload["unmatched_names"]] == ["sdc_undecided_false_path"]
     assert len(warnings) == 1

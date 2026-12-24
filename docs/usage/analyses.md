@@ -581,8 +581,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - when `[build].top` is itself instantiated in the build and the unit around it
     has a `p` too, the name is the one of `[build].top`. When `[build].top` names
     both units, it is neither's, and the warning lists the units (`top_units`);
-  - a module analysed once for a `p` of one such unit and for an instance of
-    another name in another unit is undecided: its crossings stay listed;
+  - a module that a `p` of one such unit and an instance of another name in
+    another unit share is [analysed apart](#sdc-tops-apart): only the crossings
+    into `p` are waived (#584; past the expansion limit, none);
   - `current_instance` and XDC's `SCOPED_TO_REF` are not read: a file scoped to a
     block is read like one for the top level.
 
@@ -1248,8 +1249,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `p0/u0` with `npair` instantiated twice expands `npair`), and it is
   listed in `instance_contexts`. Nothing is expanded for an object with no
   path, one that names no instance, one that names every instance (a glob
-  such as `u*/clk_out0`), or one whose other instances are only under
-  other tops (testbenches). The decision is made at analysis time from the
+  such as `u*/clk_out0`), or a clock object whose other instances are only
+  under other tops (testbenches); for a false path those
+  [count](#sdc-tops-apart). The decision is made at analysis time from the
   stored graph and the SDC, by both builders. Even when #180 already expands
   the target module under a different parent (so the module keeps a real
   copy for its other parents), a register, pin or net path into an
@@ -1262,14 +1264,41 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   analysis of `dst` makes `x` and `y` one net, so `-through [get_nets x]`,
   `-from [get_cells x_q_reg]` or `-from [get_cells s1]` (the instance
   driving `x`) used to waive the crossing into `v` as well. Every module
-  whose ports merge the named net with another net of the same elaboration
+  whose ports merge the named net with another net
   is now analysed per instance path: nets, pins, registers, black-box pins
-  and the outputs of `-from` / `-through` instances count. `get_ports`
-  objects do not (splitting for the reset and scan ports of a SoC costs many
-  modules), nor does a plain name of the shared module's own net
-  (`[get_nets d]`), which names it in every instance. Past the #180 budget
+  and the outputs of `-from` / `-through` instances count. A name of the
+  shared module's own net (`[get_nets -hierarchical d]`) does not, as it
+  names the net in every instance. Past the #180 budget
   the false path is undecided: both crossings stay listed, with a
-  `sdc_undecided_false_path` entry. Since #296:
+  `sdc_undecided_false_path` entry. <a id="sdc-port-copies"></a>A `get_ports`
+  object counts, too (#583): `-to [get_ports x_o]` on an output `x_o` of the
+  top level, or `-from [get_ports x_i]` in a testbench around the chip, waived
+  the crossing of every net that a module merges with the port's. As
+  the reset and scan ports of a SoC go into many modules, one is only split
+  for a port when a crossing may run through what it merges the port's net
+  with: something drives and something reads those nets, not all on one known
+  clock (nor, for resets, one reset). Otherwise no crossing of another port can
+  be waived, and none is split. A module analysed per instance for this
+  reason follows the rule for sub-module ports [below](#sdc-objects): a
+  `get_ports` name that is also the name of one of its ports no longer
+  reaches that one.
+
+  <a id="sdc-tops-apart"></a>**The other instance may be under another top (#584).**
+  Two units that nothing instantiates (a chip and the testbench of one of its
+  blocks, two testbenches) are two designs, and their clocks never meet, so #180
+  analyses a module they share once for both. A false path is not a clock: with
+  `dst u (.d(x_q))` in `top1` and `dst v (.d(y_q))` in `top2`, `-through [get_nets
+  x_q]`, `-to [get_cells u]`, `-to [get_pins u/d]` or `-to [get_ports x_o]` waived the
+  crossing of `top2` as well. `dst` is now analysed per instance path for such an
+  object, too, and only `top1`'s crossing is waived. For a `get_cells`
+  instance this includes the modules below it that another top uses. A name or
+  path that both tops have (`x_q` in each, `u` in each) still names each top's own,
+  and `[build].top` changes nothing here: a unit nothing instantiates is a design
+  of its own beside the configured one. Past the #180 budget nothing is waived,
+  with a warning. A `create_clock` or a `set_case_analysis` on such a net still acts on
+  the one analysis of both.
+
+  Since #296:
   - an object under an SDC guard that fails (#283) is not read, so it
     expands nothing either: the payload is the one without it, plus the
     `sdc_guard` entry;
@@ -2071,7 +2100,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   top-level port and also other modules' ports still applies to all of
   them; since #294 a `set_false_path` object whose sub-module matches
   alone waive some crossing (no top-level match of that object, and no
-  other SDC declaration, waives it) is a `sdc_port_waiver` entry, in the
+  other SDC declaration, waives it; with several launching registers, at least
+  one of them only that way, #585) is a `sdc_port_waiver` entry, in the
   order of the [source table](#sdcxdc-support-at-a-glance), with `file` / `line`, `declared_in` (the sub-modules
   whose ports waive), `command`, `waived` (the signals, first 5;
   `waived_signal_count` past that) and `waived_count` (the crossings),

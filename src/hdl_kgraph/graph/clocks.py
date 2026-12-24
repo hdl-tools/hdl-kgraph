@@ -1243,8 +1243,12 @@ class InstanceContexts:
 
     def pairs(self, bindings: Iterable[Binding]) -> list[tuple[str, str]]:
         """The alias pairs with every expanded binding re-keyed by instance path."""
-        out: list[tuple[str, str]] = []
-        for inst, formal, actual, _conf in bindings:
+        return [(formal, actual) for _inst, formal, actual, _conf in self.bindings(bindings)]
+
+    def bindings(self, bindings: Iterable[Binding]) -> list[Binding]:
+        """*bindings* re-keyed as in :meth:`pairs`, each with its instance."""
+        out: list[Binding] = []
+        for inst, formal, actual, conf in bindings:
             parent = self.owner.get(inst)
             child = self.owner.get(formal)
             parent_paths: list[InstancePath | None] = []
@@ -1256,13 +1260,14 @@ class InstanceContexts:
             for pp in parent_paths:
                 a = actual if pp is None or parent is None else self._local(actual, parent, pp)
                 if child is None:
-                    out.append((formal, a))
+                    out.append((inst, formal, a, conf))
                 elif pp is not None:
-                    out.extend((ctx_id(formal, (*pp, step)), a) for step in steps)
+                    out.extend((inst, ctx_id(formal, (*pp, step)), a, conf) for step in steps)
                 elif starts := [s for s in steps if (s,) in self.paths.get(child, ())]:
-                    out.extend((ctx_id(formal, (step,)), a) for step in starts)
+                    out.extend((inst, ctx_id(formal, (step,)), a, conf) for step in starts)
                 else:
-                    out.append((formal, a))  # an outside instance of a non-root: the real node
+                    # an outside instance of a non-root: the real node
+                    out.append((inst, formal, a, conf))
         return out
 
     def copy_pairs(self, copies: Iterable[Copy]) -> list[tuple[str, str]]:
@@ -1621,6 +1626,136 @@ class SdcPaths:
     #: every instance of the unit declaring it. Read by
     #: :func:`merging_formals`.
     merging: tuple[tuple[str, bool], ...] = ()
+    #: ``(PORT id, idle)`` of the ports the ``set_false_path`` ``get_ports``
+    #: objects name (#583, :func:`port_merges`), each in every instance of its
+    #: unit. *idle* for one that names nothing at the top level. Read by
+    #: :func:`port_merging_formals`.
+    ports: tuple[tuple[str, bool], ...] = ()
+    #: Those of *objects* and *chains* that are a ``set_false_path``'s (#584).
+    #: An instance that one does not name keeps its crossings, under another
+    #: top-level unit too. (A clock or tie on it would only be one more.)
+    waiving: frozenset[tuple[str, str, str | tuple[str, ...]]] = frozenset()
+
+
+#: Marks the actual of a select or expression binding (#224, #520) among the
+#: whole-net ones (:func:`with_links`): never a node id.
+_LINK_MARK = "\x1c"
+
+
+def expression_operands(expressions: Iterable[PortExpression]) -> list[SelectBinding]:
+    """The nets of *expressions* (``.d(a ^ b)``, #520), each as a directed link
+    to or from its formal port, as a select binding is (#583)."""
+    return [
+        (e.inst, e.formal, net, conf, e.outward)
+        for e in expressions
+        for net, conf in (*e.nets, *e.index)
+    ]
+
+
+def with_links(bindings: list[Binding], links: Iterable[SelectBinding]) -> list[Binding]:
+    """*bindings* and the *links* (``.d(bus[0])``, ``.d(~x)``), those of one
+    port of one instance with an actual of their own: they carry another net to
+    the formal than a whole-net binding of another instance does, though they
+    alias neither (#583). Without such a binding the formal is no other net, and
+    they are left out."""
+    whole = {formal for _inst, formal, _actual, _conf in bindings}
+    return [
+        *bindings,
+        *sorted(
+            {
+                (inst, formal, f"{_LINK_MARK}{inst}{_LINK_MARK}{formal}", 1.0)
+                for inst, formal, _net, _conf, _outward in links
+                if formal in whole
+            }
+        ),
+    ]
+
+
+class _NamedNets:
+    """What a net really is in the elaborated design, in spite of the formal
+    ports that merge the nets of several instances (#583). *bindings* include
+    the linked ones (:func:`with_links`), *copies* are the whole-net assigns
+    followed on clock paths (#198)."""
+
+    def __init__(self, bindings: Iterable[Binding], copies: Iterable[tuple[str, str]]) -> None:
+        self._actuals: dict[str, set[str]] = defaultdict(set)
+        #: formal -> its ``(instance, actual)`` bindings.
+        self._bound: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for inst, formal, actual, _conf in bindings:
+            self._actuals[formal].add(actual)
+            self._bound[formal].append((inst, actual))
+        self._classes = _corroborated(self._actuals, copies)
+        #: class -> the formals in it that are bound to several nets.
+        self._shared: dict[str, list[str]] = defaultdict(list)
+        for formal, actuals in self._actuals.items():
+            if len(actuals) > 1:
+                self._shared[self._classes.find(formal)].append(formal)
+        self._found: dict[str, frozenset[str]] = {}
+
+    def find(self, net: str) -> str:
+        """The class of *net*: the nets joined to it in every instance."""
+        return self._classes.find(net)
+
+    def of(self, net: str) -> frozenset[str]:
+        """The classes a name of *net* reaches in every instance of its unit:
+        its own and, up through the instances of the units a formal in one of
+        them belongs to, those of the nets bound there. Memoised."""
+        start = self.find(net)
+        if start not in self._found:
+            seen = {start}
+            todo = [start]
+            while todo:
+                for formal in self._shared.get(todo.pop(), ()):
+                    fresh = {self.find(a) for a in self._actuals[formal]} - seen
+                    seen |= fresh
+                    todo.extend(sorted(fresh))
+            self._found[start] = frozenset(seen)
+        return self._found[start]
+
+    def others(self, formal: str, net: str) -> bool:
+        """Whether the formal port *formal* joins *net* with a net that a name
+        of *net* does not reach."""
+        mine = self.of(net)
+        return any(self.find(actual) not in mine for actual in self._actuals.get(formal, ()))
+
+    def merges(self, formals: Iterable[str], net: str, uses: NetUses) -> set[str]:
+        """Those of *formals* that join *net* with nets a crossing may run
+        through and that a name of *net* does not reach (#583). Without the
+        nets it does reach, *formals* join the others in groups; one matters
+        when *uses* (by class) has something driving it and something reading
+        it, not all of one known domain."""
+        mine = self.of(net)
+        groups = _UnionFind()
+        bounds: list[str] = []
+        formals = [formal for formal in formals if self.find(formal) not in mine]
+        joined = {f: {self.find(actual) for actual in self._actuals.get(f, ())} for f in formals}
+        for formal, nets in joined.items():
+            for other in nets - mine:
+                groups.union(self.find(formal), other)
+        # The formals the net goes down to, in a module in a module, too.
+        down, grown = set(mine), True
+        while grown:
+            grown = False
+            for formal in formals:
+                if formal not in bounds and joined[formal] & down:
+                    bounds.append(formal)
+                    down.add(self.find(formal))
+                    grown = True
+        if not bounds:
+            return set()
+        by_group: list[dict[str, set[str]]] = []
+        for use in uses:
+            by_group.append(defaultdict(set))
+            for cls, domains in use.items():
+                if cls not in mine:
+                    by_group[-1][groups.find(cls)] |= domains
+        driven, read = by_group
+
+        def crossed(group: str) -> bool:
+            domains = driven.get(group, set()) | read.get(group, set())
+            return group in driven and group in read and (len(domains) > 1 or "" in domains)
+
+        return {f for f in bounds if crossed(groups.find(self.find(f)))}
 
 
 def merging_formals(
@@ -1629,6 +1764,7 @@ def merging_formals(
     uf: _UnionFind,
     hierarchy: Callable[[], Hierarchy],
     copies: Iterable[tuple[str, str]] = (),
+    used: Callable[[], NetUses] = lambda: ({}, {}),
 ) -> dict[str, list[str]]:
     """The formal ports that merge a net a ``set_false_path`` object names
     with another instance's (#516), each with the modules declaring it.
@@ -1637,47 +1773,91 @@ def merging_formals(
     through ``dst.d`` (:func:`alias_collapses`, #176, judged here for the
     named nets, not for the clocks), so a false path on ``x``, or from the
     register or instance driving it, reached the crossing on ``y``, too.
-    Analysed per instance path (#180), the two are told apart. Only nets that
-    can coexist in one elaboration count (:func:`coexisting_collapses`), and
-    not a formal of the unit whose net a plain name names: it names that net
-    in every instance. Port objects are left out: a net of the top level is
-    seldom merged by more than its own fan-out, and splitting for them costs
-    many modules (the reset and scan ports of a SoC). Shared by both
-    builders."""
-    if sdc is None or not sdc.merging:
+    Analysed per instance path (#180), the two are told apart. ``u`` and ``v``
+    may be under two top-level units (#584): the clocks of two designs do not
+    meet, but a waiver for one hides a crossing of the other. Not counted is
+    a formal of the unit whose net a plain name names, when all it joins
+    are that net (:meth:`_NamedNets.others`): it names that net in every
+    instance. A port object counts only where it could waive a crossing it
+    does not name (:func:`port_merging_formals`, #583), as a net of the top
+    level often goes into many modules (the reset and scan ports of a SoC).
+    *bindings* include the linked ones (:func:`with_links`); *used* are
+    the nets something drives and reads. Shared by both builders."""
+    if sdc is None or not (sdc.merging or sdc.ports):
         return {}
     named: dict[str, set[tuple[str, bool]]] = defaultdict(set)
     for net, plain in sdc.merging:
         named[uf.find(net)].add((net, plain))
+    ports: dict[str, list[tuple[str, bool]]] = defaultdict(list)
+    for port in sdc.ports:
+        ports[uf.find(port[0])].append(port)
+    copies = list(copies)
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
-    sites = alias_collapses(pairs, uf, named, copies)
+    sites = alias_collapses(pairs, uf, {*named, *ports}, copies)
     if not sites:
         return {}
+    nets = _NamedNets(bindings, copies)
     h = hierarchy()
-    sites = coexisting_collapses(sites, bindings, h, copies)
-    formals = sorted({site.formal_id for found in sites.values() for site in found})
-    declarers = h.declarers(formals)
+    found = port_merging_formals(ports, sites, nets, uf, h, used)
+    sites = {root: sites[root] for root in sites if root in named}
+    formals = {site.formal_id for joined in sites.values() for site in joined}
+    declarers = h.declarers(sorted(formals | found))
     tops = _Tops(h)
-    out: dict[str, list[str]] = {}
-    for root, found in sorted(sites.items()):
-        units = {tops.unit_of_instance(net) if plain else "" for net, plain in named[root]}
-        for site in found:
+    for root, joined in sites.items():
+        units = [(net, tops.unit_of_instance(net) if plain else "") for net, plain in named[root]]
+        for site in joined:
             modules = declarers.get(site.formal_id, [])
-            if any(unit not in modules for unit in units):
-                out[site.formal_id] = modules
+            if any(unit not in modules or nets.others(site.formal_id, net) for net, unit in units):
+                found.add(site.formal_id)
+    return {formal: declarers.get(formal, []) for formal in sorted(found)}
+
+
+def port_merging_formals(
+    ports: Mapping[str, Iterable[tuple[str, bool]]],
+    sites: Mapping[str, list[AliasCollapse]],
+    nets: _NamedNets,
+    uf: _UnionFind,
+    hierarchy: Hierarchy,
+    used: Callable[[], NetUses],
+) -> set[str]:
+    """The formal ports of *sites* at which the *ports* of ``get_ports``
+    objects (:attr:`SdcPaths.ports`), by alias-root, are merged with another
+    net, where that matters (#583): a crossing may run
+    through the nets of the root that the port is not
+    (:meth:`_NamedNets.merges`). Otherwise all the object waives there are
+    paths of the port itself, and no module is split for it. Nor is one for a
+    top-level port that names nothing."""
+    wanted = {root: sorted(found) for root, found in ports.items() if root in sites}
+    if not wanted:
+        return set()
+    units = _Tops(hierarchy)
+    by_root: dict[str, NetUses] = {root: ({}, {}) for root in wanted}
+    for i, use in enumerate(used()):
+        for net, domains in use.items():
+            root = uf.find(net)
+            if root in wanted:
+                by_root[root][i].setdefault(nets.find(net), set()).update(domains)
+    out: set[str] = set()
+    for root, found in wanted.items():
+        formals = [site.formal_id for site in sites[root]]
+        for port, idle in found:
+            unit = units.unit_of_instance(port)
+            if idle and not hierarchy.instances_of([unit]).get(unit):
+                continue
+            out |= nets.merges(formals, port, by_root[root])
     return out
 
 
 def still_merged(
-    formals: Iterable[str], pairs: Iterable[tuple[str, str]], uf: _UnionFind
+    formals: Iterable[str], bindings: Iterable[Binding], uf: _UnionFind
 ) -> frozenset[str]:
     """Those of *formals* (:func:`merging_formals`) that still join several
-    nets of the alias *pairs*: their module could not be analysed per
+    nets by the *bindings*: their module could not be analysed per
     instance (:data:`MAX_CONTEXTS`). A false path on their net is undecided."""
     wanted = set(formals)
     if not wanted:
         return frozenset()
-    pairs = list(pairs)
+    pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
     sites = alias_collapses(pairs, uf, {uf.find(formal) for formal in wanted})
     return frozenset(s.formal_id for found in sites.values() for s in found) & wanted
 
@@ -1690,7 +1870,8 @@ def sdc_expansion_roots(
     An SDC clock or false-path object naming a net of a module by an
     instance path (``get_pins u0/u_mmcm/CLKOUT0``, ``get_nets u0/clk_out0``)
     can only be applied to the copy of the net it names. A module analysed
-    once for several instances in one elaboration, some named by the path
+    once for several instances in one elaboration (for a false path in any,
+    :attr:`SdcPaths.waiving`, #584), some named by the path
     and some not, has no such copy (:class:`SdcObjects` applies nothing):
     expand it per instance path, reusing the #180 machinery, so each
     instance gets its own copy and its own constraint. When *target* is
@@ -1707,13 +1888,16 @@ def sdc_expansion_roots(
         if not path:
             continue
         found: set[str] = set()
+        apart = (target, query, pattern) in sdc.waiving
         if query == INSTANCE_QUERY:
             # An instance object (#329) names the instances of the modules it
             # instantiates: those are told apart.
             for unit in hierarchy.targets([target]).get(target, []):
-                found |= chains.expansion_roots(target, path, unit)
+                found |= chains.expansion_roots(target, path, unit, apart=apart)
+                if apart and chains.used_elsewhere(path, unit):
+                    found.add(unit)
         else:
-            found |= chains.expansion_roots(target, path)
+            found |= chains.expansion_roots(target, path, apart=apart)
         if ctx is not None and target in ctx.owner:
             found = {r for r in found if r not in ctx.paths or r in ctx.real}
         roots |= found
@@ -1722,11 +1906,14 @@ def sdc_expansion_roots(
     # instance of the same names: tell those apart too.
     for target, query, ids in sorted(set(sdc.chains)):
         found = set()
+        apart = (target, query, ids) in sdc.waiving
         if query == INSTANCE_QUERY:
             for unit in hierarchy.targets([target]).get(target, []):
-                found |= chains.expansion_roots(target, list(ids), unit, by_id=True)
+                found |= chains.expansion_roots(target, list(ids), unit, by_id=True, apart=apart)
+                if apart and chains.used_elsewhere(list(ids), unit, by_id=True):
+                    found.add(unit)
         else:
-            found |= chains.expansion_roots(target, list(ids), by_id=True)
+            found |= chains.expansion_roots(target, list(ids), by_id=True, apart=apart)
         if ctx is not None and target in ctx.owner:
             found = {r for r in found if r not in ctx.paths or r in ctx.real}
         roots |= found
@@ -1803,6 +1990,43 @@ def element_splits(sdc: SdcPaths | None) -> dict[str, list[str]]:
     return out
 
 
+#: The nets driven and the nets read (:func:`net_uses`), each with the domains
+#: of the processes that do, ``""`` for one that is not known.
+NetUses = tuple[dict[str, set[str]], dict[str, set[str]]]
+
+
+def net_uses(
+    drives: Iterable[tuple[str, str, float]],
+    reads: Iterable[tuple[str, str, float]],
+    links: Iterable[SelectBinding],
+    clocked: Iterable[tuple[str, str]],
+    uf: _UnionFind,
+    unsure: Container[str],
+) -> NetUses:
+    """The nets some process drives (*drives*) and reads (*reads*, a reset
+    too), one of *links* (a select, #224, or an operand of an expression, #520)
+    reading one of its two nets and driving the other. The domain of a process
+    is the alias-roots of its *clocked* targets (its clock; its clock and
+    resets in the RDC view), not known for a
+    combinational one, or when one of them is in *unsure* (a root that merges
+    several clocks)."""
+    targets: dict[str, set[str]] = defaultdict(set)
+    for proc, net in clocked:
+        targets[proc].add(uf.find(net))
+    domain = {
+        proc: "" if any(root in unsure for root in roots) else " ".join(sorted(roots))
+        for proc, roots in targets.items()
+    }
+    out: NetUses = ({}, {})
+    for use, edges in zip(out, (drives, reads), strict=True):
+        for proc, net, _conf in edges:
+            use.setdefault(net, set()).add(domain.get(proc, ""))
+    for _inst, formal, actual, _conf, outward in links:
+        for use, net in zip(out, (actual, formal) if outward else (formal, actual), strict=True):
+            use.setdefault(net, set()).add("")
+    return out
+
+
 def alias_view(
     bindings: list[Binding],
     clocked: Iterable[tuple[str, str]],
@@ -1814,6 +2038,7 @@ def alias_view(
     sdc: SdcPaths | None = None,
     expressions: Iterable[PortExpression] = (),
     clock_edges: Iterable[tuple[str, str]] | None = None,
+    reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
 ) -> AliasView:
     """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
 
@@ -1840,6 +2065,9 @@ def alias_view(
     of *clock_edges* (*clocked* when not given); they do not alias either. With
     *clock_edges* (the RDC view), the other targets are resets, resolved per
     instance where expressions or selects feed them (:func:`expression_collapses`).
+    *reads* (the PROCESS READS and RESETS edges) is only called when a
+    ``get_ports`` object of *sdc* is on a net a module merges with another
+    (:func:`port_merging_formals`, #583), as is *drives*.
     """
     clocked = list(clocked)
     expressions = list(expressions)
@@ -1854,6 +2082,9 @@ def alias_view(
         [] if clock_edges is None else expressions,
         {dst for _src, dst in clock_edges or ()},
         [] if clock_edges is None else selects,
+        [] if sdc is None else [*selects, *expression_operands(expressions)],
+        drives,
+        reads,
     )
     gate_sources(view, gates, drives)
     if selects:
@@ -1877,6 +2108,9 @@ def _resolve_aliases(
     expressions: Sequence[PortExpression] = (),
     clock_nets: Container[str] = (),
     selects: Iterable[SelectBinding] = (),
+    links: Sequence[SelectBinding] = (),
+    drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
+    reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
 ) -> AliasView:
     clocked = list(clocked)
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
@@ -1892,6 +2126,7 @@ def _resolve_aliases(
     local = [((lhs, rhs), conf) for _p, lhs, rhs, conf in copies]
     taken = clock_copies(uf, [pair for pair, _c in local], (d for _s, d in clocked))
     collapses = alias_collapses(pairs, uf, {uf.find(dst) for _src, dst in clocked}, taken)
+    merged_clocks = frozenset(collapses)
     ctx: InstanceContexts | None = None
     if collapses:
         h = hierarchy_once()
@@ -1899,7 +2134,15 @@ def _resolve_aliases(
         collapses = coexisting_collapses(collapses, bindings, h, taken)
         if collapses:
             ctx = instance_contexts(collapses, bindings, h)
-    merging = merging_formals(sdc, bindings, uf, hierarchy_once, taken)  # #516
+    every = with_links(bindings, links) if sdc is not None else bindings
+    merging = merging_formals(  # #516
+        sdc,
+        every,
+        uf,
+        hierarchy_once,
+        taken,
+        lambda: net_uses(drives(), reads(), links, clocked, uf, merged_clocks),
+    )
     shared = expression_collapses(
         expressions, selects, pairs, uf, {uf.find(d) for _s, d in clocked if d not in clock_nets}
     )
@@ -1923,7 +2166,7 @@ def _resolve_aliases(
             collapses,
             copy_conf=_copy_conf(uf, local, taken),
             target_roots={uf.find(dst) for _src, dst in clocked},
-            merged=still_merged(merging, pairs, uf),
+            merged=still_merged(merging, every, uf),
         )
     harmful = {site.formal_id for sites in collapses.values() for site in sites}
     pairs = ctx.pairs(bindings)
@@ -1943,7 +2186,7 @@ def _resolve_aliases(
         ctx,
         _copy_conf(uf, local, taken),
         roots,
-        merged=still_merged(merging, pairs, uf),
+        merged=still_merged(merging, ctx.bindings(every) if merging else (), uf),
     )
 
 
@@ -2090,6 +2333,11 @@ def clock_view(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> Alias
         select_bindings(g),
         graph_sdc_paths(g, inactive),
         expression_bindings(g),
+        reads=lambda: [
+            (u, v, d["confidence"])
+            for u, v, d in _edges(g, EdgeKind.READS, EdgeKind.RESETS)
+            if g.nodes[u]["kind"] is NodeKind.PROCESS
+        ],
     )
 
 
@@ -3210,6 +3458,16 @@ def box_sdc_paths(
     return objects, elements, chains
 
 
+def waiving_boxes(
+    rows: Iterable[tuple[str, str, BlackBoxNet]], attrs_of: Callable[[str], Mapping[str, Any]]
+) -> list[tuple[str, str, str | tuple[str, ...]]]:
+    """The :attr:`SdcPaths.waiving` entries of the black-box pins *rows* of the
+    timing constraints with *attrs_of*. Shared by both builders."""
+    paths = [row for row in rows if attrs_of(row[0]).get("set_type") == "false_path"]
+    objects, _elements, chains = box_sdc_paths(paths)
+    return [*objects, *chains]
+
+
 #: Cap on the instance chains :class:`SdcObjects` enumerates for one SDC
 #: object (#262); past it the object names nothing (suppresses nothing).
 MAX_SDC_CHAINS = 4096
@@ -3274,6 +3532,7 @@ class _SdcChains:
         self._scoped: dict[str, bool] = {}
         self._arrayed: dict[str, bool] = {}
         self._vhdl: dict[str, bool] = {}
+        self._contents: dict[str, tuple[list[str], list[str]]] = {}
 
     def _lookup(self) -> tuple[Hierarchy, _Tops]:
         if not self._cached:
@@ -3367,10 +3626,16 @@ class _SdcChains:
         return tops.of_instance(chain[0]) if chain else tops.of_unit(unit)
 
     def _split(
-        self, chains: list[InstancePath], path: list[str], unit: str, by_id: bool = False
+        self,
+        chains: list[InstancePath],
+        path: list[str],
+        unit: str,
+        by_id: bool = False,
+        apart: bool = False,
     ) -> bool:
         """Some of *chains* match *path* and some do not, in one elaboration
-        (*path* the instance ids a chain ends with when *by_id*, #394)."""
+        or, with *apart*, in any two (#584; *path* the instance ids a chain
+        ends with when *by_id*, #394)."""
         hit: frozenset[str] = frozenset()
         miss: frozenset[str] = frozenset()
         for insts in chains:
@@ -3378,10 +3643,15 @@ class _SdcChains:
                 hit |= self._tops_of(insts, unit)
             else:
                 miss |= self._tops_of(insts, unit)
-        return bool(hit & miss)
+        return bool(hit and miss if apart else hit & miss)
 
     def expansion_roots(
-        self, target: str, path: list[str], unit: str = "", by_id: bool = False
+        self,
+        target: str,
+        path: list[str],
+        unit: str = "",
+        by_id: bool = False,
+        apart: bool = False,
     ) -> set[str]:
         """The modules to analyse per instance path so that the copies of
         the unexpanded net *target* tell the instances *path* names from
@@ -3396,13 +3666,14 @@ class _SdcChains:
         longer split (the chain's first instance at worst), so a module
         instantiated twice under a unique parent is expanded alone. With
         *by_id*, *path* is the instance ids a chain ends with (#394), not
-        their names.
+        their names. With *apart* (a false path's object, #584) the other
+        instances may be under other top-level units, too.
         """
         h, tops = self._lookup()
         unit = unit or tops.unit_of_instance(target)
         outside: list[InstancePath] = [(inst,) for inst in h.instances_of([unit]).get(unit, [])]
         chains = self._chains(outside, path) if outside else None
-        if not chains or not self._split(chains, path, unit, by_id):
+        if not chains or not self._split(chains, path, unit, by_id, apart):
             return set()
         starts: set[str] = set()
         for insts in chains:
@@ -3410,11 +3681,60 @@ class _SdcChains:
                 continue
             for j in range(len(insts) - 1, -1, -1):
                 above = self._chains([insts[j:]], path)
-                if above is not None and not self._split(above, path, unit, by_id):
+                if above is not None and not self._split(above, path, unit, by_id, apart):
                     starts.add(insts[j])
                     break
         targets = h.targets(sorted(starts))
         return {module for inst in starts for module in targets.get(inst, [])}
+
+    def _unit_contents(self, unit: str) -> tuple[list[str], list[str]]:
+        """The processes and instances *unit* (with its architectures)
+        declares, through its generate blocks; memoised."""
+        if unit not in self._contents:
+            h, _tops = self._lookup()
+            scopes = [unit, *h.implementers([unit]).get(unit, [])]
+            visited = set(scopes)
+            procs: list[str] = []
+            insts: list[str] = []
+            level = scopes
+            while level:
+                kids = h.children(sorted(level))
+                fresh = sorted({k for scope in level for k in kids.get(scope, [])} - visited)
+                visited.update(fresh)
+                kinds = h.kinds(fresh)
+                level = []
+                for kid in fresh:
+                    kind = kinds.get(kid)
+                    if kind == NodeKind.PROCESS.value:
+                        procs.append(kid)
+                    elif kind == NodeKind.INSTANCE.value:
+                        insts.append(kid)
+                    elif kind not in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
+                        level.append(kid)  # a generate block, ...
+            self._contents[unit] = (procs, insts)
+        return self._contents[unit]
+
+    def used_elsewhere(self, path: list[str], unit: str, by_id: bool = False) -> bool:
+        """Whether a module under the instances of *unit* that *path* names (as
+        in :meth:`expansion_roots`) is also one of a top-level unit that has
+        none of those: analysed once, its crossings there would be those the
+        path names (#584)."""
+        h, tops = self._lookup()
+        chains = self._chains([(inst,) for inst in h.instances_of([unit]).get(unit, [])], path)
+        named = [c for c in chains or () if self._ends(c, path, by_id)]
+        if not named:
+            return False
+        held = frozenset().union(*(self._tops_of(chain, unit) for chain in named))
+        seen, todo = {unit}, [unit]
+        while todo:
+            _procs, insts = self._unit_contents(todo.pop())
+            for found in h.targets(insts).values():
+                fresh = [below for below in found if below not in seen]
+                if any(tops.of_unit(below) - held for below in fresh):
+                    return True
+                seen.update(fresh)
+                todo.extend(fresh)
+        return False
 
 
 #: A ``set_false_path`` instance object (#329, #343): ``(instance id, via,
@@ -3608,7 +3928,8 @@ class SdcObjects(_SdcChains):
 
     * a kept copy that also stands for an instance the path does not name
       in the same elaboration (:class:`_Tops`; a module analysed once for
-      two instances, ``u0`` named, ``u1`` not) is dropped. Since #279 the
+      two instances, ``u0`` named, ``u1`` not) is dropped, for a false path
+      (not *strict*) also in another elaboration (#584). Since #279 the
       clock and RDC views expand such a module for the object
       (:func:`sdc_expansion_roots`), so this is left for an expansion over
       the #180 budget;
@@ -3646,10 +3967,7 @@ class SdcObjects(_SdcChains):
         #: :meth:`_object_places` by object, then by module.
         self._places: dict[tuple[str, str], dict[str, dict[_Spelling, frozenset[str]]]] = {}
         self._spelt: dict[tuple[str, ...], _Spelling] = {}  # by chain
-        self._contents: dict[str, tuple[list[str], list[str]]] = {}
-        self._processes: dict[
-            tuple[frozenset[CellObject], bool], tuple[frozenset[str], frozenset[str]]
-        ] = {}
+        self._processes: dict[frozenset[CellObject], tuple[frozenset[str], frozenset[str]]] = {}
         #: The view's select links by the module copies (an instance path, or
         #: the unit of a module analysed once) of their two nets, and one net
         #: of each copy; read once (:meth:`_links_inside`).
@@ -3659,26 +3977,25 @@ class SdcObjects(_SdcChains):
         self._place_net: dict[str | InstancePath, str] = {}
 
     def processes(
-        self, instances: Iterable[str | CellObject], strict: bool = False
+        self, instances: Iterable[str | CellObject]
     ) -> tuple[frozenset[str], frozenset[str]]:
         """The processes under the INSTANCE nodes *instances* (#329), as the
         analyses name them (a per-instance copy where the module is
         expanded, #180): ``(under, maybe)``. A process declared in the
         modules they instantiate, transitively, is *under* them when every
-        instance chain it stands for in an elaboration passes through one of
-        them; *maybe* when only some do (a module analysed once for an
-        instance named and one not, past the #279 expansion), or the chains
+        instance chain it stands for passes through one of them; *maybe* when
+        only some do (a module analysed once for an instance named and one
+        not, past the #279 expansion; the other may be under another top-level
+        unit, #521, #584), or the chains
         are past :data:`MAX_SDC_CHAINS`. An instance named by a path
         (:data:`CellObject`, #343) is passed only on the chains that reach
         it through its ``via`` instances; one named as an element of an
         array or loop is passed only through that element's step where the
         analysis splits it (#349, :meth:`decided`), and makes its processes
-        *maybe* at best where it does not. With *strict* (#521) a chain
-        under another top-level unit that passes through none of them makes
-        a process *maybe*, too. Memoised; shared by both builders."""
+        *maybe* at best where it does not. Memoised; shared by both builders."""
         insts = frozenset(i if isinstance(i, tuple) else (i, (), False) for i in instances)
-        if (insts, strict) in self._processes:
-            return self._processes[(insts, strict)]
+        if insts in self._processes:
+            return self._processes[insts]
         h, tops = self._lookup()
         found: set[str] = set()
         seen: set[str] = set()
@@ -3700,51 +4017,24 @@ class SdcObjects(_SdcChains):
             for pid in ctx.copies(proc) if ctx is not None else [proc]:
                 place = ctx_path(pid) or tops.unit_of_instance(pid)
                 if place not in states:
-                    states[place] = self._inside(pid, insts, strict)
+                    states[place] = self._inside(pid, insts)
                 state = states[place]
                 if state == MATCH:
                     under.add(pid)
                 elif state == UNDECIDED:
                     maybe.add(pid)
         out = (frozenset(under), frozenset(maybe))
-        self._processes[(insts, strict)] = out
+        self._processes[insts] = out
         return out
 
-    def _unit_contents(self, unit: str) -> tuple[list[str], list[str]]:
-        """The processes and instances *unit* (with its architectures)
-        declares, through its generate blocks; memoised."""
-        if unit not in self._contents:
-            h, _tops = self._lookup()
-            scopes = [unit, *h.implementers([unit]).get(unit, [])]
-            visited = set(scopes)
-            procs: list[str] = []
-            insts: list[str] = []
-            level = scopes
-            while level:
-                kids = h.children(sorted(level))
-                fresh = sorted({k for scope in level for k in kids.get(scope, [])} - visited)
-                visited.update(fresh)
-                kinds = h.kinds(fresh)
-                level = []
-                for kid in fresh:
-                    kind = kinds.get(kid)
-                    if kind == NodeKind.PROCESS.value:
-                        procs.append(kid)
-                    elif kind == NodeKind.INSTANCE.value:
-                        insts.append(kid)
-                    elif kind not in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
-                        level.append(kid)  # a generate block, ...
-            self._contents[unit] = (procs, insts)
-        return self._contents[unit]
-
-    def _inside(self, pid: str, objs: frozenset[CellObject], strict: bool = False) -> int:
+    def _inside(self, pid: str, objs: frozenset[CellObject]) -> int:
         """Whether the process *pid* is under one of the instance objects
         *objs* (#329): :data:`MATCH` when every chain it stands for passes
-        through one, :data:`UNDECIDED` when, in one elaboration, only some
+        through one, :data:`UNDECIDED` when only some
         do or it is under an element object (#343), :data:`NO_MATCH` when
         none does."""
         exact = [(inst, via) for inst, via, part in objs if not part or self.decided(inst, *via)]
-        state = self._inside_of(pid, exact, strict) if exact else NO_MATCH
+        state = self._inside_of(pid, exact) if exact else NO_MATCH
         part = [
             (step_id(inst), tuple(map(step_id, via)))
             for inst, via, part in objs
@@ -3763,9 +4053,7 @@ class SdcObjects(_SdcChains):
         ctx = self._view.contexts
         return bool(keyed) and ctx is not None and all(map(ctx.has_element, keyed))
 
-    def _inside_of(
-        self, pid: str, objs: list[tuple[str, tuple[str, ...]]], strict: bool = False
-    ) -> int:
+    def _inside_of(self, pid: str, objs: list[tuple[str, tuple[str, ...]]]) -> int:
         """:meth:`_inside` for ``(instance, via)`` objects, as one set."""
         h, tops = self._lookup()
         ctx = self._view.contexts
@@ -3790,16 +4078,10 @@ class SdcObjects(_SdcChains):
             self._up(start, MAX_CONTEXT_DEPTH, chains)
             if len(chains) > MAX_SDC_CHAINS:
                 return UNDECIDED
-        hit: frozenset[str] = frozenset()
-        miss: frozenset[str] = frozenset()
-        for insts_up in chains:
-            if passes(insts_up):
-                hit |= tops.of_instance(insts_up[0])
-            else:
-                miss |= tops.of_instance(insts_up[0])
-        if not hit:
+        named = [passes(chain) for chain in chains]
+        if not any(named):
             return NO_MATCH
-        return UNDECIDED if hit & miss or (strict and miss) else MATCH
+        return MATCH if all(named) else UNDECIDED
 
     def roots(
         self,
@@ -3851,7 +4133,7 @@ class SdcObjects(_SdcChains):
                 return []
             via = tuple(map(step_id, via))  # an element not split (#349)
         path = list(via) if via else object_path(query, pattern)
-        kept = self._kept(target, path, bool(via))
+        kept = self._kept(target, path, bool(via), apart=not strict)
         if kept is None:
             return self._copies(target)
         if via:
@@ -4227,17 +4509,19 @@ class SdcObjects(_SdcChains):
         return ctx.copies(target) if ctx is not None and target in ctx.owner else [target]
 
     def _kept(
-        self, target: str, path: list[str], ids: bool = False
+        self, target: str, path: list[str], ids: bool = False, apart: bool = False
     ) -> list[tuple[str, frozenset[str]]] | None:
         """The copies of *target* that *path* names, each with the tops of
         the chains it names; ``None`` for a net with no path and one copy
         (that copy, with no hierarchy lookup). With *ids*, *path* is the
-        instance ids a chain ends with (#350), not their names."""
-        found = self._kept_chains(target, path, ids)
+        instance ids a chain ends with (#350), not their names. With *apart* (a
+        false path's object, #584) a copy that also stands for an instance
+        under another top-level unit that *path* does not name is left out."""
+        found = self._kept_chains(target, path, ids, apart)
         return None if found is None else [(copy, held) for copy, held, _chains in found]
 
     def _kept_chains(
-        self, target: str, path: list[str], ids: bool = False
+        self, target: str, path: list[str], ids: bool = False, apart: bool = False
     ) -> list[tuple[str, frozenset[str], list[InstancePath]]] | None:
         """:meth:`_kept`, each copy with the instance chains *path* names."""
         ctx = self._view.contexts
@@ -4268,7 +4552,7 @@ class SdcObjects(_SdcChains):
                     hit |= self._tops_of(insts, unit)
                 else:
                     miss |= self._tops_of(insts, unit)
-            if hit and not hit & miss:
+            if hit and not (miss if apart else hit & miss):
                 kept.append((copy, hit, by))
         return kept
 
@@ -4420,9 +4704,12 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
     elements: list[ElementSelect] = []
     chains: list[tuple[str, str, tuple[str, ...]]] = []
     merging: set[tuple[str, bool]] = set()  # #516
+    ports: set[tuple[str, bool]] = set()  # #583
+    waiving: list[tuple[str, str, str | tuple[str, ...]]] = []  # #584
     for src, target, data in _edges(g, EdgeKind.CONSTRAINS):
         kind = g.nodes[target]["kind"]
         attrs = data["attrs"]
+        known = len(objects), len(chains)
         if kind is NodeKind.INSTANCE:
             if is_false_path(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
                 elements += select_elements(cell_chain(target, attrs), attrs)  # #349
@@ -4437,6 +4724,7 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
                     chains += cell_id_chain(pattern, path, obj)  # #394
                 if attrs.get("role") != "to":
                     merging |= {(port, False) for port in _graph_output_ports(g, target)}
+                waiving += [*objects[known[0] :], *chains[known[1] :]]
             continue
         if kind not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
@@ -4452,6 +4740,11 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
             chains += id_chain(target, str(attrs.get("query", "")), register_via(attrs))
             if is_false_path(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
                 merging |= merging_net(target, str(attrs.get("query", "")), pattern, attrs)
+                direction = g.nodes[target]["attrs"].get("direction")
+                query = str(attrs.get("query", ""))
+                if port_merges(attrs.get("role"), g.nodes[src]["attrs"], query, direction):
+                    ports.add((target, idle_port(attrs.get("role"), direction)))
+                waiving += [*objects[known[0] :], *chains[known[1] :]]
     black_box = graph_black_box_nets(g)
     # Every black-box constraint object is a false-path endpoint or a
     # net-tying case analysis (:func:`has_black_box_candidate`).
@@ -4478,6 +4771,8 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
         [*elements, *parts],
         [*chains, *ids],
         merging,
+        ports,
+        [*waiving, *waiving_boxes(boxes, lambda n: g.nodes[n]["attrs"])],
     )
 
 
@@ -4500,10 +4795,30 @@ def merging_net(
 ) -> set[tuple[str, bool]]:
     """The :attr:`SdcPaths.merging` entry of the ``set_false_path`` net
     object ``query pattern`` on *target*, its CONSTRAINS edge's *attrs*: none
-    for a ``get_ports`` one. Shared by both builders."""
+    for a ``get_ports`` one (:func:`port_merges`). Shared by both builders."""
     if query == "ports":
         return set()
     return {(target, not object_path(query, pattern) and not register_via(attrs))}
+
+
+def port_merges(role: object, attrs: Mapping[str, Any], query: str, direction: object) -> bool:
+    """Whether the *query* object in *role* of the ``set_false_path`` with
+    *attrs*, matching a port with *direction*, is a ``get_ports`` one that may
+    waive the crossings on its net (:attr:`SdcPaths.ports`, #583). With other
+    options a ``-to`` port covers no flop-to-flop crossing (#324), and one of
+    the wrong direction names nothing (:func:`misdirected_port`, #342). Shared
+    by both builders."""
+    if query != "ports":
+        return False
+    if len(false_path_options(attrs)) < 2:
+        return True
+    return role != "to" and not misdirected_port(str(role), direction)
+
+
+def idle_port(role: object, direction: object) -> bool:
+    """Whether a lone ``get_ports`` object in *role* that matches a top-level
+    port with *direction* names nothing (:data:`PORT_DROPPED`, #347, #348)."""
+    return role in _DROPPED_ROLES and misdirected_port(str(role), direction)
 
 
 def via_elements(attrs: Mapping[str, Any]) -> list[ElementSelect]:
@@ -4548,15 +4863,21 @@ def sdc_paths(
     elements: Iterable[ElementSelect] = (),
     chains: Iterable[tuple[str, str, tuple[str, ...]]] = (),
     merging: Iterable[tuple[str, bool]] = (),
+    ports: Iterable[tuple[str, bool]] = (),
+    waiving: Iterable[tuple[str, str, str | tuple[str, ...]]] = (),
 ) -> SdcPaths | None:
     """The :class:`SdcPaths` of *objects* that have an instance path, of
-    the *elements* named (#349), of the instance id *chains* (#394) and of
-    the *merging* nets (#516), or ``None``."""
+    the *elements* named (#349), of the instance id *chains* (#394), of
+    the *merging* nets (#516) and of the *ports* (#583), or ``None``; *waiving*
+    are those of *objects* and *chains* that are a false path's (#584)."""
     kept = tuple(sorted({obj for obj in objects if object_path(obj[1], obj[2])}))
     named = tuple(sorted(set(elements)))
     by_id = tuple(sorted(set(chains)))
     nets = tuple(sorted(set(merging)))
-    return SdcPaths(kept, name_of, named, by_id, nets) if kept or named or by_id or nets else None
+    plain = tuple(sorted(set(ports)))
+    if not (kept or named or by_id or nets or plain):
+        return None
+    return SdcPaths(kept, name_of, named, by_id, nets, plain, frozenset(waiving))
 
 
 def id_chain(target: str, query: str, via: Iterable[str]) -> list[tuple[str, str, tuple[str, ...]]]:
@@ -7038,8 +7359,8 @@ def _declared_safe_crossings(
                     )
                     via = register_via(data["attrs"])
                     roots = frozenset(objects.roots(tgt, query, pattern, via))
-                    if query != "ports" and objects.merged(roots):
-                        elements.add((role, pattern))  # #516
+                    if state in (PORT_KEPT, PORT_WARNED) and objects.merged(roots):
+                        elements.add((role, pattern))  # #516, #583
                     if state == PORT_WARNED:
                         unit = sub_top_of(top, (tc_id, pattern, tgt))
                         if unit is not None:
@@ -7083,7 +7404,7 @@ def _declared_safe_crossings(
                 drop_port_nets(found, lost),
                 registers,
                 ports,
-                instance_objects(objects, cells, tc_id, inactive),
+                instance_objects(objects, cells),
                 wrong,
                 elements,
                 applied_wrong,
@@ -7094,23 +7415,12 @@ def _declared_safe_crossings(
 
 
 def instance_objects(
-    objects: SdcObjects,
-    cells: Mapping[tuple[str, str], Iterable[CellObject]],
-    tc_id: str,
-    inactive: SdcInactive,
+    objects: SdcObjects, cells: Mapping[tuple[str, str], Iterable[CellObject]]
 ) -> dict[tuple[str, str], tuple[frozenset[str], frozenset[str]]]:
     """The ``(under, maybe)`` processes of each ``(role, pattern)`` instance
     object of a false path, from the :data:`CellObject` in *cells* (#329,
-    #343, :meth:`SdcObjects.processes`). An object of *tc_id* that leaves out
-    an instance of its name (:func:`low_objects`) is read *strict*: it may name
-    one instance under a top-level unit of its own, and none under another that
-    shares the module (#521). Shared by both builders."""
-    return {
-        (role, pattern): objects.processes(
-            insts, strict=(tc_id, role, "cells", pattern) in inactive.low_objects
-        )
-        for (role, pattern), insts in sorted(cells.items())
-    }
+    #343, :meth:`SdcObjects.processes`). Shared by both builders."""
+    return {key: objects.processes(insts) for key, insts in sorted(cells.items())}
 
 
 def _graph_generated(
@@ -10476,6 +10786,47 @@ def timed_launchers(
     return out, taken
 
 
+def waived_by_ports(
+    index: CdcIndex,
+    waived: Iterable[tuple[Crossing, bool]],
+    safe: DeclaredSafe,
+    resets: Container[tuple[str, str]],
+    launchers_of: Callable[[str], Mapping[str, Mapping[str, int]] | None],
+    async_groups: str,
+) -> list[str]:
+    """The nets of the *waived* crossings (each with whether it counts as
+    unsynchronized) that *safe*, the declarations without the sub-module
+    matches of a ``get_ports`` object (:func:`mixed_port_drops`), do not waive
+    (#294). A crossing is waived when every launching register is (#517), so
+    one register that only the port waives is enough (#585):
+    :func:`timed_launchers` finds it. Shared by both builders."""
+    rows = list(waived)
+    again, _taken = timed_launchers(
+        index, [crossing for crossing, _unsync in rows], safe, resets, launchers_of, set()
+    )
+    out: list[str] = []
+    for (net, driver, root, proc, reader_root, _conf), (_crossing, unsynchronized) in zip(
+        again, rows, strict=True
+    ):
+        ends = (
+            crossing_ends(
+                index,
+                net,
+                root,
+                reader_root,
+                driver,
+                (proc,),
+                (proc, net) in resets,
+                safe.paths.through,
+            )
+            if safe.paths.joint
+            else None
+        )
+        if not sdc_verdict(safe, net, root, reader_root, unsynchronized, async_groups, ends)[0]:
+            out.append(net)
+    return out
+
+
 def capped_count(index: CdcIndex) -> int:
     """``clock_capped_count`` of the clock payload (#227): the crossings the
     clock-network cap hides (:attr:`CdcIndex.capped`), per-instance copies
@@ -11710,14 +12061,8 @@ def cdc_report(
         else set()
     )
     undecided: set[str] = set()
-    crossings, waived = timed_launchers(
-        index,
-        crossings,
-        safe,
-        resets,
-        synchronizers.launch_cones(index, facts, base_id),
-        undecided,
-    )
+    cones = synchronizers.launch_cones(index, facts, base_id)
+    crossings, waived = timed_launchers(index, crossings, safe, resets, cones, undecided)
     sites = CrossingSites(view, qual_of, name_of, tops)
     generated = graph_generated_objects(sdc, black_box)
     declared = sdc_same_clock(
@@ -11814,7 +12159,7 @@ def cdc_report(
         if mixed
         else safe
     )
-    sub_waived: list[tuple[str, str]] = []
+    all_waived: list[tuple[Crossing, bool]] = []
     index.sdc_inactive = inactive
     index.generated_sources = sources
     index.sdc_top_ports = top
@@ -11850,15 +12195,8 @@ def cdc_report(
             continue
         if not declared_safe:
             listed.append(feed_key(sig, root, (proc,), reader_root))
-        # Waived, but not without the sub-module get_ports matches (#294).
-        if (
-            declared_safe
-            and mixed
-            and not sdc_verdict(
-                sub_safe, sig, root, reader_root, unsynchronized, async_groups, ends
-            )[0]
-        ):
-            sub_waived.append((sig, str(node["name"])))
+        else:
+            all_waived.append((crossing, unsynchronized))
         suspects.append(
             CdcSuspect(
                 signal_id=base_id(sig),
@@ -11889,6 +12227,9 @@ def cdc_report(
     path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())
     generated_miss = graph_generated_misses(sdc, view, sources, inactive)
     readings = flat_ambiguous_readings([*constraints, *graph_clock_rows(sdc)])
+    by_ports = (
+        waived_by_ports(index, all_waived, sub_safe, resets, cones, async_groups) if mixed else []
+    )
     index.unmatched = unmatched_names(
         static,
         case_decls_,
@@ -11904,7 +12245,7 @@ def cdc_report(
         constraint_notes,
         path_misses,
         inactive.misses,
-        port_waivers(mixed, objects, sub_waived),
+        port_waivers(mixed, objects, [(n, name_of(base_id(n))) for n in by_ports]),
         half_false_path_notes(constraints, safe.paths.settle(half_ids)),
         generated_miss,
         port_direction_notes(constraints, safe.paths.misdirected),

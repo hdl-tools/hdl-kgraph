@@ -244,6 +244,39 @@ the major version, and schema changes ship with a migration.
   object, as logic. More crossings can be listed; on the validation SoC nothing changes.
   No schema or IR version change.
 
+- **The note that a false path waives only through a sub-module's port stays
+  while one launching register needs it (#585).** `set_false_path -to
+  [get_ports x]` that waives a crossing at the port `x` of a sub-module is
+  a `sdc_port_waiver` entry (#294). With two launching registers and a second
+  false path on one of them, the entry could be gone, though the other
+  register was still waived by the wrong port only. No crossing is listed
+  or waived differently. No schema or IR version change.
+
+- **A false path on an instance or net of one top no longer waives the
+  crossings of another (#584). Crossings can come back.** With `dst u (.d(x_q))`
+  in `top1` and `dst v (.d(y_q))` in `top2`, neither instantiated,
+  `set_false_path -through [get_nets x_q]` waived the crossing of `top2` as well,
+  without a warning. So did `-from [get_cells x_q_reg]`, `-to [get_cells u]`,
+  `-to [get_pins u/d]` and a port, and a testbench beside the chip was enough.
+  `dst` is now analysed per instance for such an object. A name both tops have
+  still stands for each top's own. Past the limit of that analysis the false
+  path waives nothing, with a warning. No schema or IR version change.
+
+- **A `get_ports` false path waives the crossings of its own port only (#583).
+  Crossings can come back.** With `dst u (.d(x_o))` and `dst v (.d(y_o))`,
+  `set_false_path -to [get_ports x_o]` waived the crossing of `y_o` as well,
+  without a warning, and so did `-from`, `-to` and `-through [get_ports x_i]` on a
+  chip in a testbench: `dst` was analysed once, which makes the two nets one.
+  #516 fixed this for cells, pins and nets. Now the instances are analysed
+  apart for ports, too, but only where a crossing may run through what the port is
+  joined with, so other designs take no longer. Past the limit of that analysis
+  the false path waives nothing and is a `sdc_undecided_false_path` entry, with a
+  warning. The same holds beside a bit of a bus (`.d(b_o[1])`) or an expression
+  (`.d(~y)`), for nets as for ports. A `get_ports` name that a module inside the
+  design has, too, still names that port, but not where the analysis
+  tells the instances of that module apart, now in more designs. No schema or IR
+  version change.
+
 - **An SDC path finds an instance that has a `/` in its own name (#529).** A
   flattening tool keeps a path as a name: `leaf \m/u1[0] (...)`. `{m/u1[0]}` named
   that instance, but nothing in it was found: `{m/u1[0]/q_reg}`,

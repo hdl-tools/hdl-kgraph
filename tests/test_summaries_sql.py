@@ -582,6 +582,10 @@ _FIXTURE_SETS = [
     ["sdc_submodule_port_waiver/design.sv", "sdc_submodule_port_waiver/pins.sdc"],
     ["sdc_submodule_port_waiver/through_top.sv", "sdc_submodule_port_waiver/sub.sdc"],
     ["sdc_submodule_port_waiver/wrapped.sv", "sdc_submodule_port_waiver/sub.sdc"],
+    # #585: the same with two and three launching registers.
+    ["sdc_port_waiver_launchers/two.sv", "sdc_port_waiver_launchers/first.sdc"],
+    ["sdc_port_waiver_launchers/three.sv", "sdc_port_waiver_launchers/last.sdc"],
+    ["sdc_port_waiver_launchers/reset.sv", "sdc_port_waiver_launchers/first.sdc"],
     # #252: reset synchronizers renamed by a plain assign (and the negatives:
     # a second driver, a renamed input port, a single stage), alone and next
     # to the #225 synchronizers and the #238 synchronous resets.
@@ -787,6 +791,25 @@ _FIXTURE_SETS = [
     ["sdc_merged_instances/reset.sv", "sdc_merged_instances/reg.sdc"],
     ["sdc_merged_instances/black_box.sv", "sdc_merged_instances/box.sdc"],
     ["sdc_merged_instances/tops.sv", "sdc_merged_instances/reg.sdc"],
+    # #583: the same for a port object: at the top level, in a testbench, two levels
+    # down, beside bits and expressions, on an input and a reset; without need.
+    ["sdc_port_copies/outs.sv", "sdc_port_copies/to.sdc"],
+    ["sdc_port_copies/bench.sv", "sdc_port_copies/from.sdc"],
+    ["sdc_port_copies/deep.sv", "sdc_port_copies/to.sdc"],
+    ["sdc_port_copies/bits.sv", "sdc_port_copies/to.sdc"],
+    ["sdc_port_copies/inputs.sv", "sdc_port_copies/inputs.sdc"],
+    ["sdc_port_copies/reset.sv", "sdc_port_copies/to.sdc"],
+    ["sdc_port_copies/idle.sv", "sdc_port_copies/to.sdc"],
+    ["sdc_port_copies/base.vhd", "sdc_port_copies/to.sdc"],
+    # #584: a module that two tops share, with an object of one of them.
+    ["sdc_tops_apart/two.sv", "sdc_tops_apart/net.sdc"],
+    ["sdc_tops_apart/three.sv", "sdc_tops_apart/cell.sdc"],
+    ["sdc_tops_apart/bench.sv", "sdc_tops_apart/chip.sdc"],
+    ["sdc_tops_apart/inside.sv", "sdc_tops_apart/pin.sdc"],
+    ["sdc_tops_apart/below.sv", "sdc_tops_apart/cell.sdc"],
+    ["sdc_tops_apart/ports.sv", "sdc_tops_apart/port.sdc"],
+    ["sdc_tops_apart/reset.sv", "sdc_tops_apart/reg.sdc"],
+    ["sdc_tops_apart/box.sv", "sdc_tops_apart/box.sdc"],
     # #521: an instance path that fits a p of two modules: a register, a net, by
     # Quartus's chain, a black-box pin; the full path; VHDL; two tops.
     ["sdc_ambiguous_modules/base.sv", "sdc_ambiguous_modules/regs.sdc"],

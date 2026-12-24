@@ -3897,6 +3897,32 @@ Per task, median of 4 repetitions:
   clocks only. Build time is the same within the noise; the nets of the SDC
   objects are read once, and only if some object has an instance path.
 
+  **The note on a sub-module's port asks every launching register (#585).** Base:
+  #584, same four runs. All four clock payloads are byte-identical; the sky130 SDC
+  gives two such notes (`rst_n_i`, `scan_mode_i`), as before. The time is the same
+  within the noise: only waived crossings are judged again, and only if a
+  `get_ports` false path also matches a port of a sub-module.
+
+  **A false path keeps to the top it names (#584).** Base: #583, same four runs. All
+  four clock payloads are byte-identical, although the SoC has several tops (the
+  board, the timing harness and the testbenches): its SDC names ports and clocks
+  only, and the modules its ports split are the same. The clock summary takes the
+  same time within the noise (CPU, 4.8 s and 5.5 s without and with the SDC).
+
+  **A false path keeps to the port it names (#583).** Base 6a6662a (with #520,
+  #540 and #512), four runs without `pnr/`: no crossing is added, gone, waived or
+  listed again; suspects / unsynchronized / waived stay 1 246 / 351 / 0 · 792 /
+  225 / 0 without the sky130 SDC and 502 / 327 / 744 · 308 / 209 / 484 with it, and
+  `rdc_count` is 15 (34 suppressed). The `get_ports` false paths of the SDC and of the
+  FPGA board's XDC split three modules more (`IBUF`, `OBUF`, `IOBUF`), with the
+  sky130 SDC `dft_rst_mux` as well: 49 → 52 / 53 and 40 → 43 / 44 modules.
+  With each pad's `OBUF` on its own, two crossings into the pad registers of the
+  board (`pwm_o`, `spi_sclk_o`) name the logic before those registers
+  (`logic_before_sync`, `via` the assign) instead of `logic_in_chain`. The
+  clock summary takes 0.5 to 0.9 s more CPU time (4.4 → 5.2 s and 5.0 → 5.7 s
+  without defines); the machine was busy, so read this as about 15 %. Without any
+  constraint file the work is the same (29.6 million calls before and after).
+
   **A false path keeps to the instance it names (#516).** Base and fix give the
   same four clock payloads, byte for byte: the SoC's SDC names ports and clocks
   only, which split nothing. Build time is the same within the noise (CPU,

@@ -2942,6 +2942,46 @@ def test_incremental_matches_full_sdc_submodule_port_waiver(
     assert before != incremental
 
 
+def _edit_waiver_second_covered(p: Path) -> None:
+    with (p / "c.sdc").open("a") as sdc:
+        sdc.write("set_false_path -from [get_cells a2_q_reg]\n")
+
+
+def _edit_waiver_second_open(p: Path) -> None:
+    _replace(p, "c.sdc", "set_false_path -from [get_cells a2_q_reg]\n", "")
+
+
+def _edit_waiver_one_launcher(p: Path) -> None:
+    _replace(p, "two.sv", "a1_q ^ a2_q", "a1_q")
+
+
+def _edit_waiver_two_launchers(p: Path) -> None:
+    _replace(p, "two.sv", "assign m = a1_q;", "assign m = a1_q ^ a2_q;")
+
+
+def test_incremental_matches_full_port_waiver_launchers(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#585: update == build as the note on the port goes and comes back with
+    the false path on the second launching register, and with that register."""
+    src = fixtures_dir / "sdc_port_waiver_launchers"
+    shutil.copy(src / "two.sv", tmp_path / "two.sv")
+    shutil.copy(src / "first.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, noted in (
+        (_edit_waiver_second_covered, False),
+        (_edit_waiver_second_open, True),
+        (_edit_waiver_one_launcher, False),
+        (_edit_waiver_two_launchers, True),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        assert payload["cdc_suppressed_count"] == 1
+        assert ("unmatched_names" in payload) is noted
+
+
 # -- #239: gate primitives, task outputs and subroutine bodies, on update ------
 
 
@@ -7155,6 +7195,100 @@ def test_incremental_matches_full_merged_instances(tmp_path: Path, fixtures_dir:
         run_build(tmp_path)
         assert incremental == _clock_summary(tmp_path)
         payload = json.loads(incremental or "{}")
+        assert [e["signal_name"] for e in payload["cdc_suspects"]] == listed
+
+
+# -- #583: a port object, with a module that two instances share --------------
+
+
+def _edit_port_one_instance(p: Path) -> None:
+    _replace(p, "outs.sv", "  dst v (.cb(cb), .d(y_o), .q(q2));\n", "")
+
+
+def _edit_port_second_instance(p: Path) -> None:
+    second = "  dst v (.cb(cb), .d(y_o), .q(q2));\n"
+    _replace(p, "outs.sv", ".q(q1));\n", f".q(q1));\n{second}")
+
+
+def _edit_no_false_path(p: Path) -> None:
+    _replace(p, "c.sdc", "set_false_path -to [get_ports x_o]\n", "")
+
+
+def _edit_false_path(p: Path) -> None:
+    with (p / "c.sdc").open("a") as sdc:
+        sdc.write("set_false_path -to [get_ports x_o]\n")
+
+
+def test_incremental_matches_full_port_copies(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#583: update == build as the second instance and the SDC line go and
+    come back."""
+    src = fixtures_dir / "sdc_port_copies"
+    shutil.copy(src / "outs.sv", tmp_path / "outs.sv")
+    shutil.copy(src / "to.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, waived, listed in (
+        (_edit_port_one_instance, ["d"], []),
+        (_edit_port_second_instance, ["x_o"], ["y_o"]),
+        (_edit_no_false_path, [], ["d"]),
+        (_edit_false_path, ["x_o"], ["y_o"]),
+        (_edit_unrelated, ["x_o"], ["y_o"]),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        assert [e["signal_name"] for e in payload.get("cdc_suppressed", [])] == waived
+        assert [e["signal_name"] for e in payload["cdc_suspects"]] == listed
+
+
+# -- #584: a module that two top-level units share ---------------------------
+
+
+def _edit_no_second_top(p: Path) -> None:
+    (p / "top2.sv").unlink()
+
+
+def _edit_second_top(p: Path) -> None:
+    (p / "top2.sv").write_text(
+        "module top2(input logic ca, cb, d, output logic q);\n  logic y_q;\n"
+        "  always_ff @(posedge ca) y_q <= d;\n  dst v (.cb(cb), .d(y_q), .q(q));\nendmodule\n"
+    )
+
+
+def _edit_no_cell_path(p: Path) -> None:
+    _replace(p, "c.sdc", "set_false_path -to [get_cells u]\n", "")
+
+
+def _edit_cell_path(p: Path) -> None:
+    with (p / "c.sdc").open("a") as sdc:
+        sdc.write("set_false_path -to [get_cells u]\n")
+
+
+def test_incremental_matches_full_two_tops(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#584: update == build as the second top and the SDC line go and come
+    back. Without the line both rows bear one name of the shared net."""
+    src = fixtures_dir / "sdc_tops_apart"
+    text = (src / "two.sv").read_text()
+    (tmp_path / "two.sv").write_text(text[: text.index("\nmodule top2")])
+    _edit_second_top(tmp_path)
+    shutil.copy(src / "cell.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, waived, listed in (
+        (_edit_no_second_top, ["d"], []),
+        (_edit_second_top, ["x_q"], ["y_q"]),
+        (_edit_no_cell_path, [], ["y_q", "y_q"]),
+        (_edit_cell_path, ["x_q"], ["y_q"]),
+        (_edit_unrelated, ["x_q"], ["y_q"]),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        assert [e["signal_name"] for e in payload.get("cdc_suppressed", [])] == waived
         assert [e["signal_name"] for e in payload["cdc_suspects"]] == listed
 
 
