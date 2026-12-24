@@ -1254,6 +1254,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
 
   The reason is part of the grouping key, so the occurrences merged into one
   entry share it.
+- <a id="vhdl-concurrent-registers"></a>**A concurrent VHDL assignment that waits for a clock edge is a register
+  (#519).** `q <= d when rising_edge(clk);` is a flip-flop on `clk`, like the
+  process with the `if`. The edge is `rising_edge` / `falling_edge`, or
+  `clk'event` or `not clk'stable` beside a comparison of `clk`, in any condition of the
+  assignment or, for a `guarded` one, in the condition of its block. In `q <=
+  '0' when rst = '1' else d when rising_edge(clk);` a reset-named net whose
+  level loads a constant before the edge is an asynchronous reset, also for
+  the RDC view; one with another name (`kill`) is data, so it stays
+  in the CDC view only. Unlike a VHDL process, such an assignment records what it
+  copies, so two of them in a row are an `n_flop`. Only the synthesis form
+  counts as a copy: a value or condition of any other kind (`rising_edge(clk) or
+  en = '1'`, another value after the edge) is logic, and a shift register `s <=
+  s(0) & d` is `unknown` or judged by its name, as in a process. Not
+  followed: a selected assignment (`with ... select`), and an aggregate as the
+  target (`(a, b) <= ...`).
 - **A crossing is found whatever the depth of the logic in front of it
   (#213).** A net driven by combinational processes (no clock) takes the
   domains of every register reaching it through them, to a fixpoint: `assign

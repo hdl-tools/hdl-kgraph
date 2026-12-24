@@ -1116,6 +1116,23 @@ class SqliteStore:
                 )
             ]
 
+    def load_units_with_vhdl_assignments(self) -> list[str]:
+        """The units with a concurrent VHDL assignment that reads a net: before
+        #519 one that waits for a clock edge was stored like any other."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.unit FROM nodes n JOIN file_irs f ON f.path = n.unit "
+                    "WHERE n.kind = ? AND n.language = ? "
+                    "AND json_extract(n.attrs, '$.style') = 'concurrent_assignment' "
+                    "AND EXISTS (SELECT 1 FROM edges e WHERE e.src = n.id AND e.kind = ?) "
+                    "ORDER BY n.unit",
+                    (NodeKind.PROCESS.value, Language.VHDL.value, EdgeKind.READS.value),
+                )
+            ]
+
     def load_units_for(self, paths: set[str]) -> dict[str, StoredUnit]:
         """Full stored units (incl. the ``ir`` blob) for just *paths* — the
         dirty/affected units the bounded re-link actually decodes (#119)."""

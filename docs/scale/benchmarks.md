@@ -3919,6 +3919,9 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **Concurrent VHDL registers are clocked (#519).** The SoC has no VHDL file, so
+  nothing changes.
+
   **`update` follows headers that are no source files (#543).** Base 7490c44
   with #495, measured as for #497: every row of every table is byte-identical to
   the base's, as the SoC has no `` `include `` at all. The cost shows in a
