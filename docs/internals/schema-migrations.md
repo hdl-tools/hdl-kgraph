@@ -1383,6 +1383,18 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### The bits that a process reads and writes need no bump (#632)
+
+New keys of the attr `parts` of a PROCESS node (#661), each absent where there is nothing to
+say: `r` and `w` (`{net: [select, ...]}`), the parts it reads and writes of each net that it
+never names whole; `e`, those of its edge terms; `a` (`[[net, [select, ...], {net: [select,
+...]}], ...]`), one entry per assignment and written net of a process without a clock that has
+several. A connection's `expr_facts` have `parts` (`{"r": ...}`), and a STRUCT node of a
+`typedef struct` has `fields: "struct"`, which one of a union has not. Without them a net
+counts as read and written whole, so an old database keeps its rows until `update`, which
+rebuilds a database another version of the tool wrote (#526). No table, column, metadata key,
+payload key or IR encoding changes.
+
 ### The bits of a clock vector need no bump (#661)
 
 New attrs, each absent where there is nothing to say. On a PROCESS or assertion node
