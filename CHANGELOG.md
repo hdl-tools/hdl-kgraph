@@ -394,6 +394,17 @@ the major version, and schema changes ship with a migration.
   of that analysis (4096 instance paths) the net counts as data: the crossing is listed, with
   rows that may not be real. More crossings can be listed. No schema or IR version change.
 
+- **A synchronizer cell used rightly in one place no longer hides a wrong use in another
+  (#656).** `sync2 u1(.d(a_q)); sync2 u2(.d(b_q & e));` was one `n_flop` entry, for either use.
+  Each use is now judged by what drives the cell and what follows it: `u2` is
+  `logic_before_sync`, and a one-flop cell without a second flop behind it `no_synchronizer`.
+  A first flop that feeds two instances of one cell is `logic_in_chain`, as with two cells, and a
+  buffer cell that carries data of two clocks makes no crossing between them where there is none.
+  The equal safe uses are one entry that names their instances and, in the new keys `sources`
+  and `source_count`, the nets they cross on. Past 4096 instance paths the entry has the strictest
+  verdict. `cdc_suspect_count` counts each use, so it can grow, and more crossings can be
+  unsynchronized. No schema or IR version change.
+
 - **A VHDL process with a classic clock edge has a clock (#646).** `if clk'event and clk = '1'
   then`, `not clk'stable`, `wait until clk'event and clk = '1'` and `wait until clk = '1'` clock
   a process like `rising_edge(clk)`, with the code that reads the edge of a concurrent

@@ -4085,6 +4085,19 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **A synchronizer cell judged per use (#656).** One row changes in each run, in a small test
+  file for the tool (`snitch_latch_repro.v`): its `sync2` was one `n_flop`, and is now four
+  crossings, two right ones in one entry and two `logic_before_sync` (a latch and an AND gate in
+  front). Every other row and the RDC entries are the same. The clock-domains summary takes
+  10.3 s of CPU time instead of 6.6 s, and 11.2 s instead of 7.1 s with the SDC (base 1570797, with
+  #476; medians of 5 alternating runs, busy machine): once a cell has to be split, the nets and crossings
+  of the whole design are analysed a second time, so this depends on the size of the design and not
+  on the number of cells. Of the 4 s, about 0.8 s are the net view with the cells split, 1 s
+  the domains and crossings in it, 0.5 s the bits that are read, and 1.1 s the look at what the
+  verdicts rest on, once in each pass. Without that file nothing is split, and it takes 7.1 s
+  instead of 6.7 s. One cell used 2000 times takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s
+  instead of 0.6 s.
+
   **Generate blocks, bits, `` `ifdef `` declarations and package tasks together (#476).** Base
   d80e832 (with #575, #576 and #632): the same 14 false crossings of `tb_mbist_tap.sv` are gone in
   each of the four runs as in the entry for references below (1256 to 1242, 802 to 788, 500 to 486

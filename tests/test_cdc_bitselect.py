@@ -116,7 +116,8 @@ def test_part_selects_and_constant_selects(fixtures_dir: Path) -> None:
             ("process:bs_sync.always@14", "clk_b", "clk_c")
         ], net
     into = [r for r in rows if r[0] == "port:bs_sync.d_i" and r[1] == "process:bs_part.always@43"]
-    assert [r[5] for r in into] == ["n_flop"]
+    # One for each of its two instances, which take different bits (#656).
+    assert [r[5] for r in into] == ["n_flop", "n_flop"]
 
 
 def test_a_bus_is_synchronized_only_if_every_driver_is(fixtures_dir: Path) -> None:

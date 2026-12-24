@@ -114,6 +114,8 @@ negedge/posedge pair of one clock is one domain here).
 
 from __future__ import annotations
 
+import dataclasses
+import functools
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
@@ -513,6 +515,18 @@ _Reads = tuple[Iterable[tuple[str, str, frozenset[str], frozenset[str]]], set[st
 _Verdict = tuple[int, str, float]
 
 
+#: What a verdict rests on (#656): a net's ``"drivers"`` or ``"readers"``, that
+#: it has one reader (``"fanout"``), a process's ``"shape"``, or a ``"net"``
+#: another crossing's verdict is about.
+Question = tuple[str, str]
+
+
+#: What feeds a net that joins several instances (:meth:`_Classifier._front`):
+#: the ``(net, register)`` that launch it, whether some part of a wide net does,
+#: and why not all of it comes straight from a register.
+_Front = tuple[list[tuple[str, str]], bool, "Unsynchronized | None"]
+
+
 class _Classifier:
     def __init__(
         self,
@@ -520,14 +534,27 @@ class _Classifier:
         facts: Facts,
         base_id: Callable[[str], str],
         elements: ElementReads | None = None,
+        joined: frozenset[Question] = frozenset(),
     ) -> None:
         self._ix = index
         self._elements = elements
         self._facts = facts
         self._base = base_id
-        self._shapes: dict[str, _Shape | None] = {}
+        #: What the verdicts so far rest on, when recorded (#656).
+        self.asked: set[Question] | None = set() if joined else None
+        #: Those whose answer is one for several instances of a module that could
+        #: not be told apart: the strictest verdict holds (:meth:`_strictest`).
+        self._joined = joined
+        #: The ends of the chain being walked, with fewer than two stages so far.
+        self._short: set[str] = set()
+        #: Whether its first stage is read outside its process, too.
+        self._branches = False
+        self._fronts: dict[tuple[str, str, str, bool], _Front] = {}
+        # Kept with the index: several classifiers read the same processes (#656).
+        self._shapes: dict[str, _Shape | None]
         #: As :attr:`_shapes`, inverters being copies (#606).
-        self._inverted: dict[str, _Shape | None] = {}
+        self._inverted: dict[str, _Shape | None]
+        self._shapes, self._inverted = getattr(index, "shapes", None) or ({}, {})
         self._inverting = False
         #: Whether all that crosses comes through one net a select link feeds, as
         #: :meth:`source` found it; not the crossing net itself, a port that may
@@ -563,6 +590,21 @@ class _Classifier:
         #: pointers :meth:`async_fifo` looks for.
         self.gray_src: dict[tuple[str, str], dict[str, float]] = {}
 
+    # -- what a verdict rests on (#656) -------------------------------------- #
+    def ask(self, name: str, question: str) -> None:
+        if self.asked is not None:
+            self.asked.add((name, question))
+
+    def _drivers(self, net: str) -> list[str]:
+        self.ask(net, "drivers")
+        found: list[str] = self._ix.drivers.get(net, [])
+        return found
+
+    def _readers(self, net: str) -> list[str]:
+        self.ask(net, "readers")
+        found: list[str] = self._ix.readers.get(net, [])
+        return found
+
     # -- per-process shape -------------------------------------------------- #
     def _name(self, node_id: str) -> str | None:
         net = self._facts.net(self._base(node_id))
@@ -577,6 +619,7 @@ class _Classifier:
         return path, () if net is None else net.blocks
 
     def shape(self, proc: str) -> _Shape | None:
+        self.ask(proc, "shape")
         shapes = self._inverted if self._inverting else self._shapes
         if proc not in shapes:
             shapes[proc] = self._build_shape(proc)
@@ -804,9 +847,9 @@ class _Classifier:
             stages, status, vconf = self._continue(reg, proc, reg in shape.logic, domain, k, hops)
             return stages, status, min(conf, vconf)
         # A stage before the second must feed only the next one.
-        fans = reg in shape.logic or (
-            not self_loop and any(r != proc for r in self._ix.readers.get(reg, []))
-        )
+        outside = not self_loop and any(r != proc for r in self._readers(reg))
+        self._branches = self._branches or outside
+        fans = reg in shape.logic or outside
         if fans and acc >= 1:
             # #253: *reg* (its first element, for a shift vector) is the second
             # stage or later, so the synchronizer is complete here and the
@@ -834,7 +877,8 @@ class _Classifier:
         port (a top's output is read outside the design)."""
         if reg not in shape.temps or shape.edges.get(reg) or reg in shape.logic:
             return False
-        if any(r != proc for r in self._ix.readers.get(reg, [])):
+        if any(r != proc for r in self._readers(reg)):
+            self._branches = True
             return False
         return not any(
             (net := self._facts.net(self._base(i))) is None or net.port
@@ -849,7 +893,11 @@ class _Classifier:
             self._add_final(reg, owner)
         if k >= MAX_SYNC_STAGES or hops >= MAX_SYNC_STAGES:
             return k, ("ok" if k >= 2 else "unknown"), 1.0
-        readers = [r for r in self._ix.readers.get(reg, []) if r != owner]
+        # Behind the second stage they matter only if a further one is counted.
+        asked = self.asked
+        if asked is not None and k >= 2:
+            self.asked = set()
+        readers = [r for r in self._readers(reg) if r != owner]
         stages: list[str] = []
         buffers: list[str] = []
         logic = used_in_logic
@@ -884,11 +932,25 @@ class _Classifier:
                     for t in targets
                 ]
             )
+        if k < 2:
+            self._short.add(reg)
+            if len(readers) == 1:
+                self.ask(reg, "fanout")  # one process, of how many instances?
         if k < 2 and len(readers) > 1:
             self._fanout = True  # the first stage feeds several processes
         if k >= 2:
             # Already synchronized; a further clean stage only adds to the count.
-            if nxt is not None and nxt[1] == "ok" and nxt[0] > k:
+            behind, self.asked = self.asked, asked
+            # What not every instance has behind it is no stage, and no harm either.
+            behind = behind or set()
+            if (
+                nxt is not None
+                and nxt[1] == "ok"
+                and nxt[0] > k
+                and self._joined.isdisjoint(behind)
+            ):
+                if asked is not None:
+                    asked |= behind
                 return nxt
             return k, "ok", 1.0
         if logic:
@@ -898,14 +960,17 @@ class _Classifier:
         return k, "unknown", 1.0
 
     def _add_final(self, reg: str, owner: str) -> None:
-        """Record a synchronized net and the plain buffers it feeds directly."""
+        """Record a synchronized net and the plain buffers it feeds directly. The
+        verdict on this crossing does not rest on these: what uses one asks."""
         self._finals.add(reg)
+        asked, self.asked = self.asked, None
         for reader in self._ix.readers.get(reg, []):
             if reader == owner or reader in self._ix.proc_domain or reader in self._ix.ambiguous:
                 continue
             shape = self.shape(reader)
             if shape is not None and reg not in shape.logic:
                 self._finals |= shape.edges.get(reg, set()) - {reg}
+        self.asked = asked
 
     def handshake(self, sig: str, proc: str, launch: str, capture: str) -> Synchronizer | None:
         """Data captured under a synchronized control from its own domain.
@@ -923,9 +988,11 @@ class _Classifier:
         the control is in flight is a protocol property this does not check.
         """
         held = self._ix.proc_domain.get(proc)
-        shape = self.shape(proc)
         qualifiers = self.sync_out.get((launch, capture))
-        if held is None or shape is None or not qualifiers:
+        if held is None or not qualifiers:
+            return None
+        shape = self.shape(proc)
+        if shape is None:
             return None
         if sig in shape.logic or not shape.edges.get(sig):
             return None
@@ -962,12 +1029,13 @@ class _Classifier:
         register (*behind*) only the single-bit requests in *bits* count; in
         front of one, any synchronized net."""
         if net in qualifiers and (not behind or net in bits):
+            self.ask(net, "net")
             found[net] = max(found.get(net, 0.0), qualifiers[net])
             return
         if net in seen:
             return
         seen = seen | {net}
-        for drv in self._ix.drivers.get(net, []):
+        for drv in self._drivers(net):
             if drv in self._ix.ambiguous:
                 continue
             clocked = self._ix.proc_domain.get(drv)
@@ -1039,8 +1107,10 @@ class _Classifier:
         fwd = self.gray_src.get((launch, capture))
         back = self.gray_src.get((capture, launch))
         held = self._ix.proc_domain.get(driver)
+        if not fwd or not back or held is None or held[0] != launch:
+            return None
         wshape = self.shape(driver)
-        if not fwd or not back or held is None or held[0] != launch or wshape is None:
+        if wshape is None:
             return None
         cone = self._read_cone(sig, driver, launch, fifos)
         if cone is None:
@@ -1066,7 +1136,7 @@ class _Classifier:
         # Every write of the memory is indexed (or a constant clear).
         write_idx: set[str] = set()
         for mem in mems:
-            if self._ix.drivers.get(mem, []) != [driver]:
+            if self._drivers(mem) != [driver]:
                 return None
             writes = [t for t in wshape.transfers if t[0] == mem]
             if not any(idx for _l, _o, _d, idx in writes):
@@ -1106,7 +1176,7 @@ class _Classifier:
         while frontier:
             nxt: set[str] = set()
             for net in sorted(frontier):
-                for p in self._ix.drivers.get(net, []):
+                for p in self._drivers(net):
                     held = self._ix.proc_domain.get(p)
                     if held is not None:
                         found.setdefault(held[0], {}).setdefault(p, depth)
@@ -1153,7 +1223,7 @@ class _Classifier:
         for _ in range(MAX_FIFO_CONE):
             nxt: set[str] = set()
             for net in sorted(frontier):
-                for p in self._ix.drivers.get(net, []):
+                for p in self._drivers(net):
                     if p == driver:
                         mems.add(net)
                         continue
@@ -1194,7 +1264,7 @@ class _Classifier:
         for _ in range(MAX_FIFO_CONE):
             nxt: set[str] = set()
             for net in sorted(frontier):
-                drivers = self._ix.drivers.get(net, [])
+                drivers = self._drivers(net)
                 if not drivers:
                     return None
                 for p in drivers:
@@ -1229,22 +1299,24 @@ class _Classifier:
         ``bin_q`` directly.
         """
         if reg in ptrs:
+            self.ask(reg, "net")
             return ptrs[reg]
         loaded = {reg}
-        for p in self._ix.drivers.get(reg, []):
+        for p in self._drivers(reg):
             shape = self.shape(p)
             if shape is not None:
                 loaded |= shape.copy_srcs.get(reg, set())
         best: float | None = None
         for ptr, conf in sorted(ptrs.items()):
             if loaded & self._gray_base(ptr):
+                self.ask(ptr, "net")
                 best = max(best or 0.0, conf)
         return best
 
     def _gray_base(self, ptr: str) -> set[str]:
         """The nets register *ptr* holds the gray code of (``b`` in ``b ^ (b >> 1)``)."""
         base: set[str] = set()
-        for p in self._ix.drivers.get(ptr, []):
+        for p in self._drivers(ptr):
             shape = self.shape(p)
             if shape is None:
                 continue
@@ -1252,7 +1324,7 @@ class _Classifier:
                 if lhs == ptr and op == "gray":
                     base |= data
             for src in shape.copy_srcs.get(ptr, set()):
-                for comb in self._ix.drivers.get(src, []):
+                for comb in self._drivers(src):
                     if comb in self._ix.proc_domain:
                         continue
                     cshape = self.shape(comb)
@@ -1276,7 +1348,7 @@ class _Classifier:
             if sig in shape.gray_lhs:
                 return "structure", dconf
             for src in sorted(shape.copy_srcs.get(sig, set())):
-                for comb in self._ix.drivers.get(src, []):
+                for comb in self._drivers(src):
                     if comb in self._ix.proc_domain:
                         continue  # the conversion must be the next-state logic
                     cshape = self.shape(comb)
@@ -1328,7 +1400,7 @@ class _Classifier:
         """
         self._linked = False
         self._through = False
-        if driver in self._ix.drivers.get(sig, []):
+        if driver in self._drivers(sig):
             return sig, None
         links: dict[str, tuple[str, str]] = getattr(self._ix, "links", {})
         found: set[str] = set()
@@ -1338,7 +1410,7 @@ class _Classifier:
             nxt: set[str] = set()
             chain = chain and len(frontier) == 1
             for net in sorted(frontier):
-                for proc in self._ix.drivers.get(net, []):
+                for proc in self._drivers(net):
                     if proc == driver:
                         found.add(net)
                         continue
@@ -1378,7 +1450,7 @@ class _Classifier:
         for _ in range(4):
             nxt: set[str] = set()
             for n in sorted(frontier):
-                for proc in self._ix.drivers.get(n, []):
+                for proc in self._drivers(n):
                     if proc == driver:
                         return True
                     if proc in self._ix.proc_domain or proc in self._ix.ambiguous:
@@ -1393,10 +1465,7 @@ class _Classifier:
     def classify(self, crossing: tuple[str, str, str, str, str, float]) -> Synchronizer | None:
         sig, driver, launch, proc, capture, cconf = crossing
         self._finals = set()
-        self._stale = self._no_facts = self._fanout = False
-        self.unsync = None
-        stages, status, conf = self.stage(sig, proc, capture, 0, 0)
-        sync = self._classify(sig, driver, proc, capture, stages, status, conf, cconf)
+        sync = self._judge(sig, driver, launch, proc, capture, cconf)
         if sync is not None and not is_unsynchronized(sync) and sync.kind != "handshake":
             out = self.sync_out.setdefault((launch, capture), {})
             via = self.sync_via.setdefault((launch, capture), {})
@@ -1425,15 +1494,160 @@ class _Classifier:
         where those may pass too much: no hint counts, a register that holds or
         toggles is no further stage, and a select link narrows what crosses only
         if all of it comes through a net behind the link."""
-        sig, driver, _launch, proc, capture, cconf = crossing
-        self._stale = self._no_facts = self._fanout = False
-        self.unsync = None
         self._inverting = True
         try:
-            stages, status, conf = self.stage(sig, proc, capture, 0, 0)
-            return self._classify(sig, driver, proc, capture, stages, status, conf, cconf)
+            return self._judge(*crossing)
         finally:
             self._inverting = False
+
+    def _judge(
+        self, sig: str, driver: str, launch: str, proc: str, capture: str, cconf: float
+    ) -> Synchronizer | None:
+        """The verdict of the stage walk, and :attr:`unsync` with it."""
+        self._stale = self._no_facts = self._fanout = False
+        self._short = set()
+        self._branches = False
+        self.unsync = None
+        before, self.asked = self.asked, None if self.asked is None else set()
+        stages, status, conf = self.stage(sig, proc, capture, 0, 0)
+        ends = sorted(self._short)
+        sync = self._classify(sig, driver, proc, capture, stages, status, conf, cconf)
+        if before is not None and self.asked is not None and not self._joined:
+            if (
+                status != "ok"
+                and not self._branches
+                and self.hint(sig, proc) is None
+                and not any(self._any_stage(reg, capture, 1) for reg in ends)
+            ):
+                # No instance has a further stage: unsafe for each, whatever is
+                # in front of it, and no reason to tell them apart. A net before
+                # *sig* is another matter: a buffer that several nets share says
+                # which of them reach this reader at all.
+                self.asked = {q for q in self.asked if q[1] == "shape" or self._before(q, sig)}
+            self.asked |= before
+        if sync is not None and not is_unsynchronized(sync) and self.mixes():
+            return self._strictest(sync, sig, launch, capture)
+        return sync
+
+    @staticmethod
+    def _before(question: Question, sig: str) -> bool:
+        return question[1] == "drivers" and question[0] != sig
+
+    # -- instances that cannot be told apart (#656) -------------------------- #
+    def mixes(self) -> bool:
+        """Whether the last verdict rests on several instances' connections."""
+        return bool(self._joined) and not self._joined.isdisjoint(self.asked or ())
+
+    def _strictest(
+        self, sync: Synchronizer, sig: str, launch: str, capture: str
+    ) -> Synchronizer | None:
+        """*sync* where every instance has one; else what the worst of them has:
+        logic in front, no further stage behind, or a bus."""
+        asked = set(self.asked or ())
+        nets, part_wide, why = self._front(sig, launch, capture)
+        if why is not None:
+            self.unsync = why
+            return None
+        ends = [
+            reg
+            for reg in sorted(self._short)
+            if not self._joined.isdisjoint({(reg, "readers"), (reg, "fanout")})
+        ]
+        if any(q in self._joined for q in asked if q[1] == "shape") or (ends and sync.stages):
+            self.unsync = Unsynchronized("no_synchronizer")
+            return None
+        # A hint counts for each instance, unless logic follows its first stage.
+        if any(self._into_logic(reg, capture, 1) for reg in ends):
+            self.unsync = Unsynchronized("logic_in_chain")
+            return None
+        wide = []
+        for net, driver in nets:
+            driven = (n for root, _c, n in self._ix.drives.get(driver, ()) if root == net)
+            facts = [self._facts.net(self._base(n)) for n in driven]
+            if any(f is None or f.wide for f in facts):
+                wide.append((net, driver))
+        self._linked = part_wide
+        if part_wide or any(
+            self.gray(net, driver) is None and not self._one_bit(net, capture)
+            for net, driver in wide
+        ):
+            return dataclasses.replace(sync, kind="multi_bit_n_flop")
+        return sync
+
+    def _into_logic(self, reg: str, domain: str, hops: int) -> bool:
+        """Whether one of the readers of *reg*, each of another instance, uses
+        it in logic of *domain*, as :meth:`_continue` finds for a sole one."""
+        return self._any_reader(reg, domain, "logic", hops)
+
+    def _any_stage(self, reg: str, domain: str, hops: int) -> bool:
+        """Whether one of the readers of *reg* is a further clean stage."""
+        return self._any_reader(reg, domain, "ok", hops)
+
+    def _any_reader(self, reg: str, domain: str, status: str, hops: int) -> bool:
+        for reader in self._readers(reg):
+            if reader in self._ix.proc_domain:
+                if self.stage(reg, reader, domain, 1, hops)[1] == status:
+                    return True
+            elif reader not in self._ix.ambiguous and hops < MAX_SYNC_STAGES:
+                shape = self.shape(reader)
+                nets = shape.edges.get(reg, set()) - {reg} if shape is not None else set()
+                if any(self._any_reader(net, domain, status, hops + 1) for net in sorted(nets)):
+                    return True
+        return False
+
+    def _front(self, sig: str, launch: str, capture: str) -> _Front:
+        """:meth:`source` for every register of *launch* that reaches *sig*,
+        which joins the nets of several instances: each is a copy of one."""
+        key = (sig, launch, capture, self._inverting)
+        if key not in self._fronts:
+            self._fronts[key] = self._find_front(sig, launch)
+        return self._fronts[key]
+
+    def _find_front(self, sig: str, launch: str) -> _Front:
+        links: dict[str, tuple[str, str]] = getattr(self._ix, "links", {})
+        found: set[tuple[str, str]] = set()
+        part_wide = False
+        frontier, seen = {sig}, {sig}
+        for _ in range(4):
+            nxt: set[str] = set()
+            for net in sorted(frontier):
+                drivers = self._drivers(net)
+                for proc in drivers:
+                    held = self._ix.proc_domain.get(proc)
+                    if held is not None:
+                        if held[0] == launch:
+                            found.add((net, proc))
+                        continue
+                    if proc in links:
+                        src = links[proc][0]
+                        if self._reached([src], launch):
+                            ports = [n for _r, _c, n in self._ix.drives.get(proc, ())]
+                            facts = [self._facts.net(self._base(n)) for n in ports]
+                            part_wide = part_wide or any(f is None or f.wide for f in facts)
+                        continue
+                    shape = None if proc in self._ix.ambiguous else self.shape(proc)
+                    if (shape is None or net in shape.logic_lhs or shape.cond) and self._reached(
+                        (r for r, _c, _n in self._ix.reads.get(proc, ())), launch
+                    ):
+                        return [], False, Unsynchronized("logic_before_sync", self._base(proc))
+                    if shape is not None:
+                        nxt |= shape.copy_srcs.get(net, set()) - seen
+            seen |= nxt
+            frontier = nxt
+            if not frontier:
+                break
+        else:
+            if self._reached(frontier, launch):
+                return [], False, Unsynchronized("unknown")
+        return sorted(found), part_wide, None
+
+    def _reached(self, nets: Iterable[str], launch: str) -> bool:
+        """Whether a register of *launch* reaches one of *nets*, as far as known."""
+        for net in nets:
+            found = self.launchers(net)
+            if found is None or launch in found:
+                return True
+        return False
 
     def _classify(
         self,
@@ -1495,6 +1709,7 @@ class _Classifier:
         """Whether all of the wide *register* that crosses into *capture* is
         one constant element of one bit (#548). Not through a select link: a
         port's own bits may be any of the bus's."""
+        self._readers(register)
         if self._elements is None or self._linked:
             return False
         return self._elements.one_bit(register, capture, self._element)
@@ -1607,13 +1822,30 @@ def classify_with_reasons(
     facts: Facts,
     base_id: Callable[[str], str],
     elements: ElementReads | None = None,
+    joined: frozenset[Question] = frozenset(),
 ) -> tuple[list[Synchronizer | None], list[Unsynchronized | None]]:
     """:func:`classify_crossings` plus, for each ``None``, why (#203): an
     :class:`Unsynchronized` exactly where the synchronizer is ``None``.
     *elements* tells a wide register only one bit of which crosses (#548);
-    without it every wide register counts whole."""
+    without it every wide register counts whole. *joined* are the questions
+    whose answer mixes instances that could not be told apart (#656,
+    :func:`hdl_kgraph.graph.shared_cells.settle`): a verdict that rests on one
+    is the strictest of any instance."""
     crossings = list(crossings)
-    classifier = _Classifier(index, facts, base_id, elements)
+    classifier = _Classifier(index, facts, base_id, elements, joined)
+
+    def one_use(found: Callable[[], Synchronizer | None]) -> Synchronizer | None:
+        """A verdict on how data is qualified, of one instance."""
+        if joined:
+            classifier.asked = set()
+        sync = found()
+        return None if sync is not None and classifier.mixes() else sync
+
+    def qualified(c: tuple[str, str, str, str, str, float]) -> Synchronizer | None:
+        return one_use(lambda: classifier.async_fifo(*c)) or one_use(
+            lambda: classifier.handshake(c[0], c[3], c[2], c[4])
+        )
+
     syncs: list[Synchronizer | None] = []
     reasons: list[Unsynchronized | None] = []
     for c in crossings:
@@ -1621,9 +1853,7 @@ def classify_with_reasons(
         reasons.append(classifier.unsync)
     # Second pass: data qualified by a control the first pass synchronized.
     final = [
-        sync
-        if sync is not None and not is_unsynchronized(sync)
-        else classifier.async_fifo(*c) or classifier.handshake(c[0], c[3], c[2], c[4]) or sync
+        sync if sync is not None and not is_unsynchronized(sync) else qualified(c) or sync
         for c, sync in zip(crossings, syncs, strict=True)
     ]
     # Logic combining the read data of several recognized FIFOs (#224): retry
@@ -1633,7 +1863,7 @@ def classify_with_reasons(
         changed = False
         for i, (c, sync) in enumerate(zip(crossings, final, strict=True)):
             if fifos and (sync is None or is_unsynchronized(sync)):
-                again = classifier.async_fifo(*c, fifos=fifos)
+                again = one_use(functools.partial(classifier.async_fifo, *c, fifos=fifos))
                 if again is not None:
                     final[i] = again
                     changed = True
