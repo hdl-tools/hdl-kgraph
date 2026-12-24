@@ -1440,6 +1440,12 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### The copies below an instance need no bump (#662)
+
+#662 keeps the shared copy of more modules where others are analysed per instance path: no node,
+edge, attr, table or metadata key changes. `update` rebuilds a database another version of the
+tool wrote (#526), and its stored summaries with it.
+
 ### Classic VHDL clock edges need no bump (#646)
 
 #646 adds CLOCKED_BY edges for `clk'event` and `wait until` in VHDL processes, in the shape of
