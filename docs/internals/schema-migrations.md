@@ -1324,6 +1324,13 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Instances that read as primitives need no bump (#569)
+
+#569 gives an instance whose first positional connection is a bit select its
+INSTANCE node and refs, of the existing kinds, and takes its names out of
+`unseen_reads`. No attr, table, column or metadata key changes; `update` rebuilds
+a database another version of the tool wrote (#526).
+
 ### `undefineall needs no bump (#538)
 
 #538 adds the op `undefineall` to `macro_events`, with an empty `name` and no

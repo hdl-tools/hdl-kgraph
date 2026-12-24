@@ -224,6 +224,11 @@ _LEADING_BLANK_RE = re.compile(
     rb"\((?:\s|//[^\n]*\n|/\*.*?\*/)*,(?!(?:\s|//[^\n]*\n|/\*.*?\*/)*\.)", re.DOTALL
 )
 
+#: An instance in a list of them. The grammar takes ``cap u (q[2], clk);`` for one
+#: of a user-defined primitive, whose first terminal is an lvalue (#569).
+_INSTANCE_TYPES = ("hierarchical_instance", "udp_instance")
+_CONNECTION_TYPES = ("ordered_port_connection", "output_terminal", "input_terminal")
+
 #: Scopes whose nets/variables are design signals (dataflow endpoints).
 _DATAFLOW_SCOPE_KINDS = frozenset({NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM})
 
@@ -719,6 +724,10 @@ class _Walker(_WalkerBase[_Scope]):
         #: Per generate scope (by its byte span): its generate constructs'
         #: start bytes, in order, and the names it declares (#393).
         self._genblk_scopes: dict[tuple[int, int], tuple[list[int], frozenset[str]]] = {}
+        #: The primitives this text declares, found on first use (#569).
+        self._primitives: frozenset[str] | None = None
+        #: :meth:`_as_expression` by text (#569).
+        self._expressions: dict[str, TSNode | None] = {}
 
     def _text(self, node: TSNode) -> str:
         # A node may come from a package task parsed from another file's
@@ -930,7 +939,7 @@ class _Walker(_WalkerBase[_Scope]):
                 kind = child.type
                 if kind in _UNIT_DECL_TYPES or kind == "package_declaration":
                     continue
-                if kind in _UNSEEN_TYPES:
+                if kind in _UNSEEN_TYPES and not self._instantiates_module(child):
                     note("", names(child))
                     continue
                 if kind in ("initial_construct", "final_construct"):
@@ -1717,7 +1726,7 @@ class _Walker(_WalkerBase[_Scope]):
             elif child.type == "expression":
                 formal = sub.formal(name or "", self._branches(child))
                 by_name.append(_Argument(child, False, conditional(child), formal))
-        slots = self._ordered_slots(ordered, "expression", conditional)
+        slots = self._ordered_slots(ordered, ("expression",), conditional)
         bound = match_positional(
             [(skipped, text) for _node, text, skipped in slots],
             [formal.conditional for formal in sub.ports],
@@ -2060,6 +2069,43 @@ class _Walker(_WalkerBase[_Scope]):
 
     # -- instantiations ------------------------------------------------------------------
 
+    def _instantiates_module(self, node: TSNode) -> bool:
+        """Whether a ``udp_instantiation`` is one of a module, for all this text
+        tells (#569): each instance has a name, there is no drive strength, and
+        the text declares no primitive of that name (outside skipped `` `ifdef ``
+        branches), or a module too. A primitive of another file is a black box,
+        as it is with a plain net first (``mux2 u (y, a, b);``)."""
+        if node.type != "udp_instantiation":
+            return False
+        if self._primitives is None:
+            root = node
+            while root.parent is not None:
+                root = root.parent
+            self._primitives = frozenset(
+                self._identifier(header)
+                for unit in self._children(root, "udp_declaration")
+                if not self._origin(unit).ambiguous
+                for header in self._children(
+                    unit, "udp_ansi_declaration", "udp_nonansi_declaration"
+                )
+            ) - {
+                self._identifier(self._child(unit, *_HEADER_TYPES) or unit)
+                for unit in self._children(root, "module_declaration")
+            }
+        return (
+            self._child(node, "drive_strength") is None
+            and all(
+                self._child(i, "name_of_instance") for i in self._children(node, "udp_instance")
+            )
+            and self._identifier(node) not in self._primitives
+        )
+
+    def _on_udp_instantiation(self, node: TSNode) -> None:
+        if self._instantiates_module(node):
+            self._on_instantiation(node)
+        else:
+            self._visit_children(node)
+
     def _on_instantiation(self, node: TSNode) -> None:
         self._count_subtree_errors(node)
         target = self._identifier(node)
@@ -2081,7 +2127,7 @@ class _Walker(_WalkerBase[_Scope]):
             [attrs["param_name"], str(attrs["value_text"]), *([True] if skipped else [])]
             for attrs, skipped in param_overrides
         ] or None
-        for hier in self._children(node, "hierarchical_instance"):
+        for hier in self._children(node, *_INSTANCE_TYPES):
             name_node = self._child(hier, "name_of_instance")
             inst_name = self._identifier(name_node) if name_node is not None else ""
             if not inst_name:
@@ -2136,6 +2182,17 @@ class _Walker(_WalkerBase[_Scope]):
     def _collect_param_overrides(self, node: TSNode) -> list[tuple[dict[str, object], bool]]:
         """The attrs of each parameter override of an instantiation, and whether
         it is a positional one in a skipped `` `ifdef `` branch (#487)."""
+        delay = self._child(node, "delay2")  # `cap #(4) u (q[2], clk);` (#569)
+        if delay is not None:
+            return [
+                (
+                    {"param_name": None, "position": position, "value_text": self._text(value)},
+                    self._origin(value).ambiguous,
+                )
+                for position, value in enumerate(
+                    self._children(delay, "mintypmax_expression", "delay_value")
+                )
+            ]
         pva = self._child(node, "parameter_value_assignment")
         assignments = (
             self._child(pva, "list_of_parameter_value_assignments") if pva is not None else None
@@ -2399,13 +2456,16 @@ class _Walker(_WalkerBase[_Scope]):
         self, hier: TSNode, inst: Node, target: str, genvars: frozenset[str] = frozenset()
     ) -> None:
         connections = self._child(hier, "list_of_port_connections")
-        if connections is None:
+        listed = connections.children if connections is not None else []
+        if hier.type == "udp_instance":
+            listed = [c for c in hier.children if c.type not in ("name_of_instance", "(", ")")]
+        elif connections is None:
             return
         attrs: dict[str, object]
-        if self._child(connections, "named_port_connection") is None:
+        if connections is None or self._child(connections, "named_port_connection") is None:
             slots = self._ordered_slots(
-                connections.children,
-                "ordered_port_connection",
+                listed,
+                _CONNECTION_TYPES,
                 lambda child: self._origin(child).ambiguous,
             )
             for position, (node, text, conditional) in enumerate(slots):
@@ -2446,11 +2506,11 @@ class _Walker(_WalkerBase[_Scope]):
     def _ordered_slots(
         self,
         children: Sequence[TSNode],
-        kind: str,
+        kinds: Sequence[str],
         conditional: Callable[[TSNode], bool],
     ) -> list[tuple[TSNode, str, bool]]:
         """The connections of a positional list, or the arguments of a call by
-        position (#510), nodes of type *kind* among *children*: ``(node,
+        position (#510), nodes of a type of *kinds* among *children*: ``(node,
         expression, conditional)`` in source order. *conditional* tells what a
         compile without defines skips.
 
@@ -2481,7 +2541,7 @@ class _Walker(_WalkerBase[_Scope]):
                 if selected:
                     selected_filled, selected_comma = False, True
                 continue
-            ordered = child.type == kind
+            ordered = child.type in kinds
             if ordered and broken:
                 slots.pop()
             if ordered or not filled:
@@ -2504,6 +2564,8 @@ class _Walker(_WalkerBase[_Scope]):
         names, and its ``elements`` and ``select_drops`` when it has any.
         Empty for a plain name, an open port and an expression without names."""
         expr = node if node.type == "expression" else self._child(node, "expression")
+        if node.type == "output_terminal":
+            expr = self._as_expression(node)
         if expr is None or _WORD_RE.fullmatch(self._text(expr).strip()):
             return {}
         op, data, index = self._rhs_facts(expr)
@@ -2535,6 +2597,14 @@ class _Walker(_WalkerBase[_Scope]):
         if drops := self._select_drops(picks, idents, set(), called | genvars):
             facts["select_drops"] = drops
         return facts
+
+    def _as_expression(self, node: TSNode) -> TSNode | None:
+        """The text of the lvalue *node* parsed as an expression (#569)."""
+        text = self._text(node)
+        if text not in self._expressions:
+            tree = _extern_parser().parse(f"module m; assign x = {text}\n; endmodule".encode())
+            self._expressions[text] = self._find_first(tree.root_node, "expression", max_depth=8)
+        return self._expressions[text]
 
     def _connection_ref(
         self,
@@ -4186,6 +4256,7 @@ class _Walker(_WalkerBase[_Scope]):
         "class_constructor_declaration": _on_constructor,
         "dpi_import_export": _on_dpi,
         "module_instantiation": _on_instantiation,
+        "udp_instantiation": _on_udp_instantiation,
         "package_import_declaration": _on_import,
         "parameter_override": _on_defparam,
         # M5: dataflow + clocks
@@ -4320,7 +4391,8 @@ def _opens_connections(root: TSNode, paren: int) -> bool:
         node is not None
         and node.type == "("
         and node.parent is not None
-        and node.parent.type == "hierarchical_instance"
+        and node.parent.type in _INSTANCE_TYPES
+        and any(child.type == "name_of_instance" for child in node.parent.children)
     )
 
 
@@ -4328,7 +4400,7 @@ _EXTERN_PARSER: TSParser | None = None
 
 
 def _extern_parser() -> TSParser:
-    """The parser for package tasks of other files (#284)."""
+    """The parser for package tasks of other files (#284) and lone expressions."""
     global _EXTERN_PARSER
     if _EXTERN_PARSER is None:
         _EXTERN_PARSER = TSParser(SV_LANGUAGE)

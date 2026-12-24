@@ -122,6 +122,19 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An instance whose first positional connection is a bit select is an instance
+  (#569); hidden crossings are listed.** `cap u (q[2], clk);` made no instance
+  when it stood behind a declaration, an `always` or an `assign`: the grammar
+  reads it as one of a user-defined primitive. So no crossing into `cap` was
+  listed, `tree` and `query instances-of` left the instance out, and `lint` called
+  `cap` dead, with no warning. The same held for `v[i]`, `{v[1]}`, `s.b[1]`,
+  `cap #(1) u (...)`, instance arrays and lists of instances, and for an attribute
+  in front of the instance wherever it stands. An instance of a primitive that
+  the same file declares, one without a name and one with a drive strength stay
+  primitives; one of a primitive in another file is now a black box, as it is
+  with a plain net first. The first `update` by this version rebuilds the database
+  (#526). No schema or IR version change.
+
 - **`` `undefineall `` is read (#538); hidden crossings are listed.** The macros
   stayed defined behind it, so the wrong side of a later `` `ifdef `` was read,
   and a crossing in the other side was missing, with no warning. It now undefines

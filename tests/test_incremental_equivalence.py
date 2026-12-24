@@ -12562,6 +12562,61 @@ def test_update_lists_the_crossing_an_undefineall_uncovers(
     assert crossings() == []
 
 
+# -- #569: a bit select as the first positional connection ---------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "listed"),
+    [
+        ("top.sv", "cap u (q[2], cb);", "", (True, False)),
+        ("top.sv", "cap u (q[2], cb);", "cap u (q[2], ca);", (True, False)),
+        ("top.sv", "cap u (q[2], cb);", "two u (q[2], cb);", (True, False)),
+        (
+            "top.sv",
+            "cap u (q[2], cb);",
+            "cap #(2) u [1:0] (q[i], cb), v ({q[1]}, cb);",
+            (True, True),
+        ),
+        ("cap.sv", "input logic d, c,", "input logic c, d,", (True, False)),
+        ("cap.sv", "module cap ", "module other ", (True, False)),
+    ],
+    ids=["gone", "clock", "primitive", "form", "ports", "target"],
+)
+def test_incremental_matches_full_bit_select_instance(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    file: str,
+    old: str,
+    new: str,
+    listed: tuple[bool, bool],
+    back: bool,
+) -> None:
+    text = (fixtures_dir / "bit_select_instance" / "top.sv").read_text()
+    cap, rest = text.split("primitive two")
+    (tmp_path / "cap.sv").write_text(cap)
+    (tmp_path / "top.sv").write_text("primitive two" + rest)
+
+    def crossing() -> bool:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return "d" in {e["signal_name"] for e in payload["cdc_suspects"]}
+
+    before = (tmp_path / file).read_text()
+    assert before.count(old) == 1
+    after = before.replace(old, new)
+    if back:
+        before, after, listed = after, before, listed[::-1]
+        (tmp_path / file).write_text(before)
+    run_build(tmp_path)
+    assert crossing() is listed[0]
+    (tmp_path / file).write_text(after)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert crossing() is listed[1]
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #526: another version of the tool wrote the database ----------------------
 
 

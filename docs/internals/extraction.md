@@ -210,7 +210,10 @@ Interface **modports**, **checkers**, **UDPs** (primitives), and **generate
 blocks** are defined in the graph schema but have no extraction support yet
 — code inside generate blocks is still walked (instances in a generate
 block are attributed to the enclosing module), but the blocks themselves do
-not appear as scopes. If one of these matters to you, an issue with the
+not appear as scopes. `cap u (q[2], clk);` can be an instance of a UDP or of a
+module; it is stored as an instance of `cap` unless the same file (with its
+headers) declares a primitive `cap`, an instance has no name, or there is a
+drive strength (#569). A UDP of another file is then a black box. If one of these matters to you, an issue with the
 smallest HDL file that needs it is the most useful contribution.
 
 ## Node ids
