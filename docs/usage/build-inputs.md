@@ -250,8 +250,25 @@ name or in an expression:
   branch includes first is read again where selected code includes it.
 - An `` `undef `` in a skipped branch works the same way round: a later
   `` `ifdef `` selects its own side, and keeps the other at 0.6.
-- Only tests look at this. A *use* of a macro gets the text defined last,
-  whichever branch that is in.
+
+**A use of a macro has the text a compile without defines gives it (#511).** A
+`` `define `` or `` `undef `` in a branch such a compile skips does not change what
+later code reads, in the same file or a later one:
+
+```systemverilog
+`define CAP_CLK clk_b
+`ifdef FPGA
+`define CAP_CLK clk_a             // holds up to the `endif
+`endif
+always_ff @(posedge `CAP_CLK) ... // clk_b
+```
+
+- Up to the end of the skipped branch that sets the macro, a use has that
+  branch's text, or none behind its `` `undef ``.
+- A macro that only skipped branches define keeps its text, the last one read:
+  there is no other to choose from.
+- So a problem that only the FPGA build has in shared code is found by building
+  with `-D FPGA`. No warning points at it.
 
 A conditional may [share a line with
 code](#directives-that-share-a-line-with-code) or with other directives

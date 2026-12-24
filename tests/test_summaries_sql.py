@@ -927,6 +927,10 @@ _FIXTURE_SETS = [
     ["typedef_width/types.sv", "typedef_width/named.sv"],
     ["typedef_width/types.sv", "typedef_width/same.sv"],
     ["typedef_width/types.sv", "typedef_width/one_bit.sv"],
+    # #511: a skipped `ifdef branch gives a macro another text.
+    ["preproc_macro_text/hidden.sv"],
+    ["preproc_macro_text/same.sv"],
+    ["preproc_macro_text/files/a_config.sv", "preproc_macro_text/files/b_top.sv"],
     # #510: task and function arguments of a skipped `ifdef branch.
     ["subroutine_args/hidden.sv"],
     ["subroutine_args/same.sv"],

@@ -346,8 +346,10 @@ POSITIONAL_READING = "with-blanks"
 #: databases built before a macro that only a skipped branch defines was open
 #: for a test, and its stored event said so (#493): ``update`` rebuilds such a
 #: database once, if it was built without defines and sets any macro.
+#: ``per-branch`` on those built before a use of a macro stood for the text a
+#: compile without defines has (#511): rebuilt once, if a skipped branch sets one.
 MACRO_READING_META = "macro_reading"
-MACRO_READING = "per-branch"
+MACRO_READING = "plain-text"
 
 #: ``meta`` key: how the stored parse results bind the arguments of a task or
 #: function call. Absent from databases built before those of skipped
@@ -2171,11 +2173,13 @@ def run_update(
         # bound to the port before its own, which hides crossings, and no stored
         # position tells. Only a re-parse mends that.
         return full_rebuild("database predates blank positional connections")
-    if (
-        meta.get(MACRO_READING_META) != MACRO_READING
-        and not inputs.defines
-        and store.has_macro_events()
-    ):
+    macros_as_read = meta.get(MACRO_READING_META)
+    if macros_as_read == "per-branch":
+        # Built before #511: code behind a `define or `undef of a skipped branch
+        # was read with its text, so a flop can be on the wrong clock.
+        if not inputs.defines and store.has_macro_events(skipped=True):
+            return full_rebuild("database predates macro texts kept per `ifdef branch")
+    elif macros_as_read != MACRO_READING and not inputs.defines and store.has_macro_events():
         # A stored unit may lack code behind a test of a macro that only a
         # skipped branch defines, and its events do not tell that macro from
         # one every compile has (#493). Only a re-parse mends that.

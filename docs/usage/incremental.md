@@ -154,6 +154,9 @@ its place (#508), if a SystemVerilog/Verilog instance is connected by position,
 or has no connection in a file with a parse error.
 So does one from before a signal declared by a type name alone (`byte_t q;`)
 kept its type (#514), if it holds one.
+So does one from before a use of a macro had the text a compile without defines
+gives it (#511), if it was built without defines and a skipped `` `ifdef `` branch
+defines or undefines a macro.
 So does one from before the arguments of a skipped `` `ifdef `` branch took no
 place in a task or function call (#510), if it was built without defines, holds a
 SystemVerilog/Verilog task or function and tests any macro.
