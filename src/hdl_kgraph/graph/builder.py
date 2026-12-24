@@ -82,7 +82,7 @@ from __future__ import annotations
 import os
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
@@ -96,6 +96,7 @@ from hdl_kgraph.graph.clocks import (
     REGISTER_QUERY,
     apply_sdc_clock_evidence,
     drop_bit_select,
+    names_several,
     register_any_case,
     register_cell,
     register_net,
@@ -301,6 +302,20 @@ def _is_glob_step(name: str) -> bool:
     (:func:`_cell_steps`): the brackets of a VHDL extended identifier
     (``\\g[0]\\``, #436) are part of its name."""
     return any(ch in name for ch in ("*?" if is_extended(name) else "*?["))
+
+
+def _every_copy(steps: Iterable[tuple[str, str]]) -> bool:
+    """Whether an instance path (:func:`_cell_steps`) has a glob, a ``[*]``
+    or a ``:*`` step, so an object names every instance it matches and not
+    the one that must be told (#477)."""
+    return any(_is_glob_step(name) or "*" in sel or "?" in sel for name, sel in steps)
+
+
+def _leaf_glob(ref: UnresolvedRef, every: bool) -> dict[str, Any]:
+    """The CONSTRAINS edge attr ``leaf_glob`` (#477) of the object *ref*,
+    bound through an instance chain: its net, register or pin has a glob,
+    and its instance path has none (*every*, :func:`_every_copy`)."""
+    return {"leaf_glob": True} if not every and names_several(ref.target_name) else {}
 
 
 #: A declared type that is more than one bit (#328): a packed or VHDL range,
@@ -1765,8 +1780,10 @@ class _Linker:
         ref: UnresolvedRef,
         pairs: list[tuple[str, str, tuple[str, ...], _Selects]],
         glob: bool,
+        every: bool,
     ) -> None:
-        """Emit ``REGISTER_QUERY`` edges for resolved ``(sig, inst, via, sels)`` pairs."""
+        """Emit ``REGISTER_QUERY`` edges for resolved ``(sig, inst, via, sels)``
+        pairs; *every* as in :meth:`_emit_pairs`."""
         if len(pairs) == 1:
             confidence = CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED
         else:
@@ -1774,6 +1791,7 @@ class _Linker:
         for sig, inst, via, sels in pairs:
             extra: dict[str, Any] = {"query": REGISTER_QUERY, "via": [*via, inst]}
             extra.update(_element_attrs(sels))
+            extra.update(_leaf_glob(ref, every))
             self._emit(ref, sig, confidence, extra=extra)
 
     def _bind_register_chains(
@@ -1844,7 +1862,7 @@ class _Linker:
         reg_suffix = cell[len(stem) :]
         matched_readings: dict[frozenset[tuple[str, str, tuple[str, ...], _Selects]], str] = {}
         matched_pairs: list[tuple[str, str, tuple[str, ...], _Selects]] = []
-        matched_glob = False
+        matched_glob = matched_every = False
         ambig_paths: set[str] = set()
 
         for pos, ch in enumerate(stem):
@@ -1889,7 +1907,7 @@ class _Linker:
                     if key not in matched_readings:
                         matched_readings[key] = disp
                         matched_pairs = pairs
-                        matched_glob = True
+                        matched_glob = matched_every = True
                 continue
             cand_steps: list[list[tuple[str, str]]] = []
             direct = _cell_steps(inst_path, sep=sep) or [(inst_path, "")]
@@ -1909,6 +1927,7 @@ class _Linker:
                     matched_readings[key] = f"{inst_disp}/{sig_leaf}{reg_suffix}{pin_suffix}"
                     matched_pairs = pairs
                     matched_glob = leaf_glob or _is_glob(inst_path.replace("[*]", ""))
+                    matched_every = _every_copy(steps)
 
         if cells:
             if not (ambig_paths or matched_readings):
@@ -1922,7 +1941,8 @@ class _Linker:
             return True
         if not matched_readings:
             return False
-        self._emit_register_pairs(ref, matched_pairs, matched_glob or _is_glob(pin_suffix))
+        glob = matched_glob or _is_glob(pin_suffix)
+        self._emit_register_pairs(ref, matched_pairs, glob, matched_every)
         return True
 
     def _resolve_register_path(
@@ -2016,7 +2036,7 @@ class _Linker:
             return None if indexed else False
         glob = _is_glob(leaf) or _is_glob(inst_path.replace("[*]", ""))
         glob = glob or (query == "pins" and _is_glob(parts[-1]))
-        self._emit_register_pairs(ref, pairs, glob)
+        self._emit_register_pairs(ref, pairs, glob, _every_copy(steps))
         return True
 
     def _glob_path_chains(
@@ -3267,7 +3287,7 @@ class _Linker:
         if not found:
             return False
         glob = _is_glob(leaf) or _is_glob(inst_path.replace("[*]", ""))
-        return self._emit_net_pairs(ref, kinds, found, leaf, glob)
+        return self._emit_net_pairs(ref, kinds, found, leaf, glob, _every_copy(steps))
 
     def _resolve_net_path(
         self, ref: UnresolvedRef, kinds: tuple[NodeKind, ...], sep: str
@@ -3329,7 +3349,7 @@ class _Linker:
         glob = _is_glob(leaf) or any(
             _is_glob(name) or "*" in selects or "?" in selects for name, selects in steps
         )
-        if self._emit_net_pairs(ref, kinds, found, leaf, glob):
+        if self._emit_net_pairs(ref, kinds, found, leaf, glob, _every_copy(steps)):
             return True
         return None if misses else False
 
@@ -3371,6 +3391,8 @@ class _Linker:
         glob_path = any(_is_glob_step(step) for step, _selects in path)
         glob = glob_path or _has_glob(name)
         readings: list[_FoldedNet] = []
+        every = _every_copy(path)
+        globbed: set[_NetPair] = set()  # those a glob instance path names (#477)
         for real, prefixes in self._folded_prefixes(prefix, path, glob_path):
             # The instances a real glob path names: each is a name of its own.
             tops = {(*via, inst) for inst, via, _s in self._path_chains(path)} if real else ()
@@ -3379,6 +3401,8 @@ class _Linker:
                 if found is None:
                     return False
                 readings += found
+                if every or _has_glob(head):
+                    globbed.update(pair for reading in found for pair in reading.pairs)
             if readings:
                 break
         if not readings or self._names_real_net(ref, kinds, prefix, name, sep, glob):
@@ -3412,8 +3436,7 @@ class _Linker:
             self._record_flat_ambiguous(ref, ref.target_name, paths, instance=False)
             return True
         bound = {pair for reading in readings for pair in reading.pairs}
-        every = any("*" in selects for _step, selects in path)
-        self._emit_pairs(ref, sorted(bound, key=lambda pair: pair[:3]), glob or every)
+        self._emit_pairs(ref, sorted(bound, key=lambda pair: pair[:3]), glob or every, globbed)
         return True
 
     def _folded_readings(
@@ -3542,28 +3565,36 @@ class _Linker:
         found: list[tuple[str, tuple[str, ...], _Selects]],
         leaf: str,
         glob: bool,
+        every: bool,
     ) -> bool:
         """Bind the leaf *leaf* of a ``get_nets`` / ``get_pins`` path to
         the nets of *kinds* declared in the unit each instance chain in
         *found* instantiates, one edge each with ``via`` the chain down to
         that instance and ``element`` / ``selects`` when the path names only
         some elements (#373, #387, #388); *glob* when the path is a glob,
-        for the confidence. False when none binds."""
+        for the confidence, and *every* when its instance path is
+        (:func:`_every_copy`). False when none binds."""
         pairs = self._bind_register_chains(found, self._leaf_signals(kinds, leaf))
         if pairs:
-            self._emit_pairs(ref, pairs, glob)
+            self._emit_pairs(ref, pairs, glob, set(pairs) if every else ())
         return bool(pairs)
 
-    def _emit_pairs(self, ref: UnresolvedRef, pairs: list[_NetPair], glob: bool) -> None:
-        """Emit one edge per net of *pairs*, with the chain naming it."""
+    def _emit_pairs(
+        self, ref: UnresolvedRef, pairs: list[_NetPair], glob: bool, every: Container[_NetPair]
+    ) -> None:
+        """Emit one edge per net of *pairs*, with the chain naming it;
+        *every* holds those a glob in the instance path names, with every
+        other instance it matches (:func:`_leaf_glob`)."""
         confidence = (
             (CONFIDENCE_UNIQUE_MATCH if glob else CONFIDENCE_RESOLVED)
             if len(pairs) == 1
             else CONFIDENCE_AMBIGUOUS
         )
-        for sig, inst, via, sels in pairs:
+        for pair in pairs:
+            sig, inst, via, sels = pair
             extra: dict[str, Any] = {"via": [*via, inst]}
             extra.update(_element_attrs(sels))
+            extra.update(_leaf_glob(ref, pair in every))
             self._emit(ref, sig, confidence, extra=extra)
 
     def _resolve_constrains(self, ref: UnresolvedRef) -> None:

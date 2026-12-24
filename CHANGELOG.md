@@ -122,6 +122,20 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A glob in the last name of an SDC path, or a second parent module, no
+  longer makes an ambiguous path name every copy (#477); such a false path
+  stops hiding crossings of an instance it does not tell apart.** With an
+  instance `u` under both `x` and `y`, `u/a_q` and `{u/a_*}` do not say which
+  `u` is meant, so they match no net. A path in Quartus's `:` form or a
+  flattened name did not follow that rule when the net, register or pin was a
+  glob (`{u:a_*}`, `{x:u:*_reg}`, `{u_a_*_reg}`, `{u_a_*}`), nor, with a `u`
+  in two different modules, for any name (`{u:a_q}`, `u_a_q_reg`): it waived
+  both copies, with no warning. Such an object now matches no net, with the
+  usual warning, as does a clock on it and a pin of a black-box cell
+  (`{u:u_bb:*}`). A glob in the instance path (`{*:u:a_q}`, `{u*:a_q}`,
+  `{[uv]:a_q}`), `{u[*]/a_q}` and `{u:*:a_q}` still name every copy. The
+  graph gains an optional `leaf_glob` attr on the CONSTRAINS edges; no schema
+  or IR change.
 - **A flattened name in an SDC object follows the case rule of its design
   (#479); in SystemVerilog such a false path or tie stops hiding crossings
   of an instance it does not name.** The reader of flattened names ignored

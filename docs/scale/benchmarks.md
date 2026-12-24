@@ -3144,6 +3144,12 @@ Per task, median of 4 repetitions:
   defines), a register no such instance shares its name with, both give the
   same payload (455 / 280, 736 suppressed).
 
+  **Ambiguous paths with a glob leaf name nothing (#477).** Same build with
+  the sky130 SDC, against the run of its base (with #479). That SDC has no
+  Quartus or flattened path, so nothing changes: every table of both
+  databases (no defines and `-D SYNTHESIS`) but `meta` is identical to the
+  base's, with the counts of the next entry.
+
   **Flattened names by the case rule of their design (#479).** Same build
   with the sky130 SDC, against the run of its base (d337c8b, with #474).
   That SDC names no instance by a flattened name, so nothing changes: every

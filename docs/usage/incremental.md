@@ -207,6 +207,11 @@ you edited:
   instances `m/u` in that case only: renaming `U` to `u` in an HDL file flips
   the waiver on the next `update`. A database built before #479 drops a
   waiver of the wrong case on its first `update` that finds a change.
+- **An ambiguous path loses its waiver on HDL edits (#477).** `{u:a_*}`
+  names the one `u` of the design; adding a second one under another parent,
+  or in another module, drops the waiver and warns on the next `update`. A
+  database built before #477 drops a waiver of both on its first `update`
+  that finds a change.
 - **Register-name objects re-resolve on HDL edits (#316).** A
   `set_false_path` `-from` / `-to` `get_cells a_q_reg` or `get_pins
   a_q_reg/D` names the net `a_q` only when no instance is called `a_q_reg`
