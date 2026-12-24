@@ -122,10 +122,12 @@ def build_mental_model(
     protocols = _protocol_section(q.protocols(), max_items)
     subsystems = _subsystem_section(q.subsystems(), max_items)
 
+    warnings = _warnings(design, files, confidence, stubs, clocks, resets)
+    unfinished = q.unfinished_update_warning()
     trust = {
         "edge_confidence": confidence,
         "unresolved_stubs": stubs,
-        "warnings": _warnings(design, files, confidence, stubs, clocks, resets),
+        "warnings": [unfinished, *warnings] if unfinished is not None else warnings,
     }
 
     return {

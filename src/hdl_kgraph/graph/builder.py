@@ -116,6 +116,7 @@ from hdl_kgraph.graph.const_expr import (
     split_array_dims,
     sv_type_width,
 )
+from hdl_kgraph.graph.header_copies import split_header_copies
 from hdl_kgraph.graph.provenance import (
     EdgeKey,
     ProvenancePlan,
@@ -439,6 +440,10 @@ _GLOB_PIECE_RE = re.compile(rf"(?P<name>{EXTENDED_ID}|(?<=[A-Za-z0-9$\]])\[(?:\d
 #: such as ``*`` that match arbitrary indices (#373).
 _GLOB_WILD_SENTINEL = 99999
 
+#: Instance chains whose flattened segments a link keeps
+#: (:meth:`_Linker._flat_segments`): a bound on memory, not on what matches.
+MAX_FLAT_SEGMENTS = 100_000
+
 
 def _folds(name: str) -> list[tuple[str, str]]:
     """The ways the net name *name* splits at a ``_`` into the flattened name
@@ -534,6 +539,17 @@ _NetUnits = dict[str, list[tuple[str, str, bool]]]
 _K = TypeVar("_K")
 #: Whether an SDC object's leaf exists under some of the instance chains (#397).
 _Binds = Callable[[list[_Chain]], bool]
+
+#: ``(options, wild_steps, indexed, complete)`` of :meth:`_Linker._inst_flat_segments`.
+_FlatSegments = tuple[
+    list[tuple[str, list[tuple[str, str]], bool]], list[tuple[str, str]], bool, bool
+]
+
+#: ``(by_spelling, step_entries)`` of :meth:`_Linker._match_flat_glob`.
+_FlatMatches = tuple[
+    dict[str, set[tuple[str, tuple[str, ...], str]]],
+    list[tuple[str, list[tuple[str, str]]]],
+]
 
 
 def _element_select(
@@ -750,6 +766,28 @@ def _select_shape(expr_text: str) -> tuple[str, str] | None:
     return head.group(1), rest
 
 
+_VHDL_SELECT_RE = re.compile(rf"({EXTENDED_ID}|[A-Za-z]\w*)\s*\(")
+#: One index: no range, no list, no attribute, nothing nested.
+_VHDL_ELEMENT_RE = re.compile(
+    r"\(((?:(?!\b(?:downto|to|range)\b)[^(),'])+)\)", re.IGNORECASE | re.DOTALL
+)
+
+
+def _vhdl_select(expr_text: str) -> tuple[str, str] | None:
+    """``(base, index text)`` when the VHDL *expr_text* is ``base(...)...``: one
+    name followed only by parentheses (#574), else ``None``. A call and a type
+    conversion look the same."""
+    head = _VHDL_SELECT_RE.match(expr_text)
+    if head is None:
+        return None
+    rest, depth = _LITERAL_RE.sub("0", expr_text[head.end() - 1 :]).rstrip(), 0
+    for ch in rest:
+        depth += (ch == "(") - (ch == ")")
+        if depth < 0 or (depth == 0 and ch != ")" and not ch.isspace()):
+            return None  # ``q(1) and y``, ``m(1).f``: not a plain select
+    return (head.group(1), rest) if depth == 0 else None
+
+
 def _lex_identifiers(expr_text: str, vhdl: bool = False) -> list[str]:
     """Identifier-shaped tokens of an actual expression, in order, deduped. A
     VHDL extended identifier is one token (#436)."""
@@ -928,6 +966,10 @@ class _Linker:
         # for resolving parameter-bounded loops and arrays (#370).
         self._param_envs: dict[str, dict[str, int]] = {}
         self._insts_by_target: dict[str, list[str]] | None = None
+        # Memo of _inst_flat_segments: (instance, chain above it) -> segments.
+        self._flat_segment_cache: dict[tuple[str, tuple[str, ...]], _FlatSegments] = {}
+        # Memo of _match_flat_glob without binds: token -> matches.
+        self._flat_glob_cache: dict[str, _FlatMatches] = {}
         # Memo of _instances_bound_to (#418).
         self._insts_by_unit: dict[str, list[tuple[str, str]]] | None = None
         self._param_visiting: set[str] = set()
@@ -2951,9 +2993,19 @@ class _Linker:
                 f"{what} ({listed}); it names none of them, so name one by its path"
             )
 
-    def _inst_flat_segments(
-        self, inst_id: str, via: tuple[str, ...]
-    ) -> tuple[list[tuple[str, list[tuple[str, str]], bool]], list[tuple[str, str]], bool, bool]:
+    def _flat_segments(self, inst_id: str, via: tuple[str, ...]) -> _FlatSegments:
+        """:meth:`_inst_flat_segments`, kept: every flattened glob asks for
+        those of all instance chains, and a chain for those of its parents.
+        Callers share the lists and must not change them."""
+        key = (inst_id, via)
+        found = self._flat_segment_cache.get(key)
+        if found is None:
+            if len(self._flat_segment_cache) >= MAX_FLAT_SEGMENTS:
+                self._flat_segment_cache.clear()
+            found = self._flat_segment_cache[key] = self._inst_flat_segments(inst_id, via)
+        return found
+
+    def _inst_flat_segments(self, inst_id: str, via: tuple[str, ...]) -> _FlatSegments:
         """Flattened spelling options for one instance *inst_id* under *via*
         (#373): ``(options, wild_steps, indexed, complete)``. Each option is
         ``(flat_str, steps, is_sentinel)``."""
@@ -3054,12 +3106,18 @@ class _Linker:
             options.append(("_".join(parts), steps, is_sent))
         return options, wild_steps, True, complete
 
-    def _flat_glob_token_matches(
-        self, token: str, binds: _Binds | None = None
-    ) -> tuple[
-        dict[str, set[tuple[str, tuple[str, ...], str]]],
-        list[tuple[str, list[tuple[str, str]]]],
-    ]:
+    def _flat_glob_token_matches(self, token: str, binds: _Binds | None = None) -> _FlatMatches:
+        """:meth:`_match_flat_glob`, kept for a *token* without *binds*: the
+        same name often stands in the SDC of several blocks or corners.
+        Callers share the result and must not change it."""
+        if binds is not None:
+            return self._match_flat_glob(token, binds)
+        found = self._flat_glob_cache.get(token)
+        if found is None:
+            found = self._flat_glob_cache[token] = self._match_flat_glob(token, None)
+        return found
+
+    def _match_flat_glob(self, token: str, binds: _Binds | None) -> _FlatMatches:
         """Match a flattened glob *token* (e.g. ``gen_blk_*__u_sync``) against
         design instance chains (#373). Returns ``(by_spelling, step_entries)``,
         where *by_spelling* maps each matched concrete flattened spelling to
@@ -3119,7 +3177,7 @@ class _Linker:
                     continue  # bare leaf instance: handled by _glob_targets
                 chain = (*via, inst_id)
                 langs = [self._is_vhdl(m) for m in chain]
-                per_inst = [self._inst_flat_segments(m, chain[:idx]) for idx, m in enumerate(chain)]
+                per_inst = [self._flat_segments(m, chain[:idx]) for idx, m in enumerate(chain)]
                 if any(not opts for opts, _w, _ix, _c in per_inst):
                     continue
                 any_indexed = any(ix for _o, _w, ix, _c in per_inst)
@@ -3856,7 +3914,12 @@ class _Linker:
         if flows is None or not actual_text or actual_text == ".*":
             return
         vhdl = self._src_language(ref) is Language.VHDL
-        identifiers = _lex_identifiers(actual_text, vhdl)
+        lexed = _lex_identifiers(actual_text, vhdl)
+        # What the text does not name as such: an escaped name, a net that a
+        # function called in it reads (#520).
+        facts = ref.attrs.get("expr_facts") or {}
+        implied = {*facts.get("data", ()), *facts.get("index", ())}.difference(lexed)
+        identifiers = [*lexed, *sorted(implied)]
         if not identifiers:
             return  # a constant actual: no dataflow
         unit_id = self._enclosing_unit_id(ref.src_id)
@@ -3886,6 +3949,8 @@ class _Linker:
                 if name == static_base or target == array_sliced:
                     attrs["select"] = "static"
                 for kind in flows:
+                    if name in implied and kind is EdgeKind.DRIVES and name not in facts["data"]:
+                        continue
                     self._emit_edge(
                         ref.src_id, target, kind, min(base, cap, ref.confidence), dict(attrs)
                     )
@@ -3955,6 +4020,39 @@ class _Linker:
             if name not in genvars and signals.get(name, []):
                 return None  # a signal (or an undeclared name) in the index
         return base_name if signals.get(base_name) else None
+
+    def _vhdl_select_facts(self, ref: UnresolvedRef) -> dict[str, Any] | None:
+        """The ``expr_facts`` (#520) of a VHDL connection to a static part of a
+        net (#574): ``q(1)``, ``q(K)``, ``q(i)`` in a ``for ... generate``,
+        ``q(2 downto 1)``. It copies ``q``; the parser cannot tell, as ``f(x)``
+        looks the same.
+
+        *q* has to be declared in the unit, and no name of the index may be a net
+        or undeclared: ``None`` then, as for any other expression. One index
+        without a loop parameter is the ``elements`` entry of ``q`` (#548)."""
+        if ref.edge_kind is not EdgeKind.CONNECTS or self._src_language(ref) is not Language.VHDL:
+            return None
+        shape = _vhdl_select(str(ref.attrs.get("expr_text") or "").strip())
+        unit_id = self._enclosing_unit_id(ref.src_id)
+        if shape is None or unit_id is None:
+            return None
+        base, index = vhdl_name(shape[0]), shape[1]
+        declared = self._scope_index_for(unit_id)
+
+        def nets(name: str) -> list[Node]:
+            return [n for n in declared.get(name, []) if n.kind in _SIGNAL_KINDS]
+
+        if not nets(base) or any(n.attrs.get("unresolved") for n in nets(base)):
+            return None
+        genvars = set(ref.attrs.get("genvars") or ())
+        names = [vhdl_name(name) for name in _lex_identifiers(index, vhdl=True)]
+        if any(n not in genvars and (nets(n) or not declared.get(n)) for n in names):
+            return None
+        facts: dict[str, Any] = {"op": "copy", "data": [base], "index": []}
+        one = _VHDL_ELEMENT_RE.fullmatch(index)
+        if one is not None and genvars.isdisjoint(names):
+            facts["elements"] = {base: [one.group(1).strip().lower()]}
+        return facts
 
     def _emit_edge(
         self, src: str, dst: str, kind: EdgeKind, confidence: float, attrs: dict[str, Any]
@@ -4055,6 +4153,8 @@ class _Linker:
             # mismatch stays visible in the graph.
             self._emit(ref, target, min(confidence, CONFIDENCE_AMBIGUOUS), extra=extra)
         else:
+            if facts := self._vhdl_select_facts(ref):
+                extra = {**(extra or {}), "expr_facts": facts}
             self._emit(ref, dst, confidence, extra=extra)
             port = self.node_obj.get(dst)
             if (
@@ -4142,7 +4242,12 @@ def link_graph(
     is the build root, used to canonicalize in-tree absolute file-refs (#164).
     *tops* are the configured tops, which decide the SDC guards of the
     ``create_clock`` evidence (#295).
+
+    A header that like-named modules of several files include has a copy of its
+    nodes in each of them (#512). The incremental links below take IRs with those
+    copies made (:mod:`hdl_kgraph.graph.header_copies`).
     """
+    file_irs = split_header_copies(file_irs)
     linker = _Linker(file_irs, root, hierarchy_separator=hierarchy_separator)
     linker.link(file_irs)
     for edge in derive_test_covers(linker.graph):

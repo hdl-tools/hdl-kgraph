@@ -87,9 +87,20 @@ from hdl_kgraph.graph.clocks import (
     apply_sdc_clock_evidence,
     register_pin,
 )
+from hdl_kgraph.graph.header_copies import (
+    MODULE_KINDS,
+    StoredCopies,
+    header_copy_ids,
+    shared_header_warnings,
+    split_header_copies,
+    stale_units,
+    stored_ids,
+    stored_modules,
+)
+from hdl_kgraph.graph.param_arrays import reparameterized_arrays
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.graph.synchronizers import many_elements, multi_bit
-from hdl_kgraph.ids import file_node_id, library_node_id
+from hdl_kgraph.ids import file_node_id, is_header_copy, library_node_id
 from hdl_kgraph.incremental import (
     SCRIPT_LANGUAGES,
     ChangeSet,
@@ -140,13 +151,15 @@ from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
 from hdl_kgraph.storage.sqlite_store import (
     NOT_WAL_REASON,
+    UPDATE_PENDING_META,
     DanglingEdgeError,
+    DatabaseUnreadableError,
     FileMeta,
     PartialGraphError,
     SchemaVersionError,
     SqliteStore,
     StoredUnit,
-    summary_refresh_unfinished,
+    update_unfinished,
 )
 
 DB_DIRNAME = ".hdl-kgraph"
@@ -323,10 +336,16 @@ def _discover(
 #: ``meta`` key: the discovered files moved after their includers (#443), as
 #: a JSON list in compile order. Absent from databases built before #443.
 INCLUDE_ORDER_META = "include_order"
-#: Set while an ``update`` writes the database, cleared once every step after
-#: the delta write succeeded (#446): a database still carrying it is not
-#: claimed up to date, and the next ``update`` rebuilds it.
-UPDATE_PENDING_META = "update_pending"
+
+#: ``meta`` key: the source files of a build with filelists, as a JSON list in the
+#: order they compile (#581). ``null`` without filelists, where the order follows
+#: from the files' names and :data:`INCLUDE_ORDER_META`.
+FILELIST_ORDER_META = "filelist_order"
+#: ``meta`` key: the :func:`_tool_fingerprint` of the tool that wrote the database
+#: (#526), beside its ``tool_version``. Another tool may read the same sources
+#: differently, so ``update`` rebuilds a database with another value, or with none
+#: (from before the key), once.
+TOOL_META = "tool_fingerprint"
 
 #: ``meta`` key: how the stored parse results read the declarations of ports and
 #: signals. Absent from databases built before a port and its body redeclaration
@@ -343,6 +362,16 @@ PORT_DECLS_READING = "named-types"
 #: ``meta`` key: the stored parse results keep a VHDL extended identifier's
 #: case (#436). Absent from databases built before.
 VHDL_NAMES_META = "vhdl_extended_names"
+
+#: ``meta`` key: a concurrent VHDL assignment that waits for a clock edge is
+#: stored as a register (#519). Absent from databases built before: ``update``
+#: parses the units again that hold a concurrent VHDL assignment.
+VHDL_REGISTERS_META = "vhdl_registers"
+
+#: ``meta`` key: a port connection that is an expression has its facts stored
+#: and is followed (#520). Absent from databases built before: ``update`` parses
+#: the units again that hold such a connection.
+PORT_EXPRESSIONS_META = "port_expressions"
 
 #: ``meta`` key: how positional connections and overrides are bound. Absent
 #: from databases built before those of skipped branches were kept apart (#487),
@@ -559,6 +588,21 @@ def _include_order(
     return ordered, [f.relpath for f in ordered if f.relpath in included]
 
 
+def _filelist_order(discovered: list[DiscoveredFile], inputs: _Inputs) -> str:
+    """The value of :data:`FILELIST_ORDER_META`."""
+    return json.dumps([f.relpath for f in discovered] if inputs.filelists else None)
+
+
+def _reordered(stored: str | None, now: str) -> bool:
+    """Whether files that both of two :func:`_filelist_order` values name compile in
+    another order. A file that only one names moves none of the others."""
+    before, after = json.loads(stored or "null"), json.loads(now)
+    if before is None or after is None:
+        return before != after
+    kept = set(before).intersection(after)
+    return [path for path in before if path in kept] != [path for path in after if path in kept]
+
+
 def options_hash(base: Path, options: BuildOptions, inputs: _Inputs) -> str:
     """Fingerprint of the effective build inputs.
 
@@ -638,6 +682,21 @@ def _tool_fingerprint() -> str:
     return digest.hexdigest()
 
 
+def tool_change(meta: Mapping[str, str]) -> str | None:
+    """How the tool that wrote a database with *meta* differs from this one, or
+    None if it is the same, by version and by its installed sources (#526)."""
+    wrote = meta.get("tool_version")
+    # The version too: one from before the key writes its version and leaves the
+    # key of the tool before it.
+    if wrote == __version__ and meta.get(TOOL_META) == _tool_fingerprint():
+        return None
+    if wrote != __version__:
+        return f"the tool changed ({wrote or 'unknown version'} -> {__version__})"
+    if TOOL_META not in meta:
+        return f"the database does not record which sources of {__version__} built it"
+    return f"the installed sources of the tool changed ({__version__})"
+
+
 def summary_inputs(options: BuildOptions) -> str:
     """What the summaries, the derived TEST_COVERS edges and the SDC clock
     evidence are computed from besides the ``nodes`` and ``edges`` rows (#454):
@@ -670,6 +729,13 @@ def unmatched_warnings(store: SqliteStore) -> list[str]:
     except ValueError:
         return []
     return unmatched_lines(payload) if isinstance(payload, dict) else []
+
+
+def header_copy_warnings(store: SqliteStore) -> list[str]:
+    """The build warnings for the like-named modules of several files that
+    include one header (#512), read from the stored graph."""
+    with store._connect() as conn:
+        return shared_header_warnings(conn)
 
 
 def run_build(
@@ -948,8 +1014,10 @@ class _PackageTasksChanged(Exception):
 class _HeaderUnitsChanged(Exception):
     """An ``update`` parses a header again, or no longer, as a unit of its own
     while a clean unit splices it (#484). The bounded link would replace that
-    unit's nodes with the header's, so it must be re-parsed too. *files* are
-    these clean units, each with the reason."""
+    unit's nodes with the header's, so it must be re-parsed too. Or a header is
+    now shared by like-named modules of several files, or no longer, so that its
+    nodes have other ids in a clean unit (#512). *files* are these clean units,
+    each with the reason."""
 
     def __init__(self, files: dict[str, str]) -> None:
         super().__init__(sorted(files))
@@ -986,6 +1054,15 @@ def _ir_task_calls(ir: FileIR) -> set[str]:
     }
 
 
+class _CheckedOnly(Exception):
+    """The link of a :func:`preview_update` stops here: every check that can have
+    a clean unit parsed again (:class:`_HeaderUnitsChanged`) is done."""
+
+    def __init__(self, report: BuildReport) -> None:
+        super().__init__()
+        self.report = report
+
+
 def _resolve_package_tasks(
     irs: list[FileIR],
     units: dict[str, StoredUnit],
@@ -1014,6 +1091,8 @@ def _resolve_package_tasks(
         # The re-parsed units' nodes (a reused clean unit's IR is in *irs* too).
         fresh_ids = {n.id for ir in irs if ir.path in dirty for n in ir.nodes}
         stored_tasks, stored_callers = store.load_package_task_facts()
+        if any(is_header_copy(node_id) for node_id, _file, _keys in stored_callers):
+            fresh_ids |= {i for ir in irs if ir.path in dirty for i in header_copy_ids(ir)}
         old = _task_index((key, text) for _id, _file, key, text in stored_tasks)
         entries += [
             (key, text)
@@ -1061,13 +1140,17 @@ def _link_pass2(
     dirty_files: set[str] | None,
     report: BuildReport,
     root: Path | None = None,
+    reordered: bool = False,
+    check_only: bool = False,
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Pass-2 link, incrementally when safe (#64).
 
     An incremental ``update`` re-resolves only the dirty closure plus its
     resolution neighborhood and reuses the prior graph's edges for the rest;
     anything the SV MVP doesn't model (VHDL, binds/config, enrichment) falls
-    back to a full ``link_graph`` over the same (parse-incremental) IRs. *root*
+    back to a full ``link_graph`` over the same (parse-incremental) IRs. So does a
+    filelist that compiles the files in another order (*reordered*, #581), as the
+    first or the last of several like-named things counts in many places. *root*
     is threaded to the linker for in-tree absolute file-ref canonicalization (#164).
     """
     if not incremental or dirty_files is None:
@@ -1081,12 +1164,24 @@ def _link_pass2(
     has_vhdl = any(f.language is Language.VHDL for f in (discovered or []))
     has_binds = any(ref.edge_kind is EdgeKind.BINDS for ir in irs for ref in ir.unresolved_refs)
     reason = incremental_link_safe(options.enrich, has_vhdl, has_binds)
+    if reason is None and reordered:
+        reason = "the filelist compiles the files in another order"
     if reason is None:
         store = SqliteStore(db_path)
         prior_ref_index = store.load_ref_index()
+        # Every IR is at hand here, so the #512 ids are as a full link makes them.
+        irs = split_header_copies(irs)
         if any(r.edge_kind is EdgeKind.BINDS for r in prior_ref_index):
             reason = "bind/configuration directives not supported yet"
         elif options.bounded_link:
+            with store._connect() as conn:
+                stale = stale_units(
+                    irs, dirty_files, stored_modules(conn), functools.partial(stored_ids, conn)
+                )
+            if stale:
+                raise _HeaderUnitsChanged(stale)
+            if check_only:
+                raise _CheckedOnly(report)
             # #119: re-resolve the dirty closure straight from SQLite, never
             # loading the whole prior graph. changed_target_names is computed
             # from the DB (not a materialised graph) to keep the path bounded.
@@ -1100,6 +1195,8 @@ def _link_pass2(
             }
             affected |= _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)[0]
             affected |= shared_ref_srcs(prior_ref_index, irs, dirty_files)
+            with store._connect() as conn:
+                affected |= reparameterized_arrays(conn, irs, dirty_files)
             report.incremental_link = True
             report.bounded_link = True
             report.affected_srcs = affected
@@ -1120,10 +1217,22 @@ def _link_pass2(
             return graph, ref_records
         else:
             prior_graph, _, _ = store.load()
+            modules = [
+                (node_id, data["name"])
+                for node_id, data in prior_graph.nodes(data=True)
+                if data["kind"] in MODULE_KINDS and data.get("unit")
+            ]
+            stale = stale_units(irs, dirty_files, modules, lambda _ids: prior_graph)
+            if stale:
+                raise _HeaderUnitsChanged(stale)
+            if check_only:
+                raise _CheckedOnly(report)
             changed = changed_target_names(prior_graph, irs, dirty_files)
             affected = {src for _, src, _ in affected_clean_refs(prior_ref_index, changed)}
             affected |= _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)[0]
             affected |= shared_ref_srcs(prior_ref_index, irs, dirty_files)
+            with store._connect() as conn:
+                affected |= reparameterized_arrays(conn, irs, dirty_files)
             report.incremental_link = True
             report.affected_srcs = affected
             graph, ref_records = link_incremental(
@@ -1149,6 +1258,8 @@ def _link_pass2(
             )
             return graph, ref_records
     report.incremental_link_skipped = reason
+    if check_only:
+        raise _CheckedOnly(report)
     return link_graph(
         irs,
         warnings=report.warnings,
@@ -1251,6 +1362,7 @@ def _selective_link(
     *,
     hierarchy_separator: str = "/",
     included: Mapping[str, Iterable[str]] | None = None,
+    check_only: bool = False,
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Bounded re-link for the selective-decode path: decode only the *affected*
     clean units' IRs (the rest were macro-replayed only), then re-resolve the
@@ -1265,6 +1377,31 @@ def _selective_link(
     ):
         raise _SelectiveLinkUnavailable
 
+    @functools.cache
+    def decode(relpath: str) -> FileIR | None:
+        stored = store.load_units_for({relpath}).get(relpath)
+        if stored is None:
+            return None
+        try:
+            return ir_codec.ir_from_json(stored.ir)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise _SelectiveLinkUnavailable from exc
+
+    # #512: tell the nodes of a header apart that like-named modules share, in
+    # the units parsed now and in each clean one the link takes.
+    fresh = [ir for ir in irs if ir.path in dirty_files]
+    copies = StoredCopies(db_path, fresh, dirty_files, included or {}, decode)
+    stale = copies.stale()
+    if stale:
+        raise _HeaderUnitsChanged(stale)
+    if check_only:
+        raise _CheckedOnly(report)
+    irs = [copies.rename(ir) if ir.path in dirty_files else ir for ir in irs]
+
+    def clean_ir(relpath: str) -> FileIR | None:
+        ir = decode(relpath)
+        return None if ir is None else copies.rename(ir)
+
     changed = changed_target_names_bounded(db_path, irs, dirty_files)
     affected_keys = affected_clean_refs(prior_ref_index, changed)
     live_srcs, live_files = _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)
@@ -1278,17 +1415,10 @@ def _selective_link(
     # re-resolve join the affected srcs, their units the decoded ones.
     order = {d.relpath: i for i, d in enumerate(discovered)}
 
-    def decode(relpath: str) -> FileIR | None:
-        stored = store.load_units_for({relpath}).get(relpath)
-        if stored is None:
-            return None
-        try:
-            return ir_codec.ir_from_json(stored.ir)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise _SelectiveLinkUnavailable from exc
-
-    plan, removed = plan_bounded(db_path, irs, dirty_files, order, included, decode)
+    plan, removed = plan_bounded(db_path, irs, dirty_files, order, included, clean_ir)
     extra = plan.restored | set(plan.reowned) | shared_ref_srcs(prior_ref_index, irs, dirty_files)
+    with store._connect() as conn:
+        extra |= reparameterized_arrays(conn, irs, dirty_files)
     affected |= extra
     affected_files |= {r.file for r in prior_ref_index if r.src_id in extra} & clean_set
 
@@ -1310,7 +1440,7 @@ def _selective_link(
                 # unit that still needs re-resolution.
                 raise _SelectiveLinkUnavailable
             try:
-                affected_irs.append(ir_codec.ir_from_json(stored.ir))
+                affected_irs.append(copies.rename(ir_codec.ir_from_json(stored.ir)))
             except (KeyError, TypeError, ValueError) as exc:
                 raise _SelectiveLinkUnavailable from exc
         unit_irs = [ir for ir in irs if ir.path in dirty_files] + affected_irs
@@ -1413,6 +1543,8 @@ def _execute(
     macro_lite: dict[str, tuple[str, str, str]] | None = None,
     prior_errors: dict[str, tuple[int, list[str]]] | None = None,
     include_order: list[str] | None = None,
+    reordered: bool = False,
+    check_only: bool = False,
 ) -> BuildReport:
     """One pipeline run; units named in *reuse* re-link from their stored IR.
 
@@ -1425,13 +1557,18 @@ def _execute(
     rewritten via :meth:`SqliteStore.save`.
 
     A caller that passes *discovered* passes it in compile order, with
-    *include_order* the files :func:`_include_order` moved.
+    *include_order* the files :func:`_include_order` moved. *reordered*: a
+    filelist gives another order than the stored build's (#581). *check_only*
+    (:func:`preview_update`) ends in :class:`_CheckedOnly`, and writes nothing.
     """
     progress = progress if progress is not None else lambda _line: None
     tick = tick if tick is not None else lambda _done, _total: None
     root = root.resolve()
     base = root.parent if root.is_file() else root
     db_path = db_path if db_path is not None else default_db_path(base)
+    # Read now and kept for the process: sources installed while this runs are not
+    # the ones that run (#526).
+    tool = _tool_fingerprint()
     report = BuildReport(root=root, db_path=db_path)
     report.warnings.extend(options.warnings)
     max_kb = (
@@ -1884,10 +2021,20 @@ def _execute(
             root=base,
             hierarchy_separator=options.hierarchy_separator,
             included=spliced,
+            check_only=check_only,
         )
     else:
         graph, ref_records = _link_pass2(
-            irs, db_path, options, discovered, incremental, dirty_files, report, root=base
+            irs,
+            db_path,
+            options,
+            discovered,
+            incremental,
+            dirty_files,
+            report,
+            root=base,
+            reordered=reordered,
+            check_only=check_only,
         )
     report.link_s = time.perf_counter() - _t_link
     if not report.bounded_link:
@@ -2001,6 +2148,8 @@ def _execute(
             summaries=summaries,
             summary_inputs=inputs_key,
         )
+    # What wrote it, so an `update` by another tool rebuilds it (#526).
+    store.set_meta(TOOL_META, tool)
     # The configured tops, so a clock summary recomputed from this database
     # alone (a reader whose stored summary is missing) prefers them as the
     # build did (#197).
@@ -2015,12 +2164,17 @@ def _execute(
     # The files moved after their includers (#443), so `update` re-parses
     # the ones whose position changes.
     store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
+    store.set_meta(FILELIST_ORDER_META, _filelist_order(discovered, inputs))
     # Every stored unit has the ports a parse reads now: `update` rebuilt an
     # older database with any it would read differently (#450, #482, #488), and
     # the signals (#514).
     store.set_meta(PORT_DECLS_META, PORT_DECLS_READING)
     # And #436's extended identifiers, likewise.
     store.set_meta(VHDL_NAMES_META, "as written")
+    # And #519's registers.
+    store.set_meta(VHDL_REGISTERS_META, "concurrent")
+    # And #520's port connections.
+    store.set_meta(PORT_EXPRESSIONS_META, "followed")
     # And #487's and #508's positional bindings.
     store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.
@@ -2036,6 +2190,7 @@ def _execute(
     store.set_meta(CDC_READING_META, CDC_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
+    report.warnings.extend(header_copy_warnings(store))
     if incremental:
         store.delete_meta(UPDATE_PENDING_META)
     report.persist_s = time.perf_counter() - _t_persist
@@ -2168,9 +2323,37 @@ def run_update(
     Re-parses changed/added files plus their include/macro dependents
     (removed files seed the closure too), re-links everything from stored
     pass-1 IRs, and rewrites the database. Falls back to a full rebuild when
-    the database is missing/incompatible or the effective build inputs
-    changed.
+    the database is missing/incompatible, or the effective build inputs or the
+    tool changed.
     """
+    return _update(root, db_path, options, full, progress, tick)
+
+
+def preview_update(
+    root: Path, db_path: Path | None = None, options: BuildOptions | None = None
+) -> UpdateReport:
+    """What :func:`run_update` would parse again (``reparsed``) or why it would
+    rebuild (``full_rebuild_reason``), without a write (#536).
+
+    It takes the steps of the update up to the link, as only the text of a changed
+    file tells which macros it still defines, and only its parse result which package
+    tasks. ``reparsed`` also names the headers in between that are no source files.
+
+    Raises :class:`SchemaVersionError` for an incompatible database.
+    """
+    return _update(root, db_path, options, check_only=True)
+
+
+def _update(
+    root: Path,
+    db_path: Path | None,
+    options: BuildOptions | None,
+    full: bool = False,
+    progress: ProgressFn | None = None,
+    tick: TickFn | None = None,
+    check_only: bool = False,
+) -> UpdateReport:
+    """:func:`run_update`, or with *check_only* :func:`preview_update`."""
     started = time.perf_counter()
     options = options if options is not None else BuildOptions()
     root = root.resolve()
@@ -2185,6 +2368,8 @@ def run_update(
 
     def full_rebuild(reason: str) -> UpdateReport:
         report.full_rebuild_reason = reason
+        if check_only:
+            return report
         report.build = run_build(root, db_path, options, progress=progress, tick=tick)
         report.elapsed_s = time.perf_counter() - started
         return report
@@ -2196,17 +2381,21 @@ def run_update(
     store = SqliteStore(db_path)
     # Bring an older but in-place-upgradable schema forward (#74) before reading
     # it; an un-migratable database still raises below and falls back to rebuild.
-    store.migrate()
+    if not check_only:
+        store.migrate()
     try:
         meta = store.load_meta()
         stored_hashes = store.load_file_hashes()
     except SchemaVersionError as exc:
-        return full_rebuild(str(exc))
+        if check_only:
+            raise
+        # Not where the database can be read (#525): that is no part of a reason.
+        return full_rebuild(exc.reason if isinstance(exc, DatabaseUnreadableError) else str(exc))
     if meta.get("root") != str(base):
         return full_rebuild(f"build root changed (was {meta.get('root')})")
-    # The second also says that a `[cdc]`-only recompute was cut off, or that two
+    # This also says that a `[cdc]`-only recompute was cut off, or that two
     # updates overlapped and the derived data may be a mix of both (#454).
-    if UPDATE_PENDING_META in meta or summary_refresh_unfinished(meta):
+    if update_unfinished(meta):
         return full_rebuild("the previous update did not finish")
     if meta.get("options_hash", "").startswith("merged:"):
         # A merged database has no single set of build inputs to diff against;
@@ -2214,6 +2403,11 @@ def run_update(
         return full_rebuild(
             "database was produced by `merge` and does not support incremental update"
         )
+    # Before anything can call the database up to date: what it holds is what the
+    # other tool read, whether a file changed or not (#526).
+    changed_tool = tool_change(meta)
+    if changed_tool is not None:
+        return full_rebuild(changed_tool)
 
     inputs = _resolve_inputs(options, base)
     if meta.get("options_hash") != options_hash(base, options, inputs):
@@ -2326,6 +2520,14 @@ def run_update(
     # And those with an include from before #543: what it read is not known.
     for path in store.load_units_without_include_records():
         unknown.setdefault(path, "included files not recorded")
+    # And those that may hold a register stored as combinational before #519.
+    if VHDL_REGISTERS_META not in meta:
+        for path in store.load_units_with_vhdl_assignments():
+            unknown.setdefault(path, "clock of a concurrent assignment not recorded")
+    # And those with an expression on a port, not followed before #520.
+    if PORT_EXPRESSIONS_META not in meta:
+        for path in store.load_units_with_port_expressions():
+            unknown.setdefault(path, "expression on a port not recorded")
     for path, why in stale.items():
         unknown.setdefault(path, why)
     # And the SDC files from before #521 and #582: no object says -hierarchical.
@@ -2359,11 +2561,14 @@ def run_update(
         for path in store.load_units_with_sdc_objects():
             if b"/" in _text_of(base / path):
                 unknown.setdefault(path, "instance names with a / not read")
-    if not changes and not cdc_changed and not outdated and not unknown:
+    reordered = _reordered(meta.get(FILELIST_ORDER_META), _filelist_order(discovered, inputs))
+    if not changes and not cdc_changed and not outdated and not unknown and not reordered:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
         return report
-    if not changes and not unknown:
+    if not changes and not unknown and not reordered:
+        if check_only:
+            return report
         if progress is not None:
             progress(
                 "recomputing summaries ([cdc] static, same_clock or async_groups changed)"
@@ -2383,7 +2588,11 @@ def run_update(
         store.set_meta("cdc_async_groups", async_groups_meta(options))
         store.set_meta(CDC_READING_META, CDC_READING)
         _refresh_summaries_and_counts_from_db(store, report.build, options)
-        report.build.warnings = [*options.warnings, *unmatched_warnings(store)]
+        report.build.warnings = [
+            *options.warnings,
+            *unmatched_warnings(store),
+            *header_copy_warnings(store),
+        ]
         report.elapsed_s = time.perf_counter() - started
         return report
     stored_order = meta.get(INCLUDE_ORDER_META)
@@ -2406,13 +2615,17 @@ def run_update(
     for path, why in unknown.items():
         dirty.setdefault(path, why)
     discovered_relpaths = {found.relpath for found in discovered}
+    # The link makes the node and the edges of a filelist from its present text
+    # on every run, but writes only those of the files named here (#581).
+    filelists = (set(changes.changed) | set(changes.added)) - discovered_relpaths
+    filelists &= current.keys()
 
     def attempt() -> UpdateReport:
         report.reparsed = {path: why for path, why in dirty.items() if path in discovered_relpaths}
         report.removed = changes.removed
         # Files reparsed this run (dirty closure ∩ discovered) plus removed ones —
         # the set whose pass-2 refs the incremental linker re-resolves.
-        dirty_files = set(report.reparsed) | set(report.removed)
+        dirty_files = set(report.reparsed) | set(report.removed) | filelists
 
         prior_file_warnings = store.load_file_warnings()
         prior_file_errors = store.load_file_errors()
@@ -2427,7 +2640,8 @@ def run_update(
         # entire IR set never needs to be resident. Bind/config directives still need a
         # full re-link, so the path raises and we retry with the legacy full decode.
         has_vhdl = any(f.language is Language.VHDL for f in discovered)
-        if options.bounded_link and not options.enrich and not has_vhdl:
+        # Another compile order needs it too (#581).
+        if options.bounded_link and not options.enrich and not has_vhdl and not reordered:
             if not store.in_wal_mode():
                 # The delta could not be written (#494). An earlier version stored
                 # it as the whole design here, which this rebuild also repairs.
@@ -2452,6 +2666,7 @@ def run_update(
                     macro_lite=macro_lite,
                     prior_errors=prior_file_errors,
                     include_order=include_order,
+                    check_only=check_only,
                 )
                 report.reparsed.update(report.build.late_reparsed)
                 report.elapsed_s = time.perf_counter() - started
@@ -2476,6 +2691,8 @@ def run_update(
             incremental=True,
             dirty_files=dirty_files,
             include_order=include_order,
+            reordered=reordered,
+            check_only=check_only,
         )
         report.reparsed.update(report.build.late_reparsed)
         report.elapsed_s = time.perf_counter() - started
@@ -2500,6 +2717,12 @@ def run_update(
             dirty.update(exc.files)
         except (PartialGraphError, DanglingEdgeError) as exc:
             return full_rebuild(str(exc))
+        except _CheckedOnly as exc:
+            # Headers that are no source files too, but not what is gone.
+            gone = set(changes.removed) - discovered_relpaths
+            report.reparsed = {path: why for path, why in dirty.items() if path not in gone}
+            report.reparsed.update(exc.report.late_reparsed)
+            return report
 
 
 def scan_changes(root: Path, db_path: Path, options: BuildOptions | None = None) -> ChangeSet:
@@ -2601,7 +2824,8 @@ def _changed_includes(
                     removed.add(target)
                 if found is not None and found not in read and found not in current:
                     added.add(found)
-    changes.changed = sorted(changed)
+    # A filelist can name a header that is gone: it is removed, not changed too.
+    changes.changed = sorted(changed - removed)
     changes.added = sorted(added)
     changes.removed = sorted(removed)
     return stale

@@ -3,7 +3,7 @@
 A constant or genvar bit/part-select actual is a directed link from the
 formal to the net (or back, for an input): a generate loop of synchronizers
 writing ``x[s]`` drives ``x`` in the destination domain. A dynamic select is
-not followed, and a bit of a clock bus never merges clocks. The fixtures live
+an expression, followed since #520, and a bit of a clock bus never merges clocks. The fixtures live
 in ``fixtures/bitselect/`` so the shared fixture corpus keeps its CDC list.
 """
 
@@ -146,9 +146,12 @@ def test_per_instance_expansion_keeps_each_loop_on_its_bus(fixtures_dir: Path) -
     assert into == [("clk_b", "n_flop"), ("clk_c", "n_flop")]
 
 
-def test_dynamic_select_is_not_followed(fixtures_dir: Path) -> None:
+def test_dynamic_select_is_followed_as_logic(fixtures_dir: Path) -> None:
+    """#520: whichever bit ``x[sel_q]`` is, ``x`` is launched by the synchronizer."""
     rows = _rows(fixtures_dir, "bitsel_dynamic.sv")
-    assert not [r for r in rows if r[0] == "signal:bs_dyn.x"]
+    assert [r[3:] for r in rows if r[0] == "signal:bs_dyn.x"] == [
+        ("clk_b", "clk_c", "none:logic_before_sync")
+    ]
     assert [r[5] for r in rows if r[0] == "port:bs_dyn_sync.d_i"] == ["n_flop"]
 
 

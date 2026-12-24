@@ -1,7 +1,7 @@
-// #224 negatives: selects that are not followed.
+// #224: selects that are no static links.
 //  * bs_dyn — the bit is picked by a run-time index (`x[sel_q]`): which bit
-//    the synchronizer drives is not known statically, so x stays undriven by
-//    it and its clk_c reader sees no crossing.
+//    the synchronizer drives is not known statically, but it is one of x, so
+//    the clk_c reader of x sees a crossing with logic in front (#520).
 //  * bs_clk_bus — two leaves clocked by different bits of one clock bus: the
 //    bus must not merge their clocks into one domain, so the clk_bus[0] ->
 //    clk_bus[1] crossing between them stays visible.

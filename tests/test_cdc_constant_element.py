@@ -199,7 +199,7 @@ def _build(root: Path, text: str, options: BuildOptions | None = None) -> set[st
         _KID + _top(f"{_REG} kid #(.K(2)) a(.clk(cb), .q, .o(o[0]));"
                     " kid #(.K(2)) b(.clk(cb), .q(q), .o(o[1]));"),
         # Its other bits go to ports the graph follows, into other clocks.
-        _KID + _top(f"{_W} kid a(.clk(cc), .q(~q), .o(o[0]));"),
+        _KID + _top(f"{_W} kid a(.clk(cc), .q(~q & d), .o(o[0]));"),
         _OTHER + _top(f"{_W} other a(.clk(ca), .q(q), .o(o[0]));"),
         _top(f"{_W} always_ff @(posedge ca) o[0] <= q[i];"),
     ],
@@ -211,6 +211,13 @@ def test_one_bit(tmp_path: Path, text: str) -> None:
     kinds = _build(tmp_path, text)
     assert _ONE in kinds
     assert _MANY not in kinds
+
+
+def test_one_bit_beside_an_inverted_bus(tmp_path: Path) -> None:
+    """The bit into cb stays one bit. The inverted bus into cc is no logic any
+    more (#606), and what crosses there is judged by the width of the bus."""
+    text = _KID + _top(f"{_W} kid a(.clk(cc), .q(~q), .o(o[0]));")
+    assert _build(tmp_path, text) == {_ONE, _MANY}
 
 
 @pytest.mark.parametrize(

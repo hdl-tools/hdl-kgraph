@@ -231,9 +231,19 @@ def _in_a_block(net: Decl) -> bool:
     return net.language is Language.VHDL and net.kind is not NodeKind.PORT
 
 
+#: A constrained VHDL array of single bits.
+_VHDL_VECTOR_RE = re.compile(
+    r"(?:std_u?logic_vector|bit_vector|(?:unresolved_)?(?:un)?signed)\s*"
+    r"\((?P<left>[^()]+?)\s+(?:downto|to)\s+(?P<right>[^()]+)\)",
+    re.IGNORECASE,
+)
+
+
 def bit_dimensions(type_text: str, unpacked: str) -> tuple[list[str], str] | None:
     """The dimensions of a declaration, and the type name they multiply
     (``""`` when that is a single bit); ``None`` for a type not understood."""
+    if vector := _VHDL_VECTOR_RE.fullmatch(type_text.strip()):  # #574
+        return [f"{vector['left']}:{vector['right']}"], ""
     at = type_text.find("[")
     words = (type_text if at < 0 else type_text[:at]).split()
     dims: list[str] = []
@@ -325,8 +335,9 @@ class ElementReads:
                 continue
             if proc in self._ix.links:
                 return False
+            reader = proc if proc in self._ix.expressions else self._base(proc)
             for net in {sig for r, _conf, sig in self._ix.reads.get(proc, ()) if r == root}:
-                element = element_of(self._base(proc), self._base(net))
+                element = element_of(reader, self._base(net))
                 if element is None:
                     return False
                 found.add((self._base(net), element))
@@ -351,6 +362,11 @@ class ElementReads:
             and len(dims) == 1
             and not _NAME_RE.search(" ".join([*next(iter(elements)), *next(iter(dims))]))
         )
+
+    def is_bit(self, net: str, element: tuple[str, ...]) -> bool:
+        """Whether the element *element* of the net *net* (real id) is one bit."""
+        shape = self._shape(net, False)
+        return shape is not None and len(shape[1]) == len(element)
 
     def _reaches(self, proc: str, capture: str) -> bool:
         """Whether what *proc* reads can end in a register of *capture*,
@@ -403,6 +419,12 @@ class ElementReads:
                 for root, inst in self._copies(net)
                 if not inst or _folded(self._name_of(inst)) in before
             )
+        carried = {
+            (net, port)
+            for x in self._ix.expressions
+            for net, _c, _s in self._ix.reads.get(x, ())
+            for port, _c, _s in self._ix.drives.get(x, ())
+        }
         for read in self._design.port_reads():
             if read.net.startswith("unresolved:"):  # a `bind` in another unit
                 nets.update(self._nets_named(read.net_name))
@@ -410,7 +432,9 @@ class ElementReads:
                 continue
             elif read.net_name not in (read.expr, vhdl_name(read.expr)):
                 for formal, actual in self._pairs(read.inst, read.formal, read.net):
-                    self._flows[self._find(actual)].add(self._find(formal))
+                    pair = self._find(actual), self._find(formal)
+                    if pair not in carried:  # else judged as the reader it is
+                        self._flows[pair[0]].add(pair[1])
             elif read.arrayed:
                 self._split.update(self._roots_of(read.net))
         for scope, expr in sorted(set(self._design.odd_connections())):
