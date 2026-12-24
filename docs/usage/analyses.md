@@ -2528,6 +2528,18 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     VHDL processes are not affected: their clock comes from
     `rising_edge`/`falling_edge`, never from the sensitivity list, and the
     wider name rule only adds name-heuristic `RESETS` there.
+  - <a id="cdc-clock-by-use"></a>**The clock is the edge the body does not read (#631).** Where
+    names and plain tests leave no single clock, the body decides: of the edges, a flop reads
+    all but its clock. So `en_q` is an asynchronous control (`RESETS` with `evidence:
+    "body_read"`) and `clk` the clock in `always_ff @(posedge clk or negedge en_q)` with
+    `if (!en_q || x)`, `if ((en_q) == 1'b0)`, `q <= en_q ? d : 1'b0;`, `case (en_q)` or
+    `q <= d; if (!en_q) q <= 0;`, also through a function or task the module declares. The
+    same rule finds a clock with a reset-like name (`posedge clr`) that the body does not read,
+    if it reads the other edge. A body that waits (`#5;`, `@(posedge x)`, `wait`) or drives
+    nothing is no flop, and its edges stay as they are.
+    If no edge or several are not read, the clock is not clear: nothing
+    into or out of the process is listed, and the build says so in one warning
+    for all such processes, with the place of the first 5 (`top.sv:18 (a or b)`).
   - **Skipped processes: `cdc_analysis: "partial"` (#212).** A process still
     clocked by two or more domains (two real clocks in one sensitivity list,
     or two terms neither structure nor name can tell apart) has no single

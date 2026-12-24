@@ -3936,6 +3936,9 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **The clock among several edges (#631).** All SoC flops with an asynchronous reset name or
+  test it plainly: the reports are byte for byte the same, and no process has an unclear clock.
+
   **VHDL library words, edge functions and targets (#624).** The SoC has no VHDL: every
   row, count, domain and RDC entry is the same.
 

@@ -122,6 +122,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A flop with an asynchronous control of any form has a clock (#631).** `always_ff @(posedge
+  clk or negedge en_q) if (!en_q || x) q <= 0; else q <= a_q;` got no clock, and everything it
+  captured was missing from `query cdc` and the reset-domain crossings, when the control had no
+  reset-like name and was not tested as a plain `if (!en_q)`. What names and plain tests tell
+  stays; after them the one edge that the body does not read is the clock, also when its name looks
+  like a reset's. If that names no clock, the build warns with the processes' places. More
+  crossings can be listed. No schema or IR version change.
+
 - **Three VHDL forms no longer hide their crossings (#624).** A signal or port with a name
   the standard libraries use (`error`, `read`, `write`, `line`, `input`, `output`, `note`) is
   read and driven like any other, where the design declares it; a use of the library's own

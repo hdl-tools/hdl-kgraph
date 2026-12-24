@@ -12903,6 +12903,16 @@ _HIDDEN_CASES = {
         "cdc_reset_bit/top.sv", (_RESET_FF + _RESET_PORTS, _RESET_PORT),
         ".rst_n(n)", ".rst_n(r_q[0])", set(), {"no_synchronizer"},
     ),
+    # #631: the clock is the edge the body does not read.
+    "async_control": (
+        "cdc_async_control/top.sv", None, "if (!en_q || i) q <= 0; else q <= a_q;",
+        "q <= a_q;", {"no_synchronizer"}, set(),
+    ),
+    "async_control_read": (
+        "cdc_async_control/top.sv", ("if (!en_q || i) q <= 0; else q <= a_q;", "q <= a_q;"),
+        "en_q) q <= a_q;", "en_q) if (!en_q || i) q <= 0; else q <= a_q;", set(),
+        {"no_synchronizer"},
+    ),
     # #624: a VHDL signal named like a library's object, a selected assignment.
     "vhdl_name": (
         "vhdl_library_names/top.vhd", None, "m <= error;", "m <= en;", {"unknown"}, set(),

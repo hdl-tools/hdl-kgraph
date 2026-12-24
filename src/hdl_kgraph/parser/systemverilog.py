@@ -89,9 +89,12 @@ Implementation notes:
     ``if``/``else if`` chain tests (``if (!x)``, ``if (x == 1'b0)``; #212,
     ``evidence: "reset_test"``) and reset-named terms (rst/reset/clr/clear)
     become RESETS at 1.0 (``async: True``) and a unique remaining term
-    CLOCKED_BY at 1.0, else each unclassified term CLOCKED_BY at 0.4
-    (``evidence: "ambiguous_sensitivity"``). A reset-named signal *read* in a
-    clocked block is a sync-reset RESETS at 0.4 (``evidence: "name"``).
+    CLOCKED_BY at 1.0; else the one term the body does not use is the clock
+    and the others are RESETS (``evidence: "body_read"``, #631); else each
+    unclassified term is CLOCKED_BY at 0.4 (``evidence:
+    "ambiguous_sensitivity"``) and the process gets ``unclear_clock``. A
+    reset-named signal *read* in a clocked block is a sync-reset RESETS at 0.4
+    (``evidence: "name"``).
   - PROPERTY/SEQUENCE/ASSERTION (labeled or ``assert@<line>``; statement
     flavor in ``attrs["statement"]``), COVERGROUP/COVERPOINT, CONSTRAINT,
     and CLOCKING_BLOCK nodes; ASSERTS_ON refs from assertion/property/
@@ -231,6 +234,13 @@ _DATAFLOW_SCOPE_KINDS = frozenset({NodeKind.MODULE, NodeKind.INTERFACE, NodeKind
 
 #: Procedural/continuous assignment node types (lvalue child + RHS).
 _ASSIGNMENT_TYPES = frozenset({"nonblocking_assignment", "operator_assignment", "net_assignment"})
+
+#: What makes a process wait in its body (#631), as a testbench does.
+_WAIT_TYPES = frozenset({"event_control", "wait_statement", "procedural_timing_control_statement"})
+#: A net name with the word for a clock in it (`core_clk`, `ck_i`, `clkdiv2`).
+_CLOCK_WORD_RE = re.compile(r"(?:^|_)(?:clk|clock|ck)|(?:clk|clock|ck)(?:$|_)", re.IGNORECASE)
+#: One bit of a net, by its number.
+_BIT_TERM_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*\[\d+\]")
 
 #: Statements whose children are alternatives (#261): an ``if``/``else if``
 #: chain, a ``case`` (its items), a ``randcase``, a ``fork`` (its order is not
@@ -4000,12 +4010,68 @@ class _Walker(_WalkerBase[_Scope]):
             cond = self._first_conditional(branch)
         return tested
 
+    def _drives_a_net(self, body: TSNode) -> bool:
+        """Whether *body* assigns anything, itself or by a call."""
+        assignments: list[TSNode] = []
+        self._find_all(body, _ASSIGNMENT_TYPES, assignments)
+        if assignments:
+            return True
+        flows = [self._call_flow(call, sub) for call, sub in self._known_calls(body)]
+        return any(driven or writes for driven, *_, writes in flows)
+
+    def _delayed_assignment(self, node: TSNode) -> bool:
+        """Whether the timing control *node* is a delay before a nonblocking
+        assignment, the clock-to-output delay of a flop."""
+        if self._child(node, "delay_control") is None:
+            return False
+        inner = self._child(node, "statement_or_null", "statement")
+        while inner is not None and inner.type in ("statement_or_null", "statement"):
+            inner = next((c for c in inner.children if c.is_named), None)
+        if inner is not None and inner.type == "statement_item":
+            inner = next((c for c in inner.children if c.is_named), None)
+        return inner is not None and inner.type == "nonblocking_assignment"
+
+    def _unused_terms(
+        self, body: TSNode, terms: list[dict[str, object]]
+    ) -> list[dict[str, object]]:
+        """Those of the event control's edge *terms* that the process *body*
+        neither reads nor drives, itself or in a subroutine it calls (#631): the
+        clock of a flop is the only one. All of them, so no answer, for a body
+        that waits (``@(posedge x)``, ``#5;``, ``wait``), as a testbench does;
+        a delayed assignment (``#1 q <= d;``) is no wait."""
+        waits: list[TSNode] = []
+        self._find_all(body, _WAIT_TYPES, waits)
+        if not all(self._delayed_assignment(node) for node in waits):
+            return terms
+        idents: list[TSNode] = []
+        self._collect_signal_idents(body, idents)
+        used: dict[str, set[str | None]] = {}
+        for ident in idents:
+            used.setdefault(self._hier_root(ident), set()).add(
+                net_term(self._text(self._whole_term(ident)))
+            )
+        for call, sub in self._known_calls(body):
+            *_, reads, writes = self._call_flow(call, sub)
+            for name in (*reads, *writes):
+                used.setdefault(name, set()).add(None)
+
+        def is_used(term: dict[str, object]) -> bool:
+            # Another bit of its net (`v[1]` for `v[0]`) is not the term.
+            bit = _BIT_TERM_RE.fullmatch(str(term["term"]))
+            return any(
+                bit is None or other is None or not _BIT_TERM_RE.fullmatch(other) or other == bit[0]
+                for other in used.get(str(term["name"]), ())
+            )
+
+        return [t for t in terms if not is_used(t)]
+
     def _clock_reset_refs(
         self,
         src: Node,
         entries: list[dict[str, object]],
         site: TSNode,
         tested: Sequence[str] = (),
+        body: TSNode | None = None,
     ) -> tuple[bool, set[str]]:
         """CLOCKED_BY/RESETS refs from edge-sensitivity terms.
 
@@ -4016,6 +4082,12 @@ class _Walker(_WalkerBase[_Scope]):
         term that is a part of a net (``negedge r_q[0]``) is the reset when that
         part or the whole net is tested, and when another part is, if nothing
         else is a reset (#622).
+
+        Where that leaves no term or several for the clock, or one that *body*
+        uses while a reset-named one is not used, the one term the body does not
+        use is the clock and the others are asynchronous controls (#631,
+        :meth:`_unused_terms`). Else the process has no clear clock, which its
+        attr ``unclear_clock`` tells the build (the terms, for its warning).
 
         Returns (edge-clocked at 1.0, names already emitted as async RESETS) —
         the former enables the sync-reset name heuristic on the block's reads,
@@ -4046,6 +4118,20 @@ class _Walker(_WalkerBase[_Scope]):
             structural = []  # every term "tested": not the template, no clock left
         resets = [t for t in edge_terms if t in named or t in structural]
         others = [t for t in edge_terms if t not in resets]
+        by_use = False
+        several = len({t["name"] for t in others}) != 1
+        if (
+            body is not None
+            and (several or (named and not _CLOCK_WORD_RE.search(str(others[0]["name"]))))
+            and self._drives_a_net(body)
+        ):
+            unused = self._unused_terms(body, edge_terms)
+            if len({t["term"] for t in unused}) == 1 and (several or others[0] not in unused):
+                by_use = True
+                others = unused
+                resets = [t for t in edge_terms if t not in unused]
+            elif several:
+                src.attrs["unclear_clock"] = sorted({str(t["term"]) for t in others or resets})
         reset_names = {str(t["name"]) for t in resets}
         for term in resets:
             self._dataflow_ref(
@@ -4053,21 +4139,27 @@ class _Walker(_WalkerBase[_Scope]):
                 src.id,
                 str(term["name"]),
                 site,
-                # "reset_test": recognised by the if-template, not the name.
-                evidence="reset_test" if term in structural else "sensitivity",
+                # "reset_test": recognised by the if-template, not the name;
+                # "body_read": by its use in the body (#631).
+                evidence="reset_test"
+                if term in structural
+                else "sensitivity"
+                if term in named
+                else "body_read",
                 edge=term["edge"],
                 is_async=True,
                 **({} if term["term"] == term["name"] else {"part": True}),
             )
-        if len(others) == 1:
-            self._dataflow_ref(
-                EdgeKind.CLOCKED_BY,
-                src.id,
-                str(others[0]["name"]),
-                site,
-                evidence="sensitivity",
-                edge=others[0]["edge"],
-            )
+        if len(others) == 1 or by_use:
+            for term in others:
+                self._dataflow_ref(
+                    EdgeKind.CLOCKED_BY,
+                    src.id,
+                    str(term["name"]),
+                    site,
+                    evidence="sensitivity",
+                    edge=term["edge"],
+                )
             return True, reset_names
         for term in others:  # 0 or 2+ clock candidates: heuristic only
             self._dataflow_ref(
@@ -4105,8 +4197,11 @@ class _Walker(_WalkerBase[_Scope]):
         clocked = False
         async_resets: set[str] = set()
         if entries:
+            body = None
+            if event_control is not None and event_control.parent is not None:
+                body = self._child(event_control.parent, "statement_or_null", "statement")
             clocked, async_resets = self._clock_reset_refs(
-                proc, entries, event_control or node, self._reset_tests(event_control)
+                proc, entries, event_control or node, self._reset_tests(event_control), body
             )
         edged = any(entry["edge"] for entry in entries or ())
         reads = self._statement_dataflow(proc, node, clocked=edged)
@@ -4137,6 +4232,19 @@ class _Walker(_WalkerBase[_Scope]):
                         is_async=False,
                     )
 
+    @staticmethod
+    def _whole_term(ident: TSNode) -> TSNode:
+        """The net *ident* with the selects and members written behind it."""
+        whole = ident
+        while whole.parent is not None and whole.parent.type in (
+            "primary",
+            "method_call",
+            "subroutine_call",
+            "function_subroutine_call",
+        ):
+            whole = whole.parent
+        return whole
+
     def _other_parts(
         self, node: TSNode, entries: list[dict[str, object]], resets: set[str]
     ) -> set[str]:
@@ -4151,15 +4259,8 @@ class _Walker(_WalkerBase[_Scope]):
         self._collect_signal_idents(node, idents, skip=_ASSIGNMENT_TYPES | {"event_control"})
         out: set[str] = set()
         for ident in idents:
-            name, whole = self._hier_root(ident), ident
-            while whole.parent is not None and whole.parent.type in (
-                "primary",
-                "method_call",
-                "subroutine_call",
-                "function_subroutine_call",
-            ):
-                whole = whole.parent
-            if name in nets and net_term(self._text(whole)) not in parts:
+            name = self._hier_root(ident)
+            if name in nets and net_term(self._text(self._whole_term(ident))) not in parts:
                 out.add(name)
         return out
 

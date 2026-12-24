@@ -1183,6 +1183,21 @@ class SqliteStore:
                 )
             ]
 
+    def load_unclear_clocks(self) -> list[tuple[str, int, list[str]]]:
+        """``(file, line, edge terms)`` of each process with several edges and
+        no clear clock (#631)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                (file, line, json.loads(terms))
+                for file, line, terms in conn.execute(
+                    "SELECT file, line_start, json_extract(attrs, '$.unclear_clock') FROM nodes "
+                    "WHERE kind = ? AND json_extract(attrs, '$.unclear_clock') IS NOT NULL "
+                    "ORDER BY file, line_start, id",
+                    (NodeKind.PROCESS.value,),
+                )
+            ]
+
     def load_units_for(self, paths: set[str]) -> dict[str, StoredUnit]:
         """Full stored units (incl. the ``ir`` blob) for just *paths* — the
         dirty/affected units the bounded re-link actually decodes (#119)."""

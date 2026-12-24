@@ -668,6 +668,28 @@ def header_copy_warnings(store: SqliteStore) -> list[str]:
         return shared_header_warnings(conn)
 
 
+#: How many processes :func:`unclear_clock_warnings` names.
+_MAX_UNCLEAR_CLOCKS = 5
+
+
+def unclear_clock_warnings(store: SqliteStore) -> list[str]:
+    """One build warning for all processes with several edges in their event
+    control, none of which could be told to be the clock (#631)."""
+    found = store.load_unclear_clocks()
+    if not found:
+        return []
+    names = [
+        f"{file}:{line} ({' or '.join(terms)})" for file, line, terms in found[:_MAX_UNCLEAR_CLOCKS]
+    ]
+    if len(found) > len(names):
+        names.append(f"{len(found) - len(names)} more")
+    return [
+        f"{len(found)} process(es) wait for several edges, and which one is the clock is not "
+        f"clear: {', '.join(names)}. Crossings into or out of them are not listed; the clock is "
+        "the one edge the body does not read"
+    ]
+
+
 def run_build(
     root: Path,
     db_path: Path | None = None,
@@ -2121,6 +2143,7 @@ def _execute(
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
     report.warnings.extend(header_copy_warnings(store))
+    report.warnings.extend(unclear_clock_warnings(store))
     if incremental:
         store.delete_meta(UPDATE_PENDING_META)
     report.persist_s = time.perf_counter() - _t_persist
@@ -2491,6 +2514,7 @@ def _update(
             *options.warnings,
             *unmatched_warnings(store),
             *header_copy_warnings(store),
+            *unclear_clock_warnings(store),
         ]
         report.elapsed_s = time.perf_counter() - started
         return report

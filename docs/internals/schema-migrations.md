@@ -1324,6 +1324,14 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### The clock of a flop with an asynchronous control needs no bump (#631)
+
+#631 tells the clock among several edges by what the body reads: such a process gets one
+CLOCKED_BY edge at 1.0 and RESETS edges with `evidence: "body_read"`, where it had a CLOCKED_BY
+edge at 0.4 for each. A PROCESS whose clock is still not clear has the new attr `unclear_clock`,
+the list of its edge terms, from which the build makes its warning. No table, column or metadata
+key changes; `update` rebuilds a database another version of the tool wrote (#526).
+
 ### VHDL library words need no bump (#624)
 
 #624 records a reference to a word of a standard library (`error`, `read(...)`) in the file IR,

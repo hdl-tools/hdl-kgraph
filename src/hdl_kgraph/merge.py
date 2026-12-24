@@ -47,7 +47,7 @@ from hdl_kgraph.graph.clocks import same_clock_groups
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.parser.python import cocotb_duts, retarget_duts
-from hdl_kgraph.pipeline import header_copy_warnings, unmatched_warnings
+from hdl_kgraph.pipeline import header_copy_warnings, unclear_clock_warnings, unmatched_warnings
 from hdl_kgraph.schema import Edge, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
 from hdl_kgraph.storage.ir_codec import IR_CODEC_VERSION
@@ -546,6 +546,7 @@ def run_merge(
     # A tie or same-clock name that matches no net does nothing (#254).
     warnings.extend(unmatched_warnings(store))
     warnings.extend(header_copy_warnings(store))
+    warnings.extend(unclear_clock_warnings(store))
 
     report.root = root_path
     report.units_merged = len(units_out)
