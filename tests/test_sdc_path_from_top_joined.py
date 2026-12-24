@@ -255,6 +255,16 @@ def _signals_built(root: Path, text: str, *lines: str) -> tuple[dict[str, Any], 
 _TOP_P, _LOW_P = "set_false_path -through [get_nets p/r]", "set_false_path -from [get_cells y/p]"
 
 
+def _from_top_p(where: str, only: str) -> bool:
+    """Whether the crossing is launched by `chip.p`: *where* is that copy, or the
+    reader where its module is analysed per instance (#656), which then has `po`
+    by the defines of *only*."""
+    defines = set(only.removeprefix("a choice of ").split(", "))
+    if where == "chip.last":
+        return {"S", "T"} <= defines
+    return where == "chip.p" or f"M{where.removeprefix('chip.c')}" in defines
+
+
 def test_a_path_to_one_signal_of_a_port_keeps_the_other(
     tmp_path: Path, signals: tuple[int, str]
 ) -> None:
@@ -262,7 +272,8 @@ def test_a_path_to_one_signal_of_a_port_keeps_the_other(
     count, text = signals
     payload, warnings = _signals_built(tmp_path / "top", text, _TOP_P)
     assert warnings == []
-    assert not any(where != "chip.p" for _s, where, _x in _rows(payload, "cdc_suppressed"))
+    waived = _rows(payload, "cdc_suppressed")
+    assert all(_from_top_p(where, only) for _s, where, only in waived)
     assert "mid.p" in {where for _s, where, only in _rows(payload, "cdc_suspects") if not only}
 
     payload, warnings = _signals_built(tmp_path / "low", text, _LOW_P)
@@ -291,7 +302,9 @@ def test_another_testbench_and_the_signals_of_a_port(
     payload, warnings = _signals_built(tmp_path, signals[1] + _BENCH, _TOP_P)
     assert [e["source"] for e in payload["unmatched_names"]] == ["sdc_other_top"]
     assert ["names only what the top level of unit_tb has" in w for w in warnings] == [True]
-    assert {where for _s, where, _x in _rows(payload, "cdc_suppressed")} == {"unit_tb.p"}
+    waived = {where for _s, where, _x in _rows(payload, "cdc_suppressed")}
+    assert "unit_tb.p" in waived
+    assert waived <= {"unit_tb.p", "unit_tb.c"}  # `c`, its one reader, if apart (#656)
     listed = _rows(payload, "cdc_suspects")
     assert "mid.p" in {where for _s, where, only in listed if not only}
     assert any(where == "chip.p" and only for _s, where, only in listed)

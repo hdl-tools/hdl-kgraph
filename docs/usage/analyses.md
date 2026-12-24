@@ -2779,11 +2779,12 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
       be fixed.
 
     Where the uses cannot be told apart (more than 4096 instance paths or 16
-    levels, or one instance that binds the port in two `` `ifdef `` branches), the
-    entry has the strictest verdict of any use: `logic_before_sync` with the
-    logic of one of them in `via`, `no_synchronizer`, `multi_bit_n_flop`; and
-    no use is a `handshake` or an `async_fifo`. So it can call unsafe what is
-    right: a one-flop cell with a second flop behind every use, say.
+    levels, or one instance with more `` `ifdef `` branches for the port than are
+    analysed apart, #640), the entry has the strictest verdict of any use:
+    `logic_before_sync` with the logic of one of them in `via`,
+    `no_synchronizer`, `multi_bit_n_flop`; and no use is a `handshake` or an `async_fifo`. So it can call unsafe what is
+    right: a one-flop cell with a second flop behind every use, say. No warning
+    says that the entry stands for several uses.
   - **A path names each instance's generate scope (#393).** Each step of
     an instance path reads as the instance's name preceded by the generate
     blocks around it in its unit, so two copies never share a label: with

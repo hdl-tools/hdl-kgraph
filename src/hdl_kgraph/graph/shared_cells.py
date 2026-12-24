@@ -17,8 +17,9 @@ rests on a joined net. A net joined by an output port is no such net for its
 drivers: they are inside the module, the same for every instance.
 
 What cannot be told apart (more instances than
-:data:`~hdl_kgraph.graph.clocks.MAX_CONTEXTS`, or a port one instance connects
-in two `` `ifdef `` branches) stays joined, and gets the strictest verdict:
+:data:`~hdl_kgraph.graph.clocks.MAX_CONTEXTS`, or a port with more
+`` `ifdef `` branches in one instance than are analysed apart, #640) stays
+joined, and gets the strictest verdict:
 :func:`~hdl_kgraph.graph.synchronizers.classify_with_reasons` with
 :attr:`Settled.joined`.
 """
