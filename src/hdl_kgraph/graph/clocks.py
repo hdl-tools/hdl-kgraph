@@ -1637,13 +1637,16 @@ def with_links(bindings: list[Binding], links: Iterable[SelectBinding]) -> list[
     """*bindings* and the *links* (``.d(bus[0])``, ``.d(~x)``), those of one
     port of one instance with an actual of their own: they carry another net to
     the formal than a whole-net binding of another instance does, though they
-    alias neither (#583)."""
+    alias neither (#583). Without such a binding the formal is no other net, and
+    they are left out."""
+    whole = {formal for _inst, formal, _actual, _conf in bindings}
     return [
         *bindings,
         *sorted(
             {
                 (inst, formal, f"{_LINK_MARK}{inst}{_LINK_MARK}{formal}", 1.0)
                 for inst, formal, _net, _conf, _outward in links
+                if formal in whole
             }
         ),
     ]
