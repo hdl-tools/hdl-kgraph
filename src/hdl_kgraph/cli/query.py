@@ -19,7 +19,7 @@ from hdl_kgraph.cli._options import (
 )
 from hdl_kgraph.cli.render import emit_json as _emit_json
 from hdl_kgraph.graph import uvm
-from hdl_kgraph.graph.clocks import GENERATED_REASONS, pin_flop_option
+from hdl_kgraph.graph.clocks import GENERATED_REASONS, listed_nets, pin_flop_option
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
 from hdl_kgraph.schema import NodeKind
 from hdl_kgraph.storage.query import GraphQuery
@@ -193,6 +193,7 @@ _OWN_NOTE_SOURCES = (
     "sdc_port_waiver",
     "sdc_half_false_path",
     "sdc_undecided_false_path",
+    "sdc_pin_feed_through",
     "sdc_generated_clock",
     "sdc_port_direction",
     "sdc_pin_direction",
@@ -237,7 +238,8 @@ def _cdc_unmatched_note(payload: dict) -> str:
     naming the false paths' ``get_ports`` objects of the wrong direction
     (#342, #348); and one naming the false paths' ``-from`` / ``-to``
     objects that match a pin of a hierarchical instance, with the flop
-    behind it (#391)."""
+    behind it (#391); and one naming those pins that a listed crossing only
+    passes (#518)."""
     every = payload.get("unmatched_names", [])
     guards = [r for r in every if r["source"] == "sdc_guard" and not r.get("negate")]
     guard_note = (
@@ -343,6 +345,20 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if undecided
         else ""
     )
+    # A -to / -from pin that the listed crossings only pass (#518).
+    fed = [r for r in every if r["source"] == "sdc_pin_feed_through"]
+    fed_note = (
+        "note: set_false_path -to or -from a pin of a hierarchical instance that the path only "
+        "passes, so it stays listed (use -through): "
+        + ", ".join(
+            f"{r['name']} (-{r.get('role')}, {r.get('file')}:{r.get('line')}; "
+            f"listed: {listed_nets(r)})"
+            for r in fed
+        )
+        + "."
+        if fed
+        else ""
+    )
     waivers = [r for r in every if r["source"] == "sdc_port_waiver"]
     waiver_note = (
         "note: waived only through a sub-module port, not the top-level port "
@@ -387,6 +403,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             waiver_note,
             half_note,
             undecided_note,
+            fed_note,
             generated_note,
             direction_note,
             applied_direction_note,

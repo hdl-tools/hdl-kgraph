@@ -250,8 +250,25 @@ name or in an expression:
   branch includes first is read again where selected code includes it.
 - An `` `undef `` in a skipped branch works the same way round: a later
   `` `ifdef `` selects its own side, and keeps the other at 0.6.
-- Only tests look at this. A *use* of a macro gets the text defined last,
-  whichever branch that is in.
+
+**A use of a macro has the text a compile without defines gives it (#511).** A
+`` `define `` or `` `undef `` in a branch such a compile skips does not change what
+later code reads, in the same file or a later one:
+
+```systemverilog
+`define CAP_CLK clk_b
+`ifdef FPGA
+`define CAP_CLK clk_a             // holds up to the `endif
+`endif
+always_ff @(posedge `CAP_CLK) ... // clk_b
+```
+
+- Up to the end of the skipped branch that sets the macro, a use has that
+  branch's text, or none behind its `` `undef ``.
+- A macro that only skipped branches define keeps its text, the last one read:
+  there is no other to choose from.
+- So a problem that only the FPGA build has in shared code is found by building
+  with `-D FPGA`. No warning points at it.
 
 A conditional may [share a line with
 code](#directives-that-share-a-line-with-code) or with other directives
@@ -476,6 +493,26 @@ which binds to none and moves no other connection.
 
 Positional parameters (`#(8, 4)`) follow the same rules, but cannot be blank. Connections by name and
 `.*`, and builds with defines, do not depend on any of this.
+
+**Arguments of tasks and functions (#510).** A call binds its arguments by these
+rules too, and an argument without a direction continues the one before it as an
+ANSI port does, except that the first is an `input`:
+
+```systemverilog
+task automatic load(             load(d, valid, a_q);
+  input logic x,                   // x
+  output logic v,                  // v
+`ifdef DBG
+  input logic dbg,                 // no place of its own without defines
+`endif
+  q);                              // q, an output as v is: a_q is driven
+```
+
+A conditional argument of the call that finds no conditional one to bind to
+stands for an unconditional one: `load(` `` `ifdef DBG 1'b0, `else d, `endif ``
+`valid, a_q)` gives `x` twice. What either drives counts as driven. An argument
+given by name goes to the one its branch declares. This holds for subroutines of
+the module, the file and packages, also of another file (#284).
 
 ## `hdl-kgraph.toml`
 

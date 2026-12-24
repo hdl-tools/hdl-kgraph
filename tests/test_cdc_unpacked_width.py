@@ -91,12 +91,12 @@ def test_what_stays(tmp_path: Path, fixtures_dir: Path) -> None:
     }
 
 
-def test_one_constant_element_counts_as_the_whole_array(tmp_path: Path, fixtures_dir: Path) -> None:
-    """A decision, not a finding: one bit crosses here, so both are false alarms.
-    The width of the net counts for an array as for a packed vector (#509)."""
+def test_one_constant_element_counts_for_itself(tmp_path: Path, fixtures_dir: Path) -> None:
+    """One bit crosses, which counted as the whole net until #548, for an array
+    as for a packed vector (`test_cdc_constant_element.py` has the rest)."""
     _copy(fixtures_dir, "element.sv", tmp_path)
     run_build(tmp_path)
-    assert _verdicts(tmp_path) == {"unpacked_element": _UNSAFE, "packed_bit": _UNSAFE}
+    assert _verdicts(tmp_path) == {"unpacked_element": _SAFE, "packed_bit": _SAFE}
 
 
 @pytest.mark.parametrize(
@@ -147,15 +147,13 @@ def _stored(root: Path) -> dict[str, Any]:
 def test_update_does_not_keep_an_older_verdict(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No file changed, and the graph is right: only the summaries are computed
-    again, once."""
+    """No file changed. The summaries alone would do, but #548 needs a re-parse
+    of such a database."""
     _copy(fixtures_dir, "hier", tmp_path)
     _build_before(tmp_path, monkeypatch)
     assert _stored(tmp_path) == {"sync": _SAFE}
-    messages: list[str] = []
-    report = run_update(tmp_path, progress=messages.append)
-    assert (report.full_rebuild_reason, report.up_to_date, report.reparsed) == (None, False, {})
-    assert "recomputing summaries (database predates the width of unpacked arrays)" in messages
+    report = run_update(tmp_path)
+    assert report.full_rebuild_reason == "database predates the elements a process reads"
     assert _verdicts(tmp_path) == {"sync": _UNSAFE}
     assert SqliteStore(default_db_path(tmp_path)).load_meta()[CDC_READING_META] == CDC_READING
     assert run_update(tmp_path).up_to_date
@@ -164,14 +162,13 @@ def test_update_does_not_keep_an_older_verdict(
 def test_an_edit_that_changes_no_row_does_not_keep_it_either(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Such an `update` keeps the summaries (#454), but not those of another
-    version of the tool."""
+    """Such an `update` would keep the summaries (#454)."""
     _copy(fixtures_dir, "hier", tmp_path)
     _build_before(tmp_path, monkeypatch)
     with (tmp_path / "top.sv").open("a") as f:
         f.write("// edited\n")
     report = run_update(tmp_path)
-    assert (report.full_rebuild_reason, list(report.reparsed)) == (None, ["top.sv"])
+    assert report.full_rebuild_reason == "database predates the elements a process reads"
     assert _verdicts(tmp_path) == {"sync": _UNSAFE}
     assert run_update(tmp_path).up_to_date
 

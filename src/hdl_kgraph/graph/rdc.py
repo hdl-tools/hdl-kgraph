@@ -723,6 +723,7 @@ def graph_rdc_keys(
     generated_sources: clocks.GeneratedSources | None = None,
     passed: set[tuple[str, str]] | None = None,
     top_ports: Container[tuple[str, str, str]] = (),
+    fed: dict[clocks.FedPin, set[str]] | None = None,
 ) -> dict[str, Any]:
     """The RDC payload keys over a materialised graph (the NetworkX oracle);
     *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_values`),
@@ -735,7 +736,8 @@ def graph_rdc_keys(
     the ``-through`` instance objects some crossing passes through (#340,
     :attr:`clocks.FalsePaths.passed`); *top_ports* are the false paths'
     top-level ``get_ports`` matches (:attr:`clocks.CdcIndex.sdc_top_ports`,
-    #347)."""
+    #347); *fed* collects the pins the listed crossings only pass
+    (:func:`clocks.fed_nets`, #518)."""
     from hdl_kgraph.schema import EdgeKind, NodeKind
 
     def edges(kind: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
@@ -802,6 +804,7 @@ def graph_rdc_keys(
         ),
         async_groups=async_groups,
         undecided=undecided,
+        fed=fed,
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -824,10 +827,12 @@ def finish_rdc(
     sdc_objects: clocks.SdcObjects | None = None,
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
     undecided: set[str] | None = None,
+    fed: dict[clocks.FedPin, set[str]] | None = None,
 ) -> dict[str, Any]:
     """The RDC payload keys from the analysed facts; shared by both builders.
     *undecided* collects the false paths the graph cannot match to a
-    crossing (#314, :func:`declared_safe`).
+    crossing (#314, :func:`declared_safe`), *fed* the pins the
+    crossings left only pass (:func:`clocks.fed_nets`, #518).
 
     *resets* are the RESETS edges of processes ``(process, net, confidence,
     is_async)``; *safe* the SDC-declared safe crossings in *view*'s roots.
@@ -860,6 +865,9 @@ def finish_rdc(
         same_hidden = static_hidden(kept, found)
         found = kept
     names_prefetch(found)
+    if fed is not None:
+        keys = [clocks.feed_key(c.reset, c.launch_root, c.flops, c.domain_root) for c in found]
+        fed.update(clocks.fed_nets(safe.paths, keys, name_of))
     out = shape_rdc(found, qual_of, name_of, hidden, suppressed, clocks.path_labels(view))
     if same_hidden:
         out["rdc_same_clock_suppressed_count"] = same_hidden

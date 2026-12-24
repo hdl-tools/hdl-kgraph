@@ -144,6 +144,17 @@ import networkx as nx
 from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
 from hdl_kgraph.graph.const_expr import split_array_dims
+from hdl_kgraph.graph.elements import (
+    UNSEEN_ATTRS,
+    Decl,
+    Design,
+    ElementReads,
+    PortRead,
+    decl_from,
+    decl_scope,
+    odd_connection,
+    port_read_from,
+)
 from hdl_kgraph.names import (
     EXTENDED_ID,
     is_extended,
@@ -374,6 +385,7 @@ def select_links(
     view: AliasView,
     selects: Iterable[SelectBinding],
     guarded: Iterable[tuple[str, str]],
+    unlinked: set[str] | None = None,
 ) -> list[Link]:
     """The select bindings as directed links, per instance context (#224).
 
@@ -384,7 +396,8 @@ def select_links(
     RESETS): a link with either net in such a target's alias component is
     dropped, as is one inside a single component. Sorted, deduplicated (a
     binding through two candidate definitions, or both halves of an inout,
-    can repeat), keeping the highest confidence.
+    can repeat), keeping the highest confidence. The sources of the dropped
+    ones are added to *unlinked*.
     """
     ctx = view.contexts
     guarded = list(guarded)
@@ -399,6 +412,8 @@ def select_links(
             src, dst = (f, a) if outward else (a, f)
             rs, rd = view.find(src), view.find(dst)
             if rs == rd or rs in hot or rd in hot:
+                if unlinked is not None:
+                    unlinked.add(src)
                 continue
             best[(src, dst)] = max(conf, best.get((src, dst), conf))
     return [(link_id(src, dst), src, dst, conf) for (src, dst), conf in sorted(best.items())]
@@ -1383,6 +1398,9 @@ class AliasView:
     #: Constant / genvar select bindings as directed copies (#224), in the ids
     #: the analysis uses (per-instance copies included); clock view only.
     links: list[Link] = field(default_factory=list)
+    #: The nets a port reads an element of over no link, as the binding touches
+    #: a clock or reset net (:func:`select_links`).
+    unlinked: set[str] = field(default_factory=set)
     #: Every gate of the design as analysed (#216), per instance path where its
     #: module is expanded (#180), joined or not: :func:`clock_network` reads
     #: their terms to tell a clock term from an enable or a select (#227).
@@ -1443,6 +1461,13 @@ class AliasView:
         if ctx is None:
             return {self.uf.find(node_id)}
         return {self.uf.find(c) for c in ctx.copies(node_id)}
+
+    def copy_instances(self, node_id: str) -> list[tuple[str, str]]:
+        """``(alias-root, instance)`` of every copy of a real node: the last
+        instance of the copy's path, ``""`` for one that stands for them all."""
+        copies = [node_id] if self.contexts is None else self.contexts.copies(node_id)
+        paths = ((copy, ctx_path(copy)) for copy in copies)
+        return [(self.uf.find(c), step_id(path[-1]) if path else "") for c, path in paths]
 
 
 @dataclass(frozen=True)
@@ -1698,7 +1723,7 @@ def alias_view(
     gate_sources(view, gates, drives)
     selects = list(selects)
     if selects:
-        view.links = select_links(view, selects, [*clocked, *guarded])
+        view.links = select_links(view, selects, [*clocked, *guarded], view.unlinked)
     return view
 
 
@@ -5775,6 +5800,57 @@ def _pins_meet(
     return max(_through_pins_state(own, ends), _pin_state(role, past, ends))
 
 
+def _passes_pin(pin: PinPath, ends: CrossingEnds, named: Container[str] = ()) -> bool:
+    """Whether some path of *ends* surely passes the hierarchical *pin* before
+    it reaches the crossing's net (#518): a process inside the instance reads
+    the pin's net and one outside drives it, or, for a pin that is no input,
+    the other way round. One that may go by another port of the instance on
+    that net, not in *named*, counts only when it uses the pin's port."""
+    if not ends.through_known:
+        return False
+    twins = {port for port, root in pin.others if root == pin.root and port not in named}
+    inner = pin.under | pin.maybe
+
+    def by_pin(uses: Iterable[tuple[str, str, str]]) -> dict[str, bool]:
+        """Each process that uses the pin's net -> whether by the pin."""
+        out: dict[str, bool] = defaultdict(bool)
+        for proc, net, name in uses:
+            if net == pin.root:
+                out[proc] |= name == pin.port or not twins
+        return out
+
+    feeds, takes = by_pin(ends.through_drives), by_pin(ends.through_reads)
+    into = (
+        any(own and proc in pin.under for proc, own in takes.items()) and not feeds.keys() <= inner
+    )
+    out = (
+        any(own and proc in pin.under for proc, own in feeds.items()) and not takes.keys() <= inner
+    )
+    return (into and pin.direction != "output") or (out and pin.direction != "input")
+
+
+def _pins_fed_through(
+    role: str, pins: Iterable[tuple[str, PinPath]], ends: CrossingEnds
+) -> set[str]:
+    """The patterns of the ``(pattern, pin)`` *pins* of a ``-to`` or ``-from``
+    option that some path of *ends* passes (:func:`_passes_pin`) on its way to
+    or from a flop outside the pin's instance (#518): the capturing one for
+    ``-to``, the launching one for ``-from``. Such a pin is no end of the path,
+    so it waives nothing there."""
+    end = ends.capturers if role == "to" else frozenset({ends.launcher} - {""})
+    outside = [
+        (pattern, pin)
+        for pattern, pin in pins
+        if pin.direction == PATH_PIN_DIRECTIONS.get(role)
+        and _end_state(end, pin.under, pin.maybe) == NO_MATCH
+    ]
+    # Pins on one net may only pass together, by a port that is not told.
+    named = {pin.port for _p, pin in outside}
+    return {pattern for pattern, pin in outside if _passes_pin(pin, ends)} or {
+        pattern for pattern, pin in outside if _passes_pin(pin, ends, named)
+    }
+
+
 @dataclass(frozen=True)
 class JointFalsePath:
     """A ``set_false_path`` whose objects span several options and include a
@@ -5846,47 +5922,78 @@ class JointFalsePath:
         the :data:`EdgePattern` of the objects that match or may."""
         state = MATCH
         hits: list[tuple[str, str]] = []
-        for i, (role, objs) in enumerate(self.options):
-            insts = self.instances[i] if self.instances else ()
-            clock = _clock_end(role, ends)
-            clocks_hit = [p for p, roots, is_clock in objs if is_clock and clock in roots]
-            if clocks_hit:
-                hits.extend((role, p) for p in clocks_hit)
-                continue
-            skip = self.data_pins if ends.reset else self.reset_pins
-            nets = [
-                (p, roots)
-                for p, roots, is_clock in objs
-                if not is_clock and not (role == "to" and p in skip)
-            ]
-            # A -through register is matched as the launch (#328).
-            launch = [(p, r) for p, r in nets if role == "through" and p in self.launch_pins]
-            # Matched by the pattern of a hierarchical pin: its net (#391).
-            pins = [(p, r) for p, r in nets if role != "through" and p in self.pins]
-            nets = [(p, r) for p, r in nets if (p, r) not in launch and (p, r) not in pins]
-            best = self._nets_state(role, nets, ends) if nets else NO_MATCH
-            if launch:
-                best = max(best, self._nets_state("from", launch, ends))
-            for p, roots in pins:
-                if ends.net in roots:
-                    best = max(best, UNDECIDED if p in self.elements else MATCH)
-            # The paths that pass a hierarchical pin (#429, #515).
-            passed = [(p, pin) for r, p, pin in self.pin_paths if r == role]
-            state_at = self._pins_state(role, passed, ends, nets)
-            best = max(best, state_at)
-            # An instance stands for the flops under it (#329).
-            best = max(best, _instance_state(role, insts, ends))
+        for i in range(len(self.options)):
+            best, found = self._option_state(i, ends)
             if best == NO_MATCH:
                 return NO_MATCH, None
-            near = _net_ends(role, ends)
-            hits.extend((role, p) for p, roots in nets if roots & near)
-            hits.extend((role, p) for p, roots in launch if roots & ends.launch_nets)
-            hits.extend((role, p) for p, roots in pins if ends.net in roots)
-            hits.extend((role, o[0]) for o in insts if _instance_state(role, [o], ends))
-            if state_at == best:
-                hits.extend((role, p) for p, pin in passed if _pins_meet(role, [pin], ends))
+            hits.extend(found)
             state = min(state, best)
         return state, edge_pattern(self.attrs, *hits)
+
+    def _option_state(self, i: int, ends: CrossingEnds) -> tuple[int, list[tuple[str, str]]]:
+        """``(state, hits)`` of the *i*-th option for the crossing with *ends*:
+        :data:`MATCH` / :data:`UNDECIDED` / :data:`NO_MATCH`, and the ``(role,
+        pattern)`` of its objects that match or may."""
+        role, objs = self.options[i]
+        insts = self.instances[i] if self.instances else ()
+        clock = _clock_end(role, ends)
+        clocks_hit = [p for p, roots, is_clock in objs if is_clock and clock in roots]
+        if clocks_hit:
+            return MATCH, [(role, p) for p in clocks_hit]
+        skip = self.data_pins if ends.reset else self.reset_pins
+        nets = [
+            (p, roots)
+            for p, roots, is_clock in objs
+            if not is_clock and not (role == "to" and p in skip)
+        ]
+        # A -through register is matched as the launch (#328).
+        launch = [(p, r) for p, r in nets if role == "through" and p in self.launch_pins]
+        # Matched by the pattern of a hierarchical pin: its net (#391).
+        pins = [(p, r) for p, r in nets if role != "through" and p in self.pins]
+        nets = [(p, r) for p, r in nets if (p, r) not in launch and (p, r) not in pins]
+        best = self._nets_state(role, nets, ends) if nets else NO_MATCH
+        if launch:
+            best = max(best, self._nets_state("from", launch, ends))
+        for p, roots in pins:
+            if ends.net in roots:
+                best = max(best, UNDECIDED if p in self.elements else MATCH)
+        # The paths that pass a hierarchical pin (#429, #515).
+        passed = [(p, pin) for r, p, pin in self.pin_paths if r == role]
+        state_at = self._pins_state(role, passed, ends, nets)
+        best = max(best, state_at)
+        # An instance stands for the flops under it (#329).
+        best = max(best, _instance_state(role, insts, ends))
+        if best == NO_MATCH:
+            return NO_MATCH, []
+        near = _net_ends(role, ends)
+        hits = [(role, p) for p, roots in nets if roots & near]
+        hits.extend((role, p) for p, roots in launch if roots & ends.launch_nets)
+        hits.extend((role, p) for p, roots in pins if ends.net in roots)
+        hits.extend((role, o[0]) for o in insts if _instance_state(role, [o], ends))
+        if state_at == best:
+            hits.extend((role, p) for p, pin in passed if _pins_meet(role, [pin], ends))
+        return best, hits
+
+    def fed_through(self, ends: CrossingEnds) -> set[tuple[str, str]]:
+        """The ``(role, pattern)`` of the hierarchical pins that keep this
+        false path from matching the crossing with *ends* although its paths
+        pass them (:func:`_pins_fed_through`, #518): empty when the command
+        matches, or fails for another reason too. A pin of some elements the
+        analysis cannot tell apart (:attr:`elements`) is left out."""
+        out: set[tuple[str, str]] = set()
+        if not self.pin_paths:
+            return out
+        for i, (role, _objs) in enumerate(self.options):
+            if self._option_state(i, ends)[0] != NO_MATCH:
+                continue
+            pins = [
+                (p, pin) for r, p, pin in self.pin_paths if r == role and p not in self.elements
+            ]
+            found = _pins_fed_through(role, pins, ends)
+            if not found:
+                return set()
+            out |= {(role, p) for p in found}
+        return out
 
     def _pins_state(
         self,
@@ -5924,6 +6031,20 @@ class JointFalsePath:
             if _net_state(role, whole, ends) != MATCH:
                 return UNDECIDED
         return state
+
+
+#: A ``-to`` / ``-from`` pin of a hierarchical instance that a crossing's paths
+#: only pass (#518): ``(constraint id, role, pattern)``.
+FedPin = tuple[str, str, str]
+
+#: One crossing for :attr:`FalsePaths.fed` (:func:`feed_key`).
+FeedKey = tuple[str, str, frozenset[str], str]
+
+
+def feed_key(net: str, launch_root: str, capturers: Iterable[str], capture_root: str) -> FeedKey:
+    """The crossing on *net* between the two clock roots into the register
+    processes *capturers*, whichever registers launch it."""
+    return net, launch_root, frozenset(capturers), capture_root
 
 
 class FalsePaths:
@@ -6006,6 +6127,9 @@ class FalsePaths:
         #: :data:`NOTED_PIN_DIRECTIONS`, #391): noted as a
         #: ``sdc_pin_direction`` entry (:func:`pin_direction_notes`).
         self.hier_pins: dict[tuple[str, str, str], set[tuple[str, str]]] = defaultdict(set)
+        #: The crossings :meth:`waives` did not waive, by :func:`feed_key` ->
+        #: the pins their paths only pass (:data:`FedPin`, #518).
+        self.fed: dict[FeedKey, set[FedPin]] = defaultdict(set)
 
     def covered(self, uncovered: set[str] | None = None) -> tuple[set[tuple[str, str]], set[str]]:
         """``(clock-root pairs, net roots)`` the clock-level and single-option
@@ -6257,6 +6381,10 @@ class FalsePaths:
         self.open_halves.update(t for t in matched if t in self.joint_halves)
         if undecided is not None and pending and covers_both_edges(sure | maybe):
             undecided.update(pending)
+        fed = {(tc, *pin) for tc, joint in candidates.items() for pin in joint.fed_through(ends)}
+        if fed:
+            key = feed_key(ends.net, ends.launch_root, ends.capturers, ends.capture_root)
+            self.fed[key] |= fed
         return False
 
     def settle(self, uncovered: Iterable[str]) -> set[str]:
@@ -7680,6 +7808,7 @@ UNMATCHED_SOURCES = (
     "sdc_port_waiver",
     "sdc_half_false_path",
     "sdc_undecided_false_path",
+    "sdc_pin_feed_through",
     "sdc_generated_clock",
     "sdc_port_direction",
     "sdc_pin_direction",
@@ -7725,6 +7854,58 @@ def note_undecided(index: CdcIndex, undecided: Iterable[str]) -> None:
     # A stable sort by source alone: each source keeps its own order (#322).
     rows.sort(key=lambda r: UNMATCHED_SOURCES.index(r["source"]))
     index.unmatched = rows
+
+
+def fed_nets(
+    paths: FalsePaths, listed: Iterable[FeedKey], name_of: Callable[[str], str]
+) -> dict[FedPin, set[str]]:
+    """Each ``-to`` / ``-from`` pin that some crossing of *listed* (the ones no
+    declaration waives, by :func:`feed_key`) only passes
+    (:attr:`FalsePaths.fed` of *paths*, #518), with the names of those
+    crossings' nets. Shared by both builders, for the CDC and the RDC view."""
+    out: dict[FedPin, set[str]] = defaultdict(set)
+    for key in listed:
+        for pin in paths.fed.get(key, ()):
+            out[pin].add(name_of(base_id(key[0])))
+    return out
+
+
+def note_fed_through(index: CdcIndex, fed: Mapping[FedPin, Iterable[str]]) -> None:
+    """Add to *index*'s ``unmatched_names`` a ``sdc_pin_feed_through`` entry
+    for each ``-to`` / ``-from`` pin of a hierarchical instance in *fed*
+    (:func:`fed_nets`, #518): its ``name`` the pin, with ``file`` / ``line``,
+    ``role`` and ``listed``, the names of those crossings' nets (at most
+    :data:`MAX_DECLARED_IN`, plus ``listed_signal_count`` past that). The
+    entries take their place in :data:`UNMATCHED_SOURCES` order. Called by the
+    CDC report and again with the RDC view's; shared by both builders."""
+    if not fed:
+        return
+    for pin, nets in fed.items():
+        index.sdc_fed[pin].update(nets)
+    source = "sdc_pin_feed_through"
+    named: dict[tuple[str, str, int, str], set[str]] = defaultdict(set)
+    for (tc_id, role, pattern), names in index.sdc_fed.items():
+        if tc_id in index.false_path_notes:
+            _objects, file, line = index.false_path_notes[tc_id]
+            named[pattern, file, line, role] |= names
+    rows = [r for r in index.unmatched if r["source"] != source]
+    for (pattern, file, line, role), names in sorted(named.items()):
+        row: dict[str, Any] = {"source": source, "name": pattern, "file": file, "line": line}
+        row["role"] = role
+        row["listed"] = sorted(names)[:MAX_DECLARED_IN]
+        if len(names) > MAX_DECLARED_IN:
+            row["listed_signal_count"] = len(names)
+        rows.append(row)
+    rows.sort(key=lambda r: UNMATCHED_SOURCES.index(r["source"]))
+    index.unmatched = rows
+
+
+def listed_nets(row: Mapping[str, Any]) -> str:
+    """The nets of a ``sdc_pin_feed_through`` entry (#518): ``w``, ``w, x`` or
+    ``a, b, c, d, e, +3 more``."""
+    nets = list(row.get("listed") or [])
+    extra = int(row.get("listed_signal_count", len(nets))) - len(nets)
+    return ", ".join(nets) + (f", +{extra} more" if extra > 0 else "")
 
 
 #: Cap on the units an ``unmatched_names`` entry lists in ``declared_in``
@@ -8342,6 +8523,15 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
                     f"SDC set_false_path -{role} object {name!r} ({where}) "
                     f"{PORT_DIRECTION_MISS[role]}"
                 )
+        elif source == "sdc_pin_feed_through":
+            where = f"{row.get('file')}:{row.get('line')}"
+            role = str(row.get("role"))
+            end, verb = ("endpoint", "ends") if role == "to" else ("startpoint", "starts")
+            lines.append(
+                f"SDC set_false_path -{role} object {name!r} ({where}) is no {end} of a path "
+                f"that passes this pin and {verb} outside the instance: the crossings on "
+                f"{listed_nets(row)} stay listed; use -through to name such a path"
+            )
         elif source == "sdc_pin_direction":
             where = f"{row.get('file')}:{row.get('line')}"
             role = str(row.get("role"))
@@ -8722,6 +8912,9 @@ class CdcIndex:
     false_path_notes: dict[str, tuple[str, str, int]] = field(default_factory=dict)
     #: The false paths noted as undecided so far (:func:`note_undecided`).
     sdc_undecided: set[str] = field(default_factory=set)
+    #: The pins of hierarchical instances noted as only passed so far
+    #: (:func:`note_fed_through`, #518), and the names of the nets listed.
+    sdc_fed: dict[FedPin, set[str]] = field(default_factory=lambda: defaultdict(set))
     #: The ``-through`` instance objects no CDC crossing passes through
     #: (#340, :func:`idle_through_misses`), ``(constraint id, pattern) ->
     #: (pattern, file, line)``: their ``set_false_path`` entries are dropped
@@ -10258,6 +10451,120 @@ def add_sdc_same_clock(
     return apply_same_clock(index, nets, view, name_of, objects) if nets else {}
 
 
+def element_reads(
+    design: Design,
+    index: CdcIndex,
+    view: AliasView,
+    name_of: Callable[[str], str],
+    classes: Mapping[str, str],
+) -> ElementReads:
+    """What tells the one element of a wide register that crosses (#548).
+    Two domains of one declared clock (*classes*, #248) capture as one."""
+    ctx = view.contexts
+
+    def pairs(inst: str, formal: str, actual: str) -> list[tuple[str, str]]:
+        return [(formal, actual)] if ctx is None else ctx.pairs([(inst, formal, actual, 1.0)])
+
+    return ElementReads(
+        design,
+        index,
+        base_id,
+        name_of,
+        view.find,
+        view.roots_of,
+        view.copy_instances,
+        pairs,
+        view.unlinked,
+        lambda a, b: a == b or one_clock(classes, a, b),
+    )
+
+
+class GraphDesign:
+    """:class:`~hdl_kgraph.graph.elements.Design` over a materialised graph."""
+
+    def __init__(self, g: nx.MultiDiGraph) -> None:
+        self._g = g
+        self._by_name: dict[str, list[Decl]] | None = None
+
+    def named(self, name: str) -> list[Decl]:
+        if self._by_name is None:
+            self._by_name = defaultdict(list)
+            for nid, d in self._g.nodes(data=True):
+                self._by_name[d["name"]].append(
+                    decl_from(
+                        nid,
+                        d["kind"].value,
+                        d["name"],
+                        d["qualified_name"],
+                        d["file"],
+                        d["language"].value,
+                        d["attrs"],
+                    )
+                )
+        return self._by_name.get(name, [])
+
+    def overrides(self, unit: str) -> list[list[Any]]:
+        g = self._g
+        units = {n for n, d in g.nodes(data=True) if d["qualified_name"] == unit}
+        insts = {
+            u
+            for n in units
+            for u, _n, d in g.in_edges(n, data=True)
+            if d["kind"] is EdgeKind.INSTANTIATES and not u.startswith("elab:")
+        }
+        return [list(g.nodes[u]["attrs"].get("param_overrides") or ()) for u in insts]
+
+    def port_reads(self) -> Iterator[PortRead]:
+        for inst, net, d in _edges(self._g, EdgeKind.READS):
+            attrs = d["attrs"]
+            if attrs.get("derived") == "connects":
+                array = self._g.nodes[inst]["attrs"].get("array")
+                name = str(self._g.nodes[net]["name"])
+                rest = (attrs.get("expr_text"), attrs.get("select"), array)
+                for formal in _formal_ports(self._g, inst, str(attrs.get("via_port", ""))):
+                    yield port_read_from(inst, formal, net, name, *rest)
+
+    def odd_connections(self) -> Iterator[tuple[str, str]]:
+        for inst, port, d in _edges(self._g, EdgeKind.CONNECTS):
+            dst, src, attrs = self._g.nodes[port], self._g.nodes[inst], d["attrs"]
+            held = dst["attrs"]
+            row = odd_connection(
+                src["qualified_name"],
+                src["name"],
+                attrs.get("expr_text"),
+                attrs.get("port_name"),
+                (dst["kind"].value, held.get("unresolved"), held.get("direction")),
+            )
+            if row is not None:
+                yield row
+
+    def nets(self, scope: str) -> list[str]:
+        return [
+            n
+            for n, d in self._g.nodes(data=True)
+            if d["kind"] in (NodeKind.SIGNAL, NodeKind.PORT)
+            and decl_scope(d["qualified_name"], d["name"]) == scope
+        ]
+
+    def all_nets(self) -> Iterator[tuple[str, str, str]]:
+        for n, d in self._g.nodes(data=True):
+            if d["kind"] in (NodeKind.SIGNAL, NodeKind.PORT):
+                yield n, str(d["qualified_name"]), str(d["name"])
+
+    def unseen(self) -> Iterator[tuple[str, Any, Any, Any]]:
+        for _n, d in self._g.nodes(data=True):
+            found = [d["attrs"].get(key) for key in UNSEEN_ATTRS]
+            if any(found):
+                yield str(d["qualified_name"]), found[0], found[1], found[2]
+
+    def uncertain(self) -> tuple[bool, bool]:
+        nodes = [d for _n, d in self._g.nodes(data=True)]
+        return (
+            any(d["attrs"].get("defparam") for d in nodes),
+            any(d["kind"] is NodeKind.PACKAGE and d["attrs"].get("unresolved") for d in nodes),
+        )
+
+
 def cdc_suspects(
     g: nx.MultiDiGraph, view: AliasView | None = None, tops: Iterable[str] = ()
 ) -> list[CdcSuspect]:
@@ -10392,8 +10699,6 @@ def cdc_report(
         synchronizers.launch_cones(index, facts, base_id),
         undecided,
     )
-    syncs, unsyncs = synchronizers.classify_with_reasons(index, crossings, facts, base_id)
-    branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     sites = CrossingSites(view, qual_of, name_of, tops)
     declared = sdc_same_clock(
         graph_generated_objects(sdc, black_box),
@@ -10423,6 +10728,9 @@ def cdc_report(
     classes = add_sdc_same_clock(
         index, configured, declared, view, name_of, objects, misses, group_ambiguous
     )
+    elements = element_reads(GraphDesign(g), index, view, name_of, classes)
+    syncs, unsyncs = synchronizers.classify_with_reasons(index, crossings, facts, base_id, elements)
+    branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     clock_ambiguous: dict[ClockDecl, list[str]] = {}
     clock_misses = clock_object_misses(
         graph_clock_decls(sdc),
@@ -10481,6 +10789,7 @@ def cdc_report(
     index.generated_sources = sources
     index.sdc_top_ports = top
     suspects: list[CdcSuspect] = []
+    listed: list[FeedKey] = []  # #518
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):
         sig, driver, root, proc, reader_root, conf = crossing
         node = g.nodes[base_id(sig)]
@@ -10509,6 +10818,8 @@ def cdc_report(
         if not declared_safe and one_clock(classes, root, reader_root):
             index.same_clock.append(crossing)  # one declared clock (#248, #250)
             continue
+        if not declared_safe:
+            listed.append(feed_key(sig, root, (proc,), reader_root))
         # Waived, but not without the sub-module get_ports matches (#294).
         if (
             declared_safe
@@ -10579,6 +10890,7 @@ def cdc_report(
     )  # #413
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)
+    note_fed_through(index, fed_nets(safe.paths, listed, name_of))
     ordered = sorted(
         suspects,
         key=lambda s: suspect_sort_key(
