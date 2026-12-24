@@ -116,7 +116,13 @@ from hdl_kgraph.graph.const_expr import (
     split_array_dims,
     sv_type_width,
 )
-from hdl_kgraph.graph.provenance import EdgeKey, ProvenancePlan, node_unit, plan_provenance
+from hdl_kgraph.graph.provenance import (
+    EdgeKey,
+    ProvenancePlan,
+    declaring_scope,
+    node_unit,
+    plan_provenance,
+)
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
 from hdl_kgraph.names import (
@@ -1300,7 +1306,10 @@ class _Linker:
     def _scope_index_for(self, unit_id: str) -> dict[str, list[Node]]:
         """name -> declared children visible to scoped refs inside *unit_id*
         (an ARCHITECTURE sees its entity's ports/generics; ENUM members are
-        flattened into the unit's namespace, as in both languages)."""
+        flattened into the unit's namespace, as in both languages).
+
+        The stub of an undeclared net is no declaration, though a graph stored
+        before may hold it as a child: each reference to it is ambiguous (#496)."""
         index = self._scope_indices.get(unit_id)
         if index is not None:
             return index
@@ -1318,6 +1327,8 @@ class _Linker:
                 scopes.extend(candidates)
         for scope in scopes:
             for child in self.children.get(scope, []):
+                if child.kind is NodeKind.SIGNAL and child.attrs.get("unresolved"):
+                    continue
                 index[child.name].append(child)
                 if child.kind is NodeKind.ENUM:
                     for member in self.children.get(child.id, []):
@@ -4136,7 +4147,9 @@ def link_incremental(
     #    produced before or produces now (#446), then drop the changed surface:
     #    what a dirty/removed unit produced (a header's nodes spliced into it
     #    included), all TEST_COVERS, and the affected clean srcs' pass-2 edges.
-    plan, removed, dirty_edges, kept_edges = _plan_in_memory(file_irs, prior_graph, dirty_files)
+    plan, removed, dirty_edges, kept_edges, kept_refs = _plan_in_memory(
+        file_irs, prior_graph, dirty_files
+    )
     removed_set = set(removed)
     prior_graph.remove_nodes_from(removed)
     prior_graph.remove_edges_from(dirty_edges)
@@ -4171,6 +4184,11 @@ def link_incremental(
         )
     ]
     prior_graph.remove_edges_from(stale_edges)
+    # A clean unit's own reference to a node that is back is not re-resolved
+    # unless its src is affected: it stays as stored (#497).
+    for src, dst, data in kept_refs:
+        if src not in affected_srcs and dst in prior_graph:
+            prior_graph.add_edge(src, dst, **data)
 
     # 2a. Seed the indexes from the surviving and re-owned nodes. Stubs
     #     (synthesized at resolution time) carry no definition, matching a full
@@ -4184,7 +4202,6 @@ def link_incremental(
     for src, dst, data in prior_graph.edges(data=True):
         if data["kind"] is EdgeKind.DECLARES:
             linker.children[src].append(linker.node_obj[dst])
-            linker.parent[dst] = src
     # node_file maps a ref's src to its *owning compilation unit* (ir.path),
     # which _score()/_referrer_library() read for same-file/library context —
     # not the node's own `file` attr, which differs for a node declared in a
@@ -4204,7 +4221,6 @@ def link_incremental(
         _add_edge(prior_graph, edge, unit)
         if kind is EdgeKind.DECLARES and not replaced:
             linker.children[src].append(linker.node_obj[dst])
-            linker.parent[dst] = src
     for src, dst, data in kept_edges:
         key = (src, dst, data["kind"])
         if key in plan.edges or key in plan.dropped_edges:
@@ -4214,7 +4230,16 @@ def link_incremental(
         prior_graph.add_edge(src, dst, **data)
         if data["kind"] is EdgeKind.DECLARES:
             linker.children[src].append(linker.node_obj[dst])
-            linker.parent[dst] = src
+    # Every DECLARES edge is in now: of several scopes that declare a node, a
+    # full build resolves its names in the last one compiled (#497).
+    scopes: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
+    for src, dst, data in prior_graph.edges(data=True):
+        if data["kind"] is EdgeKind.DECLARES:
+            scopes[dst].append((src, data.get("unit", "")))
+    for dst, rows in scopes.items():
+        scope = declaring_scope(rows, plan.order)
+        if scope is not None:
+            linker.parent[dst] = scope
 
     # 3. Record every ref for the ref_index; re-resolve only the live ones.
     for src in affected_srcs:
@@ -4253,13 +4278,21 @@ def link_incremental(
 
 def _plan_in_memory(
     file_irs: list[FileIR], prior_graph: nx.MultiDiGraph, dirty_files: set[str]
-) -> tuple[ProvenancePlan, list[str], list[tuple[str, str, int]], list[tuple[str, str, dict]]]:
+) -> tuple[
+    ProvenancePlan,
+    list[str],
+    list[tuple[str, str, int]],
+    list[tuple[str, str, dict]],
+    list[tuple[str, str, dict]],
+]:
     """The #446 provenance plan over the prior graph and the full IR set.
 
     Returns the plan, the nodes to remove (a dirty unit produced them, or,
     without a unit, their file is dirty), the pass-1 edges a dirty unit
-    produced, and the clean pass-1 edges incident to a removed node (removing
-    the node drops them; they come back when both ends do)."""
+    produced, the clean pass-1 edges incident to a removed node (removing
+    the node drops them; they come back when both ends do), and the resolved
+    edges to a removed node from one that stays: a process in one header may
+    read a signal another header declares, which a dirty unit splices too."""
     removed: list[str] = []
     contested_nodes: dict[str, tuple[str, str]] = {}
     for node_id, data in prior_graph.nodes(data=True):
@@ -4273,6 +4306,7 @@ def _plan_in_memory(
     contested_edges: dict[EdgeKey, tuple[str, str]] = {}
     dirty_edges: list[tuple[str, str, int]] = []
     kept_edges: list[tuple[str, str, dict]] = []
+    kept_refs: list[tuple[str, str, dict]] = []
     for u, v, k, data in prior_graph.edges(keys=True, data=True):
         unit = data.get("unit", "")
         if unit in dirty_files:
@@ -4280,6 +4314,8 @@ def _plan_in_memory(
             dirty_edges.append((u, v, k))
         elif unit and (u in removed_set or v in removed_set):
             kept_edges.append((u, v, dict(data)))
+        elif v in removed_set and u not in removed_set and data["kind"] in _SCOPED_REF_KINDS:
+            kept_refs.append((u, v, dict(data)))
 
     def stored_owner(ids: set[str]) -> dict[str, str]:
         return {i: prior_graph.nodes[i].get("unit", "") for i in ids if i in prior_graph}
@@ -4310,7 +4346,7 @@ def _plan_in_memory(
         None,
         by_path.get,
     )
-    return plan, removed, dirty_edges, kept_edges
+    return plan, removed, dirty_edges, kept_edges, kept_refs
 
 
 def _remove_unit_edges(graph: nx.MultiDiGraph, src: str, dst: str, kind: EdgeKind) -> bool:

@@ -159,6 +159,51 @@ the major version, and schema changes ship with a migration.
   also with no file changed (new value of the meta key `cdc_reading`). No
   schema or IR version change.
 
+- **`update` rates a reference to an undeclared net as `build` does (#496).**
+  After an edit of a module's file, even a comment, the dataflow between an
+  instance of it and an undeclared net (`ff u(.d(n));` with no `n` in the
+  parent, or `.*`) went from confidence 0.6 to 0.8, on both link paths, and so
+  did a crossing on that net and `min_confidence` of its clock domains: a
+  stored net looked like a declaration. The crossing was listed all the same.
+  Such a reference now stays ambiguous (0.6). The next `update` of an older
+  database parses the files whose references are rated too high again, once
+  (`confidence of an undeclared net too high`). `build` gives what it gave. No
+  schema or IR change; the SoC's graph is identical.
+
+- **A signal declared by a type name alone keeps its type (#514); unsafe
+  crossings no longer pass as synchronized.** The grammar reads `byte_t q;` as
+  a net declaration with the type's name in front, and the SIGNAL got no
+  `type_text` and `is_net: true`. So eight bits through a two-flop synchronizer
+  were reported as `n_flop/2`, **synchronized**, where `logic [7:0] q` is
+  `multi_bit_n_flop`. This hit every form that gives only a name: a typedef of
+  a vector, struct or enum, local or imported, with or without an initial
+  value. The name is now stored as `type_text`, and `is_net` is left out, as
+  the text alone does not tell a variable's type from a user's nettype. The
+  typedef is not looked up: a named type counts as wide, as `p::bit_t q;` did
+  before, so a one-bit type through a synchronizer is a false alarm, on the
+  safe side. On the SoC 65 signals (64 with `-D SYNTHESIS`) get their type and
+  no crossing changes. An `update` of an older database that holds such a
+  signal rebuilds it once (`port_declarations` is now `named-types`). No schema
+  or IR version change.
+
+- **`update` resolves a header that like-named modules share in the module
+  `build` does (#497).** When two files define a module of the same name and
+  both include a header in it, the header's processes and instances are stored
+  once, and `build` resolves their names in the module compiled last. `update`
+  could take another file's: after a comment in `a.sv`, or in a module the
+  header instantiates, **a crossing in the last module was no longer listed**,
+  and one that `build` does not list could appear. The default path was
+  affected, and `--no-bounded-link` with three or more such files. Both now go
+  by compile order. Three more cases are fixed with it: on the default path, a
+  net that the header itself declares was not found in the last module; with
+  `--no-bounded-link`, the summaries lost a crossing between two such headers;
+  and the SDC pin of a black-box array in such a header was sized by one module
+  in memory and by another in SQL, so the default `update` could waive another
+  crossing than `build`. Files with such a header that an older version stored
+  are parsed again by the next `update`, once (`shared header's module not
+  recorded`). `build` still reads the header in one module only. No schema or
+  IR change; the SoC's graph is identical.
+
 - **An unpacked array counts as multi-bit (#509); unsafe crossings no longer
   pass as synchronized.** The multi-bit check read the packed range only, so
   `reg q [7:0]` or `logic q [8]` through a two-flop synchronizer was reported

@@ -318,15 +318,17 @@ INCLUDE_ORDER_META = "include_order"
 #: claimed up to date, and the next ``update`` rebuilds it.
 UPDATE_PENDING_META = "update_pending"
 
-#: ``meta`` key: how the stored parse results read port declarations. Absent
-#: from databases built before a port and its body redeclaration became one
-#: typed PORT (#450), ``"merged"`` before an ANSI port that continues the one
+#: ``meta`` key: how the stored parse results read the declarations of ports and
+#: signals. Absent from databases built before a port and its body redeclaration
+#: became one typed PORT (#450), ``"merged"`` before an ANSI port that continues the one
 #: before it got its type (#482), ``"inherited"`` before it continued no port of
-#: another `` `ifdef `` branch (#488). A change to the reading that an old parse
-#: result must not outlive takes a new value: ``update`` then rebuilds a
-#: database with another one, once, if it holds a port the change may concern.
+#: another `` `ifdef `` branch (#488), ``"per-branch"`` before a signal declared
+#: by a type name alone kept that name (#514). A change to the reading that an
+#: old parse result must not outlive takes a new value: ``update`` then rebuilds
+#: a database with another one, once, if it holds a port or signal the change may
+#: concern.
 PORT_DECLS_META = "port_declarations"
-PORT_DECLS_READING = "per-branch"
+PORT_DECLS_READING = "named-types"
 
 #: ``meta`` key: the stored parse results keep a VHDL extended identifier's
 #: case (#436). Absent from databases built before.
@@ -345,6 +347,17 @@ POSITIONAL_READING = "with-blanks"
 #: database once, if it was built without defines and sets any macro.
 MACRO_READING_META = "macro_reading"
 MACRO_READING = "per-branch"
+
+#: ``meta`` key: in which of the like-named modules that include a header its
+#: names are resolved: the last one compiled, by ``build`` and ``update`` (#497).
+#: Absent from databases an earlier ``update`` may have resolved in another.
+HEADER_SCOPE_META = "header_scope"
+
+#: ``meta`` key: how a reference to an undeclared net is rated: as ambiguous,
+#: by ``build`` and ``update`` (#496). Absent from databases an earlier
+#: ``update`` may have rated higher.
+UNDECLARED_NETS_META = "undeclared_nets"
+UNDECLARED_NETS = "ambiguous"
 
 #: ``meta`` key: how the stored clock summary judges a crossing, one of
 #: :data:`CDC_READINGS`, oldest first. Absent from databases built before the
@@ -1880,7 +1893,8 @@ def _execute(
     # the ones whose position changes.
     store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
     # Every stored unit has the ports a parse reads now: `update` rebuilt an
-    # older database with any it would read differently (#450, #482, #488).
+    # older database with any it would read differently (#450, #482, #488), and
+    # the signals (#514).
     store.set_meta(PORT_DECLS_META, PORT_DECLS_READING)
     # And #436's extended identifiers, likewise.
     store.set_meta(VHDL_NAMES_META, "as written")
@@ -1888,6 +1902,10 @@ def _execute(
     store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.
     store.set_meta(MACRO_READING_META, MACRO_READING)
+    # And #497's modules of a shared header.
+    store.set_meta(HEADER_SCOPE_META, "last")
+    # And #496's undeclared nets.
+    store.set_meta(UNDECLARED_NETS_META, UNDECLARED_NETS)
     # And how crossings are judged (#509, #515): the summaries are of this run, or
     # of one like it (#454).
     store.set_meta(CDC_READING_META, CDC_READING)
@@ -2077,7 +2095,13 @@ def run_update(
         return full_rebuild("build options changed (defines/incdirs/sources/libraries)")
 
     ports_as_read = meta.get(PORT_DECLS_META)
-    if ports_as_read != PORT_DECLS_READING and store.has_outdated_ports(ports_as_read):
+    if ports_as_read != PORT_DECLS_READING and store.has_untyped_signals():
+        # Built before #514: `byte_t q;` has no type, so it counts as one bit and
+        # a multi-bit crossing reads as synchronized. Only a re-parse mends that.
+        return full_rebuild("database predates signals declared by a type name")
+    if ports_as_read not in (PORT_DECLS_READING, "per-branch") and store.has_outdated_ports(
+        ports_as_read
+    ):
         # A stored unit lacks a port's width, so a multi-bit crossing can read
         # as synchronized, or has the wrong direction, so one can be missing.
         # Only a re-parse mends that.
@@ -2144,6 +2168,14 @@ def run_update(
     # Likewise those that fell back before #484, without the other texts' headers.
     for path in store.load_units_without_fallback_includes(fallback.NOTE):
         unknown.setdefault(path, "fallback includes not recorded")
+    # And the modules an `update` before #497 may have confused.
+    if HEADER_SCOPE_META not in meta:
+        for path in store.load_units_sharing_declarations():
+            unknown.setdefault(path, "shared header's module not recorded")
+    # And the undeclared nets one before #496 rated as declared.
+    if meta.get(UNDECLARED_NETS_META) != UNDECLARED_NETS:
+        for path in store.load_units_overrating_undeclared_nets():
+            unknown.setdefault(path, "confidence of an undeclared net too high")
     if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
