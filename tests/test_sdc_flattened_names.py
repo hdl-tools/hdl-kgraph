@@ -97,6 +97,15 @@ def _no_net(name: str, line: int = 3) -> str:
     return f"SDC set_false_path object {name!r} (c.sdc:{line}) matches no net; it waives nothing"
 
 
+def _too_low(name: str, *paths: str, line: int = 3) -> str:
+    """A path that starts below the top level names nothing (#647)."""
+    return _no_net(name, line) + (
+        "; a path starts at the top level, and this one fits only further down: write the full "
+        f"path ({', '.join(paths)}), or set [build].top to the unit the "
+        "file is for"
+    )
+
+
 def _undecided(line: int = 3) -> str:
     return (
         f"c.sdc: 1 set_false_path command(s) the graph cannot match to a crossing "
@@ -180,8 +189,9 @@ _SPLIT_LISTED = {
         ("-to [get_cells gen_nope_0__u_sync]", [], [_no_net("gen_nope_0__u_sync")]),
         ("-to [get_cells u_top_u_nope]", [], [_no_net("u_top_u_nope")]),
         ("-to [get_cells gen_blk_0__u_sync/x_reg]", [], [_no_net("gen_blk_0__u_sync/x_reg")]),
-        # Folded register (#373): u_sync_q_reg reads as u_sync/q_reg (mid's u_sync).
-        ("-to [get_cells u_sync_q_reg]", [_TOP], []),
+        # Folded register (#373): u_sync_q_reg reads as u_sync/q_reg, below u_top (#647).
+        ("-to [get_cells u_top/u_sync_q_reg]", [_TOP], []),
+        ("-to [get_cells u_sync_q_reg]", [], [_too_low("u_sync_q_reg", "u_top/u_sync_q_reg")]),
         # A generate step skipped (u_h sits in g_on under u_g): still no net.
         ("-to [get_cells u_g_u_h_q_reg]", [], [_no_net("u_g_u_h_q_reg")]),
     ],
@@ -212,7 +222,8 @@ _SPLIT_LISTED = {
         "no-such-block",
         "no-such-child",
         "no-such-register",
-        "fully-flattened-register",
+        "flattened-register-under-a-path",
+        "flattened-register-below-the-top",
         "skipped-step-folded-register",
     ],
 )

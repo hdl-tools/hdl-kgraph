@@ -3846,6 +3846,18 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **An SDC path starts at the top level (#647).** Base and fix give the same four
+  clock payloads, byte for byte (no SDC and the sky130 SDC, no defines and `-D
+  SYNTHESIS`): the SoC's SDC holds no path that is read. Build time is the same
+  within the noise (CPU, 14.5 · 13.9 · 17.1 · 14.8 s before, 14.8 · 12.2 · 14.5 ·
+  13.9 s after). To exercise the rule, four made-up waivers of paths into
+  `u_dft_ctrl` and `u_mbist`, which `soc_top` and three testbenches have: 58
+  crossings were waived, now the 14 of the testbenches, whose instances are at the
+  top level, and the 44 of `soc_top`, which other testbenches instantiate, are
+  listed, with a warning for each of the four waivers. With `[build].top` set to
+  `soc_top`, 58 as before, and no warning. That build takes 21 to
+  25 s of CPU instead of 18 to 19: the graph is read through a filtered view.
+
   **An SDC path through an instance with a `/` in its name (#529).** Base and fix
   give the same four clock payloads, byte for byte: the SoC has no such instance.
   Build time is the same within the noise (CPU, 10.8 · 11.5 · 9.4 · 10.1 s after).
@@ -4036,6 +4048,11 @@ Per task, median of 4 repetitions:
   **Reset registers read as data (#641).** Every row, count, domain and RDC entry is the same
   in the four runs. So the rows that #213 saves here all come from the limit on what a reset
   net takes in, which stays.
+
+  **A module on a reset and on data (#651).** Every row, count, domain and RDC entry is the same
+  in the four runs. Of the 15 or 16 ports that are a reset in one instance and data in another,
+  nearly all are in modules analysed per instance already, for their clocks. The clock-domains
+  summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
   **Classic VHDL clock edges (#646).** The SoC has no VHDL: every row, count, domain and RDC
   entry is the same.

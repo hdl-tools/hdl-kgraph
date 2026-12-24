@@ -205,6 +205,7 @@ def rdc_view(
     expanded like the clock view where an SDC object names one instance
     (*sdc*, #279)."""
     clocked = list(clocked)
+    resets = list(resets)
     return clocks.alias_view(
         bindings,
         [*clocked, *resets],
@@ -217,6 +218,7 @@ def rdc_view(
         expressions=expressions,
         clock_edges=clocked,
         reads=reads,
+        resets=resets,
     )
 
 

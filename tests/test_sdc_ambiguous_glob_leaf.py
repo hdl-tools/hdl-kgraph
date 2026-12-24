@@ -12,17 +12,23 @@ Pass 2, which knows where the path ends, now marks such a glob on the edge
 (``leaf_glob``), and the analyses compare all the chains of an object. A glob
 or ``[*]`` step (``{*:u:a_q}``) still names every copy.
 
+``u`` is not at the top level, so ``u/a_q`` names nothing for that reason, too, and
+the warning says so (#647). The flattened ``{u_a_*}``, whose only step is a glob, is
+looked up at every level.
+
 NetworkX == stored == SQL.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import summary
 from hdl_kgraph.pipeline import default_db_path, run_build
 from hdl_kgraph.schema import EdgeKind
@@ -34,19 +40,19 @@ _X, _Y = "x", "y"
 
 
 def _built(
-    root: Path, fixtures_dir: Path, design: str, line: str
+    root: Path, fixtures_dir: Path, design: str, line: str, tops: tuple[str, ...] = ()
 ) -> tuple[dict[str, Any], list[str], Any]:
     """The clock payload, SDC warnings and graph of *design* with the clocks
     ``a`` / ``b`` / ``c`` / ``e`` and *line* as line 5 of ``c.sdc``."""
     (root / design).write_text((fixtures_dir / _DIR / design).read_text())
     (root / "c.sdc").write_text((fixtures_dir / _DIR / "clocks.sdc").read_text() + line + "\n")
-    report = run_build(root)
+    report = run_build(root, options=BuildOptions(top=list(tops)))
     db = default_db_path(root)
     graph, _f, _m = SqliteStore(db).load()
     payload = json.loads(SqliteStore(db).load_summary("clock_domains") or "{}")
-    assert summary.clock_summary(graph) == payload
+    assert summary.clock_summary(graph, tops) == payload
     with SqliteStore(db)._connect() as conn:
-        assert clock_summary_sql(conn) == payload
+        assert clock_summary_sql(conn, tops) == payload
     return payload, [w for w in report.warnings if "SDC " in w], graph
 
 
@@ -75,6 +81,14 @@ def _marks(graph: Any) -> set[object]:
 
 def _name(line: str) -> str:
     return line.split("[get_")[1].split(" ", 1)[1].removesuffix("]").strip("{}")
+
+
+def _too_low(paths: str) -> str:
+    """What a warning says of a path that starts below the top level (#647)."""
+    return (
+        "; a path starts at the top level, and this one fits only further down: write the full "
+        f"path ({paths}), or set [build].top to the unit the file is for"
+    )
 
 
 # -- an ambiguous path names nothing -------------------------------------------------------
@@ -147,22 +161,27 @@ def test_ambiguous_path_names_nothing(
     name = _name(obj)
     assert payload.get("cdc_suppressed", []) == []
     assert _copies(payload["cdc_suspects"]) == {_X, _Y}
-    assert warnings == [
-        f"SDC set_false_path object {name!r} (c.sdc:5) matches no net; it waives nothing"
-    ]
+    (warning,) = warnings
+    text = f"SDC set_false_path object {name!r} (c.sdc:5) matches no net; it waives nothing"
+    glob = "*" in re.split("[/:]", name)[0]
+    low = ", ".join(f"{{{p}}}" for p in payload["unmatched_names"][0].get("below", ()))
+    assert warning.replace("{", "").replace("}", "") == (
+        text + ("" if glob else _too_low(low))
+    ).replace("{", "").replace("}", "")
+    assert bool(low) is not glob
     assert [row["name"] for row in payload["unmatched_names"]] == [name]
 
 
 @pytest.mark.parametrize(
     ("design", "obj", "copies"),
     [
-        ("base.sv", "[get_nets {u:a_*}]", "{x/u/a_*}, {y/u/a_*}"),
+        ("base.sv", "[get_nets {u:a_*}]", "{x:u:a_*}, {y:u:a_*}"),
         ("base.sv", "[get_nets {u_a_*}]", "x/u/a_q, y/u/a_q"),
         ("base.sv", "[get_pins {u_a_*_reg/Q}]", "x/u/a_q_reg/Q, y/u/a_q_reg/Q"),
-        ("hub.sv", "[get_pins {x:u:a_*_reg:Q}]", "{h1/x/u/a_*_reg/Q}, {h2/x/u/a_*_reg/Q}"),
-        ("parents.sv", "[get_nets {u:a_q}]", "x/u/a_q, y/u/a_q"),
-        ("parents.sv", "[get_pins u_a_q_reg/Q]", "x/u/a_q_reg/Q, y/u/a_q_reg/Q"),
-        ("parents_cells.sv", "[get_pins {u:u_bb:A}]", ""),
+        ("hub.sv", "[get_pins {x:u:a_*_reg:Q}]", "{h1:x:u:a_*_reg:Q}, {h2:x:u:a_*_reg:Q}"),
+        ("parents.sv", "[get_nets {u:a_q}]", "{x:u:a_q}, {y:u:a_q}"),
+        ("parents.sv", "[get_pins u_a_q_reg/Q]", "x/u_a_q_reg/Q, y/u_a_q_reg/Q"),
+        ("parents_cells.sv", "[get_pins {u:u_bb:A}]", "{x:u:u_bb:A}, {y:u:u_bb:A}"),
     ],
 )
 @pytest.mark.parametrize(
@@ -173,13 +192,11 @@ def test_clock_on_an_ambiguous_path(
     tmp_path: Path, fixtures_dir: Path, design: str, obj: str, copies: str, command: str
 ) -> None:
     payload, warnings, _graph = _built(tmp_path, fixtures_dir, design, f"{command} {obj}")
-    why = (  # #532
-        f"; it fits 2 copies ({copies}) and names none of them: a longer path names one, "
-        "a glob in the path all of them"
-    )
-    assert warnings == [
-        f"SDC clock 'z' object {_name(obj)!r} (c.sdc:5) matches no net{why if copies else ''}"
-    ]
+    why = _too_low(copies)
+    if "u_a_*" in obj:  # #532
+        why = f"; it fits 2 copies ({copies}) and names none of them: a longer path names one, "
+        why += "a glob in the path all of them"
+    assert warnings == [f"SDC clock 'z' object {_name(obj)!r} (c.sdc:5) matches no net{why}"]
     assert [row["name"] for row in payload["unmatched_names"]] == [_name(obj)]
 
 
@@ -232,10 +249,10 @@ def test_path_that_names_copies(
 @pytest.mark.parametrize(
     ("obj", "waived", "listed"),
     [
-        ("{u[*]/a_q}", ["leaf"], []),
-        ("{u[*]/a_*}", ["leaf"], []),
-        ("{u:*:a_q}", ["leaf"], []),
-        ("{u:*:a_*}", ["leaf"], []),
+        ("{*/u[*]/a_q}", ["leaf"], []),
+        ("{*/u[*]/a_*}", ["leaf"], []),
+        ("{*:u:*:a_q}", ["leaf"], []),
+        ("{*:u:*:a_*}", ["leaf"], []),
         ("{x:u:*:a_*}", ["m1.u"], ["m2.u"]),
         ("{x/u[0]/a_*}", ["m1.u[0]"], ["m1.u[1]", "m2.u"]),
     ],
@@ -243,7 +260,7 @@ def test_path_that_names_copies(
 def test_array_elements(
     tmp_path: Path, fixtures_dir: Path, obj: str, waived: list[str], listed: list[str]
 ) -> None:
-    """``[*]`` / ``:*`` names every element, under every parent (#387, #388);
+    """``[*]`` / ``:*`` names every element, here under every parent (#387, #388);
     one element under one parent is one copy."""
     line = f"set_false_path -through [get_nets {obj}]"
     payload, warnings, _graph = _built(tmp_path, fixtures_dir, "arrays.sv", line)
@@ -256,7 +273,7 @@ def test_array_elements(
 def test_one_copy_per_top_is_not_ambiguous(tmp_path: Path, fixtures_dir: Path, obj: str) -> None:
     """Two top-level modules, each with one ``u``: no design holds both."""
     line = f"set_false_path -through [get_nets {obj}]"
-    payload, warnings, _graph = _built(tmp_path, fixtures_dir, "tops.sv", line)
+    payload, warnings, _graph = _built(tmp_path, fixtures_dir, "tops.sv", line, ("m1", "m2"))
     assert payload["cdc_suspects"] == [] and payload["cdc_suppressed"]
     assert warnings == []
 
@@ -288,12 +305,23 @@ def test_alternatives_are_one_instance(
 
 @pytest.mark.parametrize("obj", ["u/a_q", "{u/a_*}", "{u:a_q}", "{u:a_*}"])
 @pytest.mark.parametrize("design", ["base.sv", "parents.sv"])
-def test_case_analysis_still_ties_every_copy(
+def test_case_analysis_ties_no_lower_copy(
     tmp_path: Path, fixtures_dir: Path, design: str, obj: str
 ) -> None:
-    """A tie on an ambiguous path ties every copy, in each form (#296)."""
+    """A tie on a path that starts further down ties nothing, in each form (#647),
+    and one that a glob starts every copy (#296)."""
     line = f"set_case_analysis 0 [get_nets {obj}]"
     payload, warnings, _graph = _built(tmp_path, fixtures_dir, design, line)
+    assert "static_nets" not in payload and _copies(payload["cdc_suspects"]) == {_X, _Y}
+    ((row,), (warning,)) = payload["unmatched_names"], warnings
+    assert warning.endswith(
+        "it ties nothing"
+        + _too_low(", ".join(p if "/u/a_q" in p else f"{{{p}}}" for p in row["below"]))
+    )
+    sep = ":" if ":" in obj else "/"
+    (tmp_path / "every").mkdir()
+    line = f"set_case_analysis 0 [get_nets {{*{sep}{obj.strip('{}')}}}]"
+    payload, warnings, _graph = _built(tmp_path / "every", fixtures_dir, design, line)
     assert len(payload["static_nets"]) == 2
     assert warnings == []
 
@@ -329,13 +357,14 @@ def test_edge_marks_a_glob_leaf(
 
 
 @pytest.mark.parametrize(
-    ("obj", "waives"), [("{u:a_q}", False), ("{u:a_*}", False), ("u/a_q", True)]
+    ("obj", "waives"),
+    [("{u:a_q}", False), ("{u:a_*}", False), ("u/a_q", False), ("{*/u/a_q}", True)],
 )
 def test_two_modules_on_the_same_clocks(
     tmp_path: Path, fixtures_dir: Path, obj: str, waives: bool
 ) -> None:
-    """The two ``u`` share one crossing, which a path read by name waives, as
-    before #477; the ``:`` form names neither."""
+    """The two ``u`` share one crossing, which only a path that names both waives:
+    not ``u/a_q``, which starts below the top level (#647)."""
     design = (fixtures_dir / _DIR / "parents.sv").read_text()
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / _DIR).mkdir()
