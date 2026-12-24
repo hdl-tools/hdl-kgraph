@@ -98,20 +98,22 @@ def _one(verdict: str, launcher: str = "top.always") -> list[tuple[str, str, str
         ("a_q /* data */", "no_synchronizer", "n_flop/2"),
         ("1'(a_q)", "logic_before_sync", "logic_before_sync"),
         ("$signed(a_q)", "logic_before_sync", "logic_before_sync"),
+        # An inverter is no glitch logic (#606).
+        ("~a_q", "no_synchronizer", "n_flop/2"),
+        ("!a_q", "no_synchronizer", "n_flop/2"),
         # Logic in front of the synchronizer.
-        ("~a_q", "logic_before_sync", "logic_before_sync"),
-        ("!a_q", "logic_before_sync", "logic_before_sync"),
+        ("~a_q & en", "logic_before_sync", "logic_before_sync"),
         ("a_q & en", "logic_before_sync", "logic_before_sync"),
         ("en ? a_q : 1'b0", "logic_before_sync", "logic_before_sync"),
         ("a_q ? en : d", "logic_before_sync", "logic_before_sync"),
         ("through(en)", "logic_before_sync", "logic_before_sync"),
         ("\\a.q ", "no_synchronizer", "n_flop/2"),
-        ("~\\a.q ", "logic_before_sync", "logic_before_sync"),
+        ("~\\a.q ", "no_synchronizer", "n_flop/2"),
         # Bits of a register (#548: one constant element is one bit).
         ("v[1]", "no_synchronizer", "n_flop/2"),
         ("{v[1]}", "no_synchronizer", "n_flop/2"),
         ("v[K]", "no_synchronizer", "n_flop/2"),
-        ("~v[1]", "logic_before_sync", "logic_before_sync"),
+        ("~v[1]", "no_synchronizer", "n_flop/2"),
         ("v[i]", "logic_before_sync", "logic_before_sync"),
         ("^v", "logic_before_sync", "logic_before_sync"),
         # A constant of a package: wiring, of a bit that is not known.
@@ -121,13 +123,13 @@ def _one(verdict: str, launcher: str = "top.always") -> list[tuple[str, str, str
         ("v[(sel_pkg::BIT)]", "no_synchronizer", "multi_bit_n_flop/2"),
         ("v[sel_pkg::BIT:sel_pkg::BIT]", "no_synchronizer", "multi_bit_n_flop/2"),
         ("{v[sel_pkg::BIT]}", "no_synchronizer", "multi_bit_n_flop/2"),
-        ("~v[sel_pkg::BIT]", "logic_before_sync", "logic_before_sync"),
+        ("~v[sel_pkg::BIT]", "no_synchronizer", "multi_bit_n_flop/2"),
         ("sel_pkg::BIT ? a_q : en", "logic_before_sync", "logic_before_sync"),
         # Members of a packed struct register.
         ("s.a", "no_synchronizer", "multi_bit_n_flop/2"),
         ("s.b[1]", "no_synchronizer", "multi_bit_n_flop/2"),
         ("{s.a}", "no_synchronizer", "multi_bit_n_flop/2"),
-        ("~s.a", "logic_before_sync", "logic_before_sync"),
+        ("~s.a", "no_synchronizer", "multi_bit_n_flop/2"),
     ],
 )
 def test_an_input_expression_is_the_assign_in_front(
@@ -162,8 +164,8 @@ def test_a_member_in_parentheses_is_a_read(tmp_path: Path, fixtures_dir: Path) -
         ("{en, v[3]}", "n_flop/2"),
         ("v[2:1]", "multi_bit_n_flop/2"),
         ("{2{v[1]}}", "n_flop/2"),
-        ("{v[1], ~v[2]}", "logic_before_sync"),
-        ("~v[2:1]", "logic_before_sync"),
+        ("{v[1], ~v[2]}", "multi_bit_n_flop/2"),
+        ("~v[2:1]", "multi_bit_n_flop/2"),
         ("v[sel_pkg::BIT+:2]", "multi_bit_n_flop/2"),
         ("{sel_pkg::BIT, a_q}", "logic_before_sync"),
         ("v[i+:2]", "logic_before_sync"),
@@ -198,7 +200,7 @@ def test_one_element_beside_another_is_not_one_bit(tmp_path: Path, fixtures_dir:
         ("src u (.ca(ca), .d(d), .q({w.a, x}));", "no_synchronizer"),
         (
             "logic o; src u (.ca(ca), .d(d), .q({o, y})); inv n (.d(~o), .q(x));",
-            "logic_before_sync",
+            "no_synchronizer",
         ),
     ],
 )
@@ -284,9 +286,9 @@ def test_resets_of_two_instances_stay_apart(tmp_path: Path, fixtures_dir: Path) 
 def test_an_expression_on_a_clock_joins_no_domains(
     tmp_path: Path, fixtures_dir: Path, clock: str
 ) -> None:
-    body = "cap u (.cb(%s), .d(~a_q), .q(q)); cap w (.cb(cb), .d(en), .q(q2));"
+    body = "cap u (.cb(%s), .d(a_q ^ d), .q(q)); cap w (.cb(cb), .d(en), .q(q2));"
     payload = _built(fixtures_dir, tmp_path / "p", body % clock)
-    control = _built(fixtures_dir, tmp_path / "c", body.replace("~a_q", "a_q") % clock)
+    control = _built(fixtures_dir, tmp_path / "c", body.replace("a_q ^ d", "a_q") % clock)
     assert payload["domains"] == control["domains"]
     assert {d["clock"] for d in payload["domains"]} == {"ca", "cb"}
     assert _rows(payload) == _one("logic_before_sync")
@@ -403,11 +405,13 @@ def test_a_vhdl_member_is_not_the_net_of_its_name(tmp_path: Path, fixtures_dir: 
         ("a", None),
         ("", None),
         ("1'b0", None),
-        ("~a", {"op": "logic", "data": ["a"], "index": []}),
+        ("~a", {"op": "invert", "data": ["a"], "index": []}),
+        ("!a", {"op": "not", "data": ["a"], "index": []}),
+        ("~a ^ b", {"op": "logic", "data": ["a", "b"], "index": []}),
         ("{a, b}", {"op": "copy", "data": ["a", "b"], "index": []}),
         ("a[b]", {"op": "copy", "data": ["a"], "index": ["b"], "elements": {"a": ["b"]}}),
         ("a ^ (a >> 1)", {"op": "gray", "data": ["a"], "index": []}),
-        ("~a[3]", {"op": "logic", "data": ["a"], "index": [], "elements": {"a": ["3"]}}),
+        ("~a[3]", {"op": "invert", "data": ["a"], "index": [], "elements": {"a": ["3"]}}),
         ("a.f", {"op": "copy", "data": ["a"], "index": []}),
         ("(a.f)", {"op": "logic", "data": ["a"], "index": []}),
     ],

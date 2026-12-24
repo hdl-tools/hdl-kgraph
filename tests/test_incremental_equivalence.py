@@ -12414,6 +12414,72 @@ def test_incremental_matches_full_vhdl_port_selects(
     assert updated == _tables(tmp_path)
 
 
+# -- #606: an inverter in front of a synchronizer -----------------------------
+
+_INV_SV = "sync u (.c(cb), .d(~a_q), .q(q));"
+_INV_ASSIGN = "assign n = ~a_q; sync u (.c(cb), .d(n), .q(q));"
+_INV_STAGE = "logic m; always_ff @(posedge cb) begin m <= ~a_q; q <= ~m; end"
+_INV_CELL = "INVX1 g (a_q, n); sync u (.c(cb), .d(n), .q(q));"
+
+
+@pytest.mark.parametrize(
+    ("body", "old", "new", "verdict"),
+    [
+        (_INV_SV, "~a_q", "~a_q & b_q", "logic_before_sync"),
+        (_INV_ASSIGN, "n = ~a_q", "n = ~a_q & b_q", "logic_before_sync"),
+        (_INV_STAGE, "m <= ~a_q", "m <= ~a_q & b_q", "logic_in_chain"),
+        (_INV_STAGE, "q <= ~m", "q <= ~m & e", "logic_in_chain"),
+        (_INV_CELL, "assign Y = ~A;", 'assign Y = ~A & $test$plusargs("x");', "logic_before_sync"),
+        (_INV_SV, "~a_q", "a_q", "n_flop"),
+        (_INV_SV, "~a_q", "!v[1]", "n_flop"),
+        ("sync u (.c(cb), .d(!v), .q(q));", "[3:0] v, g_q", "v; logic [3:0] g_q", None),
+        (None, "not a", "not a and b", "logic_in_chain"),
+    ],
+    ids=["port", "assign", "first", "second", "cell", "copy", "bit", "width", "vhdl"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_inverter(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    body: str | None,
+    old: str,
+    new: str,
+    verdict: str | None,
+    back: bool,
+) -> None:
+    """#606: update == build when logic joins an inverter, or leaves it."""
+
+    def verdicts() -> set[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return {
+            (e["synchronizer"] or {"kind": e.get("why")})["kind"] for e in payload["cdc_suspects"]
+        }
+
+    name = "top.vhd" if body is None else "top.sv"
+    shutil.copy(fixtures_dir / "cdc_inverter" / name, tmp_path)
+    if body is not None:
+        # The cells in a file of their own, so that an edit leaves one alone.
+        cells, top = (tmp_path / name).read_text().split("module top (")
+        (tmp_path / "cells.sv").write_text(cells)
+        (tmp_path / name).write_text("module top (" + top.replace(_INV_SV, body))
+        if old in cells:
+            name = "cells.sv"
+    # `!v` of a bus is logic; of one bit it is an inverter.
+    expected = [{"n_flop"}, {verdict}] if verdict else [{"logic_before_sync"}, {"n_flop"}]
+    if back:
+        _replace(tmp_path, name, old, new)
+        old, new = new, old
+        expected.reverse()
+    run_build(tmp_path)
+    assert verdicts() == expected[0]
+    _replace(tmp_path, name, old, new)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert verdicts() == expected[1]
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #526: another version of the tool wrote the database ----------------------
 
 

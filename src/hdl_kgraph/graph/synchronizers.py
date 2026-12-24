@@ -10,9 +10,10 @@ It reads the same per-process edges as the crossing core (DRIVES / READS /
 CLOCKED_BY, per instance copy when #180 expanded a module) plus the
 register-transfer facts the SystemVerilog parser records on each PROCESS
 (``attrs["assigns"]``: ``[lhs, op, data roots, index roots]`` with ``op`` one
-of ``copy`` / ``gray`` / ``logic``, and ``attrs["cond_reads"]``: names read
-only in conditions, resets excluded). It is shared verbatim by the NetworkX and
-SQL paths, which differ only in how they look those facts up (:class:`Facts`).
+of ``copy`` / ``gray`` / ``logic`` / ``invert`` / ``not``, and
+``attrs["cond_reads"]``: names read only in conditions, resets excluded). It
+is shared verbatim by the NetworkX and SQL paths, which differ only in how they
+look those facts up (:class:`Facts`).
 
 Recognized structure (evidence ``structure``; confidence = the minimum of the
 CLOCKED_BY / READS / DRIVES edges the chain rests on):
@@ -48,6 +49,15 @@ CLOCKED_BY / READS / DRIVES edges the chain rests on):
 Disqualified (``None``, no hint can override): the crossing net, or a register
 before the second stage, is used in logic or in a condition — the
 "combinational logic between the flops" case.
+
+An inverter is no such logic (#606): it has one input, which changes once per
+launch edge, so it cannot glitch. ``assign n = ~a_q;`` in front of the
+synchronizer, ``m <= ~a_q;`` or ``q <= ~m;`` in it count as copies, but only
+for this verdict, in a pass of its own (:meth:`_Classifier.inverted`) over the
+crossings nothing else recognizes. An inverted net is another value: everything
+else here (gray pointers, handshakes, FIFOs, reset synchronizers) reads
+``invert`` as logic. ``not`` (``!a``) is an inverter of one bit and a reduction
+of several. A register loaded with its own inverse (``t <= ~t``) is a toggle.
 
 Hints (evidence ``attribute`` / ``name``, confidence capped at
 :data:`SYNC_HINT_CAP`, ``stages`` ``None``): only when the structure is
@@ -327,6 +337,9 @@ class ProcFacts:
     #: name -> index texts, for a net the process reads only one
     #: constant-looking element of (``attrs["elements"]``, #548).
     elements: Mapping[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
+    #: The names a part of which is loaded from another part (``attrs["shifts"]``,
+    #: #606).
+    shifts: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -366,6 +379,7 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
             str(name): tuple(str(i) for i in indices)
             for name, indices in (attrs.get("elements") or {}).items()
         },
+        shifts=frozenset(str(n) for n in attrs.get("shifts") or ()),
     )
 
 
@@ -487,6 +501,15 @@ class _Classifier:
         self._facts = facts
         self._base = base_id
         self._shapes: dict[str, _Shape | None] = {}
+        #: As :attr:`_shapes`, inverters being copies (#606).
+        self._inverted: dict[str, _Shape | None] = {}
+        self._inverting = False
+        #: Whether all that crosses comes through one net a select link feeds, as
+        #: :meth:`source` found it; not the crossing net itself, a port that may
+        #: merge several instances (#606).
+        self._through = False
+        #: The registers of the chain :meth:`inverted` walks.
+        self._path: set[str] = set()
         #: Final-stage nets (and their plain buffers) of the chain being walked.
         self._finals: set[str] = set()
         #: The walk reached an SV process with no transfer facts (a stale IR).
@@ -521,9 +544,10 @@ class _Classifier:
         return None if net is None else net.name
 
     def shape(self, proc: str) -> _Shape | None:
-        if proc not in self._shapes:
-            self._shapes[proc] = self._build_shape(proc)
-        return self._shapes[proc]
+        shapes = self._inverted if self._inverting else self._shapes
+        if proc not in shapes:
+            shapes[proc] = self._build_shape(proc)
+        return shapes[proc]
 
     def _proc_facts(self, proc: str) -> ProcFacts | None:
         """The facts of *proc*, or of the expression on a port it is (#520)."""
@@ -538,6 +562,7 @@ class _Classifier:
         if facts is None or facts.assigns is None:
             return None
         read_root: dict[str, str] = {}
+        read_sig: dict[str, str] = {}
         drive_root: dict[str, str] = {}
         read_conf: dict[str, float] = {}
         drive_conf: dict[str, float] = {}
@@ -546,6 +571,7 @@ class _Classifier:
             name = self._name(sig)
             if name is not None:
                 read_root.setdefault(name, root)
+                read_sig.setdefault(name, sig)
             read_conf[root] = max(conf, read_conf.get(root, conf))
         for root, conf, sig in self._ix.drives.get(proc, []):
             name = self._name(sig)
@@ -573,7 +599,14 @@ class _Classifier:
             srcs = {r for r in map(root_of, data) if r is not None}
             idx = {r for r in map(root_of, index) if r is not None}
             transfers.append((lroot, op, frozenset(srcs), frozenset(idx)))
-            if op == "copy" and not idx:
+            moves = op == "copy" or (
+                self._inverting
+                and lroot not in srcs  # a toggle, no shift register
+                and (op == "invert" or (op == "not" and self._is_bit(proc, data, read_sig)))
+            )
+            if self._inverting and moves and srcs == {lroot} and lhs not in facts.shifts:
+                continue  # ``q <= q`` holds the value; ``s[1] <= s[0]`` is a stage
+            if moves and not idx:
                 for src in srcs:
                     edges.setdefault(src, set()).add(lroot)
                 copy_srcs.setdefault(lroot, set()).update(srcs)
@@ -596,6 +629,24 @@ class _Classifier:
             drive_ids,
             tuple(transfers),
             frozenset(r for r in map(drive_root.get, facts.blocking) if r is not None),
+        )
+
+    def _is_bit(self, proc: str, data: tuple[str, ...], read: Mapping[str, str]) -> bool:
+        """Whether the names *data* (*read*: name -> net id) are one bit in all,
+        so that ``!`` inverts it: a scalar, or one element of a vector (#606)."""
+        if len(data) != 1 or data[0] not in read:
+            return False
+        net = self._base(read[data[0]])
+        facts = self._facts.net(net)
+        if facts is None or net.startswith(_UNRESOLVED):
+            return False
+        if not facts.wide:
+            return True
+        element = self._element(proc, net)
+        return (
+            element is not None
+            and self._elements is not None
+            and self._elements.is_bit(net, element)
         )
 
     def _link_shape(self, proc: str, src: str, dst: str) -> _Shape:
@@ -653,6 +704,27 @@ class _Classifier:
     ) -> _Verdict:
         if reg in seen:
             return acc, "unknown", 1.0
+        if self._inverting:
+            if reg in self._path:  # a toggle, through nets or processes
+                return acc, "logic", 1.0
+            self._path.add(reg)
+            try:
+                return self._stages(reg, proc, shape, domain, acc, seen, hops)
+            finally:
+                self._path.discard(reg)
+        return self._stages(reg, proc, shape, domain, acc, seen, hops)
+
+    def _stages(
+        self,
+        reg: str,
+        proc: str,
+        shape: _Shape,
+        domain: str,
+        acc: int,
+        seen: frozenset[str],
+        hops: int,
+    ) -> _Verdict:
+        """:meth:`_walk` for a register not walked yet."""
         self_loop = reg in shape.edges.get(reg, ())
         k = acc + (2 if self_loop else 1)
         conf = shape.drive_conf.get(reg, 1.0)
@@ -1128,7 +1200,10 @@ class _Classifier:
 
     # -- gray source and hints ---------------------------------------------- #
     def gray(self, sig: str, driver: str) -> tuple[str, float] | None:
-        """Gray-code evidence for the crossing net *sig* launched by *driver*."""
+        """Gray-code evidence for the crossing net *sig* launched by *driver*;
+        none for an inverted one."""
+        if self._inverting:
+            return None
         held = self._ix.proc_domain.get(driver)
         shape = self.shape(driver)
         if held is not None and shape is not None:
@@ -1187,13 +1262,16 @@ class _Classifier:
         (``logic_before_sync`` naming the offending process, or ``unknown``).
         """
         self._linked = False
+        self._through = False
         if driver in self._ix.drivers.get(sig, []):
             return sig, None
         links: dict[str, tuple[str, str]] = getattr(self._ix, "links", {})
         found: set[str] = set()
+        chain, links_met = True, False
         frontier, seen = {sig}, {sig}
         for _ in range(4):
             nxt: set[str] = set()
+            chain = chain and len(frontier) == 1
             for net in sorted(frontier):
                 for proc in self._ix.drivers.get(net, []):
                     if proc == driver:
@@ -1207,6 +1285,9 @@ class _Classifier:
                         if link[0] not in seen and self._carries(link[0], driver):
                             nxt.add(link[0])
                             self._linked = True
+                            if chain and net != sig and not found and not links_met:
+                                self._through = True
+                            links_met = True
                         continue
                     if proc in self._ix.proc_domain or proc in self._ix.ambiguous:
                         # another register drives it too
@@ -1272,6 +1353,23 @@ class _Classifier:
                 ptrs[src] = max(ptrs.get(src, 0.0), sync.confidence)
         return sync
 
+    def inverted(self, crossing: tuple[str, str, str, str, str, float]) -> Synchronizer | None:
+        """The verdict on a crossing without a synchronizer when an inverter is
+        a copy (#606), and :attr:`unsync` with it. It qualifies nothing else:
+        the synchronized net has the other polarity. Stricter than for copies
+        where those may pass too much: no hint counts, a register that holds or
+        toggles is no further stage, and a select link narrows what crosses only
+        if all of it comes through a net behind the link."""
+        sig, driver, _launch, proc, capture, cconf = crossing
+        self._stale = self._no_facts = self._fanout = False
+        self.unsync = None
+        self._inverting = True
+        try:
+            stages, status, conf = self.stage(sig, proc, capture, 0, 0)
+            return self._classify(sig, driver, proc, capture, stages, status, conf, cconf)
+        finally:
+            self._inverting = False
+
     def _classify(
         self,
         sig: str,
@@ -1294,7 +1392,9 @@ class _Classifier:
             return None
         # Through a select link (#224) only a slice of the source crosses: judge
         # the width on the net the synchronizer reads, not on the source bus.
-        net = self._facts.net(self._base(sig if self._linked else src))
+        # Behind an inverter only if all comes through a net the link feeds.
+        narrowed = self._through if self._inverting else self._linked
+        net = self._facts.net(self._base(sig if narrowed else src))
         sig = src
         wide = net is None or net.wide
         if status == "ok":
@@ -1308,7 +1408,7 @@ class _Classifier:
             return Synchronizer("gray", stages, min(conf, gconf), evidence)
         # A stale (pre-#190) SV IR anywhere on the walk: no hint either, so an
         # old IR never reads as more synchronized than a fresh build would.
-        hint = None if self._stale else self.hint(sig, proc)
+        hint = None if self._stale or self._inverting else self.hint(sig, proc)
         if hint is None:
             reason = (
                 "unknown"
@@ -1464,6 +1564,12 @@ def classify_with_reasons(
                     changed = True
         if not changed:
             break
+    # What is left may only have an inverter in the way (#606).
+    for i, c in enumerate(crossings):
+        if final[i] is None:
+            final[i] = classifier.inverted(c)
+            if classifier.unsync is None or classifier.unsync.reason != "unknown":
+                reasons[i] = classifier.unsync
     # Every ``None`` verdict records a reason above; ``unknown`` is only a
     # defensive fallback.
     out = [

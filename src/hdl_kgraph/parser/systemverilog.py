@@ -342,6 +342,12 @@ _COPY_RHS_TYPES = frozenset(
     }
 )
 
+#: One name and a constant or run-time select of it, without blanks.
+_PART_RE = re.compile(r"([A-Za-z_][\w$]*)((?:\[[^\[\]]+\])+)")
+
+#: The assignment ops that only move bits, some inverted (#606), least first.
+_MOVES = ("copy", "invert", "not")
+
 #: Gate-primitive instance node types (#239), one per gate/switch flavour.
 _GATE_INSTANCE_TYPES = frozenset(
     {
@@ -2494,7 +2500,7 @@ class _Walker(_WalkerBase[_Scope]):
     def _connection_facts(self, node: TSNode, genvars: frozenset[str]) -> dict[str, Any]:
         """The ``expr_facts`` of a port connection whose actual is an expression
         (#520), what a continuous assign of it to the port would record:
-        ``op`` (``copy`` / ``gray`` / ``logic``), the ``data`` and ``index``
+        ``op`` (as in ``attrs["assigns"]``), the ``data`` and ``index``
         names, and its ``elements`` and ``select_drops`` when it has any.
         Empty for a plain name, an open port and an expression without names."""
         expr = node if node.type == "expression" else self._child(node, "expression")
@@ -2792,10 +2798,13 @@ class _Walker(_WalkerBase[_Scope]):
             facts.update((name, "logic", src, idx) for name in lhs)
         # Register-transfer facts for synchronizer recognition (#190): one
         # ``[lhs, op, data roots, index roots]`` per assigned root, ``op`` being
-        # ``copy`` / ``gray`` / ``logic``. Lists, so cached IRs round-trip.
+        # ``copy`` / ``gray`` / ``logic``, or ``invert`` / ``not`` (#606, see
+        # :meth:`_inversion`). Lists, so cached IRs round-trip.
         proc.attrs["assigns"] = [
             [lhs, op, list(data), list(index)] for lhs, op, data, index in sorted(facts)
         ]
+        if shifts := {part for a in assignments if (part := self._shifted(a))}:
+            proc.attrs["shifts"] = sorted(shifts)
         # Names read outside every assignment: conditions, case selectors.
         in_assign: set[int] = set()
         for region in [
@@ -3015,6 +3024,20 @@ class _Walker(_WalkerBase[_Scope]):
                 state[lhs] = (defs | {value}, old)
         return state
 
+    def _shifted(self, assignment: TSNode) -> str | None:
+        """The name one part of which *assignment* loads from another part
+        (``s[1] <= s[0]``, #606)."""
+        lvalue = self._child(assignment, "variable_lvalue")
+        value = self._child(assignment, "expression")
+        if lvalue is None or value is None:
+            return None
+        to, source = (
+            _PART_RE.fullmatch("".join(self._text(node).split())) for node in (lvalue, value)
+        )
+        if to is None or source is None or to[1] != source[1] or to[2] == source[2]:
+            return None
+        return to[1]
+
     def _whole_targets(self, lvalue: TSNode) -> set[str]:
         """Names an lvalue assigns whole: a bare identifier, alone or in a
         concatenation (``{p, q}``), with no select or member."""
@@ -3089,6 +3112,9 @@ class _Walker(_WalkerBase[_Scope]):
             self._collect_signal_idents(expr, idents)
             data.update(self._hier_root(n) for n in idents)
             data -= index
+            if op == "logic":
+                kind = self._inversion(expr)
+                op = kind if kind in ("invert", "not") else op
         data |= self._call_reads(expr)  # a called function's own reads (#239)
         data.discard("")
         index.discard("")
@@ -3112,6 +3138,28 @@ class _Walker(_WalkerBase[_Scope]):
         for child in node.children:
             ok = self._copy_rhs(child, data, index) and ok
         return ok
+
+    def _inversion(self, node: TSNode) -> str | None:
+        """How *node* only moves bits (#606), one of :data:`_MOVES`: ``copy``,
+        ``invert`` with a ``~``, which keeps the bits apart, ``not`` with a
+        ``!``, which does so only on a single bit (the linked design knows).
+        ``None`` for anything else."""
+        if node.type in ("hierarchical_identifier", "select", "primary_literal"):
+            return "copy"
+        if node.type in ("unary_operator", "ERROR"):  # ``~~a`` is an error of the grammar
+            text = "".join(self._text(node).split())
+            if not text or not set(text) <= {"~", "!"}:
+                return None
+            return "not" if "!" in text else "invert"
+        if node.type not in _COPY_RHS_TYPES:
+            return None
+        worst = "copy"
+        for child in node.children:
+            kind = self._inversion(child)
+            if kind is None:
+                return None
+            worst = max(worst, kind, key=_MOVES.index)
+        return worst
 
     def _gray_source(self, expr: TSNode) -> str | None:
         """``b`` when *expr* is ``b ^ (b >> 1)`` (either operand order), else None."""
@@ -3421,13 +3469,15 @@ class _Walker(_WalkerBase[_Scope]):
         for name in sorted(out_index):
             emit(EdgeKind.READS, name, inst, "rhs")
         facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
-        copy = gate == "buf" and ops == ["copy"]
+        out_op = "logic"
+        if gate in ("buf", "not") and len(ops) == 1 and ops[0] in _MOVES:
+            out_op = ops[0] if gate == "buf" or ops[0] == "not" else "invert"
         for lvalue in outs:
             for name in roots(lvalue):
                 facts.add(
                     (
                         name,
-                        "copy" if copy else "logic",
+                        out_op,
                         tuple(sorted(data - {name})),
                         tuple(sorted(index | out_index)),
                     )
@@ -4319,6 +4369,9 @@ def _resolve_blocking(
             out_data.update(d_data)
             out_index.update(d_index)
             if d_op == "copy":
+                continue
+            if op in _MOVES and d_op in _MOVES:
+                op = max(op, d_op, key=_MOVES.index)
                 continue
             # ``g = b ^ (b >> 1); q <= g;`` loads ``q`` from a gray conversion.
             op = "gray" if op == "copy" and d_op == "gray" and len(data) == 1 else "logic"

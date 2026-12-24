@@ -122,6 +122,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An inverter in front of or inside a synchronizer no longer counts as glitch
+  logic (#606).** `assign n = ~a_q;` in front of two flops was
+  `logic_before_sync`, and `m <= ~a_q;` in the first one `logic_in_chain`. An
+  inverter has one input and cannot glitch, so both are now what they are without
+  it: `n_flop` for one bit, `multi_bit_n_flop` for a bus, `no_synchronizer`
+  where there is none. This holds for `~x`, `!x` of one bit, `not` primitives,
+  modules that only invert, `.d(~a_q)`, and `not a_q` in concurrent VHDL
+  registers. `~a_q & b_q`, `~|v` and `!v` of a bus stay logic. Reset
+  synchronizers, handshakes, gray codes, clock gates and aliases read an
+  inverted net as before, so no row is added or gone. The first `update` by this
+  version rebuilds the database (#526). No schema or IR version change.
+
 - **A synchronizer behind a VHDL `d => q(1)` is recognized (#574).** With #520 the
   crossing through such a port map is listed, but always as `unknown`. The linker
   now records that a static part of a declared net is copied, so two flops behind
@@ -135,8 +147,8 @@ the major version, and schema changes ship with a migration.
   so the crossing was missing from `query cdc`, and with `.rn(!r_q)` the reset
   crossing from `query rdc` too, with no warning. Any expression is now followed
   like the same expression in an `assign` in front of the instance, and judged
-  the same: `{a_q}` can be synchronized inside the instance, `~a_q` is
-  `logic_before_sync`. It holds for inputs, outputs (`.q({x, y})`), positional
+  the same: `{a_q}` can be synchronized inside the instance, `a_q & en`
+  is `logic_before_sync`. It holds for inputs, outputs (`.q({x, y})`), positional
   connections, struct and record members, run-time selects (`.d(v[i])`, until now
   documented as not followed) and VHDL port maps (`d => not a_q`, `unknown`).
   Expressions on a clock port still join no domains. More crossings are listed: on the

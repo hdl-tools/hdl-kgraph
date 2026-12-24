@@ -3919,6 +3919,16 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **An inverter is no glitch logic (#606).** Base e79d38a (with #520 and #574),
+  the four runs of #520: no row is added or gone, and every count, the domains
+  and the RDC entries are the same. 13 rows change in each run. Four, behind
+  `.d_i(~pmu_cpu_clk_en)`, go from `logic_before_sync` to `multi_bit_n_flop`,
+  which they also are without the `~`: a second bit of that register drives a
+  clock gate, and the width rule (#548) counts it. Nine behind `.d_i(~en_b_q)`
+  stay `logic_before_sync` and now name the latch and the logic in front of the
+  inverter. The clock-domains payload grows by 11 to 12 tokens; the CDC report
+  takes 2.8 s instead of 2.7 s of CPU time (median of 5).
+
   **Expressions on ports are followed (#520).** Base 8c954bf (with #519), four
   runs, without and with the sky130 SDC:
 

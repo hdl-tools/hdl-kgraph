@@ -1324,6 +1324,18 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Inverters in the assignment facts need no bump (#606)
+
+#606 gives the `assigns` facts of a PROCESS and the `expr_facts` of a CONNECTS
+two more ops beside `copy`, `gray` and `logic`: `invert` (`~x`, also inside a
+concatenation) and `not` (`!x`, which is an inverter only for one bit, and the
+parser does not know the width). Both were `logic` before. A PROCESS also gets
+`shifts`, the names a part of which it loads from another part (`s[1] <= s[0]`),
+only where there are any. Every reader but the CDC verdict takes the two ops as
+`logic`. No table, column or metadata key changes; `update` rebuilds a database
+another version of the tool wrote (#526), and until then the old facts read as
+logic, the strict side.
+
 ### VHDL selects in port maps need no bump (#574)
 
 #574 gives the CONNECTS edge of a VHDL connection to a static part of a net

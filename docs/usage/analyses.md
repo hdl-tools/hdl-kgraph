@@ -1248,12 +1248,31 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   | `why` (reason) | case |
   |---|---|
   | `logic_in_chain` | the reader uses the crossing net in logic, a mux select or a condition; or a register before the second stage feeds logic, or fans out to several processes with no attribute/name hint to rescue it |
-  | `logic_before_sync` | the capture side may be fine, but the crossing net is not a plain copy of the launching register: logic, a mux or a second register drives it, and that can glitch (`assign irq_o = en & pend;` in front of a 2-flop synchronizer; registering `irq_o` gives `n_flop`). `via` is that process's qualified name (`timer.assign@230`) |
+  | `logic_before_sync` | the capture side may be fine, but the crossing net is not a plain copy of the launching register: logic, a mux or a second register drives it, and that can glitch (`assign irq_o = en & pend;` in front of a 2-flop synchronizer; registering `irq_o` gives `n_flop`). [An inverter alone](#cdc-inverters) is not such logic. `via` is that process's qualified name (`timer.assign@230`) |
   | `no_synchronizer` | no second register stage follows the capture (a single flop, or the net is not registered at all) |
   | `unknown` | the walk reached a process without register-transfer facts (an IR built before #190, or VHDL with no hint), so no verdict can be given; rebuild, or read the RTL |
 
   The reason is part of the grouping key, so the occurrences merged into one
   entry share it.
+- <a id="cdc-inverters"></a>**An inverter is no glitch logic (#606).** It has one
+  input, which changes once per edge of the launching clock, so `assign n = ~a_q;` in front
+  of a synchronizer is `n_flop`, as `assign n = a_q;` is, and so is `m <= ~a_q; q
+  <= ~m;` inside one. Counted as inverters: `~x`, `!x` of one bit, several in a
+  row, a `not` primitive, a module that only inverts, `.d(~a_q)` on a port, and
+  `not a_q` in a [concurrent VHDL register](#vhdl-concurrent-registers). Still
+  logic: `~a_q & b_q`, `~(a & b)`, `~|v`, `!v` of a bus or of a net whose width
+  is not known, and a mux. The other rules hold: `~v` of a bus is what `v` is
+  (`multi_bit_n_flop`), a first stage that also feeds something else is
+  `logic_in_chain`, and an inverter without a synchronizer behind it is
+  `no_synchronizer`. Where the tool is stricter than for a plain copy: behind an
+  inverter a name or an attribute makes no synchronizer, a gray code is not
+  looked for (`~ptr` is `multi_bit_n_flop`), a register that toggles or holds
+  its own value is no second stage, a synchronized request with an inverter on
+  its way qualifies no `handshake` or `async_fifo`, and one bit of a register
+  through a port select counts as one only if the synchronizer reads a one-bit
+  net. Everything that needs the polarity reads an inverted net as before: reset
+  synchronizers and the RDC view, clock gates, `set_case_analysis`, and clock and
+  net aliases. In a VHDL port map (`d => not a_q`) the verdict stays `unknown`.
 - <a id="vhdl-concurrent-registers"></a>**A concurrent VHDL assignment that waits for a clock edge is a register
   (#519).** `q <= d when rising_edge(clk);` is a flip-flop on `clk`, like the
   process with the `if`. The edge is `rising_edge` / `falling_edge`, or
@@ -1525,10 +1544,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   crossings are reported.
 - <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the
   instance (#520).** `sync u (.d(~a_q), ...);` lists what `assign t = ~a_q;`
-  and `.d(t)` list, with the same verdict: logic (`~`, `&`, `?:`, a cast, a
+  and `.d(t)` list, with the same verdict: logic (`&`, `?:`, a cast, a
   function call, a run-time select `v[i]`) in front of a synchronizer is
   `logic_before_sync`, with the instance as `via`; `(a_q)`, `{a_q}`,
-  `{v[1]}` and `v[p::K]` with a package constant are plain copies. This holds for named and
+  `{v[1]}` and `v[p::K]` with a package constant are plain copies, and `~a_q` is
+  [an inverter](#cdc-inverters). This holds for named and
   positional connections, for the members of a struct (`.d(s.a)`), and for
   an output, which drives every net it names (`.q({x, y})`). An expression on
   a reset port (`.rn(!r_q)`) counts in the CDC and in the RDC view. With several

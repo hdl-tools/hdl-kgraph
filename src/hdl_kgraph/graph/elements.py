@@ -363,6 +363,11 @@ class ElementReads:
             and not _NAME_RE.search(" ".join([*next(iter(elements)), *next(iter(dims))]))
         )
 
+    def is_bit(self, net: str, element: tuple[str, ...]) -> bool:
+        """Whether the element *element* of the net *net* (real id) is one bit."""
+        shape = self._shape(net, False)
+        return shape is not None and len(shape[1]) == len(element)
+
     def _reaches(self, proc: str, capture: str) -> bool:
         """Whether what *proc* reads can end in a register of *capture*,
         through any amount of unclocked processes and port connections. What
