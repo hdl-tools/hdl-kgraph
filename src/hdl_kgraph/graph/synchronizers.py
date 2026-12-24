@@ -353,6 +353,8 @@ class ProcFacts:
     #: the generate loops around it (``attrs["loops"]``, #661).
     parts: Mapping[str, Any] = field(default_factory=dict, hash=False)
     loops: Mapping[str, Any] = field(default_factory=dict, hash=False)
+    #: It stands for a constant value in a declaration (``logic [1:0] v = 0;``).
+    initial: bool = False
 
 
 @dataclass(frozen=True)
@@ -396,6 +398,8 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         holds=frozenset((str(reg), str(src)) for reg, src in attrs.get("holds") or ()),
         parts=attrs.get("parts") or {},
         loops=attrs.get("loops") or {},
+        initial=bool(attrs.get("decl_init"))
+        and not any(data or index for _lhs, _op, data, index in attrs.get("assigns") or ()),
     )
 
 

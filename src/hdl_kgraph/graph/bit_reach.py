@@ -75,6 +75,7 @@ class BitReach(Shapes):
         self._loops: dict[str, list[dict[str, int]] | None] = {}
         self._even: dict[str, bool] = {}
         self._structs: dict[str, bool] = {}
+        self._drivers: dict[str, list[str]] = {}
         self._written: dict[Demand, bool] = {}
         self._inputs: dict[str, bool] = {}
         self._found: dict[tuple[str, frozenset[Demand]], Reached | None] = {}
@@ -379,7 +380,7 @@ class BitReach(Shapes):
             for root, want in sorted(frontier):
                 if not self._is_covered(root, want):
                     return None
-                for proc in self._index.drivers.get(root, ()):
+                for proc in self._writers(root):
                     if not self._writes(proc, root, want):
                         continue
                     held = self._index.proc_domain.get(proc)
@@ -421,7 +422,7 @@ class BitReach(Shapes):
     def _is_covered(self, root: str, want: Part) -> bool:
         """Whether each bit asked for has a writer in the graph. One that has none,
         in a net that has some, may be written in a way the graph does not record."""
-        writers = self._index.drivers.get(root, ())
+        writers = self._writers(root)
         sig, steps = want
         if not writers:
             return self._is_input(root)
@@ -444,6 +445,20 @@ class BitReach(Shapes):
                 any(self._writes(proc, root, (sig, each)) for proc in writers) for each in asked
             )
         return self._written[root, want]
+
+    def _writers(self, root: str) -> list[str]:
+        """What drives *root*, without a constant in its declaration: like an
+        ``initial`` block, which the graph does not record, it clocks nothing."""
+        if root not in self._drivers:
+            self._drivers[root] = [
+                proc
+                for proc in self._index.drivers.get(root, ())
+                if proc in self._index.links
+                or proc in self._index.expressions
+                or (facts := self._facts.proc(clocks.base_id(proc))) is None
+                or not facts.initial
+            ]
+        return self._drivers[root]
 
     def _writes(self, proc: str, root: str, want: Part) -> bool:
         """Whether *proc* may write a bit of *want*."""

@@ -111,3 +111,18 @@ module u_input_by_path (input logic ca, cb, d, e, input logic [1:0] i, output lo
   u_src s0 (.ck(ca), .d(d));
   u_and u (.ck(cb), .x(s0.r), .v(v), .q(p));
 endmodule
+
+module u_declared_value (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [2:0] v = 0;
+  always_ff @(posedge cb) v[0] <= e;
+  always_ff @(posedge ca) v[2] <= d;
+  always_ff @(posedge cb) p <= v[1];
+endmodule
+
+module u_declared_by_path (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [2:0] v = s0.r;
+  u_src s0 (.ck(ca), .d(d));
+  always_ff @(posedge cb) v[0] <= e;
+  always_ff @(posedge ca) v[2] <= d;
+  always_ff @(posedge cb) p <= v[1];
+endmodule

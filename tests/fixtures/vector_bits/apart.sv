@@ -202,3 +202,11 @@ module b_part_through_a_port (input logic ca, cb, d, e, input logic [1:0] i, out
   always_ff @(posedge ca) q <= x[0];
   always_ff @(posedge cb) p <= x[1];
 endmodule
+
+module b_declared_value (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v = 0;
+  always_ff @(posedge ca) v[0] <= d;
+  always_ff @(posedge cb) v[1] <= e;
+  always_ff @(posedge ca) q <= v[0];
+  always_ff @(posedge cb) p <= v[1];
+endmodule

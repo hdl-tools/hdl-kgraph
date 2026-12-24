@@ -1786,8 +1786,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     a procedural loop, a member of a `union`, a sum that may wrap (`v[1'b1 + 1'b1]`), a net
     with several declarations, and a port with other dimensions than the net on it.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
-    that the graph does not record: a black box, a hierarchical name, an `initial` block. A
-    constant (`assign v[1] = 1'b0;`) looks the same and keeps them, too.
+    that the graph does not record: a black box, a hierarchical name. A
+    constant (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
+    declaration (`logic [1:0] v = 0;`) or in an `initial` block is no writer.
   - Not told apart yet (#664): VHDL, `assign v = {b, a};` and `assign v[1:0] = x[1:0];` (each
     target bit takes all of the source), a concatenation on a port, a process in a generate loop that is on one
     clock, and the members of a `struct` behind a port. Their false rows stay.
