@@ -1438,3 +1438,11 @@ filelists, in compile order, or `null`. An `update` compares it with the present
 order. The row of a filelist in `files`, its FILELIST node and its edges are now
 written by an `update` too; before, they stayed as first built. `SCHEMA_VERSION`
 and `IR_CODEC_VERSION` stay put.
+
+### False paths on ports need no bump (#583)
+
+#583 analyses modules per instance path for a `get_ports` object of a
+`set_false_path`, as #516 does for the other objects. The `clock_domains` payload
+keeps its keys; rows may split into one per instance. No attr, table, column,
+metadata key or IR encoding changes. `update` rebuilds a database another version
+of the tool wrote (#526); until then its summary may waive too much.

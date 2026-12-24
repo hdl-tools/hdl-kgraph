@@ -7158,6 +7158,51 @@ def test_incremental_matches_full_merged_instances(tmp_path: Path, fixtures_dir:
         assert [e["signal_name"] for e in payload["cdc_suspects"]] == listed
 
 
+# -- #583: a port object, with a module that two instances share --------------
+
+
+def _edit_port_one_instance(p: Path) -> None:
+    _replace(p, "outs.sv", "  dst v (.cb(cb), .d(y_o), .q(q2));\n", "")
+
+
+def _edit_port_second_instance(p: Path) -> None:
+    second = "  dst v (.cb(cb), .d(y_o), .q(q2));\n"
+    _replace(p, "outs.sv", ".q(q1));\n", f".q(q1));\n{second}")
+
+
+def _edit_no_false_path(p: Path) -> None:
+    _replace(p, "c.sdc", "set_false_path -to [get_ports x_o]\n", "")
+
+
+def _edit_false_path(p: Path) -> None:
+    with (p / "c.sdc").open("a") as sdc:
+        sdc.write("set_false_path -to [get_ports x_o]\n")
+
+
+def test_incremental_matches_full_port_copies(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#583: update == build as the second instance and the SDC line go and
+    come back."""
+    src = fixtures_dir / "sdc_port_copies"
+    shutil.copy(src / "outs.sv", tmp_path / "outs.sv")
+    shutil.copy(src / "to.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, waived, listed in (
+        (_edit_port_one_instance, ["d"], []),
+        (_edit_port_second_instance, ["x_o"], ["y_o"]),
+        (_edit_no_false_path, [], ["d"]),
+        (_edit_false_path, ["x_o"], ["y_o"]),
+        (_edit_unrelated, ["x_o"], ["y_o"]),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        assert [e["signal_name"] for e in payload.get("cdc_suppressed", [])] == waived
+        assert [e["signal_name"] for e in payload["cdc_suspects"]] == listed
+
+
 # -- #521: an SDC path that fits instances of two modules --------------------
 
 

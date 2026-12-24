@@ -166,6 +166,21 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `get_ports` false path waives the crossings of its own port only (#583).
+  Crossings can come back.** With `dst u (.d(x_o))` and `dst v (.d(y_o))`,
+  `set_false_path -to [get_ports x_o]` waived the crossing of `y_o` as well,
+  without a warning, and so did `-from`, `-to` and `-through [get_ports x_i]` on a
+  chip in a testbench: `dst` was analysed once, which makes the two nets one.
+  #516 fixed this for cells, pins and nets. Now the instances are analysed
+  apart for ports, too, but only where a crossing may run through what the port is
+  joined with, so other designs take no longer. Past the limit of that analysis
+  the false path waives nothing and is a `sdc_undecided_false_path` entry, with a
+  warning. The same holds beside a bit of a bus (`.d(b_o[1])`) or an expression
+  (`.d(~y)`), for nets as for ports. A `get_ports` name that a module inside the
+  design has, too, still names that port, but not where the analysis
+  tells the instances of that module apart, now in more designs. No schema or IR
+  version change.
+
 - **An SDC path finds an instance that has a `/` in its own name (#529).** A
   flattening tool keeps a path as a name: `leaf \m/u1[0] (...)`. `{m/u1[0]}` named
   that instance, but nothing in it was found: `{m/u1[0]/q_reg}`,

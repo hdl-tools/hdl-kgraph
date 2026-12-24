@@ -776,6 +776,16 @@ _FIXTURE_SETS = [
     ["sdc_merged_instances/reset.sv", "sdc_merged_instances/reg.sdc"],
     ["sdc_merged_instances/black_box.sv", "sdc_merged_instances/box.sdc"],
     ["sdc_merged_instances/tops.sv", "sdc_merged_instances/reg.sdc"],
+    # #583: the same for a port object: at the top level, in a testbench, two levels
+    # down, beside bits and expressions, on an input and a reset; without need.
+    ["sdc_port_copies/outs.sv", "sdc_port_copies/to.sdc"],
+    ["sdc_port_copies/bench.sv", "sdc_port_copies/from.sdc"],
+    ["sdc_port_copies/deep.sv", "sdc_port_copies/to.sdc"],
+    ["sdc_port_copies/bits.sv", "sdc_port_copies/to.sdc"],
+    ["sdc_port_copies/inputs.sv", "sdc_port_copies/inputs.sdc"],
+    ["sdc_port_copies/reset.sv", "sdc_port_copies/to.sdc"],
+    ["sdc_port_copies/idle.sv", "sdc_port_copies/to.sdc"],
+    ["sdc_port_copies/base.vhd", "sdc_port_copies/to.sdc"],
     # #521: an instance path that fits a p of two modules: a register, a net, by
     # Quartus's chain, a black-box pin; the full path; VHDL; two tops.
     ["sdc_ambiguous_modules/base.sv", "sdc_ambiguous_modules/regs.sdc"],

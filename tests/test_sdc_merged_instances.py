@@ -159,7 +159,8 @@ def test_a_black_box_pin(tmp_path: Path, fixtures_dir: Path) -> None:
     [
         ("base.sv", "-through [get_nets x]", ["dst", "src"]),
         ("regs.sv", "-from [get_cells x_q_reg]", ["dst"]),
-        # Port and clock objects split nothing.
+        # Clock objects split nothing, nor does a port that dst merges with
+        # nothing (#583).
         ("regs.sv", "-from [get_ports d1]", []),
         ("regs.sv", "-from [get_clocks a] -to [get_clocks b]", []),
         # A capturing instance only itself, and here its driver's module is not.
