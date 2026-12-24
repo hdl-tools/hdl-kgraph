@@ -86,7 +86,7 @@ def split_bit_id(node: str) -> tuple[str, str]:
 
 def whole_net(node: str) -> str:
     """*node* without the bit it stands for (not of a per-instance copy)."""
-    return split_bit_id(node)[0]
+    return split_bit_id(node)[0] if node.startswith(BIT_MARK) else node
 
 
 def key_label(key: Key) -> str:

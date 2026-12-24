@@ -2904,6 +2904,40 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     with those already listed, so the list spreads across parents before it
     lists siblings. `instances_truncated: true` is added when a use was left
     out; `occurrence_count` stays exact.
+  - <a id="cdc-shared-synchronizer"></a>**A synchronizer cell is judged in each place it is used
+    (#656).** `sync2 u1(.d(a_q)); sync2 u2(.d(b_q & e));` on one clock has one
+    port `d`, so what is in front of it, and what follows its output, was that of
+    one of the uses, and the right one could hide the wrong one. A module is
+    analysed per instance too when a verdict rests on a net that its instances
+    connect to different things: what drives a crossing net, back to the
+    launching register (`logic_before_sync`, a bus), what reads a register
+    before the second stage (`no_synchronizer` and `logic_in_chain` for a
+    one-flop cell that needs a second flop behind it; two instances of a cell
+    behind one first flop are two second flops), an enable that qualifies
+    data (`handshake`), a FIFO's pointers. So is a buffer that carries data of
+    two clocks, or its readers would each get a crossing from both. No other
+    module is: a cell stays one whose uses differ only where no verdict looks,
+    or where none has a second flop, so that each is unsafe whatever drives it
+    (`why` is then the reason of any of them). The report has
+    - **one entry for the equal safe uses**: same process, clocks, kind and
+      stages. `instances` names the uses, `sources` the nets they cross on
+      (`["top.a_q", "top.c_q"]`, at most 4; `source_count` when there are more;
+      a bus of which each use takes a bit is named once, a net in a generate
+      block with its block, `top.gg.a_q`), and `signal_id` /
+      `driver_id` are those of one of them. A hundred right uses are one entry,
+      with `occurrence_count: 100`; `cdc_suspect_count` counts each. A module that is
+      analysed per instance for its clocks keeps an entry per crossing net;
+    - **an entry of its own for each net with an unsafe use**, since each is to
+      be fixed.
+
+    Where the uses cannot be told apart (more than 4096 instance paths or 16
+    levels, or one instance with more `` `ifdef `` branches for the port than are
+    analysed apart, #640, or with one net whole in a branch and in logic in the
+    other), the entry has the strictest verdict of any use:
+    `logic_before_sync` with the logic of one of them in `via`,
+    `no_synchronizer`, `multi_bit_n_flop`; and no use is a `handshake` or an `async_fifo`. So it can call unsafe what is
+    right: a one-flop cell with a second flop behind every use, say. No warning
+    says that the entry stands for several uses.
   - **A path names each instance's generate scope (#393).** Each step of
     an instance path reads as the instance's name preceded by the generate
     blocks around it in its unit, so two copies never share a label: with

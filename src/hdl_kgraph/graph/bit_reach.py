@@ -22,6 +22,7 @@ bit that is not understood may be a clock of its own.
 
 from __future__ import annotations
 
+import copy
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from typing import Any, NamedTuple
@@ -64,17 +65,28 @@ class BitReach(Shapes):
     ) -> None:
         super().__init__(design.design, design.names)
         self._read = design
-        self._index, self._view, self._facts = index, view, facts
-        self._nets = {lid: (src, dst) for lid, src, dst, _conf in view.links}
+        self._facts = facts
         self._rows: dict[str, list[PortRow]] | None = None
         self._copies: dict[str, frozenset[str]] = {}
         self._insts: dict[str, dict[str, Any]] = {}
+        self._known: dict[tuple[str, str, tuple[tuple[str, int], ...]], Steps] = {}
+        self._structs: dict[str, bool] = {}
+        self._start(index, view)
+
+    def again(self, index: clocks.CdcIndex, view: clocks.AliasView) -> BitReach:
+        """The same for another *view* of the same compile (#656), with what is
+        known of the design: only the walks and the nets are new."""
+        other = copy.copy(self)
+        other._start(index, view)
+        return other
+
+    def _start(self, index: clocks.CdcIndex, view: clocks.AliasView) -> None:
+        self._index, self._view = index, view
+        self._nets = {lid: (src, dst) for lid, src, dst, _conf in view.links}
         self._ends: dict[str, list[_End]] = {}
         self._members: dict[str, list[str]] | None = None
-        self._known: dict[tuple[str, str, tuple[tuple[str, int], ...]], Steps] = {}
         self._loops: dict[str, list[dict[str, int]] | None] = {}
         self._even: dict[str, bool] = {}
-        self._structs: dict[str, bool] = {}
         self._drivers: dict[str, list[str]] = {}
         self._written: dict[Demand, bool] = {}
         self._inputs: dict[str, bool] = {}

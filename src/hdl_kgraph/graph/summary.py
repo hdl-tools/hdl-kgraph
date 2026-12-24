@@ -407,6 +407,13 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     copy) in any occurrence, at most :data:`MAX_WAIVED_LAUNCHERS`, with
     ``waived_launcher_count`` when there are more; ``driver_id`` is one whose
     paths are timed.
+
+    The safe uses of a synchronizer cell that is analysed per instance for its
+    verdicts alone (#656, :mod:`hdl_kgraph.graph.shared_cells`) are one entry
+    whatever net each crosses on, so that a hundred right ones are not a hundred
+    entries: ``sources`` names those nets, at most :data:`MAX_CELL_SOURCES`, with
+    ``source_count`` when there are more. ``signal_id`` and ``driver_id`` are
+    those of one use. A use without a synchronizer keeps an entry of its own.
     """
     return [entry for entry, _ in _grouped(suspects)]
 
@@ -432,10 +439,12 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
                 site["reader_path"],
             ]
         )
+        # The equal safe uses of a shared synchronizer cell are one entry (#656).
+        safe_cell = s.get("cell") is not None and not synchronizers.is_unsynchronized(sync)
         key = json.dumps(
             [
-                s["signal_id"],
-                s["driver_id"],
+                None if safe_cell else s["signal_id"],
+                None if safe_cell else s["driver_id"],
                 s["reader_id"],
                 where,
                 s["declared_safe"],
@@ -494,6 +503,12 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
         # the stored summary is read whole into an assistant's context.
         if truncated:
             entry["instances_truncated"] = True
+        # The nets the uses of a shared cell cross on (#656).
+        sources = sorted({m["cell"] for m in members if m.get("cell") is not None})
+        if len(members) > 1 and sources:
+            entry["sources"] = sources[:MAX_CELL_SOURCES]
+            if len(sources) > MAX_CELL_SOURCES:
+                entry["source_count"] = len(sources)
         if pairs is not None:
             entry["clock_pairs"] = {f"{d} -> {r}": n for d, r, n in pairs[:MAX_CLOCK_PAIRS]}
             if len(pairs) > MAX_CLOCK_PAIRS:
@@ -613,6 +628,9 @@ def _listed_uses(members: list[dict[str, Any]]) -> tuple[list[str], bool]:
         rank[chosen] = min(rank.get(chosen, r), r)
     return clocks.diverse_paths(rank, MAX_GROUP_INSTANCES), len(rank) > MAX_GROUP_INSTANCES
 
+
+#: Cap on the ``sources`` a CDC entry names (#656).
+MAX_CELL_SOURCES = 4
 
 #: Cap on the ``waived_launchers`` a CDC entry names (#517).
 MAX_WAIVED_LAUNCHERS = 5
@@ -882,6 +900,9 @@ def clock_summary(
     inactive = clocks.graph_sdc_inactive(graph, tops)
     compiles = clocks.graph_compiles(graph)  # #639
     view = clocks.clock_view(graph, inactive, compiles.default)
+    groups = clocks.same_clock_groups(same_clock)
+    suspect_objs, index = clocks.cdc_report(graph, view, tops, static, groups, async_groups)
+    view = index.view or view  # with the shared cells apart (#656)
     domain_objs = clocks.clock_domains(graph, view)
 
     def name_of(node_id: str) -> str:
@@ -915,8 +936,6 @@ def clock_summary(
         for site in d.collapse_sites
         for node_id in (site.formal_id, *site.net_ids)
     }
-    groups = clocks.same_clock_groups(same_clock)
-    suspect_objs, index = clocks.cdc_report(graph, view, tops, static, groups, async_groups)
     suspects = jsonable(suspect_objs)
     flow = NetFlow()
     other_rows: list[OtherRows] = []
@@ -937,7 +956,10 @@ def clock_summary(
     analyses = [view.bits]
     for taken in compiles.others:
         other_view = clocks.clock_view(graph, inactive, taken)
-        objs, other = clocks.cdc_report(graph, other_view, tops, static, groups, async_groups)
+        objs, other = clocks.cdc_report(
+            graph, other_view, tops, static, groups, async_groups, taken, index.apart
+        )
+        other_view = other.view or other_view
         nets = other_view.sources(flow)
         analyses.append(other_view.bits)
         other_rows.append((taken, nets, jsonable(objs), clocks.row_launchers(other)))

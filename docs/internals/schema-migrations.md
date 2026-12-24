@@ -1506,6 +1506,13 @@ A CLOCK whose object or `-source` is a `get_cells` or `get_clocks` one lists it 
 CONSTRAINS edge to the instance any more. No table, column or IR encoding changes; `update`
 rebuilds a database another version of the tool wrote (#526).
 
+### A synchronizer cell judged per use needs no bump (#656)
+
+#656 changes which modules the CDC report analyses per instance and adds `sources` and
+`source_count` to the entries of `cdc_suspects` in the `clock_domains` payload, only where one
+entry stands for several uses of such a module. No node, edge, attr, table or metadata key
+changes. `update` rebuilds a database another version of the tool wrote (#526).
+
 ### SDC names with a generate block need no bump (#476)
 
 An SDC object that names a net or register with its generate block now has a CONSTRAINS
