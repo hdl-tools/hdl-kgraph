@@ -1,13 +1,16 @@
-"""The compiles whose `` `ifdef `` branches change a clock or a reset (#639).
+"""The compiles whose `` `ifdef `` branches change a clock, a reset (#639) or a
+signal (#640) of an instance.
 
 Without defines the graph holds the code of every branch. Where the branches
 connect different clocks to one port (`` `ifdef X .c(ca), `else .c(cb), `endif ``),
 the design has another clock tree in each compile. With both connections ``ca``
 and ``cb`` would be one net, and no crossing between them would be listed; with
-one of them, those of the other compile are missing. So the clock and reset
-analysis runs once for the compile without defines and once more for each other
-choice of such connections, and what only the others list is added
-(:func:`added_rows`).
+one of them, those of the other compile are missing. Two signals on one port
+would be one net as well, and a flop that reads one would get the crossings of the
+other. So the clock and reset analysis runs once for the compile without defines and
+once more for each other choice of such connections, and what only the others list
+is added (:func:`added_rows`). Signals past the limits share one more analysis, in
+which every branch counts (:attr:`Compiles.loose`).
 
 Shared by the NetworkX and the SQL builder, which differ only in how they read
 the connections.
@@ -80,6 +83,8 @@ class Compiles:
     left_out: tuple[str, ...] = ()
     #: The connections that make the difference, for :func:`moving_nets`.
     choices: frozenset[Connection] = frozenset()
+    #: Those that are not told apart: only the default analysis is without them.
+    loose: frozenset[Connection] = frozenset()
 
 
 NO_COMPILES = Compiles()
@@ -103,20 +108,27 @@ def branch_compiles(
     if not several:
         return NO_COMPILES
     clocked = on_clock({formal for _inst, formal in several})
-    choices = {c for c in tests if (c[0], c[1]) in several and c[1] in clocked}
+    taken_ports = {port for port in several if port[1] in clocked}
+    taken_ports |= _signal_ports(tests, taken_ports, several - taken_ports)
+    choices = {c for c in tests if (c[0], c[1]) in taken_ports}
+    # The signals of more ports than compiles are analysed (#640): exact without
+    # defines, and connected in every other compile, one of which is for them.
+    loose = {
+        c
+        for c in tests
+        if (c[0], c[1]) in several - taken_ports and any(t.condition for b in tests[c] for t in b)
+    }
+    skipped = {c for c in loose if not _holds(tests[c], {})}
     conditions: dict[str, set[str]] = defaultdict(set)  # of each instance
     for choice in choices:
         for branches in tests[choice]:
             conditions[choice[0]].update(t.condition for t in branches if t.condition)
     every = sorted(set().union(*conditions.values()))
-    if not every:
+    if not every and not skipped:
         return NO_COMPILES
 
     def has(choice: Connection, assumed: Mapping[str, bool]) -> bool:
-        return any(
-            all(assumed.get(t.condition, t.default) == t.holds for t in branches)
-            for branches in tests[choice]
-        )
+        return _holds(tests[choice], assumed)
 
     def may_have(connection: Connection, assumed: Mapping[str, bool]) -> bool:
         return any(
@@ -132,8 +144,7 @@ def branch_compiles(
     ways: list[dict[str, bool]] = []
     for group in sorted(groups):
         if len(group) <= MAX_CONDITIONS:
-            values = product((False, True), repeat=len(group))
-            ways += [dict(zip(group, each, strict=True)) for each in values]
+            ways += _combinations(group)
     if not joint:
         ways += [
             {t.condition: t.holds for t in branches if t.condition}
@@ -160,14 +171,71 @@ def branch_compiles(
         }
         name = min(map(label, alike)) if at else (0, "")
         compiles.append((name, Compile(name[1], (frozenset(choices) - taken) | gone)))
-    default, *others = compiles
+    (_name, default), *others = compiles
     ordered = [compile_ for _name, compile_ in sorted(others, key=lambda c: c[0])]
+    analysed = ordered[:MAX_COMPILES]
+    if skipped:
+        names = sorted({t.condition for c in loose for b in tests[c] for t in b if t.condition})
+        more = f", +{len(names) - MAX_NAMED} more" if len(names) > MAX_NAMED else ""
+        analysed.insert(
+            0, Compile(f"a choice of {', '.join(names[:MAX_NAMED])}{more}", default.without)
+        )
+        default = Compile("", default.without | skipped)
     return Compiles(
-        default[1],
-        tuple(ordered[:MAX_COMPILES]),
+        default,
+        tuple(analysed),
         tuple([c.label for c in ordered[MAX_COMPILES:]] + left),
         frozenset(choices),
+        frozenset(loose),
     )
+
+
+def _holds(alternatives: Iterable[Branches], assumed: Mapping[str, bool]) -> bool:
+    """Whether the compile with the macros *assumed* has one of the *alternatives*."""
+    return any(
+        all(assumed.get(t.condition, t.default) == t.holds for t in branches)
+        for branches in alternatives
+    )
+
+
+def _combinations(conditions: Iterable[str]) -> list[dict[str, bool]]:
+    names = sorted(conditions)
+    values = product((False, True), repeat=len(names))
+    return [dict(zip(names, each, strict=True)) for each in values]
+
+
+def _signal_ports(
+    tests: Mapping[Connection, set[Branches]],
+    clocks: set[tuple[str, str]],
+    signals: set[tuple[str, str]],
+) -> set[tuple[str, str]]:
+    """Those of the ports *signals*, whose branches connect different signals, that
+    are told apart by compiles as well (#640): each that needs no more of them than
+    are analysed, beside those that the ports *clocks* need. The signals of the
+    others are one net in the other compiles, which can list a crossing too many but
+    hides none."""
+    made: dict[tuple[str, str], set[frozenset[Branches]]] = defaultdict(set)
+    for (inst, formal, _actual), held in tests.items():
+        made[inst, formal].add(frozenset(held))
+    alike: dict[frozenset[frozenset[Branches]], list[tuple[str, str]]] = defaultdict(list)
+    for port in signals:
+        alike[frozenset(made[port])].append(port)
+
+    def names(kinds: Iterable[frozenset[Branches]]) -> set[str]:
+        return {t.condition for held in kinds for here in held for t in here if t.condition}
+
+    taken = set().union(*(made[port] for port in clocks))
+    out: set[tuple[str, str]] = set()
+    for kinds, ports in sorted(alike.items(), key=lambda each: (len(names(each[0])), min(each[1]))):
+        conditions = names(taken | kinds)
+        if not names(kinds) or len(conditions) > MAX_CONDITIONS:
+            continue
+        ways = [{}, *_combinations(conditions)]
+        compiles = {frozenset(k for k in taken | kinds if _holds(k, way)) for way in ways}
+        if len(compiles) - 1 <= MAX_COMPILES:
+            taken |= kinds
+            out.update(ports)
+    return out
 
 
 def upstream(
@@ -203,7 +271,7 @@ class NetFlow:
     """How the nets that are one net are connected, by their ids without instance
     path; what :class:`Sources` needs."""
 
-    #: On another clock or reset in each compile (:func:`moving_nets`).
+    #: On another clock, reset or signal in each compile (:func:`moving_nets`).
     moving: Container[str] = frozenset()
     #: Get their value from a net that is one net with them.
     fed: Container[str] = frozenset()
@@ -347,13 +415,13 @@ def added_rows(
 def moving_nets(
     compiles: Compiles, flows: Iterable[tuple[Connection | None, str, str]]
 ) -> set[str]:
-    """The nets that get their clock or reset through one of the choices. *flows*
+    """The nets that get their value through one of the choices. *flows*
     are ``(connection, from, to)``, the connection None for an assign: what a choice
     drives moves, and what that drives; the nets it takes from do not."""
     onward: dict[str, set[str]] = defaultdict(set)
     seen: set[str] = set()
     for connection, src, dst in flows:
-        if connection in compiles.choices:
+        if connection in compiles.choices or connection in compiles.loose:
             seen.add(dst)
         onward[src].add(dst)
     pending = list(seen)

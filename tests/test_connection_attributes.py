@@ -46,6 +46,7 @@ def _build(
 
 
 _LISTED = [("d", 1.0, "no_synchronizer")]
+_SKIPPED = [("d", 0.6, "no_synchronizer")]
 
 
 @pytest.mark.parametrize(
@@ -82,18 +83,18 @@ def test_an_attribute_is_no_part_of_the_connection(
     assert _build(tmp_path, fixtures_dir, line) == (_LISTED, 0)
 
 
-@pytest.mark.parametrize(("defines", "rows"), [([], _LISTED), (["X"], _LISTED), (["Y"], [])])
+@pytest.mark.parametrize(("defines", "rows"), [([], _SKIPPED), (["X"], _LISTED), (["Y"], [])])
 def test_attributes_with_a_define(
     tmp_path: Path, fixtures_dir: Path, defines: list[str], rows: list[Any]
 ) -> None:
     """Also behind an `` `elsif `` and with a blank in one branch only. Without
-    defines the crossing of the skipped branch is listed (#579)."""
+    defines the crossing of the skipped branch is listed (#579), as skipped (#640)."""
     line = (
         "cap u (cb,\n`ifdef X\n (* k *) a_q,\n`elsif Y\n (* k *) ,\n"
         "`else\n (* j *) d,\n`endif\n q);"
     )
     found, errors = _build(tmp_path, fixtures_dir, line, *defines)
-    assert ([r for r in found if r[1] == 1.0], errors) == (rows, 0)
+    assert (found, errors) == (rows, 0)
 
 
 @pytest.mark.parametrize(

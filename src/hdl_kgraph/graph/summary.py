@@ -923,6 +923,7 @@ def clock_summary(
     flow = NetFlow()
     other_rows: list[OtherRows] = []
     other_resets: list[rdc.Found] = []
+    other_indexes: list[clocks.CdcIndex] = []
     if compiles.others:
         flow = clocks.net_flow(
             compiles,
@@ -941,6 +942,7 @@ def clock_summary(
         other_view = clocks.clock_view(graph, inactive, taken)
         objs, other = clocks.cdc_report(graph, other_view, tops, static, groups, async_groups)
         other_rows.append((taken.label, Sources(other_view.uf, flow), jsonable(objs)))
+        other_indexes.append(other)
         found: list[tuple[clocks.AliasView, list[rdc.RdcCrossing]]] = []
         rdc.graph_rdc_keys(
             graph,
@@ -979,6 +981,7 @@ def clock_summary(
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
     clocks.note_fed_through(index, rdc_fed)  # #518
+    clocks.note_other_compiles(index, other_indexes)  # #640
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing
         # list is incomplete by construction, not empty because the design is

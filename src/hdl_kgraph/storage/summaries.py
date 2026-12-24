@@ -153,6 +153,7 @@ def clock_summary_sql(
     flow = NetFlow()
     other_rows: list[OtherRows] = []
     other_resets: list[rdc.Found] = []
+    other_indexes: list[clocks.CdcIndex] = []
     if compiles.others:
         flow = clocks.net_flow(
             compiles,
@@ -177,6 +178,7 @@ def clock_summary_sql(
             conn, other_view, names, tops, list(static), groups, async_groups, inactive
         )
         other_rows.append((taken.label, Sources(other_view.uf, flow), rows))
+        other_indexes.append(other)
         found: list[tuple[clocks.AliasView, list[rdc.RdcCrossing]]] = []
         _rdc_keys(
             conn,
@@ -216,6 +218,7 @@ def clock_summary_sql(
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
     clocks.note_fed_through(index, rdc_fed)  # #518
+    clocks.note_other_compiles(index, other_indexes)  # #640
     names.prefetch({clocks.base_id(n) for roots in index.same_clock_roots for n in roots})
     return summary.assemble_clock_payload(
         summary.analysis_status(bool(view.collapses), ambiguous[0]),

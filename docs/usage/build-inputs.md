@@ -498,10 +498,11 @@ cap u_cap(clk_b,
 ```
 
 <a id="ifdef-clocks"></a>
-**Branches that connect another clock or reset (#639).** Two clocks on one port must
-not become one net: that would hide every crossing between them. So the clock and
-reset analysis runs once for the compile without defines, and once more for each
-other choice of clocks and resets that the branches allow:
+**Branches that connect another net (#639, #640).** Two clocks on one port must not
+become one net: that would hide every crossing between them. Nor must two signals:
+a flop that reads one would get the crossings of the other. So the clock and reset
+analysis runs once for the compile without defines, and once more for each other
+choice of nets that the branches allow:
 
 ```systemverilog
 cap u_cap(
@@ -527,7 +528,16 @@ the build warns, and names the instances and the defines that are left out:
 not analysed; build with -D to list them
 ```
 
-This is for the connections of an instance, by position or by name. A clock that
+Ports that carry no clock or reset count last, those that depend on the fewest
+conditions first. If they do not fit into the limit, nothing is left out: one more
+analysis has every connection of the remaining ports, whatever the branch. What only
+that one lists is marked `[ifdef: with a choice of X, Y, Z]`; some of it may be in no
+real compile, and it names one of the registers that the branches connect. What is
+listed without a mark is of the compile without defines only, however many branches
+there are.
+
+This is for the connections of an instance, by position or by name. Branches around an
+`assign` need no other analysis: both drive the net, the skipped one at 0.6. A clock that
 branches change in another way is **not** followed, and there is no warning: an
 `` `ifdef `` around `assign clk = ca;`, around two instances of a clock buffer, in
 `always @(posedge ...)`, or around the `` `define `` of the clock's name. Pass the

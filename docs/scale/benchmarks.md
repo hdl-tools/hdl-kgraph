@@ -3936,6 +3936,12 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **A signal that depends on an `` `ifdef `` (#640).** Base 72b6430 (with #639), the
+  four runs of #520: no instance of the SoC has such a connection either, so every
+  node, edge, crossing and summary is the same, and no other compile is analysed. In
+  random small designs with such branches, 117 of 1176 were listed with a crossing that
+  no compile has; none is now, and none is missing.
+
   **A clock or reset that depends on an `` `ifdef `` (#639).** Base 9848e98 (with
   #629), the four runs of #520: no instance of the SoC has such a connection, and
   every node, edge, crossing and summary is the same. The clock summary takes 3.9 s

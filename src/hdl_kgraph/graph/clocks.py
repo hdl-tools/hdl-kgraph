@@ -8641,6 +8641,43 @@ def shape_unmatched(index: CdcIndex) -> dict[str, Any]:
     }
 
 
+#: The sources of ``unmatched_names`` that depend on the crossings.
+_CROSSING_NOTES = (
+    "sdc_port_waiver",
+    "sdc_undecided_false_path",
+    "sdc_pin_feed_through",
+    "sdc_pin_direction",
+)
+
+
+def note_other_compiles(index: CdcIndex, others: Iterable[CdcIndex]) -> None:
+    """Add to *index*'s ``unmatched_names`` what the crossings of the *others*, the
+    analyses of the compiles whose `` `ifdef `` branches connect other nets (#640),
+    say about the SDC objects, and drop the ``set_false_path`` objects that match in
+    one of them. Shared by both builders."""
+    others = list(others)
+
+    def key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+        return tuple(row.get(k) for k in ("source", "name", "file", "line", "role"))
+
+    for other in others:
+        missed = {key(row) for row in other.unmatched if row["source"] == "set_false_path"}
+        index.unmatched = [
+            row
+            for row in index.unmatched
+            if row["source"] != "set_false_path" or key(row) in missed
+        ]
+    known = set(map(key, index.unmatched))
+    fresh: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for other in others:
+        for row in other.unmatched:
+            if row["source"] in _CROSSING_NOTES and key(row) not in known:
+                fresh.setdefault(key(row), row)
+    if fresh:
+        rows = [*index.unmatched, *fresh.values()]
+        index.unmatched = sorted(rows, key=lambda r: UNMATCHED_SOURCES.index(r["source"]))
+
+
 def _declared_in(row: Mapping[str, Any]) -> str:
     """``"2 modules (board, leaf)"`` from an ``unmatched_names`` entry's
     ``declared_in`` (#269), ``""`` without one."""
