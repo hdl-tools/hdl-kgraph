@@ -1507,7 +1507,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   another reset net it hands nothing. So the data view leaves out, without a count: a
   register that gets to a reset net only through two or more processes, one that is a reset
   itself and drives another reset net through logic, and in both cases the data logic behind
-  that net. The reset-domain view has the reset's own path. The clock network — every net carrying a clock to a
+  that net. The reset-domain view has the reset's own path.
+  <a id="cdc-shared-reset-buffer"></a>A net is a reset per instance (#651): when one module
+  (a buffer, a synchronizer cell) drives a reset in one instance and data in another, `bf
+  u1(.i(r_q), .o(rst_n)); bf u2(.i(x), .o(w));`, it is [analysed per
+  instance](#cdc-per-instance), so the limit applies to `rst_n` and the crossing in `w` is
+  listed. Where that is not possible (more than 4096 instance paths or 16 levels, or one
+  instance that binds the port in two `` `ifdef `` branches), `rst_n` and `w` stay one net, which then counts
+  as data: the crossing is listed, and with it can come rows that are not real, one for each
+  reader of any net joined there and for the reset tree behind it. `cdc_analysis` does not
+  tell of this case. The clock network — every net carrying a clock to a
   clock pin through logic: a gated clock, a clock mux's inputs, a PLL model's
   pass-through output — takes a domain through one process at most too, so
   a synchronized clock-switch enable does not ride the clock path to a PLL
@@ -2563,7 +2572,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     functional-mode check, and check scan mode in a build without this
     declaration (an SDC `set_case_analysis 1` on the select, since a
     `[cdc] static` entry ties to 0).
-- **A module instantiated on more than one clock is analysed per instance.**
+- <a id="cdc-per-instance"></a>**A module instantiated on more than one clock is analysed per instance.**
   Aliasing is name-level, so a module has one node per formal port shared by
   every instance of it; binding it to different actuals would merge those
   actuals with each other, turning two asynchronous clocks into one domain in

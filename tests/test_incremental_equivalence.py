@@ -13360,6 +13360,16 @@ _HIDDEN_CASES = {
          " always_ff @(posedge ca or negedge r2) if (!r2) y <= 0; else y <= e;"),
         "assign c = r2;", "assign c = a_q;", set(), {"no_synchronizer"},
     ),
+    # #651: a buffer on a reset and on data, which another instance or the only
+    # reset flop makes a shared one.
+    "shared_buffer": (
+        "cdc_shared_reset_buffer/top.sv", None, ".i(x), .o(w)", ".i(e), .o(w)",
+        {"logic_before_sync"}, set(),
+    ),
+    "shared_buffer_reset": (
+        "cdc_shared_reset_buffer/top.sv", ("bf u1(.i(r_q), .o(rb));", "bf u1(.i(x), .o(rb));"),
+        "bf u2(.i(x), .o(w));", "assign w = rb;", {"logic_before_sync"}, set(),
+    ),
     # #646: a VHDL clock edge without an edge function, and a test of data.
     "vhdl_event": (
         "vhdl_classic_edge/top.vhd", None, "if cb'event and cb = '1' then", "if cb = '1' then",

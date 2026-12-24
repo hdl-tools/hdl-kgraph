@@ -118,6 +118,12 @@ Everything here is name-level and evidence-scored — no elaboration:
   health. ``"complete"`` therefore means every collapse site was resolved per
   instance. Note "collapsed"/"degraded" is a *net*-level fault, distinct from
   the "ambiguous" multi-domain *process* skipped just below.
+
+  A module with a port that is a reset net in one instance and data in
+  another is expanded, too (#651, :func:`reset_data_formals`): merged, the
+  data would fall under the limit for reset nets and its crossings be hidden.
+  Where the expansion cannot separate the two, the net counts as data
+  (:attr:`AliasView.reset_data`).
 * **Reset tree.** RESETS edges grouped by alias-root: which nets reset which
   processes, async (1.0, from edge sensitivity) vs name-heuristic (0.4).
   Since #201 the reset aliasing is resolved exactly like the clock aliasing,
@@ -1520,6 +1526,10 @@ class AliasView:
     #: The formal ports that still merge a net some ``set_false_path`` object
     #: names with another instance's (:func:`still_merged`, #516).
     merged: frozenset[str] = frozenset()
+    #: The formal ports that still merge a reset net of one instance with data
+    #: of another (:func:`reset_data_formals`, #651): their module could not be
+    #: analysed per instance. No net of theirs counts as a reset net.
+    reset_data: frozenset[str] = frozenset()
 
     def find(self, node_id: str) -> str:
         return self.uf.find(node_id)
@@ -1862,6 +1872,155 @@ def still_merged(
     return frozenset(s.formal_id for found in sites.values() for s in found) & wanted
 
 
+def reset_data_formals(
+    bindings: Iterable[Binding],
+    copies: Iterable[tuple[str, str]],
+    resets: Iterable[str],
+    unbound: Callable[[list[str]], Iterable[Binding]] = lambda _formals: (),
+) -> tuple[list[str], list[Binding]]:
+    """The formal ports that are a reset net in one instance of their module and
+    data in another (#651), and the *unbound* bindings this rests on.
+
+    ``bf u (.o(rst_n))`` and ``bf v (.o(w))`` make ``w`` one net with
+    ``rst_n``, and a reset net takes a domain through one process at most, so
+    a crossing in ``w`` was hidden. A net is a reset in every instance of its
+    unit when one of *resets* (the RESETS targets) is on it, in the unit or in
+    a module below. A formal that is no such net is a reset in the instances
+    that bind it to one, or to a formal that may be one, and data in those that
+    bind it to another net, to a part or an expression (*bindings* with the
+    linked ones, :func:`with_links`) or to nothing: *unbound* gives a binding
+    for each of the last, and is only asked about formals that may be a reset.
+    *copies* are the whole-net assigns followed on clock paths (#198). Shared
+    by both builders."""
+    one = alias_uf(copies)
+    actuals: dict[str, set[str]] = defaultdict(set)
+    formals: dict[str, set[str]] = defaultdict(set)  # by the net bound there
+    parts: dict[str, set[str]] = defaultdict(set)  # the formals of one net
+    for _inst, formal, actual, _conf in bindings:
+        actuals[formal].add(one.find(actual))
+        formals[one.find(actual)].add(formal)
+        parts[one.find(formal)].add(formal)
+
+    def spread(start: Iterable[str], after: Callable[[str], Iterable[str]]) -> set[str]:
+        found = set(start)
+        todo = list(found)
+        while todo:
+            fresh = set(after(todo.pop())) - found
+            found |= fresh
+            todo.extend(fresh)
+        return found
+
+    def outward(net: str) -> Iterable[str]:
+        return (a for formal in parts.get(net, ()) for a in actuals[formal])
+
+    def inward(net: str) -> set[str]:
+        return {one.find(formal) for formal in formals.get(net, ())}
+
+    always = spread((one.find(net) for net in resets), outward)
+    # A net with two formals (joined by a copy) carries a reset from one on.
+    maybe = spread(
+        always, lambda n: inward(n) | set(outward(n) if len(parts.get(n, ())) > 1 else ())
+    )
+    opened = [
+        (inst, formal, one.find(actual), conf)
+        for inst, formal, actual, conf in unbound(
+            sorted(f for f in actuals if one.find(f) in maybe - always)
+        )
+    ]
+    for _inst, formal, actual, _conf in opened:
+        actuals[formal].add(actual)
+        formals[actual].add(formal)
+    data = {net for net in formals if net not in parts and net not in always}
+    data = spread(data, lambda n: inward(n) - always)
+    mixed = maybe & data
+    return sorted(f for f in actuals if len(actuals[f]) > 1 and one.find(f) in mixed), opened
+
+
+def unbound_formals(
+    bindings: Iterable[Binding], hierarchy: Callable[[], Hierarchy]
+) -> Callable[[list[str]], list[Binding]]:
+    """For :func:`reset_data_formals`: a binding to a net of its own for each
+    instance of its module that leaves a formal port open."""
+
+    def unbound(formals: list[str]) -> list[Binding]:
+        if not formals:
+            return []
+        h = hierarchy()
+        modules = h.declarers(formals)
+        users = h.instances_of(sorted({m for found in modules.values() for m in found}))
+        bound = {(inst, formal) for inst, formal, _actual, _conf in bindings}
+        return [
+            (inst, formal, f"{_LINK_MARK}{inst}{_LINK_MARK}{formal}", 1.0)
+            for formal in formals
+            for module in modules.get(formal, ())
+            for inst in users.get(module, ())
+            if (inst, formal) not in bound
+        ]
+
+    return unbound
+
+
+def limited_formals(
+    formals: list[str],
+    uf: _UnionFind,
+    clocked: Container[str],
+    drives: Iterable[tuple[str, str, float]],
+    reads: Iterable[tuple[str, str, float]],
+    links: Iterable[SelectBinding],
+) -> list[str]:
+    """Those of *formals* (:func:`reset_data_formals`) on a net whose domains
+    the rules for a reset net (:func:`_bridge_combinational`) can cut (#651):
+    one that logic drives, or that a register drives and logic reads. The
+    others need no analysis per instance: a reset input of the design, say,
+    under a second testbench. *clocked* are the processes with a clock, *links*
+    the ports connected to a part of a net or an expression."""
+    roots = {uf.find(formal) for formal in formals}
+    fed: set[str] = set()  # the unclocked processes that read a net
+    launched: set[str] = set()
+    logic_in: set[str] = set()
+    logic_out: set[str] = set()
+    for proc, net, _conf in reads:
+        if proc not in clocked:
+            fed.add(proc)
+            logic_out.add(uf.find(net))
+    for proc, net, _conf in drives:
+        if proc in clocked:
+            launched.add(uf.find(net))
+        elif proc in fed:
+            logic_in.add(uf.find(net))
+    for _inst, formal, actual, _conf, outward in links:
+        src, dst = (formal, actual) if outward else (actual, formal)
+        logic_out.add(uf.find(src))
+        logic_in.add(uf.find(dst))
+    roots &= logic_in | (launched & logic_out)
+    return [formal for formal in formals if uf.find(formal) in roots]
+
+
+def still_reset_data(
+    mixed: Container[str],
+    ctx: InstanceContexts,
+    bindings: list[Binding],
+    copies: Iterable[tuple[str, str]],
+    resets: Iterable[tuple[str, str]],
+) -> frozenset[str]:
+    """The formal ports, of those *mixed* (:func:`reset_data_formals`), that
+    still are a reset net and data in one: their module could not be analysed
+    per instance (:data:`MAX_CONTEXTS`), or one instance binds the port twice
+    (in two `` `ifdef `` branches). *copies* are those of *ctx*."""
+    actuals: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for inst, formal, actual, _conf in bindings:
+        if formal in mixed:
+            actuals[inst, formal].add(actual)
+    if not any(
+        len(nets) > 1 or ctx.owner.get(formal) is None or ctx.owner[formal] in ctx.real
+        for (_inst, formal), nets in actuals.items()
+    ):
+        return frozenset()
+    nets = (dst for src, net in resets for _s, dst, _p in ctx.expand(src, net))
+    left, _opened = reset_data_formals(ctx.bindings(bindings), copies, nets)
+    return frozenset(formal for formal in left if base_id(formal) in mixed)
+
+
 def sdc_expansion_roots(
     sdc: SdcPaths, hierarchy: Hierarchy, ctx: InstanceContexts | None
 ) -> list[str]:
@@ -2039,6 +2198,7 @@ def alias_view(
     expressions: Iterable[PortExpression] = (),
     clock_edges: Iterable[tuple[str, str]] | None = None,
     reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
+    resets: Iterable[tuple[str, str]] = (),
 ) -> AliasView:
     """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
 
@@ -2067,7 +2227,10 @@ def alias_view(
     instance where expressions or selects feed them (:func:`expression_collapses`).
     *reads* (the PROCESS READS and RESETS edges) is only called when a
     ``get_ports`` object of *sdc* is on a net a module merges with another
-    (:func:`port_merging_formals`, #583), as is *drives*.
+    (:func:`port_merging_formals`, #583), as is *drives*. *resets* (the clock
+    and RDC views) are the RESETS edges of whole nets: a module with a port
+    that is a reset net in one instance and data in another is analysed per
+    instance, too (:func:`reset_data_formals`, #651).
     """
     clocked = list(clocked)
     expressions = list(expressions)
@@ -2080,11 +2243,12 @@ def alias_view(
         copies,
         sdc,
         [] if clock_edges is None else expressions,
-        {dst for _src, dst in clock_edges or ()},
+        clock_edges,
         [] if clock_edges is None else selects,
-        [] if sdc is None else [*selects, *expression_operands(expressions)],
+        [*selects, *expression_operands(expressions)],
         drives,
         reads,
+        resets,
     )
     gate_sources(view, gates, drives)
     if selects:
@@ -2106,13 +2270,16 @@ def _resolve_aliases(
     copies: Iterable[Copy],
     sdc: SdcPaths | None = None,
     expressions: Sequence[PortExpression] = (),
-    clock_nets: Container[str] = (),
+    clock_edges: list[tuple[str, str]] | None = None,
     selects: Iterable[SelectBinding] = (),
     links: Sequence[SelectBinding] = (),
     drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
     reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
+    resets: Iterable[tuple[str, str]] = (),
 ) -> AliasView:
     clocked = list(clocked)
+    clock_nets = {dst for _src, dst in clock_edges or ()}
+    resets = list(resets)
     bindings = one_clock_per_port(bindings, clocked)
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
     cached: list[Hierarchy] = []
@@ -2135,7 +2302,7 @@ def _resolve_aliases(
         collapses = coexisting_collapses(collapses, bindings, h, taken)
         if collapses:
             ctx = instance_contexts(collapses, bindings, h)
-    every = with_links(bindings, links) if sdc is not None else bindings
+    every = with_links(bindings, links) if sdc is not None or resets else bindings
     merging = merging_formals(  # #516
         sdc,
         every,
@@ -2147,12 +2314,29 @@ def _resolve_aliases(
     shared = expression_collapses(
         expressions, selects, pairs, uf, {uf.find(d) for _s, d in clocked if d not in clock_nets}
     )
-    if shared or (sdc is not None and (sdc.objects or sdc.elements or sdc.chains or merging)):
+    mixed: list[str] = []
+    opened: list[Binding] = []
+    if resets:  # #651
+        mixed, opened = reset_data_formals(
+            every, taken, (net for _proc, net in resets), unbound_formals(every, hierarchy_once)
+        )
+    if mixed:
+        with_clock = {src for src, _dst in (clocked if clock_edges is None else clock_edges)}
+        mixed = limited_formals(mixed, uf, with_clock, drives(), reads(), links)
+    if (
+        shared
+        or mixed
+        or (sdc is not None and (sdc.objects or sdc.elements or sdc.chains or merging))
+    ):
         extra = sdc_expansion_roots(sdc, hierarchy_once(), ctx) if sdc is not None else []
         extra = sorted({*extra, *(m for modules in merging.values() for m in modules)})
-        if shared:
-            declarers = hierarchy_once().declarers(shared)
-            extra = sorted({*extra, *(m for f in shared for m in declarers.get(f, []))})
+        if apart := [*shared, *mixed]:
+            declarers = hierarchy_once().declarers(apart)
+            modules = {m for f in shared for m in declarers.get(f, [])}
+            for m in (m for f in mixed for m in declarers.get(f, [])):
+                if ctx is None or m not in ctx.paths or m in ctx.real:
+                    modules.add(m)
+            extra = sorted({*extra, *modules})
         split = element_splits(sdc) if sdc is not None else {}  # #349
         if split:
             # Each split instance's module is expanded, so the instance is
@@ -2168,6 +2352,7 @@ def _resolve_aliases(
             copy_conf=_copy_conf(uf, local, taken),
             target_roots={uf.find(dst) for _src, dst in clocked},
             merged=still_merged(merging, every, uf),
+            reset_data=frozenset(mixed),
         )
     harmful = {site.formal_id for sites in collapses.values() for site in sites}
     pairs = ctx.pairs(bindings)
@@ -2188,6 +2373,9 @@ def _resolve_aliases(
         _copy_conf(uf, local, taken),
         roots,
         merged=still_merged(merging, ctx.bindings(every) if merging else (), uf),
+        reset_data=still_reset_data(set(mixed), ctx, [*every, *opened], taken, resets)
+        if mixed
+        else frozenset(),
     )
 
 
@@ -2338,6 +2526,11 @@ def clock_view(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> Alias
             (u, v, d["confidence"])
             for u, v, d in _edges(g, EdgeKind.READS, EdgeKind.RESETS)
             if g.nodes[u]["kind"] is NodeKind.PROCESS
+        ],
+        resets=[
+            (u, v)
+            for u, v, d in _edges(g, EdgeKind.RESETS)
+            if g.nodes[u]["kind"] is NodeKind.PROCESS and not d["attrs"].get("part")
         ],
     )
 
@@ -10215,8 +10408,10 @@ def cdc_analysis(
     *resets* are the RESETS edges whose src is a process (#213), without those
     of a part of a net only (``part``, #622), whose other parts may be data: a reset net,
     like a net of the clock network (:func:`clock_network`), takes a domain
-    through one combinational process at most, as before, and hands none on
-    (:func:`_bridge_combinational`). The gates of *view* (:attr:`AliasView.gates`)
+    through one combinational process at most, as before, and hands none on to
+    another reset net (:func:`_bridge_combinational`). A net that is still
+    merged with data of another instance (:attr:`AliasView.reset_data`, #651)
+    is no reset net. The gates of *view* (:attr:`AliasView.gates`)
     tell the clock network's clock terms from gate enables and selects (#227).
     The crossings that cap still hides — found when the bridge is rerun with
     the clock-network cap lifted, resets still capped — are kept in
@@ -10238,7 +10433,9 @@ def cdc_analysis(
         elif held[0] != root:
             proc_domain[proc] = ("", 0.0)  # multi-clock process: ambiguous
     # Reset nets: the alias roots of RESETS targets (#213).
+    # Not one still merged with data of another instance (#651).
     reset_nets = {find(net) for _proc, net, _conf in view.expand_edges(resets)}
+    reset_nets -= {find(formal) for formal in view.reset_data}
     # Nets tied by SDC case analysis: the alias roots of every copy (#222).
     static_values = (
         {n: static_nets[n] for n in sorted(static_nets)}

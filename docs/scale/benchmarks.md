@@ -3999,6 +3999,11 @@ Per task, median of 4 repetitions:
   in the four runs. So the rows that #213 saves here all come from the limit on what a reset
   net takes in, which stays.
 
+  **A module on a reset and on data (#651).** Every row, count, domain and RDC entry is the same
+  in the four runs. Of the 15 or 16 ports that are a reset in one instance and data in another,
+  nearly all are in modules analysed per instance already, for their clocks. The clock-domains
+  summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
+
   **Classic VHDL clock edges (#646).** The SoC has no VHDL: every row, count, domain and RDC
   entry is the same.
 

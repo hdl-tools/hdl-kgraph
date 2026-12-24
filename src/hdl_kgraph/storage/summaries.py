@@ -1241,6 +1241,9 @@ class SharedViews:
                 self.sdc_paths(inactive),
                 self.expressions,
                 reads=lambda: _net_reads(conn),
+                resets=[
+                    (src, dst) for src, dst, _c in _process_edges(conn, EdgeKind.RESETS, whole=True)
+                ],
             )
         return self._clock_views[key]
 

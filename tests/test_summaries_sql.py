@@ -311,6 +311,9 @@ _FIXTURE_SETS = [
     ["vhdl_classic_edge/top.vhd"],
     ["cdc_reset_data/top.sv"],
     ["cdc_reset_data/top.vhd"],
+    # #651: one buffer module on a reset and on data.
+    ["cdc_shared_reset_buffer/top.sv"],
+    ["cdc_shared_reset_buffer/top.vhd"],
     # #579: connections of `ifdef branches that stand for each other.
     ["positional_branches/top.sv"],
     ["positional_branches/commas.sv"],
