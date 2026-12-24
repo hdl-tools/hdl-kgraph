@@ -353,6 +353,12 @@ MACRO_READING = "per-branch"
 #: Absent from databases an earlier ``update`` may have resolved in another.
 HEADER_SCOPE_META = "header_scope"
 
+#: ``meta`` key: how a reference to an undeclared net is rated: as ambiguous,
+#: by ``build`` and ``update`` (#496). Absent from databases an earlier
+#: ``update`` may have rated higher.
+UNDECLARED_NETS_META = "undeclared_nets"
+UNDECLARED_NETS = "ambiguous"
+
 #: ``meta`` key: how the stored clock summary judges a crossing. Absent from
 #: databases built before the unpacked dimensions of a net counted for its width
 #: (#509). The graph is right as it is, so ``update`` recomputes the summaries of
@@ -1874,6 +1880,8 @@ def _execute(
     store.set_meta(MACRO_READING_META, MACRO_READING)
     # And #497's modules of a shared header.
     store.set_meta(HEADER_SCOPE_META, "last")
+    # And #496's undeclared nets.
+    store.set_meta(UNDECLARED_NETS_META, UNDECLARED_NETS)
     # And #509's widths: the summaries are of this run, or of one like it (#454).
     store.set_meta(CDC_READING_META, CDC_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
@@ -2144,6 +2152,10 @@ def run_update(
     if HEADER_SCOPE_META not in meta:
         for path in store.load_units_sharing_declarations():
             unknown.setdefault(path, "shared header's module not recorded")
+    # And the undeclared nets one before #496 rated as declared.
+    if meta.get(UNDECLARED_NETS_META) != UNDECLARED_NETS:
+        for path in store.load_units_overrating_undeclared_nets():
+            unknown.setdefault(path, "confidence of an undeclared net too high")
     if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started

@@ -40,6 +40,9 @@ names are resolved in one of those modules: the last in compile order, by
 `build` and by `update` (#497). A database from before may hold another choice,
 which can hide a crossing, so the next `update` parses the files that share
 such a header again, once, and reports `shared header's module not recorded`.
+Likewise, an `update` could rate a reference to an undeclared net at 0.8 instead
+of 0.6 (#496); the next one parses the files with such a reference again, once:
+`confidence of an undeclared net too high`.
 
 `update` also records the macros each file tests (`` `ifdef ``, `` `ifndef ``,
 `` `elsif ``; every name of an [expression](build-inputs.md#conditions-a-name-or-an-expression))

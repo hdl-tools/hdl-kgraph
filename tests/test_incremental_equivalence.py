@@ -31,6 +31,7 @@ from hdl_kgraph.pipeline import (
     HEADER_SCOPE_META,
     MACRO_READING_META,
     PORT_DECLS_META,
+    UNDECLARED_NETS_META,
     default_db_path,
     run_build,
     run_update,
@@ -10818,3 +10819,107 @@ def test_update_of_an_older_database_without_a_shared_header_reparses_nothing(
     (tmp_path / "ff.sv").write_text((tmp_path / "ff.sv").read_text() + "// c\n")
     assert _update_report(tmp_path).reparsed == {"ff.sv": "changed"}
     assert HEADER_SCOPE_META in store.load_meta()
+
+
+# -- #496: how an update rates a reference to an undeclared net ------------------
+# The net is a stub that the module of the instance declares. When only the
+# instantiated module's file changes, the stub is in the graph already.
+
+
+def _un_project(root: Path, fixtures_dir: Path, files: dict[str, str]) -> None:
+    """*files*: name in the project -> fixture."""
+    for name, fixture in files.items():
+        shutil.copy(fixtures_dir / "update_undeclared_net" / fixture, root / name)
+
+
+def _un_rates(root: Path) -> list[tuple[str, str, float]]:
+    """``(kind, net, confidence)`` of the references to undeclared nets."""
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        return sorted(
+            conn.execute(
+                "SELECT kind, substr(dst, 19), confidence FROM edges "
+                "WHERE dst LIKE 'unresolved:signal:%' AND kind != 'declares'"
+            )
+        )
+
+
+def _un_crossings(root: Path) -> list[tuple[str, float]]:
+    clocks = json.loads(SqliteStore(default_db_path(root)).load_summary("clock_domains") or "{}")
+    return [(row["reader_id"], row["confidence"]) for row in clocks["cdc_suspects"]]
+
+
+_UN_RATED = {
+    "top": [("reads", "top.n", 0.6)],
+    "top_out": [("drives", "top.n", 0.6)],
+    "top_wild": [("reads", "top.a", 0.6)],
+    "top_two": [("reads", "top.n", 0.6)] * 2,
+    "two_flops": [("drives", "top.n", 0.6), ("reads", "top.n", 0.6)],
+    "process": [("clocked_by", "top.ck", 0.6), ("reads", "top.n", 0.6)],
+    "decl": [],
+}
+
+
+@pytest.mark.parametrize("top", list(_UN_RATED))
+def test_incremental_matches_full_when_an_undeclared_net_is_rated_again(
+    tmp_path: Path, fixtures_dir: Path, top: str
+) -> None:
+    """#496: after a comment in the module of the instance, a second one, and
+    one in each other file, the references stay ambiguous. (`decl`: control.)"""
+    files = {"flop.sv": "flop.sv", "leaf.sv": "leaf.sv", "leaf_b.sv": "leaf_b.sv"}
+    _un_project(tmp_path, fixtures_dir, files | {"a_pkg.sv": "pkg.sv", "top.sv": f"{top}.sv"})
+    run_build(tmp_path)
+    assert _un_rates(tmp_path) == _UN_RATED[top]
+    for name in ("leaf.sv", "leaf.sv", "flop.sv", "leaf_b.sv", "a_pkg.sv", "top.sv"):
+        path = tmp_path / name
+        path.write_text(path.read_text() + "// c\n")
+        report = _update_report(tmp_path)
+        _assert_took_incremental_link(report)
+        assert (_un_rates(tmp_path), name) == (_UN_RATED[top], name)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_incremental_lists_the_crossing_on_an_undeclared_net_as_ambiguous(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#496: it was listed at 0.8 after a comment in `ff.sv`."""
+    _un_project(tmp_path, fixtures_dir, {"ff.sv": "flop.sv", "top.sv": "two_flops.sv"})
+    run_build(tmp_path)
+    before = _un_crossings(tmp_path)
+    assert [confidence for _, confidence in before] == [0.6]
+    for _ in range(2):
+        (tmp_path / "ff.sv").write_text((tmp_path / "ff.sv").read_text() + "// c\n")
+        _assert_took_incremental_link(_update_report(tmp_path))
+        assert _un_crossings(tmp_path) == before
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path)
+
+
+def test_update_rates_the_undeclared_nets_of_an_older_database_again(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#496: an update before may have stored 0.8. The next one, with no change,
+    parses the files with such a reference again, once."""
+    _un_project(
+        tmp_path,
+        fixtures_dir,
+        {"ff.sv": "flop.sv", "leaf.sv": "leaf.sv", "top.sv": "two_flops.sv"},
+    )
+    run_build(tmp_path)
+    built = _tables(tmp_path)
+    db = default_db_path(tmp_path)
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("DELETE FROM meta WHERE key = ?", (UNDECLARED_NETS_META,))
+    assert _update_report(tmp_path).up_to_date  # nothing is rated too high
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "UPDATE edges SET confidence = 0.8 "
+            "WHERE dst LIKE 'unresolved:signal:%' AND kind != 'declares'"
+        )
+    report = _update_report(tmp_path)
+    assert report.reparsed == {"top.sv": "confidence of an undeclared net too high"}
+    assert report.full_rebuild_reason is None
+    assert _tables(tmp_path) == built
+    assert _update_report(tmp_path).up_to_date
