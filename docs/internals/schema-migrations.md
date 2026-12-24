@@ -1394,6 +1394,127 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Reset registers read as data need no bump (#641)
+
+#641 changes what the CDC view computes from the RESETS edges: no node, edge, attr, table or
+metadata key changes. `update` rebuilds a database another version of the tool wrote (#526),
+and its stored summaries with it.
+
+### Classic VHDL clock edges need no bump (#646)
+
+#646 adds CLOCKED_BY edges for `clk'event` and `wait until` in VHDL processes, in the shape of
+those for `rising_edge` (`edge` is `null` where no level is tested), and the PROCESS attr
+`unclear_clock` of #631. `update` rebuilds a database another version of the tool wrote (#526).
+
+### Gates of another clock need no bump (#625)
+
+#625 changes how the CDC view judges one element of a register that also enables a clock gate:
+no node, edge, attr, table or metadata key changes. `update` rebuilds a database another version
+of the tool wrote (#526), and its stored summaries with it.
+
+### The clock of a flop with an asynchronous control needs no bump (#631)
+
+#631 tells the clock among several edges by what the body reads: such a process gets one
+CLOCKED_BY edge at 1.0 and RESETS edges with `evidence: "body_read"`, where it had a CLOCKED_BY
+edge at 0.4 for each. A PROCESS whose clock is still not clear has the new attr `unclear_clock`,
+the list of its edge terms, from which the build makes its warning. No table, column or metadata
+key changes; `update` rebuilds a database another version of the tool wrote (#526).
+
+### VHDL library words need no bump (#624)
+
+#624 records a reference to a word of a standard library (`error`, `read(...)`) in the file IR,
+with the attr `library_name`; the link makes an edge of it, without that attr, only where the
+unit, its entity or a package they use declares a net of the name. A selected assignment, one to
+an aggregate and a conditional one in a process get their DRIVES edges, and an edge function
+written with its library no longer makes a net called `ieee`. No table, column or metadata key
+changes; `update` rebuilds a database another version of the tool wrote (#526).
+
+### Registers that hold need no bump (#621)
+
+#621 gives a clocked PROCESS the attr `holds`, only where there are any: `[register, source]`
+pairs, where the source (the register itself, or a net of the unit it feeds) only brings the
+register's own bits back to their places. No table, column or metadata key changes; `update`
+rebuilds a database another version of the tool wrote (#526).
+
+### Indexes of a target need no bump (#623)
+
+#623 adds READS edges, and index names in the `assigns` and `expr_facts` attrs, for the
+run-time index of an `assign` target or gate output (`w[i]`) and in front of a member
+(`sa[i].a`). No new attr, table, column or metadata key; `update` rebuilds a database another
+version of the tool wrote (#526).
+
+### Reset bits need no bump (#622)
+
+A process with `negedge r_q[0]` gets a RESETS edge at 1.0 to `r_q`, where it had a CLOCKED_BY
+edge at 0.4, and its clock is certain. The edge has one more attr, `part` (`true`, only on a
+reset that is a part of its net). A `select: "static"` connection to a reset port is judged in
+the summaries; its edge is unchanged. No new table, column or metadata key; `update` rebuilds a
+database another version of the tool wrote (#526).
+
+### Members read as method calls need no bump (#620)
+
+#620 adds READS edges, and names in the `assigns`, `cond_reads` and `expr_facts` attrs, for
+nets a process reads as `(s.a)` or through a method (`v.or()`). No new attr, table, column or
+metadata key; `update` rebuilds a database another version of the tool wrote (#526).
+
+### User-defined primitives need no bump (#629)
+
+The node kind `PRIMITIVE` was in the schema, but nothing wrote it. #629 does, with
+two attrs: `ports`, `[{"name", "direction"}, ...]`, the output first, and
+`behaviour`: `kind` (`combinational`, `flop`, `latch` or `unknown`), `op` (`copy`,
+`invert` or `logic`), and the places of the inputs, from 1, in `data`, `clock`
+(`[place, edge]`) and `resets` (`[[place, edge], ...]`). The ports are an attr and
+not PORT nodes, because a PORT is one net for all instances, and an instance of a
+primitive has a clock and data of its own.
+
+The INSTANCE of a primitive has an INSTANTIATES edge to it and no CONNECTS edges.
+Beside it stands a PROCESS of the same path with `style: "primitive"`, `primitive`
+and `instance`, and the attrs and edges of the same code by hand. It is on the graph
+only, not in the stored parse results. No table, column or metadata key changes;
+`update` rebuilds a database another version of the tool wrote (#526).
+
+### The branches of ports and connections need no bump (#579)
+
+#579 binds a positional connection of a skipped `` `ifdef `` branch to its port in
+the compile that reads the branch. New attrs, absent where there is no
+conditional:
+
+- PARAMETER `branches`: `[[tests, place], ...]`, one entry per declaration, `tests`
+  a list of `[condition, holds, default]`. `place` is the `index`, or `[index, n]`
+  for a copy that has no node, the n-th in front of that index.
+- `port_branches` of a design unit: `[[index, branches], ...]`, the same for its
+  ports. The PORT nodes stay those of a build of the selected branch.
+- The third element of a positional entry in INSTANCE `param_overrides` is `tests`,
+  no longer `true`. An override that a compile without defines reads may have it too.
+- CONNECTS refs of a skipped branch have `branches` (`tests`) and, on the first of
+  each branch, `compile`: the list as that compile has it, by `position`, `null` for a
+  blank. They are not on the edges.
+
+`update` rebuilds a database another version of the tool wrote (#526), so there is no
+new value of `positional_bindings`.
+
+### Attributes in connection lists need no bump (#577)
+
+#577 leaves attributes out of `expr_text` and `expr_facts` of the CONNECTS refs.
+The keys and their meaning are the same, and `update` rebuilds a database another
+version of the tool wrote (#526).
+
+### Instances that read as primitives need no bump (#569)
+
+#569 gives an instance whose first positional connection is a bit select its
+INSTANCE node and refs, of the existing kinds, and takes its names out of
+`unseen_reads`. No attr, table, column or metadata key changes; `update` rebuilds
+a database another version of the tool wrote (#526).
+
+### `undefineall needs no bump (#538)
+
+#538 adds the op `undefineall` to `macro_events`, with an empty `name` and no
+`macro`. It is one event and not an `undef` per name, as the names depend on the
+files before: `update` replays it on the table those files give now. Behind it a
+unit depends on no earlier macro (`macro_deps`), except that a macro of the
+command line is recorded as tested. No table, column or metadata key changes;
+`update` rebuilds a database another version of the tool wrote (#526).
+
 ### Inverters in the assignment facts need no bump (#606)
 
 #606 gives the `assigns` facts of a PROCESS and the `expr_facts` of a CONNECTS

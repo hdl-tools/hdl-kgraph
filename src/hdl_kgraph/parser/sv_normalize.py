@@ -16,9 +16,32 @@ The rewrite is semantically identical and only ever inserts ``(`` / ``)``
 *within* a line, never adding or removing newlines. That keeps the
 preprocessor's line map (which is line-level only) valid: every output line
 still maps to the same original source line.
+
+The grammar also has no attribute without a connection behind it, as in
+``cap u (clk, (* keep *), q);`` (IEEE 1800 §23.3.2.1: an ordered port connection
+is ``{ attribute_instance } [ expression ]``). :func:`blank_open_attributes`
+writes blanks for one, so the list parses like ``cap u (clk, , q);`` (#577).
 """
 
 from __future__ import annotations
+
+import re
+from collections.abc import Callable, Sequence
+
+_BLANKS = r"(?:\s|//[^\n]*(?:\n|\Z)|/\*(?:(?!\*/).)*\*/)*"
+_STRING = r'"(?:\\.|[^"\\])*"'
+#: ``(* ... *)``, but not the ``(*)`` of an event control.
+_ATTRIBUTE = rf"\(\*(?!\s*\))(?:{_STRING}|(?!\*\)).)*\*\)"
+_ATTRIBUTE_RE = re.compile(_ATTRIBUTE, re.DOTALL)
+#: Matches in every text that has an attribute with nothing behind it.
+_OPEN_ATTRIBUTE_HINT_RE = re.compile(rf"\*\){_BLANKS}[,)]", re.DOTALL)
+#: One token as :func:`blank_open_attributes` needs them: blanks and comments, the
+#: attributes, or anything else; a string and an escaped name are one token.
+_TOKEN_RE = re.compile(
+    rf"(?P<blank>\s+|//[^\n]*|/\*.*?(?:\*/|\Z))|(?P<attribute>{_ATTRIBUTE})"
+    rf"|{_STRING}|\\\S+|[\w$]+|.",
+    re.DOTALL,
+)
 
 _IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
 
@@ -43,6 +66,205 @@ def original_column(original: str, before: str) -> int:
         if original[column : column + 1] == char:
             column += 1
     return column
+
+
+def without_attributes(text: str) -> str:
+    """*text* with blanks for its attributes; every line keeps its length."""
+    return _ATTRIBUTE_RE.sub(_blanked, text)
+
+
+def _blanked(match: re.Match[str]) -> str:
+    return re.sub(r"[^\n]", " ", match[0])
+
+
+def blank_open_attributes(text: str) -> str:
+    """*text* with blanks for each attribute that stands alone in a list, between
+    a ``(`` or ``,`` and a ``,`` or ``)`` (#577). Only a connection may be left
+    out behind one. Lines and columns are unchanged."""
+    if _OPEN_ATTRIBUTE_HINT_RE.search(text) is None:
+        return text
+    out: list[str] = []
+    kept = 0  # *text* is copied up to here
+    held: list[re.Match[str]] = []  # the attributes since *opened* was set
+    opened = False  # the last token is a `(` or `,`
+    for token in _TOKEN_RE.finditer(text):
+        if token["blank"]:
+            continue
+        if token["attribute"]:
+            if opened:
+                held.append(token)
+            continue
+        if token[0] in (",", ")"):
+            for attribute in held:
+                out += (text[kept : attribute.start()], _blanked(attribute))
+                kept = attribute.end()
+        held = []
+        opened = token[0] in ("(", ",")
+    return "".join(out) + text[kept:]
+
+
+#: Goes between the connections of two `` `ifdef `` branches that share the comma
+#: behind the `` `endif `` (:func:`separate_branches`). The form feed, a blank of
+#: the grammar, tells it from a comma of the source.
+BRANCH_COMMA = ",\f"
+#: What a statement that has no connection list starts with, among those whose
+#: second word stands before a parenthesis.
+_NO_TARGETS = frozenset(
+    # fmt: off
+    {
+        "module",
+        "macromodule",
+        "interface",
+        "program",
+        "primitive",
+        "package",
+        "class",
+        "checker",
+        "function",
+        "task",
+        "property",
+        "sequence",
+        "covergroup",
+        "clocking",
+        "modport",
+        "import",
+        "export",
+        "extern",
+        "pure",
+        "virtual",
+        "static",
+        "protected",
+        "local",
+        "const",
+        "typedef",
+        "assign",
+        "deassign",
+        "force",
+        "release",
+        "alias",
+        "input",
+        "output",
+        "inout",
+        "parameter",
+        "localparam",
+        "specparam",
+        "genvar",
+        "initial",
+        "final",
+        "always",
+        "always_comb",
+        "always_ff",
+        "always_latch",
+        "foreach",
+        "while",
+        "repeat",
+        "wait",
+        "return",
+        "case",
+        "casez",
+        "casex",
+        "assert",
+        "assume",
+        "cover",
+        "expect",
+        "restrict",
+        "bind",
+        "defparam",
+        "let",
+        "constraint",
+    }
+    # fmt: on
+)
+_WORD_RE = re.compile(r"\\\S+|[\w$]+")
+
+
+def separate_branches(
+    text: str, exclusive: Callable[[tuple[int, int], tuple[int, int]], bool]
+) -> str:
+    """*text* with :data:`BRANCH_COMMA` between two connections of an instance (or
+    two parameter overrides) that no compile reads together (#579)::
+
+        cap u (clk,
+        `ifdef X
+          a_q
+        `else
+          b_q
+        `endif
+          , q);
+
+    *exclusive* tells that of two places, each a line and a column from 0."""
+    out: list[str] = []
+    kept = 0
+    line, line_start = 0, 0
+    begun: list[str] = []  # the tokens of the statement outside of any bracket
+    stack: list[str] = []
+    last: tuple[str, int, tuple[int, int]] | None = None  # token, its end, its place
+    for token in _TOKEN_RE.finditer(text):
+        word, place = token[0], (line, token.start() - line_start)
+        breaks = word.count("\n")
+        if breaks:
+            line += breaks
+            line_start = token.start() + word.rindex("\n") + 1
+        if token["blank"]:
+            continue
+        if (
+            last is not None
+            and stack == ["("]
+            and _lists_connections(begun)
+            and _ends_operand(last[0])
+            and _starts_operand(text, token, last[0])
+            and exclusive(last[2], place)
+        ):
+            out += (text[kept : last[1]], BRANCH_COMMA)
+            kept = last[1]
+            last = None
+        if token["attribute"]:
+            continue
+        last = word, token.end(), place
+        if word in ("(", "[", "{"):
+            if not stack:
+                begun.append(word)
+            stack.append(word)
+        elif word in (")", "]", "}"):
+            if stack:
+                stack.pop()
+            if not stack and begun in (["if", "("], ["for", "("]):
+                begun = []  # `if (G) cap u (...);`
+        elif not stack:
+            if (
+                word in (";", "begin", "generate", "else")
+                or word.startswith("end")
+                or begun == [":"]
+            ):
+                begun = []
+            elif word == ":":  # also `0: cap u (...);`
+                begun = [] if begun else [":"]
+            else:
+                begun.append(word)
+    return "".join(out) + text[kept:]
+
+
+def _lists_connections(begun: Sequence[str]) -> bool:
+    """Whether the bracket open behind the tokens *begun* of a statement holds
+    the connections of an instance, or its parameter overrides."""
+    words = [w for w in begun if _WORD_RE.fullmatch(w)]
+    if not words or begun[0] in _NO_TARGETS or begun[0] != words[0] or {"=", "."} & {*begun}:
+        return False
+    return begun[-2] == "#" or (len(words) > 1 and begun[-1] == "(")
+
+
+def _ends_operand(token: str) -> bool:
+    return token in (")", "]", "}") or token[0] == '"' or _WORD_RE.fullmatch(token) is not None
+
+
+def _starts_operand(text: str, token: re.Match[str], last: str) -> bool:
+    if token["attribute"]:
+        return True
+    if token[0] == ".":  # `.port(net)` behind another one, not a member
+        return last == ")"
+    if token[0] in "~!":
+        return text[token.end() : token.end() + 1] not in ("^", "&", "|", "=")
+    return token[0] in ("(", "{", "'") or token[0][0] == '"' or bool(_WORD_RE.fullmatch(token[0]))
 
 
 def normalize_sv_source(text: str) -> str:

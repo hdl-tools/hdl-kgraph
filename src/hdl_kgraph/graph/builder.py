@@ -17,7 +17,7 @@ Resolution and confidence (see :mod:`hdl_kgraph.schema`):
 * CONNECTS/PARAMETERIZES resolve against the target's PORT/PARAMETER children
   (positional bindings via declaration-order ``attrs["index"]``, those of a
   skipped `` `ifdef `` branch apart from the others:
-  :func:`match_positional`) at the instantiation confidence; bindings that
+  :func:`bind_positional`) at the instantiation confidence; bindings that
   match no declared child of a resolved target fall back to an edge to the
   target itself at <= 0.6 so the mismatch stays visible.
 
@@ -82,8 +82,8 @@ from __future__ import annotations
 import os
 import re
 from collections import defaultdict
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from itertools import product, repeat
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
@@ -132,7 +132,8 @@ from hdl_kgraph.names import (
     vhdl_identifiers,
     vhdl_name,
 )
-from hdl_kgraph.parser.base import FileIR, UnresolvedRef, match_positional, within_root
+from hdl_kgraph.parser.base import FileIR, UnresolvedRef, within_root
+from hdl_kgraph.parser.positional import bind_positional, declared_copies, is_skipped, read_branches
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_RESOLVED,
@@ -145,7 +146,8 @@ from hdl_kgraph.schema import (
 )
 
 # Node kinds an INSTANTIATES target name may resolve to, per language family.
-_SV_INSTANTIABLE = (NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM, NodeKind.PRIMITIVE)
+_SV_CONNECTABLE = (NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM)
+_SV_INSTANTIABLE = (*_SV_CONNECTABLE, NodeKind.PRIMITIVE)
 _VHDL_INSTANTIABLE = (NodeKind.ENTITY,)
 
 # (same-language kinds, cross-language fallback kinds) per edge kind, from
@@ -154,8 +156,9 @@ _VHDL_INSTANTIABLE = (NodeKind.ENTITY,)
 # fallback.
 _REF_TARGET_KINDS: dict[EdgeKind, tuple[tuple[NodeKind, ...], tuple[NodeKind, ...]]] = {
     EdgeKind.INSTANTIATES: (_SV_INSTANTIABLE, _VHDL_INSTANTIABLE),
-    EdgeKind.CONNECTS: (_SV_INSTANTIABLE, _VHDL_INSTANTIABLE),
-    EdgeKind.PARAMETERIZES: (_SV_INSTANTIABLE, _VHDL_INSTANTIABLE),
+    # An instance of a primitive has a PROCESS in place of these (#629).
+    EdgeKind.CONNECTS: (_SV_CONNECTABLE, _VHDL_INSTANTIABLE),
+    EdgeKind.PARAMETERIZES: (_SV_CONNECTABLE, _VHDL_INSTANTIABLE),
     EdgeKind.IMPORTS: ((NodeKind.PACKAGE,), ()),
     EdgeKind.EXTENDS: ((NodeKind.CLASS,), ()),
     EdgeKind.IMPLEMENTS: ((NodeKind.ENTITY,), ()),
@@ -979,6 +982,8 @@ class _Linker:
         self._last_match: tuple[UnresolvedRef, str, dict[int, str | None]] | None = None
         # One record per pass-2 ref, keyed by owning unit, for the ref_index.
         self.ref_records: list[RefRecord] = []
+        #: VHDL unit -> ``(package, library, symbol)`` of its ``use`` clauses.
+        self._used_packages: defaultdict[str, list[tuple[str, str | None, str]]] = defaultdict(list)
 
         seen_local: set[tuple[str, str, EdgeKind]] = set()
         for ir in file_irs:
@@ -1052,6 +1057,14 @@ class _Linker:
         deferred: list[UnresolvedRef] = []
         for ir in file_irs:
             for ref in ir.unresolved_refs:
+                if ref.edge_kind is EdgeKind.USES_PACKAGE:
+                    self._used_packages[ref.src_id].append(
+                        (
+                            ref.target_name,
+                            ref.attrs.get("library"),
+                            str(ref.attrs.get("symbol") or ""),
+                        )
+                    )
                 self.ref_records.append(
                     RefRecord(
                         file=ir.path,
@@ -1404,9 +1417,36 @@ class _Linker:
             if assertables:
                 self._emit(ref, assertables[0].id, CONFIDENCE_RESOLVED)
                 return
+        if ref.attrs.get("library_name"):
+            if not self._declares_net(unit_id, ref.target_name):
+                return
+            ref = replace(ref, attrs={k: v for k, v in ref.attrs.items() if k != "library_name"})
         targets, confidence = self._scoped_signal_target(unit_id, ref.target_name)
         for target in targets:
             self._emit(ref, target, confidence)
+
+    def _declares_net(self, unit_id: str, name: str) -> bool:
+        """Whether the VHDL unit *unit_id* sees a declared net called *name*,
+        which is a word of a standard library as well (#624): one of its own,
+        of its entity, or of a package either uses."""
+        matches = self._scope_index_for(unit_id).get(name)
+        if matches:
+            return any(n.kind in _SIGNAL_KINDS for n in matches)
+        units = [unit_id]
+        unit = self.node_obj[unit_id]
+        if unit.kind is NodeKind.ARCHITECTURE:
+            entities = self.definitions.get((NodeKind.ENTITY, str(unit.attrs.get("of_entity"))), ())
+            units += self._filter_library(list(entities), unit.attrs.get("library"), unit_id)
+        return any(
+            child.kind is NodeKind.SIGNAL and child.name == name
+            for used in units
+            for package, library, symbol in self._used_packages.get(used, ())
+            if symbol in ("all", name)
+            for found in self._filter_library(
+                list(self.definitions.get((NodeKind.VHDL_PACKAGE, package), ())), library, used
+            )
+            for child in self.children.get(found, [])
+        )
 
     # -- cocotb (M8): resolve against the heuristically-chosen DUT module ---------
 
@@ -2374,19 +2414,21 @@ class _Linker:
         if not raw:
             return {}
         entries = [e for e in raw if isinstance(e, list) and len(e) in (2, 3)]
-        inst_cond = self._is_conditional(inst_id)
-        # A third element marks an override of a skipped branch (#487).
-        positional = [(len(e) == 3 and not inst_cond, str(e[1])) for e in entries if e[0] is None]
+        # The third element: the `ifdef branches of a positional one (#487, #579).
+        branches = [read_branches(e[2]) if len(e) == 3 else () for e in entries]
+        positional = [
+            (here, str(e[1])) for here, e in zip(branches, entries, strict=True) if e[0] is None
+        ]
         params = [
             p
             for p in target_params
             if isinstance(p.attrs.get("index"), int) and not p.attrs.get("is_localparam")
         ]
         params.sort(key=lambda p: int(p.attrs["index"]))
-        matches = iter(match_positional(positional, self._conditional_children(params)))
+        matches = iter(bind_positional(positional, declared_copies([p.attrs for p in params])))
         out: dict[str, int | None] = {}
         skipped: dict[str, int | None] = {}
-        for entry in entries:
+        for here, entry in zip(branches, entries, strict=True):
             name = entry[0]
             if name is None:
                 at = next(matches)
@@ -2394,24 +2436,9 @@ class _Linker:
             if name is not None:
                 key = vhdl_name(str(name)) if vhdl else str(name)
                 # Branches may each declare the parameter: the selected one counts.
-                into = skipped if len(entry) == 3 and not inst_cond else out
+                into = skipped if is_skipped(here) else out
                 into[key] = eval_const_int(str(entry[1]), caller_env, ci=vhdl)
         return {**skipped, **out}
-
-    def _is_conditional(self, node_id: str | None) -> bool:
-        """Whether a compile without defines skips the declaration *node_id*."""
-        node = self.node_obj.get(node_id) if node_id is not None else None
-        return node is not None and bool(node.attrs.get("conditional"))
-
-    def _conditional_children(self, kids: Sequence[Node]) -> list[bool]:
-        """Which of *kids*, ports or parameters of one design unit, are of a
-        skipped branch inside it. None when the whole unit is in one: its
-        ports are then conditional alike, and nothing tells them apart."""
-        if not any(k.attrs.get("conditional") for k in kids):
-            return [False] * len(kids)
-        if self._is_conditional(self._enclosing_unit_id(kids[0].id)):
-            return [False] * len(kids)
-        return [bool(k.attrs.get("conditional")) for k in kids]
 
     def _unit_param_env(
         self,
@@ -4168,22 +4195,24 @@ class _Linker:
 
     def _positional_child(self, ref: UnresolvedRef, target: str, kids: list[Node]) -> str | None:
         """The one of *kids*, the ports or parameters of *target* in order, that
-        the positional *ref* binds to (:func:`match_positional`, #487)."""
+        the positional *ref* binds to (:func:`bind_positional`, #487)."""
         refs = self._positional[id(ref)]
         last = self._last_match
         if last is None or last[0] is not refs[0] or last[1] != target:
-            inst_cond = self._is_conditional(ref.src_id)
             text = "expr_text" if ref.edge_kind is EdgeKind.CONNECTS else "value_text"
-            matches = match_positional(
-                [
-                    (
-                        r.confidence < CONFIDENCE_RESOLVED and not inst_cond,
-                        str(r.attrs.get(text) or ""),
-                    )
-                    for r in refs
-                ],
-                self._conditional_children(kids),
-            )
+            connections = [
+                (read_branches(r.attrs.get("branches")), str(r.attrs.get(text) or "")) for r in refs
+            ]
+            compiles = {
+                here: r.attrs["compile"]
+                for (here, _text), r in zip(connections, refs, strict=True)
+                if "compile" in r.attrs
+            }
+            declared: list[dict[str, Any]] = [k.attrs for k in kids]
+            if ref.edge_kind is EdgeKind.CONNECTS:
+                held = dict(self.node_obj[target].attrs.get("port_branches") or ())
+                declared = [{**a, "branches": held.get(a.get("index"))} for a in declared]
+            matches = bind_positional(connections, declared_copies(declared), compiles)
             by_ref = {
                 id(r): kids[at].id if at is not None else None
                 for r, at in zip(refs, matches, strict=True)
@@ -4199,7 +4228,12 @@ class _Linker:
         port_name: str | None = None,
         extra: dict[str, Any] | None = None,
     ) -> None:
-        attrs: dict[str, object] = {k: v for k, v in ref.attrs.items() if v is not None}
+        attrs: dict[str, object] = {
+            k: v
+            for k, v in ref.attrs.items()
+            # These only tell what a positional ref binds to (#579).
+            if v is not None and k not in ("branches", "compile")
+        }
         if extra:
             attrs.update(extra)
         if port_name is not None:

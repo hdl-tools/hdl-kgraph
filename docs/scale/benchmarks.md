@@ -4006,6 +4006,63 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **Reset registers read as data (#641).** Every row, count, domain and RDC entry is the same
+  in the four runs. So the rows that #213 saves here all come from the limit on what a reset
+  net takes in, which stays.
+
+  **Classic VHDL clock edges (#646).** The SoC has no VHDL: every row, count, domain and RDC
+  entry is the same.
+
+  **A gate of another clock (#625).** Four rows change in each run, one place under four tops:
+  `.d_i(~pmu_cpu_clk_en)`, `multi_bit_n_flop` since #606, is an `n_flop`. The other bit of its
+  register enables a gate of the launching `core_clk`. No row is added or gone. The count of
+  unsynchronized rows falls by 12, or 4 with `-D SYNTHESIS`: two more rows per top are the
+  simulation branch of the same synchronizer. With the SDC these are waived by the clock groups.
+  The clock-domains summary takes 4.3 s instead of 3.9 s of CPU time (median of 5).
+
+  **The clock among several edges (#631).** All SoC flops with an asynchronous reset name or
+  test it plainly: the reports are byte for byte the same, and no process has an unclear clock.
+
+  **VHDL library words, edge functions and targets (#624).** The SoC has no VHDL: every
+  row, count, domain and RDC entry is the same.
+
+  **A hold is no stage (#621).** Base #623, the four runs of #520: every row, stage
+  count, domain and RDC entry is the same.
+
+  **The index of an `assign` target is read (#623).** Base #622, the four runs of #520:
+  every row, count, domain and RDC entry is the same.
+
+  **A bit of a register as a reset (#622).** Base 1d951cf (with #606), the four runs of
+  #520: 10 rows are new in each run, no row is gone and no other one changes. All 10 are
+  launched by the input shift register of `ecp5_timing_harness`, whose bits are wired to the
+  reset pins of the SoC (`.rst_n_i(in_sr[0])`). The domains and RDC entries are the same.
+
+  **Members in parentheses are read (#620).** Base 1d951cf (with #606), the four runs of
+  #520: every row, count, domain and RDC entry is the same, and so is every READS edge: no
+  process there reads a net only in such a form.
+
+  **User-defined primitives (#629).** Base 1d951cf (with #579), the four runs of
+  #520: no source of the SoC declares a primitive, and every edge, crossing and
+  summary is the same (nodes: see #579).
+
+  **Positional connections that replace each other (#579).** Base 1d951cf, the four
+  runs of #520: the SoC connects its instances by name and has no clock port with two
+  nets of an `` `ifdef ``. Every edge, crossing and summary is the same. One node of
+  the runs without defines has the new attr `branches`: `boot_rom.MEM_INIT_FILE`, a
+  parameter in an `` `ifdef ``.
+
+  **Attributes in positional connection lists (#577).** Base 30282f3 (with #569),
+  the four runs of #520: the SoC has no such list, and every node, edge, crossing
+  and summary is the same.
+
+  **A bit select as the first positional connection (#569).** Base af9b93a (with
+  #538), the four runs of #520: no instance of the SoC is written so, and every
+  node, edge, crossing and summary is the same.
+
+  **`undefineall (#538).** Base 1d951cf (with #606), the four runs of #520: no
+  source of the SoC has the directive, and every node, edge, crossing and
+  summary is the same.
+
   **An inverter is no glitch logic (#606).** Base e79d38a (with #520 and #574),
   the four runs of #520: no row is added or gone, and every count, the domains
   and the RDC entries are the same. 13 rows change in each run. Four, behind

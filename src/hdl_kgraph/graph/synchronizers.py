@@ -27,6 +27,8 @@ CLOCKED_BY / READS / DRIVES edges the chain rests on):
   register that shifts into itself (an array or
   vector shift register, ``sync_q[i] <= sync_q[i-1]``) counts as two stages; its
   element-level fan-out cannot be seen at root granularity (documented limit).
+  One that only holds (``else q <= q;``, #621) is one stage:
+  ``attrs["holds"]`` tells the two apart (:mod:`hdl_kgraph.parser.holds`).
   Stages are chained through processes and through plain continuous-assign
   buffers, up to :data:`MAX_SYNC_STAGES`. The parser resolves blocking
   assignments of an edge-sensitive process in statement order (#261):
@@ -340,6 +342,9 @@ class ProcFacts:
     #: The names a part of which is loaded from another part (``attrs["shifts"]``,
     #: #606).
     shifts: frozenset[str] = frozenset()
+    #: ``(register, source)``: *source*, the register or a net it feeds, only
+    #: brings the register's own value back (``attrs["holds"]``, #621).
+    holds: frozenset[tuple[str, str]] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -380,6 +385,7 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
             for name, indices in (attrs.get("elements") or {}).items()
         },
         shifts=frozenset(str(n) for n in attrs.get("shifts") or ()),
+        holds=frozenset((str(reg), str(src)) for reg, src in attrs.get("holds") or ()),
     )
 
 
@@ -477,6 +483,8 @@ class _Shape:
     transfers: tuple[tuple[str, str, frozenset[str], frozenset[str]], ...] = ()
     #: Roots a blocking assignment sets (#261; :meth:`_Classifier._dead`).
     temps: frozenset[str] = frozenset()
+    #: ``(source root, register root)`` of :attr:`ProcFacts.holds` (#621).
+    holds: frozenset[tuple[str, str]] = frozenset()
 
 
 #: One process's reads of a cone: its assignments (``_Shape.transfers``) and
@@ -508,7 +516,7 @@ class _Classifier:
         #: :meth:`source` found it; not the crossing net itself, a port that may
         #: merge several instances (#606).
         self._through = False
-        #: The registers of the chain :meth:`inverted` walks.
+        #: The registers of the chain being walked.
         self._path: set[str] = set()
         #: Final-stage nets (and their plain buffers) of the chain being walked.
         self._finals: set[str] = set()
@@ -606,6 +614,8 @@ class _Classifier:
             )
             if self._inverting and moves and srcs == {lroot} and lhs not in facts.shifts:
                 continue  # ``q <= q`` holds the value; ``s[1] <= s[0]`` is a stage
+            if moves and not idx and lhs in data and (lhs, lhs) in facts.holds:
+                srcs = {r for r in map(root_of, set(data) - {lhs}) if r is not None}
             if moves and not idx:
                 for src in srcs:
                     edges.setdefault(src, set()).add(lroot)
@@ -617,6 +627,11 @@ class _Classifier:
                     gray_lhs.add(lroot)
         cond = {r for r in map(root_of, facts.cond_reads) if r is not None}
         logic |= cond
+        holds: set[tuple[str, str]] = set()
+        for lhs, name in facts.holds:
+            source, register = root_of(name), drive_root.get(lhs)
+            if source is not None and register is not None:
+                holds.add((source, register))
         return _Shape(
             edges,
             logic,
@@ -629,6 +644,7 @@ class _Classifier:
             drive_ids,
             tuple(transfers),
             frozenset(r for r in map(drive_root.get, facts.blocking) if r is not None),
+            frozenset(holds),
         )
 
     def _is_bit(self, proc: str, data: tuple[str, ...], read: Mapping[str, str]) -> bool:
@@ -684,7 +700,7 @@ class _Classifier:
             return acc, "unknown", 1.0
         if src in shape.logic:
             return acc, "logic", 1.0
-        first = self._live(sorted(shape.edges.get(src, set()) - {src}), proc, shape)
+        first = self._live(sorted(self._onward(src, proc, shape) - {src}), proc, shape)
         if not first:
             return acc, "unknown", 1.0
         conf = min(held[1], shape.read_conf.get(src, 1.0))
@@ -704,15 +720,24 @@ class _Classifier:
     ) -> _Verdict:
         if reg in seen:
             return acc, "unknown", 1.0
-        if self._inverting:
-            if reg in self._path:  # a toggle, through nets or processes
+        if reg in self._path:
+            if self._inverting:  # a toggle, through nets or processes
                 return acc, "logic", 1.0
-            self._path.add(reg)
-            try:
-                return self._stages(reg, proc, shape, domain, acc, seen, hops)
-            finally:
-                self._path.discard(reg)
-        return self._stages(reg, proc, shape, domain, acc, seen, hops)
+            return self._stages(reg, proc, shape, domain, acc, seen, hops)
+        self._path.add(reg)
+        try:
+            return self._stages(reg, proc, shape, domain, acc, seen, hops)
+        finally:
+            self._path.discard(reg)
+
+    def _onward(self, src: str, proc: str, shape: _Shape) -> set[str]:
+        """The registers *src* is copied into, less one it only brings its own
+        value back to, and the blocking temporary that does so for *src* (#621)."""
+        back = {reg for reg in self._path if (src, reg) in shape.holds}
+        for net, reg in shape.holds:
+            if reg == src and net != src and self._dead(net, proc, shape):
+                back.add(net)
+        return shape.edges.get(src, set()) - back
 
     def _stages(
         self,
@@ -728,7 +753,7 @@ class _Classifier:
         self_loop = reg in shape.edges.get(reg, ())
         k = acc + (2 if self_loop else 1)
         conf = shape.drive_conf.get(reg, 1.0)
-        succ = self._live(sorted(shape.edges.get(reg, set()) - {reg}), proc, shape)
+        succ = self._live(sorted(self._onward(reg, proc, shape) - {reg}), proc, shape)
         if not succ:
             if self_loop:
                 # A shift register within one net: its elements are not
