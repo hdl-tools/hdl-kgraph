@@ -209,6 +209,12 @@ files are linked again, because the first or the last of several files can decid
 who owns a header or which macro is read; only the files that then read another
 macro are parsed again. A comment in a filelist links nothing.
 
+A net on an instance array (`leaf #(.W(K)) u [3:0] (.d(a_q));`) is split over the
+elements or goes whole to each, by widths that can depend on a parameter of the
+module around it. When an edit changes what the instances of that module set the
+parameter to, in any file and over any number of levels, `update` resolves the
+connections of the array again (#540); it does not parse its file again.
+
 A change to the effective build inputs (defines, incdirs, the set of filelists,
 library map) falls back to a full rebuild automatically, as does a database
 written by an older schema version or by [another version of the

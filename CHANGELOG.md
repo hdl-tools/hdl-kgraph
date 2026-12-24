@@ -122,6 +122,15 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` follows a parameter override into an instance array (#540); `query cdc`
+  names the net `build` names.** With `leaf #(.W(K)) u [3:0] (.d(a_q));` in `mid`,
+  the value of `K` decides whether `a_q` is split over the elements. When another
+  file's `mid #(.K(1)) m` became `.K(2)`, `update` kept the reading of the array as
+  it was. It now resolves the connections of such arrays again, also when the
+  override is handed on over several levels, when the default it is written with
+  changes, and when an instance comes or goes. Other edits resolve no more
+  references than before. No schema or IR version change.
+
 - **`update` follows an edited filelist (#581).** After a filelist listed the same
   files in another order, `update` kept the links of the old one, so what depends on
   the compile order could differ from a `build`: the unit that owns a header, and

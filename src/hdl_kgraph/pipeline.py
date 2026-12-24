@@ -91,6 +91,7 @@ from hdl_kgraph.graph.header_copies import (
     stored_ids,
     stored_modules,
 )
+from hdl_kgraph.graph.param_arrays import reparameterized_arrays
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.graph.synchronizers import many_elements, multi_bit
 from hdl_kgraph.ids import file_node_id, is_header_copy, library_node_id
@@ -1106,6 +1107,8 @@ def _link_pass2(
             }
             affected |= _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)[0]
             affected |= shared_ref_srcs(prior_ref_index, irs, dirty_files)
+            with store._connect() as conn:
+                affected |= reparameterized_arrays(conn, irs, dirty_files)
             report.incremental_link = True
             report.bounded_link = True
             report.affected_srcs = affected
@@ -1138,6 +1141,8 @@ def _link_pass2(
             affected = {src for _, src, _ in affected_clean_refs(prior_ref_index, changed)}
             affected |= _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)[0]
             affected |= shared_ref_srcs(prior_ref_index, irs, dirty_files)
+            with store._connect() as conn:
+                affected |= reparameterized_arrays(conn, irs, dirty_files)
             report.incremental_link = True
             report.affected_srcs = affected
             graph, ref_records = link_incremental(
@@ -1317,6 +1322,8 @@ def _selective_link(
 
     plan, removed = plan_bounded(db_path, irs, dirty_files, order, included, clean_ir)
     extra = plan.restored | set(plan.reowned) | shared_ref_srcs(prior_ref_index, irs, dirty_files)
+    with store._connect() as conn:
+        extra |= reparameterized_arrays(conn, irs, dirty_files)
     affected |= extra
     affected_files |= {r.file for r in prior_ref_index if r.src_id in extra} & clean_set
 

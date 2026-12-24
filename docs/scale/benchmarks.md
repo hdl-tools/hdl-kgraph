@@ -3919,6 +3919,11 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **`update` follows parameter overrides into instance arrays (#540).** Same base
+  and exclusions as for #512. None of the 306 instances of the SoC is an array, so
+  this costs an `update` one query; every row, the 3 572 references resolved again
+  for an edit of one file and the times are as before.
+
   **`update` follows a reordered filelist (#581).** The 98 files of `rtl/` in one
   filelist, 7 545 nodes / 20 709 edges. After a comment in the filelist an `update`
   takes 0.2 s as before, and a second one now finds nothing to do. After two files
