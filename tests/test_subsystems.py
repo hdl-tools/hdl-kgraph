@@ -216,6 +216,41 @@ def test_shared_header_instance_in_a_build(tmp_path: Path, fixtures_dir: Path) -
     ]
 
 
+def test_plain_id_does_not_depend_on_the_order_read() -> None:
+    """#557: of same-named instances of one top, the first by id keeps the plain id."""
+    children = [("t", "x1", "u", "s", 1.0), ("t", "x2", "u", "s", 1.0), ("t", "x3", "v", "s", 1.0)]
+    for order in itertools.permutations(children):
+        facts = subsystems.SubsystemFacts(
+            tops=[("t", "top", "a.sv")],
+            children=list(order),
+            units={"s": ("sub", "module", "a.sv", 1, False)},
+            bindings=[("x1", "n", "a", 1.0, False), ("x3", "n", "a", 1.0, False)],
+        )
+        payload = subsystems.summarize(facts)
+        assert [s["id"] for s in payload["subsystems"]] == ["top/u", "top/u#x2", "top/v"]
+        assert [(r["a"], r["b"]) for r in payload["relations"]] == [("top/u", "top/v")]
+
+
+@pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
+def test_same_named_instances_keep_their_ids_after_an_update(tmp_path: Path, bounded: bool) -> None:
+    """#557: an edit adds a `u` beside the one in the header's `ifdef arm; the
+    stored rows then come in another order than a build's."""
+    top = 'module top (input logic a, b);\n`ifdef X\n{x}`else\n`include "arm.svh"\n`endif\n'
+    top += "  sub v (.a(b));\nendmodule\n"
+    (tmp_path / "sub.sv").write_text("module sub (input logic a);\nendmodule\n")
+    (tmp_path / "arm.svh").write_text("sub u (.a(a));\n")
+    (tmp_path / "top.sv").write_text(top.format(x=""))
+    run_build(tmp_path)
+    (tmp_path / "top.sv").write_text(top.format(x="  sub u (.a(b));\n"))
+    run_update(tmp_path, options=BuildOptions(bounded_link=bounded))
+    db = default_db_path(tmp_path)
+    updated = json.loads(SqliteStore(db).load_summary("subsystems") or "null")
+    run_build(tmp_path)
+    built = json.loads(SqliteStore(db).load_summary("subsystems") or "null")
+    assert updated == built
+    assert sorted(_by_id(built)) == ["top/u", "top/u#top.sv::instance:top.u", "top/v"]
+
+
 # -- parity: NetworkX (build) == SQL (fallback / bounded update) ---------------------
 
 _FIXTURE_SETS = [
