@@ -8,7 +8,7 @@ though ``-through [get_pins u/d]`` waived the crossing on ``t``; so did
 flop. Now such a pin follows the path past it as ``-through`` does, alone and
 with other options, keeping its role: a ``-to`` pin covers only a flop in its
 instance, a ``-from`` pin only one launched there. It is judged by the pin,
-not by every net bound to it, so it never waives more than ``-through``.
+not by every net bound to it, as ``-through`` is since #515.
 NetworkX == stored == SQL.
 """
 
@@ -177,7 +177,7 @@ def test_bit_selects_of_two_ports_on_one_net(
 def test_only_past_the_pin(tmp_path: Path, fixtures_dir: Path, clock: str) -> None:
     """x also feeds another copy (v), an inverter in the parent (w) and a
     feed-through (n): only the crossing captured in u, past u/d, is waived,
-    where ``-through`` reads the pin as its net x and waives all four."""
+    by ``-through`` too, which waived all four until #515."""
     others = ["n", "t@top.v", "w"]
     waived, listed, payload, _w = _built(
         tmp_path / "to", fixtures_dir, "shares.sv", f"{clock}-to [get_pins u/d]"
@@ -185,11 +185,11 @@ def test_only_past_the_pin(tmp_path: Path, fixtures_dir: Path, clock: str) -> No
     assert waived == ["t@top.u"]
     assert listed == others
     assert _said(payload) == []
-    waived, listed, _p, _w = _built(
+    waived, listed, payload, _w = _built(
         tmp_path / "through", fixtures_dir, "shares.sv", "-through [get_pins u/d]"
     )
-    assert waived == sorted(["t@top.u", *others])
-    assert listed == []
+    assert (waived, listed) == (["t@top.u"], others)
+    assert _said(payload) == []
 
 
 @pytest.mark.parametrize("clocks", [("", ""), ("-from [get_clocks a] ", " -to [get_clocks b]")])
@@ -258,16 +258,16 @@ def test_wrong_direction_still_waives_nothing(
         # x's register is the crossing's launch (one row per launch clock).
         ("converge_two.sv", "u/d", True, True),
         ("converge_two.sv", "u/e", False, False),
-        # One net on both pins, or x on both ways in: -through reads the pin
-        # as its net x, but only some of the paths pass the pin u/d.
-        ("converge_same.sv", "u/d", None, True),
+        # One net on both pins, or x on both ways in: only some of the paths
+        # pass the pin u/d (-through read it as its net x until #515).
+        ("converge_same.sv", "u/d", None, None),
         ("converge_same.sv", "{u/d u/e}", True, True),
-        ("converge_back.sv", "u/d", None, True),
+        ("converge_back.sv", "u/d", None, None),
         ("converge_back.sv", "u/e", None, None),
         ("converge_back.sv", "{u/d u/e}", True, True),
         # A module analysed once for u and an instance beside it.
         ("shared.sv", "u/d", True, True),
-        ("shared_inner.sv", "u/d", None, True),
+        ("shared_inner.sv", "u/d", None, None),
         ("shared_inner.sv", "u/s/d", True, True),
     ],
 )
