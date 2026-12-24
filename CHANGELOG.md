@@ -446,6 +446,14 @@ the major version, and schema changes ship with a migration.
   of that analysis (4096 instance paths) the net counts as data: the crossing is listed, with
   rows that may not be real. More crossings can be listed. No schema or IR version change.
 
+- **A module on a clock in one instance and on data in another hides no crossing (#658).** With
+  `bf u1(.i(clk), .o(k)); bf u2(.i(a_q & e), .o(v[0]));`, where the instance on data has an
+  expression or a part of a net on each port, its ports counted as clock nets, and a crossing
+  from `a_q` through `v[0]` was missing, without a warning; so was one into a reset domain. Such
+  a module is now analysed per instance, as one with plain nets there is. Past the limit of that
+  analysis (4096 instance paths) `cdc_analysis` says `degraded`. More crossings can be listed. No
+  schema or IR version change.
+
 - **A synchronizer cell used rightly in one place no longer hides a wrong use in another
   (#656).** `sync2 u1(.d(a_q)); sync2 u2(.d(b_q & e));` was one `n_flop` entry, for either use.
   Each use is now judged by what drives the cell and what follows it: `u2` is

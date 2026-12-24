@@ -13742,6 +13742,15 @@ _HIDDEN_CASES = {
         "always_ff @(posedge cb) a_q <= d;", "assign a_q = r | e;",
         {"n_flop", "logic_before_sync"}, {"n_flop", "logic_before_sync"},
     ),
+    # #658: a buffer on a clock and on data, which has no plain net on a port.
+    "shared_clock_buffer": (
+        "cdc_shared_clock_buffer/top.sv", None, ".i(a_q & e)", ".i(d & e)",
+        {"logic_before_sync"}, set(),
+    ),
+    "shared_clock_buffer_clock": (
+        "cdc_shared_clock_buffer/top.sv", None, "bf u1(.i(cb), .o(k));", "assign k = ca;",
+        {"logic_before_sync"}, set(),
+    ),
     # #646: a VHDL clock edge without an edge function, and a test of data.
     "vhdl_event": (
         "vhdl_classic_edge/top.vhd", None, "if cb'event and cb = '1' then", "if cb = '1' then",

@@ -318,6 +318,9 @@ _FIXTURE_SETS = [
     ["cdc_shared_synchronizer/top.sv"],
     ["cdc_shared_synchronizer/top.vhd"],
     ["cdc_shared_synchronizer/blocks.sv"],
+    # #658: one buffer module on a clock and on data, without a plain net there.
+    ["cdc_shared_clock_buffer/top.sv"],
+    ["cdc_shared_clock_buffer/top.vhd"],
     # #579: connections of `ifdef branches that stand for each other.
     ["positional_branches/top.sv"],
     ["positional_branches/commas.sv"],

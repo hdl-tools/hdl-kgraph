@@ -124,6 +124,8 @@ Everything here is name-level and evidence-scored — no elaboration:
   data would fall under the limit for reset nets and its crossings be hidden.
   Where the expansion cannot separate the two, the net counts as data
   (:attr:`AliasView.reset_data`).
+  So is one with a clock port that carries data in another instance over a part
+  of a net or an expression only (#658, :func:`clock_data_collapses`).
 * **Reset tree.** RESETS edges grouped by alias-root: which nets reset which
   processes, async (1.0, from edge sensitivity) vs name-heuristic (0.4).
   Since #201 the reset aliasing is resolved exactly like the clock aliasing,
@@ -2084,6 +2086,71 @@ def reset_data_formals(
     return sorted(f for f in actuals if len(actuals[f]) > 1 and one.find(f) in mixed), opened
 
 
+@dataclass
+class ClockDataSites:
+    """The formal ports that are a clock net in one instance of their module and in
+    another carry data over a part of a net or an expression (#658), as collapse
+    sites by alias-root, and the *bindings* with those connections."""
+
+    bindings: list[Binding]
+    sites: dict[str, list[AliasCollapse]] = field(default_factory=dict)
+
+    def left(
+        self,
+        ctx: InstanceContexts,
+        copies: Iterable[tuple[str, str]],
+        clocks: Iterable[str],
+        uf: _UnionFind,
+        kept: Container[str],
+    ) -> dict[str, list[AliasCollapse]]:
+        """Those of :attr:`sites`, of the ports *kept*, that *ctx* does not tell
+        apart (:data:`MAX_CONTEXTS`); *copies* and *clocks* are in its ids."""
+        ours = {s.formal_id: s for sites in self.sites.values() for s in sites}
+        ours = {formal: site for formal, site in ours.items() if formal in kept}
+        if not ours:
+            return {}
+        out: dict[str, dict[str, AliasCollapse]] = defaultdict(dict)
+        for formal in reset_data_formals(ctx.bindings(self.bindings), copies, clocks)[0]:
+            if (site := ours.get(own_id(formal))) is not None:
+                out[uf.find(formal)][site.formal_id] = site
+        return {root: [sites[f] for f in sorted(sites)] for root, sites in out.items()}
+
+
+def clock_data_collapses(
+    bindings: list[Binding],
+    links: Sequence[SelectBinding],
+    copies: Iterable[tuple[str, str]],
+    clocks: Iterable[str],
+    uf: _UnionFind,
+) -> ClockDataSites:
+    """The collapse sites that :func:`alias_collapses` does not see (#658).
+
+    ``bf u1 (.i(clk), .o(k))`` and ``bf u2 (.i(a & e), .o(v[0]))`` bind one net to
+    each port of ``bf``, so no two nets are merged. But the ports are clock nets,
+    onto which no link goes (:func:`select_links`), so the data of ``u2`` ended
+    there. A port that is a clock in every instance is no such site, as for a
+    reset (:func:`reset_data_formals`). *links* are the ports connected to a part
+    of a net or an expression. Shared by both builders."""
+    clocks = list(clocks)
+    # A bit that is a clock is bound as a net here (#661), not as a part of one.
+    bits = {(step_id(inst), formal, whole_net(net)) for inst, formal, net, _conf in bindings}
+    links = [link for link in links if link[:3] not in bits]
+    ends = {uf.find(formal) for _inst, formal, _net, _conf, _outward in links}
+    ends &= {uf.find(net) for net in clocks}
+    if not ends:
+        return ClockDataSites(bindings)
+    every = with_links(bindings, links)
+    formals = reset_data_formals(every, copies, clocks)[0]
+    nets: dict[str, set[str]] = {f: set() for f in formals if uf.find(f) in ends}
+    for formal, net in (*(b[1:3] for b in bindings), *(link[1:3] for link in links)):
+        if formal in nets:
+            nets[formal].add(net)
+    sites: dict[str, list[AliasCollapse]] = defaultdict(list)
+    for formal, found in sorted(nets.items()):
+        sites[uf.find(formal)].append(AliasCollapse(formal, tuple(sorted(found))))
+    return ClockDataSites(every if sites else bindings, dict(sites))
+
+
 def unbound_formals(
     bindings: Iterable[Binding], hierarchy: Callable[[], Hierarchy]
 ) -> Callable[[list[str]], list[Binding]]:
@@ -2477,11 +2544,21 @@ def _resolve_aliases(
     taken = clock_copies(uf, [pair for pair, _c in local], (d for _s, d in clocked))
     collapses = alias_collapses(pairs, uf, {uf.find(dst) for _src, dst in clocked}, taken)
     merged_clocks = frozenset(collapses)
+    linked = clock_data_collapses(  # #658
+        bindings,
+        links,
+        taken,
+        [d for _s, d in (clocked if clock_edges is None else clock_edges)],
+        uf,
+    )
+    for root, found in linked.sites.items():
+        held = {site.formal_id for site in collapses.get(root, ())}
+        collapses[root] = [*collapses.get(root, ()), *(s for s in found if s.formal_id not in held)]
     ctx: InstanceContexts | None = None
     if collapses:
         h = hierarchy_once()
         # Only nets that can coexist in one elaboration are a harmful merge.
-        collapses = coexisting_collapses(collapses, bindings, h, taken)
+        collapses = coexisting_collapses(collapses, linked.bindings, h, taken)
         if collapses:
             split = bit_splits(bits, h)
             ctx = instance_contexts(collapses, bindings, h, split=split)
@@ -2552,6 +2629,8 @@ def _resolve_aliases(
         for root, sites in alias_collapses(pairs, uf, roots, taken).items()
         if (kept := [site for site in sites if site.formal_id in harmful])
     }
+    for root, sites in linked.left(ctx, taken, dsts, uf, harmful).items():
+        remaining.setdefault(root, sites)
     return AliasView(
         uf,
         remaining,
