@@ -203,7 +203,13 @@ the HDL references. The SDC `create_clock` upgrade of CLOCKED_BY confidence is
 re-applied design-wide after the link, so it stays exactly what a full build
 computes.
 
-A change to the effective build inputs (defines, incdirs, filelists,
+An edited filelist is followed as well (#581). A file it adds or drops is parsed
+or removed like any other. When it compiles the same files in another order, all
+files are linked again, because the first or the last of several files can decide
+who owns a header or which macro is read; only the files that then read another
+macro are parsed again. A comment in a filelist links nothing.
+
+A change to the effective build inputs (defines, incdirs, the set of filelists,
 library map) falls back to a full rebuild automatically, as does a database
 written by an older schema version or by [another version of the
 tool](#after-the-tool-changed-526) — there is no in-place migration,

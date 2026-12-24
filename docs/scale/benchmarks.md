@@ -3919,6 +3919,12 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **`update` follows a reordered filelist (#581).** The 98 files of `rtl/` in one
+  filelist, 7 545 nodes / 20 709 edges. After a comment in the filelist an `update`
+  takes 0.2 s as before, and a second one now finds nothing to do. After two files
+  swapped places it takes 2.8 s (all files linked again, none parsed) against 4.1 s
+  for a `build`, and every row is the build's. Without a filelist nothing changes.
+
   **A header in like-named modules (#512).** Base 69430d8, without `pnr/`,
   `micro_p/`, `sim/` and `slpp_all/`, no defines and `-D SYNTHESIS`. Seven module
   names of the SoC are defined twice, but no two of those modules share a header,

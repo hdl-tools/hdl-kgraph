@@ -1338,3 +1338,11 @@ since the tool changed
 and `IR_CODEC_VERSION` stay put. The meta key `header_scope` ([#497](#the-module-of-a-shared-header-needs-no-bump-497))
 is still written; it matters for the headers that like-named packages share, whose
 nodes stay stored once.
+
+### The order of a filelist needs no bump (#581)
+
+#581 adds one `meta` key, `filelist_order`: the source files of a build with
+filelists, in compile order, or `null`. An `update` compares it with the present
+order. The row of a filelist in `files`, its FILELIST node and its edges are now
+written by an `update` too; before, they stayed as first built. `SCHEMA_VERSION`
+and `IR_CODEC_VERSION` stay put.

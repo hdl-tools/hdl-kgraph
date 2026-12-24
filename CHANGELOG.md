@@ -122,6 +122,15 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` follows an edited filelist (#581).** After a filelist listed the same
+  files in another order, `update` kept the links of the old one, so what depends on
+  the compile order could differ from a `build`: the unit that owns a header, and
+  the `order` of the filelist's edges. It now links all files again; only files
+  that read another macro then are parsed again. The filelist's own rows were never
+  updated either: its edges to added or dropped files, its `+incdir+` and options,
+  and its content hash, so every later `update` found it changed again and did not
+  report that the database is up to date. No schema or IR version change.
+
 - **A header that several files include in a module of the same name is analysed in
   each of these modules (#512); it no longer hides a crossing.** An ASIC and an
   FPGA version of a block, or testbenches that share a body, define one module name
