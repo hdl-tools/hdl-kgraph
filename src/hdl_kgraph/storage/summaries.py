@@ -445,7 +445,8 @@ def sdc_backed_clocks_sql(
         reg_via = _register_via(query, via, selects)  # #402
         objects.add(clocks.ClockObject(str(dst), str(query or ""), str(pattern or ""), reg_via))
         elements += clocks.via_elements({"via": _json(via), "selects": _json(selects)})
-    for _clock, box_pattern, box in _sql_black_box_objects(conn, skip=skip):
+    black_box = _sql_black_box_nets(conn)
+    for _clock, box_pattern, box in _sql_black_box_objects(conn, black_box, skip):
         objects.add(clocks.ClockObject(box.net, box.query, box_pattern, box.via))
         elements += box.elements
     if not objects:
@@ -460,6 +461,7 @@ def sdc_backed_clocks_sql(
         lambda: _SqlHierarchy(conn),
         _assign_copies(conn),
         *clocks.clock_object_split(sorted(objects), _Names(conn).name, elements),
+        black_box=black_box,
     )
 
 
@@ -735,6 +737,24 @@ class _SqlHierarchy:
                 )
         return out
 
+    def bound_chains(self, target: str) -> clocks.BoundChains:
+        return clocks.bound_chains(
+            {
+                "query": query,
+                "pattern": pattern,
+                "via": _json(via),
+                "selects": _json(selects),
+                "leaf_glob": leaf_glob,
+            }
+            for query, pattern, via, selects, leaf_glob in self._conn.execute(
+                "SELECT DISTINCT json_extract(attrs, '$.query'), "
+                "json_extract(attrs, '$.pattern'), json_extract(attrs, '$.via'), "
+                "json_extract(attrs, '$.selects'), json_extract(attrs, '$.leaf_glob') "
+                "FROM edges WHERE kind = ? AND dst = ?",
+                (EdgeKind.CONSTRAINS.value, target),
+            )
+        )
+
 
 def _json(text: object) -> Any:
     """A JSON value an SQL ``json_extract`` read as text, or ``None``."""
@@ -998,7 +1018,7 @@ def _rdc_keys(
         static_nets,
         label_prefetch,
         same_clock_nets or [],
-        clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name),
+        clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name, _sql_black_box_nets(conn)),
         async_groups,
         undecided,
     )
@@ -1206,7 +1226,9 @@ def _declared_safe_crossings(
     generated from its clocks (#311).
     *uncovered*, when given, collects the half false paths no other
     completes (#307)."""
-    objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
+    objects = clocks.SdcObjects(
+        view, lambda: _SqlHierarchy(conn), names.name, _sql_black_box_nets(conn)
+    )
     skip = inactive.nodes
     id_roots, id_name = _sdc_clock_roots(conn, objects, skip)
     generated = _sql_generated(conn, objects, id_roots, inactive, sources)
@@ -1457,7 +1479,9 @@ def _sql_generated_misses(
     :func:`hdl_kgraph.graph.clocks.graph_generated_misses`."""
     if not _includes_generated(conn, inactive):
         return []
-    objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
+    objects = clocks.SdcObjects(
+        view, lambda: _SqlHierarchy(conn), names.name, _sql_black_box_nets(conn)
+    )
     id_roots, _id_name = _sdc_clock_roots(conn, objects, inactive.nodes)
     gen = _sql_generated(conn, objects, id_roots, inactive, sources)
     rows = _sql_clock_rows(conn)
@@ -1932,7 +1956,7 @@ def _cdc_suspects(
     black_box = _sql_black_box_nets(conn)
     matched: set[tuple[str, str]] = set()
     case_ambiguous: dict[tuple[str, str], list[str]] = {}
-    objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name)
+    objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name, black_box)
     raw, index = clocks.cdc_analysis(
         view,
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),

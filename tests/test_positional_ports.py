@@ -22,6 +22,7 @@ from hdl_kgraph.graph.builder import _match_positional
 from hdl_kgraph.graph.lint import run_checks
 from hdl_kgraph.pipeline import (
     POSITIONAL_META,
+    POSITIONAL_READING,
     BuildOptions,
     default_db_path,
     run_build,
@@ -233,6 +234,12 @@ def test_match_positional(connections: str, declared: list[bool], bound: list[in
 _REBUILT = "database predates positional bindings per `ifdef branch"
 
 
+def _replace(path: Path, old: str, new: str) -> None:
+    text = path.read_text()
+    assert old in text
+    path.write_text(text.replace(old, new))
+
+
 def _forget_marker(root: Path) -> None:
     with closing(sqlite3.connect(default_db_path(root))) as conn, conn:
         conn.execute("DELETE FROM meta WHERE key = ?", (POSITIONAL_META,))
@@ -254,14 +261,16 @@ def test_update_of_an_older_database_rebuilds_once(
 def test_update_of_an_older_unaffected_database_stays_incremental(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
-    """Neither one without conditionals nor one built with defines."""
+    """Neither one without conditionals nor one built with defines. Both connect
+    by name: any positional connection rebuilds for #508."""
     plain, select = tmp_path / "plain", tmp_path / "select"
     for root in (plain, select):
         root.mkdir()
     (plain / "t.sv").write_text(
-        "module m(input logic a);\nendmodule\nmodule t(input logic x);\n  m u(x);\nendmodule\n"
+        "module m(input logic a);\nendmodule\nmodule t(input logic x);\n  m u(.a(x));\nendmodule\n"
     )
     shutil.copy(fixtures_dir / "positional_ports" / "first.sv", select / "t.sv")
+    _replace(select / "t.sv", "u_cap(clk_b, a_q, q)", "u_cap(.clk(clk_b), .d(a_q), .q(q))")
     for root, options in ((plain, BuildOptions()), (select, BuildOptions(defines=_SELECT))):
         run_build(root, options=options)
         _forget_marker(root)
@@ -269,4 +278,4 @@ def test_update_of_an_older_unaffected_database_stays_incremental(
         with (root / "t.sv").open("a") as f:
             f.write("// edited\n")
         assert run_update(root, options=options).full_rebuild_reason is None
-        assert SqliteStore(default_db_path(root)).load_meta()[POSITIONAL_META] == "per-branch"
+        assert SqliteStore(default_db_path(root)).load_meta()[POSITIONAL_META] == POSITIONAL_READING

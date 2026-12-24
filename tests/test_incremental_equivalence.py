@@ -31,6 +31,7 @@ from hdl_kgraph.pipeline import (
     HEADER_SCOPE_META,
     MACRO_READING_META,
     PORT_DECLS_META,
+    UNDECLARED_NETS_META,
     default_db_path,
     run_build,
     run_update,
@@ -8603,6 +8604,92 @@ def test_incremental_matches_full_positional_bindings(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #508: a blank positional connection keeps its place ------------------------
+
+
+_BLANK, _FULL = "u_cap(, clk_b", "u_cap(1'b1, clk_b"
+_NO_EN = ("module cap(input logic en, ", "module cap(")
+
+
+@pytest.mark.parametrize(
+    ("start", "name", "edit", "actuals", "crossings"),
+    [
+        ((_BLANK, _FULL), "top.sv", (_FULL, _BLANK), ["", "clk_b", "a_q", "q"], 1),
+        (None, "top.sv", (_BLANK, _FULL), ["1'b1", "clk_b", "a_q", "q"], 1),
+        # Without the blank every connection moves to the port before.
+        (None, "top.sv", (_BLANK, "u_cap(clk_b"), ["clk_b", "a_q", "q"], 0),
+        ((_BLANK, "u_cap(clk_b"), "top.sv", ("u_cap(clk_b", _BLANK), ["", "clk_b", "a_q", "q"], 1),
+        # The blank's port goes: the clean caller's connections move, too.
+        (None, "cap.sv", _NO_EN, ["", "clk_b", "a_q", "q"], 0),
+    ],
+    ids=["gains", "filled", "loses", "inserted", "port-goes"],
+)
+def test_incremental_matches_full_blank_connections(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: tuple[str, str] | None,
+    name: str,
+    edit: tuple[str, str],
+    actuals: list[str],
+    crossings: int,
+) -> None:
+    for f in (fixtures_dir / "blank_connections" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    if start is not None:
+        _replace(tmp_path, "top.sv", *start)
+    run_build(tmp_path)
+    _replace(tmp_path, name, *edit)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    graph = _graph(tmp_path)
+    bound = sorted(
+        (d["attrs"]["position"], d["attrs"]["expr_text"])
+        for _, _, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.CONNECTS
+    )
+    assert [actual for _, actual in bound] == actuals
+    assert len(json.loads(_clock_summary(tmp_path))["cdc_suspects"]) == crossings
+    incremental = (_signature(graph), _clock_summary(tmp_path))
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #509: the unpacked dimensions of a net count for its width ----------------
+
+
+_UW_ARRAY = "clk, input logic d [7:0], output logic q [7:0]);\n  logic s [7:0];"
+_UW_BIT = "clk, input logic d, output logic q);\n  logic s;"
+_UW_ONE = "clk, input logic d [0:0], output logic q [0:0]);\n  logic s [0:0];"
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "kind"),
+    [
+        (_UW_BIT, _UW_ARRAY, "multi_bit_n_flop"),
+        (_UW_ARRAY, _UW_BIT, "n_flop"),
+        (_UW_ARRAY, _UW_ONE, "n_flop"),
+    ],
+    ids=["added", "removed", "one-element"],
+)
+def test_incremental_matches_full_unpacked_width(
+    tmp_path: Path, fixtures_dir: Path, start: str, edit: str, kind: str
+) -> None:
+    """#509: update == build when the array port of the synchronizer the
+    crossing enters gains or loses its dimension; the top is clean."""
+    for f in (fixtures_dir / "unpacked_width" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    if start != _UW_ARRAY:
+        _replace(tmp_path, "sync.sv", _UW_ARRAY, start)
+    run_build(tmp_path)
+    _replace(tmp_path, "sync.sv", start, edit)
+    report = _update_report(tmp_path)
+    assert (report.full_rebuild_reason, list(report.reparsed)) == (None, ["sync.sv"])
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    (crossing,) = json.loads(incremental[1])["cdc_suspects"]
+    assert crossing["synchronizer"]["kind"] == kind
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #435: ids of same-named declarations on one line come from the source -----
 
 
@@ -9420,6 +9507,179 @@ def test_incremental_matches_full_indexed_step(
     assert top.count(_INDEXED_U10) == 1
     for source, copies in ((top.replace(_INDEXED_U10, new), waived), (top, [])):
         (tmp_path / "top.sv").write_text(source)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(copies)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #513: Quartus's entity:instance in front of the last step -------------------------------
+
+
+@pytest.mark.parametrize(
+    "obj", ["cells {leaf:p:q_reg}", "nets {leaf:p:a_q}", "cells {leaf:p}", "cells {m:leaf:p}"]
+)
+def test_incremental_matches_full_entity_step(tmp_path: Path, fixtures_dir: Path, obj: str) -> None:
+    """#513: update == build when HDL edits change the unit of the instance
+    ``p`` and rename the instance ``leaf``: the object of a clean SDC file has
+    two readings and names nothing, one and names it, or none."""
+    src = fixtures_dir / "sdc_quartus_entity_mid"
+    leaf, other, wrap, mid, top = (src / "mid.sv").read_text().rsplit("\nmodule ", 4)
+    for name, module in (("leaf", leaf), ("other", other), ("wrap", wrap), ("mid", mid)):
+        (tmp_path / f"{name}.sv").write_text(module if name == "leaf" else f"module {module}\n")
+    (tmp_path / "top.sv").write_text(f"module {top}")
+    option = "-through" if obj.startswith("nets") else "-to"
+    line = f"set_false_path {option} [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(named: bool) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert bool(payload.get("cdc_suppressed")) is named
+        assert ("unmatched_names" in payload) is not named
+
+    run_build(tmp_path)
+    check(False)
+    for old, new, named in (
+        ("leaf p ", "other p ", True),
+        ("wrap leaf ", "wrap w ", False),
+        ("wrap w ", "wrap leaf ", True),
+        ("other p ", "leaf p ", False),
+    ):
+        _replace(tmp_path, "mid.sv", old, new)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(named)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #475: a Design Compiler bit beside an instance array -----------------------------------
+
+
+@pytest.mark.parametrize("obj", ["cells s_reg_0_", "pins s_reg_0_/D", "cells m/s_reg_0_"])
+def test_incremental_matches_full_dc_bit_instance(
+    tmp_path: Path, fixtures_dir: Path, obj: str
+) -> None:
+    """#475: update == build when an HDL edit adds the instance array ``s_reg``
+    beside the register ``s``, puts index 0 past its bounds and removes it: the
+    object of a clean SDC file names the register, the element or nothing, and
+    the register again."""
+    src = fixtures_dir / "sdc_dc_bit_instance"
+    text = (src / "mid.sv").read_text()
+    leaf, mid, top = text.rsplit("\nmodule ", 2)
+    array = next(x for x in mid.splitlines(keepends=True) if x.startswith("  leaf s_reg "))
+    (tmp_path / "leaf.sv").write_text(leaf)
+    (tmp_path / "mid.sv").write_text(f"module {mid.replace(array, '')}\n")
+    (tmp_path / "top.sv").write_text(f"module {top}")
+    line = f"set_false_path -to [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(waived: list[str]) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert [
+            i
+            for e in payload.get("cdc_suppressed", [])
+            for i in e.get("instances") or [e["signal_name"]]
+        ] == waived
+        assert ("unmatched_names" in payload) is not bool(waived)
+
+    run_build(tmp_path)
+    check(["a_q"])
+    element = [] if obj.startswith("pins") else ["mid.s_reg[0]"]
+    past = array.replace("[1:0]", "[2:1]")
+    for old, new, waived in (
+        ("endmodule", array + "endmodule", element),
+        (array, past, ["a_q"]),
+        (past, array, element),
+        (array, "", ["a_q"]),
+    ):
+        _replace(tmp_path, "mid.sv", old, new)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(waived)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #477: an ambiguous path with a glob net, or a u in two modules --------------------------
+
+
+@pytest.mark.parametrize("second", ["m1", "m2"])
+@pytest.mark.parametrize("obj", ["nets {u:a_q}", "nets {u:a_*}", "cells {u_a_*_reg}"])
+def test_incremental_matches_full_ambiguous_path(
+    tmp_path: Path, fixtures_dir: Path, obj: str, second: str
+) -> None:
+    """#477: update == build when an HDL edit adds a second parent with its own
+    ``u`` (the same module or another) and removes it: the object of a clean
+    SDC file names the one ``u``, then nothing, then the one again."""
+    src = fixtures_dir / "sdc_ambiguous_glob_leaf"
+    text = (src / "parents.sv").read_text()
+    leaf, m1, m2, top = text.rsplit("\nmodule ", 3)
+    y = next(line for line in top.splitlines(keepends=True) if line.startswith("  m2 y "))
+    for name, module in (("leaf", leaf), ("m1", m1), ("m2", m2), ("top", top.replace(y, ""))):
+        if name == "m2" != second:
+            continue  # it would be a top-level module with a u of its own
+        text = module if name == "leaf" else f"module {module}\n"
+        (tmp_path / f"{name}.sv").write_text(text)
+    option = "-through" if obj.startswith("nets") else "-from"
+    line = f"set_false_path {option} [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(named: bool) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert bool(payload.get("cdc_suppressed")) is named
+        assert bool(payload["cdc_suspects"]) is not named
+        assert ("unmatched_names" in payload) is not named
+
+    run_build(tmp_path)
+    check(True)
+    y = y.replace("m2 y", f"{second} y")
+    for old, new, named in (("endmodule", y + "endmodule", False), (y, "", True)):
+        _replace(tmp_path, "top.sv", old, new)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(named)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #479: a flattened name in another case --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "obj",
+    ["cells m_u", "cells m_u_q_reg", "cells m/u/q_reg", "nets m_u/a_q", "nets m/u/a_q"],
+)
+def test_incremental_matches_full_flattened_case(
+    tmp_path: Path, fixtures_dir: Path, obj: str
+) -> None:
+    """#479: update == build when HDL edits rename the SV instances ``M`` and
+    ``U`` to ``m`` and ``u`` and back: a flattened name in a clean SDC file
+    names them in their own case only."""
+    src = fixtures_dir / "sdc_flattened_case"
+    text = (src / "base.sv").read_text()
+    leaf, mid, top = text.rsplit("\nmodule ", 2)
+    files = {"leaf.sv": leaf, "mid.sv": f"module {mid}", "top.sv": f"module {top}"}
+    for name, module in files.items():
+        (tmp_path / name).write_text(module)
+    option = "-through" if obj.startswith("nets") else "-to"
+    line = f"set_false_path {option} [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(copies: list[str]) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert [i for e in payload.get("cdc_suppressed", []) for i in e["instances"]] == copies
+        assert ("unmatched_names" in payload) is not bool(copies)
+
+    run_build(tmp_path)
+    check([])
+    for name, old, new, copies in (
+        ("mid.sv", "leaf U ", "leaf u ", []),
+        ("top.sv", "mid M ", "mid m ", ["mid.u"]),
+        ("mid.sv", "leaf u ", "leaf U ", []),
+    ):
+        _replace(tmp_path, name, old, new)
         _assert_took_incremental_link(_update_report(tmp_path))
         incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
         check(copies)
@@ -10524,15 +10784,113 @@ def test_update_of_an_older_database_without_a_shared_header_reparses_nothing(
     assert HEADER_SCOPE_META in store.load_meta()
 
 
-# -- #495: an undeclared net on a port that comes or goes ------------------------
-# The net is a stub without a file, declared by the module that names it. That
-# module's file is clean when only the port, its module or its file changes.
+# -- #496: how an update rates a reference to an undeclared net ------------------
+# The net is a stub that the module of the instance declares. When only the
+# instantiated module's file changes, the stub is in the graph already.
 
 
 def _un_project(root: Path, fixtures_dir: Path, files: dict[str, str]) -> None:
     """*files*: name in the project -> fixture."""
     for name, fixture in files.items():
         shutil.copy(fixtures_dir / "update_undeclared_net" / fixture, root / name)
+
+
+def _un_rates(root: Path) -> list[tuple[str, str, float]]:
+    """``(kind, net, confidence)`` of the references to undeclared nets."""
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        return sorted(
+            conn.execute(
+                "SELECT kind, substr(dst, 19), confidence FROM edges "
+                "WHERE dst LIKE 'unresolved:signal:%' AND kind != 'declares'"
+            )
+        )
+
+
+def _un_crossings(root: Path) -> list[tuple[str, float]]:
+    clocks = json.loads(SqliteStore(default_db_path(root)).load_summary("clock_domains") or "{}")
+    return [(row["reader_id"], row["confidence"]) for row in clocks["cdc_suspects"]]
+
+
+_UN_RATED = {
+    "top": [("reads", "top.n", 0.6)],
+    "top_out": [("drives", "top.n", 0.6)],
+    "top_wild": [("reads", "top.a", 0.6)],
+    "top_two": [("reads", "top.n", 0.6)] * 2,
+    "two_flops": [("drives", "top.n", 0.6), ("reads", "top.n", 0.6)],
+    "process": [("clocked_by", "top.ck", 0.6), ("reads", "top.n", 0.6)],
+    "decl": [],
+}
+
+
+@pytest.mark.parametrize("top", list(_UN_RATED))
+def test_incremental_matches_full_when_an_undeclared_net_is_rated_again(
+    tmp_path: Path, fixtures_dir: Path, top: str
+) -> None:
+    """#496: after a comment in the module of the instance, a second one, and
+    one in each other file, the references stay ambiguous. (`decl`: control.)"""
+    files = {"flop.sv": "flop.sv", "leaf.sv": "leaf.sv", "leaf_b.sv": "leaf_b.sv"}
+    _un_project(tmp_path, fixtures_dir, files | {"a_pkg.sv": "pkg.sv", "top.sv": f"{top}.sv"})
+    run_build(tmp_path)
+    assert _un_rates(tmp_path) == _UN_RATED[top]
+    for name in ("leaf.sv", "leaf.sv", "flop.sv", "leaf_b.sv", "a_pkg.sv", "top.sv"):
+        path = tmp_path / name
+        path.write_text(path.read_text() + "// c\n")
+        report = _update_report(tmp_path)
+        _assert_took_incremental_link(report)
+        assert (_un_rates(tmp_path), name) == (_UN_RATED[top], name)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_incremental_lists_the_crossing_on_an_undeclared_net_as_ambiguous(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#496: it was listed at 0.8 after a comment in `ff.sv`."""
+    _un_project(tmp_path, fixtures_dir, {"ff.sv": "flop.sv", "top.sv": "two_flops.sv"})
+    run_build(tmp_path)
+    before = _un_crossings(tmp_path)
+    assert [confidence for _, confidence in before] == [0.6]
+    for _ in range(2):
+        (tmp_path / "ff.sv").write_text((tmp_path / "ff.sv").read_text() + "// c\n")
+        _assert_took_incremental_link(_update_report(tmp_path))
+        assert _un_crossings(tmp_path) == before
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path)
+
+
+def test_update_rates_the_undeclared_nets_of_an_older_database_again(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#496: an update before may have stored 0.8. The next one, with no change,
+    parses the files with such a reference again, once."""
+    _un_project(
+        tmp_path,
+        fixtures_dir,
+        {"ff.sv": "flop.sv", "leaf.sv": "leaf.sv", "top.sv": "two_flops.sv"},
+    )
+    run_build(tmp_path)
+    built = _tables(tmp_path)
+    db = default_db_path(tmp_path)
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("DELETE FROM meta WHERE key = ?", (UNDECLARED_NETS_META,))
+    assert _update_report(tmp_path).up_to_date  # nothing is rated too high
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "UPDATE edges SET confidence = 0.8 "
+            "WHERE dst LIKE 'unresolved:signal:%' AND kind != 'declares'"
+        )
+    report = _update_report(tmp_path)
+    assert report.reparsed == {"top.sv": "confidence of an undeclared net too high"}
+    assert report.full_rebuild_reason is None
+    assert _tables(tmp_path) == built
+    assert _update_report(tmp_path).up_to_date
+
+
+# -- #495: an undeclared net on a port that comes or goes ------------------------
+# The net is a stub without a file, declared by the module that names it. That
+# module's file is clean when only the port, its module or its file changes.
 
 
 def _un_nets(root: Path) -> list[tuple[str, str]]:

@@ -801,6 +801,16 @@ hides nothing. The black-box lookup itself reads stored nodes and edges.
 No table, column, edge attr or IR encoding changes; `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### Globs in the last name of an SDC path need no bump (#477)
+
+#477 makes pass 2 add one optional attr on a `CONSTRAINS` edge with a `via`:
+`leaf_glob: true`, present only when the object has a glob in its net,
+register or pin and none (nor a `[*]`) in its instance path. The analyses
+then read the object as naming one instance. Pass 2 re-links SDC refs on
+every `update` that finds a change, so an older database gains it then; until
+that, it keeps the summary it has. No table, column or IR encoding changes;
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Unindexed instance-array steps need no bump (#427)
 
 #427 makes pass 2 and the analyses read the existing `INSTANCE` `array`
@@ -1054,3 +1064,49 @@ No table, column or IR encoding changes; `SCHEMA_VERSION` and
 The compile order itself is not stored. Readers of a linked database that need
 the module of such a node (the SDC pins of black-box cells) go by the units'
 paths, which is the compile order unless a filelist gives another.
+
+### The confidence of undeclared nets needs no bump (#496)
+
+A reference to a net that no declaration names goes to a stub, at 0.6 at most.
+An `update` before #496 could find the stored stub as if it were declared and
+store 0.8 or 1.0. Builds and updates write a new meta key, `undeclared_nets`
+(`"ambiguous"`). An `update`, with or without a file change, of a database with
+another value or none parses the units again that hold a dataflow, clock or
+reset edge above 0.6 to an unresolved SIGNAL, but for a clock edge raised by an
+SDC `create_clock`. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Blank positional connections need no bump, but one rebuild (#508)
+
+#508 makes pass 1 record a blank in a positional connection list as a `CONNECTS`
+ref with an empty `expr_text`, which `.port()` has too, and count its
+`position`. No attr, table, column or IR encoding changes. An older IR blob has
+too low a position for what stands behind a blank, and nothing in it tells, so
+the crossing into the instance can be hidden. The guard is #487's meta key,
+`positional_bindings`, with a new value:
+
+| Value | Written by builds | A stored binding may be wrong when |
+|---|---|---|
+| absent | before #487 | as below, or as given for #487 |
+| `per-branch` | from #487 to #508 | a SystemVerilog/Verilog instance is connected by position, or has no connection in a file with a parse error (a list such as `(, x)` was lost as one) |
+| `with-blanks` | since #508 | |
+
+An `update` that finds another value, with or without a file change, and with or
+without defines, does a full rebuild once if the graph holds such an instance. A
+list without a blank is a false alarm that costs one rebuild. Other databases go
+on and get the new value with their next change. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
+### The width of unpacked arrays needs no bump, but new summaries (#509)
+
+#509 makes the synchronizer check count a net's `unpacked_dims`, an attr that
+every v11 database has (#369). No attr, table, column or IR encoding changes,
+and the stored graph is right. The stored `clock_domains` summary may not be: it
+can call an array's crossing `n_flop`, synchronized. An `update` that finds a
+change computes it again, as the tool is not the one that wrote it (#454), but
+one without a change left it alone. So every build and update writes a new meta
+key, `cdc_reading` (`"unpacked-dims"`). An `update` of a database without it
+computes the summaries again from the stored rows, once, if some PORT or SIGNAL
+has more than one unpacked element and a `type_text` of one bit; nothing is
+parsed or linked. A later change to how a crossing is judged adds a value.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and read-only commands show an
+older database's summary as stored.

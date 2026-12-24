@@ -11,6 +11,7 @@ and stays doubled). :func:`vhdl_name` makes that stored form,
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from fnmatch import fnmatchcase
 from functools import lru_cache
 
@@ -57,8 +58,16 @@ def vhdl_name_matches(name: str, pattern: str) -> bool:
     return fnmatchcase(_marked_name(name), _marked_pattern(pattern))
 
 
+def mixed_name_matches(names: Iterable[tuple[str, bool]], pattern: str) -> bool:
+    """Whether *names* joined by ``_`` match the glob or exact *pattern*, each
+    ``(name, VHDL)`` by its own language (#479): a VHDL one as
+    :func:`vhdl_name_matches` compares it, any other case-sensitively."""
+    joined = "_".join(_marked_name(n) if vhdl else "".join(map(_mark, n)) for n, vhdl in names)
+    return fnmatchcase(joined, _marked_pattern(pattern))
+
+
 def _mark(ch: str) -> str:
-    """The stand-in for the letter *ch* of an extended identifier: a private
+    """The stand-in for the letter *ch* of a case-sensitive name: a private
     character, so a pattern can tell it from a basic identifier's letter."""
     if ch.lower() == ch.upper() or ord(ch) > 0xFFFF:
         return ch
