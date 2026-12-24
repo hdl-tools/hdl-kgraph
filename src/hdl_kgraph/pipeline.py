@@ -130,6 +130,7 @@ from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
 from hdl_kgraph.storage.sqlite_store import (
     NOT_WAL_REASON,
+    DanglingEdgeError,
     FileMeta,
     PartialGraphError,
     SchemaVersionError,
@@ -2245,7 +2246,7 @@ def run_update(
             dirty.update(grown)
         except _HeaderUnitsChanged as exc:
             dirty.update(exc.files)
-        except PartialGraphError as exc:
+        except (PartialGraphError, DanglingEdgeError) as exc:
             return full_rebuild(str(exc))
 
 
