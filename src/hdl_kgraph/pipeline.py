@@ -348,6 +348,14 @@ POSITIONAL_READING = "with-blanks"
 MACRO_READING_META = "macro_reading"
 MACRO_READING = "per-branch"
 
+#: ``meta`` key: how the stored parse results bind the arguments of a task or
+#: function call. Absent from databases built before those of skipped
+#: `` `ifdef `` branches were kept apart (#510): ``update`` rebuilds such a
+#: database once, if it was built without defines, holds a subroutine and tests
+#: a macro.
+SUBROUTINE_ARGS_META = "subroutine_arguments"
+SUBROUTINE_ARGS_READING = "per-branch"
+
 #: ``meta`` key: how the stored clock summary judges a crossing. Absent from
 #: databases built before the unpacked dimensions of a net counted for its width
 #: (#509). The graph is right as it is, so ``update`` recomputes the summaries of
@@ -1867,6 +1875,8 @@ def _execute(
     store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.
     store.set_meta(MACRO_READING_META, MACRO_READING)
+    # And #510's task and function arguments.
+    store.set_meta(SUBROUTINE_ARGS_META, SUBROUTINE_ARGS_READING)
     # And #509's widths: the summaries are of this run, or of one like it (#454).
     store.set_meta(CDC_READING_META, CDC_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
@@ -2102,6 +2112,15 @@ def run_update(
         # skipped branch defines, and its events do not tell that macro from
         # one every compile has (#493). Only a re-parse mends that.
         return full_rebuild("database predates macros defined per `ifdef branch")
+    if (
+        meta.get(SUBROUTINE_ARGS_META) != SUBROUTINE_ARGS_READING
+        and not inputs.defines
+        and store.has_conditional_subroutines()
+    ):
+        # Built before #510: a call may drive what its task only reads, or
+        # nothing, which hides crossings. No node stands for an argument, so any
+        # subroutine beside any test counts. Only a re-parse mends that.
+        return full_rebuild("database predates task arguments bound per `ifdef branch")
 
     if progress is not None:
         progress("scanning for changed files")

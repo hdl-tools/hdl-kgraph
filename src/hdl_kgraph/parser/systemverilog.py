@@ -99,8 +99,9 @@ Implementation notes:
 
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -120,6 +121,7 @@ from hdl_kgraph.parser.base import (
     _WalkerBase,
     error_snippet,
     loop_nets,
+    match_positional,
     reset_test_term,
     validate_grammar,
 )
@@ -223,6 +225,11 @@ _NO_INLINE_TYPES = frozenset(
 #: The longest package task declaration whose text pass 1 keeps for inlining
 #: in another file (#284, ``attrs["inline_source"]``), in characters.
 INLINE_SOURCE_MAX = 4096
+
+#: Starts the line in front of such a text that lists the task's arguments, each
+#: a :class:`_Formal`, when some are of an `` `ifdef `` branch (#510). A comment,
+#: so the text stays a declaration.
+_FORMALS_PREFIX = "// hdl-kgraph arguments: "
 
 #: Design-unit declarations: the upward climb for a generate ancestor stops here.
 _UNIT_DECL_TYPES = frozenset(
@@ -382,17 +389,40 @@ def _loop_expr(head: str) -> list[str] | None:
     return None
 
 
+class _Formal(NamedTuple):
+    """An argument a task or function declares."""
+
+    name: str
+    direction: str
+    #: From an `` `ifdef `` branch that a compile without defines skips, though
+    #: it reads the subroutine (#510).
+    conditional: bool
+    branches: tuple[BranchTest, ...]  # what the branches it is in depend on
+
+
+class _Argument(NamedTuple):
+    """An argument of a task or function call."""
+
+    node: TSNode  # a comma for a blank
+    blank: bool
+    #: From an `` `ifdef `` branch that a compile without defines skips, though
+    #: it reads the call (#510).
+    conditional: bool
+    formal: _Formal | None  # the one it binds to
+
+
 @dataclass
 class _Subroutine:
     """A function or task a process may call (#239).
 
-    ``ports`` are ``(name, direction)`` in declaration order. ``decl`` is the
+    ``formals`` are its arguments in declaration order, one per `` `ifdef ``
+    branch that declares it. ``decl`` is the
     declaration when the subroutine is declared in the calling design unit:
     only then can its body touch the unit's signals (``effects``, memoized).
     """
 
     name: str
-    ports: list[tuple[str, str]]
+    formals: list[_Formal]
     decl: TSNode | None
     effects: tuple[frozenset[str], frozenset[str]] | None = None
     busy: bool = False
@@ -401,13 +431,30 @@ class _Subroutine:
     #: ``inline_source``, #284): what a clocked process may inline (#272).
     source: TSNode | None = None
 
+    def __post_init__(self) -> None:
+        selected = {f.name for f in self.formals if not f.conditional}
+        #: The places of a call by position: an argument that several branches
+        #: declare is one, that of a compile without defines (#408, #510).
+        self.ports = [f for f in self.formals if not (f.conditional and f.name in selected)]
+        #: Argument name -> direction, that compile's too.
+        self.directions = {f.name: f.direction for f in self.ports}
+
+    def formal(self, name: str, here: Sequence[BranchTest]) -> _Formal | None:
+        """The argument *name* as the compile that reads the branch *here* has
+        it, else as one without defines has it."""
+        named = [f for f in self.formals if f.name == name]
+        there = [f for f in named if same_compile(here, f.branches)]
+        found = there or [f for f in named if not f.conditional] or named
+        return found[-1] if found else None
+
 
 @dataclass
 class _Inline:
     """A task call a clocked process walks as if written in place (#272).
 
     ``rename`` maps each formal argument to the caller's net bound to it;
-    ``locals_`` are the task's own declarations.
+    ``locals_`` are the task's own declarations, and the arguments of a skipped
+    `` `ifdef `` branch the call does not give (#510).
     """
 
     body: TSNode
@@ -1079,7 +1126,12 @@ class _Walker(_WalkerBase[_Scope]):
         if sub is None or self._inline_body(sub) is None:
             return None
         text = self._text(node)
-        return text if len(text) <= INLINE_SOURCE_MAX else None
+        if len(text) > INLINE_SOURCE_MAX:
+            return None
+        if any(f.branches for f in sub.formals):
+            # The text does not tell what is of which `ifdef branch (#510).
+            text = f"{_FORMALS_PREFIX}{json.dumps(sub.formals)}\n{text}"
+        return text
 
     def _on_constructor(self, node: TSNode) -> None:
         self._new_node(NodeKind.FUNCTION, "new", node, is_constructor=True)
@@ -1130,13 +1182,34 @@ class _Walker(_WalkerBase[_Scope]):
         walk(unit)
         return frozenset(out)
 
-    def _subroutine(self, decl: TSNode, local: bool) -> _Subroutine | None:
+    def _subroutine(
+        self, decl: TSNode, local: bool, stored: list[_Formal] | None = None
+    ) -> _Subroutine | None:
+        """The subroutine *decl* declares. *stored* is given for one of another
+        file, whose rows this file's line map does not know: its arguments, if
+        some are of an `` `ifdef `` branch, or an empty list (#510)."""
         body = self._child(decl, "function_body_declaration", "task_body_declaration")
         name = self._identifier(body) if body is not None else ""
         if body is None or not name:
             return None
-        ports: list[tuple[str, str]] = []
-        direction = "input"  # the LRM default; later items inherit the previous one
+        formals = stored or self._formals(decl, body, mapped=stored is None)
+        return _Subroutine(name=name, formals=formals, decl=decl if local else None, source=decl)
+
+    def _formals(self, decl: TSNode, body: TSNode, mapped: bool) -> list[_Formal]:
+        """The arguments that *body*, of the subroutine *decl*, declares.
+
+        One without a direction has that of the argument before it in the
+        compile that reads it (LRM §13.3), so never one of a branch that compile
+        skips (#510, as :meth:`_previous_port` for ports); the first is an
+        input. Without *mapped*, no branch is known."""
+
+        def branches_of(node: TSNode) -> tuple[BranchTest, ...]:
+            return self._branches(node) if mapped else ()
+
+        formals: list[_Formal] = []
+        # Per item: its branches, its direction, and whether that is its own.
+        seen: list[tuple[tuple[BranchTest, ...], str, bool]] = []
+        outer = branches_of(decl)
         items: list[TSNode] = []
         port_list = self._child(body, "tf_port_list")
         if port_list is not None:
@@ -1144,19 +1217,33 @@ class _Walker(_WalkerBase[_Scope]):
         for item in self._children(body, "tf_item_declaration"):
             items.extend(self._children(item, "tf_port_declaration"))
         for item in items:
+            here = branches_of(item)
             dir_node = self._child(item, "tf_port_direction")
-            if dir_node is not None:
-                words = self._text(dir_node).split()
-                direction = words[-1] if words else direction
+            words = self._text(dir_node).split() if dir_node is not None else []
+            direction = "input"
+            if words:
+                direction = words[-1]
+            else:
+                for branches, previous, own in reversed(seen):
+                    if branches == here or (own and same_compile(here, branches)):
+                        direction = previous
+                        break
+            seen.append((here, direction, bool(words)))
+            idents: list[TSNode] = []
             if item.type == "tf_port_item":
                 ident = self._child(item, *_IDENTIFIER_TYPES)
                 if ident is not None:
-                    ports.append((self._text(ident), direction))
+                    idents = [ident]
             else:
                 names = self._child(item, "list_of_tf_variable_identifiers")
-                for ident in self._children(names, *_IDENTIFIER_TYPES) if names else ():
-                    ports.append((self._text(ident), direction))
-        return _Subroutine(name=name, ports=ports, decl=decl if local else None, source=decl)
+                idents = self._children(names, *_IDENTIFIER_TYPES) if names else []
+            for ident in idents:
+                branches = branches_of(ident)
+                conditional = not same_compile(outer, branches)
+                if branches[: len(outer)] == outer:
+                    branches = branches[len(outer) :]
+                formals.append(_Formal(self._text(ident), direction, conditional, branches))
+        return formals
 
     def _unit_subroutines(self, unit: TSNode) -> dict[str, _Subroutine]:
         decls: list[TSNode] = []
@@ -1272,6 +1359,15 @@ class _Walker(_WalkerBase[_Scope]):
             text = self._extern_tasks.get(key)
             if text is not None:
                 pkg, _dot, name = key.partition(".")
+                stored: list[_Formal] = []
+                if text.startswith(_FORMALS_PREFIX):
+                    first, _nl, text = text.partition("\n")
+                    stored = [
+                        _Formal(formal, direction, cond, tuple(BranchTest(*b) for b in branches))
+                        for formal, direction, cond, branches in json.loads(
+                            first.removeprefix(_FORMALS_PREFIX)
+                        )
+                    ]
                 source = f"package {pkg};\n{text}\nendpackage\n".encode()
                 tree = _extern_parser().parse(source)
                 self._extern_trees.append(tree)
@@ -1279,7 +1375,7 @@ class _Walker(_WalkerBase[_Scope]):
                 for decl in self._children(tree.root_node, "package_declaration"):
                     self._subroutine_decls(decl, decls)
                 if len(decls) == 1 and decls[0].type == "task_declaration":
-                    sub = self._subroutine(decls[0], local=False)
+                    sub = self._subroutine(decls[0], local=False, stored=stored)
                     if sub is not None and sub.name != name:
                         sub = None
             self._extern_subs[key] = sub
@@ -1332,38 +1428,70 @@ class _Walker(_WalkerBase[_Scope]):
             subs = [self._package_subs(call).get(k) for k in here]
             subs += [self._extern_sub(k) for k in there]
             found = [sub for sub in subs if sub is not None]
-            if len(found) == 1 and self._inline_call(call, found[0], locals_) is not None:
+            if len(found) == 1 and self._inline_call(call, found[0], locals_, only=True):
                 out[call.id] = (call, found[0])
         if wanted:
             proc.attrs["task_calls"] = sorted(wanted)
         return out
 
-    def _call_bindings(self, call: TSNode, sub: _Subroutine) -> list[tuple[TSNode, str]]:
-        """``(actual expression, direction)`` for each argument of *call*."""
+    def _call_arguments(self, call: TSNode, sub: _Subroutine) -> list[_Argument]:
+        """The arguments of *call*, and the one of *sub* each binds to.
+
+        Both-branches mode reads arguments of skipped `` `ifdef `` branches, in
+        the call and in the declaration. By position they bind as the
+        connections of an instance do (:func:`match_positional`, #487, #510). One
+        of a skipped branch that finds no place so binds as in the compile that
+        reads its branch: it stands for one that compile does not skip."""
         args = self._child(call, "list_of_arguments")
         if args is None:
             return []
-        by_name = dict(sub.ports)
-        out: list[tuple[TSNode, str]] = []
-        position = 0
-        named: str | None = None
+        outer = self._branches(call)
+
+        def conditional(node: TSNode) -> bool:
+            return not same_compile(outer, self._branches(node))
+
+        by_name: list[_Argument] = []
+        ordered: list[TSNode] = []
+        name: str | None = None  # in `.name(expression)`: the name, once read
+        named = False
         for child in args.children:
             if child.type == ".":
-                named = ""
-            elif child.type in _IDENTIFIER_TYPES and named == "":
-                named = self._text(child)
+                named, name = True, None
+                if ordered and ordered[-1].type == ",":
+                    ordered.pop()  # it ends no place
+            elif not named:
+                ordered.append(child)
+            elif child.type == ")":
+                named = False
+            elif name is None and child.type in _IDENTIFIER_TYPES:
+                name = self._text(child)
             elif child.type == "expression":
-                if named:
-                    direction = by_name.get(named, "input")
-                elif position < len(sub.ports):
-                    direction = sub.ports[position][1]
-                else:
-                    direction = "input"
-                out.append((child, direction))
-            elif child.type == ",":
-                position += 1
-                named = None
-        return out
+                formal = sub.formal(name or "", self._branches(child))
+                by_name.append(_Argument(child, False, conditional(child), formal))
+        slots = self._ordered_slots(ordered, "expression", conditional)
+        bound = match_positional(
+            [(skipped, text) for _node, text, skipped in slots],
+            [formal.conditional for formal in sub.ports],
+        )
+        out: list[_Argument] = []
+        for (node, text, skipped), index in zip(slots, bound, strict=True):
+            place = sub.ports[index] if index is not None else None
+            if place is None and skipped:
+                here = self._branches(node)
+                given = [n for n, _t, _s in slots if same_compile(here, self._branches(n))]
+                there = [f for f in sub.formals if same_compile(here, f.branches)]
+                if len(given) <= len(there):
+                    place = there[given.index(node)]
+            out.append(_Argument(node, not text, skipped, place))
+        return out + by_name
+
+    def _call_bindings(self, call: TSNode, sub: _Subroutine) -> list[tuple[TSNode, str]]:
+        """``(actual expression, direction)`` for each argument of *call*."""
+        return [
+            (arg.node, arg.formal.direction if arg.formal is not None else "input")
+            for arg in self._call_arguments(call, sub)
+            if not arg.blank
+        ]
 
     def _expr_lvalue_roots(self, expr: TSNode, out: list[TSNode]) -> None:
         """Root identifiers an output actual drives: a (selected) name, or the
@@ -1423,7 +1551,7 @@ class _Walker(_WalkerBase[_Scope]):
         try:
             body = self._child(sub.decl, "function_body_declaration", "task_body_declaration")
             assert body is not None
-            exclude = {name for name, _d in sub.ports} | self._local_decl_names(body)
+            exclude = {f.name for f in sub.formals} | self._local_decl_names(body)
             exclude.add(sub.name)
             assignments: list[TSNode] = []
             self._find_all(body, _ASSIGNMENT_TYPES, assignments)
@@ -1461,39 +1589,33 @@ class _Walker(_WalkerBase[_Scope]):
             out |= self._sub_effects(sub)[0]
         return out
 
-    def _call_actuals(self, call: TSNode, sub: _Subroutine) -> dict[str, TSNode] | None:
+    def _call_actuals(self, call: TSNode, sub: _Subroutine, only: bool) -> dict[str, TSNode] | None:
         """Each formal of *sub* -> the actual expression *call* binds to it,
         or ``None`` unless every formal is bound exactly once (a default
-        argument, an empty or unknown slot is not followed)."""
-        args = self._child(call, "list_of_arguments")
-        names = [name for name, _d in sub.ports]
-        out: dict[str, TSNode] = {}
-        if args is not None:
-            position = 0
-            named: str | None = None
-            for child in args.children:
-                if child.type == ".":
-                    named = ""
-                elif child.type in _IDENTIFIER_TYPES and named == "":
-                    named = self._text(child)
-                elif child.type == "expression":
-                    if named:
-                        formal = named
-                    elif named is None and position < len(names):
-                        formal = names[position]
-                    else:
-                        return None
-                    if formal not in names or formal in out:
-                        return None
-                    out[formal] = child
-                elif child.type == ",":
-                    position += 1
-                    named = None
-        return out if len(out) == len(names) else None
+        argument, an empty or unknown slot is not followed).
 
-    def _inline_call(self, call: TSNode, sub: _Subroutine, locals_: set[str]) -> _Inline | None:
+        A formal of a skipped `` `ifdef `` branch may be left out, and an
+        argument of one that is no bare net, or stands for another, is passed
+        over (#510). If it is driven, that takes *only*: the call then has no
+        other facts."""
+        out: dict[str, TSNode] = {}
+        arguments = self._call_arguments(call, sub)
+        for arg in sorted(arguments, key=lambda arg: arg.conditional):
+            follow = not arg.conditional or (not arg.blank and self._bare_name(arg.node))
+            if follow and not arg.blank and arg.formal and arg.formal.name not in out:
+                out[arg.formal.name] = arg.node
+            elif not arg.conditional or not (
+                only or arg.formal is None or arg.formal.direction == "input"
+            ):
+                return None
+        return out if all(f.conditional or f.name in out for f in sub.ports) else None
+
+    def _inline_call(
+        self, call: TSNode, sub: _Subroutine, locals_: set[str], only: bool = False
+    ) -> _Inline | None:
         """How a clocked process inlines a call to task *sub* (#272), or
-        ``None`` to keep the call's conservative ``logic`` facts.
+        ``None`` to keep the call's conservative ``logic`` facts. *only* asks
+        whether to know the call at all (#284): it has no such facts if not.
 
         Inlined: a task statement whose declaration this file holds (this
         unit, a package or ``$unit``) or a package task of another file
@@ -1507,13 +1629,13 @@ class _Walker(_WalkerBase[_Scope]):
         if checked is None:
             return None
         body, task_locals, writes, reads, free = checked
-        actuals = self._call_actuals(call, sub)
+        actuals = self._call_actuals(call, sub, only)
         if actuals is None:
             return None
         rename = {formal: self._bare_name(expr) for formal, expr in actuals.items()}
         if not all(rename.values()) or free & locals_:
             return None
-        directions = dict(sub.ports)
+        directions = {name: way for name, way in sub.directions.items() if name in rename}
         written_actuals = [
             rename[formal]
             for formal, direction in directions.items()
@@ -1529,7 +1651,8 @@ class _Walker(_WalkerBase[_Scope]):
                 return None
         if len(set(written_actuals)) != len(written_actuals):
             return None
-        return _Inline(body=body, rename=rename, locals_=task_locals)
+        left_out = sub.directions.keys() - rename.keys()
+        return _Inline(body=body, rename=rename, locals_=task_locals | left_out)
 
     @staticmethod
     def _statement_call(call: TSNode) -> bool:
@@ -1592,7 +1715,7 @@ class _Walker(_WalkerBase[_Scope]):
         self._collect_signal_idents(body, idents)
         reads = {self._hier_root(n) for n in idents if n.id not in root_ids}
         task_locals = frozenset(self._local_decl_names(body))
-        directions = dict(sub.ports)
+        directions = sub.directions
         free = (writes | reads) - set(directions) - task_locals
         if (
             "" in writes | reads
@@ -2030,9 +2153,14 @@ class _Walker(_WalkerBase[_Scope]):
         if connections is None:
             return
         attrs: dict[str, object]
-        slots = self._ordered_slots(connections)
-        if slots is not None:
-            for position, (node, text, confidence) in enumerate(slots):
+        if self._child(connections, "named_port_connection") is None:
+            slots = self._ordered_slots(
+                connections.children,
+                "ordered_port_connection",
+                lambda child: self._origin(child).ambiguous,
+            )
+            for position, (node, text, conditional) in enumerate(slots):
+                confidence = CONFIDENCE_AMBIGUOUS if conditional else CONFIDENCE_RESOLVED
                 attrs = {
                     "port_name": None,
                     "position": position,
@@ -2066,9 +2194,16 @@ class _Walker(_WalkerBase[_Scope]):
                 }
             self._connection_ref(child, inst, target, attrs, self._ref_confidence(child), genvars)
 
-    def _ordered_slots(self, connections: TSNode) -> list[tuple[TSNode, str, float]] | None:
-        """The connections of a positional list, ``(node, expression, site
-        confidence)`` in source order; None for a list by name.
+    def _ordered_slots(
+        self,
+        children: Sequence[TSNode],
+        kind: str,
+        conditional: Callable[[TSNode], bool],
+    ) -> list[tuple[TSNode, str, bool]]:
+        """The connections of a positional list, or the arguments of a call by
+        position (#510), nodes of type *kind* among *children*: ``(node,
+        expression, conditional)`` in source order. *conditional* tells what a
+        compile without defines skips.
 
         A blank (``cap u(clk, , d)``) leaves its port open (LRM §23.3.2.1). The
         grammar has no node for it, so it is read off the commas (#508) and gets
@@ -2076,44 +2211,41 @@ class _Walker(_WalkerBase[_Scope]):
         are those of the list without its skipped `` `ifdef `` branches, and,
         as connections of a skipped branch, those only the whole text has.
         """
-        if self._child(connections, "named_port_connection") is not None:
-            return None
-        slots: list[tuple[TSNode, str, float]] = []
+        slots: list[tuple[TSNode, str, bool]] = []
         # Whether a connection stands behind the last comma: of the whole text,
         # and of the list a compile without defines reads.
         filled = selected_filled = False
         selected_comma = False
         broken = False  # what fills the place is a syntax error
         last: TSNode | None = None
-        for child in connections.children:
+        for child in children:
             if child.type in _COMMENT_TYPES:
                 continue
             last = child
-            confidence = self._ref_confidence(child)
-            selected = confidence >= CONFIDENCE_RESOLVED
+            selected = not conditional(child)
             if child.type == ",":
                 if selected and not selected_filled:
-                    slots.append((child, "", CONFIDENCE_RESOLVED))
+                    slots.append((child, "", False))
                 elif not filled:
-                    slots.append((child, "", CONFIDENCE_AMBIGUOUS))
+                    slots.append((child, "", True))
                 filled = broken = False
                 if selected:
                     selected_filled, selected_comma = False, True
                 continue
-            ordered = child.type == "ordered_port_connection"
+            ordered = child.type == kind
             if ordered and broken:
                 slots.pop()
             if ordered or not filled:
                 text = self._text(child)
-                slots.append((child, "" if text == _OPEN_CONNECTION else text, confidence))
+                slots.append((child, "" if text == _OPEN_CONNECTION else text, not selected))
                 broken = not ordered
             filled = True
             selected_filled = selected_filled or selected
         if last is not None:  # a list that ends with a comma ends with a blank
             if selected_comma and not selected_filled:
-                slots.append((last, "", CONFIDENCE_RESOLVED))
+                slots.append((last, "", False))
             elif not filled:
-                slots.append((last, "", CONFIDENCE_AMBIGUOUS))
+                slots.append((last, "", True))
         return slots
 
     def _connection_ref(
