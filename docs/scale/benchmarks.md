@@ -4089,12 +4089,14 @@ Per task, median of 4 repetitions:
   file for the tool (`snitch_latch_repro.v`): its `sync2` was one `n_flop`, and is now four
   crossings, two right ones in one entry and two `logic_before_sync` (a latch and an AND gate in
   front). Every other row and the RDC entries are the same. The clock-domains summary takes
-  11.0 s of CPU time instead of 7.4 s, and 11.8 s instead of 8.1 s with the SDC (medians of 5
-  alternating runs, busy machine): once a cell has to be split, the nets and crossings of the whole
-  design are analysed a second time, so this depends on the size of the design and not on the
-  number of cells. Without that file nothing is split, and it takes 6.8 s instead of 6.1 s, for the
-  look at what the verdicts rest on. One cell used 2000 times
-  takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s instead of 0.6 s.
+  10.1 s of CPU time instead of 7.0 s, and 11.7 s instead of 7.5 s with the SDC (base: with #632;
+  medians of 5 alternating runs, busy machine): once a cell has to be split, the nets and crossings
+  of the whole design are analysed a second time, so this depends on the size of the design and not
+  on the number of cells. Of the 3 to 4 s, about 0.8 s are the net view with the cells split, 1 s
+  the domains and crossings in it, 0.5 s the bits that are read, and 1.1 s the look at what the
+  verdicts rest on, once in each pass. Without that file nothing is split, and it takes 8.1 s
+  instead of 7.7 s. One cell used 2000 times takes 1.3 s instead of 0.4 s, 4000 times 3 to 4 s
+  instead of 0.6 s.
 
   **The copies below an instance (#662).** Base 6a6f9bc (with #647): the clock summary is
   byte-identical in the four runs, also with four made-up false paths into the hierarchy, and the

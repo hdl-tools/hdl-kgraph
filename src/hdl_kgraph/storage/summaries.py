@@ -1320,6 +1320,10 @@ class SharedViews:
         self._clock_bits: dict[Compile, ClockBits | None] = {}
 
     @functools.cached_property
+    def bit_facts(self) -> _SqlBitFacts:
+        return _SqlBitFacts(self._conn)
+
+    @functools.cached_property
     def bindings(self) -> list[clocks.Binding]:
         return _alias_bindings(self._conn)
 
@@ -1447,7 +1451,7 @@ class SharedViews:
         if taken not in self._clock_bits:
             conn = self._conn
             self._clock_bits[taken] = clock_bits(
-                _SqlBitFacts(conn),
+                self.bit_facts,
                 _edge_pairs(conn, EdgeKind.CLOCKED_BY),
                 [(f, a) for _i, f, a, _c in taken.bindings(self.bindings)],
                 [
@@ -1466,6 +1470,7 @@ class _SqlBitFacts:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
         self.design = _SqlDesign(conn)
+        self._ports: list[PortRow] | None = None
 
     def pinned(self) -> dict[str, dict[str, Any]]:
         return {
@@ -1483,6 +1488,11 @@ class _SqlBitFacts:
         return found
 
     def ports(self) -> list[PortRow]:
+        if self._ports is None:
+            self._ports = self._read_ports()
+        return self._ports
+
+    def _read_ports(self) -> list[PortRow]:
         rows = self._conn.execute(
             """
             SELECT e.src, p.id, e.dst, n.name, e.confidence, e.kind,
@@ -2562,7 +2572,7 @@ def _cdc_suspects(
         else []
     )
 
-    bit_facts = _SqlBitFacts(conn)
+    reach: list[BitReach] = []
 
     def analyse(view: clocks.AliasView) -> shared_cells.Analysis:
         half_ids: set[str] = set()
@@ -2593,7 +2603,11 @@ def _cdc_suspects(
             defer=True,
         )
         facts.seed(index, raw)
-        bits = BitReach(bit_facts, index, view, facts)
+        if reach:
+            bits = reach[0].again(index, view)
+        else:
+            bits = BitReach(views.bit_facts, index, view, facts)
+        reach[:] = [bits]
         raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id, bits)
         return shared_cells.Analysis(
             raw, index, safe, objects, half_ids, matched, case_ambiguous, bits
@@ -2679,7 +2693,7 @@ def _cdc_suspects(
         generated, view, objects, lambda: _SqlHierarchy(conn), names.name, tops
     )
     elements = clocks.element_reads(
-        _SqlDesign(conn), index, view, names.name, classes, masters, facts
+        views.bit_facts.design, index, view, names.name, classes, masters, facts
     )
     syncs, unsyncs = synchronizers.classify_with_reasons(
         index, raw, facts, clocks.base_id, elements, settled.joined
@@ -2908,6 +2922,7 @@ class _SqlDesign:
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
+        self._instances: dict[str, list[str]] = {}
 
     def named(self, name: str) -> list[Decl]:
         # Every kind, for the (kind, name) index.
@@ -2923,12 +2938,14 @@ class _SqlDesign:
         ]
 
     def instances(self, unit: str) -> list[str]:
-        rows = self._conn.execute(
-            "SELECT DISTINCT e.src FROM nodes u JOIN edges e ON e.dst = u.id AND e.kind = ? "
-            "WHERE u.qualified_name = ? AND e.src NOT LIKE 'elab:%'",
-            (EdgeKind.INSTANTIATES.value, unit),
-        )
-        return [inst for (inst,) in rows.fetchall()]
+        if unit not in self._instances:  # a scan: no index on the name
+            rows = self._conn.execute(
+                "SELECT DISTINCT e.src FROM nodes u JOIN edges e ON e.dst = u.id AND e.kind = ? "
+                "WHERE u.qualified_name = ? AND e.src NOT LIKE 'elab:%'",
+                (EdgeKind.INSTANTIATES.value, unit),
+            )
+            self._instances[unit] = [inst for (inst,) in rows.fetchall()]
+        return self._instances[unit]
 
     def overrides(self, unit: str) -> list[list[Any]]:
         rows = self._conn.execute(

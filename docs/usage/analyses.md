@@ -2839,7 +2839,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
 
     Where the uses cannot be told apart (more than 4096 instance paths or 16
     levels, or one instance with more `` `ifdef `` branches for the port than are
-    analysed apart, #640), the entry has the strictest verdict of any use:
+    analysed apart, #640, or with one net whole in a branch and in logic in the
+    other), the entry has the strictest verdict of any use:
     `logic_before_sync` with the logic of one of them in `via`,
     `no_synchronizer`, `multi_bit_n_flop`; and no use is a `handshake` or an `async_fifo`. So it can call unsafe what is
     right: a one-flop cell with a second flop behind every use, say. No warning

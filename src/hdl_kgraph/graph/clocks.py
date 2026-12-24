@@ -326,6 +326,8 @@ class _UnionFind:
         self._parent: dict[str, str] = {}
 
     def find(self, x: str) -> str:
+        if x not in self._parent:
+            return x
         root = x
         while self._parent.get(root, root) != root:
             root = self._parent[root]
@@ -1307,9 +1309,10 @@ class InstanceContexts:
         out: list[tuple[str, str, InstancePath | None]] = []
         if module in self.real:
             out.append((src, dst, None))
-        out.extend(
-            (ctx_id(src, p), self._local(dst, module, p), p) for p in self.paths.get(module, ())
-        )
+        within = self.module_of(dst) == module
+        for path in self.paths.get(module, ()):
+            copy = ctx_id("", path)
+            out.append((copy + src, copy + dst if within else dst, path))
         return out
 
     def localize(self, src_copy: str, dst: str) -> str:
@@ -11530,17 +11533,19 @@ def cdc_analysis(
     link_reads = [(lid, src, conf) for lid, src, _dst, conf in view.links]
     link_drives = [(lid, dst, conf) for lid, _src, dst, conf in view.links]
     for proc, sig, conf in chain(view.expand_edges(reads), link_reads):
-        reads_of_proc.setdefault(proc, []).append((find(sig), conf))
-        read_facts.setdefault(proc, []).append((find(sig), conf, sig))
-        readers[find(sig)].add(proc)
+        net = find(sig)
+        reads_of_proc.setdefault(proc, []).append((net, conf))
+        read_facts.setdefault(proc, []).append((net, conf, sig))
+        readers[net].add(proc)
     for proc, sig, conf in chain(view.expand_edges(drives), link_drives):
-        drives_of_proc.setdefault(proc, []).append((find(sig), conf))
-        drive_facts.setdefault(proc, []).append((find(sig), conf, sig))
-        drivers[find(sig)].add(proc)
+        net = find(sig)
+        drives_of_proc.setdefault(proc, []).append((net, conf))
+        drive_facts.setdefault(proc, []).append((net, conf, sig))
+        drivers[net].add(proc)
         domain = proc_domain.get(proc)
         if domain is not None:
             root, dconf = domain
-            launched.append((find(sig), root, min(dconf, conf), proc))
+            launched.append((net, root, min(dconf, conf), proc))
 
     clocked_procs = proc_domain.keys() | ambiguous
     gates: dict[str, list[tuple[str, frozenset[str]]]] = defaultdict(list)
@@ -13338,6 +13343,7 @@ def cdc_report(
     from hdl_kgraph.graph.bit_reach import BitReach
 
     bit_facts = GraphBitFacts(g)
+    reach: list[BitReach] = []
 
     def analyse(view: AliasView) -> shared_cells.Analysis:
         half_ids: set[str] = set()
@@ -13365,7 +13371,8 @@ def cdc_report(
             facts,
             defer=True,
         )
-        bits = BitReach(bit_facts, index, view, facts)
+        bits = reach[0].again(index, view) if reach else BitReach(bit_facts, index, view, facts)
+        reach[:] = [bits]
         crossings = synchronizers.refine_crossings(index, crossings, facts, base_id, bits)
         return shared_cells.Analysis(
             crossings, index, safe, objects, half_ids, matched, case_ambiguous, bits
