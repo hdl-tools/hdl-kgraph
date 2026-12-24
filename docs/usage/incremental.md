@@ -97,8 +97,8 @@ changed. It keeps them only when all of these hold:
   space change no row; an edit that moves a line does.
 - **The settings are the same:** `[build].top`, and `[cdc]` `static`,
   `same_clock` and `async_groups`, in the same order.
-- **The tool is the same**, by version and by its installed sources, so a
-  checkout that was pulled does not keep an older version's summaries.
+- **The tool is the same**: after an upgrade `update` rebuilds everything
+  ([below](#after-the-tool-changed-526)).
 - **The stored summaries are complete and current.** The transaction that
   changes a row also withdraws the mark that says so (meta `summary_inputs`);
   the end of the recompute puts it back. A schema migration withdraws it too.
@@ -106,6 +106,38 @@ changed. It keeps them only when all of these hold:
   next `update` rebuilds.
 
 `update --full` always recomputes everything.
+
+### After the tool changed (#526)
+
+Another version of the tool can read the same sources differently: a fix can
+list a crossing the old version missed. So the database records which tool wrote
+it, by version and by a digest of the installed sources, and the first `update`
+by another one is a full rebuild, also when no file changed. It says why:
+
+```text
+full rebuild: the tool changed (2.6.0 -> 2.7.0)
+```
+
+The next `update` is incremental again. A database that does not record the
+tool, which is every one from before this change, is rebuilt once too.
+
+- In a **checkout of hdl-kgraph** the sources change with every pull and every
+  edit of a `.py` file. The next `update` then rebuilds (`the installed sources
+  of the tool changed (2.6.0)`), which takes as long as a `build`: about 30 s on
+  a 435-file SoC. To work with a changing checkout and a large design, install
+  the tool apart from it.
+- **`watch`** does this when it starts. A running `watch` keeps the code it
+  started with, so restart it after an upgrade: otherwise it and the new version
+  rebuild the database in turns.
+- **`detect-changes`** lists files, so its list and its exit code do not change.
+  It adds a note on stderr (``note: the tool changed (2.6.0 -> 2.7.0); the next
+  `update` rebuilds the database``), and with `--json` the key `tool_changed`.
+- **Queries** do not look at it: they show an older version's result until the
+  next `update`.
+
+This covers every case on this page where a database "from before" a fix is
+re-parsed, recomputed or rebuilt once: such a database is now rebuilt because the
+tool changed, and gives that reason instead of the one named there.
 
 ### Where SQLite cannot enable WAL (#494)
 
@@ -150,7 +182,8 @@ computes.
 
 A change to the effective build inputs (defines, incdirs, filelists,
 library map) falls back to a full rebuild automatically, as does a database
-written by an older schema version — there is no in-place migration,
+written by an older schema version or by [another version of the
+tool](#after-the-tool-changed-526) — there is no in-place migration,
 because rebuild *is* the migration.
 So does, once, a database from before every port kept its type, if it has a
 SystemVerilog/Verilog port without one: non-ANSI ports (#450), and ANSI ports
@@ -370,7 +403,8 @@ that VCS's default ref. Perforce support reports the *local* workspace changes
 Exit codes follow the `git diff --exit-code` convention so scripts can tell
 the cases apart: **0** nothing changed, **1** changes detected, **2** error
 (missing database, bad config, VCS unavailable, ...). `--json` emits the change
-set as structured data.
+set as structured data. After an upgrade of the tool a
+[note](#after-the-tool-changed-526) says that the next `update` rebuilds.
 
 Without a VCS option the list has every included file, too, whatever its suffix
 and also if no filelist names it (#543). The VCS options list files with an HDL,

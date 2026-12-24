@@ -122,6 +122,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` rebuilds once after the tool was upgraded, also when no file
+  changed (#526).** It said "up to date" and kept the older version's graph and
+  summaries, so a crossing that a fix in the new version lists stayed hidden until
+  some file was edited; and then only the summaries and the edited files were new.
+  The database now records the version and a digest of the installed sources, and
+  the first `update` by another tool says `full rebuild: the tool changed (2.6.0 ->
+  2.7.0)`. A database without the record, from any earlier version, is rebuilt
+  once. In a checkout of the tool, every change of its sources counts. `watch`
+  does this when it starts; `detect-changes` adds a note on stderr and, with
+  `--json`, the key `tool_changed`, and keeps its exit code. One new `meta` key,
+  `tool_fingerprint`; no schema change.
+
 - **A half false path through a net is judged by the crossings past logic
   (#523).** With `assign m = ~a_q; ... q <= m;`, `set_false_path -setup
   -through [get_nets a_q]` and `-hold -from [get_clocks a] -to [get_cells

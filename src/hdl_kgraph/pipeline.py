@@ -321,6 +321,11 @@ INCLUDE_ORDER_META = "include_order"
 #: the delta write succeeded (#446): a database still carrying it is not
 #: claimed up to date, and the next ``update`` rebuilds it.
 UPDATE_PENDING_META = "update_pending"
+#: ``meta`` key: the :func:`_tool_fingerprint` of the tool that wrote the database
+#: (#526), beside its ``tool_version``. Another tool may read the same sources
+#: differently, so ``update`` rebuilds a database with another value, or with none
+#: (from before the key), once.
+TOOL_META = "tool_fingerprint"
 
 #: ``meta`` key: how the stored parse results read the declarations of ports and
 #: signals. Absent from databases built before a port and its body redeclaration
@@ -566,6 +571,21 @@ def _tool_fingerprint() -> str:
         digest.update(path.relative_to(package).as_posix().encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def tool_change(meta: Mapping[str, str]) -> str | None:
+    """How the tool that wrote a database with *meta* differs from this one, or
+    None if it is the same, by version and by its installed sources (#526)."""
+    wrote = meta.get("tool_version")
+    # The version too: one from before the key writes its version and leaves the
+    # key of the tool before it.
+    if wrote == __version__ and meta.get(TOOL_META) == _tool_fingerprint():
+        return None
+    if wrote != __version__:
+        return f"the tool changed ({wrote or 'unknown version'} -> {__version__})"
+    if TOOL_META not in meta:
+        return f"the database does not record which sources of {__version__} built it"
+    return f"the installed sources of the tool changed ({__version__})"
 
 
 def summary_inputs(options: BuildOptions) -> str:
@@ -1362,6 +1382,9 @@ def _execute(
     root = root.resolve()
     base = root.parent if root.is_file() else root
     db_path = db_path if db_path is not None else default_db_path(base)
+    # Read now and kept for the process: sources installed while this runs are not
+    # the ones that run (#526).
+    tool = _tool_fingerprint()
     report = BuildReport(root=root, db_path=db_path)
     report.warnings.extend(options.warnings)
     max_kb = (
@@ -1931,6 +1954,8 @@ def _execute(
             summaries=summaries,
             summary_inputs=inputs_key,
         )
+    # What wrote it, so an `update` by another tool rebuilds it (#526).
+    store.set_meta(TOOL_META, tool)
     # The configured tops, so a clock summary recomputed from this database
     # alone (a reader whose stored summary is missing) prefers them as the
     # build did (#197).
@@ -2098,8 +2123,8 @@ def run_update(
     Re-parses changed/added files plus their include/macro dependents
     (removed files seed the closure too), re-links everything from stored
     pass-1 IRs, and rewrites the database. Falls back to a full rebuild when
-    the database is missing/incompatible or the effective build inputs
-    changed.
+    the database is missing/incompatible, or the effective build inputs or the
+    tool changed.
     """
     started = time.perf_counter()
     options = options if options is not None else BuildOptions()
@@ -2144,6 +2169,11 @@ def run_update(
         return full_rebuild(
             "database was produced by `merge` and does not support incremental update"
         )
+    # Before anything can call the database up to date: what it holds is what the
+    # other tool read, whether a file changed or not (#526).
+    changed_tool = tool_change(meta)
+    if changed_tool is not None:
+        return full_rebuild(changed_tool)
 
     inputs = _resolve_inputs(options, base)
     if meta.get("options_hash") != options_hash(base, options, inputs):
