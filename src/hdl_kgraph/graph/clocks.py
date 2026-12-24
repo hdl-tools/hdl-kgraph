@@ -5698,13 +5698,17 @@ def _pin_passed(pin: PinPath, feed: tuple[int, str], take: tuple[int, str], shar
     return max(into, out)
 
 
-def _steps_passing(
-    pins: Iterable[PinPath], ends: CrossingEnds
-) -> tuple[set[tuple[str, str, str]], bool]:
-    """``(steps, some)``: the steps of the paths of *ends*, each ``(net read,
-    process, net driven)`` (the captures drive ``""``), that surely pass one of
-    the hierarchical *pins* (:func:`_pin_passed`, #515), and whether some other
-    step may."""
+def _through_pins_state(
+    pins: Iterable[PinPath], ends: CrossingEnds, roots: frozenset[str] = frozenset()
+) -> int:
+    """How the hierarchical *pins* of one option, with its nets *roots*, meet
+    a crossing's *ends*, as points its paths pass (#515): :data:`MATCH` when
+    every path from the launching to the capturing registers passes one of
+    them (:func:`_pin_passed`) or a net of *roots*, :data:`UNDECIDED` when
+    only some do, or when it cannot be told (a walk past its bound, a module
+    analysed once for an instance in the pin's and one outside), else
+    :data:`NO_MATCH`. Each path is read as steps, a process that reads one
+    net and drives the next, and the capture as the last one."""
     pins = list(pins)
     named = {pin.port for pin in pins}
     captures = {(ends.net, proc, "") for proc in ends.capturers}
@@ -5746,22 +5750,6 @@ def _steps_passing(
             sure.add(step)
         elif states != {NO_MATCH}:
             some = True
-    return sure, some
-
-
-def _through_pins_state(
-    pins: Iterable[PinPath], ends: CrossingEnds, roots: frozenset[str] = frozenset()
-) -> int:
-    """How the hierarchical *pins* of one option, with its nets *roots*, meet
-    a crossing's *ends*, as points its paths pass (#515): :data:`MATCH` when
-    every path from the launching to the capturing registers passes one of
-    them (:func:`_pin_passed`) or a net of *roots*, :data:`UNDECIDED` when
-    only some do, or when it cannot be told (a walk past its bound, a module
-    analysed once for an instance in the pin's and one outside), else
-    :data:`NO_MATCH`. Each path is read as steps, a process that reads one
-    net and drives the next, and the capture as the last one."""
-    captures = {(ends.net, proc, "") for proc in ends.capturers}
-    sure, some = _steps_passing(pins, ends)
     if not sure:
         return UNDECIDED if some else NO_MATCH
     if captures <= sure:
@@ -5787,14 +5775,43 @@ def _pins_meet(
     return max(_through_pins_state(own, ends), _pin_state(role, past, ends))
 
 
+def _passes_pin(pin: PinPath, ends: CrossingEnds, named: Container[str] = ()) -> bool:
+    """Whether some path of *ends* surely passes the hierarchical *pin* before
+    it reaches the crossing's net (#518): a process inside the instance reads
+    the pin's net and one outside drives it, or, for a pin that is no input,
+    the other way round. One that may go by another port of the instance on
+    that net, not in *named*, counts only when it uses the pin's port."""
+    if not ends.through_known:
+        return False
+    twins = {port for port, root in pin.others if root == pin.root and port not in named}
+    inner = pin.under | pin.maybe
+
+    def by_pin(uses: Iterable[tuple[str, str, str]]) -> dict[str, bool]:
+        """Each process that uses the pin's net -> whether by the pin."""
+        out: dict[str, bool] = defaultdict(bool)
+        for proc, net, name in uses:
+            if net == pin.root:
+                out[proc] |= name == pin.port or not twins
+        return out
+
+    feeds, takes = by_pin(ends.through_drives), by_pin(ends.through_reads)
+    into = (
+        any(own and proc in pin.under for proc, own in takes.items()) and not feeds.keys() <= inner
+    )
+    out = (
+        any(own and proc in pin.under for proc, own in feeds.items()) and not takes.keys() <= inner
+    )
+    return (into and pin.direction != "output") or (out and pin.direction != "input")
+
+
 def _pins_fed_through(
     role: str, pins: Iterable[tuple[str, PinPath]], ends: CrossingEnds
 ) -> set[str]:
     """The patterns of the ``(pattern, pin)`` *pins* of a ``-to`` or ``-from``
-    option that some path of *ends* surely passes on its way to or from a flop
-    outside the pin's instance (#518): the capturing one for ``-to``, the
-    launching one for ``-from``. Such a pin is no end of the path, so it waives
-    nothing there. Empty when the paths are not known."""
+    option that some path of *ends* passes (:func:`_passes_pin`) on its way to
+    or from a flop outside the pin's instance (#518): the capturing one for
+    ``-to``, the launching one for ``-from``. Such a pin is no end of the path,
+    so it waives nothing there."""
     end = ends.capturers if role == "to" else frozenset({ends.launcher} - {""})
     outside = [
         (pattern, pin)
@@ -5802,14 +5819,11 @@ def _pins_fed_through(
         if pin.direction == PATH_PIN_DIRECTIONS.get(role)
         and _end_state(end, pin.under, pin.maybe) == NO_MATCH
     ]
-    if not outside or not ends.through_known:
-        return set()
-    alone = {pattern for pattern, pin in outside if _steps_passing([pin], ends)[0]}
-    if alone:
-        return alone
-    # Pins on one net that only pass together, by a port that is not told.
-    nets = {net for net, _p, _d in _steps_passing([pin for _p, pin in outside], ends)[0]}
-    return {pattern for pattern, pin in outside if pin.root in nets}
+    # Pins on one net may only pass together, by a port that is not told.
+    named = {pin.port for _p, pin in outside}
+    return {pattern for pattern, pin in outside if _passes_pin(pin, ends)} or {
+        pattern for pattern, pin in outside if _passes_pin(pin, ends, named)
+    }
 
 
 @dataclass(frozen=True)

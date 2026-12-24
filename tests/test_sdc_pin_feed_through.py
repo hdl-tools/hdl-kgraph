@@ -210,6 +210,28 @@ def test_only_some_paths_pass(tmp_path: Path, fixtures_dir: Path) -> None:
     assert payload["unmatched_names"] == [_entry("v/d", "to", "x")]
 
 
+@pytest.mark.parametrize(
+    ("pins", "said"),
+    [
+        ("u/d", [_entry("u/d", "to", "w")]),
+        ("u/e", [_entry("u/e", "to", "w")]),
+        ("{u/d u/e}", [_entry("u/d", "to", "w"), _entry("u/e", "to", "w")]),
+        ("v/d", [_entry("v/d", "to", "x")]),
+        # No path passes v/e.
+        ("v/e", []),
+        # Which of the two the nested instance is on is not told.
+        ("t/d", []),
+        ("{t/d t/e}", [_entry("t/d", "to", "v2"), _entry("t/e", "to", "v2")]),
+    ],
+)
+def test_two_pins_on_one_net(
+    tmp_path: Path, fixtures_dir: Path, pins: str, said: list[dict[str, Any]]
+) -> None:
+    waived, payload, _w = _built(tmp_path, fixtures_dir, "twins.sv", f"-to [get_pins {pins}]")
+    assert waived == []
+    assert payload.get("unmatched_names", []) == said
+
+
 def test_many_nets_are_capped(tmp_path: Path, fixtures_dir: Path) -> None:
     _w, payload, warnings = _built(tmp_path, fixtures_dir, "wide.sv", "-to [get_pins {u/d a[1]/d}]")
     assert payload["unmatched_names"] == [
