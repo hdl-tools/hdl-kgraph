@@ -3804,6 +3804,12 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **A signal declared by a type name keeps its type (#514).** Base: the #509
+  commit, same exclusions. 65 signals (64 with `-D SYNTHESIS`), such as
+  `state_t current_state`, change `is_net: true` to their `type_text`. No
+  crossing starts or ends at one, so `edges`, `files` and `summaries` are
+  byte-identical in all four runs, and so is the clock-domains row.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

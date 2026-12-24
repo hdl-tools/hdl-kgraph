@@ -122,6 +122,22 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A signal declared by a type name alone keeps its type (#514); unsafe
+  crossings no longer pass as synchronized.** The grammar reads `byte_t q;` as
+  a net declaration with the type's name in front, and the SIGNAL got no
+  `type_text` and `is_net: true`. So eight bits through a two-flop synchronizer
+  were reported as `n_flop/2`, **synchronized**, where `logic [7:0] q` is
+  `multi_bit_n_flop`. This hit every form that gives only a name: a typedef of
+  a vector, struct or enum, local or imported, with or without an initial
+  value. The name is now stored as `type_text`, and `is_net` is left out, as
+  the text alone does not tell a variable's type from a user's nettype. The
+  typedef is not looked up: a named type counts as wide, as `p::bit_t q;` did
+  before, so a one-bit type through a synchronizer is a false alarm, on the
+  safe side. On the SoC 65 signals (64 with `-D SYNTHESIS`) get their type and
+  no crossing changes. An `update` of an older database that holds such a
+  signal rebuilds it once (`port_declarations` is now `named-types`). No schema
+  or IR version change.
+
 - **An unpacked array counts as multi-bit (#509); unsafe crossings no longer
   pass as synchronized.** The multi-bit check read the packed range only, so
   `reg q [7:0]` or `logic q [8]` through a two-flop synchronizer was reported
