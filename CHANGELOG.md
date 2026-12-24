@@ -122,6 +122,19 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A false path to an inout pin waives the crossing behind it, and a pin
+  before a reset is said (#522); some crossings are newly waived.** `set_false_path
+  -to [get_pins u/d]` waived nothing, silently, when `d` is an `inout` and
+  logic of `u` lies between it and the flop. It now reads as an input pin
+  does, for the paths that enter `u` by the pin and end in a flop of `u`. A
+  `-from` inout pin before logic still waives nothing there, and neither does
+  a `-to` / `-from` pin whose path ends in a flop's asynchronous reset (CDC and
+  RDC). Both are now said: a `sdc_pin_feed_through` entry with `reason:
+  "inout"` or `"reset"`, a build warning and a `query cdc` / `query rdc` note.
+  `-through` the pin waives them, as before. An `update` of an older database
+  with a `get_pins` false path computes the summaries again, once. No schema
+  or IR version change.
+
 - **A false path to or from a pin that a path only passes is said (#518).**
   `set_false_path -to [get_pins u/d]` waives nothing on a path that enters `u`
   at `d`, leaves it again and ends in a flop of the parent, and neither does

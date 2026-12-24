@@ -1179,3 +1179,12 @@ before. `cdc_reading` gets the value `fed-through-pins`; an `update` of a
 database with an older one computes the summaries again, once, if some
 `set_false_path` names a port with `get_pins`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### False paths on inout pins need no bump, but new summaries (#522)
+
+#522 reads a `-to` inout pin past logic when the summaries are computed, and
+adds the optional `reason` (`reset`, `inout`) to a `sdc_pin_feed_through`
+entry; nodes and edges are as before. `cdc_reading` gets the value
+`inout-pins`; an `update` of a database with an older one computes the
+summaries again, once, under the condition of #518. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
