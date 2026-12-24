@@ -407,6 +407,42 @@ def test_a_clock_is_told_apart_there(tmp_path: Path, fixtures_dir: Path) -> None
         assert rows == {("chip.p",): False, ("unit_tb.p",): True}
 
 
+_CLOCK = (
+    "create_clock -name k -period 9 [get_nets p/dv]",
+    "set_clock_groups -asynchronous -group a -group k -group b",
+)
+
+
+@pytest.mark.parametrize("lines", [_CLOCK, ("set_case_analysis 0 [get_nets p/r]",)])
+def test_a_module_that_two_tops_have_at_other_levels(
+    tmp_path: Path, fixtures_dir: Path, lines: tuple[str, ...]
+) -> None:
+    """Both tops have a ``p`` at the top level, so the path is no question, but
+    only ``one``'s is a ``leaf``: the ``leaf`` further down in ``two`` is not named."""
+    ports, bind = "(input logic ca, cb, d);", "(.ca(ca), .cb(cb), .d(d)"
+    design = tmp_path / "src" / _DIR
+    design.mkdir(parents=True)
+    text = (fixtures_dir / _DIR / "benches.sv").read_text()
+    leaf = text[text.index("module leaf") : text.index("module chip")]
+    (design / "two.sv").write_text(
+        leaf.replace("(posedge ca) r", "(posedge dv) r")
+        + f"module mid{ports} logic dv, r; leaf p {bind}, .q()); endmodule\n"
+        + f"module one{ports} leaf p {bind}, .q()); endmodule\n"
+        + f"module two{ports} mid p {bind}); endmodule\n"
+    )
+    shutil.copy(fixtures_dir / _DIR / "clocks.sdc", design)
+    payload, warnings = _built(tmp_path / "out", tmp_path / "src", "two.sv", *lines)
+    assert not [w for w in warnings if "names only what" in w]
+    if lines is _CLOCK:
+        rows = {
+            tuple(e["instances"]): e.get("declared_async", False) for e in payload["cdc_suspects"]
+        }
+        assert rows == {("one.p",): True, ("mid.p",): False}
+    else:
+        assert "one.p.r" in payload["static_nets"]
+        assert "two.p.p.r" not in payload["static_nets"]
+
+
 @pytest.mark.parametrize(
     ("design", "obj", "tops"),
     [

@@ -1661,7 +1661,7 @@ class SdcPaths:
     #: Those of *objects* and *chains* that are a ``set_false_path``'s (#584).
     #: An instance that one does not name keeps its crossings, under another
     #: top-level unit too. (A clock or tie on it would only be one more.) And those
-    #: of any command that another top-level unit has only further down
+    #: of any command that start at the top level and further down, too
     #: (:meth:`SdcInactive.apart`, #647).
     waiving: frozenset[tuple[str, str, str | tuple[str, ...]]] = frozenset()
 
@@ -5303,12 +5303,13 @@ class LowObject(NamedTuple):
 
 
 class OtherTops(NamedTuple):
-    """What a path that names something at the top level of a unit does not name,
-    as it fits only further down in another top-level unit (#647)."""
+    """A path that names something at the top level of a unit and starts further
+    down, too (#647)."""
 
     #: The top-level units in which it names something, by name, sorted.
     named_in: tuple[str, ...]
-    #: The paths from the others down to what it fits there, sorted.
+    #: The paths by which the top-level units it names nothing in have what it
+    #: fits there, sorted; none if it is only further down in the same units.
     below: tuple[str, ...]
 
 
@@ -5529,11 +5530,11 @@ def _other_tops(
     name_of: Callable[[str], str],
 ) -> dict[tuple[str, str, str], OtherTops]:
     """The paths, by ``(constraint or clock id, role, pattern)``, that start in a
-    top-level unit and, below the top level, in another one where they do not
-    start at the top: a testbench with a ``p`` of its own, and one around the chip
-    that has the ``p`` meant. *begins* are the units each starts in: those where
-    it names something, and the others. Which of the two the file is for cannot be
-    told without ``[build].top``."""
+    top-level unit and in one further down. *begins* are the units each starts in:
+    those where it names something, and the others. Where another top-level unit has
+    it only further down, the ``below`` say so: with a testbench that has a ``p`` of
+    its own, and one around the chip that has the ``p`` meant, it cannot be told
+    without ``[build].top`` which of the two the file is for."""
     out: dict[tuple[str, str, str], OtherTops] = {}
     for key, (named, others) in sorted(begins.items()):
         below: set[str] = set()
@@ -5544,7 +5545,7 @@ def _other_tops(
                     _deeper_path(path, key[2])
                     for path in _paths_down_to(unit, h, found, missed.__contains__)
                 }
-        if below:
+        if named and others - named:
             out[key] = OtherTops(tuple(sorted(set(map(name_of, named)))), tuple(sorted(below)))
     return out
 
@@ -5669,7 +5670,7 @@ class SdcInactive:
     chains: Mapping[EdgeRef, tuple[InstancePath, ...]] = field(default_factory=dict)
     #: What the objects on black-box pins that have some of either name.
     boxes: Mapping[str, tuple[BlackBoxNet, ...]] = field(default_factory=dict)
-    #: The paths, by ``(id, role, pattern)``, that another top-level unit has only
+    #: The paths, by ``(id, role, pattern)``, that start at the top level and
     #: further down (:func:`_other_tops`).
     other_tops: Mapping[tuple[str, str, str], OtherTops] = field(default_factory=dict)
 
@@ -5691,8 +5692,9 @@ class SdcInactive:
         return [{**attrs, "via": list(via), "leaf_glob": one} for via in self.chains[ref]]
 
     def apart(self, src: str, pattern: object) -> bool:
-        """Whether the object *pattern* of the SDC node *src* names what one
-        top-level unit has and another has further down (:attr:`other_tops`)."""
+        """Whether the object *pattern* of the SDC node *src* starts at the top
+        level and further down (:attr:`other_tops`): the copies that two top-level
+        units have of one module are then told apart, as it may not name all."""
         return any(key[0] == src and key[2] == pattern for key in self.other_tops)
 
     def box(self, ref: EdgeRef, box: BlackBoxNet) -> list[BlackBoxNet]:
@@ -9829,7 +9831,7 @@ def note_other_tops(
     found: dict[tuple[str, str, int, tuple[tuple[str, str], ...]], tuple[set[str], set[str]]] = {}
     for (src, role, pattern), other in inactive.other_tops.items():
         name, file, line = place(src)
-        if (pattern, file, line) in said:
+        if not other.below or (pattern, file, line) in said:
             continue
         owner: tuple[tuple[str, str], ...]
         if src in commands:

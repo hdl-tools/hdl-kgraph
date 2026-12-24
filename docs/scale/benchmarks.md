@@ -3854,7 +3854,8 @@ Per task, median of 4 repetitions:
   `u_dft_ctrl` and `u_mbist`, which `soc_top` and three testbenches have: 58
   crossings were waived, now the 14 of the testbenches, whose instances are at the
   top level, and the 44 of `soc_top`, which other testbenches instantiate, are
-  listed. With `[build].top` set to `soc_top`, 58 as before. That build takes 21 to
+  listed, with a warning for each of the four waivers. With `[build].top` set to
+  `soc_top`, 58 as before, and no warning. That build takes 21 to
   25 s of CPU instead of 18 to 19: the graph is read through a filtered view.
 
   **An SDC path through an instance with a `/` in its name (#529).** Base and fix

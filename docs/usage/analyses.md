@@ -1368,9 +1368,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   and `[build].top` changes nothing here: a unit nothing instantiates is a design
   of its own beside the configured one. Past the #180 budget nothing is waived,
   with a warning. A `create_clock` or a `set_case_analysis` on such a net still acts on
-  the one analysis of both, but for a path that one top has at its top level and the
-  other further down (`p/r`, [above](#sdc-path-from-top)): it is told apart for them,
-  too (#647).
+  the one analysis of both, but for a path that fits at the top level and further
+  down, too (`p/r`, [above](#sdc-path-from-top)): it is told apart for them, too
+  (#647).
 
   Since #296:
   - an object under an SDC guard that fails (#283) is not read, so it
