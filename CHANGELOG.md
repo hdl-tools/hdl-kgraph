@@ -26,7 +26,7 @@ the major version, and schema changes ship with a migration.
   tied it: a name in braces was read as a port. In Tcl both are the same word, as are
   `"p1/sel"`, `[list p1/sel]` and `$l`. Each now ties what the bare name ties, also with several names
   (`{p1/sel p2/sel}`), a register's output pin, a glob, and a net in a generate block. So
-  does a name with escaped brackets (`p1/v\[0\]`). A value in braces or quotes (`{0}`)
+  does a name with escaped brackets (`p1/v\[0\]`, also in a list). A value in braces or quotes (`{0}`)
   tied nothing without a word, and is read now. **A tie can also stop working:** `{scan_mode}` tied
   a port `scan_mode` of a sub-module where the top level has none; as for `scan_mode`, it now
   matches nothing, and the build warns. `set_input_delay` and the other commands read a braced

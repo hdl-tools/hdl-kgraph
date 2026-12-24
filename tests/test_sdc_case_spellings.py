@@ -81,6 +81,11 @@ _P1, _P2, _EN = "ktop.p1.sel", "ktop.p2.sel", "ktop.p1.en"
         ("{s[0]}", ["ktop.s"]),
         ("s\\[0\\]", ["ktop.s"]),
         ('"s\\[0\\]"', ["ktop.s"]),
+        ("[list s\\[0\\]]", ["ktop.s"]),
+        ("[list s\\[0\\] p1/sel]", ["ktop.p1.sel", "ktop.s"]),
+        ('[list "s\\[0\\]"]', ["ktop.s"]),
+        ("{s\\[0\\]}", ["ktop.s"]),
+        ("[list {s\\[0\\]} p1/sel]", ["ktop.p1.sel", "ktop.s"]),
     ],
 )
 def test_each_spelling_ties_the_same_nets(

@@ -522,11 +522,9 @@ def _case_objects(word: str) -> list[tuple[str, str]]:
     for element in _split_words(_strip_word(word)):
         if _is_query(element):
             out += _object_patterns(element, "pins")
-        elif element.startswith("{"):
-            out += [("pins", name) for name in _unbrace(element)]
-        else:  # Tcl takes the backslashes out of a word in quotes, not in braces
-            name = _strip_word(element)
-            out.append(("pins", name if word.startswith("{") else _name_word(name)))
+        else:  # one name, or in braces of its own a list of them
+            names = _unbrace(element) if element.startswith("{") else [element]
+            out += [("pins", _clock_name(n, escaped=word.startswith("{"))) for n in names]
     return out or [("pins", word)]  # an empty list, which the build then names
 
 
@@ -542,8 +540,9 @@ def _name_word(word: str) -> str:
 
 def _clock_name(word: str, *, escaped: bool = False) -> str:
     """The clock name or pattern one element of a ``get_clocks`` or ``-group``
-    word stands for: as :func:`_name_word`, and the ``\\[`` and ``\\]`` that a
-    pattern in braces escapes too, *escaped* when the whole word was in braces."""
+    word stands for, or the pin one of a ``set_case_analysis`` list (#481): as
+    :func:`_name_word`, and the ``\\[`` and ``\\]`` that a pattern in braces
+    escapes too, *escaped* when the whole word was in braces."""
     if escaped and not word.startswith(('"', "{")):
         word = f"{{{word}}}"
     return re.sub(r"\\([\[\]])", r"\1", _name_word(word))
