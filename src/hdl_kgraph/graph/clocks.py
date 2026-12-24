@@ -293,6 +293,10 @@ class CdcSuspect:
     #: an SDC ``set_false_path`` waives (#517, :func:`timed_launchers`), named by
     #: :func:`launcher_label`: only their paths are not timed.
     waived_launchers: tuple[str, ...] = ()
+    #: For a crossing into a module analysed per instance for the verdicts alone
+    #: (#656, :attr:`CdcIndex.cells`), the net it is launched on: the equal
+    #: safe uses of the module are one entry of the report.
+    cell: str | None = None
 
 
 class _UnionFind:
@@ -2199,6 +2203,7 @@ def alias_view(
     clock_edges: Iterable[tuple[str, str]] | None = None,
     reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
     resets: Iterable[tuple[str, str]] = (),
+    apart: Iterable[str] = (),
 ) -> AliasView:
     """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
 
@@ -2249,6 +2254,7 @@ def alias_view(
         drives,
         reads,
         resets,
+        apart,
     )
     gate_sources(view, gates, drives)
     if selects:
@@ -2276,8 +2282,10 @@ def _resolve_aliases(
     drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
     reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
     resets: Iterable[tuple[str, str]] = (),
+    cells: Iterable[str] = (),
 ) -> AliasView:
     clocked = list(clocked)
+    cells = sorted(set(cells))
     clock_nets = {dst for _src, dst in clock_edges or ()}
     resets = list(resets)
     bindings = one_clock_per_port(bindings, clocked)
@@ -2326,10 +2334,11 @@ def _resolve_aliases(
     if (
         shared
         or mixed
+        or cells
         or (sdc is not None and (sdc.objects or sdc.elements or sdc.chains or merging))
     ):
         extra = sdc_expansion_roots(sdc, hierarchy_once(), ctx) if sdc is not None else []
-        extra = sorted({*extra, *(m for modules in merging.values() for m in modules)})
+        extra = sorted({*extra, *cells, *(m for modules in merging.values() for m in modules)})
         if apart := [*shared, *mixed]:
             declarers = hierarchy_once().declarers(apart)
             modules = {m for f in shared for m in declarers.get(f, [])}
@@ -2505,7 +2514,9 @@ def _copy_conf(
     return conf
 
 
-def clock_view(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> AliasView:
+def clock_view(
+    g: nx.MultiDiGraph, inactive: SdcInactive | None = None, apart: Iterable[str] = ()
+) -> AliasView:
     """:func:`alias_view` over a materialised graph; *inactive* are the SDC
     facts whose guard fails (#283, :func:`graph_sdc_paths`)."""
     return alias_view(
@@ -2532,6 +2543,7 @@ def clock_view(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> Alias
             for u, v, d in _edges(g, EdgeKind.RESETS)
             if g.nodes[u]["kind"] is NodeKind.PROCESS and not d["attrs"].get("part")
         ],
+        apart=apart,
     )
 
 
@@ -10290,6 +10302,13 @@ class CdcIndex:
     #: The top-level ``get_ports`` matches of the false paths (#347,
     #: :class:`TopPorts`): the RDC view drops a lone misdirected one too.
     sdc_top_ports: Container[tuple[str, str, str]] = ()
+    #: The view the crossings were judged in (#656): the caller's, with the
+    #: modules in :attr:`cells` analysed per instance too
+    #: (:func:`hdl_kgraph.graph.shared_cells.settle`).
+    view: AliasView | None = None
+    cells: frozenset[str] = frozenset()
+    #: Fills :attr:`capped` and :attr:`static`, when put off (#656).
+    count_hidden: Callable[[], None] = lambda: None
 
 
 def tied_values(view: AliasView, static_values: Mapping[str, str]) -> dict[str, str]:
@@ -10382,6 +10401,7 @@ def cdc_analysis(
     resets: Iterable[tuple[str, str, float]] = (),
     static_nets: Iterable[str] | Mapping[str, str] = (),
     facts: Any = None,
+    defer: bool = False,
 ) -> tuple[list[Crossing], CdcIndex]:
     """:func:`cdc_crossings` plus the :class:`CdcIndex` it was computed from.
 
@@ -10417,6 +10437,8 @@ def cdc_analysis(
     the clock-network cap lifted, resets still capped — are kept in
     :attr:`CdcIndex.capped`; the rerun only happens when some clock-network
     net has a combinational driver, which is the only case the cap can act on.
+    With *defer* the reruns wait for :attr:`CdcIndex.count_hidden`, for a caller
+    that may drop the analysis (:func:`~hdl_kgraph.graph.shared_cells.settle`).
     """
     find = view.find
     # Process -> its unique domain (root, confidence); ambiguous ones skipped.
@@ -10533,43 +10555,6 @@ def cdc_analysis(
     def hidden(rerun: Mapping[str, Mapping[str, tuple[float, str]]]) -> list[_Key]:
         return sorted({(c[0], c[2], c[3], c[4]) for c in missed(rerun, tied_reads)})
 
-    capped: list[_Key] = []
-    if any(p not in clocked_procs for n in network.carrying for p in drivers.get(n, ())):
-        # What the clock-network cap hides (#227): the crossings found with
-        # it lifted (resets and case-analysis ties keep theirs) and not with
-        # it, counted in the payload so a capped crossing is never a silent
-        # "clean".
-        capped = hidden(
-            _bridge_combinational(
-                launched,
-                clocked_procs,
-                tied_reads,
-                drives_of_proc,
-                readers,
-                reset_nets,
-                static_nets=static_roots,
-                links=links,
-            )
-        )
-    static: list[Crossing] = []
-    if drops or any(p not in clocked_procs for n in static_roots for p in readers.get(n, ())):
-        # What the case-analysis ties hide (#222): the crossings found with
-        # the tied nets handing their domains on and every operand of a tied
-        # select read (#236; the clock-network cap kept), counted in the
-        # payload like the capped ones.
-        static = missed(
-            _bridge_combinational(
-                launched,
-                clocked_procs,
-                reads_of_proc,
-                drives_of_proc,
-                readers,
-                reset_nets,
-                network.carrying,
-                links=links,
-            ),
-            reads_of_proc,
-        )
     index = CdcIndex(
         proc_domain=proc_domain,
         reads=read_facts,
@@ -10578,9 +10563,7 @@ def cdc_analysis(
         drivers={k: sorted(v) for k, v in drivers.items()},
         ambiguous=ambiguous,
         ambiguous_roots={p: sorted(proc_roots[p]) for p in sorted(ambiguous)},
-        capped=capped,
         static_nets=tied,
-        static=static,
         links=links,
         expressions=expressions,
         static_values=static_values,
@@ -10589,6 +10572,48 @@ def cdc_analysis(
         reset_nets=reset_nets,
         one_step_nets=set(reset_nets) | set(network.carrying),
     )
+
+    def count_hidden() -> None:
+        if any(p not in clocked_procs for n in network.carrying for p in drivers.get(n, ())):
+            # What the clock-network cap hides (#227): the crossings found with
+            # it lifted (resets and case-analysis ties keep theirs) and not with
+            # it, counted in the payload so a capped crossing is never a silent
+            # "clean".
+            index.capped = hidden(
+                _bridge_combinational(
+                    launched,
+                    clocked_procs,
+                    tied_reads,
+                    drives_of_proc,
+                    readers,
+                    reset_nets,
+                    static_nets=static_roots,
+                    links=links,
+                )
+            )
+        if drops or any(p not in clocked_procs for n in static_roots for p in readers.get(n, ())):
+            # What the case-analysis ties hide (#222): the crossings found with
+            # the tied nets handing their domains on and every operand of a tied
+            # select read (#236; the clock-network cap kept), counted in the
+            # payload like the capped ones.
+            index.static = missed(
+                _bridge_combinational(
+                    launched,
+                    clocked_procs,
+                    reads_of_proc,
+                    drives_of_proc,
+                    readers,
+                    reset_nets,
+                    network.carrying,
+                    links=links,
+                ),
+                reads_of_proc,
+            )
+
+    if defer:
+        index.count_hidden = count_hidden
+    else:
+        count_hidden()
     return crossings, index
 
 
@@ -12199,7 +12224,6 @@ def cdc_report(
     sdc = sdc_active(g, inactive)
     # The generated clocks' source nets, for -include_generated_clocks (#311).
     sources = graph_generated_sources(sdc, tops, inactive)
-    half_ids: set[str] = set()
     constraints, constraint_edges = graph_constraint_objects(sdc)
     # The top-level get_ports matches, for a lone misdirected one (#347).
     top = top_ports(
@@ -12210,7 +12234,6 @@ def cdc_report(
         tops,
         graph_port_bindings(g),
     )
-    safe = _declared_safe_crossings(g, view, inactive, sources=sources, uncovered=half_ids, top=top)
     black_box = graph_black_box_nets(g)
 
     def process_edges(kind: EdgeKind, whole: bool = False) -> list[tuple[str, str, float]]:
@@ -12231,13 +12254,7 @@ def cdc_report(
         data = g.nodes[node_id]
         return str(data["name"]), str(data.get("file") or ""), int(data["line_span"][0])
 
-    labels = path_labels(view)
-
-    def instance(node_id: str) -> str | None:
-        path = ctx_path(node_id)
-        return None if path is None else context_label(path, qual_of, name_of, labels)
-
-    from hdl_kgraph.graph import synchronizers
+    from hdl_kgraph.graph import shared_cells, synchronizers
 
     def node_facts(node_id: str, key: str) -> tuple[str, dict[str, Any]] | None:
         data = g.nodes.get(node_id)
@@ -12249,30 +12266,66 @@ def cdc_report(
     facts = synchronizers.MappingFacts(
         lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
     )
-    matched: set[tuple[str, str]] = set()
-    case_ambiguous: dict[tuple[str, str], list[str]] = {}
-    objects = SdcObjects(view, lambda: GraphHierarchy(g), name_of, black_box)
-    crossings, index = cdc_analysis(
-        view,
-        process_edges(EdgeKind.CLOCKED_BY),
-        process_edges(EdgeKind.READS),
-        process_edges(EdgeKind.DRIVES),
-        process_edges(EdgeKind.RESETS, whole=True),
-        case_analysis_ties(
-            graph_case_analysis_refs(sdc, black_box)
-            + (
-                config_case_refs(static, graph_nets_named(g), black_box=black_box) if static else []
-            ),
-            lambda: GraphHierarchy(g),
-            name_of,
-            tops,
-            matched,
-            case_ambiguous,
-            narrow=objects.tied,
-        ),
-        facts,
+    clocked = process_edges(EdgeKind.CLOCKED_BY)
+    reads = process_edges(EdgeKind.READS)
+    drives = process_edges(EdgeKind.DRIVES)
+    resets_whole = process_edges(EdgeKind.RESETS, whole=True)
+    case_refs = graph_case_analysis_refs(sdc, black_box) + (
+        config_case_refs(static, graph_nets_named(g), black_box=black_box) if static else []
     )
-    crossings = synchronizers.refine_crossings(index, crossings, facts, base_id)
+
+    def analyse(view: AliasView) -> shared_cells.Analysis:
+        half_ids: set[str] = set()
+        matched: set[tuple[str, str]] = set()
+        case_ambiguous: dict[tuple[str, str], list[str]] = {}
+        safe = _declared_safe_crossings(
+            g, view, inactive, sources=sources, uncovered=half_ids, top=top
+        )
+        objects = SdcObjects(view, lambda: GraphHierarchy(g), name_of, black_box)
+        crossings, index = cdc_analysis(
+            view,
+            clocked,
+            reads,
+            drives,
+            resets_whole,
+            case_analysis_ties(
+                case_refs,
+                lambda: GraphHierarchy(g),
+                name_of,
+                tops,
+                matched,
+                case_ambiguous,
+                narrow=objects.tied,
+            ),
+            facts,
+            defer=True,
+        )
+        crossings = synchronizers.refine_crossings(index, crossings, facts, base_id)
+        return shared_cells.Analysis(
+            crossings, index, safe, objects, half_ids, matched, case_ambiguous
+        )
+
+    # The modules whose instances the verdicts have to tell apart (#656).
+    settled = shared_cells.settle(
+        view,
+        lambda cells: clock_view(g, inactive, cells),
+        analyse,
+        alias_bindings(g),
+        [(src, dst) for src, dst, _conf in clocked],
+        [*select_bindings(g), *expression_operands(expression_bindings(g))],
+        facts,
+        lambda: GraphHierarchy(g),
+    )
+    view, found = settled.view, settled.analysis
+    crossings, index, safe, objects = found.crossings, found.index, found.safe, found.objects
+    index.view, index.cells = view, settled.cells
+    index.count_hidden()
+    labels = path_labels(view)
+
+    def instance(node_id: str) -> str | None:
+        path = ctx_path(node_id)
+        return None if path is None else context_label(path, qual_of, name_of, labels)
+
     refine_static(index, facts)
     # The joint false paths (#314) read each crossing's ends; those they
     # cannot match are noted.
@@ -12317,7 +12370,9 @@ def cdc_report(
     )
     masters = generated_masters(generated, view, objects, lambda: GraphHierarchy(g), name_of, tops)
     elements = element_reads(GraphDesign(g), index, view, name_of, classes, masters, facts)
-    syncs, unsyncs = synchronizers.classify_with_reasons(index, crossings, facts, base_id, elements)
+    syncs, unsyncs = synchronizers.classify_with_reasons(
+        index, crossings, facts, base_id, elements, settled.joined
+    )
     branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     clock_ambiguous: dict[ClockDecl, list[str]] = {}
     clock_misses = clock_object_misses(
@@ -12355,7 +12410,7 @@ def cdc_report(
         lambda: GraphHierarchy(g),
         name_of,
         tops,
-        case_misses(case_decls_, matched),
+        case_misses(case_decls_, found.matched),
     )
     path_misses = false_path_misses(
         constraints,
@@ -12444,6 +12499,11 @@ def cdc_report(
                     for reg in waived.get((sig, root, proc, reader_root), ())
                     if not declared_safe
                 ),
+                cell=(
+                    launcher_label(net, qual_of, instance)
+                    if (net := shared_cells.launch_net(index, view, sig, proc)) is not None
+                    else None
+                ),
             )
         )
     path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())
@@ -12455,12 +12515,12 @@ def cdc_report(
     index.unmatched = unmatched_names(
         static,
         case_decls_,
-        matched,
+        found.matched,
         groups,
         sdc_groups,
         misses,
         clock_misses,
-        case_ambiguous,
+        found.case_ambiguous,
         group_ambiguous,
         clock_ambiguous,
         port_notes,
@@ -12468,7 +12528,7 @@ def cdc_report(
         path_misses,
         inactive.misses,
         port_waivers(mixed, objects, [(n, name_of(base_id(n))) for n in by_ports]),
-        half_false_path_notes(constraints, safe.paths.settle(half_ids)),
+        half_false_path_notes(constraints, safe.paths.settle(found.half_ids)),
         generated_miss,
         port_direction_notes(constraints, safe.paths.misdirected),
         port_direction_applied_notes(constraints, safe.paths.misdirected_applied),

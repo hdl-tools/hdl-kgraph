@@ -793,6 +793,10 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             named = _instance_list(regs, s.get("waived_launcher_count", len(regs)))
             timed = launchers.get(s["driver_id"], s["driver_id"])
             click.echo(f"    SDC waives only the paths launched by {named}, not by {timed}")
+        if s.get("sources"):
+            # The equal uses of one synchronizer cell (#656).
+            named = _instance_list(s["sources"], s.get("source_count", len(s["sources"])))
+            click.echo(f"    from: {named}")
         if s.get("clock_pairs"):
             # The real clocks a scoped crossing connects, by declaration (#196).
             pairs = ", ".join(f"{pair} ({n})" for pair, n in s["clock_pairs"].items())

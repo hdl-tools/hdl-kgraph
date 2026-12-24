@@ -448,6 +448,7 @@ def test_update_parses_an_older_database_again_once(
     assert report.reparsed == why | ({"other.sv": "added"} if edited else {})
     assert {row[3] for row in _rows(_payload(tmp_path))} == {
         "logic_before_sync",
+        "n_flop/2",  # sync behind an inverter, apart from the gated one (#656)
         "no_synchronizer",
         "unknown",
     }

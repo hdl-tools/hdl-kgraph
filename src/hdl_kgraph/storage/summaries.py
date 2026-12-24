@@ -39,7 +39,7 @@ from typing import Any
 
 import networkx as nx
 
-from hdl_kgraph.graph import clocks, rdc, summary, synchronizers, uvm
+from hdl_kgraph.graph import clocks, rdc, shared_cells, summary, synchronizers, uvm
 from hdl_kgraph.graph.cell_paths import sql_cell_paths
 from hdl_kgraph.graph.elements import (
     UNSEEN_ATTRS,
@@ -119,11 +119,10 @@ def clock_summary_sql(
     view = views.clock_view(inactive)
     names = _Names(conn)
     names.seed({dst: name for _s, dst, _c, name in clocked})
-    if view.contexts is not None:
-        names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
     suspects, index = _cdc_suspects(
-        conn, view, names, tops, list(static), groups, async_groups, inactive
+        conn, view, views, names, tops, list(static), groups, async_groups, inactive
     )
+    view = index.view or view  # with the shared cells apart (#656)
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
     label = _labels_of(
         conn,
@@ -1223,12 +1222,14 @@ class SharedViews:
             self._sdc_paths[key] = _sql_sdc_paths(self._conn, inactive)
         return self._sdc_paths[key]
 
-    def clock_view(self, inactive: clocks.SdcInactive | None = None) -> clocks.AliasView:
+    def clock_view(
+        self, inactive: clocks.SdcInactive | None = None, apart: Iterable[str] = ()
+    ) -> clocks.AliasView:
         """:func:`clock_view_sql`; ``None`` decides the SDC guards without tops."""
         conn = self._conn
         if inactive is None:
             inactive = _sql_sdc_inactive(conn)
-        key = (inactive.nodes, inactive.edges)
+        key = (inactive.nodes, inactive.edges, tuple(sorted(apart)))
         if key not in self._clock_views:
             self._clock_views[key] = clocks.alias_view(
                 self.bindings,
@@ -1244,6 +1245,7 @@ class SharedViews:
                 resets=[
                     (src, dst) for src, dst, _c in _process_edges(conn, EdgeKind.RESETS, whole=True)
                 ],
+                apart=apart,
             )
         return self._clock_views[key]
 
@@ -2215,6 +2217,7 @@ def _constraint_objects(
 def _cdc_suspects(
     conn: sqlite3.Connection,
     view: clocks.AliasView,
+    views: SharedViews,
     names: _Names,
     tops: Iterable[str],
     static: list[str] | None = None,
@@ -2242,7 +2245,6 @@ def _cdc_suspects(
 
     # The generated clocks' source nets, for -include_generated_clocks (#311).
     sources = _sql_generated_sources(conn, inactive, tops)
-    half_ids: set[str] = set()
     constraints, constraint_edges = _constraint_objects(conn, inactive)
     # The top-level get_ports matches, for a lone misdirected one (#347).
     top = clocks.top_ports(
@@ -2253,38 +2255,64 @@ def _cdc_suspects(
         tops,
         _sql_port_bindings(conn),
     )
-    safe = _declared_safe_crossings(
-        conn, view, names, inactive, sources=sources, uncovered=half_ids, top=top
-    )
     facts = _SqlSyncFacts(conn)
     black_box = _sql_black_box_nets(conn)
-    matched: set[tuple[str, str]] = set()
-    case_ambiguous: dict[tuple[str, str], list[str]] = {}
-    objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name, black_box)
-    raw, index = clocks.cdc_analysis(
-        view,
-        list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
-        list(_process_edges(conn, EdgeKind.READS)),
-        list(_process_edges(conn, EdgeKind.DRIVES)),
-        list(_process_edges(conn, EdgeKind.RESETS, whole=True)),
-        clocks.case_analysis_ties(
-            _case_analysis_refs(conn, black_box, inactive)
-            + (
-                clocks.config_case_refs(static, _sql_nets_named(conn), black_box=black_box)
-                if static
-                else []
-            ),
-            lambda: _SqlHierarchy(conn),
-            names.name,
-            tops,
-            matched,
-            case_ambiguous,
-            narrow=objects.tied,
-        ),
-        facts,
+    clocked = list(_process_edges(conn, EdgeKind.CLOCKED_BY))
+    reads = list(_process_edges(conn, EdgeKind.READS))
+    drives = list(_process_edges(conn, EdgeKind.DRIVES))
+    resets_whole = list(_process_edges(conn, EdgeKind.RESETS, whole=True))
+    case_refs = _case_analysis_refs(conn, black_box, inactive) + (
+        clocks.config_case_refs(static, _sql_nets_named(conn), black_box=black_box)
+        if static
+        else []
     )
-    facts.seed(index, raw + index.static)
-    raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id)
+
+    def analyse(view: clocks.AliasView) -> shared_cells.Analysis:
+        half_ids: set[str] = set()
+        matched: set[tuple[str, str]] = set()
+        case_ambiguous: dict[tuple[str, str], list[str]] = {}
+        safe = _declared_safe_crossings(
+            conn, view, names, inactive, sources=sources, uncovered=half_ids, top=top
+        )
+        objects = clocks.SdcObjects(view, lambda: _SqlHierarchy(conn), names.name, black_box)
+        raw, index = clocks.cdc_analysis(
+            view,
+            clocked,
+            reads,
+            drives,
+            resets_whole,
+            clocks.case_analysis_ties(
+                case_refs,
+                lambda: _SqlHierarchy(conn),
+                names.name,
+                tops,
+                matched,
+                case_ambiguous,
+                narrow=objects.tied,
+            ),
+            facts,
+            defer=True,
+        )
+        facts.seed(index, raw)
+        raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id)
+        return shared_cells.Analysis(raw, index, safe, objects, half_ids, matched, case_ambiguous)
+
+    # The modules whose instances the verdicts have to tell apart (#656).
+    settled = shared_cells.settle(
+        view,
+        lambda cells: views.clock_view(inactive, cells),
+        analyse,
+        views.bindings,
+        [(src, dst) for src, dst, _conf in clocked],
+        [*views.selects, *clocks.expression_operands(views.expressions)],
+        facts,
+        lambda: _SqlHierarchy(conn),
+    )
+    view, found = settled.view, settled.analysis
+    raw, index, safe, objects = found.crossings, found.index, found.safe, found.objects
+    index.view, index.cells = view, settled.cells
+    index.count_hidden()
+    facts.seed(index, index.static)
     clocks.refine_static(index, facts)
     # The joint false paths (#314) read each crossing's ends; those they
     # cannot match are noted.
@@ -2301,6 +2329,8 @@ def _cdc_suspects(
     # domain roots (names) — a bounded set.
     base = clocks.base_id
     attrs = _node_attrs(conn, {base(sig) for sig, *_ in raw})
+    if view.contexts is not None:
+        names.prefetch(view.contexts.instance_ids() | set(view.contexts.roots))
     names.prefetch({base(n) for _s, _d, root, _p, rroot, _c in raw for n in (root, rroot)})
 
     labels = clocks.path_labels(view)
@@ -2347,7 +2377,7 @@ def _cdc_suspects(
         _SqlDesign(conn), index, view, names.name, classes, masters, facts
     )
     syncs, unsyncs = synchronizers.classify_with_reasons(
-        index, raw, facts, clocks.base_id, elements
+        index, raw, facts, clocks.base_id, elements, settled.joined
     )
     branches = synchronizers.branch_alternatives(raw, syncs, facts, clocks.base_id)
     clock_ambiguous: dict[clocks.ClockDecl, list[str]] = {}
@@ -2388,7 +2418,7 @@ def _cdc_suspects(
         lambda: _SqlHierarchy(conn),
         names.name,
         tops,
-        clocks.case_misses(case_decls, matched),
+        clocks.case_misses(case_decls, found.matched),
     )
     path_misses = clocks.false_path_misses(
         constraints,
@@ -2465,12 +2495,12 @@ def _cdc_suspects(
     index.unmatched = clocks.unmatched_names(
         static or [],
         case_decls,
-        matched,
+        found.matched,
         groups,
         sdc_groups,
         misses,
         clock_misses,
-        case_ambiguous,
+        found.case_ambiguous,
         group_ambiguous,
         clock_ambiguous,
         port_notes,
@@ -2478,7 +2508,7 @@ def _cdc_suspects(
         path_misses,
         inactive.misses,
         clocks.port_waivers(mixed, objects, [(n, attrs[base(n)][0]) for n in by_ports]),
-        clocks.half_false_path_notes(constraints, safe.paths.settle(half_ids)),
+        clocks.half_false_path_notes(constraints, safe.paths.settle(found.half_ids)),
         generated_miss,
         clocks.port_direction_notes(constraints, safe.paths.misdirected),
         clocks.port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
@@ -2536,6 +2566,11 @@ def _cdc_suspects(
                 clocks.launcher_label(reg, names.qual, instance)
                 for reg in waived.get((sig, root, proc, reader_root), ())
                 if not verdict[0]
+            ),
+            "cell": (
+                clocks.launcher_label(net, names.qual, instance)
+                if (net := shared_cells.launch_net(index, view, sig, proc)) is not None
+                else None
             ),
         }
         for (sig, driver, root, proc, reader_root, conf), sync, unsync, branch, verdict in rows

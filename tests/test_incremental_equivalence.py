@@ -1322,11 +1322,11 @@ def _edit_param_to_signal(p: Path) -> None:
     ("edit", "any_c"),
     [
         # Followed as an expression (#520): the index is read too.
-        (_edit_select_dynamic, {"clk_a", "clk_i"}),
-        (_edit_select_constant, {"clk_i"}),
+        (_edit_select_dynamic, {"clk_a", "clk_b"}),
+        (_edit_select_constant, {"clk_b"}),
         (_edit_rename_sync_port, set()),
-        (_edit_param_to_signal, {"clk_i"}),
-        (_edit_unrelated, {"clk_i"}),
+        (_edit_param_to_signal, {"clk_b"}),
+        (_edit_unrelated, {"clk_b"}),
     ],
     ids=["dynamic", "constant", "rename-port", "param-to-signal", "unrelated"],
 )
@@ -1342,7 +1342,7 @@ def test_incremental_matches_full_bit_select_links(
     assert incremental == _clock_summary(tmp_path)
     entries = json.loads(incremental or "{}")["cdc_suspects"]
     # x_any (logic of x read in clk_c) crosses only while the port drives x:
-    # from clk_b, which the summary names by the port `clk_i` of bs_sync.
+    # from clk_b, by its name there: bs_sync is analysed per instance (#656).
     assert {e["driver_domain"] for e in entries if e["signal_name"] == "x_any"} == any_c
 
 
@@ -13369,6 +13369,22 @@ _HIDDEN_CASES = {
     "shared_buffer_reset": (
         "cdc_shared_reset_buffer/top.sv", ("bf u1(.i(r_q), .o(rb));", "bf u1(.i(x), .o(rb));"),
         "bf u2(.i(x), .o(w));", "assign w = rb;", {"logic_before_sync"}, set(),
+    ),
+    # #656: an edit of one use of a synchronizer cell changes its verdict only.
+    "shared_synchronizer": (
+        "cdc_shared_synchronizer/top.sv", None, "b_q & e", "b_q",
+        {"n_flop", "logic_before_sync"}, {"n_flop"},
+    ),
+    "shared_flop": (
+        "cdc_shared_synchronizer/top.sv",
+        ("sync2 u1(.ck(cb), .d(a_q), .q(w1));\n  sync2 u2(.ck(cb), .d(b_q & e), .q(w2));",
+         "sync1 u1(.ck(cb), .d(a_q), .q(w1));\n  sync1 u2(.ck(cb), .d(b_q), .q(w2));"),
+        "assign y2 = w2;", "always_ff @(posedge cb) y2 <= w2;",
+        {"n_flop", "no_synchronizer"}, {"n_flop"},
+    ),
+    "shared_synchronizer_use": (
+        "cdc_shared_synchronizer/top.sv", ("b_q & e", "b_q"), "assign y2 = w2;",
+        "sync2 u3(.ck(cb), .d(a_q | b_q), .q(y2));", {"n_flop"}, {"n_flop", "logic_before_sync"},
     ),
     # #646: a VHDL clock edge without an edge function, and a test of data.
     "vhdl_event": (

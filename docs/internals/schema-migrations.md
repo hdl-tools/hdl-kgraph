@@ -1395,6 +1395,13 @@ and its stored summaries with it.
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### A synchronizer cell judged per use needs no bump (#656)
+
+#656 changes which modules the CDC report analyses per instance and adds `sources` and
+`source_count` to the entries of `cdc_suspects` in the `clock_domains` payload, only where one
+entry stands for several uses of such a module. No node, edge, attr, table or metadata key
+changes. `update` rebuilds a database another version of the tool wrote (#526).
+
 ### Classic VHDL clock edges need no bump (#646)
 
 #646 adds CLOCKED_BY edges for `clk'event` and `wait until` in VHDL processes, in the shape of

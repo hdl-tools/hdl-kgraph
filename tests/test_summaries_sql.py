@@ -314,6 +314,9 @@ _FIXTURE_SETS = [
     # #651: one buffer module on a reset and on data.
     ["cdc_shared_reset_buffer/top.sv"],
     ["cdc_shared_reset_buffer/top.vhd"],
+    # #656: one synchronizer cell, right in one place and wrong in another.
+    ["cdc_shared_synchronizer/top.sv"],
+    ["cdc_shared_synchronizer/top.vhd"],
     # #579: connections of `ifdef branches that stand for each other.
     ["positional_branches/top.sv"],
     ["positional_branches/commas.sv"],

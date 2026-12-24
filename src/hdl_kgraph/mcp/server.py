@@ -423,7 +423,10 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         use, shown relative to the design (`soc_top.u_cpu_axi_cdc.u_w_fifo`),
         and a configured `[build].top` is preferred. `instances_truncated` /
         `clock_pairs_truncated` are present and `true` when a list is cut, so
-        do not count instances from a truncated list. A clock gated from one
+        do not count instances from a truncated list. The equal safe uses of
+        one synchronizer cell (#656) are one entry, whose `sources` names up to
+        4 of the nets they cross on (`source_count` when there are more); a
+        use that differs has its own. A clock gated from one
         source clock (an ICG output, `assign gclk = clk & en;`, gated from
         gated) is in its source's domain, not a domain of its own: the entry's
         `gated` lists each as `{clock, from, via}` (via = the gating process,

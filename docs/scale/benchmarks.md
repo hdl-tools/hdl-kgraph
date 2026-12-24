@@ -4004,6 +4004,14 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **A synchronizer cell judged per use (#656).** One row changes in each run, in a small test
+  file for the tool (`snitch_latch_repro.v`): its `sync2` was one `n_flop`, and is now four
+  crossings, two right ones in one entry and two `logic_before_sync` (a latch and an AND gate in
+  front). Every other row and the RDC entries are the same. The clock-domains summary takes about
+  3 s more CPU time (8 to 11 s instead of 5 to 7 s), since the crossings are judged a second time
+  with that cell split; a design with nothing to split pays about 0.5 s. One cell used 2000 times
+  takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s instead of 0.6 s.
+
   **Classic VHDL clock edges (#646).** The SoC has no VHDL: every row, count, domain and RDC
   entry is the same.
 
