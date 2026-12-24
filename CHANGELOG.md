@@ -166,6 +166,19 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An SDC clock that is defined on no net is said (#532).** `create_clock` and
+  `create_generated_clock` warned only when no net has the name of their object.
+  Nothing was said when the object fits several copies (`[get_nets p/div]` with
+  `p/div` and `x/p/div`), asks for a port and only an internal net has the name
+  (`[get_ports div]`), or has no query (`create_clock ... div`, also when `div`
+  is a port), though what other commands say of the clock had no effect then.
+  Each is now a `sdc_clock` entry of `unmatched_names` with `reason` and
+  `copies`, last, and a warning with what to write. A path that fits several
+  copies which are analysed as one still defines the clock on each; that is a new
+  `sdc_clock_copies` entry. No crossing is newly waived or listed. An `update` of
+  an older database brings its summary up to date, once. No schema or IR version
+  change.
+
 - **A clock named in braces or quotes can be named by other commands (#531).**
   `create_clock -name {clk_b}` was stored with its braces, `"clk_b"` with its
   quotes and `b\[0\]` with its backslashes, so no `get_clocks` found it.

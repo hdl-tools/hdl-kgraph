@@ -195,6 +195,10 @@ these two it also parses the SDC files with `-hierarchical` again.
 So it does for one from before a `set_clock_groups` object that names no clock was
 said (#531), if there is a `set_clock_groups`. It parses the SDC and UPF files with
 a clock or power domain name in braces, quotes or backslashes again.
+So it does for one from before a clock object that defines the clock on no net was
+said (#532), if some SDC clock has an object that no net is bound to or that has an
+instance path. It parses the SDC files with a clock
+without one again, as that may have a name without a query.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

@@ -779,6 +779,11 @@ _FIXTURE_SETS = [
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/paths.sdc"],
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/misses.sdc"],
+    # #532: a clock object that fits several copies, apart or analysed as one,
+    # names an internal net with get_ports, or has no query.
+    ["sdc_clock_objects/paths.sv", "sdc_clock_objects/ambiguous.sdc"],
+    ["sdc_clock_objects/one.sv", "sdc_clock_objects/no_net.sdc"],
+    ["sdc_clock_objects/apart.sv", "sdc_clock_objects/no_net.sdc"],
     # #518: a -to input and a -from output pin that the path only passes, past
     # an inverter, a copy, beside flops of its own; into a reset; many nets.
     ["sdc_pin_feed_through/base.sv", "sdc_pin_feed_through/to.sdc"],

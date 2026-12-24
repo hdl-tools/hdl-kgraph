@@ -92,6 +92,8 @@ _CLOCK_VALUE_OPTIONS = frozenset(
         "-edge_shift",
     }
 )
+#: Those that take none.
+_CLOCK_FLAGS = frozenset({"-add", "-combinational", "-invert"})
 
 #: ``create_generated_clock`` options that change the waveform beyond a
 #: ratio (#250): such a clock is never read as its source's own clock.
@@ -1988,6 +1990,16 @@ class SdcParser(_TclConstraintParser):
             and (w.startswith("[") or w.startswith("{"))
         ]
         target = positionals[-1] if positionals else ""
+        # A name without a query, which is not read as an object (#532). A word
+        # after an option that is not known here may be its value.
+        bare = [
+            _clock_name(w)
+            for i, w in enumerate(words)
+            if i > 0
+            and i not in values
+            and not w.startswith(("-", "[", "{", "$"))
+            and (not words[i - 1].startswith("-") or words[i - 1] in _CLOCK_FLAGS)
+        ]
         if not name:
             # An unnamed clock takes the name of its first source object.
             objs = _object_patterns(target, "ports")
@@ -1996,6 +2008,7 @@ class SdcParser(_TclConstraintParser):
             "period": opts.get("-period"),
             "generated": generated or None,
             "virtual": not target or None,
+            "bare": (bare if not target else None) or None,
             "master_source": opts.get("-source") or None,
             "divide_by": opts.get("-divide_by"),
             "multiply_by": opts.get("-multiply_by"),

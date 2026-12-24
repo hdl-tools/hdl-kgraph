@@ -7248,6 +7248,40 @@ def test_incremental_matches_full_braced_clock_name(tmp_path: Path, fixtures_dir
         assert entry.get("declared_async", False) is not bool(missed)
 
 
+# -- #532: a clock object that defines the clock on no net --------------------
+
+
+def test_incremental_matches_full_clock_objects(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#532: update == build as a second instance ``p``, of the same module and of
+    another, makes the path of a clock object fit two, and goes again."""
+    text = (fixtures_dir / "sdc_clock_objects" / "paths.sv").read_text()
+    cut = text.index("module w(")
+    (tmp_path / "units.sv").write_text(text[:cut])
+    one = "  other p (.ck(ck), .d(d), .q(q), .sq(sq));\n"
+    assert one in text
+    (tmp_path / "tops.sv").write_text(text[cut:].replace("other p (", "other y ("))
+    (tmp_path / "c.sdc").write_text(
+        "create_clock -name a -period 5 [get_ports ca]\n"
+        "create_clock -name k -period 10 [get_nets p/div]\n"
+        "set_clock_groups -asynchronous -group a -group k\n"
+    )
+    run_build(tmp_path)
+    for old, new, source in (
+        ("other y (", "other p (", "sdc_clock"),
+        ("other p (", "leaf p (", "sdc_clock_copies"),
+        ("leaf p (.ck(ck)", "leaf y (.ck(ck)", ""),
+    ):
+        _replace(tmp_path, "tops.sv", old, new)
+        _update(tmp_path)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        payload = json.loads(incremental[1] or "{}")
+        assert [u["source"] for u in payload.get("unmatched_names", [])] == [source] * bool(source)
+        declared = any(e.get("declared_async") for e in payload["cdc_suspects"])
+        assert declared is (source != "sdc_clock")
+
+
 # -- #518: a false path to a pin that a path only passes ---------------------
 
 

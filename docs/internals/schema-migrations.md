@@ -1322,3 +1322,10 @@ one parses the SDC and UPF files again, once, that write such a name so. Otherwi
 it computes the summaries again if the design has a `set_clock_groups`, whose
 objects that name no clock are entries of `unmatched_names` now. The nodes keep
 their shape; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+#532 stores the name without a query that a `create_clock` or
+`create_generated_clock` gives for its object, which is not read, as `bare` on the
+CLOCK (present only then). `cdc_reading` gets the value `clock-objects`: an
+`update` of a database with an older one parses the SDC files with a virtual clock
+again, once, and otherwise computes the summaries again if some clock has an
+object that no net is bound to or that has an instance path. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

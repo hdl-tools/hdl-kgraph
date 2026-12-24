@@ -1378,6 +1378,34 @@ class SqliteStore:
             ).fetchone()
             return row is not None
 
+    def has_clock_objects(self) -> bool:
+        """Whether some SDC clock has an object of its own that no net is bound
+        to, or that has an instance path (#532): the others define the clock."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes n, json_each(n.attrs, '$.objects') o WHERE n.kind = ? "
+                "AND (o.value LIKE '%/%' OR NOT EXISTS (SELECT 1 FROM edges e "
+                "WHERE e.src = n.id AND e.kind = ? "
+                "AND json_extract(e.attrs, '$.pattern') = o.value "
+                "AND json_extract(e.attrs, '$.via') IS NULL)) LIMIT 1",
+                (NodeKind.CLOCK.value, EdgeKind.CONSTRAINS.value),
+            ).fetchone()
+            return row is not None
+
+    def load_units_with_virtual_clocks(self) -> list[str]:
+        """The SDC files with a clock that has no object (#532)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.file FROM nodes n JOIN file_irs f ON f.path = n.file "
+                    "WHERE n.kind = ? AND json_extract(n.attrs, '$.virtual') ORDER BY n.file",
+                    (NodeKind.CLOCK.value,),
+                )
+            ]
+
     def has_bare_net_objects(self) -> bool:
         """Whether some object of an SDC clock, ``set_false_path`` or
         ``set_case_analysis`` other than a ``get_ports`` one names a net without

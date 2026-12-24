@@ -2278,6 +2278,15 @@ def _cdc_suspects(
         tops,
         set(clock_misses),
     )
+    clock_notes = clocks.clock_object_notes(
+        [row[1:] for row in _sql_clock_rows(conn, skip)],
+        _clock_object_refs(conn, inactive),
+        objects,
+        clocks.clock_patterns_said(
+            _sql_black_box_objects(conn, black_box, skip), misses, port_notes
+        ),
+        clock_misses,
+    )
     case_decls = _case_decls(conn, skip)
     constraint_notes = clocks.port_object_notes(
         clocks.constraint_port_refs(constraints, constraint_edges),
@@ -2386,11 +2395,13 @@ def _cdc_suspects(
             constraints, safe.paths.hier_pins, index, names.name, raw, view, resets
         ),
         _sql_clock_group_misses(conn, inactive),
+        clock_notes,
     )
     clocks.note_array_steps(index.unmatched, lambda: _sql_instance_arrays(conn))  # #427
     clocks.note_low_objects(
         index.unmatched, inactive, sdc_place, lambda: _sql_instance_arrays(conn)
     )
+    clocks.note_clock_objects(index.unmatched, clock_notes, lambda: _sql_instance_arrays(conn))
     clocks.note_source_objects(
         index.unmatched, generated_miss, readings, lambda: _sql_instance_arrays(conn)
     )  # #413

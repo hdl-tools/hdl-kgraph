@@ -393,11 +393,14 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: said ``-hierarchical`` (#521); before ``top-level-names`` a register, pin or
 #: net name without a path did so for the nets (#582); before ``clock-names`` the
 #: name of a clock or a power domain kept its braces, quotes and backslashes, and a
-#: ``set_clock_groups`` object that names no clock had no note (#531).
+#: ``set_clock_groups`` object that names no clock had no note (#531); before
+#: ``clock-objects`` a clock object that defines the clock on no net was only said
+#: when no net has its name (#532).
 #: ``update`` rebuilds a database from before ``elements`` once, if a process reads
 #: a net of several bits, and parses the SDC files with
 #: ``-hierarchical`` again in one from before ``top-level-names``, and those with such
-#: a name in one from before ``clock-names``. For the others
+#: a name in one from before ``clock-names``, or a clock without an object in one
+#: from before ``clock-objects``. For the others
 #: the graph is right as it is, so it recomputes the summaries once, if the
 #: database holds what they read otherwise (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
@@ -414,6 +417,7 @@ CDC_READINGS = (
     "top-level-cells",
     "top-level-names",
     "clock-names",
+    "clock-objects",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -455,6 +459,8 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "register, pin and net names without a path naming the top level only"
     if "clock-names" in later and store.has_clock_groups():
         return "the warning for a set_clock_groups object that names no clock"
+    if "clock-objects" in later and store.has_clock_objects():
+        return "the warning for an SDC clock object that defines the clock on no net"
     return ""
 
 
@@ -2308,6 +2314,11 @@ def run_update(
         for path in store.load_units_with_clock_names():
             if _QUOTED_NAME_RE.search(_text_of(base / path)):
                 unknown.setdefault(path, "clock and power domain names not unquoted")
+    # And those from before #532 with a clock that may have an object without a
+    # query.
+    if "clock-objects" in _later_readings(meta.get(CDC_READING_META)):
+        for path in store.load_units_with_virtual_clocks():
+            unknown.setdefault(path, "clock objects without a query not recorded")
     if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started

@@ -24,6 +24,7 @@ from hdl_kgraph.graph.clocks import (
     FED_RESET,
     GENERATED_REASONS,
     clock_group_miss,
+    clock_object_hint,
     listed_nets,
     low_object_hint,
     pin_flop_option,
@@ -206,7 +207,15 @@ _OWN_NOTE_SOURCES = (
     "sdc_port_direction",
     "sdc_pin_direction",
     "set_clock_groups",
+    "sdc_clock_copies",
 )
+
+
+def _clock_hint(row: dict) -> str:
+    """Why the object of an SDC clock defines it on no net (#532), ``""``
+    without."""
+    why = clock_object_hint(row) if row["source"] == "sdc_clock" else ""
+    return f"; {why}" if why else ""
 
 
 def _flat_hint(row: dict) -> str:
@@ -435,6 +444,18 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if grouped
         else ""
     )
+    shared = [r for r in every if r["source"] == "sdc_clock_copies"]
+    shared_note = (
+        "note: SDC clock object fits several copies: "
+        + ", ".join(
+            f"{r['name']} (SDC clock {r.get('clock')}, {r.get('file')}:{r.get('line')}; "
+            f"{clock_object_hint(r)})"
+            for r in shared
+        )
+        + "."
+        if shared
+        else ""
+    )
     port_note = "\n".join(
         n
         for n in (
@@ -451,6 +472,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             applied_direction_note,
             pin_note,
             group_note,
+            shared_note,
         )
         if n
     )
@@ -491,7 +513,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
         )
         + (", declared only outside the top-level units" if r.get("declared_in") else "")
         + _flat_hint(r)
-        + (_low_hint(r) or _indexed_hint(r))
+        + (_clock_hint(r) or _low_hint(r) or _indexed_hint(r))
         + ")"
         for r in rows
     )

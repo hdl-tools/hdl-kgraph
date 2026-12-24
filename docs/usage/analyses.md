@@ -75,7 +75,8 @@ matched, take their place in this order too (#322):
 | `same_clock` | A `[cdc] same_clock` member that matches no net | `group` |
 | `set_case_analysis` | An SDC case-analysis object that ties no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427), and `declared_in` with `below` or `top_units`, as there (#582) | `file`, `line` |
 | `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net, or cannot say which of several copies it names (`declared_in`), so it merges nothing (#413); optional `flattened` / `flattened_count` and `indexed`, as for `sdc_clock` (#413), and `below` or `top_units` (#582) | `group` |
-| `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427), and `declared_in` with `below` or `top_units`, as there (#582) | `clock`, `file`, `line` |
+| `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427), and `declared_in` with `below` or `top_units`, as there (#582); optional `reason`, last (#532): `copies` (the object fits several copies and names none), `port` (only an internal net has the name of a `get_ports` object) or `bare` (a name without a query, which is not read), with `copies`, at most three full paths, plus `copy_count` past that | `clock`, `file`, `line` |
+| `sdc_clock_copies` | An own object of an SDC clock that fits several copies of a net which are analysed as one, so that the clock is defined on each (#532); `copies` / `copy_count` as for `sdc_clock` | `clock`, `file`, `line` |
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
 | `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`); optional `below`, last, when a `get_cells` name without a path or `-hierarchical` has instances below the top level only: at most three paths that name them, plus `below_count` past that, or `top_units` when `[build].top` names several units, one inside the other, that each hold one (#521); the same for a register, pin or net name without a path, after `declared_in`, the modules that have one (#582) | `file`, `line` |
 | `set_clock_groups` | A `-group` object that names no clock, so its command declares nothing for it (#531); `matches` (at most 3, plus `match_count` past that) when it is a pattern: a group is read by name only | `file`, `line` |
@@ -1997,6 +1998,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (c.sdc:3) names no clock; it declares nothing`. A pattern (`-group [get_clocks
   {clk_*}]`) is not read in a group; the entry lists the clocks to write instead
   (`matches`).
+- <a id="sdc-clock-objects"></a>**A clock object that defines the clock on no net (#532).**
+  What `set_clock_groups` and clock-to-clock false paths say of such a clock
+  has no effect. The build warned only when no net has the name of the object.
+  Now it does for every object that defines the clock on nothing:
+
+  | Object | Warning |
+  |---|---|
+  | `[get_nets p/div]`, with `p/div` and `x/p/div` | `matches no net; it fits 2 copies (p/div, x/p/div) and names none of them: a longer path names one, a glob in the path all of them` |
+  | `[get_ports div]`, `{div}`, and `div` is an internal net | `...; no port has the name: write [get_nets div] for the internal net` |
+  | `div`, `u/div` (no query, no braces), a port or not | `...; a name without a query is not read: write [get_ports div], or [get_nets div] for an internal net` |
+
+  When the two copies are of one module and analysed as one, the clock is
+  defined on both, as before, and a `sdc_clock_copies` entry says so.
+  Which crossings are listed does not change. A clock on a port that clocks no
+  register, and one without any object (a virtual clock), are not mentioned.
 - <a id="sdc-query-flags"></a>**Object query flags (#309).** The options of a `get_ports` /
   `get_pins` / `get_nets` / `get_cells` / `get_clocks` query are not
   object names. `-quiet`, `-verbose`, `-hierarchical` (`-hier`),
