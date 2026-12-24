@@ -91,6 +91,7 @@ from hdl_kgraph.graph.header_copies import (
     stored_ids,
     stored_modules,
 )
+from hdl_kgraph.graph.param_arrays import reparameterized_arrays
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.graph.synchronizers import many_elements, multi_bit
 from hdl_kgraph.ids import file_node_id, is_header_copy, library_node_id
@@ -146,6 +147,7 @@ from hdl_kgraph.storage.sqlite_store import (
     NOT_WAL_REASON,
     UPDATE_PENDING_META,
     DanglingEdgeError,
+    DatabaseUnreadableError,
     FileMeta,
     PartialGraphError,
     SchemaVersionError,
@@ -328,6 +330,11 @@ def _discover(
 #: ``meta`` key: the discovered files moved after their includers (#443), as
 #: a JSON list in compile order. Absent from databases built before #443.
 INCLUDE_ORDER_META = "include_order"
+
+#: ``meta`` key: the source files of a build with filelists, as a JSON list in the
+#: order they compile (#581). ``null`` without filelists, where the order follows
+#: from the files' names and :data:`INCLUDE_ORDER_META`.
+FILELIST_ORDER_META = "filelist_order"
 #: ``meta`` key: the :func:`_tool_fingerprint` of the tool that wrote the database
 #: (#526), beside its ``tool_version``. Another tool may read the same sources
 #: differently, so ``update`` rebuilds a database with another value, or with none
@@ -504,6 +511,21 @@ def _include_order(
     ordered = [f for f in discovered if f.relpath not in included]
     ordered += [f for f in discovered if f.relpath in included]
     return ordered, [f.relpath for f in ordered if f.relpath in included]
+
+
+def _filelist_order(discovered: list[DiscoveredFile], inputs: _Inputs) -> str:
+    """The value of :data:`FILELIST_ORDER_META`."""
+    return json.dumps([f.relpath for f in discovered] if inputs.filelists else None)
+
+
+def _reordered(stored: str | None, now: str) -> bool:
+    """Whether files that both of two :func:`_filelist_order` values name compile in
+    another order. A file that only one names moves none of the others."""
+    before, after = json.loads(stored or "null"), json.loads(now)
+    if before is None or after is None:
+        return before != after
+    kept = set(before).intersection(after)
+    return [path for path in before if path in kept] != [path for path in after if path in kept]
 
 
 def options_hash(base: Path, options: BuildOptions, inputs: _Inputs) -> str:
@@ -957,6 +979,15 @@ def _ir_task_calls(ir: FileIR) -> set[str]:
     }
 
 
+class _CheckedOnly(Exception):
+    """The link of a :func:`preview_update` stops here: every check that can have
+    a clean unit parsed again (:class:`_HeaderUnitsChanged`) is done."""
+
+    def __init__(self, report: BuildReport) -> None:
+        super().__init__()
+        self.report = report
+
+
 def _resolve_package_tasks(
     irs: list[FileIR],
     units: dict[str, StoredUnit],
@@ -1034,13 +1065,17 @@ def _link_pass2(
     dirty_files: set[str] | None,
     report: BuildReport,
     root: Path | None = None,
+    reordered: bool = False,
+    check_only: bool = False,
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Pass-2 link, incrementally when safe (#64).
 
     An incremental ``update`` re-resolves only the dirty closure plus its
     resolution neighborhood and reuses the prior graph's edges for the rest;
     anything the SV MVP doesn't model (VHDL, binds/config, enrichment) falls
-    back to a full ``link_graph`` over the same (parse-incremental) IRs. *root*
+    back to a full ``link_graph`` over the same (parse-incremental) IRs. So does a
+    filelist that compiles the files in another order (*reordered*, #581), as the
+    first or the last of several like-named things counts in many places. *root*
     is threaded to the linker for in-tree absolute file-ref canonicalization (#164).
     """
     if not incremental or dirty_files is None:
@@ -1054,6 +1089,8 @@ def _link_pass2(
     has_vhdl = any(f.language is Language.VHDL for f in (discovered or []))
     has_binds = any(ref.edge_kind is EdgeKind.BINDS for ir in irs for ref in ir.unresolved_refs)
     reason = incremental_link_safe(options.enrich, has_vhdl, has_binds)
+    if reason is None and reordered:
+        reason = "the filelist compiles the files in another order"
     if reason is None:
         store = SqliteStore(db_path)
         prior_ref_index = store.load_ref_index()
@@ -1068,6 +1105,8 @@ def _link_pass2(
                 )
             if stale:
                 raise _HeaderUnitsChanged(stale)
+            if check_only:
+                raise _CheckedOnly(report)
             # #119: re-resolve the dirty closure straight from SQLite, never
             # loading the whole prior graph. changed_target_names is computed
             # from the DB (not a materialised graph) to keep the path bounded.
@@ -1081,6 +1120,8 @@ def _link_pass2(
             }
             affected |= _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)[0]
             affected |= shared_ref_srcs(prior_ref_index, irs, dirty_files)
+            with store._connect() as conn:
+                affected |= reparameterized_arrays(conn, irs, dirty_files)
             report.incremental_link = True
             report.bounded_link = True
             report.affected_srcs = affected
@@ -1109,10 +1150,14 @@ def _link_pass2(
             stale = stale_units(irs, dirty_files, modules, lambda _ids: prior_graph)
             if stale:
                 raise _HeaderUnitsChanged(stale)
+            if check_only:
+                raise _CheckedOnly(report)
             changed = changed_target_names(prior_graph, irs, dirty_files)
             affected = {src for _, src, _ in affected_clean_refs(prior_ref_index, changed)}
             affected |= _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)[0]
             affected |= shared_ref_srcs(prior_ref_index, irs, dirty_files)
+            with store._connect() as conn:
+                affected |= reparameterized_arrays(conn, irs, dirty_files)
             report.incremental_link = True
             report.affected_srcs = affected
             graph, ref_records = link_incremental(
@@ -1138,6 +1183,8 @@ def _link_pass2(
             )
             return graph, ref_records
     report.incremental_link_skipped = reason
+    if check_only:
+        raise _CheckedOnly(report)
     return link_graph(
         irs,
         warnings=report.warnings,
@@ -1240,6 +1287,7 @@ def _selective_link(
     *,
     hierarchy_separator: str = "/",
     included: Mapping[str, Iterable[str]] | None = None,
+    check_only: bool = False,
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Bounded re-link for the selective-decode path: decode only the *affected*
     clean units' IRs (the rest were macro-replayed only), then re-resolve the
@@ -1271,6 +1319,8 @@ def _selective_link(
     stale = copies.stale()
     if stale:
         raise _HeaderUnitsChanged(stale)
+    if check_only:
+        raise _CheckedOnly(report)
     irs = [copies.rename(ir) if ir.path in dirty_files else ir for ir in irs]
 
     def clean_ir(relpath: str) -> FileIR | None:
@@ -1292,6 +1342,8 @@ def _selective_link(
 
     plan, removed = plan_bounded(db_path, irs, dirty_files, order, included, clean_ir)
     extra = plan.restored | set(plan.reowned) | shared_ref_srcs(prior_ref_index, irs, dirty_files)
+    with store._connect() as conn:
+        extra |= reparameterized_arrays(conn, irs, dirty_files)
     affected |= extra
     affected_files |= {r.file for r in prior_ref_index if r.src_id in extra} & clean_set
 
@@ -1416,6 +1468,8 @@ def _execute(
     macro_lite: dict[str, tuple[str, str, str]] | None = None,
     prior_errors: dict[str, tuple[int, list[str]]] | None = None,
     include_order: list[str] | None = None,
+    reordered: bool = False,
+    check_only: bool = False,
 ) -> BuildReport:
     """One pipeline run; units named in *reuse* re-link from their stored IR.
 
@@ -1428,7 +1482,9 @@ def _execute(
     rewritten via :meth:`SqliteStore.save`.
 
     A caller that passes *discovered* passes it in compile order, with
-    *include_order* the files :func:`_include_order` moved.
+    *include_order* the files :func:`_include_order` moved. *reordered*: a
+    filelist gives another order than the stored build's (#581). *check_only*
+    (:func:`preview_update`) ends in :class:`_CheckedOnly`, and writes nothing.
     """
     progress = progress if progress is not None else lambda _line: None
     tick = tick if tick is not None else lambda _done, _total: None
@@ -1890,10 +1946,20 @@ def _execute(
             root=base,
             hierarchy_separator=options.hierarchy_separator,
             included=spliced,
+            check_only=check_only,
         )
     else:
         graph, ref_records = _link_pass2(
-            irs, db_path, options, discovered, incremental, dirty_files, report, root=base
+            irs,
+            db_path,
+            options,
+            discovered,
+            incremental,
+            dirty_files,
+            report,
+            root=base,
+            reordered=reordered,
+            check_only=check_only,
         )
     report.link_s = time.perf_counter() - _t_link
     if not report.bounded_link:
@@ -2023,6 +2089,7 @@ def _execute(
     # The files moved after their includers (#443), so `update` re-parses
     # the ones whose position changes.
     store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
+    store.set_meta(FILELIST_ORDER_META, _filelist_order(discovered, inputs))
     # Every stored unit has the ports a parse reads now: `update` rebuilt an
     # older database with any it would read differently (#450, #482, #488), and
     # the signals (#514).
@@ -2182,6 +2249,34 @@ def run_update(
     the database is missing/incompatible, or the effective build inputs or the
     tool changed.
     """
+    return _update(root, db_path, options, full, progress, tick)
+
+
+def preview_update(
+    root: Path, db_path: Path | None = None, options: BuildOptions | None = None
+) -> UpdateReport:
+    """What :func:`run_update` would parse again (``reparsed``) or why it would
+    rebuild (``full_rebuild_reason``), without a write (#536).
+
+    It takes the steps of the update up to the link, as only the text of a changed
+    file tells which macros it still defines, and only its parse result which package
+    tasks. ``reparsed`` also names the headers in between that are no source files.
+
+    Raises :class:`SchemaVersionError` for an incompatible database.
+    """
+    return _update(root, db_path, options, check_only=True)
+
+
+def _update(
+    root: Path,
+    db_path: Path | None,
+    options: BuildOptions | None,
+    full: bool = False,
+    progress: ProgressFn | None = None,
+    tick: TickFn | None = None,
+    check_only: bool = False,
+) -> UpdateReport:
+    """:func:`run_update`, or with *check_only* :func:`preview_update`."""
     started = time.perf_counter()
     options = options if options is not None else BuildOptions()
     root = root.resolve()
@@ -2196,6 +2291,8 @@ def run_update(
 
     def full_rebuild(reason: str) -> UpdateReport:
         report.full_rebuild_reason = reason
+        if check_only:
+            return report
         report.build = run_build(root, db_path, options, progress=progress, tick=tick)
         report.elapsed_s = time.perf_counter() - started
         return report
@@ -2207,12 +2304,16 @@ def run_update(
     store = SqliteStore(db_path)
     # Bring an older but in-place-upgradable schema forward (#74) before reading
     # it; an un-migratable database still raises below and falls back to rebuild.
-    store.migrate()
+    if not check_only:
+        store.migrate()
     try:
         meta = store.load_meta()
         stored_hashes = store.load_file_hashes()
     except SchemaVersionError as exc:
-        return full_rebuild(str(exc))
+        if check_only:
+            raise
+        # Not where the database can be read (#525): that is no part of a reason.
+        return full_rebuild(exc.reason if isinstance(exc, DatabaseUnreadableError) else str(exc))
     if meta.get("root") != str(base):
         return full_rebuild(f"build root changed (was {meta.get('root')})")
     # This also says that a `[cdc]`-only recompute was cut off, or that two
@@ -2348,11 +2449,14 @@ def run_update(
             unknown.setdefault(path, "clock of a concurrent assignment not recorded")
     for path, why in stale.items():
         unknown.setdefault(path, why)
-    if not changes and not cdc_changed and not outdated and not unknown:
+    reordered = _reordered(meta.get(FILELIST_ORDER_META), _filelist_order(discovered, inputs))
+    if not changes and not cdc_changed and not outdated and not unknown and not reordered:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
         return report
-    if not changes and not unknown:
+    if not changes and not unknown and not reordered:
+        if check_only:
+            return report
         if progress is not None:
             progress(
                 "recomputing summaries ([cdc] static, same_clock or async_groups changed)"
@@ -2399,13 +2503,17 @@ def run_update(
     for path, why in unknown.items():
         dirty.setdefault(path, why)
     discovered_relpaths = {found.relpath for found in discovered}
+    # The link makes the node and the edges of a filelist from its present text
+    # on every run, but writes only those of the files named here (#581).
+    filelists = (set(changes.changed) | set(changes.added)) - discovered_relpaths
+    filelists &= current.keys()
 
     def attempt() -> UpdateReport:
         report.reparsed = {path: why for path, why in dirty.items() if path in discovered_relpaths}
         report.removed = changes.removed
         # Files reparsed this run (dirty closure ∩ discovered) plus removed ones —
         # the set whose pass-2 refs the incremental linker re-resolves.
-        dirty_files = set(report.reparsed) | set(report.removed)
+        dirty_files = set(report.reparsed) | set(report.removed) | filelists
 
         prior_file_warnings = store.load_file_warnings()
         prior_file_errors = store.load_file_errors()
@@ -2420,7 +2528,8 @@ def run_update(
         # entire IR set never needs to be resident. Bind/config directives still need a
         # full re-link, so the path raises and we retry with the legacy full decode.
         has_vhdl = any(f.language is Language.VHDL for f in discovered)
-        if options.bounded_link and not options.enrich and not has_vhdl:
+        # Another compile order needs it too (#581).
+        if options.bounded_link and not options.enrich and not has_vhdl and not reordered:
             if not store.in_wal_mode():
                 # The delta could not be written (#494). An earlier version stored
                 # it as the whole design here, which this rebuild also repairs.
@@ -2445,6 +2554,7 @@ def run_update(
                     macro_lite=macro_lite,
                     prior_errors=prior_file_errors,
                     include_order=include_order,
+                    check_only=check_only,
                 )
                 report.reparsed.update(report.build.late_reparsed)
                 report.elapsed_s = time.perf_counter() - started
@@ -2469,6 +2579,8 @@ def run_update(
             incremental=True,
             dirty_files=dirty_files,
             include_order=include_order,
+            reordered=reordered,
+            check_only=check_only,
         )
         report.reparsed.update(report.build.late_reparsed)
         report.elapsed_s = time.perf_counter() - started
@@ -2493,6 +2605,12 @@ def run_update(
             dirty.update(exc.files)
         except (PartialGraphError, DanglingEdgeError) as exc:
             return full_rebuild(str(exc))
+        except _CheckedOnly as exc:
+            # Headers that are no source files too, but not what is gone.
+            gone = set(changes.removed) - discovered_relpaths
+            report.reparsed = {path: why for path, why in dirty.items() if path not in gone}
+            report.reparsed.update(exc.report.late_reparsed)
+            return report
 
 
 def scan_changes(root: Path, db_path: Path, options: BuildOptions | None = None) -> ChangeSet:

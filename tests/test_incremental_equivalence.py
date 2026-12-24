@@ -11752,6 +11752,246 @@ def test_update_reads_no_other_file_for_like_named_modules_that_share_nothing(
     assert read == []
 
 
+# -- #581: an edited filelist ----------------------------------------------------
+
+_FL_FILES = {
+    # `cap.svh` goes to the first unit that includes it; `soc` is defined twice.
+    "a.sv": 'module m_a(input logic clk, d);\n  logic q;\n  `include "cap.svh"\nendmodule\n',
+    "b.sv": 'module m_b(input logic clk, d);\n  logic q;\n  `include "cap.svh"\nendmodule\n',
+    "cap.svh": "  always_ff @(posedge clk) q <= d;\n",
+    "c.sv": "module soc(input logic clk, d);\n  m_a u(.clk(clk), .d(d));\nendmodule\n",
+    "d.sv": "module soc(input logic clk, d);\n  m_b u(.clk(clk), .d(d));\nendmodule\n",
+    "e.sv": "module e;\nendmodule\n",
+    "def.sv": "`define WIDE\nmodule def;\nendmodule\n",
+    "use.sv": "module use_it;\n`ifdef WIDE\n  e u();\n`endif\nendmodule\n",
+    "g.f": "c.sv\nd.sv\n",
+}
+
+
+def _fl_update(root: Path, before: str, after: str, nested: str | None = None) -> Any:
+    """Build with the filelist *before*, update with *after* and compare every
+    table with a build's. A second update finds nothing to do."""
+    for name, text in _FL_FILES.items():
+        (root / name).write_text(text)
+    options = BuildOptions(filelists=[root / "files.f"], bounded_link=_BOUNDED_LINK)
+    (root / "files.f").write_text(before.replace(" ", "\n") + "\n")
+    run_build(root, options=options)
+    (root / "files.f").write_text(after.replace(" ", "\n") + "\n")
+    if nested is not None:
+        (root / "g.f").write_text(nested.replace(" ", "\n") + "\n")
+    report = run_update(root, options=options)
+    assert report.full_rebuild_reason is None
+    updated = _tables(root)
+    again = run_update(root, options=options)
+    assert again.up_to_date
+    run_build(root, options=options)
+    built = _tables(root)
+    assert {name for name in built if updated[name] != built[name]} == set()
+    return report
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "nested"),
+    [
+        ("a.sv b.sv", "b.sv a.sv", None),
+        ("b.sv a.sv", "a.sv b.sv", None),
+        ("a.sv b.sv c.sv d.sv", "d.sv c.sv b.sv a.sv", None),
+        ("def.sv use.sv e.sv", "use.sv def.sv e.sv", None),
+        ("use.sv def.sv e.sv", "def.sv use.sv e.sv", None),
+        ("a.sv -f g.f b.sv", "-f g.f a.sv b.sv", None),
+        ("a.sv -f g.f b.sv", "a.sv -f g.f b.sv", "d.sv c.sv"),
+        # With a file that comes or goes at the same time.
+        ("a.sv b.sv", "e.sv b.sv a.sv", None),
+        ("a.sv e.sv b.sv", "b.sv a.sv", None),
+    ],
+)
+def test_update_after_a_filelist_is_reordered(
+    tmp_path: Path, before: str, after: str, nested: str | None
+) -> None:
+    """#581: the files compile in another order. No file has changed, so nothing
+    is parsed again but what reads another macro; everything is linked again."""
+    report = _fl_update(tmp_path, before, after, nested)
+    skipped = "the filelist compiles the files in another order"
+    assert report.build.incremental_link_skipped == skipped
+    assert set(report.reparsed) <= {"use.sv", "e.sv"}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "nested"),
+    [
+        ("a.sv b.sv", "a.sv e.sv b.sv", None),
+        ("a.sv b.sv", "e.sv a.sv b.sv", None),
+        ("a.sv e.sv b.sv", "a.sv b.sv", None),
+        ("a.sv b.sv", "a.sv b.sv a.sv", None),
+        ("a.sv b.sv", "a.sv -v b.sv", None),
+        ("a.sv b.sv", "+libext+.v a.sv b.sv", None),
+        ("a.sv b.sv", "a.sv -f g.f b.sv", None),
+        ("a.sv -f g.f b.sv", "a.sv b.sv", None),
+        ("a.sv -f g.f b.sv", "a.sv -f g.f b.sv", "c.sv"),
+        ("a.sv b.sv", "a.sv gone.sv b.sv", None),
+        ("a.sv gone.sv b.sv", "a.sv b.sv", None),
+    ],
+)
+def test_update_after_a_filelist_is_edited(
+    tmp_path: Path, before: str, after: str, nested: str | None
+) -> None:
+    """#581: the filelist's own node, edges and hash were kept as first built."""
+    report = _fl_update(tmp_path, before, after, nested)
+    _assert_took_incremental_link(report)
+    assert set(report.reparsed) <= {"c.sv", "d.sv", "e.sv", "gone.sv"}
+
+
+def test_update_after_a_comment_in_a_filelist(tmp_path: Path) -> None:
+    """#581: links nothing and computes no summary again."""
+    report = _fl_update(tmp_path, "a.sv b.sv c.sv", "//comment a.sv b.sv c.sv")
+    _assert_took_incremental_link(report)
+    assert report.reparsed == {}
+    assert report.build.refs_reresolved == 0
+    assert report.build.summaries_kept
+
+
+def test_update_lists_the_order_of_a_reordered_filelist(tmp_path: Path) -> None:
+    """#581: the edges of the filelist, as the issue shows them."""
+    _fl_update(tmp_path, "a.sv b.sv", "b.sv a.sv")
+    with contextlib.closing(sqlite3.connect(default_db_path(tmp_path))) as conn:
+        rows = conn.execute("SELECT dst, attrs FROM edges WHERE src = 'filelist:files.f'")
+        order = {dst: json.loads(attrs)["order"] for dst, attrs in rows}
+    assert order == {"file:b.sv": 0, "file:a.sv": 1}
+
+
+# -- #540: an instance array whose widths another file's override decides ---------
+
+
+def _pa_project(root: Path, fixtures_dir: Path, top: str) -> None:
+    # `wrap` instantiates `mid` too, and its parameter would count.
+    for name in ("sync.sv", "mid.sv", *(["wrap.sv"] if top == "top_wrap" else [])):
+        shutil.copy(fixtures_dir / "update_param_array" / name, root / name)
+    shutil.copy(fixtures_dir / "update_param_array" / f"{top}.sv", root / "top.sv")
+
+
+def _pa_selects(root: Path) -> list[str | None]:
+    """The `select` of what `mid`'s array reads and drives."""
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        rows = conn.execute(
+            "SELECT json_extract(attrs, '$.select') FROM edges "
+            "WHERE src = 'mid.sv::instance:mid.u' AND kind IN ('reads', 'drives') "
+            "AND dst IN ('mid.sv::signal:mid.a_q', 'mid.sv::port:mid.q')"
+        )
+        return [select for (select,) in rows]
+
+
+def _pa_edit(root: Path, name: str, old: str, new: str, selects: list[str | None]) -> Any:
+    """An edit after which the update equals a build and reads the array so."""
+    _replace(root, name, old, new)
+    report = _update_report(root)
+    _assert_took_incremental_link(report)
+    assert report.reparsed == {name: "changed"}
+    assert _pa_selects(root) == selects
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)
+    return report
+
+
+_SPLIT: list[str | None] = ["static", "static"]
+_WHOLE: list[str | None] = [None, None]
+
+
+@pytest.mark.parametrize("one", ["mid #(.K(1)) m", "mid #(1) m", "mid m"])
+@pytest.mark.parametrize("two", ["mid #(.K(2)) m", "mid #(2) m"])
+def test_update_follows_an_override_into_an_instance_array(
+    tmp_path: Path, fixtures_dir: Path, one: str, two: str
+) -> None:
+    """#540: there and back. The array is in a file that does not change."""
+    _pa_project(tmp_path, fixtures_dir, "top")
+    _replace(tmp_path, "top.sv", "mid #(.K(1)) m", one)
+    run_build(tmp_path)
+    assert _pa_selects(tmp_path) == _WHOLE
+    _pa_edit(tmp_path, "top.sv", one, two, _SPLIT)
+    assert _crossings(tmp_path) == ["sync.sv::port:sync.d"]
+    _pa_edit(tmp_path, "top.sv", two, one, _WHOLE)
+    assert _crossings(tmp_path) == ["mid.sv::signal:mid.a_q"]
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new"),
+    [
+        ("top.sv", "#(.N(1)) w", "#(.N(2)) w"),
+        ("top.sv", "#(.N(1)) w", "#(.N(1 + 1)) w"),
+        ("wrap.sv", "#(.K(N)) m", "#(.K(N * 2)) m"),
+        ("wrap.sv", "#(.K(N)) m", "#(.K(2)) m"),
+    ],
+)
+def test_update_follows_an_override_over_two_levels(
+    tmp_path: Path, fixtures_dir: Path, name: str, old: str, new: str
+) -> None:
+    """#540: `wrap` hands its parameter on to `mid`."""
+    _pa_project(tmp_path, fixtures_dir, "top_wrap")
+    run_build(tmp_path)
+    _pa_edit(tmp_path, name, old, new, _SPLIT)
+    _pa_edit(tmp_path, name, new, old, _WHOLE)
+
+
+def test_update_follows_a_default_into_an_instance_array(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#540: the default of the parameter `wrap` hands on, which nothing sets."""
+    _pa_project(tmp_path, fixtures_dir, "top_wrap")
+    _replace(tmp_path, "top.sv", "#(.N(1)) ", "")
+    run_build(tmp_path)
+    _pa_edit(tmp_path, "wrap.sv", "parameter N = 1", "parameter N = 2", _SPLIT)
+    _pa_edit(tmp_path, "wrap.sv", "parameter N = 2", "localparam N = 1", _WHOLE)
+
+
+def test_update_follows_an_instance_that_comes_or_goes(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#540: the parameter counts only if all instances of the module agree."""
+    _pa_project(tmp_path, fixtures_dir, "top_wrap")
+    _replace(tmp_path, "top.sv", "#(.N(1)) w", "#(.N(2)) w")
+    run_build(tmp_path)
+    assert _pa_selects(tmp_path) == _SPLIT
+    other = "  mid m2 (.ca(ca), .cb(cb), .d(d), .q());\nendmodule"
+    _pa_edit(tmp_path, "top.sv", "endmodule", other, _WHOLE)
+    _pa_edit(tmp_path, "top.sv", other, "endmodule", _SPLIT)
+
+
+def test_update_counts_an_instance_of_a_header_by_itself(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#540: no file includes the header, so its instance is in no module."""
+    _pa_project(tmp_path, fixtures_dir, "top")
+    _replace(tmp_path, "top.sv", "#(.K(1)) m", "#(.K(2)) m")
+    (tmp_path / "body.svh").write_text("  sync s ();\n")
+    run_build(tmp_path)
+    assert _pa_selects(tmp_path) == _SPLIT
+    _pa_edit(tmp_path, "body.svh", "  sync s ();", "  mid #(.K(4)) m ();", _WHOLE)
+    _pa_edit(tmp_path, "body.svh", "  mid #(.K(4)) m ();", "", _SPLIT)
+
+
+def test_update_resolves_no_array_again_without_such_an_override(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#540: the array's references are resolved again for a changed override of
+    the module it stands in only."""
+    _pa_project(tmp_path, fixtures_dir, "top")
+    (tmp_path / "top.sv").write_text(
+        (tmp_path / "top.sv").read_text() + "module aside;\n  sync #(1) s ();\nendmodule\n"
+    )
+    run_build(tmp_path)
+
+    def references(old: str, new: str) -> int:
+        return int(
+            _pa_edit(tmp_path, "top.sv", old, new, _pa_selects(tmp_path)).build.refs_reresolved
+        )
+
+    same = references("module aside;", "module aside;  // c")
+    assert references("sync #(1) s", "sync #(2) s") == same
+    assert references("  sync #(2) s ();", "  logic n;\n  sync #(2) s ();") == same
+    _replace(tmp_path, "top.sv", "#(.K(1)) m", "#(.K(2)) m")
+    report = _update_report(tmp_path)
+    # The array's INSTANTIATES, PARAMETERIZES and three CONNECTS.
+    assert report.build.refs_reresolved == same + 5
+
+
 # -- #496: how an update rates a reference to an undeclared net ------------------
 # The net is a stub that the module of the instance declares. When only the
 # instantiated module's file changes, the stub is in the graph already.
