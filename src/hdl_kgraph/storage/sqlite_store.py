@@ -1250,11 +1250,19 @@ class SqliteStore:
             ).fetchone()
             return row is not None
 
-    def has_macro_events(self) -> bool:
-        """Whether any stored unit defines or undefines a macro."""
+    def has_macro_events(self, skipped: bool = False) -> bool:
+        """Whether any stored unit defines or undefines a macro, or, with
+        *skipped*, does so in a branch a compile without defines skips (#511;
+        recorded since #493)."""
         with self._connect() as conn:
             self._check_version(conn)
-            row = conn.execute("SELECT 1 FROM file_irs WHERE macro_events != '[]' LIMIT 1")
+            where = "macro_events != '[]'"
+            if skipped:
+                where = (
+                    "EXISTS (SELECT 1 FROM json_each(macro_events) "
+                    "WHERE json_extract(value, '$.skipped'))"
+                )
+            row = conn.execute(f"SELECT 1 FROM file_irs WHERE {where} LIMIT 1")
             return row.fetchone() is not None
 
     def set_meta(self, key: str, value: str) -> None:
