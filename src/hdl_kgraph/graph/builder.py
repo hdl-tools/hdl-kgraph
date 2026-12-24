@@ -1684,16 +1684,14 @@ class _Linker:
         ``leaf:p:q_reg`` for ``leaf p (...)``), as
         :meth:`_names_entity_instance` finds for the last one. Only a ``:``
         joins such a pair; an index after one (``u:1``) is no instance, and a
-        glob before it (``*:p``) matches instances, not entities."""
+        bare ``*`` before it (``*:p``) stands for any instance (#477)."""
         at = -1
         for step in split_sdc_path(path, sep):
             left, at = path[: max(at, 0)], at + len(step) + 1
             if not left or path[len(left)] != ":" or step.isdigit() or step in ("", "*"):
                 continue
             above = _cell_steps(left, sep=sep) or [(left, "")]
-            if not _is_glob_step(above[-1][0]) and self._names_entity_instance(
-                f"{left}:{step}", step, sep
-            ):
+            if above[-1][0] != "*" and self._names_entity_instance(f"{left}:{step}", step, sep):
                 return True
         return False
 

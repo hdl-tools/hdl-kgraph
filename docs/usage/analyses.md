@@ -605,8 +605,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `set_hierarchy_separator |`, `{leaf:p|q_reg}` match no net (before, they
   named the first one's, with no warning). Only a `:` joins such a pair:
   `leaf/p/q_reg` names the first and `p/q_reg` the second. An index
-  (`u:1`) is no instance, and a glob before the `:` (`{*:p:q_reg}`) matches
-  instances only. A flattened or folded net name (`leaf:u_n`,
+  (`u:1`) is no instance. A glob that matches the unit (`{le*:p:q_reg}`) is
+  refused as well, except a bare `*` (`{*:p:q_reg}`), which stands for any
+  instance. A flattened or folded net name (`leaf:u_n`,
   #417) yields to such an instance too. A glob that names an instance
   called as the cell (`{[uv]:s_reg}`) names that instance only, where
   `{[uv]/s_reg}` also names the register `s` of the others.

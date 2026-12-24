@@ -70,6 +70,9 @@ def _name(line: str) -> str:
         ("base.sv", "-to [get_cells {leaf:p/q_reg}]"),
         ("base.sv", "-to [get_cells {leaf:p:*_reg}]"),
         ("base.sv", "-to [get_cells {leaf:p*:q_reg}]"),
+        ("base.sv", "-to [get_cells {le*:p:q_reg}]"),
+        ("base.sv", "-through [get_nets {lea?:p:a_q}]"),
+        ("base.sv", "-to [get_cells {le*:p}]"),
         ("base.sv", "-through [get_nets {leaf:p:a_q}]"),
         ("base.sv", "-from [get_nets {leaf:p:a_*}]"),
         ("base.sv", "-through [get_pins {leaf:p:q}]"),
@@ -140,7 +143,7 @@ def test_clock_reaches_nothing(tmp_path: Path, fixtures_dir: Path, command: str,
         ("mid.sv", "-to [get_cells {m:leaf/p/q_reg}]", ["other.a_q"]),
         ("mid.sv", "-to [get_cells {m:p:q_reg}]", ["leaf.a_q"]),
         ("cells.sv", "-from [get_pins {leaf/p/u_bb/A}]", ["other.a_q"]),
-        # A glob before the `:` matches instances.
+        # A bare `*` before the `:` stands for any instance (#477).
         ("base.sv", "-to [get_cells {*:p:q_reg}]", ["other.a_q"]),
         # One reading: no p of the module leaf, or none in the scope m names.
         ("alone.sv", "-to [get_cells {leaf:p:q_reg}]", ["other.a_q"]),
