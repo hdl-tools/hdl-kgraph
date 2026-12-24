@@ -6088,8 +6088,8 @@ class FalsePaths:
 
     A half false path (:func:`half_false_path`, #307) of the first two kinds
     is judged by its keys (:func:`uncovered_false_paths`, :meth:`covered`);
-    a joint one by the crossings it matches: it stays timed when one of them
-    is not waived (:attr:`open_halves`)."""
+    a joint one, and a lone ``-through`` one, by the crossings it matches: it
+    stays timed when one of them is not waived (:attr:`open_halves`)."""
 
     def __init__(self, every_clock: Iterable[str] = ()) -> None:
         #: The roots of every active SDC clock: the missing side of a
@@ -6108,13 +6108,18 @@ class FalsePaths:
         #: Those of them naming hierarchical pins only: judged by the crossings
         #: they match, if any (#515).
         self.pin_halves: set[str] = set()
-        #: The joint half false paths (#307, #314).
+        #: The half false paths matched as joint ones (#307, #314), a lone
+        #: ``-through`` net too (#523).
         self.joint_halves: set[str] = set()
         #: The false paths :meth:`waives` found to match some crossing.
         self._matched: set[str] = set()
-        #: The joint half false paths that match a crossing :meth:`waives`
+        #: Those of :attr:`joint_halves` that match a crossing :meth:`waives`
         #: found not waived: they stay timed for it (#307, #314).
         self.open_halves: set[str] = set()
+        #: Constraint id -> its net roots on the paths of a crossing it
+        #: matches that :meth:`waives` found waived, for :attr:`joint_halves`:
+        #: the crossing may be past logic, on another net (#523).
+        self._reached: dict[str, set[str]] = defaultdict(set)
         #: The crossing nets :meth:`waives` judged past the single-option
         #: cover, and those of them some crossing on which it did not waive.
         self._seen: set[str] = set()
@@ -6280,9 +6285,7 @@ class FalsePaths:
             ]
             if not objs and not inst_objs and not passed:
                 return
-        if half and (
-            len(options) > 1 or bool(inst_objs or passed) or any(o[:2] in registers for o in objs)
-        ):
+        if half:
             self.joint_halves.add(tc_id)
         data_pins, reset_pins, launch_pins = (
             frozenset(
@@ -6402,6 +6405,8 @@ class FalsePaths:
                 maybe.add(pattern)
                 pending.append(tc_id)
         if sure and covers_both_edges(sure):
+            for tc_id in self.joint_halves.intersection(matched):
+                self._reached[tc_id] |= self.net_cover.owned(tc_id) & ends.through_nets
             return True
         self.open_halves.update(t for t in matched if t in self.joint_halves)
         if undecided is not None and pending and covers_both_edges(sure | maybe):
@@ -6417,9 +6422,12 @@ class FalsePaths:
         single-option and clock-level cover leaves open (*uncovered*,
         :meth:`covered`), once :meth:`waives` has judged every crossing: a
         single-option half whose open net roots had crossings, all waived
-        with the joint false paths (#314), is completed after all; a joint
+        with the joint false paths (#314), is completed after all, and so is
+        a lone ``-through`` one whose nets lie on the paths of a waived
+        crossing past logic (#523); a joint
         half is open when a crossing it matches is not waived
-        (:attr:`open_halves`), and so is one on hierarchical pins (#515). A net
+        (:attr:`open_halves`), and so is a lone ``-through`` one, on
+        hierarchical pins (#515) or nets (#523). A net
         with no crossing is judged by the false paths that name it, by a pin
         too (:attr:`net_cover`), as is a pin no crossing passes."""
         pairs, roots = self._covered
@@ -6434,7 +6442,8 @@ class FalsePaths:
             settled = (
                 bool(open_roots)
                 and self.pair_cover.owned(tc_id) <= pairs
-                and open_roots <= (named if lone_pin else done)
+                and open_roots
+                <= (named if lone_pin else done | (self._reached[tc_id] - self._open))
             )
             if not settled:
                 out.add(tc_id)

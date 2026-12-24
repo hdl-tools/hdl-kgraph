@@ -180,7 +180,12 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   plain false path there would waive nothing either; a half whose
   objects span several options (#314, below) is said when some crossing
   it matches stays timed, and a single-option half is not said when
-  every crossing on its nets is waived with them. A false path whose objects span several options
+  every crossing on its nets is waived with them. A `-through` half alone
+  in its line is judged by the crossings past logic too (#523): with
+  `assign m = ~a_q`, `-setup -through [get_nets a_q]` is not said when
+  `-hold -from [get_clocks a] -to [get_cells q_reg]` completes it for the
+  crossing on `m`, and is said while another crossing it matches, on `a_q`
+  or past it, stays listed. A false path whose objects span several options
   and include a net reads them together (#314): `-from A -through N -to B`
   waives a crossing only when its launch matches `-from` (the launch
   clock, or the net its launching register drives), its net matches every

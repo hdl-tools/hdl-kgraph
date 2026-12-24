@@ -122,6 +122,17 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A half false path through a net is judged by the crossings past logic
+  (#523).** With `assign m = ~a_q; ... q <= m;`, `set_false_path -setup
+  -through [get_nets a_q]` and `-hold -from [get_clocks a] -to [get_cells
+  q_reg]` waive the crossing together, but the first line was still a
+  `sdc_half_false_path` entry with the warning that it waives no crossing. It
+  is not said any more. In turn, such a half is said when a crossing past logic
+  that it matches stays listed, also if the one on its own net is waived: that
+  one had no note. No crossing is newly waived or listed. An `update` of an
+  older database computes the summaries again, once. No schema or IR version
+  change.
+
 - **A false path to an inout pin waives the crossing behind it, and a pin
   before a reset is said (#522); some crossings are newly waived.** `set_false_path
   -to [get_pins u/d]` waived nothing, silently, when `d` is an `inout` and
