@@ -14246,3 +14246,47 @@ def test_an_increment_edited_in_and_out(tmp_path: Path, monkeypatch: pytest.Monk
     SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
     assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
     assert _listed_pairs(tmp_path) == ["ck -> cb"]
+
+
+def test_the_source_of_a_clock_bit_edited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#661: what drives ``ck[1]`` in one file decides whether the crossing in
+    another is listed. A database from before has no parts and is built again."""
+    make = (
+        "module make(input logic ca, input logic cb, output logic [1:0] o);\n"
+        "  assign o = {cb, ca};\n"
+        "endmodule\n"
+    )
+    top = (
+        "module leaf(input logic c, input logic d, output logic q);\n"
+        "  always_ff @(posedge c) q <= d;\n"
+        "endmodule\n"
+        "module top(input logic ca, input logic cb, input logic d, output logic y);\n"
+        "  logic [1:0] ck, s;\n"
+        "  make u_make(.ca(ca), .cb(cb), .o(ck));\n"
+        "  for (genvar i = 0; i < 2; i++) begin : g\n"
+        "    leaf u(.c(ck[i]), .d(d), .q(s[i]));\n"
+        "  end\n"
+        "  always_ff @(posedge ck[0]) y <= s[1];\n"
+        "endmodule\n"
+    )
+    maker = tmp_path / "make.sv"
+    maker.write_text(make.replace("{cb, ca}", "{ca, ca}"))
+    (tmp_path / "top.sv").write_text(top)
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    for text, listed in (
+        (make, ["cb -> ca"]),
+        (make.replace("assign o = {cb, ca};", "assign o[0] = ca; assign o[1] = ca;"), []),
+        (make.replace("assign o = {cb, ca};", "assign o[0] = ca; assign o[1] = cb;"), ["cb -> ca"]),
+    ):
+        maker.write_text(text)
+        _assert_incremental_matches_full(tmp_path, text)
+        assert _listed_pairs(tmp_path) == listed
+    with monkeypatch.context() as old:
+        old.setattr(systemverilog._Walker, "_clock_parts", lambda *_args: None)
+        old.setattr(systemverilog._Walker, "_part_copy", lambda *_args: None)
+        run_build(tmp_path)
+    assert _listed_pairs(tmp_path) != ["cb -> ca"]
+    SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
+    assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
+    assert _listed_pairs(tmp_path) == ["cb -> ca"]

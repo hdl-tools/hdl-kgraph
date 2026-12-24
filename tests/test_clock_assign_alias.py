@@ -114,11 +114,11 @@ def test_reproduction_without_copy_facts_keeps_the_old_split(fixtures_dir: Path)
 def test_operator_select_generate_and_data_copies_do_not_alias(fixtures_dir: Path) -> None:
     g = _graph(fixtures_dir, "clock_assign_negative.sv")
     domains = clocks.clock_domains(g)
-    # cn_top.clk, each derived clock on its own, and u_data's expression actual.
+    # cn_top.clk, each derived clock on its own, and the bit of `clks` on u_data (#661).
     assert sorted(d.clock_names[0] for d in domains) == [
         "case_clk",
         "clk",
-        "clk",
+        "clks[1]",
         "gated",
         "gen_clk",
         "sel",
@@ -133,7 +133,7 @@ def test_operator_select_generate_and_data_copies_do_not_alias(fixtures_dir: Pat
         ("x0", "case_clk"),
         # The data copy is reported on the net its reader reads, not on x0:
         # data copies are never followed.
-        ("data_cp", "u_data.clk"),
+        ("data_cp", "clks[1]"),
     }
 
 

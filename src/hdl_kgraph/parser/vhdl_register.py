@@ -41,6 +41,8 @@ class ClockedAssignment:
 
     #: Clock net -> ``posedge`` / ``negedge`` (``None``: not known).
     clocks: dict[str, str | None] = field(default_factory=dict)
+    #: Clock net -> how it is written where an edge is tested: ``ck(0)`` (#661).
+    terms: dict[str, set[str]] = field(default_factory=dict)
     #: The reset-named nets whose level loads a constant without the clock.
     resets: list[str] = field(default_factory=list)
     #: The nets tested before the clock edge, *resets* included.
@@ -97,7 +99,7 @@ def _root(name: TSNode) -> str:
     return vhdl_name(_text(name.named_children[0]))
 
 
-def _object(name: TSNode) -> str:
+def net_text(name: TSNode) -> str:
     """The text of *name* without its attribute: ``clk`` of ``clk'event``."""
     parts = [_text(c) for c in _named(name) if c.type != "attribute"]
     return "".join("".join(parts).split()).lower()
@@ -170,7 +172,7 @@ def _edges(cond: TSNode | None, objects: Collection[str], alone: bool = False) -
             for side, other in (sides, sides[::-1]) if len(sides) == 2 else ():
                 if side.type == "name" and not _attribute(side):
                     level = _LITERAL_LEVEL.get(_text(other).strip()) if equal else None
-                    levels.append((_object(side), level, node))
+                    levels.append((net_text(side), level, node))
         for child in node.children:
             walk(child)
 
@@ -186,9 +188,9 @@ def _edges(cond: TSNode | None, objects: Collection[str], alone: bool = False) -
             if negated is None:
                 continue
             event = negated
-        level = next((lv for lv in levels if lv[0] == _object(name)), None)
+        level = next((lv for lv in levels if lv[0] == net_text(name)), None)
         if level is not None or alone:
-            sites = [n for n in names if _object(n) == _object(name)]
+            sites = [n for n in names if net_text(n) == net_text(name)]
             operands = [event] if level is None else [event, level[2]]
             found.append(_Edge(_root(name), level[1] if level else None, sites, operands))
     return found
@@ -361,6 +363,7 @@ def read_register(
     out = ClockedAssignment()
     for edge in [*gate, *(e for es in tests for e in es)]:
         out.clocks[edge.clock] = out.clocks.get(edge.clock) or edge.edge
+        out.terms.setdefault(edge.clock, set()).add(net_text(edge.sites[0]))
         out.clock_sites.update(n.id for n in edge.sites)
     # What stands before the first clock edge acts without the clock.
     first = 0 if gate else next(i for i, es in enumerate(tests) if es)
