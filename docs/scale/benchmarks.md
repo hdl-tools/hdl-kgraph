@@ -121,6 +121,20 @@ on a shared 4-core machine (compare the columns, not the exact seconds):
 against the budget includes the refresh, and then times a comment-only edit:
 1.2–1.6 s and 0.4–0.5 s in three runs.
 
+#### Real SoC: an update without WAL (#494)
+
+The same SoC without the SDC and without WAL (SQLite's `unix-dotfile` VFS), a
+comment edit of `rtl/npu/npu_weight_mem.sv`. The files are all `files` rows,
+skipped ones included; the time is one run on a loaded machine:
+
+| | nodes | edges | files | CDC suspects | `update` |
+|---|---|---|---|---|---|
+| `build` | 12,046 | 31,427 | 644 | 1,191 | – |
+| `update` before | 2,263 | 2,245 | 210 | **0** | 1.7 s |
+| `update` after (a full rebuild) | 12,046 | 31,427 | 644 | 1,191 | 19.5 s |
+
+With WAL the results and the path are the same before and after.
+
 ### Escape hatch if a larger design misses the target
 
 The full-rewrite save and whole-graph re-link are the first things to
@@ -3130,6 +3144,16 @@ Per task, median of 4 repetitions:
   defines), a register no such instance shares its name with, both give the
   same payload (455 / 280, 736 suppressed).
 
+  **An index in a path step is no glob class (#474).** Same build and
+  benchmark with the sky130 SDC, against the run of its base (6727a52, with
+  #429 and #478). That SDC names no object by an index and no instance of the
+  SoC has a name that holds one, so nothing changes: every table of both
+  databases (no defines and `-D SYNTHESIS`) but the build's own times
+  (`meta`) is identical to the base's: 463 / 288 · 295 / 196 suspects /
+  unsynchronized in 133 · 97 groups; `cdc_suppressed_count` 728 · 476;
+  `rdc_count` 15 · 15; clock-domains row 30 710 · 29 607 graph tokens (grep
+  22 160).
+
   **A hierarchical pin with logic behind it (#429).** Same build and
   benchmark, against the run of its base (b79e3bb, with #412, #413, #415,
   #416, #417, #418, #424, #436 and #437). The sky130 SDC names no pin of a
@@ -3672,6 +3696,29 @@ Per task, median of 4 repetitions:
   continue one behind a skipped port of its own takes as long to parse as
   before (0.46 s against 0.42 s).
 
+  **A macro that only a skipped `` `ifdef `` branch defines is open for a test
+  (#493).** Same build and benchmark, base d5157be (with #487 and #454), run
+  again here. One file of the SoC has the pattern, `rtl/soc/sram_controller.sv`:
+  `` `ifdef SRAM_SKY130 `` / `` `elsif FPGA `` define `SRAM_CTRL_2P`, which
+  seven later conditionals test. Without defines, the base read only their
+  two-port side, at full confidence, and dropped the one-port controller such a
+  compile has. Now that is read at full confidence, node for node what a build
+  with an unrelated `-D` reads, and the two-port side is kept at 0.6. Every
+  changed node, edge and reference is of that file: 12 046 / 31 427 to 12 100 /
+  31 574 nodes / edges without the SDC, 12 095 / 31 900 to 12 149 / 32 047 with
+  it. Eight crossings are new, `bus_mem_wdata` and `bus_mem_wstrb` from
+  `cdc_gray_fifo` into `sram_controller.always@273` under each of four tops,
+  all synchronized (`async_fifo`): 1 191 to 1 199 suspects in 253 to 255 groups
+  without the SDC, still 312 unsynchronized in 115; with it they are declared
+  safe (728 to 736 suppressed), so 463 / 288 in 133 / 111 stay. `rdc_count` 15.
+  The two `-D SYNTHESIS` runs are identical to the base's but for `meta`, and
+  so is the clock-domains row in all four: 19 607 · 18 741 graph tokens without
+  the SDC, 30 710 · 29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and `dft_scan_mode` are
+  listed without the SDC and suppressed with it, as on the base. Preprocessing
+  the SoC's 171 Verilog files in both-branches mode takes as long as before
+  (120 ms against 118 ms CPU time, best of three times 25).
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in
@@ -3704,14 +3751,15 @@ Per task, median of 4 repetitions:
   are listed as on main.
 
   **`update` keeps the macros a package task's caller read (#483).**
-  Base d5157be (with #454), run again here, `pnr/`, `micro_p/`, `sim/` and
-  `slpp_all/` excluded, no SDC. No SoC file calls a package task of another file, so all
-  rows of `nodes`, `edges`, `files`, `file_irs`, `ref_index` and `summaries`
-  are byte-identical to the base's, with no defines (12 046 / 31 427 nodes /
-  edges, 1 191 / 312 suspects / unsynchronized) and with `-D SYNTHESIS`
-  (11 905 / 30 316, 771 / 212). A comment and a logic edit of
-  `rtl/soc/axi4_crossbar.sv` re-parse that one file, as before, and give
-  the build's rows; an `update` without a change is still up to date.
+  Base d337c8b (with #454 and #493), run again here, `pnr/`, `micro_p/`,
+  `sim/` and `slpp_all/` excluded, no SDC. No SoC file calls a package task
+  of another file, so all rows of `nodes`, `edges`, `files`, `file_irs`,
+  `ref_index` and `summaries` are byte-identical to the base's, with no
+  defines (12 100 / 31 574 nodes / edges, 1 199 / 312 suspects /
+  unsynchronized) and with `-D SYNTHESIS` (11 905 / 30 316, 771 / 212). A
+  comment and a logic edit of `rtl/soc/axi4_crossbar.sv` re-parse that one
+  file, as before, and give the build's rows; an `update` without a change
+  is still up to date.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%

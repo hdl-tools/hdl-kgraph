@@ -67,6 +67,7 @@ def macro_events_to_json(events: list[MacroEvent]) -> str:
                 "op": ev.op,
                 "name": ev.name,
                 "macro": None if ev.macro is None else _encode_macro(ev.macro),
+                **({"skipped": True} if ev.skipped else {}),  # #493
             }
             for ev in events
         ]
@@ -79,6 +80,7 @@ def macro_events_from_json(text: str) -> list[MacroEvent]:
             op=item["op"],
             name=item["name"],
             macro=None if item["macro"] is None else _decode_macro(item["macro"]),
+            skipped=item.get("skipped", False),
         )
         for item in json.loads(text)
     ]

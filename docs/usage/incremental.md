@@ -74,6 +74,29 @@ changed. It keeps them only when all of these hold:
 
 `update --full` always recomputes everything.
 
+### Where SQLite cannot enable WAL (#494)
+
+The default link hands the write only the part of the graph it linked again,
+which can be applied only in place, in SQLite's WAL mode. SQLite refuses WAL
+where the file system has no shared memory, as on some network file systems.
+There every `update` that finds a change is a full rebuild, and says so:
+
+```text
+full rebuild: the database is not in WAL mode and cannot be updated in place
+```
+
+The result is what `build` stores. `--no-bounded-link`, designs with VHDL and
+`--enrich` have the whole graph in memory: they reuse the stored parse results
+and rewrite the database. To get the fast path back, put the database on a
+local disk (`--db`); the first update there may rebuild once more.
+`update` also rebuilds when the database is removed or replaced while it runs.
+
+Versions up to 2.6.0 stored that part as the whole database, without a
+warning. The next `update` that finds a change repairs such a database, and
+the files it lost count as added. Only if every lost file has been deleted
+since can it call a database of an unreleased version up to date: run
+`hdl-kgraph build` once then.
+
 ### When the link is not incremental
 
 The parse is always incremental; the pass-2 *link* re-resolves only the dirty
@@ -179,6 +202,10 @@ you edited:
   Editing one file (a `-source` or `-master_clock` in `clocks.sdc`), or the
   HDL net a `-source` names, changes what a `-group` in another file covers,
   and can add or clear `sdc_generated_clock` entries.
+- **Indexed steps re-resolve on HDL edits (#474).** `{u1[0]}` names an
+  element of the instance array `u1` or an escaped name `\u1[0] `, never
+  `u10`: adding or removing either in an HDL file flips the waiver and the
+  object's `unmatched_names` entry on the next `update`.
 - **Register-name objects re-resolve on HDL edits (#316).** A
   `set_false_path` `-from` / `-to` `get_cells a_q_reg` or `get_pins
   a_q_reg/D` names the net `a_q` only when no instance is called `a_q_reg`

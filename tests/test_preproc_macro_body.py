@@ -41,7 +41,8 @@ _EXPECTED: dict[str, dict[tuple[str, ...], list[tuple[str, bool]]]] = {
     # A macro used in the branches, itself inside a macro without directives.
     "nested": _NONE_A_B,
     # Lines continued with `\`; B defines A between the definition and the use.
-    "multi": {(): [_V, _W], ("A",): [_V, _W], ("B",): [_V, _W]},
+    # Without defines that branch is skipped, so A is not defined (#493).
+    "multi": {(): [_U, _V, _W_ALT], ("A",): [_V, _W], ("B",): [_V, _W]},
     # Opened by the macro, closed by the source.
     "open": _NONE_A_B,
     # A `define and an `undef in the macro.
