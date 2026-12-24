@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import product
 from typing import Any
 
-from hdl_kgraph.graph.const_expr import eval_const_int, eval_loop_range, split_array_dims
+from hdl_kgraph.graph.const_expr import eval_const_int, eval_loop_range, may_wrap, split_array_dims
 from hdl_kgraph.graph.elements import Decl, Declarations, Design
 from hdl_kgraph.graph.selects import range_bounds
 from hdl_kgraph.names import vhdl_name
@@ -82,7 +82,7 @@ class Shapes:
         vhdl = decl is not None and decl.language is Language.VHDL
         text = WORD_RE.sub(number, vhdl_name(text) if vhdl else text)
         if not WORD_RE.search(text):
-            value = eval_const_int(text)
+            value = None if may_wrap(text, False) else eval_const_int(text)
             return None if value is None else frozenset({value})
         if decl is None:
             return None

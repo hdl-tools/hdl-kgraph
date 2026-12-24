@@ -66,7 +66,8 @@ class BitReach(Shapes):
         self._read = design
         self._index, self._view, self._facts = index, view, facts
         self._nets = {lid: (src, dst) for lid, src, dst, _conf in view.links}
-        self._rows: dict[tuple[str, str, bool], list[PortRow]] | None = None
+        self._rows: dict[str, list[PortRow]] | None = None
+        self._copies: dict[str, frozenset[str]] = {}
         self._insts: dict[str, dict[str, Any]] = {}
         self._ends: dict[str, list[_End]] = {}
         self._members: dict[str, list[str]] | None = None
@@ -221,16 +222,22 @@ class BitReach(Shapes):
             ] or [_End(dst, ())]
         return self._ends[link]
 
-    def _ends_of(self, formal: str, actual: str, outward: bool) -> Iterable[_End]:
+    def _formals(self, formal: str) -> Sequence[PortRow]:
+        """The connections of the port *formal* in the compile analysed."""
         if self._rows is None:
             self._rows = defaultdict(list)
             for row in self._read.ports():
                 if self._view.has(row.inst, row.formal, row.net, row.expr):
-                    self._rows[row.formal, row.net, row.outward].append(row)
+                    self._rows[row.formal].append(row)
+        return self._rows.get(formal, ())
+
+    def _ends_of(self, formal: str, actual: str, outward: bool) -> Iterable[_End]:
         path = clocks.ctx_path(formal)
         inst, _sep, rest = (path[-1] if path else "").partition(clocks.ELEM_SEP)
         key = rest.partition(clocks.ELEM_SEP)[0]
-        for row in self._rows.get((clocks.base_id(formal), clocks.base_id(actual), outward), ()):
+        for row in self._formals(clocks.base_id(formal)):
+            if (row.net, row.outward) != (clocks.base_id(actual), outward):
+                continue
             if not inst or row.inst == inst:
                 for steps in self._connected(row, key):
                     yield _End(actual, steps)
@@ -390,13 +397,26 @@ class BitReach(Shapes):
         return found
 
     def _is_input(self, root: str) -> bool:
-        """Whether an undriven net is an input of a top: all its names are inputs."""
+        """Whether an undriven net is an input of a top: all its names are inputs, one
+        of a unit without instances, the others connected in each instance (else what
+        drives them may stand in a connection the graph does not follow)."""
         if root not in self._inputs:
-            decls = [self._declared(clocks.base_id(net)) for net in self._names_of(root)]
-            self._inputs[root] = all(
-                d is not None and d.attrs.get("direction") == "input" for d in decls
-            )
+            found = [self._input_of_top(net) for net in self._names_of(root)]
+            self._inputs[root] = any(found) and None not in found
         return self._inputs[root]
+
+    def _input_of_top(self, net: str) -> bool | None:
+        """Whether *net* is an input of a top module; ``None`` if it is neither that
+        nor an input whose instances all connect it to a net."""
+        decl = self._declared(clocks.base_id(net))
+        if decl is None or decl.attrs.get("direction") != "input":
+            return None
+        path = clocks.ctx_path(net)
+        if decl.scope not in self._copies:
+            self._copies[decl.scope] = frozenset(self._read.design.instances(decl.scope))
+        insts = {clocks.step_id(path[-1])} if path else self._copies[decl.scope]
+        connected = {row.inst for row in self._formals(clocks.base_id(net))}
+        return None if insts - connected else not insts
 
     def _is_covered(self, root: str, want: Part) -> bool:
         """Whether each bit asked for has a writer in the graph. One that has none,
