@@ -45,8 +45,9 @@ import json
 import os
 import sqlite3
 import time
+import uuid
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,7 +58,16 @@ import networkx as nx
 from hdl_kgraph import __version__
 from hdl_kgraph.enrich.base import Discrepancy
 from hdl_kgraph.graph.builder import RefRecord
-from hdl_kgraph.schema import CONFIDENCE_AMBIGUOUS, Edge, EdgeKind, Language, NodeKind
+from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE
+from hdl_kgraph.graph.summary import BUILDERS
+from hdl_kgraph.schema import (
+    CONFIDENCE_AMBIGUOUS,
+    CONFIDENCE_RESOLVED,
+    Edge,
+    EdgeKind,
+    Language,
+    NodeKind,
+)
 from hdl_kgraph.storage.ir_codec import IR_CODEC_VERSION
 
 # v9: clock summary carries cdc_analysis/alias_collapses (#176).
@@ -72,6 +82,16 @@ from hdl_kgraph.storage.ir_codec import IR_CODEC_VERSION
 # the incremental link selects a re-parsed unit's rows by it, so the only
 # correct upgrade is one full rebuild (``update`` falls back to ``build``).
 SCHEMA_VERSION = "11"
+
+#: The meta key that says the derived data (the summaries, the design-wide
+#: TEST_COVERS edges and the SDC clock evidence) is current with the stored
+#: rows (#454). Its value is everything else that data was computed from
+#: (``pipeline.summary_inputs``): the settings and the tool. The transaction
+#: that changes a node or edge row replaces it with a :data:`_REFRESHING`
+#: marker, and only the refresh that marker belongs to puts it back, so an
+#: interrupted or overtaken refresh is never taken for a current one.
+SUMMARY_INPUTS_META = "summary_inputs"
+_REFRESHING = "refreshing:"
 
 # How long a reader waits on a residual write lock before giving up.
 _BUSY_TIMEOUT_MS = 5_000
@@ -283,6 +303,13 @@ def _edge_row(src: str, dst: str, data: dict[str, object]) -> tuple[object, ...]
     )
 
 
+def sdc_upgraded_attrs(attrs: str) -> str:
+    """The attrs JSON of a CLOCKED_BY edge once an SDC ``create_clock`` backs
+    it (#90); its confidence becomes ``CONFIDENCE_RESOLVED``."""
+    upgraded = {**json.loads(attrs), "evidence": SDC_CLOCK_EVIDENCE}
+    return json.dumps(upgraded, sort_keys=True, default=list)
+
+
 def _file_row(f: FileMeta) -> tuple[object, ...]:
     return (
         f.path,
@@ -402,6 +429,8 @@ class SqliteStore:
         # full save or before any write). Used by scripts/bench_incremental.py
         # to assert write cost scales with the change, not the design size.
         self.last_write_stats: dict[str, int] | None = None
+        # The SUMMARY_INPUTS_META marker of the refresh this store owes (#454).
+        self._refresh_marker = ""
 
     def save(
         self,
@@ -413,12 +442,15 @@ class SqliteStore:
         discrepancies: list[Discrepancy] | None = None,
         ref_records: list[RefRecord] | None = None,
         summaries: dict[str, str] | None = None,
+        summary_inputs: str | None = None,
     ) -> None:
         """Write the full graph to a sibling temp file, then swap it into place.
 
         The live database is never written directly: readers see either the
         old or the new complete database, and a crashed build leaves the
         previous one intact (plus a harmless ``.tmp`` leftover).
+        *summary_inputs* is what *summaries* were computed from besides the
+        graph (:data:`SUMMARY_INPUTS_META`).
         """
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self.db_path.with_name(self.db_path.name + ".tmp")
@@ -435,6 +467,8 @@ class SqliteStore:
                 "INSERT INTO meta (key, value) VALUES (?, ?)",
                 _meta_rows(root, options_hash),
             )
+            if summaries is not None and summary_inputs is not None:
+                _put_meta(conn, SUMMARY_INPUTS_META, summary_inputs)
             conn.executemany(
                 "INSERT INTO file_irs VALUES (?, ?, ?, ?, ?)",
                 [_file_ir_row(path, unit) for path, unit in (units or {}).items()],
@@ -490,6 +524,7 @@ class SqliteStore:
         summaries: dict[str, str] | None = None,
         touched_files: set[str] | None = None,
         affected_srcs: set[str] | None = None,
+        summary_inputs: str | None = None,
     ) -> None:
         """Write only the rows that changed since the stored build, in place.
 
@@ -504,11 +539,23 @@ class SqliteStore:
 
         The loaded result is identical to a full ``save()`` of the same graph;
         this is the contract ``test_update_graph_matches_full_rebuild`` pins.
+
+        A scoped write (*touched_files* and *affected_srcs*) that changes no
+        node or edge, with *summary_inputs* equal to the stored
+        :data:`SUMMARY_INPUTS_META`, leaves the derived data as it is and says
+        so (:attr:`derived_kept`, #454). After any other write the caller must
+        refresh it, and end with :meth:`save_summaries` or
+        :meth:`mark_summaries_current`.
         """
-        if not self.db_path.is_file():
+
+        def full_save() -> None:
             self.save(
                 graph, files, root, units, options_hash, discrepancies, ref_records, summaries
             )
+            self.begin_summary_refresh()  # the caller ends it, as after a delta
+
+        if not self.db_path.is_file():
+            full_save()
             return
         conn = sqlite3.connect(self.db_path)
         conn.isolation_level = None  # we drive BEGIN/COMMIT explicitly
@@ -518,9 +565,7 @@ class SqliteStore:
                 self._check_version(conn)
             except SchemaVersionError:
                 conn.close()
-                self.save(
-                    graph, files, root, units, options_hash, discrepancies, ref_records, summaries
-                )
+                full_save()
                 return
             mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()
             if mode is None or str(mode[0]).lower() != "wal":
@@ -529,9 +574,7 @@ class SqliteStore:
                 # a concurrent reader, so fall back to the full save(), whose
                 # os.replace swap is non-blocking regardless of journal mode.
                 conn.close()
-                self.save(
-                    graph, files, root, units, options_hash, discrepancies, ref_records, summaries
-                )
+                full_save()
                 return
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -547,7 +590,10 @@ class SqliteStore:
                     summaries,
                     touched_files,
                     affected_srcs,
+                    summary_inputs,
                 )
+                if not stats.get("derived_kept"):
+                    self._mark_refreshing(conn)
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
@@ -556,6 +602,46 @@ class SqliteStore:
             # risks applying stale frames to the swapped-in file.
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             self.last_write_stats = stats
+        finally:
+            conn.close()
+
+    @property
+    def derived_kept(self) -> bool:
+        """Whether the last :meth:`save_incremental` left the derived data in
+        place because nothing it is computed from changed (#454)."""
+        return bool((self.last_write_stats or {}).get("derived_kept"))
+
+    def _mark_refreshing(self, conn: sqlite3.Connection) -> None:
+        """Say in *conn*'s transaction that the derived data is out of date."""
+        self._refresh_marker = _REFRESHING + uuid.uuid4().hex
+        _put_meta(conn, SUMMARY_INPUTS_META, self._refresh_marker)
+
+    def begin_summary_refresh(self) -> None:
+        """Mark the summaries out of date before a refresh no row write started."""
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self._mark_refreshing(conn)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _end_refresh(self, conn: sqlite3.Connection, summary_inputs: str) -> None:
+        """Record that the derived data is current, in *conn*'s transaction,
+        unless another writer began a refresh since this store's marker: then
+        it stays marked out of date, and the next ``update`` rebuilds."""
+        done = conn.execute(
+            "UPDATE meta SET value = ? WHERE key = ? AND value = ?",
+            (summary_inputs, SUMMARY_INPUTS_META, self._refresh_marker),
+        )
+        if done.rowcount == 0:
+            self._mark_refreshing(conn)
+
+    def mark_summaries_current(self, summary_inputs: str) -> None:
+        """End a refresh whose summaries :meth:`save_incremental` wrote."""
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self._end_refresh(conn, summary_inputs)
+            conn.commit()
         finally:
             conn.close()
 
@@ -636,6 +722,8 @@ class SqliteStore:
             try:
                 for fn in chain:
                     fn(conn)
+                # The steps may change what the summaries hold (#454).
+                conn.execute("DELETE FROM meta WHERE key = ?", (SUMMARY_INPUTS_META,))
                 conn.executemany(
                     "INSERT INTO meta (key, value) VALUES (?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -993,18 +1081,24 @@ class SqliteStore:
         finally:
             conn.close()
 
-    def save_summaries(self, summaries: dict[str, str]) -> None:
+    def save_summaries(self, summaries: dict[str, str], summary_inputs: str | None = None) -> None:
         """Replace the whole-design ``summaries`` table in one small transaction.
 
         Used by the bounded-link path (#119), which writes the node/edge/ref
         delta first (leaving summaries untouched) and then recomputes the
-        summaries from the updated database via the SQL-native scans."""
+        summaries from the updated database via the SQL-native scans.
+        *summary_inputs* is what they were computed from besides the rows
+        (:data:`SUMMARY_INPUTS_META`); without it no ``update`` keeps them."""
         conn = sqlite3.connect(self.db_path)
         try:
             conn.execute("DELETE FROM summaries")
             conn.executemany(
                 "INSERT INTO summaries (name, payload) VALUES (?, ?)", list(summaries.items())
             )
+            if summary_inputs is None:
+                conn.execute("DELETE FROM meta WHERE key = ?", (SUMMARY_INPUTS_META,))
+            else:
+                self._end_refresh(conn, summary_inputs)
             conn.commit()
         finally:
             conn.close()
@@ -1113,6 +1207,7 @@ def _apply_delta(
     summaries: dict[str, str] | None = None,
     touched_files: set[str] | None = None,
     affected_srcs: set[str] | None = None,
+    summary_inputs: str | None = None,
 ) -> dict[str, int]:
     """UPSERT/delete only the rows that differ from what is stored.
 
@@ -1145,6 +1240,7 @@ def _apply_delta(
             summaries,
             touched_files,
             affected_srcs,
+            summary_inputs,
         )
 
     # -- nodes (PK id): UPSERT changed rows, delete vanished ids ---------------
@@ -1269,6 +1365,7 @@ def _apply_delta_scoped(
     summaries: dict[str, str] | None,
     touched_files: set[str],
     affected_srcs: set[str],
+    summary_inputs: str | None = None,
 ) -> dict[str, int]:
     """Delta write scoped to the dirty closure (incremental-link path only).
 
@@ -1285,6 +1382,11 @@ def _apply_delta_scoped(
     still splices). The loaded result is identical to a full ``save()``; the
     byte-identical-rebuild fuzz suite (``tests/test_incremental_equivalence.py``)
     pins that.
+
+    When no node or edge differs but for the derived data the partial graph
+    does not hold (:func:`_same_but_derived`), and the stored derived data is
+    current for *summary_inputs*, the ``nodes`` / ``edges`` tables are left
+    untouched and ``derived_kept`` is 1 (#454).
     """
     # -- nodes: scope = a touched/removed unit or file, or fileless (stubs) ---
     stored_nodes = {row[0]: row for row in _select_scoped_nodes(conn, touched_files)}
@@ -1311,10 +1413,6 @@ def _apply_delta_scoped(
         node_upserts.extend(
             row for node_id, row in clean_affected_tc.items() if stored_tc.get(node_id) != row
         )
-    conn.executemany(
-        "INSERT OR REPLACE INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", node_upserts
-    )
-    conn.executemany("DELETE FROM nodes WHERE id = ?", node_deletes)
 
     # -- edges: scope = srcs in those nodes plus the re-resolved clean srcs ----
     # An edge's src multiset can change only if the src is in a touched/fileless
@@ -1334,11 +1432,27 @@ def _apply_delta_scoped(
     for src, dst, data in graph.edges(data=True):
         if src in candidate_srcs:
             new_edges[src][_edge_row(src, dst, data)] += 1
-    edge_srcs_rewritten = 0
-    for src in candidate_srcs:
-        if stored_edges.get(src) == new_edges.get(src):
-            continue
-        edge_srcs_rewritten += 1
+    changed_srcs = [src for src in candidate_srcs if stored_edges.get(src) != new_edges.get(src)]
+
+    # #454: every difference is known before the first write, so an edit that
+    # changes no row can leave the rows, and all that is computed from them.
+    derived_kept = (
+        not node_upserts
+        and not node_deletes
+        and all(
+            _same_but_derived(stored_edges.get(src, Counter()), new_edges.get(src, Counter()))
+            for src in changed_srcs
+        )
+        and _derived_current(conn, summary_inputs)
+    )
+    if derived_kept:
+        changed_srcs = []
+
+    conn.executemany(
+        "INSERT OR REPLACE INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", node_upserts
+    )
+    conn.executemany("DELETE FROM nodes WHERE id = ?", node_deletes)
+    for src in changed_srcs:
         conn.execute("DELETE FROM edges WHERE src = ?", (src,))
         rows = [row for row, count in new_edges.get(src, Counter()).items() for _ in range(count)]
         conn.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?)", rows)
@@ -1381,12 +1495,63 @@ def _apply_delta_scoped(
     return {
         "nodes_upserted": len(node_upserts),
         "nodes_deleted": len(node_deletes),
-        "edge_srcs_rewritten": edge_srcs_rewritten,
+        "edge_srcs_rewritten": len(changed_srcs),
+        "derived_kept": int(derived_kept),
         # Read volume: stored rows the scoped diff had to read. Bounded by the
         # dirty closure, not the design — scripts/bench_incremental.py asserts it.
         "nodes_scanned": len(stored_nodes),
         "edge_srcs_scanned": len(candidate_srcs),
     }
+
+
+def _put_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
+
+
+def summary_refresh_unfinished(meta: Mapping[str, str]) -> bool:
+    """Whether *meta* says a summary refresh began and did not finish (#454)."""
+    return meta.get(SUMMARY_INPUTS_META, "").startswith(_REFRESHING)
+
+
+def _derived_current(conn: sqlite3.Connection, summary_inputs: str | None) -> bool:
+    """Whether the stored derived data is complete, and current for the stored
+    rows and *summary_inputs* (:data:`SUMMARY_INPUTS_META`)."""
+    if summary_inputs is None:
+        return False
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (SUMMARY_INPUTS_META,)).fetchone()
+    if row is None or row[0] != summary_inputs:
+        return False
+    return {name for (name,) in conn.execute("SELECT name FROM summaries")} == set(BUILDERS)
+
+
+def _same_but_derived(stored: Counter[tuple[Any, ...]], new: Counter[tuple[Any, ...]]) -> bool:
+    """Whether one src's *new* edges are its *stored* ones, but for what the
+    design-wide steps after the write add (#454): the derived TEST_COVERS
+    edges (``replace_test_covers``), and the SDC upgrade of a CLOCKED_BY edge
+    (``apply_edge_updates``), which the bounded link re-resolves un-upgraded on
+    every update.
+
+    An upgraded edge matches only the un-upgraded row the upgrade turns into
+    exactly it. Which edges are upgraded and which tests cover what is
+    computed from the other rows alone, so when every src matches (and no node
+    changed) running those steps again would store these very rows."""
+    old = Counter({row: n for row, n in stored.items() if not _is_derived_cover(row)})
+    now = Counter({row: n for row, n in new.items() if not _is_derived_cover(row)})
+    upgraded: Counter[tuple[Any, ...]] = Counter()
+    for row, count in (now - old).items():
+        src, dst, kind, confidence, attrs, unit = row
+        if kind == EdgeKind.CLOCKED_BY.value and confidence < CONFIDENCE_RESOLVED:
+            row = (src, dst, kind, CONFIDENCE_RESOLVED, sdc_upgraded_attrs(attrs), unit)
+        upgraded[row] += count
+    return upgraded == old - now
+
+
+def _is_derived_cover(row: tuple[Any, ...]) -> bool:
+    """Whether an ``edges`` row is one ``replace_test_covers`` replaces."""
+    if row[2] != EdgeKind.TEST_COVERS.value:
+        return False
+    attrs = json.loads(row[4])
+    return attrs.get("cocotb") is None and attrs.get("sln") is None
 
 
 def _select_scoped_nodes(conn: sqlite3.Connection, files: set[str]) -> Iterator[tuple[Any, ...]]:

@@ -907,6 +907,19 @@ changes what such a file parses to, not how anything is stored, and every
 released database rebuilds once for v11 (same release). `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### The current-summaries mark needs no bump (#454)
+
+#454 adds one `meta` key, `summary_inputs`: a JSON object with a digest of the
+tool, `[build].top` and the `[cdc]` settings the stored summaries, the derived
+TEST_COVERS edges and the SDC clock evidence were computed with, or
+`refreshing:<id>` from the write that changes a row until they are recomputed
+(an `update` that finds it rebuilds, as for `update_pending`).
+`update` keeps them only when the key equals its own and no row changed. A
+database without the key (older, or merged) reads as not current: its first
+`update` recomputes them, as before, and stores the key. A migration deletes
+it. A new input of a summary that is not a `nodes` / `edges` row must go into
+`pipeline.summary_inputs`. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Column suffixes of node ids need no bump (#435)
 
 #435 changes the ids of the third and later same-named SystemVerilog/Verilog

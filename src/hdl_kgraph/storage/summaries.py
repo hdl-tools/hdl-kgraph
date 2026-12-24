@@ -48,6 +48,7 @@ from hdl_kgraph.storage.sqlite_store import (
     NODE_COLUMNS,
     add_edge_row,
     add_node_row,
+    sdc_upgraded_attrs,
 )
 
 #: SQLite caps host parameters per statement; chunk ``IN (...)`` lists under it
@@ -61,6 +62,7 @@ def clock_summary_sql(
     static: Iterable[str] | None = None,
     same_clock: Iterable[Iterable[str]] | None = None,
     async_groups: str | None = None,
+    views: SharedViews | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload (domains + CDC suspects) from SQLite.
 
@@ -77,8 +79,10 @@ def clock_summary_sql(
     built with (the ``cdc_static`` meta key). *same_clock* is the ``[cdc]
     same_clock`` list (#248); ``None`` reads the ``cdc_same_clock`` meta key.
     *async_groups* is the ``[cdc] async_groups`` mode (#276); ``None`` reads
-    the ``cdc_async_groups`` meta key.
+    the ``cdc_async_groups`` meta key. *views* are shared with the other
+    summaries of one refresh (#454).
     """
+    views = views or SharedViews(conn)
     if tops is None:
         tops = configured_tops(conn)
     if static is None:
@@ -97,17 +101,7 @@ def clock_summary_sql(
     # The SDC facts whose guard fails (#283) are not read; nor do their
     # objects expand a module per instance (#296).
     inactive = _sql_sdc_inactive(conn, tops)
-    view = clocks.alias_view(
-        _alias_bindings(conn),
-        [(src, dst) for src, dst, _c, _n in clocked],
-        lambda: _SqlHierarchy(conn),
-        _assign_copies(conn),
-        _assign_gates(conn),
-        lambda: _process_edges(conn, EdgeKind.DRIVES),
-        _select_bindings(conn),
-        _edge_pairs(conn, EdgeKind.RESETS),
-        _sql_sdc_paths(conn, inactive),
-    )
+    view = views.clock_view(inactive)
     names = _Names(conn)
     names.seed({dst: name for _s, dst, _c, name in clocked})
     if view.contexts is not None:
@@ -144,6 +138,7 @@ def clock_summary_sql(
         index.generated_sources,
         rdc_passed,
         index.sdc_top_ports,
+        views,
     )
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
@@ -415,10 +410,7 @@ def sdc_clock_evidence_sql(
     updates: list[tuple[int, float, str]] = []
     for rowid, src, dst, conf, attrs in clocked:
         if (src, dst) in backed and conf < CONFIDENCE_RESOLVED:
-            upgraded = {**json.loads(attrs), "evidence": clocks.SDC_CLOCK_EVIDENCE}
-            updates.append(
-                (rowid, CONFIDENCE_RESOLVED, json.dumps(upgraded, sort_keys=True, default=list))
-            )
+            updates.append((rowid, CONFIDENCE_RESOLVED, sdc_upgraded_attrs(attrs)))
     return updates
 
 
@@ -939,6 +931,7 @@ def _rdc_keys(
     generated_sources: clocks.GeneratedSources | None = None,
     passed: set[tuple[str, str]] | None = None,
     top_ports: Container[tuple[str, str, str]] = (),
+    views: SharedViews | None = None,
 ) -> dict[str, Any]:
     """The reset-domain-crossing keys (#225), mirroring
     :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite;
@@ -953,16 +946,17 @@ def _rdc_keys(
         "FROM edges e JOIN nodes n ON n.id = e.src WHERE e.kind = ?",
         (EdgeKind.RESETS.value,),
     ).fetchall()
+    views = views or SharedViews(conn)
     view = rdc.rdc_view(
-        _alias_bindings(conn),
+        views.bindings,
         [(src, dst) for src, dst, _c, _n in clocked],
         [(src, dst) for src, dst, *_rest in resets],
         lambda: _SqlHierarchy(conn),
-        _assign_copies(conn),
-        _assign_gates(conn),
+        views.copies,
+        views.gates,
         lambda: _process_edges(conn, EdgeKind.DRIVES),
-        _select_bindings(conn),
-        _sql_sdc_paths(conn, sdc_inactive),
+        views.selects,
+        views.sdc_paths(sdc_inactive),
     )
     index = rdc.rdc_index(
         view,
@@ -1037,7 +1031,7 @@ def reset_summary_sql(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def reset_view_sql(
-    conn: sqlite3.Connection,
+    conn: sqlite3.Connection, views: SharedViews | None = None
 ) -> tuple[clocks.AliasView, list[tuple[str, str, float, Any, str]]]:
     """SQL twin of :func:`hdl_kgraph.graph.clocks.reset_view`, plus the RESETS
     rows ``(src, dst, confidence, is_async, dst name)`` it was built from."""
@@ -1046,11 +1040,12 @@ def reset_view_sql(
         "FROM edges e JOIN nodes n ON n.id = e.dst WHERE e.kind = ?",
         (EdgeKind.RESETS.value,),
     ).fetchall()
+    views = views or SharedViews(conn)
     view = clocks.alias_view(
-        _alias_bindings(conn),
+        views.bindings,
         [(src, dst) for src, dst, *_rest in rows],
         lambda: _SqlHierarchy(conn),
-        _assign_copies(conn),
+        views.copies,
     )
     return view, rows
 
@@ -1059,19 +1054,62 @@ def clock_view_sql(
     conn: sqlite3.Connection, inactive: clocks.SdcInactive | None = None
 ) -> clocks.AliasView:
     """SQL twin of :func:`hdl_kgraph.graph.clocks.clock_view`."""
-    return clocks.alias_view(
-        _alias_bindings(conn),
-        conn.execute(
-            "SELECT src, dst FROM edges WHERE kind = ?", (EdgeKind.CLOCKED_BY.value,)
-        ).fetchall(),
-        lambda: _SqlHierarchy(conn),
-        _assign_copies(conn),
-        _assign_gates(conn),
-        lambda: _process_edges(conn, EdgeKind.DRIVES),
-        _select_bindings(conn),
-        _edge_pairs(conn, EdgeKind.RESETS),
-        _sql_sdc_paths(conn, inactive),
-    )
+    return SharedViews(conn).clock_view(inactive)
+
+
+class SharedViews:
+    """The design-wide scans, and the clock view built on them, that the
+    summaries of one refresh share, each computed once (#454).
+
+    Only for summaries of one state of the database: make a new one after a
+    write. The readers do not change what they get. The SDC facts not read
+    depend on the tops (#295), which the clock summary has and the subsystem
+    summary does not, so what they decide is kept per set of inactive nodes."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._sdc_paths: dict[frozenset[str], clocks.SdcPaths | None] = {}
+        self._clock_views: dict[frozenset[str], clocks.AliasView] = {}
+
+    @functools.cached_property
+    def bindings(self) -> list[clocks.Binding]:
+        return _alias_bindings(self._conn)
+
+    @functools.cached_property
+    def copies(self) -> list[clocks.Copy]:
+        return _assign_copies(self._conn)
+
+    @functools.cached_property
+    def gates(self) -> list[clocks.Gate]:
+        return _assign_gates(self._conn)
+
+    @functools.cached_property
+    def selects(self) -> list[clocks.SelectBinding]:
+        return _select_bindings(self._conn)
+
+    def sdc_paths(self, inactive: clocks.SdcInactive) -> clocks.SdcPaths | None:
+        if inactive.nodes not in self._sdc_paths:
+            self._sdc_paths[inactive.nodes] = _sql_sdc_paths(self._conn, inactive)
+        return self._sdc_paths[inactive.nodes]
+
+    def clock_view(self, inactive: clocks.SdcInactive | None = None) -> clocks.AliasView:
+        """:func:`clock_view_sql`; ``None`` decides the SDC guards without tops."""
+        conn = self._conn
+        if inactive is None:
+            inactive = _sql_sdc_inactive(conn)
+        if inactive.nodes not in self._clock_views:
+            self._clock_views[inactive.nodes] = clocks.alias_view(
+                self.bindings,
+                _edge_pairs(conn, EdgeKind.CLOCKED_BY),
+                lambda: _SqlHierarchy(conn),
+                self.copies,
+                self.gates,
+                lambda: _process_edges(conn, EdgeKind.DRIVES),
+                self.selects,
+                _edge_pairs(conn, EdgeKind.RESETS),
+                self.sdc_paths(inactive),
+            )
+        return self._clock_views[inactive.nodes]
 
 
 # --------------------------------------------------------------------------- #
