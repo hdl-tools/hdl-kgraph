@@ -3883,6 +3883,10 @@ Per task, median of 4 repetitions:
   branch, so all rows of all four runs are byte-identical to the base's, and so is
   the clock-domains row.
 
+  **A use of a macro has the text of a compile without defines (#511).** Base: the
+  #510 commit, same exclusions. All rows of all four runs are byte-identical to
+  the base's, and so is the clock-domains row.
+
   **`update` resolves a shared header as `build` does (#497).** Base ce22bf2
   (with #509), the whole repository, no defines and `-D SYNTHESIS`. No like-named
   modules of the SoC share a header, so every row of every table is
