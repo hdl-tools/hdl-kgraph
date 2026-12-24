@@ -4042,6 +4042,12 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **SDC names with the generate block (#476).** Base be3e873 (the entry below): the clock summary
+  is byte-identical in the four runs, as the SDC names no net in a block, and the builds take the
+  same CPU time (14 to 18 s). In small random designs (504 SV and 498 VHDL objects on the final
+  code: nets of the same names in nested, unnamed and loop blocks, below instances in blocks), an
+  object waives the crossings of the nets that its path names in the design, and no others.
+
   **References and generate blocks (#476).** Base 99b321c (the entry below): 14 false crossings
   are gone in each of the four runs (1256 to 1242, 802 to 788, 500 to 486 and 314 to 300 suspects),
   and no other row changes. All are in one testbench, `tb_mbist_tap.sv`, whose loops `g_core` and
