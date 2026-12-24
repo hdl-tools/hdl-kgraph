@@ -7299,6 +7299,10 @@ def _edit_second_p(p: Path) -> None:
     _replace(p, "no_top.sv", "  wrap w ", "  leaf p (.ca(ca), .cb(cb), .d(d), .q(q));\n  wrap w ")
 
 
+def _edit_no_second_p(p: Path) -> None:
+    _replace(p, "no_top.sv", "  leaf p (.ca(ca), .cb(cb), .d(d), .q(q));\n  wrap w ", "  wrap w ")
+
+
 def _edit_full_path(p: Path) -> None:
     _replace(p, "c.sdc", "{p/q_reg}", "{w/p/q_reg}")
 
@@ -7312,26 +7316,31 @@ def _edit_short_path(p: Path) -> None:
 
 
 def test_incremental_matches_full_ambiguous_modules(tmp_path: Path, fixtures_dir: Path) -> None:
-    """#521: update == build as the design gets a second ``p``, the SDC says
-    which one, and the second becomes one of the same module."""
+    """#521, #647: update == build as the design gets a ``p`` at the top level
+    beside the one in ``w``, the SDC names the other, both become one module, and
+    the one at the top level goes."""
     src = fixtures_dir / "sdc_ambiguous_modules"
     shutil.copy(src / "no_top.sv", tmp_path / "no_top.sv")
     shutil.copy(src / "regs.sdc", tmp_path / "c.sdc")
     run_build(tmp_path)
-    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suppressed_count"] == 1
+    assert not json.loads(_clock_summary(tmp_path) or "{}").get("cdc_suppressed")
     for edit, waived in (
-        (_edit_second_p, 0),
-        (_edit_full_path, 1),
-        (_edit_module_of_p, 1),
-        (_edit_short_path, 0),
-        (_edit_unrelated, 0),
+        (_edit_second_p, ["leaf"]),
+        (_edit_full_path, ["other"]),
+        (_edit_module_of_p, ["wrap.p"]),
+        (_edit_short_path, ["top.p"]),
+        (_edit_unrelated, ["top.p"]),
+        (_edit_no_second_p, []),
     ):
         edit(tmp_path)
         _update(tmp_path)
         incremental = _clock_summary(tmp_path)
         run_build(tmp_path)
         assert incremental == _clock_summary(tmp_path)
-        assert json.loads(incremental or "{}").get("cdc_suppressed_count", 0) == waived
+        rows = json.loads(incremental or "{}").get("cdc_suppressed", [])
+        modules = [e["driver_id"].rsplit(":", 1)[-1].split(".")[0] for e in rows]
+        labels = [i for e, m in zip(rows, modules, strict=True) for i in e["instances"] or [m]]
+        assert labels == waived
 
 
 # -- #521: a get_cells name without a path -----------------------------------
@@ -7452,6 +7461,37 @@ def test_incremental_matches_full_path_from_top(tmp_path: Path, fixtures_dir: Pa
         assert [e.get("instances", []) for e in payload.get("cdc_suppressed", [])] == waived
 
 
+@pytest.mark.parametrize(
+    ("line", "at_top", "alone"),
+    [
+        ("set_false_path -through [get_nets y/p/r]", ["mid.p"], ["mid.p"]),
+        ("set_false_path -through [get_nets p/r]", ["top.p"], []),
+        ("set_false_path -from [get_cells p_r_reg]", ["top.p"], []),
+        ("set_false_path -through [get_pins p/u_bb/A]", ["top.p"], []),
+    ],
+)
+def test_incremental_matches_full_path_at_both_levels(
+    tmp_path: Path, fixtures_dir: Path, line: str, at_top: list[str], alone: list[str]
+) -> None:
+    """#647: update == build as ``top`` loses the ``p`` it has beside the one in
+    ``mid`` and gets it again; the SDC and the module of ``p`` do not change."""
+    src = fixtures_dir / "sdc_path_from_top"
+    blocks, top = (src / "both.sv").read_text().split("module top", 1)
+    (tmp_path / "blocks.sv").write_text(blocks)
+    (tmp_path / "top.sv").write_text("module top" + top)
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line + "\n")
+    p = "  leaf p (.ca(ca), .cb(cb), .d(d), .q());\n"
+    run_build(tmp_path)
+    for old, new, waived in ((p, "", alone), ("  mid y ", p + "  mid y ", at_top)):
+        _replace(tmp_path, "top.sv", old, new)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        payload = json.loads(incremental[1] or "{}")
+        assert [i for e in payload.get("cdc_suppressed", []) for i in e["instances"]] == waived
+
+
 # -- #531: a clock name in braces --------------------------------------------
 
 
@@ -7484,9 +7524,13 @@ def test_incremental_matches_full_braced_clock_name(tmp_path: Path, fixtures_dir
 # -- #532: a clock object that defines the clock on no net --------------------
 
 
-def test_incremental_matches_full_clock_objects(tmp_path: Path, fixtures_dir: Path) -> None:
+@pytest.mark.parametrize("option", ["-hierarchical ", ""])
+def test_incremental_matches_full_clock_objects(
+    tmp_path: Path, fixtures_dir: Path, option: str
+) -> None:
     """#532: update == build as a second instance ``p``, of the same module and of
-    another, makes the path of a clock object fit two, and goes again."""
+    another, makes the path of a clock object fit two, and goes again. Without
+    ``-hierarchical`` the object names the one in ``top`` all along (#647)."""
     text = (fixtures_dir / "sdc_clock_objects" / "paths.sv").read_text()
     cut = text.index("module w(")
     (tmp_path / "units.sv").write_text(text[:cut])
@@ -7495,7 +7539,7 @@ def test_incremental_matches_full_clock_objects(tmp_path: Path, fixtures_dir: Pa
     (tmp_path / "tops.sv").write_text(text[cut:].replace("other p (", "other y ("))
     (tmp_path / "c.sdc").write_text(
         "create_clock -name a -period 5 [get_ports ca]\n"
-        "create_clock -name k -period 10 [get_nets p/div]\n"
+        f"create_clock -name k -period 10 [get_nets {option}p/div]\n"
         "set_clock_groups -asynchronous -group a -group k\n"
     )
     run_build(tmp_path)
@@ -7510,9 +7554,13 @@ def test_incremental_matches_full_clock_objects(tmp_path: Path, fixtures_dir: Pa
         run_build(tmp_path)
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
         payload = json.loads(incremental[1] or "{}")
+        source = source if option else ""
         assert [u["source"] for u in payload.get("unmatched_names", [])] == [source] * bool(source)
         declared = any(e.get("declared_async") for e in payload["cdc_suspects"])
         assert declared is (source != "sdc_clock")
+        if not option:  # never the other one's
+            rows = [e for e in payload["cdc_suspects"] if e.get("declared_async")]
+            assert {i for e in rows for i in e["instances"]} <= {"leaf", "top.p"}
 
 
 # -- #533: a -source on the clock pin of a register ---------------------------
@@ -10597,6 +10645,8 @@ def test_incremental_matches_full_quartus_entity(
     mid = next(m for m in modules if m.startswith("module mid("))
     modules.append(mid.replace("module mid(", "module bare(").replace(_ENTITY_S_REG, ""))
     for n, module in enumerate(modules):
+        if obj.startswith("m:") and module.startswith("module top"):
+            continue  # m is an instance of the top level
         (tmp_path / f"m{n}.sv").write_text(module.rstrip() + "\n")
     (at,) = [n for n, module in enumerate(modules) if old in module]
     clocks = (fixtures_dir / "sdc_quartus_entity" / "deep.sdc").read_text().split("set_")[0]
@@ -10683,7 +10733,8 @@ def test_incremental_matches_full_entity_step(tmp_path: Path, fixtures_dir: Path
     leaf, other, wrap, mid, top = (src / "mid.sv").read_text().rsplit("\nmodule ", 4)
     for name, module in (("leaf", leaf), ("other", other), ("wrap", wrap), ("mid", mid)):
         (tmp_path / f"{name}.sv").write_text(module if name == "leaf" else f"module {module}\n")
-    (tmp_path / "top.sv").write_text(f"module {top}")
+    if "m:" in obj:  # else mid is the top level
+        (tmp_path / "top.sv").write_text(f"module {top}")
     option = "-through" if obj.startswith("nets") else "-to"
     line = f"set_false_path {option} [get_{obj}]\n"
     (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
@@ -10764,13 +10815,16 @@ def test_incremental_matches_full_dc_bit_instance(
 
 
 @pytest.mark.parametrize("second", ["m1", "m2"])
-@pytest.mark.parametrize("obj", ["nets {u:a_q}", "nets {u:a_*}", "cells {u_a_*_reg}"])
+@pytest.mark.parametrize(
+    "obj", ["nets -hierarchical {u:a_q}", "nets -hierarchical {u:a_*}", "cells {u_a_*_reg}"]
+)
 def test_incremental_matches_full_ambiguous_path(
     tmp_path: Path, fixtures_dir: Path, obj: str, second: str
 ) -> None:
     """#477: update == build when an HDL edit adds a second parent with its own
     ``u`` (the same module or another) and removes it: the object of a clean
-    SDC file names the one ``u``, then nothing, then the one again."""
+    SDC file names the one ``u``, then nothing (with ``-hierarchical``, each copy
+    of a ``u`` in the same module), then the one again."""
     src = fixtures_dir / "sdc_ambiguous_glob_leaf"
     text = (src / "parents.sv").read_text()
     leaf, m1, m2, top = text.rsplit("\nmodule ", 3)
@@ -10793,7 +10847,8 @@ def test_incremental_matches_full_ambiguous_path(
     run_build(tmp_path)
     check(True)
     y = y.replace("m2 y", f"{second} y")
-    for old, new, named in (("endmodule", y + "endmodule", False), (y, "", True)):
+    every = second == "m1" and "-hierarchical" in obj  # one u in one module: each copy
+    for old, new, named in (("endmodule", y + "endmodule", every), (y, "", True)):
         _replace(tmp_path, "top.sv", old, new)
         _assert_took_incremental_link(_update_report(tmp_path))
         incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))

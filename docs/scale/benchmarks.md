@@ -3849,8 +3849,13 @@ Per task, median of 4 repetitions:
   **An SDC path starts at the top level (#647).** Base and fix give the same four
   clock payloads, byte for byte (no SDC and the sky130 SDC, no defines and `-D
   SYNTHESIS`): the SoC's SDC holds no path that is read. Build time is the same
-  within the noise (CPU, 13.1 · 13.6 · 11.8 · 12.1 s before, 13.1 · 13.5 · 11.6 ·
-  13.0 s after).
+  within the noise (CPU, 14.5 · 13.9 · 17.1 · 14.8 s before, 14.8 · 12.2 · 14.5 ·
+  13.9 s after). To exercise the rule, four made-up waivers of paths into
+  `u_dft_ctrl` and `u_mbist`, which `soc_top` and three testbenches have: 58
+  crossings were waived, now the 14 of the testbenches, whose instances are at the
+  top level, and the 44 of `soc_top`, which other testbenches instantiate, are
+  listed. With `[build].top` set to `soc_top`, 58 as before. That build takes 21 to
+  25 s of CPU instead of 18 to 19: the graph is read through a filtered view.
 
   **An SDC path through an instance with a `/` in its name (#529).** Base and fix
   give the same four clock payloads, byte for byte: the SoC has no such instance.

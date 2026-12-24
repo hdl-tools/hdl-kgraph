@@ -12,7 +12,7 @@ the major version, and schema changes ship with a migration.
 ### Changed
 
 - **An SDC path starts at the top level (#647). Waivers, clocks and ties of a
-  block's own SDC file can stop working.** `set_false_path -through [get_nets p/r]`
+  block's own SDC file can stop working, and some that did nothing take effect.** `set_false_path -through [get_nets p/r]`
   waived the crossings of `x/p/r` and `y/p/r`, though `top` has no `p`: a path was
   matched at any depth, without a word. A timing tool matches nothing there. Now a
   path whose first step is only further down names nothing, for `set_false_path`,
@@ -24,9 +24,20 @@ the major version, and schema changes ship with a migration.
   path (x/p/r, y/p/r), or set [build].top to the unit the file is for`). The top
   level is `[build].top`, which wins, and every unit that nothing instantiates, as
   for a name without a path. This reverses the documented reading that a path one
-  instance fits is right wherever it stands. A path that fits at the top level and
-  further down, one with `-hierarchical`, one that a glob starts (`*/p/r`) and the
-  `[cdc]` patterns of the config read as before. The `unmatched_names` entries carry
+  instance fits is right wherever it stands.
+  Where the first step is at the top level and further down too (a `p` in `top` and
+  one in `top.y`), the path names the one at the top level only, without a warning.
+  That goes both ways. **Crossings can come back:** with both `p` of one module
+  that has no other instance, `p/r` waived both, and `set_case_analysis` always tied
+  both; now that of `y/p` is listed again. **Crossings can be waived that were not:** with the two `p` of different
+  modules, or of one that has other instances, for `p:r` and `p_r`, or for a clock or its `-source`, `p/r` was ambiguous, matched no net and
+  did nothing; now it is that of `top.p`, which reverses the documented rule that
+  the instance at the top does not win (#521). Where the two copies cannot be
+  analysed apart (past the expansion limit), nothing is waived, tied or clocked, and
+  the build warns; before, both were waived.
+  A path with `-hierarchical`, one that a glob starts (`*/p/r`) and the `[cdc]`
+  patterns of the config read as before, and so does a `p` of each of two units that
+  nothing instantiates. The `unmatched_names` entries carry
   `below` / `below_count` / `top_units`, then `relative` and `flattened_name_of`,
   last. An `update` of an older database brings its summary up to date, once. No
   schema or IR version change.

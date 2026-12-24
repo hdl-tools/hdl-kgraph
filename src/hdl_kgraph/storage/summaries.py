@@ -461,8 +461,8 @@ def sdc_backed_clocks_sql(
     ):
         if src in skip or ref in inactive.edges:
             continue
-        reg_via = _register_via(query, via, selects)  # #402
-        objects.add(clocks.ClockObject(str(dst), str(query or ""), str(pattern or ""), reg_via))
+        for reg_via in inactive.vias(ref, _register_via(query, via, selects)):  # #402
+            objects.add(clocks.ClockObject(str(dst), str(query or ""), str(pattern or ""), reg_via))
         elements += clocks.via_elements({"via": _json(via), "selects": _json(selects)})
     black_box = _sql_black_box_nets(conn, inactive)
     for _clock, box_pattern, box in _sql_black_box_objects(conn, black_box, skip):
@@ -805,13 +805,7 @@ class _SqlHierarchy:
 
     def bound_chains(self, target: str) -> clocks.BoundChains:
         return clocks.bound_chains(
-            {
-                "query": query,
-                "pattern": pattern,
-                "via": _json(via),
-                "selects": _json(selects),
-                "leaf_glob": leaf_glob,
-            }
+            read
             for ref, src, query, pattern, via, selects, leaf_glob in self._conn.execute(
                 "SELECT rowid, src, json_extract(attrs, '$.query'), "
                 "json_extract(attrs, '$.pattern'), json_extract(attrs, '$.via'), "
@@ -820,16 +814,8 @@ class _SqlHierarchy:
                 (EdgeKind.CONSTRAINS.value, target),
             )
             if self._read(ref, src)
-        )
-
-    def _read(self, ref: int, src: str) -> bool:
-        """Whether the CONSTRAINS edge *ref* of the SDC node *src* is read."""
-        return ref not in self._inactive.edges and src not in self._inactive.nodes
-
-    def object_nets(self) -> clocks.ObjectNets:
-        return clocks.object_nets(
-            (
-                str(net),
+            for read in self._inactive.attrs(
+                ref,
                 {
                     "query": query,
                     "pattern": pattern,
@@ -838,6 +824,15 @@ class _SqlHierarchy:
                     "leaf_glob": leaf_glob,
                 },
             )
+        )
+
+    def _read(self, ref: int, src: str) -> bool:
+        """Whether the CONSTRAINS edge *ref* of the SDC node *src* is read."""
+        return ref not in self._inactive.edges and src not in self._inactive.nodes
+
+    def object_nets(self) -> clocks.ObjectNets:
+        return clocks.object_nets(
+            (str(net), read)
             for ref, src, net, query, pattern, via, selects, leaf_glob in self._conn.execute(
                 "SELECT e.rowid, e.src, e.dst, json_extract(e.attrs, '$.query'), "
                 "json_extract(e.attrs, '$.pattern'), json_extract(e.attrs, '$.via'), "
@@ -846,6 +841,16 @@ class _SqlHierarchy:
                 (EdgeKind.CONSTRAINS.value, NodeKind.PORT.value, NodeKind.SIGNAL.value),
             )
             if self._read(ref, src)
+            for read in self._inactive.attrs(
+                ref,
+                {
+                    "query": query,
+                    "pattern": pattern,
+                    "via": _json(via),
+                    "selects": _json(selects),
+                    "leaf_glob": leaf_glob,
+                },
+            )
         )
 
     def every_level(self) -> frozenset[tuple[str, str]]:
@@ -1231,7 +1236,7 @@ class SharedViews:
         return _expression_bindings(self._conn)
 
     def sdc_paths(self, inactive: clocks.SdcInactive) -> clocks.SdcPaths | None:
-        key = (inactive.nodes, inactive.edges)
+        key = inactive.key
         if key not in self._sdc_paths:
             self._sdc_paths[key] = _sql_sdc_paths(self._conn, inactive)
         return self._sdc_paths[key]
@@ -1241,7 +1246,7 @@ class SharedViews:
         conn = self._conn
         if inactive is None:
             inactive = _sql_sdc_inactive(conn)
-        key = (inactive.nodes, inactive.edges)
+        key = inactive.key
         if key not in self._clock_views:
             self._clock_views[key] = clocks.alias_view(
                 self.bindings,
@@ -1284,18 +1289,11 @@ def _sdc_clock_roots(
         f"WHERE e.kind = ? AND sn.kind = ? AND {_OWN_OBJECT}",
         (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
     ):
-        if (
-            dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value)
-            and cid not in skip
-            and ref not in inactive.edges
-        ):
-            id_roots[cid] |= objects.roots(
-                dst,
-                str(query or ""),
-                str(pattern or ""),
-                _register_via(query, via, selects),
-                strict=True,
-            )  # #387
+        if dkind in (NodeKind.PORT.value, NodeKind.SIGNAL.value) and cid not in skip:
+            for reg_via in inactive.vias(ref, _register_via(query, via, selects)):  # #387
+                id_roots[cid] |= objects.roots(
+                    dst, str(query or ""), str(pattern or ""), reg_via, strict=True
+                )
             id_name[cid] = name
     bb = _sql_black_box_objects(conn, _sql_black_box_nets(conn, inactive), skip)
     if bb:
@@ -1412,27 +1410,19 @@ def _declared_safe_crossings(
             elements: set[tuple[str, str]] = set()
             pins: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
             pin_paths: list[tuple[str, str, clocks.PinPath]] = []
-            for (
-                ref,
-                dst,
-                dkind,
-                role,
-                query,
-                pattern,
-                via,
-                element,
-                selects,
-                direction,
-            ) in conn.execute(
-                "SELECT e.rowid, e.dst, dn.kind, json_extract(e.attrs, '$.role'), "
-                "json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.pattern'), "
-                "json_extract(e.attrs, '$.via'), json_extract(e.attrs, '$.element'), "
-                "json_extract(e.attrs, '$.selects'), json_extract(dn.attrs, '$.direction') "
+            edges = conn.execute(
+                "SELECT json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.via'), "
+                "json_extract(e.attrs, '$.selects'), e.rowid, e.dst, dn.kind, "
+                "json_extract(e.attrs, '$.role'), json_extract(e.attrs, '$.pattern'), "
+                "json_extract(e.attrs, '$.element'), json_extract(dn.attrs, '$.direction') "
                 "FROM edges e JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND e.src = ?",
                 (EdgeKind.CONSTRAINS.value, tc_id),
+            )
+            for query, via, selects, dst, dkind, role, pattern, element, direction, reg_via in (
+                (*edge[:3], *edge[4:], named)
+                for edge in edges
+                for named in inactive.vias(edge[3], _register_via(*edge[:3]))
             ):
-                if ref in inactive.edges:
-                    continue  # below the top level (#521, #582)
                 obj = (str(role), str(pattern or ""))
                 if dkind == NodeKind.INSTANCE.value:
                     cells[obj].add(_cell_object(str(dst), via, element, selects))  # #329, #343
@@ -1451,7 +1441,6 @@ def _declared_safe_crossings(
                         if query == "ports"
                         else clocks.PORT_KEPT
                     )
-                    reg_via = _register_via(query, via, selects)
                     obj_roots = frozenset(objects.roots(dst, str(query or ""), obj[1], reg_via))
                     if state in (
                         clocks.PORT_KEPT,
@@ -1594,7 +1583,7 @@ def _sql_generated_objects(
                 str(dst),
                 str(query or ""),
                 str(pattern or ""),
-                _register_via(query, via, selects),
+                reg_via,
             ),
             kind in nets,
         )
@@ -1606,7 +1595,8 @@ def _sql_generated_objects(
             "WHERE e.kind = ? AND sn.kind = ?",
             (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
         )
-        if src in ids and ref not in inactive.edges
+        if src in ids
+        for reg_via in inactive.vias(ref, _register_via(query, via, selects))
     ]
     return clocks.generated_objects(rows, edges, black_box or _sql_black_box_nets(conn, inactive))
 
@@ -1721,7 +1711,7 @@ def _sql_sdc_inactive(conn: sqlite3.Connection, tops: Iterable[str] = ()) -> clo
     #521)."""
     tops = list(tops)
     inactive = _sql_guarded_off(conn, tops)
-    low, edges = clocks.low_objects(
+    low = clocks.low_objects(
         [
             (clocks.object_key(src, edge), dst, clocks.object_start(edge), ref)
             for ref, src, dst, edge in [*_cell_edges(conn), *_net_edges(conn)]
@@ -1732,7 +1722,7 @@ def _sql_sdc_inactive(conn: sqlite3.Connection, tops: Iterable[str] = ()) -> clo
         _Names(conn).name,
         tops,
     )
-    return dataclasses.replace(inactive, low_objects=low, edges=edges) if low else inactive
+    return low.added_to(inactive)
 
 
 def _box_objects(
@@ -1862,19 +1852,18 @@ def _case_analysis_refs(
             "WHERE e.kind = ? AND e.src = ? AND dn.kind IN (?, ?)",
             (EdgeKind.CONSTRAINS.value, tc_id, NodeKind.PORT.value, NodeKind.SIGNAL.value),
         ):
-            if ref in inactive.edges:
-                continue  # below the top level (#582)
-            refs.append(
+            refs += [
                 (
                     tc_id,
                     str(query or ""),
                     str(pattern or ""),
                     dst,
                     clocks.case_value(value),
-                    _register_via(query, via, selects),  # #387
+                    reg_via,  # #387
                     bool(every),  # #582
                 )
-            )
+                for reg_via in inactive.vias(ref, _register_via(query, via, selects))
+            ]
     return refs + clocks.black_box_case_refs(
         _sql_black_box_constraint_objects(conn, black_box, skip),
         lambda n: _constraint_attrs(conn, n),
@@ -1902,7 +1891,7 @@ def _clock_object_refs(
     :func:`hdl_kgraph.graph.clocks.graph_clock_object_refs`; the facts in
     *inactive* are not read."""
     return sorted(
-        (str(name), dst, str(query or ""), str(pattern or ""), _register_via(query, via, selects))
+        (str(name), dst, str(query or ""), str(pattern or ""), reg_via)
         for ref, cid, name, dst, query, pattern, via, selects in conn.execute(
             "SELECT e.rowid, e.src, sn.name, e.dst, json_extract(e.attrs, '$.query'), "
             "json_extract(e.attrs, '$.pattern'), json_extract(e.attrs, '$.via'), "
@@ -1916,7 +1905,8 @@ def _clock_object_refs(
                 NodeKind.SIGNAL.value,
             ),
         )
-        if cid not in inactive.nodes and ref not in inactive.edges
+        if cid not in inactive.nodes
+        for reg_via in inactive.vias(ref, _register_via(query, via, selects))
     )
 
 
@@ -2034,7 +2024,7 @@ def _sql_black_box_nets(
             rows, _sql_nets_named(conn, any_case=False), _SqlHierarchy(conn)
         )
 
-    return clocks.BlackBoxNets(pins, lambda: sql_cell_paths(conn), inactive.edges)
+    return clocks.BlackBoxNets(pins, lambda: sql_cell_paths(conn), inactive)
 
 
 def _sql_black_box_objects(
@@ -2090,22 +2080,28 @@ def _sql_sdc_paths(
             NodeKind.TIMING_CONSTRAINT.value,
         ),
     ):
-        if src in skip or ref in inactive.edges:
+        if src in skip:
             continue
         attrs = json.loads(src_attrs) if src_attrs else {}
-        known = len(objects), len(chains)
-        if clocks.expands_for(NodeKind(kind), attrs, role, included):
-            edge = {"query": query, "via": _json(via), "selects": _json(selects)}
+        if not clocks.expands_for(NodeKind(kind), attrs, role, included):
+            continue
+        named_by = {
+            "query": query,
+            "pattern": pattern,
+            "via": _json(via),
+            "selects": _json(selects),
+        }
+        for edge in inactive.attrs(ref, named_by):
+            known = len(objects), len(chains)
+            reg_via = clocks.register_via(edge)
             elements += clocks.via_elements(edge)  # #349, #387
             path = clocks.register_via_pattern(
-                str(pattern or ""), _register_via(query, via), names.name, str(query or "")
+                str(pattern or ""), reg_via, names.name, str(query or "")
             )  # #350, #373
             objects.append((str(dst), str(query or ""), path))
-            chains += clocks.id_chain(str(dst), str(query or ""), _register_via(query, via))
+            chains += clocks.id_chain(str(dst), str(query or ""), reg_via)
             if clocks.is_false_path(NodeKind(kind), attrs):
-                merging |= clocks.merging_net(
-                    str(dst), str(query or ""), path, {"via": _json(via), "query": query}
-                )
+                merging |= clocks.merging_net(str(dst), str(query or ""), path, edge)
                 if clocks.port_merges(role, attrs, str(query or ""), way):
                     ports.add((str(dst), clocks.idle_port(role, way)))
                 waiving += [*objects[known[0] :], *chains[known[1] :]]
@@ -2226,7 +2222,7 @@ def _constraint_objects(
             str(pattern or ""),
             str(dst),
             NodeKind(dkind),
-            _register_via(query, via, selects),
+            reg_via,
         )
         for ref, src, query, pattern, dst, dkind, via, selects in conn.execute(
             "SELECT e.rowid, e.src, "
@@ -2237,7 +2233,8 @@ def _constraint_objects(
             "JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND sn.kind = ?",
             (EdgeKind.CONSTRAINS.value, NodeKind.TIMING_CONSTRAINT.value),
         )
-        if src in ids and dst not in skip and ref not in inactive.edges
+        if src in ids and dst not in skip
+        for reg_via in inactive.vias(ref, _register_via(query, via, selects))
     ]
     return rows, edges
 

@@ -646,6 +646,34 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   | `x/p/r`, `x_p_r` | that of `x/p` | that of `x/p` |
   | `{*/p/r}`, and `-hierarchical` with `p/r` | those of both | those of both |
 
+  **Where `p` is at the top level and further down too, `p/r` is the one at the top
+  level**, and nothing is said, as for `[get_cells p]`. With a `p` in `top` and one in
+  `top.y`:
+
+  | | names, before | now |
+  |---|---|---|
+  | `p/r`, `p/r_reg/Q`, `p/u_bb/A`, both `p` of one module, no other instance of it | those of both | that of `top.p` |
+  | the same, the module has other instances | nothing, with a warning | that of `top.p` |
+  | the same, the two `p` of different modules | nothing, with a warning | that of `top.p` |
+  | `{p:r}`, `p_r` | nothing, with a warning | that of `top.p` |
+  | `set_case_analysis` on any of these | ties both | ties that of `top.p` |
+  | a clock or a `-source` on `p/r` | nothing, with a warning | that of `top.p` |
+  | `y/p/r`, `y_p_r` | that of `y/p` | that of `y/p` |
+
+  So a crossing of `y/p` that a waiver of `p/r` hid is listed again, and a constraint
+  that did nothing for want of a choice now takes effect on `top.p`. Where both `p` are
+  of one module, the module is analysed per instance path (#279) to tell them apart.
+  Past the expansion limit it cannot be: then nothing is waived, tied or clocked, and
+  the object is reported as one that matches no net (a `[get_cells p]` as undecided).
+  Two `p` that are both at the top level, in two units nothing instantiates, are both
+  named.
+
+  The units that nothing instantiates include testbenches. In a build that holds them,
+  a testbench with a `p` of its own (for a test of that block) is a top level with a
+  `p`, while the `p` of a chip that another testbench instantiates is further down:
+  `p/r` of the chip's SDC file then names the testbench's only. Set `[build].top` to
+  the chip, and it names the chip's `p` too.
+
   A path with `-hierarchical`, or with a glob as its first step (`*/p/r`, `p_*`), is
   read at every level, as before. Where the copies are analysed apart, a path with
   `-hierarchical` still has to [say which one](#sdc-ambiguous-path), and only the
@@ -1194,17 +1222,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   waived both, with no warning. Copies that no one elaboration holds together
   are not ambiguous: a `u` under each of two top-level modules, or in each
   arm of an `if`-generate. Not covered: `set_case_analysis` ties every
-  copy an ambiguous path fits, in each form, and `[get_cells -hierarchical
-  u]` names every instance it matches.
+  copy that an ambiguous path fits, such as one with `-hierarchical` (a path that
+  starts at the top level and further down is not ambiguous: it ties the [one at
+  the top](#sdc-path-from-top) only, #647), and `[get_cells -hierarchical u]` names
+  every instance it matches.
 
   <a id="sdc-two-modules"></a>The two instances need not be of one module
-  (#521). With `leaf p` in `top` and `other p` in `top.w`, `{p/q_reg}`,
-  `p/q_reg/D`, `{p/*_reg}`, `{p:a_q}` and `p_a_q_reg` fit a net of each, and
-  match no net: nothing is waived, and the build warns. Before, both
-  crossings were waived, with no warning. The instance at the top does not
-  win: write a path that only one fits (`w/p/q_reg`), or a glob that means
-  every one (`{p*/q_reg}`). If `top` has no `p`, `p/q_reg` names nothing, not
-  `top.w.p`'s: a path [starts at the top level](#sdc-path-from-top) (#647). Two `p` that no
+  (#521). With `leaf p` in `top.v` and `other p` in `top.w`, `-hierarchical`
+  with `{p/q_reg}`, `p/q_reg/D`, `{p/*_reg}`, `{p:a_q}` or `p_a_q_reg` fits a net
+  of each, and matches no net: nothing is waived, and the build warns. Write a
+  path that only one fits (`w/p/q_reg`), or a glob that means every one
+  (`{*/p/q_reg}`). Without `-hierarchical` these name nothing, as `top` has no `p`.
+  **If `top` has a `p` itself, that one wins** (#647): `p/q_reg` is `top.p`'s, as
+  a path [starts at the top level](#sdc-path-from-top), and the crossing of
+  `top.w.p` stays listed. From #521 to #647 the two were a tie, and neither was
+  waived; before #521 both were, with no warning. Two `p` that no
   one elaboration holds together (two top-level modules, the arms of an
   `if`-generate) both keep the waiver.
 - <a id="sdc-vhdl-case"></a>**VHDL names in an SDC object match in any case (#423), extended identifiers as written (#436).** Basic VHDL

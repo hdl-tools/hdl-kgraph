@@ -1359,7 +1359,8 @@ a `/` again, once, so that they are linked. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
 #647 names nothing for a path that starts further down than the top level, when the
-summaries are computed. A pin of a black-box cell has no CONSTRAINS edge to carry
+summaries are computed, and only what is at the top level for one that starts at
+both. A pin of a black-box cell has no CONSTRAINS edge to carry
 `hierarchical: true`, so the CLOCK or TIMING_CONSTRAINT node lists the paths asked
 with `-hierarchical` as `hierarchical_objects` (`[role, pattern]` pairs, present
 only then). `cdc_reading` gets the value `paths-from-top`: an `update` of a database

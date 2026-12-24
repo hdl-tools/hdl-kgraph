@@ -5,7 +5,9 @@
 ``y/p`` without a word. A timing tool starts a path at its current design and
 matches nothing there. Now a path whose first step is only further down names
 nothing, in each form a path is written in, and a warning gives the full paths.
-``-hierarchical`` and a glob as the first step name what they did.
+Where the first step is at the top level and further down too, the path names the
+one at the top level only. ``-hierarchical`` and a glob as the first step name
+what they did.
 NetworkX == stored == SQL.
 """
 
@@ -178,6 +180,157 @@ def test_as_before(
     assert (_waived(payload), warnings) == (waived, [])
 
 
+# -- a path that starts at the top level and further down ------------------------------------
+
+
+def _listed(payload: dict[str, Any]) -> list[str]:
+    return sorted(i for e in payload["cdc_suspects"] for i in e.get("instances") or ["every one"])
+
+
+@pytest.mark.parametrize(
+    ("obj", "copies"),
+    [
+        ("-through [get_nets p/r]", ["p"]),
+        ("-through [get_nets {p/r*}]", ["p"]),
+        ("-from [get_cells p/r_reg]", ["p"]),
+        ("-from [get_pins p/r_reg/Q]", ["p"]),
+        ("-from [get_clocks a] -to [get_pins p/q_reg/D]", ["p"]),
+        ("-from [get_cells p/r_reg] -to [get_cells p/q_reg]", ["p"]),
+        ("-through [get_nets {p:r}]", ["p"]),
+        ("-from [get_cells {p:r_reg}]", ["p"]),
+        ("-through [get_nets p_r]", ["p"]),
+        ("-from [get_cells p_r_reg]", ["p"]),
+        ("-from [get_cells p]", ["p"]),
+        ("-through [get_pins p/u_bb/A]", ["p"]),
+        ("-through [get_pins {p:u_bb:A}]", ["p"]),
+        ("-through [get_nets b/u1/r]", ["b.u1"]),
+        ("-through [get_nets {b/u*/r}]", ["b.u1", "b.u2"]),
+        ("-from [get_cells b/u1]", ["b.u1"]),
+        ("-through [get_pins {b/u*/u_bb/A}]", ["b.u1", "b.u2"]),
+        ("-through [get_nets g.u/r]", ["g.u"]),
+        ("-from [get_cells g_u_r_reg]", ["g.u"]),
+        ("-through [get_nets {arr[0]/r}]", ["arr[0]"]),
+        ("-from [get_cells {arr[*]/r_reg}]", ["arr"]),
+        ("-from [get_cells arr_1__r_reg]", ["arr[1]"]),
+        ("-through [get_pins {arr[1]/u_bb/A}]", ["arr[1]"]),
+    ],
+)
+def test_the_top_level_goes_first(
+    tmp_path: Path, fixtures_dir: Path, obj: str, copies: list[str]
+) -> None:
+    """``mid y`` has the instances of ``top`` by the same names, all of the same
+    modules: one crossing stood for both."""
+    payload, warnings = _built(tmp_path, fixtures_dir, "both.sv", f"set_false_path {obj}")
+    assert (_waived(payload), warnings) == ([f"top.{copy}" for copy in copies], [])
+    if "[" not in copies[0]:  # an array's other element is of the top level, too
+        assert {f"mid.{copy}" for copy in copies} <= set(_listed(payload))
+    full, _w = _built(
+        tmp_path / "y",
+        fixtures_dir,
+        "both.sv",
+        "set_false_path -through [get_nets y/p/r]",
+    )
+    assert _waived(full) == ["mid.p"]
+
+
+@pytest.mark.parametrize("obj", ["nets p/r", "nets P/R", "cells P_R_REG", "nets {p:r}"])
+def test_the_top_level_goes_first_in_vhdl(tmp_path: Path, fixtures_dir: Path, obj: str) -> None:
+    option = "-through" if obj.startswith("nets") else "-from"
+    line = f"set_false_path {option} [get_{obj}]"
+    payload, warnings = _built(tmp_path, fixtures_dir, "both.vhd", line)
+    assert (_waived(payload), _listed(payload), warnings) == (["in_top.p"], ["in_mid.p"], [])
+
+
+@pytest.mark.parametrize(
+    ("obj", "waived", "warned"),
+    [
+        ("-through [get_nets {p*/r}]", 1, 0),
+        ("-from [get_cells -hierarchical p]", 1, 0),
+        # No name for one of them, as before.
+        ("-through [get_pins -hierarchical p/u_bb/A]", 0, 1),
+        ("-through [get_nets -hierarchical p/r]", 0, 1),
+    ],
+)
+def test_every_level_is_read_as_before(
+    tmp_path: Path, fixtures_dir: Path, obj: str, waived: int, warned: int
+) -> None:
+    payload, warnings = _built(tmp_path, fixtures_dir, "both.sv", f"set_false_path {obj}")
+    assert (len(_waived(payload)) > 0, len(warnings)) == (bool(waived), warned)
+    assert "top.p" not in _waived(payload)  # never that one alone
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "set_false_path -through [get_nets p/r]",
+        "set_false_path -from [get_cells p/r_reg]",
+        "set_false_path -from [get_cells {p:r_reg}]",
+        "set_false_path -through [get_nets p_r]",
+        "set_false_path -from [get_cells p]",
+        "set_false_path -through [get_pins p/u_bb/A]",
+        "set_case_analysis 0 [get_nets p/r]",
+        "set_case_analysis 0 [get_nets {p:r}]",
+        "set_case_analysis 0 [get_pins p/u_bb/A]",
+        "create_clock -name k -period 9 [get_nets p/r]",
+    ],
+)
+def test_past_the_expansion_limit(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    """The copies are one analysis of ``leaf``: nothing is waived, tied or clocked
+    for the sake of the one that is named, and that is said."""
+    monkeypatch.setattr(clocks, "MAX_CONTEXTS", 1)
+    payload, warnings = _built(tmp_path, fixtures_dir, "both.sv", line)
+    bare, none = _built(tmp_path / "bare", fixtures_dir, "both.sv")
+    assert (payload.get("cdc_suppressed", []), payload.get("static_nets", [])) == ([], [])
+    assert (payload["cdc_suspects"], payload["domains"]) == (bare["cdc_suspects"], bare["domains"])
+    assert len(payload["unmatched_names"]) == 1
+    assert (len(warnings) <= 1, none) == (True, [])
+
+
+@pytest.mark.parametrize(
+    ("tops", "obj", "waived", "listed"),
+    [
+        # spare and top are two designs: the path names the p of each, as before.
+        ((), "p/r", 2, "mid.p"),
+        ((), "y/p/r", 1, "leaf"),
+        (("top",), "p/r", 2, "mid.p"),
+        # top is around the configured mid, spare is not.
+        (("mid",), "p/r", 2, "top.p"),
+        (("mid",), "y/p/r", 1, "leaf"),
+    ],
+)
+def test_which_top_level(
+    tmp_path: Path, fixtures_dir: Path, tops: tuple[str, ...], obj: str, waived: int, listed: str
+) -> None:
+    line = f"set_false_path -from [get_cells {obj}_reg]"
+    spare = "module spare(input logic ca, cb, d);\n"
+    spare += "  leaf p (.ca(ca), .cb(cb), .d(d), .q());\nendmodule\n"
+    payload, warnings = _built(tmp_path, fixtures_dir, "both.sv", line, tops=tops, extra=spare)
+    assert warnings == []
+    assert sum(e["occurrence_count"] for e in payload["cdc_suppressed"]) == waived
+    assert sum(e["occurrence_count"] for e in payload["cdc_suspects"]) == 9 - waived
+    assert listed in _listed(payload)
+
+
+def test_alternatives_of_one_instance(tmp_path: Path, fixtures_dir: Path) -> None:
+    """Both readings of a ``p`` that an `` `ifdef `` declares twice are of the top
+    level, and no design has both."""
+    source = tmp_path / "src" / _DIR
+    source.mkdir(parents=True)
+    text = (fixtures_dir / _DIR / "both.sv").read_text()
+    head, top = text.split("module top")
+    p = "  leaf p (.ca(ca), .cb(cb), .d(d), .q());\n"
+    other = head[head.index("module leaf") : head.index("module blk")].replace("leaf", "other")
+    both = f"`ifdef FPGA\n{p}`else\n{p.replace('leaf', 'other')}`endif\n"
+    (source / "both.sv").write_text(f"{head}{other}module top{top.replace(p, both)}")
+    shutil.copy(fixtures_dir / _DIR / "clocks.sdc", source)
+    line = "set_false_path -from [get_cells p/r_reg]"
+    payload, warnings = _built(tmp_path / "out", tmp_path / "src", "both.sv", line)
+    assert (len(_waived(payload)), warnings) == (2, [])
+    assert "mid.p" in _listed(payload)
+
+
 def test_hierarchical_is_kept_per_option(tmp_path: Path, fixtures_dir: Path) -> None:
     """A pin of a black-box cell has no edge that says ``-hierarchical``: the SDC
     command does, for the option it is in."""
@@ -294,6 +447,42 @@ def test_clocks_and_case_analysis(tmp_path: Path, fixtures_dir: Path, line: str,
     assert (full.get("static_nets") == ["div.s"]) is ("case_analysis" in line)
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "create_clock -name k -period 9 [get_nets {}p/dv]",
+        "create_clock -name k -period 9 [get_pins {}p/dv_reg/Q]",
+        "create_clock -name k -period 9 [get_nets {}p_dv]",
+        "create_generated_clock -name k -divide_by 1 -source [get_nets {}p/ck] [get_nets {}p/dv]",
+        "create_generated_clock -name k -divide_by 1 -source [get_pins {}p/dv_reg/C]"
+        " [get_nets {}p/dv]",
+    ],
+)
+def test_a_clock_at_both_levels(tmp_path: Path, fixtures_dir: Path, line: str) -> None:
+    """The clock is defined on the copy of the top level, as the full path defines it
+    on the lower one: only the crossing of that copy is declared asynchronous."""
+    for prefix, copy in (("", "top.p"), ("y_" if "p_dv" in line else "y/", "mid.p")):
+        root = tmp_path / copy
+        payload, warnings = _built(
+            root, fixtures_dir, "both_clk.sv", line.replace("{}", prefix), _GROUPS
+        )
+        rows = [e for e in payload["cdc_suspects"] if e["signal_name"] == "a"]
+        assert [e["instances"] for e in rows if e.get("declared_async")] == [[copy]]
+        assert [e["instances"] for e in rows] == [["mid.p"], ["top.p"]]
+        assert warnings == []
+
+
+@pytest.mark.parametrize("obj", ["{}p/s", "{}p_s"])
+def test_a_tie_at_both_levels(tmp_path: Path, fixtures_dir: Path, obj: str) -> None:
+    for prefix, copy, crosses in (("", "top.p", "mid.p"), ("y", "mid.p", "top.p")):
+        path = obj.replace("{}", prefix and prefix + obj[3])
+        line = f"set_case_analysis 0 [get_nets {path}]"
+        payload, warnings = _built(tmp_path / copy, fixtures_dir, "both_clk.sv", line)
+        assert (payload["static_nets"], warnings) == ([f"{copy}.s"], [])
+        rows = [e["instances"] for e in payload["cdc_suspects"] if e["signal_name"] == "a"]
+        assert rows == [[crosses]]
+
+
 # -- databases from before ----------------------------------------------------------------------
 
 
@@ -303,6 +492,8 @@ def test_clocks_and_case_analysis(tmp_path: Path, fixtures_dir: Path, line: str,
         ("issue.sv", "set_false_path -through [get_nets p/r]", {}, []),
         ("issue.sv", "set_false_path -through [get_nets p_r]", {}, []),
         ("forms.sv", "set_false_path -through [get_pins u_bb/A]", {}, []),
+        ("both.sv", "set_false_path -through [get_nets p/r]", {}, ["top.p"]),
+        ("both.sv", "set_false_path -through [get_pins p/u_bb/A]", {}, ["top.p"]),
         (
             "forms.sv",
             "set_false_path -through [get_pins -hier u_bb/A]",
@@ -322,7 +513,7 @@ def test_update_does_not_keep_an_older_verdict(
 ) -> None:
     _write(tmp_path, fixtures_dir, design, line)
     with monkeypatch.context() as patched:
-        patched.setattr(clocks, "low_objects", lambda *_a: ({}, frozenset()))
+        patched.setattr(clocks, "low_objects", lambda *_a: clocks.LowObjects())
         run_build(tmp_path)
     with closing(sqlite3.connect(default_db_path(tmp_path))) as conn, conn:
         conn.execute("UPDATE meta SET value = 'slash-names' WHERE key = ?", (CDC_READING_META,))
