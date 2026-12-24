@@ -1505,7 +1505,8 @@ confidence. Pass 1 adds three optional attributes: `branch_only` on a SIGNAL tha
 `in_branches` on any other node of a block that is in one, and `blocks_unsure` on a
 design unit with generate blocks and a syntax error. A reference that a called subroutine makes may
 have `blocks`, and a CONNECTS reference `call_blocks` (name -> blocks): from where the
-link looks the name up. No edge has these. `holds` (#621) no longer mixes nets of one
+link looks the name up. No edge has these. The edges of a connection whose name means
+another net in each compile have `branches`, as those that branches connect (#639). `holds` (#621) no longer mixes nets of one
 name. No table, column or IR encoding changes; `update` rebuilds a database another
 version of the tool wrote (#526).
 
