@@ -166,6 +166,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`s++`, `s--` and a streaming target write their operand (#660); hidden crossings are
+  listed.** A register that only `s++;`, `++s;`, `s--;` or `{<<{s}} <= x;` writes had no driver,
+  so the crossings it launches were missing, with no warning. They are writes now, `++` and `--`
+  also reads: of a member (`s.a++`), an element (`v[k]++`), in a condition or on a right-hand side
+  (`q <= s++`), in a task or function, in `{<<8{a, b}} = x` and `assign {<<{s}} = x`. The
+  variable that a `for` loop starts and steps is still no register. More crossings and lint
+  findings can be listed. No schema or IR version change.
+
 - **A module whose clock or asynchronous reset depends on an `` `ifdef `` branch is
   analysed on each of them (#639); hidden crossings are listed.** With
   `` `ifdef X .c(ca), `else .c(cb), `endif ``, only the crossings on `cb` were listed,

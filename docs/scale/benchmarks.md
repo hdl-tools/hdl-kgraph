@@ -3995,6 +3995,10 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **`++`, `--` and streaming targets as writes (#660).** Base b9a748d. The SoC steps only loop
+  variables and has no streaming target: every node, edge, row and summary is the same, with no
+  defines and with `-D SYNTHESIS`.
+
   **A clock or reset that depends on an `` `ifdef `` (#639).** Base 9848e98 (with
   #629), the four runs of #520: no instance of the SoC has such a connection, and
   every node, edge, crossing and summary is the same, also on top of #641 (1a30b65). The

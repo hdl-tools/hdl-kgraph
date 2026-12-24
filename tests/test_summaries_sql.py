@@ -1323,6 +1323,8 @@ _FIXTURE_SETS = [
         "update_undeclared_net/like_a.sv",
         "update_undeclared_net/like_b.sv",
     ],
+    # #660: `s++`, `s--` and streaming targets are writes; loop variables are not.
+    ["increment_writes/writes.sv", "increment_writes/loops.sv"],
 ]
 
 

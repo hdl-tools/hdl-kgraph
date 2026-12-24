@@ -27,6 +27,7 @@ from hdl_kgraph import pipeline
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import bounded_link, builder
 from hdl_kgraph.incremental import ChangeSet
+from hdl_kgraph.parser import systemverilog
 from hdl_kgraph.parser.preprocessor import PreprocessedFile, Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.pipeline import (
@@ -13919,3 +13920,45 @@ def test_flattened_globs_are_matched_anew_by_each_link(tmp_path: Path) -> None:
     assert _summaries(tmp_path) != before
     top.write_text(rtl.replace("i < 2", "i < 4") + "// a comment\n")
     _assert_incremental_matches_full(tmp_path, "a comment edit")
+
+
+def test_an_increment_edited_in_and_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#660: ``s++`` is the only write of the register, so the edit decides
+    whether the crossing is listed. A database from before is built again."""
+    sub = (
+        "module count(input logic ck, output logic [3:0] s);\n"
+        "  always_ff @(posedge ck) s++;\n"
+        "endmodule\n"
+    )
+    top = (
+        "module top(input logic ca, input logic cb, output logic [3:0] y);\n"
+        "  logic [3:0] s;\n"
+        "  count u(.ck(ca), .s(s));\n"
+        "  always_ff @(posedge cb) y <= s;\n"
+        "endmodule\n"
+    )
+    count = tmp_path / "count.sv"
+    count.write_text(sub.replace("s++;", ";"))
+    (tmp_path / "top.sv").write_text(top)
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    for text, listed in (
+        (sub, ["ck -> cb"]),
+        (sub.replace("s++;", "for (int i = 0; i < 4; i++) ;"), []),
+        (sub.replace("s++;", "{<<{s}} <= 4'd3;"), ["ck -> cb"]),
+    ):
+        count.write_text(text)
+        _assert_incremental_matches_full(tmp_path, text)
+        assert _listed_pairs(tmp_path) == listed
+    count.write_text(sub)
+    with monkeypatch.context() as old:
+        old.setattr(
+            systemverilog,
+            "_ASSIGNMENT_TYPES",
+            frozenset({"nonblocking_assignment", "operator_assignment", "net_assignment"}),
+        )
+        run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
+    assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
+    assert _listed_pairs(tmp_path) == ["ck -> cb"]
