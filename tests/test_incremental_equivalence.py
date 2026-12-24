@@ -11839,6 +11839,97 @@ _UH_CASES = {
         1,
         0,
     ),
+    # #535: a new file is found before the one in use, and the include names it
+    # by a macro, which the include-aware order of files (#443) cannot read.
+    "macro-name-found-earlier": _Uh(
+        {"rtl/top.sv": "top_hdr.sv", "inc/body.svh": "sync.inc"},
+        {"rtl/body.svh": "flop.inc"},
+        ChangeSet(added=["rtl/body.svh"]),
+        {
+            "rtl/body.svh": "added",
+            "rtl/top.sv": "include 'body.svh' now reads rtl/body.svh",
+        },
+        0,
+        1,
+    ),
+    "macro-name-of-an-earlier-file": _Uh(
+        {
+            "rtl/a.sv": "define_hdr.sv",
+            "rtl/top.sv": "top_hdr_elsewhere.sv",
+            "inc/body.svh": "sync.inc",
+        },
+        {"rtl/body.svh": "flop.inc"},
+        ChangeSet(added=["rtl/body.svh"]),
+        {
+            "rtl/body.svh": "added",
+            "rtl/top.sv": "include 'body.svh' now reads rtl/body.svh",
+        },
+        0,
+        1,
+    ),
+    "macro-name-in-a-header": _Uh(
+        {
+            "rtl/top.sv": "top_hdr_outer.sv",
+            "outer/outer_hdr.svh": "outer_hdr.svh",
+            "vendor/body.svh": "sync.inc",
+        },
+        {"outer/body.svh": "flop.inc"},
+        ChangeSet(added=["outer/body.svh"]),
+        {
+            "outer/body.svh": "added",
+            "rtl/top.sv": "include 'body.svh' now reads outer/body.svh",
+            "vendor/body.svh": "no longer included",
+        },
+        0,
+        1,
+    ),
+    "macro-name-first-removed": _Uh(
+        {"rtl/top.sv": "top_hdr.sv", "rtl/body.svh": "flop.inc", "inc/body.svh": "sync.inc"},
+        {"rtl/body.svh": None},
+        ChangeSet(removed=["rtl/body.svh"]),
+        {"rtl/top.sv": "includes rtl/body.svh"},
+        1,
+        0,
+    ),
+    "macro-name-created": _Uh(
+        {"rtl/top.sv": "top_hdr.sv"},
+        {"rtl/body.svh": "flop.inc"},
+        ChangeSet(added=["rtl/body.svh"]),
+        {
+            "rtl/body.svh": "added",
+            "rtl/top.sv": "include 'body.svh' now resolvable",
+        },
+        0,
+        1,
+    ),
+    "macro-name-unrelated-added": _Uh(
+        {"rtl/top.sv": "top_hdr.sv", "inc/body.svh": "sync.inc"},
+        {"rtl/other.svh": "other.svh"},
+        ChangeSet(added=["rtl/other.svh"]),
+        {"rtl/other.svh": "added"},
+        0,
+        0,
+    ),
+    "macro-name-added-later-in-the-search": _Uh(
+        {"rtl/top.sv": "top_hdr.sv", "rtl/body.svh": "sync.inc"},
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(added=["inc/body.svh"]),
+        {"inc/body.svh": "added"},
+        0,
+        0,
+    ),
+    "literal-found-earlier": _Uh(  # the control
+        {"rtl/top.sv": "top_svh.sv", "inc/body.svh": "sync.inc"},
+        {"rtl/body.svh": "flop.inc"},
+        ChangeSet(added=["rtl/body.svh"]),
+        {
+            "inc/body.svh": "include order changed",
+            "rtl/body.svh": "added",
+            "rtl/top.sv": "includes inc/body.svh",
+        },
+        0,
+        1,
+    ),
 }
 
 

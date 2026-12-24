@@ -159,7 +159,8 @@ the major version, and schema changes ship with a migration.
   a synchronizer that is gone. Every file now records what its includes
   resolved to and the hash of what was read, and `update` and `detect-changes`
   check both. That also covers a missing header that is created, one that is
-  removed, and one that now comes first in the search. `detect-changes` lists
+  removed, and one that now comes first in the search, also when the include
+  names it by a macro (`` `include `HDR ``, #535). `detect-changes` lists
   the header, `watch` reacts to it. An older database has the files with an
   include parsed again once (`included files not recorded`). Also fixed: with a
   macro named `fallback` in an `` `ifdef `` every `update` failed with
