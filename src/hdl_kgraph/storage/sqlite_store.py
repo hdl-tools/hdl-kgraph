@@ -97,6 +97,19 @@ SCHEMA_VERSION = "11"
 SUMMARY_INPUTS_META = "summary_inputs"
 _REFRESHING = "refreshing:"
 
+#: Set while an ``update`` writes the database, cleared once every step after
+#: the delta write succeeded (#446): a database still carrying it is not
+#: claimed up to date, and the next ``update`` rebuilds it.
+UPDATE_PENDING_META = "update_pending"
+
+#: What every reader says of a database for which :func:`update_unfinished`
+#: holds (#524). Another process may be writing it right now, so the text does
+#: not claim that the update failed.
+UNFINISHED_UPDATE_WARNING = (
+    "an update of this database did not finish or is still running, so this answer may be "
+    "out of date; if no update is running, run `hdl-kgraph update`"
+)
+
 #: Graph attribute of a graph that holds only part of the design (the delta of
 #: ``graph.bounded_link``). Such a graph can only be applied to the database it
 #: was linked against: :meth:`SqliteStore.save` refuses it (#494).
@@ -810,6 +823,10 @@ class SqliteStore:
         """Load the meta key/values (checking the schema version)."""
         with self._connect() as conn:
             return self._check_version(conn)
+
+    def unfinished_update_warning(self) -> str | None:
+        """:data:`UNFINISHED_UPDATE_WARNING` if it applies (#524)."""
+        return UNFINISHED_UPDATE_WARNING if update_unfinished(self.load_meta()) else None
 
     def load_file_hashes(self) -> dict[str, str]:
         """path -> content_hash for every stored file record."""
@@ -1973,6 +1990,12 @@ def _put_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
 def summary_refresh_unfinished(meta: Mapping[str, str]) -> bool:
     """Whether *meta* says a summary refresh began and did not finish (#454)."""
     return meta.get(SUMMARY_INPUTS_META, "").startswith(_REFRESHING)
+
+
+def update_unfinished(meta: Mapping[str, str]) -> bool:
+    """Whether *meta* is of a database that an ``update`` is writing, or was cut
+    off writing: its graph and its summaries may be of two designs (#446, #454)."""
+    return UPDATE_PENDING_META in meta or summary_refresh_unfinished(meta)
 
 
 def _derived_current(conn: sqlite3.Connection, summary_inputs: str | None) -> bool:

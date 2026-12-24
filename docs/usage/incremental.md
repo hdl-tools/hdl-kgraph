@@ -75,7 +75,9 @@ records what every `` `include `` in it and in its headers resolved to, and the
 content hash of each header it read. `update` looks each include up again and
 compares the hashes, so it also sees a header that was missing and now exists,
 one that is gone, and one that now stands before another in the search order
-(`` include 'body.svh' now reads first/body.svh ``). In a database written
+(`` include 'body.svh' now reads first/body.svh ``). That holds as well for a
+header a filelist names before it exists (#534), and for an `` `include `` that
+names its file by a macro (`` `include `HDR ``, #535). In a database written
 before that, the files with an `` `include `` are re-parsed once, reported as
 `included files not recorded`.
 
@@ -83,6 +85,20 @@ before that, the files with an `` `include `` are re-parsed once, reported as
 marks the database (meta `update_pending`) until the summaries refreshed
 after it are written too: if a step after the write fails, the next `update`
 rebuilds instead of reporting the database up to date.
+
+Until then the graph is the new one and the summaries (clocks, CDC, RDC, ...) are
+the old ones, so `query cdc` can miss a crossing that the last edit made. Every
+command that reads such a database says so on stderr (#524); its exit code and
+its output stay as they are:
+
+```text
+warning: an update of this database did not finish or is still running, so this answer may be out of date; if no update is running, run `hdl-kgraph update`
+```
+
+Where the answer is a JSON object (`--json`, `tools`, the MCP server) the text is
+also its last key, `database_warning`. A `--json` answer that is a list, as of
+`query cdc`, has no place for it: read stderr. An `update` that stops before it
+writes, on a parse for example, leaves the last good database without a warning.
 
 ### When the summaries are kept (#454)
 
@@ -97,8 +113,8 @@ changed. It keeps them only when all of these hold:
   space change no row; an edit that moves a line does.
 - **The settings are the same:** `[build].top`, and `[cdc]` `static`,
   `same_clock` and `async_groups`, in the same order.
-- **The tool is the same**, by version and by its installed sources, so a
-  checkout that was pulled does not keep an older version's summaries.
+- **The tool is the same**: after an upgrade `update` rebuilds everything
+  ([below](#after-the-tool-changed-526)).
 - **The stored summaries are complete and current.** The transaction that
   changes a row also withdraws the mark that says so (meta `summary_inputs`);
   the end of the recompute puts it back. A schema migration withdraws it too.
@@ -106,6 +122,38 @@ changed. It keeps them only when all of these hold:
   next `update` rebuilds.
 
 `update --full` always recomputes everything.
+
+### After the tool changed (#526)
+
+Another version of the tool can read the same sources differently: a fix can
+list a crossing the old version missed. So the database records which tool wrote
+it, by version and by a digest of the installed sources, and the first `update`
+by another one is a full rebuild, also when no file changed. It says why:
+
+```text
+full rebuild: the tool changed (2.6.0 -> 2.7.0)
+```
+
+The next `update` is incremental again. A database that does not record the
+tool, which is every one from before this change, is rebuilt once too.
+
+- In a **checkout of hdl-kgraph** the sources change with every pull and every
+  edit of a `.py` file. The next `update` then rebuilds (`the installed sources
+  of the tool changed (2.6.0)`), which takes as long as a `build`: about 30 s on
+  a 435-file SoC. To work with a changing checkout and a large design, install
+  the tool apart from it.
+- **`watch`** does this when it starts. A running `watch` keeps the code it
+  started with, so restart it after an upgrade: otherwise it and the new version
+  rebuild the database in turns.
+- **`detect-changes`** lists files, so its list and its exit code do not change.
+  It adds a note on stderr (``note: the tool changed (2.6.0 -> 2.7.0); the next
+  `update` rebuilds the database``), and with `--json` the key `tool_changed`.
+- **Queries** do not look at it: they show an older version's result until the
+  next `update`.
+
+This covers every case on this page where a database "from before" a fix is
+re-parsed, recomputed or rebuilt once: such a database is now rebuilt because the
+tool changed, and gives that reason instead of the one named there.
 
 ### Where SQLite cannot enable WAL (#494)
 
@@ -150,7 +198,8 @@ computes.
 
 A change to the effective build inputs (defines, incdirs, filelists,
 library map) falls back to a full rebuild automatically, as does a database
-written by an older schema version — there is no in-place migration,
+written by an older schema version or by [another version of the
+tool](#after-the-tool-changed-526) — there is no in-place migration,
 because rebuild *is* the migration.
 So does, once, a database from before every port kept its type, if it has a
 SystemVerilog/Verilog port without one: non-ANSI ports (#450), and ANSI ports
@@ -183,8 +232,11 @@ So it does for one from before a crossing needed every launching register waived
 `set_false_path` names anything but clocks.
 So it does for one from before a path that fits instances of two modules named
 nothing (#521), under the same condition or if a clock is defined on a path.
-So it does for one from before a pin that a path only passes was said (#518), if
-some `set_false_path` names a port with `get_pins`.
+So it does for one from before a pin that a path only passes was said (#518), or
+before a `-to` inout pin read as an input one (#522), if some `set_false_path`
+names a port with `get_pins`.
+So it does for one from before a half false path through a net was judged past
+logic (#523), if some `set_false_path` names anything but clocks.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save
@@ -312,14 +364,16 @@ you edited:
 - **Pins a path only passes (#518).** Whether the path past a `-to` / `-from`
   pin ends in a flop of the instance is read from the current HDL: adding a
   flop inside `u` removes the `sdc_pin_feed_through` entry and the warning on
-  the next `update`, and removing it brings them back.
+  the next `update`, and removing it brings them back. So do the pin's
+  direction (`input` to `inout`) and whether the path ends in a reset (#522).
 - **The half false path warning is said after linking (#307).** A
   `set_false_path` with only `-setup` / `-hold`, `-rise` / `-fall` or a
   one-edge object is checked against the false paths of every SDC file of
   the build, by any name of the same net. Removing the matching half in
   `b.sdc`, or naming it by another name, adds or clears the
   `sdc_half_false_path` entry and the build warning for a command in
-  `a.sdc`, which was not edited.
+  `a.sdc`, which was not edited. An HDL edit that adds or removes a crossing
+  past logic does so for a `-through` half (#523).
 - **Undecided joint false paths (#314).** Whether `-from` / `-through` /
   `-to` options can be matched together depends on the RTL: a crossing
   stays listed with a `sdc_undecided_false_path` entry while the `-to` (or
@@ -365,7 +419,8 @@ that VCS's default ref. Perforce support reports the *local* workspace changes
 Exit codes follow the `git diff --exit-code` convention so scripts can tell
 the cases apart: **0** nothing changed, **1** changes detected, **2** error
 (missing database, bad config, VCS unavailable, ...). `--json` emits the change
-set as structured data.
+set as structured data. After an upgrade of the tool a
+[note](#after-the-tool-changed-526) says that the next `update` rebuilds.
 
 Without a VCS option the list has every included file, too, whatever its suffix
 and also if no filelist names it (#543). The VCS options list files with an HDL,

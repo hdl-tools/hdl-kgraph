@@ -134,13 +134,14 @@ from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
 from hdl_kgraph.storage.sqlite_store import (
     NOT_WAL_REASON,
+    UPDATE_PENDING_META,
     DanglingEdgeError,
     FileMeta,
     PartialGraphError,
     SchemaVersionError,
     SqliteStore,
     StoredUnit,
-    summary_refresh_unfinished,
+    update_unfinished,
 )
 
 DB_DIRNAME = ".hdl-kgraph"
@@ -317,10 +318,11 @@ def _discover(
 #: ``meta`` key: the discovered files moved after their includers (#443), as
 #: a JSON list in compile order. Absent from databases built before #443.
 INCLUDE_ORDER_META = "include_order"
-#: Set while an ``update`` writes the database, cleared once every step after
-#: the delta write succeeded (#446): a database still carrying it is not
-#: claimed up to date, and the next ``update`` rebuilds it.
-UPDATE_PENDING_META = "update_pending"
+#: ``meta`` key: the :func:`_tool_fingerprint` of the tool that wrote the database
+#: (#526), beside its ``tool_version``. Another tool may read the same sources
+#: differently, so ``update`` rebuilds a database with another value, or with none
+#: (from before the key), once.
+TOOL_META = "tool_fingerprint"
 
 #: ``meta`` key: how the stored parse results read the declarations of ports and
 #: signals. Absent from databases built before a port and its body redeclaration
@@ -394,10 +396,13 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: ``module-paths`` an SDC path that fits instances of two modules named both (#521);
 #: before ``elements`` no stored process said which one element of a net it reads
 #: (#548); before ``fed-through-pins`` a ``-to`` / ``-from`` pin that a path only
-#: passes had no note (#518). ``update`` rebuilds a database from before ``elements``
-#: once, if a process reads a net of several bits. For the others the graph is right
-#: as it is, so it recomputes the summaries once, if the database holds what they
-#: read otherwise
+#: passes had no note (#518); before ``inout-pins`` a ``-to`` inout pin waived no
+#: crossing past logic, and one before a reset had no note (#522); before
+#: ``half-notes`` a half false path ``-through`` a net was noted when only crossings
+#: past logic completed it (#523).
+#: ``update`` rebuilds a database from before ``elements`` once, if a process reads
+#: a net of several bits. For the others the graph is right as it is, so it
+#: recomputes the summaries once, if the database holds what they read otherwise
 #: (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
 CDC_READINGS = (
@@ -408,6 +413,8 @@ CDC_READINGS = (
     "module-paths",
     "elements",
     "fed-through-pins",
+    "inout-pins",
+    "half-notes",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -439,6 +446,10 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "SDC paths that fit two modules naming nothing"
     if "fed-through-pins" in later and store.has_false_path_pins():
         return "the note for false paths on a pin that a path only passes"
+    if "inout-pins" in later and store.has_false_path_pins():
+        return "false paths on an inout pin, or on a pin before a reset"
+    if "half-notes" in later and store.has_false_path_objects():
+        return "the note for half false paths through a net"
     return ""
 
 
@@ -567,6 +578,21 @@ def _tool_fingerprint() -> str:
         digest.update(path.relative_to(package).as_posix().encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def tool_change(meta: Mapping[str, str]) -> str | None:
+    """How the tool that wrote a database with *meta* differs from this one, or
+    None if it is the same, by version and by its installed sources (#526)."""
+    wrote = meta.get("tool_version")
+    # The version too: one from before the key writes its version and leaves the
+    # key of the tool before it.
+    if wrote == __version__ and meta.get(TOOL_META) == _tool_fingerprint():
+        return None
+    if wrote != __version__:
+        return f"the tool changed ({wrote or 'unknown version'} -> {__version__})"
+    if TOOL_META not in meta:
+        return f"the database does not record which sources of {__version__} built it"
+    return f"the installed sources of the tool changed ({__version__})"
 
 
 def summary_inputs(options: BuildOptions) -> str:
@@ -1363,6 +1389,9 @@ def _execute(
     root = root.resolve()
     base = root.parent if root.is_file() else root
     db_path = db_path if db_path is not None else default_db_path(base)
+    # Read now and kept for the process: sources installed while this runs are not
+    # the ones that run (#526).
+    tool = _tool_fingerprint()
     report = BuildReport(root=root, db_path=db_path)
     report.warnings.extend(options.warnings)
     max_kb = (
@@ -1932,6 +1961,8 @@ def _execute(
             summaries=summaries,
             summary_inputs=inputs_key,
         )
+    # What wrote it, so an `update` by another tool rebuilds it (#526).
+    store.set_meta(TOOL_META, tool)
     # The configured tops, so a clock summary recomputed from this database
     # alone (a reader whose stored summary is missing) prefers them as the
     # build did (#197).
@@ -2103,8 +2134,8 @@ def run_update(
     Re-parses changed/added files plus their include/macro dependents
     (removed files seed the closure too), re-links everything from stored
     pass-1 IRs, and rewrites the database. Falls back to a full rebuild when
-    the database is missing/incompatible or the effective build inputs
-    changed.
+    the database is missing/incompatible, or the effective build inputs or the
+    tool changed.
     """
     started = time.perf_counter()
     options = options if options is not None else BuildOptions()
@@ -2139,9 +2170,9 @@ def run_update(
         return full_rebuild(str(exc))
     if meta.get("root") != str(base):
         return full_rebuild(f"build root changed (was {meta.get('root')})")
-    # The second also says that a `[cdc]`-only recompute was cut off, or that two
+    # This also says that a `[cdc]`-only recompute was cut off, or that two
     # updates overlapped and the derived data may be a mix of both (#454).
-    if UPDATE_PENDING_META in meta or summary_refresh_unfinished(meta):
+    if update_unfinished(meta):
         return full_rebuild("the previous update did not finish")
     if meta.get("options_hash", "").startswith("merged:"):
         # A merged database has no single set of build inputs to diff against;
@@ -2149,6 +2180,11 @@ def run_update(
         return full_rebuild(
             "database was produced by `merge` and does not support incremental update"
         )
+    # Before anything can call the database up to date: what it holds is what the
+    # other tool read, whether a file changed or not (#526).
+    changed_tool = tool_change(meta)
+    if changed_tool is not None:
+        return full_rebuild(changed_tool)
 
     inputs = _resolve_inputs(options, base)
     if meta.get("options_hash") != options_hash(base, options, inputs):
@@ -2513,7 +2549,8 @@ def _changed_includes(
                     removed.add(target)
                 if found is not None and found not in read and found not in current:
                     added.add(found)
-    changes.changed = sorted(changed)
+    # A filelist can name a header that is gone: it is removed, not changed too.
+    changes.changed = sorted(changed - removed)
     changes.added = sorted(added)
     changes.removed = sorted(removed)
     return stale
