@@ -127,17 +127,58 @@ def test_the_nets_beside_a_cell_still_get_the_clock(tmp_path: Path, fixtures_dir
 @pytest.mark.parametrize("ratio", ["-divide_by 1", "-divide_by 2"])
 @pytest.mark.parametrize(
     ("cell", "hint"),
-    [("p1/div_reg", "cell: name the register's output pin 'p1/div_reg/Q'"), ("p1", "cell")],
+    [
+        (
+            "p1/div_reg",
+            "cell: name the register's clock pin 'p1/div_reg/C' for the clock it divides, or its"
+            " output pin 'p1/div_reg/Q' for a clock it drives",
+        ),
+        ("p1", "cell"),
+        (
+            "p1/gdiv_reg",
+            "cell; cleaf.gg.gdiv is declared in a generate block, which a name without the block"
+            " does not reach: write p1/gg.gdiv_reg/C",
+        ),
+    ],
 )
 def test_a_cell_as_the_source_is_reported(
     tmp_path: Path, fixtures_dir: Path, ratio: str, cell: str, hint: str
 ) -> None:
     command = f"create_generated_clock -name z -source [get_cells {cell}] {ratio} "
     payload, warnings = _build(tmp_path, fixtures_dir, f"{command}[get_pins p1/div_reg/Q]")
-    assert payload["unmatched_names"] == [_entry(cell, source="sdc_clock_source")]
+    (row,) = payload["unmatched_names"]
+    if "gdiv" in cell:
+        assert (row.pop("in_block"), row.pop("in_block_names")) == (
+            ["cleaf.gg.gdiv"],
+            ["p1/gg.gdiv_reg/C"],
+        )
+    assert row == _entry(cell, source="sdc_clock_source")
     assert warnings == [
         f"SDC generated clock 'z' -source object '{cell}' (c.sdc:3) matches no net; {_FROM}{hint}"
     ]
+
+
+@pytest.mark.parametrize("pin", ["p1/div_reg/C", "p1/gg.gdiv_reg/C"])
+def test_the_clock_pin_that_the_warning_names_is_a_source(
+    tmp_path: Path, fixtures_dir: Path, pin: str
+) -> None:
+    """``z`` is then generated from ``a`` (#533). From its own output it has no master."""
+    out = "[get_pins p1/div_reg/Q]"
+    command = f"create_generated_clock -name z -divide_by 2 {out} -source "
+
+    def waived(at: str, source: str) -> list[tuple[str, list[str]]]:
+        root = tmp_path / at
+        _design(root, fixtures_dir, "")
+        groups = "-group [get_clocks -include_generated_clocks a] -group b"
+        (root / "c.sdc").write_text(
+            f"{_CLOCKS}{command}{source}\nset_clock_groups -asynchronous {groups}\n"
+        )
+        assert not [w for w in run_build(root).warnings if "matches no" in w]
+        return _waived(_payload(root))
+
+    assert waived("a", f"[get_pins {pin}]") == [("a_q", ["ctop.p1"])]
+    assert waived("b", "[get_ports ca]") == [("a_q", ["ctop.p1"])]
+    assert waived("c", out) == []
 
 
 def test_a_clock_in_place_of_a_net_is_reported(tmp_path: Path, fixtures_dir: Path) -> None:

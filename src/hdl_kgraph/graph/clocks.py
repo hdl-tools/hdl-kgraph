@@ -3754,9 +3754,13 @@ def register_object_hint(source: str, pattern: str) -> str:
     # maybe a -source
     generated = source in ("sdc_same_clock", "sdc_generated_clock", "sdc_clock_source")
     if not pin:
-        what = "set_case_analysis takes"
-        if clock or generated:
-            what = "a clock is defined on" if clock else "a generated clock names"
+        what = "a clock is defined on" if clock else "set_case_analysis takes"
+        if generated:  # a -source; the register's output is often the clock itself (#533)
+            return (
+                f"; a generated clock names pins and ports, not a cell: name the register's clock"
+                f" pin {f'{cell}/C'!r} for the clock it divides, or its output pin {out!r} for a"
+                f" clock it drives"
+            )
         return f"; {what} pins and ports, not a cell: name the register's output pin {out!r}"
     if register_pin_name(pin) == "QN":
         return (
@@ -10658,6 +10662,8 @@ def note_block_nets(rows: list[dict[str, Any]], nets: Callable[[], BlockNets]) -
         known = known or nets()
         name = f"{row['name']}/Q" if cell else str(row["name"])  # #411
         where, names = known.named(name, not (guard or config))
+        if cell and row["source"] == "sdc_clock_source":  # the clock it divides (#533)
+            names = [f"{name.removesuffix('/Q')}/C" for name in names]
         if guard:  # a condition on a glob, so on ``[*]``, is not read
             names = [name for name in names if "*" not in name]
         if found := _in_block_keys((where, names)):
