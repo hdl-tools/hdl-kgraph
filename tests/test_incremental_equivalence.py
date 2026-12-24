@@ -7187,6 +7187,38 @@ def test_incremental_matches_full_top_level_cells(tmp_path: Path, fixtures_dir: 
         assert sorted(e["driver_id"].rsplit(":", 1)[-1].split(".")[0] for e in rows) == waived
 
 
+# -- #582: a register, pin or net name without a path ------------------------
+
+
+def test_incremental_matches_full_top_level_names(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#582: update == build as the top level gets a ``sel``, a ``div`` and an
+    ``a_q`` and loses them, and as the SDC says ``-hierarchical``."""
+    src = fixtures_dir / "sdc_top_level_names"
+    blocks, own = (src / "base.sv").read_text().split("module top", 1)
+    none = (src / "no_top.sv").read_text().split("module top", 1)[1]
+    (tmp_path / "blocks.sv").write_text(blocks)
+    (tmp_path / "top.sv").write_text("module top" + none)
+    shutil.copy(src / "plain.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    every = (src / "every.sdc").read_text()
+    for name, text, tied in (
+        ("top.sv", "module top" + own, ["top.sel"]),
+        ("c.sdc", every, ["m1.sel", "m2.sel", "top.sel"]),
+        ("top.sv", "module top" + none, ["m1.sel", "m2.sel"]),
+        ("c.sdc", (src / "pins.sdc").read_text(), []),
+        ("top.sv", "module top" + own, ["top.sel"]),
+    ):
+        (tmp_path / name).write_text(text)
+        _update(tmp_path)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        payload = json.loads(incremental[1] or "{}")
+        assert payload.get("static_nets", []) == tied
+        waived = [e["signal_id"].rsplit(":", 1)[-1] for e in payload.get("cdc_suppressed", [])]
+        assert waived == [net.replace(".sel", ".a_q") for net in tied]
+
+
 # -- #518: a false path to a pin that a path only passes ---------------------
 
 

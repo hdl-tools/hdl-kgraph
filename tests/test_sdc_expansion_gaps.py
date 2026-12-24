@@ -138,7 +138,7 @@ def test_case_analysis_on_one_instance_ties_its_copy_only(
 def test_case_analysis_on_every_instance_needs_no_expansion(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
-    """A glob naming every instance, or a bare name, ties the single copy."""
+    """A glob naming every instance, or a -hierarchical name, ties the single copy."""
     for sdc in ("case_all.sdc", "case_bare.sdc"):
         payload = _build(tmp_path / sdc, fixtures_dir, "case_mux.sv", sdc)
         assert _contexts(payload) == []

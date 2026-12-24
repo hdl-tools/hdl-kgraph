@@ -4586,10 +4586,12 @@ def object_key(tc_id: str, attrs: Mapping[str, Any]) -> ObjectKey:
 
 
 class LowObject(NamedTuple):
-    """What a :data:`ObjectKey` object that shares its name with instances
+    """What an :data:`ObjectKey` object that shares its name with instances
     (#521) or nets (#582) it does not name (:func:`low_objects`) is said with
-    when it names none at all."""
+    when it waives, ties or clocks nothing."""
 
+    #: Whether it names some other object, at the top level.
+    kept: bool
     #: The paths that name the others, sorted.
     below: tuple[str, ...] = ()
     #: Or else the configured tops, one inside the other, that each have one.
@@ -4656,13 +4658,13 @@ def low_objects(
             continue
         dropped_edges.update(ref for target in dropped for ref in refs[(key, target)])
         if clash:
-            out[key] = LowObject(tops=tuple(sorted({name_of(unit) for unit in high})))
-        elif len(dropped) < len(insts) or key in every:
-            out[key] = LowObject()
+            tops_of = tuple(sorted({name_of(unit) for unit in high}))
+            out[key] = LowObject(kept=False, tops=tops_of)
         else:
-            held_in = sorted(set(units.values()))
+            held_in = sorted({units[target] for target in dropped})
             below = {p for unit in held_in for p in _paths_down_to(unit, h, found, is_top)}
             out[key] = LowObject(
+                len(dropped) < len(insts) or key in every,
                 tuple(sorted(f"{path}/{key[3]}" for path in below)),
                 units=() if key[2] == "cells" else tuple(sorted(set(map(name_of, held_in)))),
             )
@@ -8575,17 +8577,21 @@ def note_low_objects(
     may be meant for. *place* gives the ``(name, file, line)`` of an SDC node,
     *names* as for :func:`note_array_steps`. Shared by both builders."""
     low: dict[tuple[str, str, int], tuple[set[str], set[str], set[str]]] = {}
-    for (src, _role, _query, pattern), found in inactive.low_objects.items():
+    for (src, role, _query, pattern), found in inactive.low_objects.items():
         if found.below or found.tops:
             _name, file, line = place(src)
-            held = low.setdefault((pattern, file, line), (set(), set(), set()))
-            for into, values in zip(held, (found.below, found.tops, found.units), strict=True):
-                into.update(values)
+            keys = [(pattern, file, line)]
+            if role in ("clock_source", "master_source"):
+                keys.append((pattern, "", 0))  # the entry of a group has no place (#250)
+            for key in keys:
+                held = low.setdefault(key, (set(), set(), set()))
+                for into, values in zip(held, (found.below, found.tops, found.units), strict=True):
+                    into.update(values)
     known: IndexedNames | None = None
     for row in rows if low else ():
         if row["source"] not in _LOW_SOURCES or "query" in row:
             continue
-        found_here = low.get((row["name"], row["file"], row["line"]))
+        found_here = low.get((row["name"], row.get("file", ""), row.get("line", 0)))
         if found_here is None:
             continue
         below, tops, units = found_here
@@ -8606,7 +8612,7 @@ def note_low_objects(
 
 
 #: The ``unmatched_names`` sources :func:`note_low_objects` reads.
-_LOW_SOURCES = frozenset({"set_false_path", "set_case_analysis", "sdc_clock"})
+_LOW_SOURCES = frozenset({"set_false_path", "set_case_analysis", "sdc_clock", "sdc_same_clock"})
 
 
 def low_clock_misses(
@@ -8616,7 +8622,7 @@ def low_clock_misses(
     something below it has the name (:func:`low_objects`, #582)."""
     out: set[ClockDecl] = set()
     for (src, role, _query, pattern), found in inactive.low_objects.items():
-        if role == "clock_source" and (found.below or found.tops):
+        if role == "clock_source" and not found.kept:
             name, file, line = place(src)
             out.add((name, pattern, file, line))
     return out

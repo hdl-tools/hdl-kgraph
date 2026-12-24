@@ -763,6 +763,16 @@ _FIXTURE_SETS = [
     ["sdc_top_level_cells/deep.sv", "sdc_top_level_cells/plain.sdc"],
     ["sdc_top_level_cells/deep.sv", "sdc_top_level_cells/every.sdc"],
     ["sdc_ambiguous_modules/base.vhd", "sdc_top_level_cells/plain.sdc"],
+    # #582: a register, pin and net name without a path, of a false path, a
+    # clock and a case analysis: at the top level too, only further down,
+    # -hierarchical, globs, VHDL.
+    ["sdc_top_level_names/base.sv", "sdc_top_level_names/plain.sdc"],
+    ["sdc_top_level_names/base.sv", "sdc_top_level_names/every.sdc"],
+    ["sdc_top_level_names/base.sv", "sdc_top_level_names/globs.sdc"],
+    ["sdc_top_level_names/no_top.sv", "sdc_top_level_names/plain.sdc"],
+    ["sdc_top_level_names/no_top.sv", "sdc_top_level_names/pins.sdc"],
+    ["sdc_top_level_names/no_top.sv", "sdc_top_level_names/every.sdc"],
+    ["sdc_top_level_names/base.vhd", "sdc_top_level_names/pins.sdc"],
     # #518: a -to input and a -from output pin that the path only passes, past
     # an inverter, a copy, beside flops of its own; into a reset; many nets.
     ["sdc_pin_feed_through/base.sv", "sdc_pin_feed_through/to.sdc"],

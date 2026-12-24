@@ -1304,3 +1304,13 @@ older database lacks it, so `cdc_reading` gets the value `top-level-cells`: an
 have a `set_false_path` and an option starting with `-h` other than `-hold`, and
 otherwise computes the summaries again under the condition of #517.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+#582 reads a register, pin or net name without a path the same way, for false
+paths, clocks and `set_case_analysis`. The references of all three carry
+`hierarchical: true` for `-hierarchical` (still present only then), so
+`cdc_reading` gets the value `top-level-names`: an `update` of a database with an
+older one parses the SDC files again, once, that have a clock, a
+`set_false_path` or a `set_case_analysis` and an option starting with `-h` other
+than `-hold`. Otherwise it computes the summaries again if some object of these,
+other than a `get_ports` one, names a net without an instance chain.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

@@ -392,7 +392,9 @@ def test_names_a_real_object_keeps(
     edges: list[_Edge],
     waived: list[str] | None,
 ) -> None:
-    line = f"set_false_path -through [get_nets {{{name}}}]"
+    # A name without a path is one of the top level only since #582.
+    every = "-hierarchical " if set(name).isdisjoint("/:") else ""
+    line = f"set_false_path -through [get_nets {every}{{{name}}}]"
     payload, warnings, found = _built(tmp_path, fixtures_dir, "taken.sv", line)
     assert found == edges
     assert _waived(payload) == (

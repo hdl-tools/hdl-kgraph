@@ -196,8 +196,10 @@ def test_the_hierarchy_separator_applies(tmp_path: Path, fixtures_dir: Path, obj
             "div",
             "cg2",
             _BOTH,
-            {"declared_in": ["gleaf"]},
-            "; name one by its instance path",
+            {"declared_in": ["gleaf"], "below": ["g.u/div", "u/div"]},
+            "; without a path or -hierarchical it names the top level only, and that name is in"
+            " 1 module (gleaf) further down: use -hierarchical, or a path (g.u/div, u/div), or"
+            " set [build].top to the unit the file is for",
         ),
         (
             "nested.sv",

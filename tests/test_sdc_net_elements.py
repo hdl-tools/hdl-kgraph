@@ -296,8 +296,8 @@ def test_case_analysis_unmatched_entry(tmp_path: Path, fixtures_dir: Path) -> No
         # Past the element cap: the clock names no net (before: every
         # element's).
         ("{ub:3:div}", [], ["bdleaf", "dleaf"]),
-        # Unchanged: a bare name, every element.
-        ("div", ["bdleaf", "dleaf"], []),
+        # A bare name with -hierarchical (#582): every element, as before.
+        ("-hierarchical div", ["bdleaf", "dleaf"], []),
     ],
     ids=["array-element", "past-cap", "bare"],
 )

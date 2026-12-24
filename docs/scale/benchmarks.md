@@ -3829,6 +3829,13 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **So is a register, pin or net name without a path (#582).** Base and fix
+  give the same four clock payloads, byte for byte (no SDC and the sky130 SDC, no
+  defines and `-D SYNTHESIS`): the objects of the SoC's SDC are `get_ports` ones,
+  or come from `get_nets -filter` and `-of_objects` queries in a procedure, which
+  are not read. Build time is the same within the noise (CPU, 10.7 · 11.4 · 9.5 ·
+  10.1 s after).
+
   **A `get_cells` name without a path is one of the top level (#521).** Base and
   fix give the same four clock payloads, byte for byte: the SoC's SDC names no
   instance. Build time is the same within the noise.

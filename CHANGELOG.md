@@ -11,6 +11,28 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A register, pin or net named without a path is one of the top level only
+  (#582). Waivers, clocks and ties can stop working.** `[get_cells a_q_reg]`,
+  `[get_pins a_q_reg/Q]`, `[get_nets a_q]` and globs (`{*_q_reg}`) stood for the
+  `a_q` of every module, so `set_false_path -from [get_cells a_q_reg]` hid
+  crossings of modules it was not meant for, without a word. A timing tool looks
+  such a name up in the top level only. Now so does the graph, for
+  `set_false_path`, `create_clock`, `create_generated_clock` (with `-source`)
+  and `set_case_analysis`, in the CDC and RDC reports. `-hierarchical` names those
+  of every module: write it, or a path (`u/a_q_reg`), or set `[build].top` to the
+  unit the file is for. A name that only a lower level has names nothing, and the
+  build warns with the modules that have it and these forms (`... matches no
+  net; it waives nothing; without a path or -hierarchical it names the top level
+  only, and that name is in 2 modules (m1, m2) further down: use -hierarchical,
+  or a path (u/a_q_reg, v/a_q_reg), or set [build].top to the unit the file is
+  for`). This reverses a documented rule of `set_case_analysis`, that a name one
+  net has ties it wherever it is; with `-hierarchical` several nets of the name
+  are now all tied. `get_ports`, names with a path, Quartus' `get_registers` and
+  the `[cdc]` patterns of the config read as before. The `unmatched_names`
+  entries carry `below` / `below_count` / `top_units`, last, after
+  `declared_in`. An `update` of an older database brings its summary up to date,
+  once. No schema or IR version change.
+
 - **`[get_cells p]` without a path names the instances `p` of the top level only
   (#521). Waivers can stop working.** `set_false_path -to [get_cells p]` waived
   the crossings into the instance `p` of every level, the documented reading of
@@ -28,7 +50,7 @@ the major version, and schema changes ship with a migration.
   nothing instantiates, so a block's own SDC file in a build with the unit
   around it needs one of the three. New optional last keys `below` /
   `below_count` / `top_units` of a `set_false_path` entry in `unmatched_names`.
-  Paths, registers and nets read as before. An `update` of an older database
+  Paths read as before. An `update` of an older database
   brings its summary up to date, once. No schema or IR version change.
 
 - **An SDC path that names an instance array or a generate loop with no
