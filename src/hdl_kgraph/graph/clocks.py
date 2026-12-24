@@ -986,6 +986,8 @@ class Hierarchy(Protocol):
     #: every net each SDC object is bound to (#521, :data:`ObjectNets`)
     def object_nets(self) -> ObjectNets: ...
 
+    def every_level(self) -> frozenset[tuple[str, str]]: ...
+
 
 class GraphHierarchy:
     """:class:`Hierarchy` over a materialised graph."""
@@ -1085,6 +1087,17 @@ class GraphHierarchy:
             for _src, net, data in self._g.out_edges(src, data=True)
             if data["kind"] is EdgeKind.CONSTRAINS
             and self._g.nodes[net]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL)
+        )
+
+    def every_level(self) -> frozenset[tuple[str, str]]:
+        """The ``(query, pattern)`` of the SDC objects read with
+        ``-hierarchical`` (#582)."""
+        return frozenset(
+            (str(d["attrs"].get("query") or ""), str(d["attrs"].get("pattern") or ""))
+            for src, node in self._g.nodes(data=True)
+            if node["kind"] in (NodeKind.CLOCK, NodeKind.TIMING_CONSTRAINT)
+            for _src, _dst, d in self._g.out_edges(src, data=True)
+            if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"].get("hierarchical")
         )
 
 
@@ -3442,10 +3455,11 @@ class SdcObjects(_SdcChains):
       (:func:`sdc_expansion_roots`), so this is left for an expansion over
       the #180 budget;
     * two kept copies in one elaboration, for an instance path with no glob
-      (or no path), mean the object names one of them and we cannot tell
-      which: the object names nothing. So do two nets of different modules
-      that one instance path reaches (``p/q_reg`` with a ``p`` of ``leaf``
-      and one of ``other``, #521, :meth:`fits_others`). A glob in the net's own name does not
+      (or no path, without ``-hierarchical``, #582), mean the object names
+      one of them and we cannot tell which: the object names nothing. So do
+      two nets of different modules that one instance path reaches
+      (``p/q_reg`` with a ``p`` of ``leaf`` and one of ``other``, #521,
+      :meth:`fits_others`). A glob in the net's own name does not
       change that (#477: ``{u:a_*}``, ``u_a_*_reg``), nor does pass 2 having
       bound the object through several chains (a ``u`` in two modules,
       :meth:`_names_one`).
@@ -3470,6 +3484,7 @@ class SdcObjects(_SdcChains):
         self._bound: dict[str, BoundChains] = {}  # by net
         self._held: dict[tuple[str, tuple[str, ...]], frozenset[str]] = {}
         self._nets: ObjectNets | None = None  # by object, read once
+        self._every: frozenset[tuple[str, str]] | None = None  # read once
         #: :meth:`_object_places` by object, then by module.
         self._places: dict[tuple[str, str], dict[str, dict[_Spelling, frozenset[str]]]] = {}
         self._spelt: dict[tuple[str, ...], _Spelling] = {}  # by chain
@@ -3665,6 +3680,8 @@ class SdcObjects(_SdcChains):
             one, others = self._names_one(target, query, pattern, chain)
         else:
             one, others = not any(ch in "".join(path) for ch in "*?["), []
+        if one and len(kept) > 1 and not object_path(query, pattern):
+            one = not self._every_level(query, pattern)
         if one:
             seen: set[str] = set()
             for _copy, held in kept:
@@ -3676,6 +3693,13 @@ class SdcObjects(_SdcChains):
             if self.fits_others(target, query, pattern, chain):
                 return []  # nor which module's net (#521)
         return [copy for copy, _held in kept]
+
+    def _every_level(self, query: str, pattern: str) -> bool:
+        """Whether the object has ``-hierarchical``: without a path it then names
+        the net in every instance (#582)."""
+        if self._every is None:
+            self._every = self._lookup()[0].every_level()
+        return (query, pattern) in self._every
 
     def fits_others(self, target: str, query: str, pattern: str, via: tuple[str, ...] = ()) -> bool:
         """Whether the instance path of the object ``query pattern``, which

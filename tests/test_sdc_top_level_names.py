@@ -118,6 +118,41 @@ def test_the_top_level_only(
     assert warnings == []
 
 
+@pytest.mark.parametrize(
+    ("line", "waived"),
+    [
+        ("-from [get_cells -hierarchical a_q_reg]", ["m", "n"]),
+        ("-from [get_pins -hierarchical a_q_reg/Q]", ["m", "n"]),
+        ("-from [get_nets -hierarchical {a_*}]", ["m", "n"]),
+        ("-through [get_nets -hierarchical a_q]", ["m", "n"]),
+        ("-from [get_nets a_q]", []),
+        # A path without a glob still names one, and these fit two copies.
+        ("-from [get_nets -hierarchical s/a_q]", []),
+        ("-from [get_nets -hierarchical u/s/a_q]", ["n"]),
+        ("-from [get_nets {*/a_q}]", ["m", "n"]),
+    ],
+)
+def test_every_copy_of_a_module(
+    tmp_path: Path, fixtures_dir: Path, line: str, waived: list[str]
+) -> None:
+    """``u`` and ``v`` are analysed apart: ``-hierarchical`` names the net of both."""
+    payload, warnings = _built(tmp_path, fixtures_dir, "copies.sv", f"set_false_path {line}")
+    assert _modules(payload, "cdc_suppressed") == waived
+    left = _modules(payload, "cdc_suspects")
+    assert left == (["m", "n"] if "u/s" in line else [m for m in ["m", "n"] if m not in waived])
+    assert bool(warnings) is not bool(waived)
+
+
+def test_a_clock_on_every_copy(tmp_path: Path, fixtures_dir: Path) -> None:
+    """A clock on ``[get_nets -hierarchical div]`` is defined on each copy."""
+    shutil.copy(fixtures_dir / _DIR / "copies.sv", tmp_path)
+    shutil.copy(fixtures_dir / _DIR / "copies.sdc", tmp_path)
+    report = run_build(tmp_path)
+    assert [w for w in report.warnings if "SDC" in w] == []
+    (entry,) = _payload(tmp_path)["cdc_suspects"]
+    assert (entry["signal_name"], entry["declared_async"]) == ("r", True)
+
+
 def test_a_capturing_register(tmp_path: Path, fixtures_dir: Path) -> None:
     payload, warnings = _built(
         tmp_path, fixtures_dir, "base.sv", "set_false_path -to [get_cells dq_reg]"

@@ -27,7 +27,9 @@ the major version, and schema changes ship with a migration.
   or a path (u/a_q_reg, v/a_q_reg), or set [build].top to the unit the file is
   for`). This reverses a documented rule of `set_case_analysis`, that a name one
   net has ties it wherever it is; with `-hierarchical` several nets of the name
-  are now all tied. `get_ports`, names with a path, Quartus' `get_registers` and
+  are now all tied. `-hierarchical` also names the net in every copy of a module
+  whose copies are analysed apart, where the name matched nothing before.
+  `get_ports`, names with a path, Quartus' `get_registers` and
   the `[cdc]` patterns of the config read as before. The `unmatched_names`
   entries carry `below` / `below_count` / `top_units`, last, after
   `declared_in`. An `update` of an older database brings its summary up to date,
