@@ -7184,6 +7184,130 @@ def _fed_nets(root: Path) -> list[list[str]]:
     return [r["listed"] for r in rows if r["source"] == "sdc_pin_feed_through"]
 
 
+# -- #522: false paths on an inout pin, and before a reset ------------------
+
+
+def _edit_pad_drives(p: Path) -> None:
+    _replace(p, "io.sv", "  assign t = ~d;\n", "  assign d = q;\n  assign t = ~d;\n")
+
+
+def _edit_pad_reads(p: Path) -> None:
+    _replace(p, "io.sv", "  assign d = q;\n", "")
+
+
+def _edit_inout_to_input(p: Path) -> None:
+    _replace(p, "io.sv", "inout wire d", "input wire d")
+
+
+def _edit_from_the_pin(p: Path) -> None:
+    _replace(p, "c.sdc", "-to [get_pins u/d]", "-from [get_pins u/d]")
+
+
+def _edit_input_to_inout(p: Path) -> None:
+    _replace(p, "io.sv", "input wire d", "inout wire d")
+
+
+def test_incremental_matches_full_inout_pin(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#522: update == build as the pin becomes an input and an inout again,
+    and as the SDC names it in ``-from``."""
+    src = fixtures_dir / "sdc_inout_reset_pins"
+    shutil.copy(src / "io.sv", tmp_path / "io.sv")
+    shutil.copy(src / "to.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, waived, source in (
+        (_edit_pad_drives, 1, None),
+        (_edit_pad_reads, 1, None),
+        (_edit_inout_to_input, 1, None),
+        (_edit_from_the_pin, 0, "sdc_pin_direction"),
+        (_edit_input_to_inout, 0, "sdc_pin_feed_through"),
+        (_edit_unrelated, 0, "sdc_pin_feed_through"),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        assert payload["cdc_suppressed_count"] == waived
+        assert [r["source"] for r in payload.get("unmatched_names", [])] == (
+            [source] if source else []
+        )
+
+
+def _edit_reset_to_data(p: Path) -> None:
+    _replace(p, "rcap.sv", "@(posedge cb or posedge r) if (r)", "@(posedge cb) if (r)")
+
+
+def _edit_data_to_reset(p: Path) -> None:
+    _replace(p, "rcap.sv", "@(posedge cb) if (r)", "@(posedge cb or posedge r) if (r)")
+
+
+def test_incremental_matches_full_reset_past_a_pin(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#522: the note for a path into a reset goes and comes back as ``r``
+    becomes data."""
+    src = fixtures_dir / "sdc_inout_reset_pins"
+    shutil.copy(src / "rcap.sv", tmp_path / "rcap.sv")
+    shutil.copy(src / "reset.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _fed_nets(tmp_path) == [["r"]]
+    for edit in (_edit_reset_to_data, _edit_data_to_reset, _edit_unrelated):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        assert _fed_nets(tmp_path) == ([] if edit is _edit_reset_to_data else [["r"]])
+
+
+# -- #523: a half false path through a net before logic ---------------------
+
+
+def _edit_half_direct(p: Path) -> None:
+    _replace(p, "half.sv", "  assign m = ~a_q;\n", "  assign m = a_q;\n")
+
+
+def _edit_half_other_register(p: Path) -> None:
+    _replace(p, "half.sv", "q <= m;", "q2 <= m;")
+    _replace(p, "half.sv", "output logic q, y", "output logic q2, y")
+
+
+def _edit_half_register_back(p: Path) -> None:
+    _replace(p, "half.sv", "q2 <= m;", "q <= m;")
+    _replace(p, "half.sv", "output logic q2, y", "output logic q, y")
+
+
+def _edit_half_second_reader(p: Path) -> None:
+    _replace(p, "half.sv", "endmodule\n\nmodule top(", "endmodule\n\nmodule top(output logic z, ")
+    _replace(p, "half.sv", "q <= m;", "q <= m;\n  always_ff @(posedge cb) z <= ~a_q;")
+
+
+def test_incremental_matches_full_half_through(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#523: the note for a half goes and comes with the crossings past logic."""
+    src = fixtures_dir / "sdc_half_through"
+    shutil.copy(src / "half.sv", tmp_path / "half.sv")
+    shutil.copy(src / "both.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, said in (
+        (_edit_unrelated, []),
+        (_edit_half_other_register, ["a_q"]),
+        (_edit_half_register_back, []),
+        (_edit_half_direct, []),
+        (_edit_half_second_reader, ["a_q"]),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        halves = [
+            u["name"]
+            for u in payload.get("unmatched_names", [])
+            if u["source"] == "sdc_half_false_path"
+        ]
+        assert halves[-1:] == said
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (

@@ -389,10 +389,13 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: ``module-paths`` an SDC path that fits instances of two modules named both (#521);
 #: before ``elements`` no stored process said which one element of a net it reads
 #: (#548); before ``fed-through-pins`` a ``-to`` / ``-from`` pin that a path only
-#: passes had no note (#518). ``update`` rebuilds a database from before ``elements``
-#: once, if a process reads a net of several bits. For the others the graph is right
-#: as it is, so it recomputes the summaries once, if the database holds what they
-#: read otherwise
+#: passes had no note (#518); before ``inout-pins`` a ``-to`` inout pin waived no
+#: crossing past logic, and one before a reset had no note (#522); before
+#: ``half-notes`` a half false path ``-through`` a net was noted when only crossings
+#: past logic completed it (#523).
+#: ``update`` rebuilds a database from before ``elements`` once, if a process reads
+#: a net of several bits. For the others the graph is right as it is, so it
+#: recomputes the summaries once, if the database holds what they read otherwise
 #: (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
 CDC_READINGS = (
@@ -403,6 +406,8 @@ CDC_READINGS = (
     "module-paths",
     "elements",
     "fed-through-pins",
+    "inout-pins",
+    "half-notes",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -434,6 +439,10 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "SDC paths that fit two modules naming nothing"
     if "fed-through-pins" in later and store.has_false_path_pins():
         return "the note for false paths on a pin that a path only passes"
+    if "inout-pins" in later and store.has_false_path_pins():
+        return "false paths on an inout pin, or on a pin before a reset"
+    if "half-notes" in later and store.has_false_path_objects():
+        return "the note for half false paths through a net"
     return ""
 
 

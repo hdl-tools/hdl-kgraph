@@ -19,7 +19,13 @@ from hdl_kgraph.cli._options import (
 )
 from hdl_kgraph.cli.render import emit_json as _emit_json
 from hdl_kgraph.graph import uvm
-from hdl_kgraph.graph.clocks import GENERATED_REASONS, listed_nets, pin_flop_option
+from hdl_kgraph.graph.clocks import (
+    FED_INOUT,
+    FED_RESET,
+    GENERATED_REASONS,
+    listed_nets,
+    pin_flop_option,
+)
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
 from hdl_kgraph.schema import NodeKind
 from hdl_kgraph.storage.query import GraphQuery
@@ -239,7 +245,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
     (#342, #348); and one naming the false paths' ``-from`` / ``-to``
     objects that match a pin of a hierarchical instance, with the flop
     behind it (#391); and one naming those pins that a listed crossing only
-    passes (#518)."""
+    passes (#518), or whose path past them they do not cover (#522)."""
     every = payload.get("unmatched_names", [])
     guards = [r for r in every if r["source"] == "sdc_guard" and not r.get("negate")]
     guard_note = (
@@ -346,7 +352,22 @@ def _cdc_unmatched_note(payload: dict) -> str:
         else ""
     )
     # A -to / -from pin that the listed crossings only pass (#518).
-    fed = [r for r in every if r["source"] == "sdc_pin_feed_through"]
+    fed = [r for r in every if r["source"] == "sdc_pin_feed_through" and not r.get("reason")]
+    past = [r for r in every if r["source"] == "sdc_pin_feed_through" and r.get("reason")]
+    # ... or that do not cover the path past them (#522).
+    past_words = {FED_RESET: "path into a reset", FED_INOUT: "-from an inout pin"}
+    past_note = (
+        "note: set_false_path -to or -from a pin of a hierarchical instance that does not cover "
+        "a path past it, so it stays listed (use -through): "
+        + ", ".join(
+            f"{r['name']} (-{r.get('role')}, {r.get('file')}:{r.get('line')}; "
+            f"{past_words[r['reason']]}; listed: {listed_nets(r)})"
+            for r in past
+        )
+        + "."
+        if past
+        else ""
+    )
     fed_note = (
         "note: set_false_path -to or -from a pin of a hierarchical instance that the path only "
         "passes, so it stays listed (use -through): "
@@ -404,6 +425,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             half_note,
             undecided_note,
             fed_note,
+            past_note,
             generated_note,
             direction_note,
             applied_direction_note,

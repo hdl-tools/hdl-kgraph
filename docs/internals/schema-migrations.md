@@ -1282,6 +1282,23 @@ database with an older one computes the summaries again, once, if some
 `set_false_path` names a port with `get_pins`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### False paths on inout pins need no bump, but new summaries (#522)
+
+#522 reads a `-to` inout pin past logic when the summaries are computed, and
+adds the optional `reason` (`reset`, `inout`) to a `sdc_pin_feed_through`
+entry; nodes and edges are as before. `cdc_reading` gets the value
+`inout-pins`; an `update` of a database with an older one computes the
+summaries again, once, under the condition of #518. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
+### The note for a half false path through a net needs no bump (#523)
+
+#523 changes which `sdc_half_false_path` entries the clock payload has; nodes,
+edges and verdicts are as before. `cdc_reading` gets the value `half-notes`;
+an `update` of a database with an older one computes the summaries again, once,
+if some `set_false_path` names anything but clocks. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
 ### The tool that wrote the database needs no bump (#526)
 
 #526 adds one `meta` key, `tool_fingerprint`: the SHA-256 over the version and
