@@ -7500,18 +7500,31 @@ _FI_BROKEN = "  assign = ;\n  assign = ;\nendmodule endmodule ( (\n"
 _FI_OTHER = "module other(input logic a);\nendmodule\n"
 
 
-def _fi_top(fixtures_dir: Path, name: str = "top", both: bool = False) -> str:
-    """top.sv; *both*: the both-branches text includes body.svh too."""
+def _fi_top(fixtures_dir: Path, shape: str = "fallback-only", name: str = "top") -> str:
+    """top.sv, or one like it. *shape*: ``both-texts`` includes body.svh in the
+    both-branches text too; ``issue`` is the issue's file, whose skipped branch
+    defines a name that an `` `ifndef `` around the include tests. Since #493
+    that is one of the first kind."""
     text = (fixtures_dir / "preproc_fallback_includes" / "top.sv").read_text()
     text = text.replace("module top", f"module {name}")
-    return text.replace("`define NO_BODY\n", "") if both else text
+    if shape == "both-texts":
+        return text.replace('`define HDR "fast.svh"\n', "")
+    if shape == "issue":
+        text = text.replace('`define HDR "fast.svh"', "`define NO_BODY")
+        return text.replace("`include `HDR", "`ifndef NO_BODY\n`include `HDR\n`endif")
+    return text
 
 
 def _fi_project(
-    root: Path, fixtures_dir: Path, body: str | None, both: bool = False, vhdl: bool = False
+    root: Path,
+    fixtures_dir: Path,
+    body: str | None,
+    shape: str = "fallback-only",
+    vhdl: bool = False,
 ) -> BuildOptions:
-    (root / "top.sv").write_text(_fi_top(fixtures_dir, both=both))
+    (root / "top.sv").write_text(_fi_top(fixtures_dir, shape))
     (root / "other.sv").write_text(_FI_OTHER)
+    shutil.copy(fixtures_dir / "preproc_fallback_includes" / "fast.svh", root)
     _fi_write(root, "body.svh", body)
     if vhdl:  # the link is then never incremental
         (root / "e.vhd").write_text("entity e is end e;\narchitecture a of e is begin end a;\n")
@@ -7540,7 +7553,7 @@ def _fi_expected(body: str | None) -> list[str]:
 
 
 @pytest.mark.parametrize("vhdl", [False, True], ids=["sv", "with-vhdl"])
-@pytest.mark.parametrize("both", [False, True], ids=["fallback-only", "both-texts"])
+@pytest.mark.parametrize("shape", ["fallback-only", "both-texts", "issue"])
 @pytest.mark.parametrize(
     "bodies",
     [
@@ -7555,12 +7568,12 @@ def _fi_expected(body: str | None) -> list[str]:
     ids=["edit-remove-add", "rejected-first", "created"],
 )
 def test_incremental_matches_full_fallback_only_header(
-    tmp_path: Path, fixtures_dir: Path, bodies: list[str | None], both: bool, vhdl: bool
+    tmp_path: Path, fixtures_dir: Path, bodies: list[str | None], shape: str, vhdl: bool
 ) -> None:
     """#484: an edit of a header that only the text in use, or only a rejected
     one, includes re-parses the including file. On main the bounded path failed
     with KeyError: 'kind' and the other one kept the old crossing."""
-    options = _fi_project(tmp_path, fixtures_dir, bodies[0], both, vhdl)
+    options = _fi_project(tmp_path, fixtures_dir, bodies[0], shape, vhdl)
     run_build(tmp_path, options=options)
     assert _fi_crossing(tmp_path) == _fi_expected(bodies[0])
     for number, body in enumerate(bodies[1:], start=1):
@@ -7576,11 +7589,12 @@ def test_incremental_matches_full_fallback_only_header(
     assert run_update(tmp_path, options=options).reparsed == {"other.sv": "changed"}
 
 
+@pytest.mark.parametrize("shape", ["fallback-only", "both-texts", "issue"])
 def test_incremental_matches_full_fallback_only_nested_header(
-    tmp_path: Path, fixtures_dir: Path
+    tmp_path: Path, fixtures_dir: Path, shape: str
 ) -> None:
-    """#484: a header that a header only the fallback includes includes."""
-    options = _fi_project(tmp_path, fixtures_dir, '`include "in.svh"\n')
+    """#484: a header that the header includes, removed and created too."""
+    options = _fi_project(tmp_path, fixtures_dir, '`include "in.svh"\n', shape)
     (tmp_path / "in.svh").write_text(_FI_SYNC)
     run_build(tmp_path, options=options)
     for number, body in enumerate([_FI_RAW, None, _FI_SYNC], start=1):
@@ -7588,6 +7602,24 @@ def test_incremental_matches_full_fallback_only_nested_header(
         assert "top.sv" in run_update(tmp_path, options=options).reparsed
         _assert_tables_match_build(tmp_path, options, f"edit {number}")
         assert _fi_crossing(tmp_path) == _fi_expected(body)
+
+
+def test_incremental_matches_full_created_nested_header(tmp_path: Path) -> None:
+    """#484: the same without a conditional: top.sv splices the header whose
+    include resolves now, and was not parsed again."""
+    (tmp_path / "top.sv").write_text(
+        'module top(input logic clk_b, a_q, output logic q);\n`include "body.svh"\nendmodule\n'
+    )
+    (tmp_path / "body.svh").write_text('`include "in.svh"\n')
+    options = BuildOptions(bounded_link=_BOUNDED_LINK)
+    run_build(tmp_path, options=options)
+    (tmp_path / "in.svh").write_text(_FI_RAW)
+    assert run_update(tmp_path, options=options).reparsed == {
+        "in.svh": "added",
+        "body.svh": "include 'in.svh' now resolvable",
+        "top.sv": "includes body.svh",
+    }
+    _assert_tables_match_build(tmp_path, options, "created")
 
 
 def test_fallback_only_header_has_an_includes_edge(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -7648,7 +7680,7 @@ def test_incremental_matches_full_header_unit_under_a_fallback(
     so the header becomes, or is no longer, a unit of its own, while top.sv
     splices it by its fallback text and is not edited."""
     options = _fi_project(tmp_path, fixtures_dir, _FI_SYNC)
-    texts = [_fi_top(fixtures_dir, "a", both=True), _fi_top(fixtures_dir, "a")]
+    texts = [_fi_top(fixtures_dir, "both-texts", "a"), _fi_top(fixtures_dir, name="a")]
     if reverse:
         texts.reverse()
     (tmp_path / "a.sv").write_text(texts[0])
@@ -7686,7 +7718,13 @@ def test_incremental_matches_full_header_takes_its_own_file_node(
     text. When it stops, the header's own unit has two, the parser's and a
     minimal one for the macro it defines, and the first one counts."""
     options = _fi_project(tmp_path, fixtures_dir, f"`define BODY\n{_FI_SYNC}")
+    text = _fi_top(fixtures_dir)
+    (tmp_path / "top.sv").write_text(
+        text.replace("`include `HDR", "`ifndef NO_BODY\n`include `HDR\n`endif")
+    )
     (tmp_path / "a_cfg.sv").write_text("// nothing\n")
+    (tmp_path / "files.f").write_text("a_cfg.sv\ntop.sv\nbody.svh\nfast.svh\n")
+    options.filelists = [tmp_path / "files.f"]
     run_build(tmp_path, options=options)
     (tmp_path / "a_cfg.sv").write_text("`define NO_BODY\n")
     assert run_update(tmp_path, options=options).reparsed["top.sv"] == "`NO_BODY now defined"

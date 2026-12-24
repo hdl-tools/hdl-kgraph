@@ -1023,3 +1023,18 @@ parses those units again, with or without a file change, as the update before
 may already have left them stale. That happens once, and not to a database
 without such a row. No meta key is needed, and no full rebuild.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Fallback includes need no bump (#484)
+
+`file_irs.macro_deps` of a file whose both-branches text did not parse gains a
+key: `"fallback": {"included": [...], "unresolved": [...]}`, the headers that
+the other texts tried include and the both-branches one does not (relpaths, and
+the text of includes that name no file). `load_dependency_graph` reads it as
+`INCLUDES` edges, for `update` and `detect-changes --closure`; the stored graph
+has an edge only for the text in use. `included` is unchanged: it says which
+headers are not units of their own. The key is there, with empty lists, for
+every file that fell back or tried to, so a row without it is one written
+before. Such files are known by their stored warning (`both-branches text does
+not parse`), and `update` parses them again once. No other database does any
+work. No table, column, meta key or IR encoding changes; `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.

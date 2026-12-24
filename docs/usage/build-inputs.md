@@ -365,10 +365,20 @@ may still be resolved.
 
 Conditionals are resolved for one file (with its `` `include ``d headers
 spliced in), the unit the preprocessor and the parser work on. Only the parsed
-text changes: the file's macro definitions, macro uses and includes stay the
-both-branches ones, so later files see the same macro table, and `update`
-re-parses the file when a header in a skipped branch changes. Files whose
-both-branches text parses are unchanged, and so is every build with defines.
+text changes: the file's macro definitions and macro uses stay the
+both-branches ones, so later files see the same macro table, and its includes
+stay too, so `update` re-parses the file when a header in a skipped branch
+changes. Files whose both-branches text parses are unchanged, and so is every
+build with defines.
+
+The text used instead can include a header that the both-branches text does
+not, such as `` `include `CFG_HDR `` when a skipped branch redefines `CFG_HDR`
+(#484). Those includes are added to the file's: they have an `INCLUDES` edge
+(`impact` finds the file from the header) and, when the header is missing, a
+stub and the usual warning. Such a header is also still parsed on its own,
+unlike other included headers, because later files see the macros it defines. A
+header that only a text tried and *not* used includes has no edge, but `update`
+re-parses the file when it changes, as the choice of text may change with it.
 
 A port list whose branches both declare a port (`` `ifdef SYNTHESIS input
 logic d, `else input logic d, input logic dbg, `endif ``) parses, but used to

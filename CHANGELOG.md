@@ -122,6 +122,26 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` follows a header that only the text used instead of the
+  both-branches one includes (#484).** When a file's both-branches text does
+  not parse, a text with some conditionals resolved is used (#408), and it can
+  include another header, for example through `` `include `CFG_HDR `` when a
+  skipped branch redefines `CFG_HDR`. That was recorded nowhere: after an edit
+  to the header, `update` failed with `KeyError: 'kind'`, and in a design with
+  a VHDL file (or `bounded_link=False`) it kept the old content, so **a
+  crossing whose synchronizer was removed stayed `n_flop`** and the next
+  `update` said up to date. `build` was right. The header now has an `INCLUDES`
+  edge from the file, so `impact` names it, and a missing one is a stub and a
+  warning. Headers that only a tried and rejected text includes are followed by
+  `update` too. Such a header is still parsed on its own, so later files see
+  the same macros. Files that an older version stored are parsed again by the
+  next `update`, once (`fallback includes not recorded`).
+  Two more cases that need no conditional are fixed with it: a header listed
+  in a filelist between two files that include it, when the first drops the
+  include (`KeyError: 'kind'`), and a missing header that is created and is
+  included by another header, whose includers `update` did not parse again. No
+  schema or IR change; the SoC's graph is identical.
+
 - **`update` follows the macros of a file that calls another file's package
   task (#483).** A file whose clocked process calls such a task (#284) is
   parsed a second time, with the task's body, and was then stored without the

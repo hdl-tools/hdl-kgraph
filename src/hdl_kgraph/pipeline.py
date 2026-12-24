@@ -2135,8 +2135,9 @@ def run_update(
     # macros enter the shared table (#443): re-parse it and its dependents.
     for path in sorted(prior_order ^ set(include_order)):
         seeds.setdefault(path, "include order changed")
+    # The include may stand in a header: what includes that is dirty too (#484).
+    seeds.update(newly_resolvable_includes(dependencies, changes.added))
     dirty = dirty_closure(dependencies, seeds)
-    dirty.update(newly_resolvable_includes(dependencies, changes.added))
     dirty.update({path: "added" for path in changes.added})
     for path, why in unknown.items():
         dirty.setdefault(path, why)
