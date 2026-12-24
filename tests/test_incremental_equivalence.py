@@ -7492,6 +7492,48 @@ def test_incremental_matches_full_path_at_both_levels(
         assert [i for e in payload.get("cdc_suppressed", []) for i in e["instances"]] == waived
 
 
+@pytest.mark.parametrize(
+    ("line", "source"),
+    [
+        ("set_false_path -through [get_nets p/r]", "set_false_path"),
+        ("set_false_path -through [get_pins p/u_bb/A]", "set_false_path"),
+        ("set_case_analysis 0 [get_nets p/r]", "set_case_analysis"),
+        ("create_clock -name k -period 9 [get_nets p/dv]", "sdc_clock"),
+    ],
+)
+def test_incremental_matches_full_path_of_another_top(
+    tmp_path: Path, fixtures_dir: Path, line: str, source: str
+) -> None:
+    """#647: update == build as the testbench that has a ``p`` at its top level goes
+    and comes back, beside the one that has the chip's further down, and as the one
+    of the chip goes: the warnings, too."""
+    src = fixtures_dir / "sdc_path_from_top"
+    text, unit_tb = (src / "benches.sv").read_text().split("module unit_tb", 1)
+    blocks, chip_tb = text.split("module chip_tb", 1)
+    (tmp_path / "blocks.sv").write_text(blocks)
+    (tmp_path / "chip_tb.sv").write_text("module chip_tb" + chip_tb)
+    (tmp_path / "unit_tb.sv").write_text("module unit_tb" + unit_tb)
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line + "\n")
+    run_build(tmp_path)
+    empty = "module {}; endmodule\n"
+    for name, new, said in (
+        ("unit_tb", empty.format("unit_tb"), [source]),  # only further down
+        ("unit_tb", "module unit_tb" + unit_tb, ["sdc_other_top"]),
+        ("chip_tb", empty.format("chip_tb"), []),  # chip is a top level itself
+        ("chip_tb", "module chip_tb" + chip_tb, ["sdc_other_top"]),
+    ):
+        (tmp_path / f"{name}.sv").write_text(new)
+        report = _update_report(tmp_path)
+        _assert_took_incremental_link(report)
+        updated = [w for w in report.build.warnings if "SDC" in w]
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        built = [w for w in run_build(tmp_path).warnings if "SDC" in w]
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert updated == built
+        payload = json.loads(incremental[1] or "{}")
+        assert [e["source"] for e in payload.get("unmatched_names", [])] == said
+
+
 # -- #531: a clock name in braces --------------------------------------------
 
 

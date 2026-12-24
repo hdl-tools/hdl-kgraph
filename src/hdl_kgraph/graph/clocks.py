@@ -1645,7 +1645,9 @@ class SdcPaths:
     ports: tuple[tuple[str, bool], ...] = ()
     #: Those of *objects* and *chains* that are a ``set_false_path``'s (#584).
     #: An instance that one does not name keeps its crossings, under another
-    #: top-level unit too. (A clock or tie on it would only be one more.)
+    #: top-level unit too. (A clock or tie on it would only be one more.) And those
+    #: of any command that another top-level unit has only further down
+    #: (:meth:`SdcInactive.apart`, #647).
     waiving: frozenset[tuple[str, str, str | tuple[str, ...]]] = frozenset()
 
 
@@ -3487,11 +3489,17 @@ def box_sdc_paths(
 
 
 def waiving_boxes(
-    rows: Iterable[tuple[str, str, BlackBoxNet]], attrs_of: Callable[[str], Mapping[str, Any]]
+    rows: Iterable[tuple[str, str, BlackBoxNet]],
+    attrs_of: Callable[[str], Mapping[str, Any]],
+    inactive: SdcInactive,
 ) -> list[tuple[str, str, str | tuple[str, ...]]]:
     """The :attr:`SdcPaths.waiving` entries of the black-box pins *rows* of the
-    timing constraints with *attrs_of*. Shared by both builders."""
-    paths = [row for row in rows if attrs_of(row[0]).get("set_type") == "false_path"]
+    clocks and timing constraints with *attrs_of*. Shared by both builders."""
+    paths = [
+        row
+        for row in rows
+        if attrs_of(row[0]).get("set_type") == "false_path" or inactive.apart(row[0], row[1])
+    ]
     objects, _elements, chains = box_sdc_paths(paths)
     return [*objects, *chains]
 
@@ -4819,26 +4827,26 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
                 if port_merges(attrs.get("role"), g.nodes[src]["attrs"], query, direction):
                     ports.add((target, idle_port(attrs.get("role"), direction)))
                 waiving += [*objects[known[0] :], *chains[known[1] :]]
+            elif inactive.apart(src, attrs.get("pattern")):
+                waiving += [*objects[known[0] :], *chains[known[1] :]]
     black_box = graph_black_box_nets(g, inactive)
     # Every black-box constraint object is a false-path endpoint or a
     # net-tying case analysis (:func:`has_black_box_candidate`).
     boxes = graph_black_box_constraint_objects(g, black_box)
     merging |= {(box.net, False) for _tc, _pattern, box in boxes}
-    named, parts, ids = box_sdc_paths(
-        [
-            *graph_black_box_objects(g, black_box),
-            *black_box_objects(
-                [
-                    (node, data["attrs"])
-                    for node, data in g.nodes(data=True)
-                    if data["kind"] is NodeKind.CLOCK and reads_sources(data["attrs"], included)
-                ],
-                black_box,
-                "sources",
-            ),
-            *boxes,
-        ]
-    )
+    clocked = [
+        *graph_black_box_objects(g, black_box),
+        *black_box_objects(
+            [
+                (node, data["attrs"])
+                for node, data in g.nodes(data=True)
+                if data["kind"] is NodeKind.CLOCK and reads_sources(data["attrs"], included)
+            ],
+            black_box,
+            "sources",
+        ),
+    ]
+    named, parts, ids = box_sdc_paths([*clocked, *boxes])
     return sdc_paths(
         [*objects, *named],
         lambda n: str(g.nodes[n]["name"]),
@@ -4846,7 +4854,7 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
         [*chains, *ids],
         merging,
         ports,
-        [*waiving, *waiving_boxes(boxes, lambda n: g.nodes[n]["attrs"])],
+        [*waiving, *waiving_boxes([*clocked, *boxes], lambda n: g.nodes[n]["attrs"], inactive)],
     )
 
 
@@ -5253,6 +5261,16 @@ class LowObject(NamedTuple):
     path: bool = False
 
 
+class OtherTops(NamedTuple):
+    """What a path that names something at the top level of a unit does not name,
+    as it fits only further down in another top-level unit (#647)."""
+
+    #: The top-level units in which it names something, by name, sorted.
+    named_in: tuple[str, ...]
+    #: The paths from the others down to what it fits there, sorted.
+    below: tuple[str, ...]
+
+
 #: One CONSTRAINS edge, as the builder at hand tells edges apart: ``(src, dst,
 #: key)`` in NetworkX, the row id in SQLite. A black-box pin has none (#271): it
 #: is ``(constraint or clock id, pattern, BlackBoxNet)``.
@@ -5285,6 +5303,7 @@ class LowObjects(NamedTuple):
     edges: frozenset[EdgeRef] = frozenset()
     chains: Mapping[EdgeRef, tuple[InstancePath, ...]] = {}
     boxes: Mapping[str, tuple[BlackBoxNet, ...]] = {}
+    other_tops: Mapping[tuple[str, str, str], OtherTops] = {}
 
     def added_to(self, inactive: SdcInactive) -> SdcInactive:
         return replace(inactive, **self._asdict()) if self.low_objects else inactive
@@ -5360,8 +5379,9 @@ def low_objects(
                 units=() if key[2] == "cells" else tuple(sorted(set(map(name_of, held_in)))),
             )
     chains: dict[EdgeRef, tuple[InstancePath, ...]] = {}
+    others: dict[tuple[str, str, str], OtherTops] = {}
     if paths:
-        deeper, chains = _low_paths(paths, out, h, found, is_top, name_of, tops)
+        deeper, chains, others = _low_paths(paths, out, h, found, is_top, name_of, tops)
         dropped_edges |= deeper
     said = {
         key[3]
@@ -5373,7 +5393,7 @@ def low_objects(
         if key[2] == BLACK_BOX_QUERY and key[3] in said:
             boxes[key[3]].update(_boxes_read(ref, ref[2], dropped_edges, chains))  # type: ignore[index]
     read = {pattern: tuple(sorted(found)) for pattern, found in boxes.items()}
-    return LowObjects(out, frozenset(dropped_edges), chains, read)
+    return LowObjects(out, frozenset(dropped_edges), chains, read, others)
 
 
 def _low_paths(
@@ -5384,11 +5404,15 @@ def _low_paths(
     is_top: Callable[[str], bool],
     name_of: Callable[[str], str],
     tops: frozenset[str],
-) -> tuple[set[EdgeRef], dict[EdgeRef, tuple[InstancePath, ...]]]:
+) -> tuple[
+    set[EdgeRef],
+    dict[EdgeRef, tuple[InstancePath, ...]],
+    dict[tuple[str, str, str], OtherTops],
+]:
     """The part of :func:`low_objects` for the objects with a path (#647),
     their ``(target, start, edge)`` by object: adds to *out* and returns the
-    edges to what they do not name, and the instance chains by which they name
-    the target of an edge that stands for others too.
+    edges to what they do not name, the instance chains by which they name
+    the target of an edge that stands for others too, and :func:`_other_tops`.
 
     The first step of a path is looked up at the current design, like a name
     without one: ``p/r`` names what is in the ``p`` of a top-level unit, not what
@@ -5411,6 +5435,7 @@ def _low_paths(
                 boxes[(src, role, pattern)] |= units
     dropped_edges: set[EdgeRef] = set()
     chains: dict[EdgeRef, tuple[InstancePath, ...]] = {}
+    begins: dict[tuple[str, str, str], tuple[set[str], set[str]]] = {}
     for key, rows in sorted(paths.items(), key=lambda item: item[0]):
         read = rows
         if key[2] == REGISTER_QUERY and any(is_top(u) for _t, _s, r in rows for u in starts[r]):
@@ -5429,6 +5454,9 @@ def _low_paths(
             dropped_edges.update(ref for _t, _s, ref in read)
             out[key] = LowObject(False, tops=tuple(sorted(map(name_of, high))), path=True)
             continue
+        named_at, others_at = begins.setdefault((key[0], key[1], key[3]), (set(), set()))
+        named_at |= named
+        others_at |= here - named
         if named:
             read = rows  # nor is any other net of the name further down
         dropped = {ref for _t, _s, ref in read if not starts[ref] & named}
@@ -5450,7 +5478,34 @@ def _low_paths(
             for path in _paths_down_to(unit, h, found, is_top)
         }
         out[key] = LowObject(bool(named), tuple(sorted(below)), path=True)
-    return dropped_edges, chains
+    return dropped_edges, chains, _other_tops(begins, h, found, name_of)
+
+
+def _other_tops(
+    begins: Mapping[tuple[str, str, str], tuple[set[str], set[str]]],
+    h: Hierarchy,
+    found: _Tops,
+    name_of: Callable[[str], str],
+) -> dict[tuple[str, str, str], OtherTops]:
+    """The paths, by ``(constraint or clock id, role, pattern)``, that start in a
+    top-level unit and, below the top level, in another one where they do not
+    start at the top: a testbench with a ``p`` of its own, and one around the chip
+    that has the ``p`` meant. *begins* are the units each starts in: those where
+    it names something, and the others. Which of the two the file is for cannot be
+    told without ``[build].top``."""
+    out: dict[tuple[str, str, str], OtherTops] = {}
+    for key, (named, others) in sorted(begins.items()):
+        below: set[str] = set()
+        for unit in sorted(others - named) if named else ():
+            missed = found.of_unit(unit) - named
+            if missed:
+                below |= {
+                    _deeper_path(path, key[2])
+                    for path in _paths_down_to(unit, h, found, missed.__contains__)
+                }
+        if below:
+            out[key] = OtherTops(tuple(sorted(set(map(name_of, named)))), tuple(sorted(below)))
+    return out
 
 
 def _steps_up(
@@ -5573,6 +5628,9 @@ class SdcInactive:
     chains: Mapping[EdgeRef, tuple[InstancePath, ...]] = field(default_factory=dict)
     #: What the objects on black-box pins that have some of either name.
     boxes: Mapping[str, tuple[BlackBoxNet, ...]] = field(default_factory=dict)
+    #: The paths, by ``(id, role, pattern)``, that another top-level unit has only
+    #: further down (:func:`_other_tops`).
+    other_tops: Mapping[tuple[str, str, str], OtherTops] = field(default_factory=dict)
 
     def vias(self, ref: EdgeRef, via: InstancePath) -> tuple[InstancePath, ...]:
         """The instance chains by which the object of the CONSTRAINS edge *ref*,
@@ -5590,6 +5648,11 @@ class SdcInactive:
         query, pattern = str(attrs.get("query") or ""), str(attrs.get("pattern") or "")
         one = _one_path(object_path(query, pattern))
         return [{**attrs, "via": list(via), "leaf_glob": one} for via in self.chains[ref]]
+
+    def apart(self, src: str, pattern: object) -> bool:
+        """Whether the object *pattern* of the SDC node *src* names what one
+        top-level unit has and another has further down (:attr:`other_tops`)."""
+        return any(key[0] == src and key[2] == pattern for key in self.other_tops)
 
     def box(self, ref: EdgeRef, box: BlackBoxNet) -> list[BlackBoxNet]:
         """:meth:`attrs` for the *box* of an object on a black-box pin."""
@@ -9080,6 +9143,7 @@ UNMATCHED_SOURCES = (
     "sdc_undecided_false_path",
     "sdc_pin_feed_through",
     "sdc_generated_clock",
+    "sdc_other_top",
     "sdc_port_direction",
     "sdc_pin_direction",
 )
@@ -9696,6 +9760,90 @@ def note_low_objects(
                 row["flattened_name_of"] = read[:MAX_FLAT_LISTED]
 
 
+def note_other_tops(
+    rows: list[dict[str, Any]],
+    inactive: SdcInactive,
+    place: Callable[[str], tuple[str, str, int]],
+    constraints: Iterable[ConstraintRow],
+    tops: Iterable[str],
+) -> None:
+    """Add to *rows* a ``sdc_other_top`` entry for each path that names something
+    at the top level of one unit and fits only further down in another
+    (:func:`_other_tops`, #647), in :data:`UNMATCHED_SOURCES` order: ``file`` /
+    ``line``, ``command`` (``set_false_path`` / ``set_case_analysis``) or the
+    ``clock`` (with ``role: "source"`` for a ``-source`` object), ``named_in``,
+    the units it names something in (at most :data:`MAX_DECLARED_IN`, plus
+    ``named_in_count`` past that), and ``below``, the paths that name the others
+    (at most :data:`MAX_FLAT_LISTED`, plus ``below_count`` past that). Not for an
+    object that an entry of *rows* says matches no net, and not with a configured
+    top (*tops*), which says what the file is for. Shared by both builders."""
+    if not inactive.other_tops or list(tops):
+        return
+    commands = {tc_id: constraint_command(attrs) for tc_id, attrs, _file, _line in constraints}
+    said = {
+        (row["name"], row.get("file"), row.get("line"))
+        for row in rows
+        if row["source"] in _LOW_SOURCES and "query" not in row
+    }
+    found: dict[tuple[str, str, int, tuple[tuple[str, str], ...]], tuple[set[str], set[str]]] = {}
+    for (src, role, pattern), other in inactive.other_tops.items():
+        name, file, line = place(src)
+        if (pattern, file, line) in said:
+            continue
+        owner: tuple[tuple[str, str], ...]
+        if src in commands:
+            owner = (("command", commands[src]),)
+        elif role == MASTER_SOURCE_ROLE:
+            owner = (("clock", name), ("role", "source"))
+        else:
+            owner = (("clock", name),)
+        units, below = found.setdefault((pattern, file, line, owner), (set(), set()))
+        units.update(other.named_in)
+        below.update(other.below)
+    for (pattern, file, line, owner), (units, below) in sorted(found.items()):
+        row: dict[str, Any] = {
+            "source": "sdc_other_top",
+            "name": pattern,
+            "file": file,
+            "line": line,
+            **dict(owner),
+            "named_in": sorted(units)[:MAX_DECLARED_IN],
+        }
+        if len(units) > MAX_DECLARED_IN:
+            row["named_in_count"] = len(units)
+        row["below"] = sorted(below)[:MAX_FLAT_LISTED]
+        if len(below) > MAX_FLAT_LISTED:
+            row["below_count"] = len(below)
+        rows.append(row)
+    rows.sort(key=lambda r: UNMATCHED_SOURCES.index(r["source"]))
+
+
+def _listed(row: Mapping[str, Any], key: str, shown: Callable[[str], str] = str) -> str:
+    """The values of *row* under *key*, and how many more ``<key>_count`` has."""
+    values = list(row.get(key) or ())
+    more = int(row.get(f"{key}_count", len(values))) - len(values)
+    return ", ".join(map(shown, values)) + (f", +{more} more" if more > 0 else "")
+
+
+def other_top_hint(row: Mapping[str, Any]) -> str:
+    """What the object of a ``sdc_other_top`` entry names, and what to write
+    (:func:`note_other_tops`, #647)."""
+    return (
+        f"names only what the top level of {_listed(row, 'named_in')} has: a path starts at the "
+        "top level, and in another top-level unit this one fits only further down: write the full "
+        f"path ({_listed(row, 'below', _brace)}), or set [build].top to the unit the file is for"
+    )
+
+
+def other_top_owner(row: Mapping[str, Any]) -> str:
+    """The SDC command or clock whose object a ``sdc_other_top`` entry is."""
+    if row.get("command"):
+        return str(row["command"])
+    if row.get("role") == "source":
+        return f"generated clock {row.get('clock')!r} -source"
+    return f"clock {row.get('clock')!r}"
+
+
 def top_readings(
     cells: CellPaths,
     h: Hierarchy,
@@ -10046,6 +10194,11 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
                 why = register_object_hint(source, obj) or _array_hint(row)
                 text += f"; -source object {obj!r} matches no net{why}"
             lines.append(text)
+        elif source == "sdc_other_top":
+            lines.append(
+                f"SDC {other_top_owner(row)} object {name!r} "
+                f"({row.get('file')}:{row.get('line')}) {other_top_hint(row)}"
+            )
         elif source == "sdc_port_direction":
             where = f"{row.get('file')}:{row.get('line')}"
             role = str(row.get("role"))
@@ -12584,6 +12737,7 @@ def cdc_report(
             black_box.cells, GraphHierarchy(g), name_of, tops, query, name
         ),
     )
+    note_other_tops(index.unmatched, inactive, sdc_place, constraints, tops)
     note_clock_objects(index.unmatched, clock_notes, lambda: graph_instance_arrays(g))
     note_source_objects(
         index.unmatched, generated_miss, readings, lambda: graph_instance_arrays(g)

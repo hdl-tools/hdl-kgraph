@@ -849,6 +849,9 @@ _FIXTURE_SETS = [
     ["sdc_path_from_top/both.sv", "sdc_path_from_top/both_every.sdc"],
     ["sdc_path_from_top/both.vhd", "sdc_path_from_top/low.sdc"],
     ["sdc_path_from_top/both_clk.sv", "sdc_path_from_top/clk.sdc"],
+    # One that a testbench has at the top level and another further down.
+    ["sdc_path_from_top/benches.sv", "sdc_path_from_top/both_box.sdc"],
+    ["sdc_path_from_top/benches.sv", "sdc_path_from_top/benches.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],

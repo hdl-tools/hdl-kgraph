@@ -1418,11 +1418,13 @@ def _declared_safe_crossings(
                 "FROM edges e JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND e.src = ?",
                 (EdgeKind.CONSTRAINS.value, tc_id),
             )
-            for query, via, selects, dst, dkind, role, pattern, element, direction, reg_via in (
-                (*edge[:3], *edge[4:], named)
+            read = (
+                (edge, chain)
                 for edge in edges
-                for named in inactive.vias(edge[3], _register_via(*edge[:3]))
-            ):
+                for chain in inactive.vias(edge[3], _register_via(*edge[:3]))
+            )
+            for edge, reg_via in read:
+                query, via, selects, _ref, dst, dkind, role, pattern, element, direction = edge
                 obj = (str(role), str(pattern or ""))
                 if dkind == NodeKind.INSTANCE.value:
                     cells[obj].add(_cell_object(str(dst), via, element, selects))  # #329, #343
@@ -2104,6 +2106,7 @@ def _sql_sdc_paths(
                 merging |= clocks.merging_net(str(dst), str(query or ""), path, edge)
                 if clocks.port_merges(role, attrs, str(query or ""), way):
                     ports.add((str(dst), clocks.idle_port(role, way)))
+            if clocks.is_false_path(NodeKind(kind), attrs) or inactive.apart(str(src), pattern):
                 waiving += [*objects[known[0] :], *chains[known[1] :]]
     # The instance objects of the false paths (#329), by name path (#343).
     for ref, src, dst, edge in _cell_edges(conn):
@@ -2125,21 +2128,19 @@ def _sql_sdc_paths(
     black_box = _sql_black_box_nets(conn, inactive)
     boxes = _sql_black_box_constraint_objects(conn, black_box, skip)
     merging |= {(box.net, False) for _tc, _pattern, box in boxes}
-    named, parts, ids = clocks.box_sdc_paths(
-        [
-            *_sql_black_box_objects(conn, black_box, skip),
-            *clocks.black_box_objects(
-                [
-                    (cid, attrs)
-                    for cid, _n, attrs, _f, _l in _sql_clock_rows(conn, skip)
-                    if clocks.reads_sources(attrs, included)
-                ],
-                black_box,
-                "sources",
-            ),
-            *boxes,
-        ]
-    )
+    clocked = [
+        *_sql_black_box_objects(conn, black_box, skip),
+        *clocks.black_box_objects(
+            [
+                (cid, attrs)
+                for cid, _n, attrs, _f, _l in _sql_clock_rows(conn, skip)
+                if clocks.reads_sources(attrs, included)
+            ],
+            black_box,
+            "sources",
+        ),
+    ]
+    named, parts, ids = clocks.box_sdc_paths([*clocked, *boxes])
     set_types = dict(
         conn.execute(
             "SELECT id, json_extract(attrs, '$.set_type') FROM nodes WHERE kind = ?",
@@ -2148,7 +2149,9 @@ def _sql_sdc_paths(
         if boxes
         else ()
     )
-    waiving += clocks.waiving_boxes(boxes, lambda n: {"set_type": set_types.get(n)})
+    waiving += clocks.waiving_boxes(
+        [*clocked, *boxes], lambda n: {"set_type": set_types.get(n)}, inactive
+    )
     return clocks.sdc_paths(
         [*objects, *named],
         names.name,
@@ -2528,6 +2531,7 @@ def _cdc_suspects(
             black_box.cells, _SqlHierarchy(conn), names.name, tops, query, name
         ),
     )
+    clocks.note_other_tops(index.unmatched, inactive, sdc_place, constraints, tops)
     clocks.note_clock_objects(index.unmatched, clock_notes, lambda: _sql_instance_arrays(conn))
     clocks.note_source_objects(
         index.unmatched, generated_miss, readings, lambda: _sql_instance_arrays(conn)

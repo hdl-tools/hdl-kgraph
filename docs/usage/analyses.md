@@ -89,6 +89,7 @@ matched, take their place in this order too (#322):
 | `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance, or a pin of a hierarchical instance (#429, #515), on only some of the combinational paths into the crossing (#327, #340), or an instance object, a register name or a net under one element of an array or loop it cannot match (#329, #343, #350, #387; past the element cap, or a net the elements share, #349) | `name`, `file`, `line` |
 | `sdc_pin_feed_through` | A `-to` input pin or `-from` output pin of a hierarchical instance (`get_pins u/d`, `get_pins u/q`) that the path of a crossing passes on its way to (from) a flop outside the instance: no end of that path, so the crossing stays listed (#518). Also when the same line waives other crossings; not when some other line waives every crossing of this kind. Since #522 also a pin whose path ends in the reset of a flop, and a `-from` inout pin, which cover no path past logic | `file`, `line`, `role` (`to` / `from`), `listed` (the names of the crossings' nets, at most 5, plus `listed_signal_count` past that), and last `reason` (`reset` / `inout`) in the cases of #522 |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read; for `reason: "source"`, an optional `object` (the first `-source` object that names no net and that a hint says how to write), then `flattened` / `indexed` for it, as for `sdc_clock` (#413) | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
+| `sdc_other_top` | A path that names something at the top level of one unit and fits only further down in another unit that nothing instantiates, with no `[build].top` to say which the file is for (#647): `named_in`, the units it names something in (at most five, plus `named_in_count` past that), and `below`, the paths that name the others (at most three, plus `below_count` past that). It does take effect on what it names. `role: "source"` for a `-source` object of a generated clock | `file`, `line`, `command` or `clock`, `named_in`, `below` |
 | `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port, and since #348 a `-through` object that matches an output port (no flop-to-flop path passes through it): with other options any output port, alone a top-level one. Since #365 also a lone `-to` input port of a configured top that is also instantiated by another unit (`applied: true`, `declared_in`): the net reading is kept and warned rather than silent | `file`, `line`, `role` (`from` / `through` / `to`), plus `applied` and `declared_in` when kept as its net (#365) |
 | `sdc_pin_direction` | A `-to` object of a false path that matches an output pin of a hierarchical instance (`get_pins u/q`, a module port), or a `-from` object an input pin (`get_pins u/d`): no path endpoint or startpoint, so it is read as a point on the path, alone and with other options: it waives the crossings on its net that pass it (#515) and none into or out of the flop behind it (#391). A `-to` input or inout pin and a `-from` output pin are not noted: they follow the path past the pin, as `-through` does (#429, #522) | `file`, `line`, `role` (`from` / `to`), `direction` (`output` / `input`), plus `flop` (the object naming the flop behind the pin: `u/q_reg/D`, `u/q_reg` for a flop it captures only through its reset, `u/a_q_reg` for a `-from`) when one captures (`-to`) or launches (`-from`) a crossing |
 
@@ -118,7 +119,9 @@ the path only passes, so it stays listed (use -through): u/d (-to,
 c.sdc:3; listed: w).`, and since #522 `note: set_false_path -to or -from a
 pin of a hierarchical instance that does not cover a path past it, so it
 stays listed (use -through): u/rn (-to, c.sdc:3; path into a reset; listed:
-r).` (`-from an inout pin` for the other case). Every one of
+r).` (`-from an inout pin` for the other case), and since #647 `note: SDC path names
+something at the top level of one unit and fits only further down in another: p/r
+(set_false_path, c.sdc:3; names only what the top level of unit_tb has: ...).`. Every one of
 these decisions is made when the
 summaries are computed, so `update` gives what `build` gives after an HDL
 or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc)).
@@ -671,8 +674,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   The units that nothing instantiates include testbenches. In a build that holds them,
   a testbench with a `p` of its own (for a test of that block) is a top level with a
   `p`, while the `p` of a chip that another testbench instantiates is further down:
-  `p/r` of the chip's SDC file then names the testbench's only. Set `[build].top` to
-  the chip, and it names the chip's `p` too.
+  `p/r` of the chip's SDC file then names the testbench's only. Which of the two the
+  file is for cannot be told, so the build says it, for every command: `SDC
+  set_false_path object 'p/r' (c.sdc:3) names only what the top level of unit_tb has: a
+  path starts at the top level, and in another top-level unit this one fits only
+  further down: write the full path (u/p/r), or set [build].top to the unit the file is
+  for` (a `sdc_other_top` entry of `unmatched_names`, and a line in `query cdc`). With
+  `[build].top` set to the chip, the path names the chip's `p`, too. Nothing is said
+  with `[build].top` set, or where the `p` further down is in the design that also has
+  one at the top.
 
   A path with `-hierarchical`, or with a glob as its first step (`*/p/r`, `p_*`), is
   read at every level, as before. Where the copies are analysed apart, a path with
@@ -1358,7 +1368,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   and `[build].top` changes nothing here: a unit nothing instantiates is a design
   of its own beside the configured one. Past the #180 budget nothing is waived,
   with a warning. A `create_clock` or a `set_case_analysis` on such a net still acts on
-  the one analysis of both.
+  the one analysis of both, but for a path that one top has at its top level and the
+  other further down (`p/r`, [above](#sdc-path-from-top)): it is told apart for them,
+  too (#647).
 
   Since #296:
   - an object under an SDC guard that fails (#283) is not read, so it

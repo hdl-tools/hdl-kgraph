@@ -313,6 +313,151 @@ def test_which_top_level(
     assert listed in _listed(payload)
 
 
+# -- a path that one top-level unit has at the top and another further down ------------------
+
+
+def _other(owner: str, name: str, units: str, *paths: str) -> str:
+    return (
+        f"SDC {owner} object {name!r} (c.sdc:3) names only what the top level of {units} has: a "
+        "path starts at the top level, and in another top-level unit this one fits only further "
+        f"down: write the full path ({', '.join(paths)}), or set [build].top to the unit the file "
+        "is for"
+    )
+
+
+@pytest.mark.parametrize(
+    ("obj", "path"),
+    [
+        ("-through [get_nets p/r]", "u/p/r"),
+        ("-through [get_nets {p/r*}]", "{u/p/r*}"),
+        ("-from [get_cells p/r_reg]", "u/p/r_reg"),
+        ("-to [get_pins p/q_reg/D]", "u/p/q_reg/D"),
+        ("-from [get_cells p/r_reg] -to [get_clocks b]", "u/p/r_reg"),
+        ("-through [get_nets {p:r}]", "{u:p:r}"),
+        ("-from [get_cells p_r_reg]", "u/p_r_reg"),
+        ("-through [get_pins p/u_bb/A]", "u/p/u_bb/A"),
+    ],
+)
+def test_another_top_level_unit_has_it_further_down(
+    tmp_path: Path, fixtures_dir: Path, obj: str, path: str
+) -> None:
+    """The path names the ``p`` of ``unit_tb`` only, and that is said: the file may be
+    for ``chip``, which ``chip_tb`` instantiates."""
+    line = f"set_false_path {obj}"
+    payload, warnings = _built(tmp_path, fixtures_dir, "benches.sv", line)
+    name = path.strip("{}")[2:]
+    assert warnings == [_other("set_false_path", name, "unit_tb", path)]
+    assert (_waived(payload), _listed(payload)) == (["unit_tb.p"], ["chip.p"])
+    (row,) = payload["unmatched_names"]
+    assert list(row) == ["source", "name", "file", "line", "command", "named_in", "below"]
+    shown = CliRunner().invoke(main, ["query", "cdc", "--db", str(default_db_path(tmp_path))])
+    assert f"{name} (set_false_path, c.sdc:3; names only what the top level of" in shown.output
+    # What the warning says to do: both ways, chip's crossing is waived and nothing is said.
+    chip, none = _built(tmp_path / "top", fixtures_dir, "benches.sv", line, tops=("chip",))
+    assert (chip["cdc_suspects"], none) == ([], [])
+    full = line.replace(name, path.strip("{}"))
+    chip, none = _built(tmp_path / "full", fixtures_dir, "benches.sv", full)
+    assert (_waived(chip), none) == (["chip.p"], [])
+
+
+@pytest.mark.parametrize(
+    ("line", "owners"),
+    [
+        ("set_case_analysis 0 [get_nets p/r]", ["set_case_analysis"]),
+        ("set_case_analysis 0 [get_pins p/u_bb/A]", ["set_case_analysis"]),
+        ("create_clock -name k -period 9 [get_nets p/dv]", ["clock 'k'"]),
+        (
+            "create_generated_clock -name k -divide_by 2 -source [get_nets p/ca] [get_nets p/dv]",
+            ["clock 'k'", "generated clock 'k' -source"],
+        ),
+        (
+            "create_generated_clock -name k -divide_by 1 -source [get_pins p/dv_reg/C]"
+            " [get_nets u/p/dv]",
+            ["generated clock 'k' -source"],
+        ),
+    ],
+)
+def test_every_command_says_it(
+    tmp_path: Path, fixtures_dir: Path, line: str, owners: list[str]
+) -> None:
+    payload, warnings = _built(tmp_path, fixtures_dir, "benches.sv", line)
+    assert sorted(w.split(" object ")[0] for w in warnings) == sorted(f"SDC {o}" for o in owners)
+    assert all("the top level of unit_tb has" in w for w in warnings)
+    if "case" in line:
+        assert payload["static_nets"] == ["unit_tb.p.r"]
+    assert _built(tmp_path / "top", fixtures_dir, "benches.sv", line, tops=("chip",))[1] == []
+
+
+def test_a_clock_is_told_apart_there(tmp_path: Path, fixtures_dir: Path) -> None:
+    """``k`` is the clock of the ``p`` it names: the crossing of ``chip``'s, which is
+    another design, is not declared asynchronous for its sake."""
+    design = tmp_path / "src" / _DIR
+    design.mkdir(parents=True)
+    text = (fixtures_dir / _DIR / "benches.sv").read_text()
+    (design / "benches.sv").write_text(text.replace("(posedge ca) r", "(posedge dv) r"))
+    shutil.copy(fixtures_dir / _DIR / "clocks.sdc", design)
+    groups = "set_clock_groups -asynchronous -group a -group k -group b"
+    for name, tops in (("none", ()), ("bench", ("unit_tb",))):
+        line = "create_clock -name k -period 9 [get_nets p/dv]"
+        root = tmp_path / name
+        payload, _w = _built(root, tmp_path / "src", "benches.sv", line, groups, tops=tops)
+        rows = {
+            tuple(e["instances"]): e.get("declared_async", False) for e in payload["cdc_suspects"]
+        }
+        assert rows == {("chip.p",): False, ("unit_tb.p",): True}
+
+
+@pytest.mark.parametrize(
+    ("design", "obj", "tops"),
+    [
+        # One design has both: the rule, and no question which is meant.
+        ("both.sv", "nets p/r", ()),
+        ("benches.sv", "nets p/r", ("unit_tb",)),
+        ("benches.sv", "nets u/p/r", ()),
+        ("benches.sv", "nets {p*/r}", ()),
+        ("benches.sv", "nets -hierarchical p/r", ()),
+    ],
+)
+def test_nothing_is_said(
+    tmp_path: Path, fixtures_dir: Path, design: str, obj: str, tops: tuple[str, ...]
+) -> None:
+    line = f"set_false_path -through [get_{obj}]"
+    payload, warnings = _built(tmp_path, fixtures_dir, design, line, tops=tops)
+    assert (warnings, "unmatched_names" in payload) == ([], False)
+    assert payload["cdc_suppressed"]
+
+
+def test_many_other_tops(tmp_path: Path, fixtures_dir: Path) -> None:
+    """Both lists are cut. One entry stands for ``-from`` and ``-to`` of a line. The
+    ``p`` below a unit that has one at the top, too, is not listed."""
+    ports, bind = "(input logic ca, cb, d);", "(.ca(ca), .cb(cb), .d(d)"
+    extra = "".join(
+        f"module t{i}{ports} chip v{i} {bind}); endmodule\n"
+        f"module s{i}{ports} leaf p {bind}, .q()); endmodule\n"
+        for i in range(5)
+    )
+    extra += f"module both{ports} leaf p {bind}, .q()); chip low {bind}); endmodule\n"
+    line = "set_false_path -from [get_nets p/r] -to [get_nets p/r]"
+    payload, warnings = _built(tmp_path, fixtures_dir, "benches.sv", line, extra=extra)
+    row = next(r for r in payload["unmatched_names"] if r["source"] == "sdc_other_top")
+    assert (row["named_in"], row["named_in_count"]) == (["both", "s0", "s1", "s2", "s3"], 7)
+    assert (row["below"], row["below_count"]) == (["u/p/r", "v0/p/r", "v1/p/r"], 6)
+    said = [w for w in warnings if "names only what" in w]
+    units, paths = "both, s0, s1, s2, s3, +2 more", "u/p/r, v0/p/r, v1/p/r, +3 more"
+    assert said == [_other("set_false_path", "p/r", units, paths)]
+
+
+def test_past_the_limit_it_matches_no_net(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One warning, which says that nothing is waived."""
+    monkeypatch.setattr(clocks, "MAX_CONTEXTS", 0)
+    line = "set_false_path -through [get_nets p/r]"
+    payload, warnings = _built(tmp_path, fixtures_dir, "benches.sv", line)
+    assert (_waived(payload), len(warnings)) == ([], 1)
+    assert "matches no net; it waives nothing" in warnings[0]
+
+
 def test_alternatives_of_one_instance(tmp_path: Path, fixtures_dir: Path) -> None:
     """Both readings of a ``p`` that an `` `ifdef `` declares twice are of the top
     level, and no design has both."""

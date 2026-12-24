@@ -27,6 +27,8 @@ from hdl_kgraph.graph.clocks import (
     clock_object_hint,
     listed_nets,
     low_object_hint,
+    other_top_hint,
+    other_top_owner,
     pin_flop_option,
 )
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
@@ -208,6 +210,7 @@ _OWN_NOTE_SOURCES = (
     "sdc_pin_direction",
     "set_clock_groups",
     "sdc_clock_copies",
+    "sdc_other_top",
 )
 
 
@@ -264,7 +267,8 @@ def _cdc_unmatched_note(payload: dict) -> str:
     (#342, #348); and one naming the false paths' ``-from`` / ``-to``
     objects that match a pin of a hierarchical instance, with the flop
     behind it (#391); and one naming those pins that a listed crossing only
-    passes (#518), or whose path past them they do not cover (#522)."""
+    passes (#518), or whose path past them they do not cover (#522); and one naming
+    the paths that another top-level unit has only further down (#647)."""
     every = payload.get("unmatched_names", [])
     guards = [r for r in every if r["source"] == "sdc_guard" and not r.get("negate")]
     guard_note = (
@@ -456,6 +460,19 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if shared
         else ""
     )
+    others = [r for r in every if r["source"] == "sdc_other_top"]
+    other_note = (
+        "note: SDC path names something at the top level of one unit and fits only further down "
+        "in another: "
+        + ", ".join(
+            f"{r['name']} ({other_top_owner(r)}, {r.get('file')}:{r.get('line')}; "
+            f"{other_top_hint(r)})"
+            for r in others
+        )
+        + "."
+        if others
+        else ""
+    )
     port_note = "\n".join(
         n
         for n in (
@@ -473,6 +490,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             pin_note,
             group_note,
             shared_note,
+            other_note,
         )
         if n
     )

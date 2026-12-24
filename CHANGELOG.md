@@ -37,7 +37,12 @@ the major version, and schema changes ship with a migration.
   the build warns; before, both were waived.
   A path with `-hierarchical`, one that a glob starts (`*/p/r`) and the `[cdc]`
   patterns of the config read as before, and so does a `p` of each of two units that
-  nothing instantiates. The `unmatched_names` entries carry
+  nothing instantiates. If one of two such units has the `p` at its top level and the
+  other only further down (a testbench of the block, and one of the chip), the path
+  names the first one's. The build warns, unless `[build].top` is set (`... names only
+  what the top level of unit_tb has: ... write the full path (u/p/r), or set
+  [build].top to the unit the file is for`; `unmatched_names` source
+  `sdc_other_top`). The `unmatched_names` entries carry
   `below` / `below_count` / `top_units`, then `relative` and `flattened_name_of`,
   last. An `update` of an older database brings its summary up to date, once. No
   schema or IR version change.
