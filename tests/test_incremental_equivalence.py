@@ -12480,6 +12480,88 @@ def test_incremental_matches_full_inverter(
     assert updated == _tables(tmp_path)
 
 
+# -- #538: `undefineall in an earlier file ------------------------------------
+
+_UA_FILES = {
+    "a_cfg.sv": "`define ALT\n`define W 2\n",
+    "b_mid.sv": "module mid;\nendmodule\n",
+    "c_far.sv": "module far(output logic [`W-1:0] o);\nendmodule\n",
+}
+_UA_ALL = "`undefineall\n"
+_UA_SKIPPED = "`ifdef Q\n`undefineall\n`endif\n"
+
+
+@pytest.mark.parametrize("defines", [[], ["ALT"], ["Q"]], ids=["none", "ALT", "Q"])
+@pytest.mark.parametrize(
+    ("name", "old", "new"),
+    [
+        ("b_mid.sv", "endmodule\n", "endmodule\n" + _UA_ALL),
+        ("b_mid.sv", "endmodule\n", "endmodule\n" + _UA_SKIPPED),
+        ("a_cfg.sv", "`define W 2\n", "`define W 2\n" + _UA_ALL),
+        ("a_cfg.sv", "`define ALT\n", _UA_ALL + "`define ALT\n"),
+        ("top.sv", "`undefineall\n", ""),
+    ],
+    ids=["own-file", "skipped", "behind", "before", "reader"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize("kept", [False, True], ids=["reads", "undefineall-too"])
+def test_incremental_matches_full_undefineall(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    name: str,
+    old: str,
+    new: str,
+    back: bool,
+    kept: bool,
+    defines: list[str],
+) -> None:
+    """#538: update == build when a file gains or loses `` `undefineall ``, with
+    files behind it that are not edited: one that tests a macro, one that uses
+    one, and *kept*, one that has an `` `undefineall `` itself, whose replay has
+    to act on the macros of the new table."""
+    for file, text in _UA_FILES.items():
+        (tmp_path / file).write_text(text)
+    text = (fixtures_dir / "undefineall" / "top.sv").read_text()
+    (tmp_path / "top.sv").write_text(
+        text if kept or name == "top.sv" else text.replace(_UA_ALL, "")
+    )
+    (tmp_path / "z_last.sv").write_text("`ifdef ALT\nmodule alt;\nendmodule\n`endif\n")
+    if back:
+        _replace(tmp_path, name, old, new)
+        old, new = new, old
+        if not old:  # put the line back in front of the module
+            old, new = "module top", _UA_ALL + "module top"
+    options = BuildOptions(defines=dict.fromkeys(defines), bounded_link=_BOUNDED_LINK)
+    run_build(tmp_path, options=options)
+    _replace(tmp_path, name, old, new)
+    report = run_update(tmp_path, options=options)
+    assert report.full_rebuild_reason is None
+    updated = _tables(tmp_path)
+    run_build(tmp_path, options=options)
+    assert updated == _tables(tmp_path)
+
+
+def test_update_lists_the_crossing_an_undefineall_uncovers(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    (tmp_path / "a_cfg.sv").write_text("`define ALT\n")
+    top = (fixtures_dir / "undefineall" / "top.sv").read_text().replace(_UA_ALL, "")
+    (tmp_path / "top.sv").write_text(top)
+
+    def crossings() -> list[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return [e["signal_name"] for e in payload["cdc_suspects"]]
+
+    run_build(tmp_path)
+    assert crossings() == []
+    (tmp_path / "a_cfg.sv").write_text("`define ALT\n" + _UA_ALL)
+    _update(tmp_path)
+    assert crossings() == ["a_q"]
+    (tmp_path / "a_cfg.sv").write_text("`define ALT\n")
+    _update(tmp_path)
+    assert crossings() == []
+
+
 # -- #526: another version of the tool wrote the database ----------------------
 
 

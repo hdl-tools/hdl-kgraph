@@ -122,6 +122,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`` `undefineall `` is read (#538); hidden crossings are listed.** The macros
+  stayed defined behind it, so the wrong side of a later `` `ifdef `` was read,
+  and a crossing in the other side was missing, with no warning. It now undefines
+  every macro that the sources define, in earlier files too. The macros of the
+  command line stay (`-D`, `+define+`, configuration), with their own text if
+  a source had redefined one. The first `update` by this version rebuilds the
+  database (#526). No schema or IR version change.
+
 - **An inverter in front of or inside a synchronizer no longer counts as glitch
   logic (#606).** `assign n = ~a_q;` in front of two flops was
   `logic_before_sync`, and `m <= ~a_q;` in the first one `logic_in_chain`. An

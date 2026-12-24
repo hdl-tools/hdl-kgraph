@@ -3919,6 +3919,10 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **`undefineall (#538).** Base 1d951cf (with #606), the four runs of #520: no
+  source of the SoC has the directive, and every node, edge, crossing and
+  summary is the same.
+
   **An inverter is no glitch logic (#606).** Base e79d38a (with #520 and #574),
   the four runs of #520: no row is added or gone, and every count, the domains
   and the RDC entries are the same. 13 rows change in each run. Four, behind

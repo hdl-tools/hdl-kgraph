@@ -95,7 +95,7 @@ that use its macros.
 
 A directive need not start its line (IEEE 1800 §22), and is read wherever
 it stands, with or without defines: conditionals (#422), `` `define ``,
-`` `undef `` and `` `include `` (#432). The line is read as code and
+`` `undef `` and `` `include `` (#432), and [`` `undefineall ``](#undefineall). The line is read as code and
 directive segments in order, so code is expanded with the macros in force
 where it stands and keeps its source line and column:
 
@@ -147,14 +147,26 @@ endmodule
   such a use on a line of its own.
 - **`` `include `` splices the file at the use**, searched from the
   directory of the file with the use, and recorded as included by it.
-- **`` `undefineall ``** is not supported, here or in the source: it is left
-  to the parser and undefines nothing.
+- **`` `undefineall ``** acts at the use too.
 - **Limits**: a macro is not expanded inside its own text, and at 64 nested
   macros the text is left as it is, with a warning.
 
 A macro named in a comment or a string literal never has its directives
 read. One named behind `//` whose text has several lines is left there as
 written; before, all but the first of those lines came out as code.
+
+## `undefineall
+
+`` `undefineall `` (IEEE 1800 §22.5.3) undefines every macro that the sources
+define up to there, in this file and in the ones before it in compile order,
+as an `` `undef `` of each would (#538). Later files see none of them either.
+
+The macros of the command line stay: those of `-D`, of `+define+` in a filelist
+and of the configuration. Tools differ here. One that a source redefines has the
+command line's text again behind the directive; one that a source undefined
+with `` `undef `` stays undefined.
+
+`` `resetall `` undefines no macro.
 
 ## Conditions: a name or an expression
 
@@ -249,7 +261,8 @@ name or in an expression:
   an include guard in there works as usual. A guarded header that a skipped
   branch includes first is read again where selected code includes it.
 - An `` `undef `` in a skipped branch works the same way round: a later
-  `` `ifdef `` selects its own side, and keeps the other at 0.6.
+  `` `ifdef `` selects its own side, and keeps the other at 0.6. So does an
+  `` `undefineall ``, for every macro.
 
 **A use of a macro has the text a compile without defines gives it (#511).** A
 `` `define `` or `` `undef `` in a branch such a compile skips does not change what

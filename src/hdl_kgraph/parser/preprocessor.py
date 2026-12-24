@@ -7,6 +7,7 @@ in compile order, sharing one :class:`MacroTable` across files the way
 simulators carry ``+define+`` and earlier-file defines forward.
 
 * ``\\`define`` (with arguments and per-argument defaults), ``\\`undef``,
+  ``\\`undefineall`` (every macro but those of the command line, #538),
   ``\\`ifdef``/``\\`ifndef``/``\\`elsif``/``\\`else``/``\\`endif`` branch
   selection, and ``\\`include`` resolution (including-file directory first,
   then incdirs in order). Included text is spliced into the output so
@@ -86,7 +87,7 @@ _STANDARD_DIRECTIVES = frozenset(
 _CONDITIONAL_DIRECTIVES = frozenset({"ifdef", "ifndef", "elsif", "else", "endif"})
 #: The conditional directives that take a condition.
 _TESTING_DIRECTIVES = frozenset({"ifdef", "ifndef", "elsif"})
-_PREPROC_DIRECTIVES = _CONDITIONAL_DIRECTIVES | {"define", "undef", "include"}
+_PREPROC_DIRECTIVES = _CONDITIONAL_DIRECTIVES | {"define", "undef", "undefineall", "include"}
 
 _DIRECTIVE_RE = re.compile(r"^\s*`(\w+)")
 _NAME_RE = re.compile(r"\w+")
@@ -249,8 +250,8 @@ class MacroEvent:
     the graph's MACRO nodes) without re-preprocessing the unit.
     """
 
-    op: Literal["define", "undef"]
-    name: str
+    op: Literal["define", "undef", "undefineall"]
+    name: str  # "" for op="undefineall", which acts on the table it meets (#538)
     macro: MacroDef | None = None  # the definition, for op="define"
     skipped: bool = False  # in a branch a compile without defines skips (#493)
 
@@ -371,8 +372,14 @@ class MacroTable:
         #: skipped branch stays until selected code sets it. While there is
         #: none, no expansion holds one and no line is looked at for it.
         self.directive_names: set[str] = set()
-        for name, value in (defines or {}).items():
-            self.define(MacroDef(name=name, params=None, body=value or "", file="", line=0))
+        #: The macros of the command line (`-D`, `+define+`, config): what an
+        #: `` `undefineall `` of the source leaves defined (#538).
+        self.options = {
+            name: MacroDef(name=name, params=None, body=value or "", file="", line=0)
+            for name, value in (defines or {}).items()
+        }
+        for macro in self.options.values():
+            self.define(macro)
 
     def define(self, macro: MacroDef, *, skipped: bool = False) -> None:
         self._defs[macro.name] = macro
@@ -388,9 +395,27 @@ class MacroTable:
             self.plain.pop(name, None)
             self.directive_names.discard(name)
 
+    def undefineall_changes(self) -> dict[str, MacroDef | None]:
+        """What `` `undefineall `` changes here (#538): name -> its definition
+        behind it. A macro of the sources has none. One of the command line that
+        is defined has the command line's text again."""
+        now = {**self.plain, **self._defs}
+        behind = {name: self.options.get(name) for name in now}
+        return {name: macro for name, macro in behind.items() if macro is not now[name]}
+
+    def set(self, name: str, macro: MacroDef | None, *, skipped: bool = False) -> None:
+        """:meth:`define` *macro*, or :meth:`undef` *name* if it is None."""
+        if macro is None:
+            self.undef(name, skipped=skipped)
+        else:
+            self.define(macro, skipped=skipped)
+
     def apply(self, event: MacroEvent) -> None:
         """Replay one recorded mutation (M4 incremental update)."""
-        if event.op == "define" and event.macro is not None:
+        if event.op == "undefineall":
+            for name, macro in self.undefineall_changes().items():
+                self.set(name, macro, skipped=event.skipped)
+        elif event.op == "define" and event.macro is not None:
             self.define(event.macro, skipped=event.skipped)
         else:
             self.undef(event.name, skipped=event.skipped)
@@ -439,6 +464,7 @@ class MacroTable:
         table._defs = dict(self._defs)
         table.plain = dict(self.plain)
         table.directive_names = set(self.directive_names)
+        table.options = self.options
         return table
 
     def before(self, pp: PreprocessedFile) -> MacroTable:
@@ -503,6 +529,7 @@ class _Frame:
     # The macros the current branch, a skipped one, defined (or undefined:
     # None): a compile that reads it has them so up to its end (#493, #511).
     macros: dict[str, MacroDef | None] = field(default_factory=dict)
+    cleared: bool = False  # ... and undefined all the others (#538)
 
 
 class Preprocessor:
@@ -570,6 +597,8 @@ class Preprocessor:
         # defines reads (#493).
         self._touched: dict[str, tuple[bool | None, MacroDef | None]] = {}
         self._settled: set[str] = set()
+        # ... and whether that code undefined all but the command line's (#538).
+        self._all_settled = False
         self._process(path, relpath, text, include_stack=(path,))
         if self._cond:
             pp.warnings.append(f"{relpath}: unterminated `ifdef at end of file")
@@ -646,6 +675,9 @@ class Preprocessor:
                 arg = _NAME_RE.search(raw[arg_start:])
                 if arg is not None:
                     self._undef(arg.group(0))
+                self._emit_blanks(relpath, i + 1, 1)
+            elif name == "undefineall" and self._emitting():
+                self._undefineall()
                 self._emit_blanks(relpath, i + 1, 1)
             elif name == "include" and self._emitting():
                 self._emit_blanks(relpath, i + 1, 1)
@@ -777,6 +809,10 @@ class Preprocessor:
                     end = found.end()
                     if self._emitting():
                         self._undef(found.group(1))
+            elif name == "undefineall":
+                code(start)
+                if self._emitting():
+                    self._undefineall()
             elif name == "define":
                 # The macro text runs to the end of the line: the source line,
                 # or one inside the text of the macro being read (#433).
@@ -887,13 +923,12 @@ class Preprocessor:
         a skipped branch defines it, which decides nothing. Unless the
         conditional is *dead*, the state this unit started from is recorded
         (#446); the unit's own skipped branches do not replace it."""
-        for frame in reversed(self._cond):
-            if name in frame.macros:
-                defined = frame.macros[name] is not None
-                break
+        frame = self._setting(name)
+        if frame is not None:
+            defined = frame.macros.get(name) is not None
         else:
             defined = name in self.macros.plain
-            if not dead and name not in self._settled:
+            if not dead and not self._is_settled(name):
                 state, _ = self._touched.get(name, (self.macros.tested(name), None))
                 self._pp.macro_tests.setdefault(name, state)
         return defined, defined and self.macros.defined(name)
@@ -902,15 +937,21 @@ class Preprocessor:
         """The definition a use of *name* here expands (#511): the one of the
         innermost skipped branch open here that sets it, as in a compile that
         reads that branch, else what :meth:`MacroTable.get` finds."""
+        frame = self._setting(name)
+        return self.macros.get(name) if frame is None else frame.macros.get(name)
+
+    def _setting(self, name: str) -> _Frame | None:
+        """The innermost skipped branch open here that defines or undefines *name*."""
+        cleared = name not in self.macros.options
         for frame in reversed(self._cond):
-            if name in frame.macros:
-                return frame.macros[name]
-        return self.macros.get(name)
+            if name in frame.macros or (cleared and frame.cleared):
+                return frame
+        return None
 
     def _note_expand(self, name: str) -> None:
         """Record a use of a name whose definition an earlier unit set, or
         could set (#446)."""
-        if name in self._settled or any(name in frame.macros for frame in self._cond):
+        if self._is_settled(name) or self._setting(name) is not None:
             return
         macro = self.macros.get(name)
         if name in self._touched:
@@ -921,6 +962,11 @@ class Preprocessor:
             if state is False:
                 return
         self._pp.macro_expands.setdefault(name, None if macro is None else macro_signature(macro))
+
+    def _is_settled(self, name: str) -> bool:
+        """Whether code of this unit that every compile reads set *name*, so
+        that no earlier unit's state of it shows here (#446)."""
+        return name in self._settled or (self._all_settled and name not in self.macros.options)
 
     def _note_change(self, name: str, macro: MacroDef | None) -> bool:
         """Record that this unit sets the macro *name* to *macro* now, what it
@@ -947,6 +993,29 @@ class Preprocessor:
         skipped = self._note_change(name, None)
         self.macros.undef(name, skipped=skipped)
         self._pp.macro_events.append(MacroEvent(op="undef", name=name, skipped=skipped))
+
+    def _undefineall(self) -> None:
+        """`` `undefineall ``: undefine every macro that the sources define (#538).
+
+        One event says so, not one per name: the names depend on the units
+        before this one, and `update` replays it without reading this one."""
+        frame = next((frame for frame in reversed(self._cond) if not frame.selected), None)
+        for name, macro in self.macros.undefineall_changes().items():
+            if macro is not None and not self._is_settled(name):
+                # Defined behind it only if an earlier unit left it defined.
+                state, _ = self._touched.get(name, (self.macros.tested(name), None))
+                self._pp.macro_tests.setdefault(name, state)
+            self._note_change(name, macro)
+            self.macros.set(name, macro, skipped=frame is not None)
+        if frame is None:
+            self._all_settled = True
+        else:
+            frame.changed = frame.cleared = True
+            options = self.macros.options
+            frame.macros = {name: m for name, m in frame.macros.items() if name in options}
+        self._pp.macro_events.append(
+            MacroEvent(op="undefineall", name="", skipped=frame is not None)
+        )
 
     def _count_units(
         self, expanded: str, parts: Sequence[tuple[str, str, tuple[str, ...]]]
@@ -1085,7 +1154,7 @@ class Preprocessor:
         frame = self._cond[-1]
         if frame.units:
             self._end_branch(frame)
-        frame.macros = {}  # an `elsif is not tested in the branch before it
+        frame.macros, frame.cleared = {}, False  # an `elsif is not tested in the branch before it
         if name != "endif":  # the test of the branch that ends here fails
             last = frame.tests[-1]
             frame.tests = (*frame.tests[:-1], last._replace(holds=not last.holds))
@@ -1751,7 +1820,7 @@ def _needs_segments(
             return False
     elif first in _TESTING_DIRECTIVES:
         _, end = _condition_token(raw, end)
-    elif first not in ("else", "endif"):
+    elif first not in ("else", "endif", "undefineall"):
         found = _ARG_NAME_RE.match(raw, _blank_end(raw, end))
         if found is not None:
             end = found.end()

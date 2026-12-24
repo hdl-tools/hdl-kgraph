@@ -1324,6 +1324,15 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### `undefineall needs no bump (#538)
+
+#538 adds the op `undefineall` to `macro_events`, with an empty `name` and no
+`macro`. It is one event and not an `undef` per name, as the names depend on the
+files before: `update` replays it on the table those files give now. Behind it a
+unit depends on no earlier macro (`macro_deps`), except that a macro of the
+command line is recorded as tested. No table, column or metadata key changes;
+`update` rebuilds a database another version of the tool wrote (#526).
+
 ### Inverters in the assignment facts need no bump (#606)
 
 #606 gives the `assigns` facts of a PROCESS and the `expr_facts` of a CONNECTS

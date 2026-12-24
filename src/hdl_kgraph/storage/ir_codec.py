@@ -8,7 +8,7 @@ JSON: enums by value, tuples as arrays (restored on decode), ``attrs``
 verbatim — the same canonicalization the SQLite store applies, so a decoded
 IR links to an identical graph.
 
-Macro events (``\\`define``/``\\`undef`` in textual order, including ones
+Macro events (``\\`define``/``\\`undef``/``\\`undefineall`` in textual order, including ones
 from spliced headers) are encoded alongside so an unchanged unit's effect on
 the shared :class:`~hdl_kgraph.parser.preprocessor.MacroTable` can be
 replayed without re-preprocessing it.
