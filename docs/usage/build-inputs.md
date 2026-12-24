@@ -466,7 +466,15 @@ Three cases need more than that:
   here. A second conditional inside it cannot be told apart, and its ports or
   connections still shift those behind them. Pass the define to read them right.
 
-Positional parameters (`#(8, 4)`) follow the same rules. Connections by name and
+**Blanks (#508).** A blank leaves its port open: `cap u_cap(, clk_b, a_q, q);`
+is `cap u_cap(.en(), .clk(clk_b), .d(a_q), .q(q));`. It is a connection like
+the others in the rules above, with an empty expression, and lint reports the
+port as `open-port`. A blank that a compile without defines reads is
+unconditional, whatever a skipped branch has in its place. A comma too many at
+the end of the list (`cap u_cap(clk_b, a_q, q, );`) leaves a blank with no port,
+which binds to none and moves no other connection.
+
+Positional parameters (`#(8, 4)`) follow the same rules, but cannot be blank. Connections by name and
 `.*`, and builds with defines, do not depend on any of this.
 
 ## `hdl-kgraph.toml`

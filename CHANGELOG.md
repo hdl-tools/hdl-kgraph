@@ -140,6 +140,94 @@ the major version, and schema changes ship with a migration.
   recorded`). `build` still reads the header in one module only. No schema or
   IR change; the SoC's graph is identical.
 
+- **An unpacked array counts as multi-bit (#509); unsafe crossings no longer
+  pass as synchronized.** The multi-bit check read the packed range only, so
+  `reg q [7:0]` or `logic q [8]` through a two-flop synchronizer was reported
+  as `n_flop/2`, **synchronized**, where `reg [7:0] q` is `multi_bit_n_flop`,
+  unsynchronized. Now unpacked dimensions of more than one element count, on
+  ports (ANSI and not) and signals, in the module and through the port of a
+  synchronizer module; an unknown size (`[N]`) counts as many, as in a packed
+  range. `[0:0]` and `[1]` are one element. FIFO memories do not depend on
+  this check and read as before. One constant element (`assign w = q[1];`)
+  counts as the whole array, as one bit of a packed vector does: a possible
+  false alarm, on the safe side. On the SoC four crossings change, one signal
+  under four tops, and they are such a false alarm; no `async_fifo` row changes
+  (`unsynchronized_count` 312 to 324 without defines, where eight rows of the
+  synchronizer's skipped branches count with them, and 212 to 216 with
+  `-D SYNTHESIS`). An `update` of an
+  older database that holds such an array computes the summaries again, once,
+  also with no file changed (new meta key `cdc_reading`). No schema or IR
+  version change.
+
+- **A blank positional connection keeps its place (#508); hidden crossings are
+  listed.** `cap u_cap(, clk_b, a_q, q);` leaves the first port open (IEEE 1800
+  §23.3.2.1). The blank was dropped, so each signal behind it bound to the port
+  before its own (`en`=`clk_b`, `clk`=`a_q`, `d`=`q`), and the crossing into the
+  instance was **missing from the CDC view**, with and without defines. A blank
+  between two connections (`(clk_b, , a_q, q)`) gave no sign of it; a leading
+  one counted as a parse error, and behind it a one-letter name or a digit
+  (`(, x, , q)`) was lost altogether. A blank is now a connection with an empty
+  expression, as `.en()` is: the others bind to their own ports, lint reports
+  `open-port` for the blank's port instead of `unconnected-port` for the last
+  one, and a leading blank is no parse error. In a build without defines a
+  blank counts when that compile reads it, whatever a skipped `` `ifdef ``
+  branch has in its place (#487). A comma too many at the end of a list still
+  binds to nothing. Connections by name are unchanged. `update` rebuilds an
+  older database once if it holds positional connections (the meta key
+  `positional_bindings` has a new value); no schema or IR version change. The
+  SoC's graph is identical (it connects nothing by position).
+
+- **Quartus's `entity:instance` anywhere in an SDC path no longer reads as two
+  instances where the design has both (#513); such a false path or tie stops
+  hiding another instance's crossing.** `{leaf:p:q_reg}` is Quartus's name of
+  the register `q` of the instance `p` of the module `leaf`. Beside an
+  instance *called* `leaf` that holds a `p`, it named that `p`'s register, with
+  no warning, in every form: `{leaf:p:a_q}`, the instance `{leaf:p}`,
+  `{m:leaf:p:q_reg}`, `{leaf:p|q_reg}` with a declared separator, a black-box
+  pin, `set_case_analysis` and clocks. Such an object now matches no net, with
+  the usual warning, as #478 made it for the last step (`leaf:s_reg`). Write
+  `leaf/p/q_reg` for the one and `p/q_reg` for the other. An instance `p` of
+  `leaf` outside the scope the path names blocks nothing. No schema or IR
+  change.
+- **`s_reg_0_` names the element `s_reg[0]` of an instance array, no longer
+  the register `s` beside it (#475); such a false path or tie stops hiding
+  the register's crossing.** Where a register name is also an instance's, the
+  instance wins (#316), and `{s_reg[0]}` follows that beside `leaf s_reg
+  [1:0]` (#328). Its Design Compiler spelling did not: `[get_cells s_reg_0_]`
+  and `[get_pins s_reg_0_/D]` waived the flop `s`, with no warning, and the
+  element stayed listed. The first now waives `s_reg[0]`, as `w_0_` does for
+  an array `w`; the second matches no net, with the usual warning, as
+  `{s_reg[0]/D}` does. The same holds in `-from`, in two dimensions
+  (`s_reg_1__0_`), under a path (`m/s_reg_0_`), for `set_case_analysis` and
+  for a clock. An index past the array's bounds, or an array in a generate
+  block, still leaves the name to the register. No schema or IR change.
+- **A glob in the last name of an SDC path, or a second parent module, no
+  longer makes an ambiguous path name every copy (#477); such a false path
+  stops hiding crossings of an instance it does not tell apart.** With an
+  instance `u` under both `x` and `y`, `u/a_q` and `{u/a_*}` do not say which
+  `u` is meant, so they match no net. A path in Quartus's `:` form or a
+  flattened name did not follow that rule when the net, register or pin was a
+  glob (`{u:a_*}`, `{x:u:*_reg}`, `{u_a_*_reg}`, `{u_a_*}`), nor, with a `u`
+  in two different modules, for any name (`{u:a_q}`, `u_a_q_reg`): it waived
+  both copies, with no warning. Such an object now matches no net, with the
+  usual warning, as does a clock on it and a pin of a black-box cell
+  (`{u:u_bb:*}`). A glob in the instance path (`{*:u:a_q}`, `{u*:a_q}`,
+  `{[uv]:a_q}`), `{u[*]/a_q}` and `{u:*:a_q}` still name every copy. The
+  graph gains an optional `leaf_glob` attr on the CONSTRAINS edges; no schema
+  or IR change.
+- **A flattened name in an SDC object follows the case rule of its design
+  (#479); in SystemVerilog such a false path or tie stops hiding crossings
+  of an instance it does not name.** The reader of flattened names ignored
+  case, though SystemVerilog names are case-sensitive: with SV instances `M`
+  and `U`, `m_u/a_q`, `m_u_a_q_reg` and `[get_cells m_u]` waived (or tied)
+  `M/U`, with no warning, and so did unflattened paths (`m/u/a_q`,
+  `[get_cells u]`), as a path that matches nothing is tried as a flattened
+  one. Such an object now matches no net, with the usual warning. In VHDL,
+  where names are not case-sensitive, `M_U/A_Q`, `M_U_A_Q_reg` and
+  `[get_cells M_U]` matched no net; they now name `m/u`, as `M/U/A_Q` does.
+  In a path that crosses languages each instance and generate label is read
+  by its own, globs (`{M_*_L}`) included. The readings an ambiguity warning
+  lists keep the case of the object. No schema or IR change.
 - **`update` follows a header that only the text used instead of the
   both-branches one includes (#484).** When a file's both-branches text does
   not parse, a text with some conditionals resolved is used (#408), and it can

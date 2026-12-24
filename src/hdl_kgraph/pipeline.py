@@ -80,6 +80,7 @@ from hdl_kgraph.graph.builder import (
 )
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE, apply_sdc_clock_evidence
 from hdl_kgraph.graph.summary import build_summaries
+from hdl_kgraph.graph.synchronizers import many_elements, multi_bit
 from hdl_kgraph.ids import file_node_id, library_node_id
 from hdl_kgraph.incremental import (
     SCRIPT_LANGUAGES,
@@ -331,9 +332,12 @@ PORT_DECLS_READING = "per-branch"
 #: case (#436). Absent from databases built before.
 VHDL_NAMES_META = "vhdl_extended_names"
 
-#: ``meta`` key: positional connections and overrides are bound with those of
-#: skipped branches apart (#487). Absent from databases built before.
+#: ``meta`` key: how positional connections and overrides are bound. Absent
+#: from databases built before those of skipped branches were kept apart (#487),
+#: ``"per-branch"`` before a blank connection took its place in the list (#508):
+#: ``update`` rebuilds such a database once, if it may hold one of them.
 POSITIONAL_META = "positional_bindings"
+POSITIONAL_READING = "with-blanks"
 
 #: ``meta`` key: how the stored parse results read macros. Absent from
 #: databases built before a macro that only a skipped branch defines was open
@@ -346,6 +350,13 @@ MACRO_READING = "per-branch"
 #: names are resolved: the last one compiled, by ``build`` and ``update`` (#497).
 #: Absent from databases an earlier ``update`` may have resolved in another.
 HEADER_SCOPE_META = "header_scope"
+
+#: ``meta`` key: how the stored clock summary judges a crossing. Absent from
+#: databases built before the unpacked dimensions of a net counted for its width
+#: (#509). The graph is right as it is, so ``update`` recomputes the summaries of
+#: such a database once, if it holds an array that was read as one bit.
+CDC_READING_META = "cdc_reading"
+CDC_READING = "unpacked-dims"
 
 
 def _include_order(
@@ -1854,12 +1865,14 @@ def _execute(
     store.set_meta(PORT_DECLS_META, PORT_DECLS_READING)
     # And #436's extended identifiers, likewise.
     store.set_meta(VHDL_NAMES_META, "as written")
-    # And #487's positional bindings.
-    store.set_meta(POSITIONAL_META, "per-branch")
+    # And #487's and #508's positional bindings.
+    store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.
     store.set_meta(MACRO_READING_META, MACRO_READING)
     # And #497's modules of a shared header.
     store.set_meta(HEADER_SCOPE_META, "last")
+    # And #509's widths: the summaries are of this run, or of one like it (#454).
+    store.set_meta(CDC_READING_META, CDC_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
     if incremental:
@@ -2073,6 +2086,11 @@ def run_update(
         # ports, which hides crossings, and a stored unit does not say which
         # positional parameter overrides are of a skipped branch.
         return full_rebuild("database predates positional bindings per `ifdef branch")
+    if meta.get(POSITIONAL_META) != POSITIONAL_READING and store.has_positional_connections():
+        # Built before #508: a blank took no place, so what stood behind it is
+        # bound to the port before its own, which hides crossings, and no stored
+        # position tells. Only a re-parse mends that.
+        return full_rebuild("database predates blank positional connections")
     if (
         meta.get(MACRO_READING_META) != MACRO_READING
         and not inputs.defines
@@ -2101,6 +2119,12 @@ def run_update(
         or meta.get("cdc_async_groups", json.dumps(DEFAULT_ASYNC_GROUPS))
         != async_groups_meta(options)
     )
+    # Computed before #509: an array of single bits counted as one bit, so an
+    # unsafe crossing reads as synchronized.
+    outdated = meta.get(CDC_READING_META) != CDC_READING and any(
+        many_elements(dims) and not multi_bit(type_text)
+        for type_text, dims in store.load_unpacked_net_types()
+    )
     # Units stored without the macro state they read (#483): whether they are
     # current is unknown, so they are parsed again, with or without a change.
     unknown = {path: "macro state not recorded" for path in store.load_units_without_macro_deps()}
@@ -2111,13 +2135,17 @@ def run_update(
     if HEADER_SCOPE_META not in meta:
         for path in store.load_units_sharing_declarations():
             unknown.setdefault(path, "shared header's module not recorded")
-    if not changes and not cdc_changed and not unknown:
+    if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
         return report
     if not changes and not unknown:
         if progress is not None:
-            progress("recomputing summaries ([cdc] static, same_clock or async_groups changed)")
+            progress(
+                "recomputing summaries ([cdc] static, same_clock or async_groups changed)"
+                if cdc_changed
+                else "recomputing summaries (database predates the width of unpacked arrays)"
+            )
         # Every stored unit is reused as is.
         units = store.unit_count()
         report.build = BuildReport(
@@ -2129,6 +2157,7 @@ def run_update(
         store.set_meta("cdc_static", static_meta(options))
         store.set_meta("cdc_same_clock", same_clock_meta(options))
         store.set_meta("cdc_async_groups", async_groups_meta(options))
+        store.set_meta(CDC_READING_META, CDC_READING)
         _refresh_summaries_and_counts_from_db(store, report.build, options)
         report.build.warnings = [*options.warnings, *unmatched_warnings(store)]
         report.elapsed_s = time.perf_counter() - started

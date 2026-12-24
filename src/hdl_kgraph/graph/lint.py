@@ -10,8 +10,8 @@ Checks:
 * ``unconnected-port`` — a resolved instantiation leaves a target port with
   no CONNECTS binding (wildcards expand per-port in the linker, so ``.*``
   covers everything).
-* ``open-port`` — an explicitly open binding (``.x()`` / VHDL ``open``);
-  informational, the designer said so.
+* ``open-port`` — an explicitly open binding (``.x()``, a blank by position,
+  VHDL ``open``); informational, the designer said so.
 * ``undriven-signal`` — a SIGNAL or output PORT with no incoming DRIVES
   (process, continuous assign, declaration initializer, or instance output).
   Requires the M5 dataflow edges.

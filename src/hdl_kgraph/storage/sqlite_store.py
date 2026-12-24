@@ -1135,6 +1135,48 @@ class SqliteStore:
             ).fetchone()
             return row is not None
 
+    def has_positional_connections(self) -> bool:
+        """Whether a database built before #508 may hold a Verilog connection
+        list with a blank, which it did not record: some instance is connected
+        by position, or has no connection in a file with a parse error (all of
+        ``u(, x)`` was lost as one). Lists without a blank are false alarms
+        that cost one rebuild."""
+        verilog = (Language.VERILOG.value, Language.SYSTEMVERILOG.value)
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM edges e JOIN nodes i ON i.id = e.src "
+                "WHERE e.kind = ? AND json_extract(e.attrs, '$.position') IS NOT NULL "
+                "AND i.language IN (?, ?) "
+                "UNION ALL SELECT 1 FROM nodes i JOIN files f ON f.path IN (i.file, i.unit) "
+                "WHERE i.kind = ? AND i.language IN (?, ?) AND f.parse_error_count > 0 "
+                "AND NOT EXISTS (SELECT 1 FROM edges e WHERE e.src = i.id AND e.kind = ?) "
+                "LIMIT 1",
+                (
+                    EdgeKind.CONNECTS.value,
+                    *verilog,
+                    NodeKind.INSTANCE.value,
+                    *verilog,
+                    EdgeKind.CONNECTS.value,
+                ),
+            ).fetchone()
+            return row is not None
+
+    def load_unpacked_net_types(self) -> list[tuple[str, str]]:
+        """The distinct ``(type_text, unpacked_dims)`` of the ports and signals
+        with an unpacked dimension (#509)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                (str(type_text), str(dims))
+                for type_text, dims in conn.execute(
+                    "SELECT DISTINCT COALESCE(json_extract(attrs, '$.type_text'), ''), "
+                    "json_extract(attrs, '$.unpacked_dims') FROM nodes WHERE kind IN (?, ?) "
+                    "AND json_extract(attrs, '$.unpacked_dims') IS NOT NULL",
+                    (NodeKind.PORT.value, NodeKind.SIGNAL.value),
+                )
+            ]
+
     def has_extended_vhdl_names(self) -> bool:
         """Whether a database built before #436 may hold a VHDL extended
         identifier (``\\N\\``), which it stores in lower case: some VHDL node,
