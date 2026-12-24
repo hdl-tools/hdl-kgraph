@@ -33,6 +33,7 @@ from hdl_kgraph.pipeline import (
     MACRO_READING,
     MACRO_READING_META,
     PORT_DECLS_META,
+    TOOL_META,
     UNDECLARED_NETS_META,
     default_db_path,
     run_build,
@@ -11901,3 +11902,40 @@ def test_update_with_a_macro_named_fallback(tmp_path: Path) -> None:
     updated = _tables(tmp_path)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+# -- #526: another version of the tool wrote the database ----------------------
+
+
+@pytest.mark.parametrize("version", ["0.0.1", None], ids=["version", "sources"])
+def test_update_after_an_upgrade_matches_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str | None
+) -> None:
+    """The old tool misses the clock `cb`, so it lists no crossing. No file
+    changes, and the graph is wrong too, not only the summary."""
+    (tmp_path / "top.sv").write_text(
+        "module top(input logic ca, cb, d, output logic q);\n  logic a_q;\n"
+        "  always_ff @(posedge ca) a_q <= d;\n  always_ff @(posedge cb) q <= a_q;\nendmodule\n"
+    )
+    real = SystemVerilogParser.parse
+
+    def old_parse(self: SystemVerilogParser, *args: Any, **kwargs: Any) -> Any:
+        ir = real(self, *args, **kwargs)
+        ir.unresolved_refs = [r for r in ir.unresolved_refs if r.target_name != "cb"]
+        return ir
+
+    with monkeypatch.context() as old:
+        old.setattr(SystemVerilogParser, "parse", old_parse)
+        run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    assert _update_report(tmp_path).up_to_date  # the same tool has nothing to do
+    store = SqliteStore(default_db_path(tmp_path))
+    store.set_meta(TOOL_META, "other sources")
+    if version is not None:
+        store.set_meta("tool_version", version)
+    assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
+    assert _listed_pairs(tmp_path) == ["ca -> cb"]
+    updated = _signature(_graph(tmp_path)), _summaries(tmp_path)
+    assert _update_report(tmp_path).up_to_date  # once
+    run_build(tmp_path)
+    assert updated == (_signature(_graph(tmp_path)), _summaries(tmp_path))

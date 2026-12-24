@@ -34,6 +34,11 @@ Read-only commands (`query`, `status`, `tree`, …) are **not** migrated in plac
 they stay read-only and still refuse a mismatched database with a clear message
 until the next `update`/`watch` migrates it.
 
+Since #526 the first `update` by another version of the tool is a full rebuild,
+whatever the schema (see [below](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+A step that is registered therefore no longer saves `update` that rebuild. No
+step leads to the present version, so nothing changes for a database that exists.
+
 ## What may be registered as a migration
 
 A step may be registered **only if an older database can be brought forward
@@ -1276,3 +1281,17 @@ before. `cdc_reading` gets the value `fed-through-pins`; an `update` of a
 database with an older one computes the summaries again, once, if some
 `set_false_path` names a port with `get_pins`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### The tool that wrote the database needs no bump (#526)
+
+#526 adds one `meta` key, `tool_fingerprint`: the SHA-256 over the version and
+every installed `.py` file of the tool (`pipeline._tool_fingerprint`). It is
+written after the graph, and read as the run started, so a cut-off build or an
+upgrade during one leaves no key or the older tool's. An `update` that finds
+another value, or none, rebuilds. A database from before it has none, so its
+first `update` rebuilds, whatever other key it lacks. No table, column or IR
+encoding changes; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and
+read-only commands show an older database as stored.
+
+A change to what pass 1, the link or a summary computes needs no marker of its
+own any more for `update` to pick it up.

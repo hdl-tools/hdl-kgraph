@@ -38,6 +38,7 @@ from hdl_kgraph.pipeline import (
     default_db_path,
     find_db,
     scan_changes,
+    tool_change,
     unmatched_warnings,
 )
 from hdl_kgraph.review import build_review_digest
@@ -158,9 +159,11 @@ def detect_changes(
     auto-detect which VCS the tree uses. Exit codes follow the
     ``git diff --exit-code`` convention so scripts can tell the cases apart:
     0 nothing changed, 1 changes detected, 2 error (missing database, bad
-    config, ...).
+    config, ...). A database from another version of the tool is said on stderr:
+    no file changed, but the next update rebuilds.
     """
     # Errors must not exit 1 — scripts read 1 as "changed", per the docstring.
+    changed_tool: str | None = None
     try:
         options = _resolve_options(
             source,
@@ -210,6 +213,7 @@ def detect_changes(
                 )
             try:
                 changes = scan_changes(source, db_path, options)
+                changed_tool = tool_change(SqliteStore(db_path).load_meta())
             except SchemaVersionError as exc:
                 raise CliError(str(exc)) from exc
         dirtied: list[dict[str, str]] = []
@@ -236,6 +240,8 @@ def detect_changes(
         }
         if closure:
             payload["closure"] = dirtied
+        if changed_tool is not None:
+            payload["tool_changed"] = changed_tool
         _emit_json(payload)
     else:
         for path in changes.changed:
@@ -246,6 +252,9 @@ def detect_changes(
             click.echo(f"D {path}")
         for entry in dirtied:
             click.echo(f"~ {entry['path']} ({entry['via']})")
+    if changed_tool is not None:
+        # Not a changed file, so the exit code stays what the files say (#526).
+        click.echo(f"note: {changed_tool}; the next `update` rebuilds the database", err=True)
     if changes:
         sys.exit(1)
 
