@@ -797,7 +797,9 @@ def graph_rdc_keys(
         tops_of=tops_of,
         static_nets=static_nets or (),
         same_clock_nets=same_clock_nets or [],
-        sdc_objects=clocks.SdcObjects(view, lambda: clocks.GraphHierarchy(g), name_of),
+        sdc_objects=clocks.SdcObjects(
+            view, lambda: clocks.GraphHierarchy(g), name_of, clocks.graph_black_box_nets(g)
+        ),
         async_groups=async_groups,
         undecided=undecided,
     )

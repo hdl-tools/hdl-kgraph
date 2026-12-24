@@ -140,6 +140,57 @@ the major version, and schema changes ship with a migration.
   `positional_bindings` has a new value); no schema or IR version change. The
   SoC's graph is identical (it connects nothing by position).
 
+- **Quartus's `entity:instance` anywhere in an SDC path no longer reads as two
+  instances where the design has both (#513); such a false path or tie stops
+  hiding another instance's crossing.** `{leaf:p:q_reg}` is Quartus's name of
+  the register `q` of the instance `p` of the module `leaf`. Beside an
+  instance *called* `leaf` that holds a `p`, it named that `p`'s register, with
+  no warning, in every form: `{leaf:p:a_q}`, the instance `{leaf:p}`,
+  `{m:leaf:p:q_reg}`, `{leaf:p|q_reg}` with a declared separator, a black-box
+  pin, `set_case_analysis` and clocks. Such an object now matches no net, with
+  the usual warning, as #478 made it for the last step (`leaf:s_reg`). Write
+  `leaf/p/q_reg` for the one and `p/q_reg` for the other. An instance `p` of
+  `leaf` outside the scope the path names blocks nothing. No schema or IR
+  change.
+- **`s_reg_0_` names the element `s_reg[0]` of an instance array, no longer
+  the register `s` beside it (#475); such a false path or tie stops hiding
+  the register's crossing.** Where a register name is also an instance's, the
+  instance wins (#316), and `{s_reg[0]}` follows that beside `leaf s_reg
+  [1:0]` (#328). Its Design Compiler spelling did not: `[get_cells s_reg_0_]`
+  and `[get_pins s_reg_0_/D]` waived the flop `s`, with no warning, and the
+  element stayed listed. The first now waives `s_reg[0]`, as `w_0_` does for
+  an array `w`; the second matches no net, with the usual warning, as
+  `{s_reg[0]/D}` does. The same holds in `-from`, in two dimensions
+  (`s_reg_1__0_`), under a path (`m/s_reg_0_`), for `set_case_analysis` and
+  for a clock. An index past the array's bounds, or an array in a generate
+  block, still leaves the name to the register. No schema or IR change.
+- **A glob in the last name of an SDC path, or a second parent module, no
+  longer makes an ambiguous path name every copy (#477); such a false path
+  stops hiding crossings of an instance it does not tell apart.** With an
+  instance `u` under both `x` and `y`, `u/a_q` and `{u/a_*}` do not say which
+  `u` is meant, so they match no net. A path in Quartus's `:` form or a
+  flattened name did not follow that rule when the net, register or pin was a
+  glob (`{u:a_*}`, `{x:u:*_reg}`, `{u_a_*_reg}`, `{u_a_*}`), nor, with a `u`
+  in two different modules, for any name (`{u:a_q}`, `u_a_q_reg`): it waived
+  both copies, with no warning. Such an object now matches no net, with the
+  usual warning, as does a clock on it and a pin of a black-box cell
+  (`{u:u_bb:*}`). A glob in the instance path (`{*:u:a_q}`, `{u*:a_q}`,
+  `{[uv]:a_q}`), `{u[*]/a_q}` and `{u:*:a_q}` still name every copy. The
+  graph gains an optional `leaf_glob` attr on the CONSTRAINS edges; no schema
+  or IR change.
+- **A flattened name in an SDC object follows the case rule of its design
+  (#479); in SystemVerilog such a false path or tie stops hiding crossings
+  of an instance it does not name.** The reader of flattened names ignored
+  case, though SystemVerilog names are case-sensitive: with SV instances `M`
+  and `U`, `m_u/a_q`, `m_u_a_q_reg` and `[get_cells m_u]` waived (or tied)
+  `M/U`, with no warning, and so did unflattened paths (`m/u/a_q`,
+  `[get_cells u]`), as a path that matches nothing is tried as a flattened
+  one. Such an object now matches no net, with the usual warning. In VHDL,
+  where names are not case-sensitive, `M_U/A_Q`, `M_U_A_Q_reg` and
+  `[get_cells M_U]` matched no net; they now name `m/u`, as `M/U/A_Q` does.
+  In a path that crosses languages each instance and generate label is read
+  by its own, globs (`{M_*_L}`) included. The readings an ambiguity warning
+  lists keep the case of the object. No schema or IR change.
 - **`update` follows a header that only the text used instead of the
   both-branches one includes (#484).** When a file's both-branches text does
   not parse, a text with some conditionals resolved is used (#408), and it can

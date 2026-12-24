@@ -295,7 +295,8 @@ def test_flat_steps() -> None:
     from hdl_kgraph.graph.builder import _Linker
 
     linker = _Linker([], None)
-    linker._step_names = {n: n for n in ("u_top", "u_sync", "u_top_u_sync", "gen_blk", "u_m")}
+    names = ("u_top", "u_sync", "u_top_u_sync", "gen_blk", "u_m")
+    linker._step_names = (frozenset(names), frozenset({"v_x"}))  # SV and VHDL ones (#479)
     assert linker._flat_steps("gen_blk_0__u_sync") == [[("gen_blk", "[0]"), ("u_sync", "")]]
     assert sorted(linker._flat_steps("u_top_u_sync")) == [
         [("u_top", ""), ("u_sync", "")],
@@ -304,6 +305,9 @@ def test_flat_steps() -> None:
     assert linker._flat_steps("u_m_1__2_") == [[("u_m", "[1][2]")]]
     assert linker._flat_steps("genblk1_u_sync") == [[("genblk1", ""), ("u_sync", "")]]
     assert linker._flat_steps("u_top_x") == []
+    # An SV name in its own case, a VHDL one in any; a step stays as written.
+    assert linker._flat_steps("U_top_u_sync") == []
+    assert linker._flat_steps("u_top_V_x") == [[("u_top", ""), ("V_x", "")]]
     # A step that is not a plain name is read as a path step; an empty one
     # reads as nothing.
     assert linker._flat_readings("u_top/gen_blk[0].u_sync") == []

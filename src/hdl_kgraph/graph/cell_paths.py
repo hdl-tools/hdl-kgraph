@@ -14,6 +14,7 @@ nothing and emits no edge.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
@@ -25,6 +26,7 @@ from hdl_kgraph.graph.builder import (
     _cell_steps,
     _Chain,
     _element_attrs,
+    _every_copy,
     _is_glob_step,
     _Linker,
     _Select,
@@ -48,6 +50,8 @@ class CellMatch(NamedTuple):
     attrs: Mapping[str, Any]
     #: The elements of the instance itself the path names (``None``: all).
     select: _Select | None
+    #: The path above the instance has a glob, a ``[*]`` or a ``:*`` (#477).
+    every: bool = False
 
 
 class CellPaths:
@@ -68,6 +72,8 @@ class CellPaths:
         *leaf* its pin: a flattened *path* (#351) that also reads as a parsed
         unit's *leaf*, or as several of *cells*, names none (#397)."""
         linker = self._linker
+        if linker._has_entity_step(path):
+            return []  # Quartus's name of another instance (#513)
         steps = _cell_steps(path) or [(path, "")]
         last = len(steps) - 1
         # Only `/` steps above the cell, none indexed: read by name.
@@ -80,6 +86,7 @@ class CellPaths:
         wanted = sorted(set(cells))
         named = {steps[-1][0], "".join(steps[-1])}  # ``\\u_bb[0]`` too (#474)
         out: list[CellMatch] = []
+        every = _every_copy(steps[:-1])
         chained = False
         for inst in wanted:
             node = linker.node_obj[inst]
@@ -92,7 +99,7 @@ class CellPaths:
             for via, selects in linker._cell_chains(inst, steps, last):
                 chained = True
                 if not own or len(via) != last:
-                    out.append(self._chain(inst, via, selects))
+                    out.append(self._chain(inst, via, selects, every))
         if chained:
             return out
         names = [name for name, _selects in steps]
@@ -121,12 +128,31 @@ class CellPaths:
             attrs={"query": "pins"},
         )
         found, _tried = linker._flat_lookup(ref, path, suffix, binds)
-        return out + [self._chain(inst, via, sels) for inst, via, sels in found if inst in among]
+        return out + [
+            self._chain(inst, via, sels, glob and not self._spells(path, via))
+            for inst, via, sels in found
+            if inst in among
+        ]
+
+    def _spells(self, path: str, via: tuple[str, ...]) -> bool:
+        """Whether the part of the flattened cell *path* before its first
+        glob spells all of the instance chain *via*, so the glob is in the
+        name of the cell under it (``u_u_b*``, #477)."""
+        if not via:
+            return False
+        head = re.split(r"[*?\[]", path, maxsplit=1)[0]
+        return any(
+            (inst, above) == (via[-1], via[:-1])
+            for at, ch in enumerate(head)
+            if ch in "/_" and at
+            for steps in ([(head[:at], "")], *self._linker._flat_readings(head[:at]))
+            for inst, above, _selects in self._linker._path_chains(steps)
+        )
 
     @staticmethod
-    def _chain(inst: str, via: tuple[str, ...], selects: _Selects) -> CellMatch:
+    def _chain(inst: str, via: tuple[str, ...], selects: _Selects, every: bool) -> CellMatch:
         attrs = {"via": list(via), **_element_attrs(selects[:-1])} if via else {}
-        return CellMatch(inst, False, attrs, selects[-1])
+        return CellMatch(inst, False, attrs, selects[-1], every)
 
     def same_name(self, nets: Iterable[str]) -> bool:
         """Whether *nets*, those one name may bind in a unit, are signals of
