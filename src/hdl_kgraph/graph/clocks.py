@@ -145,6 +145,7 @@ from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
 from hdl_kgraph.graph.const_expr import split_array_dims
 from hdl_kgraph.graph.elements import (
+    UNSEEN_ATTRS,
     Decl,
     Design,
     ElementReads,
@@ -1443,6 +1444,13 @@ class AliasView:
         if ctx is None:
             return {self.uf.find(node_id)}
         return {self.uf.find(c) for c in ctx.copies(node_id)}
+
+    def copy_instances(self, node_id: str) -> list[tuple[str, str]]:
+        """``(alias-root, instance)`` of every copy of a real node: the last
+        instance of the copy's path, ``""`` for one that stands for them all."""
+        copies = [node_id] if self.contexts is None else self.contexts.copies(node_id)
+        paths = ((copy, ctx_path(copy)) for copy in copies)
+        return [(self.uf.find(c), step_id(path[-1]) if path else "") for c, path in paths]
 
 
 @dataclass(frozen=True)
@@ -10178,6 +10186,7 @@ def element_reads(
         name_of,
         view.find,
         view.roots_of,
+        view.copy_instances,
         pairs,
         view.unlinked,
         lambda a, b: a == b or one_clock(classes, a, b),
@@ -10256,11 +10265,11 @@ class GraphDesign:
             if d["kind"] in (NodeKind.SIGNAL, NodeKind.PORT):
                 yield n, str(d["qualified_name"]), str(d["name"])
 
-    def unseen(self) -> Iterator[tuple[str, Any, Any]]:
+    def unseen(self) -> Iterator[tuple[str, Any, Any, Any]]:
         for _n, d in self._g.nodes(data=True):
-            members, reads = d["attrs"].get("member_names"), d["attrs"].get("unseen_reads")
-            if members or reads:
-                yield str(d["qualified_name"]), members, reads
+            found = [d["attrs"].get(key) for key in UNSEEN_ATTRS]
+            if any(found):
+                yield str(d["qualified_name"]), found[0], found[1], found[2]
 
     def uncertain(self) -> tuple[bool, bool]:
         nodes = [d for _n, d in self._g.nodes(data=True)]

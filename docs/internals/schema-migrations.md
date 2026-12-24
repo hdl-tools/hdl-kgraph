@@ -1177,7 +1177,13 @@ crosses. For that pass 1 records new optional attrs:
 - PORT `other_type`: a skipped `` `ifdef `` branch declares the port with another
   type.
 - design units: `defparam` and `type_parameters`, which make a parameter's value
-  or a type's name uncertain.
+  or a type's name uncertain; `member_names`, the ends of the hierarchical
+  references in the unit's text (`["u.q"]` for `top.u[0].q[2]`); `unseen_reads`,
+  `{by: [nets]}`, the unit's nets read in a construct without edges, where `by`
+  is `""` or the function, named block or modport port that a reference has to
+  name; `block_names`, the labels of its blocks. What a file holds outside its
+  units puts its `member_names` on the file's first declaration, as does a VHDL
+  file with external names.
 
 It also records the unpacked dimensions `[]`, `[$]` and `[string]` of ports and
 signals, which had been left out, so a queue counted as one element.

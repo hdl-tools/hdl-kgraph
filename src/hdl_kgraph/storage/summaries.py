@@ -42,6 +42,7 @@ import networkx as nx
 from hdl_kgraph.graph import clocks, rdc, summary, synchronizers, uvm
 from hdl_kgraph.graph.cell_paths import sql_cell_paths
 from hdl_kgraph.graph.elements import (
+    UNSEEN_ATTRS,
     Decl,
     PortRead,
     decl_from,
@@ -2340,16 +2341,17 @@ class _SqlDesign:
             (NodeKind.SIGNAL.value, NodeKind.PORT.value),
         ).fetchall()
 
-    def unseen(self) -> Iterator[tuple[str, Any, Any]]:
+    def unseen(self) -> Iterator[tuple[str, Any, Any, Any]]:
         rows = self._conn.execute(
-            "SELECT qualified_name, attrs FROM nodes "
-            "WHERE attrs LIKE '%\"member_names\"%' OR attrs LIKE '%\"unseen_reads\"%'"
+            "SELECT qualified_name, attrs FROM nodes WHERE "
+            + " OR ".join("attrs LIKE ?" for _key in UNSEEN_ATTRS),
+            [f'%"{key}"%' for key in UNSEEN_ATTRS],
         )
         for qualified, raw in rows.fetchall():
             attrs = json.loads(raw)
-            members, reads = attrs.get("member_names"), attrs.get("unseen_reads")
-            if members or reads:
-                yield qualified, members, reads
+            found = [attrs.get(key) for key in UNSEEN_ATTRS]
+            if any(found):
+                yield qualified, found[0], found[1], found[2]
 
     def uncertain(self) -> tuple[bool, bool]:
         def some(where: str, *args: str) -> bool:

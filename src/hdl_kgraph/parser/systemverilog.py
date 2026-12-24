@@ -187,6 +187,13 @@ _OPAQUE_RE = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\])*"|\\\S+"""
 #: ``g[0].q``), not one of a named connection (``.q(w)``).
 _MEMBER_RE = re.compile(r"(?<=[\w$\]])\s*\.\s*(\\?[A-Za-z_][\w$]*|\\[\w$]+)")
 
+_ESCAPE = "\\"
+#: The label of a block, in front of it or behind its ``begin``.
+_BLOCK_RE = re.compile(
+    r"(?<![\w$\\])(?:(\\?[A-Za-z_][\w$]*|\\[\w$]+)\s*:\s*(?:begin|fork)(?![\w$])"
+    r"|(?:begin|fork)\s*:\s*(\\?[A-Za-z_][\w$]*|\\[\w$]+))"
+)
+
 #: What reads nets of its design unit without a process, connection or
 #: assignment that says so in the graph (#548): each name in it counts.
 _UNSEEN_TYPES = frozenset(
@@ -512,16 +519,39 @@ def _merged_type(port: str, body: str) -> str:
     return " ".join(part for part in parts if part)
 
 
-def _member_names(text: str) -> set[str]:
-    """The names behind a dot in the SystemVerilog *text* (:data:`_MEMBER_RE`),
-    other characters of an escaped one as ``_``: every net a hierarchical
-    reference of *text* can end at is among them (#548)."""
+def _plain_code(text: str) -> str:
+    """The SystemVerilog *text* without comments and strings, characters of an
+    escaped identifier that no plain one has as ``_``."""
 
     def plain(match: re.Match[str]) -> str:
         held = match[0]
-        return "\\" + re.sub(r"[^\w$]", "_", held[1:]) if held[0] == "\\" else " "
+        return _ESCAPE + re.sub(r"[^\w$]", "_", held[1:]) if held[0] == _ESCAPE else " "
 
-    return {name.lstrip("\\") for name in _MEMBER_RE.findall(_OPAQUE_RE.sub(plain, text))}
+    return _OPAQUE_RE.sub(plain, text)
+
+
+def _member_names(code: str) -> set[str]:
+    """The names behind a dot in *code* (:func:`_plain_code`), each with the one
+    before the dot (``u.q`` of ``top.u[0].q[2]``, ``.q`` if it is no plain name):
+    every net a hierarchical reference in it can end at is among them (#548)."""
+    return {
+        f"{_name_before(code, match.start())}.{match[1].lstrip(_ESCAPE)}"
+        for match in _MEMBER_RE.finditer(code)
+    }
+
+
+def _name_before(code: str, end: int) -> str:
+    """The name that ends at *end* in *code*, but for its selects (``u`` of
+    ``u[0]``); ``""`` for anything else."""
+    depth = 0
+    while end and (depth or code[end - 1] in "] \t\r\n"):
+        end -= 1
+        depth += {"]": 1, "[": -1}.get(code[end], 0)
+    start = end
+    while start and (code[start - 1].isalnum() or code[start - 1] in "_$"):
+        start -= 1
+    name = code[start:end]
+    return "" if name[:1].isdigit() or code[:start].endswith("`") else name
 
 
 def _by_origin(decls: list[_PortDecl]) -> tuple[_PortDecl, _PortDecl, _PortDecl]:
@@ -812,16 +842,22 @@ class _Walker(_WalkerBase[_Scope]):
         """Record on the design unit *unit* what its text reads that no edge
         shows (#548):
 
-        * ``member_names``: the names of its hierarchical references, whichever
-          module they are of;
+        * ``member_names``: the ends of its hierarchical references (``u.q``),
+          whichever module they are of;
+        * ``block_names``: the labels of its blocks, each of which may stand
+          before the name of a net of the unit;
         * ``unseen_reads``: ``{by: [names]}``, the nets of the unit read in a
           construct that is no process, assignment or connection of the graph.
           *by* is ``""``, or the name (a function, a named block, a modport
           port) that has to be among some ``member_names`` for a reader outside.
         """
-        members = _member_names(self._text(node))
-        if members:
-            unit.attrs["member_names"] = sorted(members)
+        code = _plain_code(self._text(node))
+        for key, held in (
+            ("member_names", _member_names(code)),
+            ("block_names", {(a or b).lstrip(_ESCAPE) for a, b in _BLOCK_RE.findall(code)}),
+        ):
+            if held:
+                unit.attrs[key] = sorted(held)
         found: dict[str, set[str]] = {}
 
         def names(region: TSNode) -> set[str]:
@@ -885,7 +921,7 @@ class _Walker(_WalkerBase[_Scope]):
         members: set[str] = set()
         for child in root.children:
             if child.type not in _UNIT_DECL_TYPES:
-                members |= _member_names(self._text(child))
+                members |= _member_names(_plain_code(self._text(child)))
         if members:
             own = [n for n in self.ir.nodes if n.file == self.relpath]
             holder = next((n for n in own if n.kind is not NodeKind.FILE), own[0])

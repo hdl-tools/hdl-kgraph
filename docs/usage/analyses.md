@@ -1179,6 +1179,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   lead to one plain packed vector or one-bit type, a parameter that instances
   give different values, that is overridden by position or anywhere by
   `defparam`, a VHDL process as a reader, a black box or `bind` on the net.
+  A hierarchical reference has no edge in the graph and is no crossing of its
+  own (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL external name), but it
+  counts here: every net it can mean by its name, wherever the reference stands
+  (a skipped branch, a function nobody calls), is taken to be read in any clock.
+  The name before the dot is used only where a module is analysed per instance
+  (`u_a.d` leaves the net `d` of `u_b` alone), so a struct or class member of the
+  register's name can keep it wide for nothing. An `initial` or `final` block, a
+  `force`, a `let`, a clocking block, a modport expression or a checker instance
+  that reads the register keeps it wide, too; an assertion or a covergroup is no
+  reader.
   Indices are compared as written: the same bit read as `q[1]` here and `q[K]`
   there stays wide, and so does one read in two modules unless both use the
   same number and the net has the same numeric range in both.

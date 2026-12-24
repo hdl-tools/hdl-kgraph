@@ -132,7 +132,11 @@ the major version, and schema changes ship with a migration.
   the crossing wide. So does whatever the graph cannot decide: an element that is
   itself a vector, a type name that is not known to be one plain vector, a
   parameter whose value differs or is not known, a black box or a `bind` on the
-  net, another declaration in a skipped `` `ifdef `` branch. On the SoC only the four
+  net, another declaration in a skipped `` `ifdef `` branch. The graph has no edge
+  for a hierarchical reference (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL
+  external name), so such a name anywhere in the design leaves the nets it can
+  mean wide; so do an `initial` block, a `let`, a clocking block or a modport
+  expression that reads the register. On the SoC only the four
   crossings of #509 change back (`soc_top.pmu_cpu_iso_en` under four tops), so
   every count is the one from before #509 (`unsynchronized_count` 312 and 212
   with `-D SYNTHESIS`). With this, a queue or dynamic array (`logic q [$]`)

@@ -8864,16 +8864,18 @@ _ce_package = _ce_other(
 _ce_emptied = _ce_other("package other;\nendpackage\n")
 
 
-def _ce_external(p: Path) -> None:
-    (p / "watch.vhd").write_text(
-        "entity watch is port (o : out bit); end entity;\n"
-        "architecture a of watch is begin\n"
-        "  o <= <<signal .top.BUS : bit_vector(7 downto 0)>>(2);\nend architecture;\n"
-    )
+def _ce_watch(value: str) -> Callable[[Path], None]:
+    def edit(p: Path) -> None:
+        (p / "watch.vhd").write_text(
+            "entity watch is port (o : out bit); end entity;\n"
+            f"architecture a of watch is begin\n  o <= {value};\nend architecture;\n"
+        )
+
+    return edit
 
 
-def _ce_no_external(p: Path) -> None:
-    (p / "watch.vhd").unlink()
+_ce_external = _ce_watch("<<signal .top.BUS : bit_vector(7 downto 0)>>(2)")
+_ce_no_external = _ce_watch("'0'")
 
 
 @pytest.mark.parametrize(

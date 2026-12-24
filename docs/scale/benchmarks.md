@@ -3862,7 +3862,10 @@ Per task, median of 4 repetitions:
 
   **One constant element crosses as one bit (#548).** Base: the #515 merge, same
   exclusions. 335 processes (330 with `-D SYNTHESIS`) record which element of a
-  net they read; no edge changes. One signal's crossings change, the false alarm
+  net they read, and 83 units the hierarchical references, block labels and
+  reads without an edge in their text (22, 63 and 8 of them); no edge changes.
+  The references are testbenches looking into the design (`u_wr_ptr_to_rd.d_i`)
+  and struct members, and leave no crossing wide. One signal's crossings change, the false alarm
   of #509: `soc_top.pmu_cpu_iso_en`, under four tops, goes back from
   `multi_bit_n_flop` to `n_flop`. Its register `iso_en_q [N_DOM]` has another
   element that leaves the block, but none that reaches the capture clock. Every

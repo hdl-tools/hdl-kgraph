@@ -150,14 +150,15 @@ _EXTERNAL_NAME_RE = re.compile(r"<<\s*(?:signal|constant|variable)\b([^:>]*)", r
 
 
 def _record_external_names(ir: FileIR, text: str) -> None:
-    """Record the names in the external names of *text* as ``member_names`` of
-    the file's first declaration (its FILE node, if it has none): the graph has
-    no edge for them (#548)."""
-    names = {
-        vhdl_name(name)
-        for path in _EXTERNAL_NAME_RE.findall(text)
-        for name in vhdl_identifiers(path)
-    }
+    """Record the external names of *text* as ``member_names`` (``u.q`` for
+    ``.tb.u.q``) of the file's first declaration (its FILE node, if it has
+    none): the graph has no edge for them (#548)."""
+    names = set()
+    for path in _EXTERNAL_NAME_RE.findall(text):
+        before = ""
+        for name in vhdl_identifiers(path):
+            names.add(f"{before}.{vhdl_name(name)}")
+            before = vhdl_name(name)
     if names:
         ir.nodes[min(1, len(ir.nodes) - 1)].attrs["member_names"] = sorted(names)
 

@@ -432,7 +432,7 @@ def test_no_second_read(tmp_path: Path, text: str) -> None:
     [
         "typedef struct packed {logic [7:0] q;} s_t;\n"
         + _sub()
-        + _top(f"{_SUB} s_t s; always_ff @(posedge cc) s.q <= d;"),
+        + _top(f"{_SUB} s_t s; always_ff @(posedge ca) s.q <= d;"),
         _sub() + "class k; int q; function int f(); return this.q; endfunction endclass\n"
         + _top(_SUB),
     ],
@@ -440,21 +440,64 @@ def test_no_second_read(tmp_path: Path, text: str) -> None:
 )  # fmt: skip
 def test_a_member_of_the_name_is_a_false_alarm(tmp_path: Path, text: str) -> None:
     """Which object a dotted name is of is not looked up: the safe side."""
-    assert _build(tmp_path, text) == {_MANY}
+    kinds = _build(tmp_path, text)
+    assert _MANY in kinds
+    assert _ONE not in kinds
+
+
+#: `q[1]` goes to the clock of `cell_a`, `q[2]` to that of `cell_b`; the module
+#: of the two is analysed per instance.
+_CELLS = (
+    "module sync2(input c, input p, output logic o); logic s; wire n = p;"
+    " if (1) begin : gg wire g = p; end if (1) begin wire h = p; end"
+    " always_ff @(posedge c) begin s <= p; o <= s; end endmodule\n"
+    + _top(
+        f"{_REG} wire v = q[1], w = q[2];"
+        " sync2 cell_a(.c(cb), .p(v), .o(o[0])); sync2 cell_b(.c(cc), .p(w), .o(o[1]));"
+    )
+    + "module watch(output v); assign v = REF; endmodule\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("reference", "kind"),
+    [
+        ("top.cell_c.p", {_ONE}),
+        ("top.cell_c.n", {_ONE}),
+        ("a_struct.n", {_ONE}),
+        # Its clock is not known: one of `cb` would take a second bit.
+        ("top.cell_b.p", {_ONE, _MANY}),
+        ("top.cell_b[0].p", {_ONE, _MANY}),
+        ("top.cell_b.n", {_ONE, _MANY}),
+        # In a block, the instance is not in front of the name.
+        ("top.cell_b.gg.g", {_MANY}),
+        ("top.cell_b.genblk2.h", {_MANY}),
+        # Both; upwards, by the module's name; what is before the dot is unknown.
+        ("top.cell_a.p + top.cell_b.p", {_MANY}),
+        ("sync2.p", {_MANY}),
+        ("`CELL.p", {_MANY}),
+    ],
+)
+def test_a_reference_keeps_to_its_instance(tmp_path: Path, reference: str, kind: set[str]) -> None:
+    """A testbench that looks into one synchronizer leaves the others alone."""
+    (tmp_path / "t.sv").write_text(_CELLS.replace("REF", reference))
+    run_build(tmp_path)
+    assert _kinds(tmp_path)["top"] == kind
 
 
 @pytest.mark.parametrize(
     ("text", "names"),
     [
-        ("a.b[1].c <= x.\\y+z .w;", {"b", "c", "y_z", "w"}),
-        ("m u (.a(b), .c, .d(e.f)); g(1.5e3, 2 . q);", {"f", "q"}),
-        ('$display("a.b\\"c.d", e.f); // g.h\n/* i.j\n */ k.l', {"f", "l"}),
-        (r"\a//b .c \"x .d", {"c", "d"}),
+        ("a.b[1].c <= x.\\y+z .w;", {"a.b", "b.c", "x.y_z", "y_z.w"}),
+        ("m u (.a(b), .c, .d(e.f)); g(1.5e3, 2 . q);", {"e.f", ".q"}),
+        ('$display("a.b\\"c.d", e.f); // g.h\n/* i.j\n */ k.l', {"e.f", "k.l"}),
+        (r"\a//b .c \"x .d", {"a__b.c", "_x.d"}),
+        ("$root.top.u[f(a[1])] [2] . q + `M.r", {"$root.top", "top.u", "u.q", ".r"}),
         ("p::q[2] + $unit::r", set()),
     ],
 )
 def test_member_names(text: str, names: set[str]) -> None:
-    assert systemverilog._member_names(text) == names
+    assert systemverilog._member_names(systemverilog._plain_code(text)) == names
 
 
 @pytest.mark.parametrize(

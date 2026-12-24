@@ -25,7 +25,8 @@ logic and ports:
   no edge for. Above all a hierarchical reference (``u.q[2]``, ``bus.q[2]``,
   ``$root.top.q[2]``, a VHDL external name): any net of a name that some
   design unit has behind a dot (``attrs["member_names"]``) counts as read by
-  it, wherever it is declared. And a few constructs of its own unit
+  it, wherever it is declared; only a net analysed per instance keeps to the
+  references to its instance. And a few constructs of its own unit
   (``attrs["unseen_reads"]``): an ``initial`` block, a ``let``, a clocking
   block, a modport expression.
 
@@ -61,6 +62,10 @@ _OTHER_TYPES = frozenset(
 _UNITS = frozenset(
     {NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM, NodeKind.CHECKER, NodeKind.PACKAGE}
 )
+#: The implicit label of an unnamed generate block (§27.6).
+_UNNAMED_RE = re.compile(r"genblk\d+")
+#: What pass 1 notes of reads without an edge (:meth:`Design.unseen`).
+UNSEEN_ATTRS = ("member_names", "unseen_reads", "block_names")
 #: The connection of every port to the net of its name.
 ALL_NETS = ".*"
 _NETS = frozenset({NodeKind.SIGNAL, NodeKind.PORT})
@@ -122,9 +127,9 @@ class Design(Protocol):
     def all_nets(self) -> Iterable[tuple[str, str, str]]:
         """``(id, qualified name, name)`` of every port and signal."""
 
-    def unseen(self) -> Iterable[tuple[str, Any, Any]]:
-        """``(qualified name, member_names, unseen_reads)`` of each node that
-        has one of the two attrs."""
+    def unseen(self) -> Iterable[tuple[str, Any, Any, Any]]:
+        """``(qualified name, member_names, unseen_reads, block_names)`` of each
+        node that has one of the three attrs."""
 
     def uncertain(self) -> tuple[bool, bool]:
         """Whether some unit has a ``defparam``, and whether some imported
@@ -171,23 +176,59 @@ def _folded(name: str) -> str:
     return re.sub(r"[^\w$]", "_", name.strip("\\")).lower()
 
 
-def unseen_nets(design: Design) -> set[str]:
+def unseen_nets(design: Design) -> tuple[set[str], dict[str, set[str]]]:
     """The ids of the nets that something may read without an edge that says
-    so (``member_names`` and ``unseen_reads`` of the design)."""
+    so (``member_names`` and ``unseen_reads`` of the design). Apart, those that
+    one of these references reads only in the instance it names: each with the
+    names before the dot (:func:`_folded`)."""
     rows = sorted(design.unseen(), key=lambda row: row[0])
-    members = {_folded(name) for _scope, names, _reads in rows for name in names or ()}
+    members: dict[str, set[str]] = defaultdict(set)
+    for _scope, names, _reads, _blocks in rows:
+        for held in names or ():
+            before, _dot, name = held.rpartition(".")
+            members[_folded(name)].add(_folded(before))
     local: dict[str, set[str]] = defaultdict(set)
-    for scope, _names, reads in rows:
+    blocks: dict[str, set[str]] = defaultdict(set)
+    for scope, _names, reads, labels in rows:
+        blocks[scope].update(_folded(label) for label in labels or ())
         for by, names in (reads or {}).items():
             if not by or _folded(by) in members:
                 local[scope].update(names)
+    nets: set[str] = set()
+    in_instance: dict[str, set[str]] = {}
     if not members and not local:
-        return set()
-    return {
-        net
-        for net, qualified, name in design.all_nets()
-        if _folded(name) in members or name in local.get(decl_scope(qualified, name), ())
-    }
+        return nets, in_instance
+    for net, qualified, name in design.all_nets():
+        scope = decl_scope(qualified, name)
+        if name in local.get(scope, ()):
+            nets.add(net)
+        elif before := members.get(_folded(name)):
+            if (
+                "" in before
+                or before & blocks[scope]
+                or _is_unit(design, scope, before)
+                or any(_UNNAMED_RE.fullmatch(held) for held in before)
+                or any(d.id == net and _in_a_block(d) for d in design.named(name))
+            ):
+                nets.add(net)
+            else:
+                in_instance[net] = before
+    return nets, in_instance
+
+
+def _is_unit(design: Design, scope: str, before: set[str]) -> bool:
+    """Whether a name of *before* may stand for every instance of the unit
+    *scope*: its own, and for an interface that of any port it is behind."""
+    path = _folded(scope)
+    return any(path == name or path.endswith(f"_{name}") for name in before) or any(
+        d.kind is NodeKind.INTERFACE for d in design.named(scope.rpartition(".")[2])
+    )
+
+
+def _in_a_block(net: Decl) -> bool:
+    """Whether *net* may be declared in a block whose label is not known: a
+    VHDL signal."""
+    return net.language is Language.VHDL and net.kind is not NodeKind.PORT
 
 
 def bit_dimensions(type_text: str, unpacked: str) -> tuple[list[str], str] | None:
@@ -227,6 +268,7 @@ class ElementReads:
         name_of: Callable[[str], str],
         find: Callable[[str], str],
         roots_of: Callable[[str], Iterable[str]],
+        copies: Callable[[str], Iterable[tuple[str, str]]],
         pairs: Callable[[str, str, str], Iterable[tuple[str, str]]],
         dropped: Iterable[str] = (),
         same_clock: Callable[[str, str], bool] = lambda a, b: a == b,
@@ -237,6 +279,9 @@ class ElementReads:
         self._name_of = name_of
         self._find = find
         self._roots_of = roots_of
+        #: ``(alias root, instance)`` of each copy of a net, ``""`` for one that
+        #: stands for all instances.
+        self._copies = copies
         self._pairs = pairs
         #: Nets a port reads an element of over no link (``select_links``).
         self._dropped = dropped
@@ -351,7 +396,13 @@ class ElementReads:
         if self._read_ports:
             return
         self._read_ports = True
-        nets = unseen_nets(self._design)
+        nets, in_instance = unseen_nets(self._design)
+        for net, before in sorted(in_instance.items()):
+            self._hidden.update(
+                root
+                for root, inst in self._copies(net)
+                if not inst or _folded(self._name_of(inst)) in before
+            )
         for read in self._design.port_reads():
             if read.net.startswith("unresolved:"):  # a `bind` in another unit
                 nets.update(self._nets_named(read.net_name))
