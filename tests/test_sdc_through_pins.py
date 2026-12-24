@@ -371,7 +371,7 @@ def test_update_does_not_keep_an_older_verdict(
     assert run_update(tmp_path).up_to_date
 
 
-@pytest.mark.parametrize("line", ["-through [get_nets u/d]", "-to [get_cells u]"])
+@pytest.mark.parametrize("line", ["-from [get_clocks a] -to [get_clocks b]", "-to [get_clocks b]"])
 def test_update_leaves_other_older_databases_alone(
     tmp_path: Path, fixtures_dir: Path, line: str
 ) -> None:

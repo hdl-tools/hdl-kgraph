@@ -255,9 +255,11 @@ def test_wrong_direction_still_waives_nothing(
         # As -through: every path from the register has to pass a named pin.
         ("converge_one.sv", "u/d", None, None),
         ("converge_one.sv", "{u/d u/e}", True, True),
-        # x's register is the crossing's launch (one row per launch clock).
-        ("converge_two.sv", "u/d", True, True),
+        # Two registers launch the crossing: the one on the other pin is still
+        # timed (#517; until then x's, the nearest, stood for both).
+        ("converge_two.sv", "u/d", False, False),
         ("converge_two.sv", "u/e", False, False),
+        ("converge_two.sv", "{u/d u/e}", True, True),
         # One net on both pins, or x on both ways in: only some of the paths
         # pass the pin u/d (-through read it as its net x until #515).
         ("converge_same.sv", "u/d", None, None),

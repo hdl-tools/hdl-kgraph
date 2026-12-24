@@ -1137,8 +1137,19 @@ guard is #509's meta key, `cdc_reading`, with a new value:
 |---|---|---|
 | absent | before #509 | as given for #509, or as below |
 | `unpacked-dims` | from #509 to #515 | some `set_false_path` object names a port by `get_pins` |
-| `through-pins` | since #515 | |
+| `through-pins` | from #515 to #517 | as given for #517 |
 
 An `update` that finds an older value computes the summaries again from the
 stored rows, once, if the graph holds what the later readings judge otherwise;
 nothing is parsed or linked.
+
+### A crossing with several launchers needs no bump, but new summaries (#517)
+
+#517 waives a crossing only when a `set_false_path` waives every register that
+launches it, and adds `waived_launchers` (and `waived_launcher_count`) to the
+entries of `cdc_suspects` in the `clock_domains` payload, last and only when
+there is one. No attr, table, column or IR encoding changes. `cdc_reading` gets
+the value `every-launcher`; an `update` of a database with an older one computes
+the summaries again, once, if some `set_false_path` names an object other than a
+clock. A design in which no such path starts at a register is a false alarm that
+costs one recomputation. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
