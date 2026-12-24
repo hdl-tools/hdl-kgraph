@@ -76,6 +76,13 @@ def test_an_unknown_version_is_said(project: Path) -> None:
     assert run_update(project).full_rebuild_reason == reason
 
 
+def test_an_older_version_that_updated_the_database_since(project: Path) -> None:
+    """A version from before the key leaves it as it is, but writes its own version."""
+    SqliteStore(default_db_path(project)).set_meta("tool_version", "0.0.1")
+    assert run_update(project).full_rebuild_reason == _VERSION
+    assert run_update(project).up_to_date
+
+
 def test_the_same_tool_writes_nothing(project: Path) -> None:
     db = default_db_path(project)
     before = db.read_bytes()
