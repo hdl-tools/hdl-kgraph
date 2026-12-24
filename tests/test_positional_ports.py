@@ -18,8 +18,8 @@ from typing import Any
 import pytest
 
 from hdl_kgraph.graph import summary
-from hdl_kgraph.graph.builder import _match_positional
 from hdl_kgraph.graph.lint import run_checks
+from hdl_kgraph.parser.base import match_positional
 from hdl_kgraph.pipeline import (
     POSITIONAL_META,
     POSITIONAL_READING,
@@ -226,7 +226,7 @@ _C, _P = True, False
 )
 def test_match_positional(connections: str, declared: list[bool], bound: list[int | None]) -> None:
     pairs = [(c.startswith("?"), c.lstrip("?")) for c in connections.split()]
-    assert _match_positional(pairs, declared) == bound
+    assert match_positional(pairs, declared) == bound
 
 
 # -- update of a database built before ------------------------------------------------

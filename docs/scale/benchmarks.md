@@ -3878,6 +3878,11 @@ Per task, median of 4 repetitions:
   and the clock-domains row (19 607 · 18 741 graph tokens without the SDC,
   30 710 · 29 607 with it).
 
+  **Task and function arguments bind per branch (#510).** Base: the #548 commit,
+  same exclusions. No subroutine of the SoC has an argument in an `` `ifdef ``
+  branch, so all rows of all four runs are byte-identical to the base's, and so is
+  the clock-domains row.
+
   **`update` resolves a shared header as `build` does (#497).** Base ce22bf2
   (with #509), the whole repository, no defines and `-D SYNTHESIS`. No like-named
   modules of the SoC share a header, so every row of every table is

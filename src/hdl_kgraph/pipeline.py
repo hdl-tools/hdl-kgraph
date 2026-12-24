@@ -349,6 +349,14 @@ POSITIONAL_READING = "with-blanks"
 MACRO_READING_META = "macro_reading"
 MACRO_READING = "per-branch"
 
+#: ``meta`` key: how the stored parse results bind the arguments of a task or
+#: function call. Absent from databases built before those of skipped
+#: `` `ifdef `` branches were kept apart (#510): ``update`` rebuilds such a
+#: database once, if it was built without defines, holds a subroutine and tests
+#: a macro.
+SUBROUTINE_ARGS_META = "subroutine_arguments"
+SUBROUTINE_ARGS_READING = "per-branch"
+
 #: ``meta`` key: in which of the like-named modules that include a header its
 #: names are resolved: the last one compiled, by ``build`` and ``update`` (#497).
 #: Absent from databases an earlier ``update`` may have resolved in another.
@@ -1925,6 +1933,8 @@ def _execute(
     store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.
     store.set_meta(MACRO_READING_META, MACRO_READING)
+    # And #510's task and function arguments.
+    store.set_meta(SUBROUTINE_ARGS_META, SUBROUTINE_ARGS_READING)
     # And #497's modules of a shared header.
     store.set_meta(HEADER_SCOPE_META, "last")
     # And #496's undeclared nets.
@@ -2165,6 +2175,15 @@ def run_update(
         # skipped branch defines, and its events do not tell that macro from
         # one every compile has (#493). Only a re-parse mends that.
         return full_rebuild("database predates macros defined per `ifdef branch")
+    if (
+        meta.get(SUBROUTINE_ARGS_META) != SUBROUTINE_ARGS_READING
+        and not inputs.defines
+        and store.has_conditional_subroutines()
+    ):
+        # Built before #510: a call may drive what its task only reads, or
+        # nothing, which hides crossings. No node stands for an argument, so any
+        # subroutine beside any test counts. Only a re-parse mends that.
+        return full_rebuild("database predates task arguments bound per `ifdef branch")
 
     if "elements" in _later_readings(meta.get(CDC_READING_META)) and any(
         multi_bit(type_text) or many_elements(dims) for type_text, dims in store.load_read_types()

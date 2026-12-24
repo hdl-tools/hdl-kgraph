@@ -1522,7 +1522,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   a genvar) drives or reads the whole net, as an `assign x[g] = ...` does.
   A call to a task or function the module declares drives its `output` /
   `inout` / `ref` actuals and reads its `input` / `inout` ones, by position
-  or by name; each output depends on every input. What the callee's body
+  or by name; each output depends on every input. An argument of a skipped
+  `` `ifdef `` branch takes no place in a compile without defines (#510, see
+  [build inputs](build-inputs.md)). What the callee's body
   reads (or writes) of the module's own ports, nets and variables — through
   its own calls too — is read (or written) by the calling process; a read
   inside a condition (`if (f())`) is a condition read. So `find-signal-drivers`,
@@ -1542,7 +1544,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `task cp(); m1 = a; endtask` then `m2 <= m1;` is one flop. A condition
   inside the task is a condition of the caller. The call is inlined only
   when that renaming is exactly the task's copy-in/copy-out: every argument
-  is a bare net (no select, operator or default), an `input` formal is never
+  is a bare net (no select, operator or default; the arguments of a skipped
+  `` `ifdef `` branch may be left out, #510), an `input` formal is never
   assigned, an `output` one is assigned with `=` only and never read, an
   `inout` / `ref` one with `=` only, a net bound to a formal the body writes
   is named no other way, the task's own locals carry no value, and a

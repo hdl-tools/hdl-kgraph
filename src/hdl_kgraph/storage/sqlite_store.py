@@ -1351,6 +1351,26 @@ class SqliteStore:
             ).fetchone()
             return bool(row[0])
 
+    def has_conditional_subroutines(self) -> bool:
+        """Whether some stored unit declares a SystemVerilog/Verilog task or
+        function and some unit tests a macro: one that an earlier unit may set
+        (``tested``), or one that a unit sets itself (its events) (#510)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 WHERE EXISTS (SELECT 1 FROM nodes "
+                "WHERE kind IN (?, ?) AND language IN (?, ?)) "
+                "AND EXISTS (SELECT 1 FROM file_irs WHERE macro_events != '[]' "
+                "OR json_extract(macro_deps, '$.tested') != '{}')",
+                (
+                    NodeKind.TASK.value,
+                    NodeKind.FUNCTION.value,
+                    Language.VERILOG.value,
+                    Language.SYSTEMVERILOG.value,
+                ),
+            ).fetchone()
+            return row is not None
+
     def has_macro_events(self) -> bool:
         """Whether any stored unit defines or undefines a macro."""
         with self._connect() as conn:
