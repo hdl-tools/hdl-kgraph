@@ -883,6 +883,9 @@ _FIXTURE_SETS = [
     # Both beside a clock that an `ifdef branch swaps (#639) and a module on a reset
     # and on data (#651).
     ["sdc_path_from_top/swap.sv", "sdc_path_from_top/swap.sdc"],
+    # A `leaf` below an instance that is not analysed per instance path (#662).
+    ["expand_below/top.sv", "expand_below/paths.sdc"],
+    ["expand_below/top.vhd", "expand_below/paths.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],

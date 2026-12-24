@@ -4062,6 +4062,12 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **The copies below an instance (#662).** Base 6a6f9bc (with #647): the clock summary is
+  byte-identical in the four runs, also with four made-up false paths into the hierarchy, and the
+  builds take the same CPU time (12 to 15 s). In small random designs in which one instance of a
+  module ties two clocks together, 39 of 492 runs with a deep false path, tie or clock, or with no
+  SDC path, missed a crossing; now none does.
+
   **Classic VHDL clock edges (#646).** The SoC has no VHDL: every row, count, domain and RDC
   entry is the same.
 

@@ -1258,7 +1258,8 @@ class InstanceContexts:
     #: modules owning a collapse site, sorted.
     roots: list[str]
     #: expanded modules also instantiated *outside* every expanded module (and
-    #: not roots): their real nodes stay in use alongside the copies.
+    #: not roots), and those below them that are no roots (#662): their real nodes
+    #: stay in use alongside the copies.
     real: set[str]
     #: min CONNECTS-binding confidence along each path.
     path_conf: dict[InstancePath, float]
@@ -1500,9 +1501,19 @@ def _expand_roots(
         for m in expanded
         if m not in root_set and any(i not in owner for i in instances.get(m, []))
     }
+    # So are the modules below them, down to the next root (#662): no other path
+    # leads to those copies.
+    below = sorted(real)
+    while below:
+        for inst in local_insts.get(below.pop(), []):
+            fresh = set(targets.get(inst, [])) - real - root_set
+            real |= fresh
+            below.extend(fresh)
 
-    # Instance paths: roots start at their outside instances; each instance
-    # declared inside an expanded module extends every path of that module.
+    # Instance paths: roots start at their outside instances and at those in the
+    # real copy of a module, where one copy for all of them would join their clocks
+    # again; each instance declared inside an expanded module extends every path of
+    # that module.
     paths: dict[str, list[InstancePath]] = defaultdict(list)
     # (module, path, the root the path starts at — blamed on overflow)
     split = split or {}
@@ -1510,7 +1521,7 @@ def _expand_roots(
         (m, (step,), m)
         for m in roots
         for i in instances.get(m, [])
-        if i not in owner
+        if i not in owner or owner[i] in real
         for step in split.get(i, [i])
     ]
     per_origin: dict[str, int] = defaultdict(int)
