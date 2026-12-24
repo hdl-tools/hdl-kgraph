@@ -35,9 +35,16 @@ including it, or come back as another includer's, exactly as a full build
 keeps them (the first includer in compile order owns them).
 
 Several files can define a module of the same name and include the same header
-in it. The header's processes and instances are then stored once, and their
-names are resolved in one of those modules: the last in compile order, by
-`build` and by `update` (#497). A database from before may hold another choice,
+in it. Each of these modules has its own copy of what the header declares (#512),
+told apart by the module's file: `cap.svh::process:top.always@1@in:rtl/a.sv`.
+Only such headers have ids like this. So when an edit gives a header a second
+module of the name, or takes it away, the ids change in the other, unchanged file
+too: `update` parses that file again and says why (`another module top includes
+cap.svh too`, `no other module top includes cap.svh any more`).
+
+Before #512 the header's processes and instances were stored once, and their
+names were resolved in one of the modules: the last in compile order, by `build`
+and by `update` (#497). An older database may hold another choice,
 which can hide a crossing, so the next `update` parses the files that share
 such a header again, once, and reports `shared header's module not recorded`.
 Likewise, an `update` could rate a reference to an undeclared net at 0.8 instead

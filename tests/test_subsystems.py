@@ -198,7 +198,7 @@ def test_instance_of_several_tops_has_a_subsystem_in_each() -> None:
 
 def test_shared_header_instance_in_a_build(tmp_path: Path, fixtures_dir: Path) -> None:
     """#557, end to end: the header's `w` is a subsystem of each `top`, and is
-    connected to the `v` of the one its nets are read in."""
+    connected to the `v` of each that has one (#512)."""
     shutil.copytree(fixtures_dir / "subsystems_shared_header", tmp_path / "src")
     run_build(tmp_path / "src")
     payload = json.loads(
@@ -212,7 +212,8 @@ def test_shared_header_instance_in_a_build(tmp_path: Path, fixtures_dir: Path) -
         "top@like_c.sv/w",
     ]
     assert [(r["a"], r["b"], r["kind"]) for r in payload["relations"]] == [
-        ("top@like_c.sv/v", "top@like_c.sv/w", "connected")
+        ("top@like_a.sv/v", "top@like_a.sv/w", "connected"),
+        ("top@like_c.sv/v", "top@like_c.sv/w", "connected"),
     ]
 
 
