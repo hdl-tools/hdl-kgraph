@@ -359,7 +359,8 @@ you edited:
   nothing.
 - **Package tasks (#284).** A synchronizer written as a package task in
   another file is inlined into its callers in pass 1. When `update` sees
-  that a package task's body (`inline_source`) changed, it re-parses the
+  that a package task's body (`inline_source`), or the `` `ifdef `` branch it
+  is in (`branches`, #575), changed, it re-parses the
   clean files whose clocked processes call it too (reported as `calls
   package task <pkg.task>`). If that adds nothing to re-parse, it falls
   back to a full rebuild.

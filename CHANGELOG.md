@@ -205,6 +205,20 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A task or function that both branches of an `` `ifdef `` declare hides no crossing
+  (#575).** Without defines, a call meant the first declaration in the text, also when it
+  was that of the skipped branch, and at file scope or in another file's package none at
+  all, so what the call drives and reads was missing, with no warning. A call now means the
+  declaration that a compile without defines has, and those of the other branches as well,
+  whose reads and writes are at 0.6 like other code of a skipped branch. The order of the
+  branches in the text makes no difference. The same holds for a package that is imported
+  or declared in a branch, and for a name that the module declares in one branch and a
+  package in the other. A crossing that only the skipped declaration has was listed at 1.0
+  if that one stood first, and is at 0.6 now. A net that a task passes on to an `inout`
+  argument of another task counts as read by the caller. See [build
+  inputs](docs/usage/build-inputs.md). More crossings can be listed. The first `update` by
+  this version rebuilds the database (#526). No schema or IR version change.
+
 - **A macro name in a string literal is no use of the macro (#485); code behind the
   string is no longer lost.** `` $display("see `URL"); q <= a_q; `` was expanded inside
   the string. With `` `define URL "http://..." `` the quote ended the string and the

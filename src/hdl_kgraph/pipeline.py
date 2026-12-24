@@ -126,6 +126,7 @@ from hdl_kgraph.parser.filelist import (
     flattened_warnings,
     parse_filelist,
 )
+from hdl_kgraph.parser.package_tasks import PackageTask
 from hdl_kgraph.parser.perl import PerlParser
 from hdl_kgraph.parser.preprocessor import (
     Conditional,
@@ -1060,21 +1061,21 @@ class _HeaderUnitsChanged(Exception):
         self.files = files
 
 
-#: ``pkg.task`` -> the distinct ``inline_source`` texts declaring it.
-_TaskIndex = dict[str, frozenset[str]]
+#: ``pkg.task`` -> the distinct declarations of it.
+_TaskIndex = dict[str, frozenset[PackageTask]]
 
 
-def _task_index(entries: Iterable[tuple[str, str]]) -> _TaskIndex:
-    found: dict[str, set[str]] = {}
-    for key, text in entries:
-        found.setdefault(key, set()).add(text)
-    return {key: frozenset(texts) for key, texts in found.items()}
+def _task_index(entries: Iterable[tuple[str, PackageTask]]) -> _TaskIndex:
+    found: dict[str, set[PackageTask]] = {}
+    for key, task in entries:
+        found.setdefault(key, set()).add(task)
+    return {key: frozenset(tasks) for key, tasks in found.items()}
 
 
-def _ir_tasks(ir: FileIR) -> list[tuple[str, str, str]]:
-    """``(id, pkg.task, inline_source)`` of the package tasks *ir* keeps a body for."""
+def _ir_tasks(ir: FileIR) -> list[tuple[str, str, PackageTask]]:
+    """``(id, pkg.task, declaration)`` of the package tasks *ir* keeps a body for."""
     return [
-        (n.id, n.qualified_name, n.attrs["inline_source"])
+        (n.id, n.qualified_name, PackageTask.of(n.attrs))
         for n in ir.nodes
         if n.kind is NodeKind.TASK and isinstance(n.attrs.get("inline_source"), str)
     ]
@@ -1113,15 +1114,16 @@ def _resolve_package_tasks(
     and the process records the ``pkg.task`` names it looked up
     (``task_calls``). Once every unit is parsed, the index of package task
     bodies (``inline_source``) is known: a caller whose names it holds is
-    parsed again with them. A name two declarations with different text
-    claim is not resolved.
+    parsed again with them. A name that two declarations with different text
+    claim in one compile is not resolved: the parser asks which of the
+    `` `ifdef `` branches they are in (#575).
 
     On ``update`` (*store* given) the index also holds the clean units'
     tasks, read from the database. If a task a clean unit looked up changed,
     that unit's facts are stale: :class:`_CalleesChanged` names it so
     ``run_update`` re-parses it too, which keeps ``update`` equal to ``build``.
     """
-    entries = [(key, text) for ir in irs for _id, key, text in _ir_tasks(ir)]
+    entries = [(key, task) for ir in irs for _id, key, task in _ir_tasks(ir)]
     if store is not None:
         dirty = dirty_files or set()
         # The re-parsed units' nodes (a reused clean unit's IR is in *irs* too).
@@ -1129,10 +1131,10 @@ def _resolve_package_tasks(
         stored_tasks, stored_callers = store.load_package_task_facts()
         if any(is_header_copy(node_id) for node_id, _file, _keys in stored_callers):
             fresh_ids |= {i for ir in irs if ir.path in dirty for i in header_copy_ids(ir)}
-        old = _task_index((key, text) for _id, _file, key, text in stored_tasks)
+        old = _task_index((key, task) for _id, _file, key, task in stored_tasks)
         entries += [
-            (key, text)
-            for node_id, file, key, text in stored_tasks
+            (key, task)
+            for node_id, file, key, task in stored_tasks
             if file not in dirty and node_id not in fresh_ids
         ]
         index = _task_index(entries)
@@ -1151,11 +1153,7 @@ def _resolve_package_tasks(
     parser: SystemVerilogParser | None = None
     for position, relpath, pp in callers:
         ir = irs[position]
-        extern = {
-            key: next(iter(index[key]))
-            for key in sorted(_ir_task_calls(ir))
-            if len(index.get(key, ())) == 1
-        }
+        extern = {key: sorted(index[key]) for key in sorted(_ir_task_calls(ir)) if key in index}
         if not extern:
             continue
         parser = parser or SystemVerilogParser()

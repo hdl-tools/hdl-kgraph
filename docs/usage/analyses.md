@@ -1915,8 +1915,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   A call to a task or function the module declares drives its `output` /
   `inout` / `ref` actuals and reads its `input` / `inout` ones, by position
   or by name; each output depends on every input. An argument of a skipped
-  `` `ifdef `` branch takes no place in a compile without defines (#510, see
-  [build inputs](build-inputs.md)). What the callee's body
+  `` `ifdef `` branch takes no place in a compile without defines (#510), and a
+  subroutine that several branches declare is each of them (#575, see
+  [build inputs](build-inputs.md#ifdef-subroutines)). What the callee's body
   reads (or writes) of the module's own ports, nets and variables — through
   its own calls too — is read (or written) by the calling process; a read
   inside a condition (`if (f())`) is a condition read. So `find-signal-drivers`,
@@ -1995,7 +1996,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   is parsed, the build parses such a caller again with those tasks, so
   `sync_pkg::sync2(a_q, s1, s2);` with `sync2` in `sync_pkg.sv` is
   `n_flop/2` like the same task written in the module. A name two
-  wildcard-imported packages declare is ambiguous and not followed; a
+  wildcard-imported packages declare in one compile is ambiguous and not followed; a
   package task called this way that does not inline keeps the
   unknown-call facts it had (its arguments are condition reads, not
   driven). `update` re-parses the callers of a package task whose text

@@ -4023,6 +4023,12 @@ Per task, median of 4 repetitions:
   117 of 1176 were listed with a crossing that no compile has; now none of 3743 is, and
   none is missing. Designs past the limit can have some, marked as `a choice of`.
 
+  **Tasks and functions that several branches declare (#575).** Base cfd406f, the four runs of
+  #520: the SoC declares none in more than one `` `ifdef `` branch, and every node, edge,
+  crossing and summary is the same (1256 and 802 crossings). In random small modules with such
+  tasks and functions, 491 of 973 lacked an edge that a compile with some of the defines has;
+  now none of 3285 does.
+
   **Declarations of one line in the other languages (#489).** Base b9a748d (with #639),
   the four runs of #520: no VHDL, C/C++ or SLN file there has three same-named
   declarations on one line, and every node, edge, crossing and summary is the same.

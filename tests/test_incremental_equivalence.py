@@ -14,6 +14,7 @@ import contextlib
 import dataclasses
 import json
 import random
+import re
 import shutil
 import sqlite3
 import sys
@@ -2291,6 +2292,59 @@ def test_incremental_matches_full_package_task_synchronizers(
     assert incremental_graph == _signature(_graph(tmp_path))
     if edit is not _edit_package_split:
         assert incremental != before
+
+
+def _swap_branches(p: Path) -> None:
+    _replace(p, "pkg.sv", "`ifdef FPGA", "`ifndef FPGA")
+
+
+def _drop_a_branch(p: Path) -> None:
+    text = (p / "pkg.sv").read_text()
+    (p / "pkg.sv").write_text(re.sub(r"`else.*?`endif", "`endif", text, flags=re.DOTALL))
+
+
+def _drop_the_directives(p: Path) -> None:
+    # Both declarations are there in every compile now: ambiguous.
+    text = (p / "pkg.sv").read_text()
+    (p / "pkg.sv").write_text(re.sub(r"^`(ifdef.*|else|endif)$", "", text, flags=re.MULTILINE))
+
+
+def _define_it(p: Path) -> None:
+    _replace(p, "pkg.sv", "`ifdef FPGA", "`define FPGA\n`ifdef FPGA")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed"),
+    [
+        (_swap_branches, {"far_import": 0.6, "far_scope": 0.6, "far_bodies": 1.0}),
+        (_drop_a_branch, {"far_bodies": 1.0}),
+        (_drop_the_directives, {}),
+        (_define_it, {"far_bodies": 1.0}),
+    ],
+)
+def test_incremental_matches_full_package_task_branches(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], listed: dict[str, float]
+) -> None:
+    """#575: which declaration of a package task the callers in other files mean
+    follows the `ifdef branches of the package, with the same task texts, too."""
+    for name in ("pkg.sv", "tops.sv"):
+        shutil.copy(fixtures_dir / "subroutine_branches" / "hier" / name, tmp_path / name)
+    run_build(tmp_path)
+
+    def loads() -> dict[str, float]:
+        rows = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+        found = {r["signal_id"].split(":")[-1].split(".")[0]: r["confidence"] for r in rows}
+        return {k: v for k, v in found.items() if k in ("far_import", "far_scope", "far_bodies")}
+
+    before = {"far_import": 1.0, "far_scope": 1.0, "far_bodies": 1.0}
+    assert loads() == before
+    original = (tmp_path / "pkg.sv").read_text()
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, "branches")
+    assert loads() == listed
+    (tmp_path / "pkg.sv").write_text(original)
+    _assert_incremental_matches_full(tmp_path, "back")
+    assert loads() == before
 
 
 # -- #483: the macros a caller of another file's package task read ---------------

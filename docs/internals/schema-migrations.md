@@ -1428,6 +1428,15 @@ another version of the tool wrote (#526).
 metadata key changes. `update` rebuilds a database another version of the tool wrote (#526),
 and its stored summaries with it.
 
+### Subroutines per branch need no bump (#575)
+
+#575 adds DRIVES and READS edges, and rows of the `assigns` and `blocking` attrs, for what
+each `` `ifdef `` branch's declaration of a called task or function does. A package `TASK`
+with an `inline_source` ([#284](#package-tasks-of-another-file-need-no-bump-284)) has the
+attr `branches`, the tests of the branches it is in as `[condition, holds, default]`, only
+if there are some. `update` compares it with the text to find the callers to parse again. It
+rebuilds a database another version of the tool wrote (#526).
+
 ### Increments and streaming targets need no bump (#660)
 
 #660 adds DRIVES and READS edges, and rows of the `assigns` and `blocking` attrs, for `s++`,

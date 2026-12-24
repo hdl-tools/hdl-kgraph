@@ -616,6 +616,36 @@ stands for an unconditional one: `load(` `` `ifdef DBG 1'b0, `else d, `endif ``
 given by name goes to the one its branch declares. This holds for subroutines of
 the module, the file and packages, also of another file (#284).
 
+<a id="ifdef-subroutines"></a>
+**Tasks and functions that several branches declare (#575).** A call means each of
+them:
+
+```systemverilog
+`ifdef FPGA
+  task load(input logic i, output logic o);  o = i;  endtask
+`else
+  task load(output logic o, input logic i);  o = i;  endtask
+`endif
+  always_ff @(posedge ca) load(m, d);        // drives m, reads d;
+                                             // at 0.6: drives d, reads m
+```
+
+- What the declaration of a compile without defines reads and writes counts in full,
+  wherever it stands in the text. A call inside an `` `ifdef `` means the one that the
+  same compile has.
+- What only the others do is at 0.6, as other code of a skipped branch. So is a crossing
+  that needs it; it does not say which define. A declaration that the branch of the call
+  rules out does not count.
+- If the only declaration is in a skipped branch, the code needs its define, and the
+  declaration counts in full.
+- The branch may also be around the package, its `import`, or a declaration in the module
+  that hides that of a package.
+- Whether a crossing is synchronized is judged on the code of all declarations, as for
+  `` `ifdef `` branches inside a process: a stage that only one of them has counts, and
+  logic that only one of them has can disqualify the synchronizer of the other.
+- Two declarations that no `` `ifdef `` tells apart are as before: of two in a module the
+  first counts, of two in the file or in packages none.
+
 ## `hdl-kgraph.toml`
 
 Repeatable inputs can live in an `hdl-kgraph.toml` at the build root
