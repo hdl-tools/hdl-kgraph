@@ -3897,6 +3897,12 @@ Per task, median of 4 repetitions:
   clocks only. Build time is the same within the noise; the nets of the SDC
   objects are read once, and only if some object has an instance path.
 
+  **The note on a sub-module's port asks every launching register (#585).** Base:
+  #584, same four runs. All four clock payloads are byte-identical; the sky130 SDC
+  gives two such notes (`rst_n_i`, `scan_mode_i`), as before. The time is the same
+  within the noise: only waived crossings are judged again, and only if a
+  `get_ports` false path also matches a port of a sub-module.
+
   **A false path keeps to the top it names (#584).** Base: #583, same four runs. All
   four clock payloads are byte-identical, although the SoC has several tops (the
   board, the timing harness and the testbenches): its SDC names ports and clocks
