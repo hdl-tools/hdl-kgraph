@@ -361,3 +361,100 @@ def test_selects() -> None:
     assert vhdl_select("(1, 0).A") == "[1][0].a"
     assert range_bounds("[i+:2]") == ("i", "+:", "2")
     assert range_bounds("[a?b:c]") == ("a?b:c", "", "")
+
+
+#: The crossings of `paths.sv`: ``(signal, instance, the choice that has it)``.
+_PATHS = {
+    ("r", "chip.p.h.g[0].x", ""),
+    ("r", "chip.p2.h.g[0].x", ""),
+    ("r", "chip.u.g[0].x", ""),
+    ("r", "chip.y.p.h.g[0].x", ""),
+    ("w", "", ""),
+    ("d", "", "X"),
+}
+#: The instances of a module that no path tells apart have one label.
+_WIDE = {"mid": ("chip.p", "chip.p2", "chip.y.p"), "blk": ("chip.y",)}
+
+
+@pytest.mark.parametrize(
+    ("line", "waived"),
+    [
+        ("", None),
+        # At the top level, not the one in `y` (#647), and the ones beside it stay (#662).
+        ("set_false_path -from [get_cells p]", "chip.p.h.g[0].x"),
+        ("set_false_path -from [get_cells p/h/g[0].x/r_reg]", "chip.p.h.g[0].x"),
+        ("set_false_path -through [get_nets y/p/h/g[0].x/r]", "chip.y.p.h.g[0].x"),
+        ("set_false_path -to [get_cells u/g[0].x/q_reg]", "chip.u.g[0].x"),
+        # Its clocks are one bit.
+        ("set_false_path -from [get_cells p/h/g[1].x]", None),
+        # The port that is data in `u2` and a reset in `u1` (#651).
+        ("set_false_path -through [get_nets u2/i]", ""),
+        ("set_false_path -from [get_cells p] -to [get_clocks A]", None),
+    ],
+)
+def test_a_path_from_the_top_with_bits(
+    tmp_path: Path, fixtures_dir: Path, line: str, waived: str | None
+) -> None:
+    sdc = (
+        "create_clock -name A -period 5 [get_ports {k[0]}]\n"
+        "create_clock -name B -period 7 [get_ports {k[1]}]\n"
+    )
+    line = re.sub(r"(\[get_\w+) (\S+)\]", r"\1 {\2}]", line)
+    payload = _build(tmp_path, fixtures_dir / _DIR / "paths.sv", c__sdc=f"{sdc}{line}\n")
+    rows = {
+        key: {
+            (e["signal_name"], instance, e.get("only_with", ""))
+            for e in payload.get(key, [])
+            for label in e.get("instances") or [""]
+            for unit in _WIDE.get(label.partition(".")[0], [label.partition(".")[0]])
+            for instance in [label.replace(label.partition(".")[0], unit, 1)]
+        }
+        for key in ("cdc_suspects", "cdc_suppressed")
+    }
+    gone = {row for row in _PATHS if row[1] == waived and row[0] != "d"}
+    assert rows == {"cdc_suspects": _PATHS - gone, "cdc_suppressed": gone}
+
+
+def test_a_bit_of_a_port_left_open(tmp_path: Path) -> None:
+    """The analysis of a port on a reset and on data (#651) finds the module of a bit."""
+    (tmp_path / "t.sv").write_text(
+        "module m (input logic [1:0] v); endmodule\n"
+        "module t (input logic a, b); m u (.v({a, b})); m w (); endmodule\n"
+    )
+    run_build(tmp_path)
+    graph, _files, _meta = SqliteStore(default_db_path(tmp_path)).load()
+    ids = {d["qualified_name"]: n for n, d in graph.nodes(data=True) if d.get("qualified_name")}
+    bit = bits.bit_id(ids["m.v"], "[0]")
+    bound = [(clocks.keyed_id(ids["t.u"], "[0]"), bit, ids["t.b"], 1.0)]
+    found = clocks.unbound_formals(bound, lambda: clocks.GraphHierarchy(graph))([bit])
+    assert [(inst, formal) for inst, formal, _actual, _conf in found] == [(ids["t.w"], bit)]
+
+
+def test_a_crossing_of_each_compile_is_listed_once(tmp_path: Path) -> None:
+    """The bits of `mid.k` start at the ones of `top.k` in both compiles (#639)."""
+    text = """
+module leaf (input logic [1:0] k, input logic d);
+  logic r, q;
+  always_ff @(posedge k[0]) r <= d;
+  always_ff @(posedge k[1]) q <= r;
+endmodule
+module mid (input logic [1:0] k, input logic d);
+  leaf h (
+`ifdef X
+    .k(k),
+`else
+    .k({k[1], k[1]}),
+`endif
+    .d(d));
+endmodule
+module top (input logic [1:0] k, input logic d);
+  leaf p (.k(k), .d(d));
+  for (genvar i = 0; i < 2; i++) begin : u
+    mid x (.k({k[1], k[i]}), .d(d));
+  end
+  mid h (.k({k[0], k[1]}), .d(d));
+endmodule
+"""
+    payload = _build(tmp_path, t__sv=text)
+    rows = {e.get("only_with"): e["instances"] for e in payload["cdc_suspects"]}
+    assert rows == {None: ["top.p"], "X": ["top.h.h", "top.u[0].x.h"]}

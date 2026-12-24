@@ -106,6 +106,15 @@ def _no_index(name: str, form: str, line: int = 3) -> str:
     )
 
 
+def _too_low(name: str, *paths: str, line: int = 3) -> str:
+    """A path that starts below the top level names nothing (#647)."""
+    return _no_net(name, line) + (
+        "; a path starts at the top level, and this one fits only further down: write the full "
+        f"path ({', '.join(paths)}), or set [build].top to the unit the "
+        "file is for"
+    )
+
+
 def _undecided(line: int = 3, count: int = 1) -> str:
     return (
         f"c.sdc: {count} set_false_path command(s) the graph cannot match to a crossing "
@@ -124,7 +133,7 @@ def _undecided(line: int = 3, count: int = 1) -> str:
         # A path names that copy only (#279 expansion): these rows fail before.
         ("-to [get_cells u_top/u_sync]", [_TOP], []),
         ("-to [get_cells u_a/u_b/u_sync]", [_AB], []),
-        ("-to [get_cells u_b/u_sync]", [_AB], []),
+        ("-to [get_cells u_b/u_sync]", [], [_too_low("u_b/u_sync", "u_a/u_b/u_sync")]),
         ("-to [get_cells -hierarchical u_top/u_sync]", [_TOP], []),
         ("-from [get_clocks ca] -to [get_cells u_a/u_b/u_sync]", [_AB], []),
         ("-to [get_cells u_*/u_sync]", [_AB, _M, _TOP], []),

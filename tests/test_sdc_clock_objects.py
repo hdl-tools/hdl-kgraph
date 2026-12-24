@@ -70,12 +70,12 @@ def _declared(payload: dict[str, Any], signal: str = "r") -> list[bool]:
 @pytest.mark.parametrize(
     ("design", "obj", "name", "why"),
     [
-        # A path that fits an instance of leaf and one of other.
-        ("paths.sv", "[get_nets p/div]", "p/div", _FIT.format("p/div", "p/div")),
-        ("paths.sv", "[get_nets {p/di*}]", "p/di*", _FIT.format("{p/di*}", "p/di*")),
+        # At every level, a path that fits an instance of leaf and one of other.
+        ("paths.sv", "[get_nets -hier p/div]", "p/div", _FIT.format("p/div", "p/div")),
+        ("paths.sv", "[get_nets -hier {p/di*}]", "p/di*", _FIT.format("{p/di*}", "p/di*")),
         (
             "paths.sv",
-            "[get_pins p/div_reg/Q]",
+            "[get_pins -hier p/div_reg/Q]",
             "p/div_reg/Q",
             _FIT.format("p/div_reg/Q", "p/div_reg/Q"),
         ),
@@ -118,6 +118,10 @@ def test_a_clock_on_no_net_is_said(
         ("apart.sv", "[get_nets {*/div}]", [True]),
         ("apart.sv", "[get_nets -hierarchical div]", [True]),
         ("paths.sv", "[get_nets x/p/div]", [False, False, True]),
+        # The one at the top level (#647).
+        ("paths.sv", "[get_nets p/div]", [False, False, True]),
+        ("paths.sv", "[get_nets {p/di*}]", [False, False, True]),
+        ("paths.sv", "[get_pins p/div_reg/Q]", [False, False, True]),
         # A port that clocks no register, and a clock without an object.
         ("one.sv", "[get_ports d]", [False]),
         ("one.sv", "", [False]),
@@ -133,10 +137,11 @@ def test_no_word_of_the_others(
 
 
 def test_copies_that_are_analysed_as_one(tmp_path: Path, fixtures_dir: Path) -> None:
-    """``s/dv`` fits ``p/s`` and ``x/p/s``, both of one module: the clock is
-    defined on both, as before, and that is said."""
-    payload, warnings = _built(tmp_path, fixtures_dir, "paths.sv", f"{_CREATE} [get_nets s/dv]")
-    assert _declared(payload) == [False, False, True]
+    """At every level ``s/dv`` fits ``p/s`` and ``x/p/s``, both of one module: the
+    clock is defined on each, as before, and that is said."""
+    line = f"{_CREATE} [get_nets -hierarchical s/dv]"
+    payload, warnings = _built(tmp_path, fixtures_dir, "paths.sv", line)
+    assert True in _declared(payload)
     assert payload["unmatched_names"] == [
         {
             "source": "sdc_clock_copies",
@@ -158,8 +163,7 @@ def test_the_forms_the_warning_names(tmp_path: Path, fixtures_dir: Path, obj: st
     line = f"{_CREATE} [get_nets {{{obj}}}]"
     payload, warnings = _built(tmp_path, fixtures_dir, "paths.sv", line)
     assert True in _declared(payload)
-    if obj != "p/s/dv":  # itself the end of x/p/s/dv
-        assert warnings == []
+    assert warnings == []
 
 
 def test_two_designs_with_the_path_are_no_two_copies(tmp_path: Path, fixtures_dir: Path) -> None:

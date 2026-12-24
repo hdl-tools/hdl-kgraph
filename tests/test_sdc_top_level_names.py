@@ -374,7 +374,7 @@ def test_update_does_not_keep_an_older_verdict(
 ) -> None:
     _write(tmp_path, fixtures_dir, "base.sv", line)
     with monkeypatch.context() as patched:
-        patched.setattr(clocks, "low_objects", lambda *_a: ({}, frozenset()))
+        patched.setattr(clocks, "low_objects", lambda *_a: clocks.LowObjects())
         run_build(tmp_path)
     _older(tmp_path)
     messages: list[str] = []

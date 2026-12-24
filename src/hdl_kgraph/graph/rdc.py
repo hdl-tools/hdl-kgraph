@@ -96,7 +96,7 @@ from typing import Any
 from hdl_kgraph.graph import clocks, synchronizers
 from hdl_kgraph.graph.bit_reach import BitReach
 from hdl_kgraph.graph.bits import BitFacts, ClockBits
-from hdl_kgraph.graph.branch_compiles import Compile, NetFlow, Sources, same_sources
+from hdl_kgraph.graph.branch_compiles import Compile, NetFlow, same_sources
 from hdl_kgraph.graph.port_expressions import PortExpression
 
 #: The reasons a reset-domain crossing is reported, in precedence order.
@@ -144,7 +144,7 @@ def added_crossings(
     them. *flow* is :func:`clocks.net_flow`."""
     base = clocks.base_id
     same = cache(same_sources)
-    default = Sources(view.uf, flow)
+    default = view.sources(flow)
     # (launcher, reason, flop), without instance paths -> (launch clock, clock, flop)
     held: dict[tuple[str, str, str], list[tuple[frozenset[str], frozenset[str], str]]]
     held = defaultdict(list)
@@ -155,7 +155,7 @@ def added_crossings(
             held[base(c.launcher), c.why, base(flop)].append((launch, domain, flop))
     out = list(crossings)
     for label, other, found in others:
-        sources = Sources(other.uf, flow)
+        sources = other.sources(flow)
         fresh = []
         for c in found:
             launch = sources.beside(c.launcher, c.launch_root)
@@ -208,6 +208,7 @@ def rdc_view(
     expanded like the clock view where an SDC object names one instance
     (*sdc*, #279)."""
     clocked = list(clocked)
+    resets = list(resets)
     return clocks.alias_view(
         bindings,
         [*clocked, *resets],
@@ -221,6 +222,7 @@ def rdc_view(
         clock_edges=clocked,
         reads=reads,
         bits=bits,
+        resets=resets,
     )
 
 

@@ -40,7 +40,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from hdl_kgraph.ids import decl_node_id, file_node_id
+from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef
 from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
 
@@ -477,6 +477,16 @@ def _every_level(word: str) -> Callable[[str, str], dict[str, object]]:
     ``-hierarchical``: present only with it."""
     found = _hierarchical_objects(word)
     return lambda kind, pattern: {"hierarchical": True} if (kind, pattern) in found else {}
+
+
+def _note_paths_of_every_level(node: Node, role: str, word: str) -> None:
+    """Record on *node* the paths in *word* asked with ``-hierarchical``, each with
+    the *role* of the object: a pin of a black-box cell (``u_bb/A``) has no edge to
+    say so (#647). Present only with one, so other commands keep their IR."""
+    if found := {p for _kind, p in _hierarchical_objects(word) if re.search("[/:]", p)}:
+        stored = {(str(r), str(p)) for r, p in node.attrs.get("hierarchical_objects") or ()}
+        stored |= {(role, pattern) for pattern in found}
+        node.attrs["hierarchical_objects"] = [list(item) for item in sorted(stored)]
 
 
 def _is_query(word: str) -> bool:
@@ -1947,15 +1957,8 @@ class _TclConstraintParser:
         attrs: dict[str, object],
     ) -> Node:
         """Build a node, dedup its id by line, and emit the file's DECLARES edge."""
-        node_id = decl_node_id(relpath, kind, name)
-        if node_id in used_ids:
-            node_id = f"{node_id}@{line}"
         # A command a Tcl loop runs again (#264) is on the same line.
-        base, again = node_id, 1
-        while node_id in used_ids:
-            again += 1
-            node_id = f"{base}#{again}"
-        used_ids.add(node_id)
+        node_id = unique_node_id(decl_node_id(relpath, kind, name), used_ids, line)
         node = Node(
             id=node_id,
             kind=kind,
@@ -2158,6 +2161,7 @@ class SdcParser(_TclConstraintParser):
             (sources, source, "master_source"),
         ):
             level = _every_level(word)
+            _note_paths_of_every_level(node, role, word)
             for query_kind, pattern in objects:
                 extra = level(query_kind, pattern)
                 self._constrains(ir, node.id, query_kind, pattern, line, role=role, **extra)
@@ -2212,6 +2216,7 @@ class SdcParser(_TclConstraintParser):
                     if command == "set_false_path":
                         generated.update((role, p) for p in _generated_patterns(words[i + 1]))
                     level = _every_level(words[i + 1])
+                    _note_paths_of_every_level(node, role, words[i + 1])
                     if role == "through":
                         through_groups.append([])
                     for query_kind, pattern in _object_patterns(words[i + 1], "ports"):
@@ -2234,6 +2239,7 @@ class SdcParser(_TclConstraintParser):
             elif word.startswith("[") or word.startswith("{"):
                 # A trailing/standalone object query (e.g. set_input_delay's port list).
                 level = _every_level(word)
+                _note_paths_of_every_level(node, "to", word)
                 for query_kind, pattern in _object_patterns(word, "ports"):
                     endpoints.setdefault("to", []).append(pattern)
                     extra = level(query_kind, pattern)

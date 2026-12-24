@@ -35,8 +35,8 @@ from tree_sitter import Language as TSLanguage
 from tree_sitter import Node as TSNode
 from tree_sitter import Parser as TSParser
 
-from hdl_kgraph.ids import decl_node_id, file_node_id
-from hdl_kgraph.parser.base import FileIR, UnresolvedRef
+from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
+from hdl_kgraph.parser.base import FileIR, UnresolvedRef, source_column
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_HEURISTIC,
@@ -170,10 +170,12 @@ class _Walker:
         return ""
 
     def _new_function(self, name: str, func: TSNode) -> Node:
-        node_id = decl_node_id(self.relpath, NodeKind.FUNCTION, name)
-        if node_id in self._used_ids:
-            node_id = f"{node_id}@{func.start_point[0] + 1}"
-        self._used_ids.add(node_id)
+        node_id = unique_node_id(
+            decl_node_id(self.relpath, NodeKind.FUNCTION, name),
+            self._used_ids,
+            func.start_point[0] + 1,
+            lambda: source_column(self.source, func),
+        )
         node = Node(
             id=node_id,
             kind=NodeKind.FUNCTION,

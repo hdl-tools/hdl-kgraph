@@ -210,3 +210,33 @@ module b_declared_value (input logic ca, cb, d, e, input logic [1:0] i, output l
   always_ff @(posedge ca) q <= v[0];
   always_ff @(posedge cb) p <= v[1];
 endmodule
+
+primitive b_flop (q, d, c);
+  output q; reg q;
+  input d, c;
+  table
+    // d c : q : q+
+       0 r : ? : 0;
+       1 r : ? : 1;
+       ? f : ? : -;
+       * ? : ? : -;
+  endtable
+endprimitive
+
+module b_gates (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v, x;
+  always_ff @(posedge ca) v[0] <= d;
+  always_ff @(posedge cb) v[1] <= e;
+  buf (x[0], v[0]);
+  xor (x[1], v[1], v[1]);
+  always_ff @(posedge ca) q <= x[0];
+  always_ff @(posedge cb) p <= x[1];
+endmodule
+
+module b_primitives (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  wire [1:0] v;
+  b_flop u0 (v[0], d, ca);
+  b_flop u1 (v[1], e, cb);
+  b_flop u2 (q, v[0], ca);
+  b_flop u3 (p, v[1], cb);
+endmodule

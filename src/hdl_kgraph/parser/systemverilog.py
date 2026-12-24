@@ -125,7 +125,7 @@ from tree_sitter import Tree as TSTree
 
 from hdl_kgraph.graph import protocols
 from hdl_kgraph.graph.selects import is_part_copy, without_comments
-from hdl_kgraph.ids import decl_node_id, file_node_id
+from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     FileIR,
@@ -865,18 +865,14 @@ class _Walker(_WalkerBase[_Scope]):
         """Create a node in the current scope and emit its DECLARES edge."""
         origin = self._origin(ts_node)
         qualified = self.scope.child_path(name)
-        node_id = decl_node_id(origin.file, kind, qualified)
-        if node_id in self._used_ids:
-            node_id = f"{node_id}@{origin.line}"
-            if node_id in self._used_ids:  # e.g. the same header spliced twice
-                # Only source positions: a row or column of the preprocessed
-                # text moves with edits to other files (#435).
-                node_id = f"{node_id}:{self._column(ts_node)}"
-            base, again = node_id, 1
-            while node_id in self._used_ids:  # e.g. one macro declares them all
-                again += 1
-                node_id = f"{base}#{again}"
-        self._used_ids.add(node_id)
+        # Only source positions: a row or column of the preprocessed text moves
+        # with edits to other files (#435).
+        node_id = unique_node_id(
+            decl_node_id(origin.file, kind, qualified),
+            self._used_ids,
+            origin.line,
+            lambda: self._column(ts_node),
+        )
         if origin.ambiguous:
             attrs["conditional"] = True
         node = Node(
@@ -4113,6 +4109,22 @@ class _Walker(_WalkerBase[_Scope]):
         self._record_select_drops(proc, picks, in_idents, set(), keep)
         gate_reads = {name for kind, name in emitted if kind is EdgeKind.READS}
         self._record_elements(proc, inst, gate_reads, set())
+        parts: dict[str, _Parts] = {"r": {}, "w": {}}
+        for ident in in_idents:
+            self._add_part(parts["r"], self._hier_root(ident), ident, genvars)
+        for name in out_index:
+            self._add_part(parts["r"], name, None)
+        for lvalue in [*outs, *sides]:
+            targets: list[TSNode] = []
+            self._lvalue_roots(lvalue, targets)
+            for at in targets:
+                name = (
+                    self._hier_root(at) if at.type == "hierarchical_identifier" else self._text(at)
+                )
+                for key in ("w", "r") if lvalue in sides else ("w",):
+                    self._add_part(parts[key], name, at, genvars)
+        if known := {key: held for key, found in parts.items() if (held := _known_parts(found))}:
+            proc.attrs["parts"] = known
         # Bare-name forms are the #198 / #216 facts of the equivalent assign.
         bare_outs = [self._bare_lvalue(lv) for lv in outs]
         bare_ins = [self._bare_name(expr) for expr in inputs]

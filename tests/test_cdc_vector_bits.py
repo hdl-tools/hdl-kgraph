@@ -57,7 +57,9 @@ def _modules(name: str) -> dict[str, str]:
     return {
         top: "".join(
             m[0]
-            for m in re.finditer(r"^(?:module|package) (\w+).*?^end\w+\n", text, re.M | re.S)
+            for m in re.finditer(
+                r"^(?:module|package|primitive) (\w+).*?^end\w+\n", text, re.M | re.S
+            )
             if m[1] == top or m[1] not in tops
         )
         for top in sorted(tops)

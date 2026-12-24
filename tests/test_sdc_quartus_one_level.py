@@ -184,7 +184,7 @@ def test_the_only_instance(tmp_path: Path, fixtures_dir: Path, line: str) -> Non
         # Mixed separators, and a path that starts below the top.
         (f"{_SHADOW}/scopes.sv", "[get_cells {w_x/y:a_reg}]", "[get_cells w_x/y/a_reg]", 1),
         (f"{_SHADOW}/scopes.sv", "[get_pins {w_x/y/a_reg:Q}]", "[get_pins w_x/y/a_reg/Q]", 1),
-        (f"{_SHADOW}/scopes.sv", "[get_cells {y:a_reg}]", "[get_cells y/a_reg]", 1),
+        (f"{_SHADOW}/scopes.sv", "[get_cells {y:a_reg}]", "[get_cells y/a_reg]", 0),  # #647
         # An instance s_reg in u's generate block hides no register (#415).
         (f"{_SHADOW}/scopes.sv", "[get_cells {u:a_reg}]", "[get_cells u/a_reg]", 1),
         # VHDL: any case, and a generate block's or loop's u2 / u3 by its
@@ -311,11 +311,14 @@ def test_a_glob_pin_names_the_register_beside_an_instance(
 
 def test_black_box_pins_as_before(tmp_path: Path, fixtures_dir: Path) -> None:
     design = fixtures_dir / "sdc_glob_flattened" / "box.sv"
-    for n, pin in enumerate(("bb:A", "u_x/bb:A", "u_x:bb/A", "u_x:bb:A")):
+    for n, pin in enumerate(("u_x/bb:A", "u_x:bb/A", "u_x:bb:A")):
         payload, warnings, _edges = _built(
             tmp_path / str(n), design, f"set_false_path -through [get_pins {{{pin}}}]"
         )
         assert (_waived(payload), warnings) == (["a"], [])
+    line = "set_false_path -through [get_pins {bb:A}]"  # below the top level (#647)
+    payload, (warning,), _edges = _built(tmp_path / "low", design, line)
+    assert _waived(payload) == [] and "write the full path ({u_x:bb:A})" in warning
 
 
 @pytest.mark.parametrize(

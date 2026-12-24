@@ -256,3 +256,12 @@ module w_two_declarations (input logic ca, cb, d, e, input logic [1:0] i, output
   always_ff @(posedge cb) v[1] <= e;
   w_mirror u (.ck(cb), .x(v), .q(p));
 endmodule
+
+module w_gate (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v, x;
+  always_ff @(posedge ca) v[0] <= d;
+  always_ff @(posedge cb) v[1] <= e;
+  buf (x[0], v[i]);
+  xor (x[1], v[1], v[0]);
+  always_ff @(posedge cb) q <= x[0];
+endmodule
