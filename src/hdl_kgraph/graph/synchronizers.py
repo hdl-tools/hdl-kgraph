@@ -356,6 +356,8 @@ class NetFacts:
     #: A port (it has a direction): a net the design may read from outside.
     port: bool = False
     unpacked_dims: str = ""
+    #: The numbers of the generate blocks it is declared in (#476).
+    blocks: tuple[int, ...] = ()
 
     @property
     def wide(self) -> bool:
@@ -405,6 +407,7 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
         conditional=bool(attrs.get("conditional")),
         port=attrs.get("direction") is not None,
         unpacked_dims=str(attrs.get("unpacked_dims") or ""),
+        blocks=tuple(attrs.get("blocks") or ()),
     )
 
 
@@ -551,6 +554,14 @@ class _Classifier:
         net = self._facts.net(self._base(node_id))
         return None if net is None else net.name
 
+    def _declared(self, node_id: str) -> tuple[str, tuple[int, ...]]:
+        """The scope and name of the net *node_id* in its unit, which nets of
+        several generate blocks share (#476), and the blocks it is in."""
+        base = self._base(node_id)
+        net = self._facts.net(base)
+        path = base.partition("::")[2].partition(":")[2].partition("@")[0]
+        return path, () if net is None else net.blocks
+
     def shape(self, proc: str) -> _Shape | None:
         shapes = self._inverted if self._inverting else self._shapes
         if proc not in shapes:
@@ -575,21 +586,23 @@ class _Classifier:
         read_conf: dict[str, float] = {}
         drive_conf: dict[str, float] = {}
         drive_ids: dict[str, list[str]] = {}
-        # A name that means several nets in this process (#476): its own and one
-        # that a function it calls sees, or a net of an `ifdef branch and the one
-        # it hides. The facts do not tell which of them moves where.
-        meant: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+        # A name that means the nets of several generate blocks here (#476): the
+        # process's own and one that a function it calls sees, or a net of an `ifdef
+        # branch and the one it hides. The facts do not tell which moves where.
+        meant: dict[str, dict[tuple[int, ...], set[str]]] = defaultdict(lambda: defaultdict(set))
         for root, conf, sig in self._ix.reads.get(proc, []):
             name = self._name(sig)
             if name is not None:
-                meant[name][self._base(sig)].add(root)
+                scope, blocks = self._declared(sig)
+                meant[scope][blocks].add(root)
                 read_root.setdefault(name, root)
                 read_sig.setdefault(name, sig)
             read_conf[root] = max(conf, read_conf.get(root, conf))
         for root, conf, sig in self._ix.drives.get(proc, []):
             name = self._name(sig)
             if name is not None:
-                meant[name][self._base(sig)].add(root)
+                scope, blocks = self._declared(sig)
+                meant[scope][blocks].add(root)
                 drive_root.setdefault(name, root)
             drive_conf[root] = max(conf, drive_conf.get(root, conf))
             ids = drive_ids.setdefault(root, [])
