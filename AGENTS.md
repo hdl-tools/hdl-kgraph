@@ -47,8 +47,9 @@ uv run --frozen python -m pytest -q
 ```
 
 - All four checks must pass before every push. CI runs them on Python
-  3.10–3.13 (plus one macOS and one Windows job) with an 85% branch-coverage
-  gate, so new code needs tests that reach its branches.
+  3.10–3.13 (plus macOS and Windows on 3.12) with an 85% branch-coverage
+  gate, so new code needs tests that reach its branches. On Windows four jobs
+  share the tests; `TEST_SHARD=2/4 pytest` runs the part of the second one.
 - `pip install -e .[dev,mcp,watch,enrich,layout]` works too if you don't use
   `uv`.
 - Don't commit `uv.lock` changes unless the PR is about dependencies.
