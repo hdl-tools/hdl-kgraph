@@ -25,8 +25,7 @@ the major version, and schema changes ship with a migration.
   without the block does not reach: write u/gg.a_q`). The `unmatched_names` entry has
   `in_block` and `in_block_names`, last.
   The graph records the block of each net, process and instance (attributes
-  `generate`, `implicit_blocks` and `blocks`); no node id changes. A `[cdc] static` or
-  `same_clock` name reads as before. `merge` of a database from an older version keeps
+  `generate`, `implicit_blocks` and `blocks`); no node id changes. `merge` of a database from an older version keeps
   the old reading for its nets, and says so. No schema or IR version change; the first
   `update` by this version rebuilds the database (#526).
 
@@ -41,6 +40,13 @@ the major version, and schema changes ship with a migration.
   of an instance above is told apart (`{lp[0].u/gg.a_q}`). A flattened name that reads more
   than one way names nothing (#351), nor does `gg.a_q` in a module that also has the escaped
   net `\gg.a_q `. No schema or IR version change.
+
+- **`[cdc] static`, `[cdc] same_clock` and the conditions of an SDC file name a net in a
+  generate block with the block, too (#476). Ties can stop working.** `static = ["a_en"]`
+  also tied the `a_en` of `begin : gg`, which could hide its crossings, and
+  `if {[llength [get_nets -quiet a_en]] > 0}` held for it. Now such a name is the net outside blocks
+  alone, and `gg.a_en`, `u/gg/a_en` or `lp[*].l_en` that of the block. A name that only a block has
+  ties nothing, or fails the condition, and the build says what to write.
 
 - **An SDC path starts at the top level (#647). Waivers, clocks and ties of a
   block's own SDC file can stop working, and some that did nothing take effect.**

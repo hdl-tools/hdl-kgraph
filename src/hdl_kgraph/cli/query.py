@@ -275,7 +275,8 @@ def _cdc_unmatched_note(payload: dict) -> str:
     guard_note = (
         "note: SDC guard object does not exist, so the commands under it are not read: "
         + ", ".join(
-            f"{r['name']} (get_{r.get('query')}, {r.get('file')}:{r.get('line')})" for r in guards
+            f"{r['name']} (get_{r.get('query')}, {r.get('file')}:{r.get('line')}{block_hint(r)})"
+            for r in guards
         )
         + "."
         if guards

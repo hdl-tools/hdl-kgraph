@@ -73,8 +73,8 @@ matched, take their place in this order too (#322):
 
 | `source` | What it is | Keys |
 |---|---|---|
-| `static` | A `[cdc] static` pattern that ties no net | — |
-| `same_clock` | A `[cdc] same_clock` member that matches no net | `group` |
+| `static` | A `[cdc] static` pattern that ties no net; optional `in_block`, last, as for `set_false_path` (#476) | — |
+| `same_clock` | A `[cdc] same_clock` member that matches no net; optional `in_block`, last, as there (#476) | `group` |
 | `set_case_analysis` | An SDC case-analysis object that ties no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427), and `declared_in` with `below` or `top_units`, and `in_block`, as there (#582, #476) | `file`, `line` |
 | `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net, or cannot say which of several copies it names (`declared_in`), so it merges nothing (#413); optional `flattened` / `flattened_count` and `indexed`, as for `sdc_clock` (#413), and `below` or `top_units` (#582), or `in_block` (#476) | `group` |
 | `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427), and `declared_in` with `below` or `top_units`, as there (#582); optional `reason`, last (#532): `copies` (the object fits several copies and names none), `port` (only an internal net has the name of a `get_ports` object) or `bare` (a name without a query, which is not read), with `copies`, at most three full paths, plus `copy_count` past that; or `in_block`, as for `set_false_path` (#476) | `clock`, `file`, `line` |
@@ -83,7 +83,7 @@ matched, take their place in this order too (#322):
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
 | `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`); optional `below`, last, when a `get_cells` name without a path or `-hierarchical` has instances below the top level only: at most three paths that name them, plus `below_count` past that, or `top_units` when `[build].top` names several units, one inside the other, that each hold one (#521); the same for a register, pin or net name without a path, after `declared_in`, the modules that have one (#582); and for a path whose first step is only further down than the top level, then `relative: true` and, where the object also reads as a flattened name from the top level, `flattened_name_of` with those paths (#647); and optional `in_block`, last, when only generate blocks have a net of the name: where, as `unit.block.net`, at most five, plus `in_block_count` past that, then `in_block_names`, how to write it from the top level, at most three, plus `in_block_name_count` past that (#476) | `file`, `line` |
 | `set_clock_groups` | A `-group` object that names no clock, so its command declares nothing for it (#531); `matches` (at most 3, plus `match_count` past that) when it is a pattern: a group is read by name only | `file`, `line` |
-| `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
+| `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read; optional `in_block`, last, as for `set_false_path` (#476) | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
 | `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance, or a pin of a hierarchical instance (#429, #515), on only some of the combinational paths into the crossing (#327, #340), or an instance object, a register name or a net under one element of an array or loop it cannot match (#329, #343, #350, #387; past the element cap, or a net the elements share, #349) | `name`, `file`, `line` |
@@ -975,9 +975,29 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   name without the block does not reach: write u/gg.a_q`. The
   `unmatched_names` entry carries that as `in_block` (module, blocks, net; a
   loop as `g[*]`, an unnamed block by its `genblk<n>` name) and
-  `in_block_names` (what to write, at most three), and `query cdc` prints it. A
-  `[cdc] static` or `same_clock` name still finds a net in a block by its
-  name alone.
+  `in_block_names` (what to write, at most three), and `query cdc` prints it. The
+  names of `[cdc] static` and `same_clock` and the conditions of an SDC file
+  follow the same rule ([below](#block-nets-config)).
+
+  <a id="block-nets-config"></a>**In `[cdc]` and in SDC conditions (#476).**
+  `static = ["a_q"]` tied the `a_q` of a block `gg` too, and a
+  `same_clock` name or a guard (`if {[llength [get_nets -quiet a_q]] > 0}`)
+  found it. Now each needs the blocks, all of them, with `.` or `/`:
+  `gg.a_q`, `u/gg.a_q`, `lp[*].l_q` for a loop. A name without them names the
+  nets outside blocks alone, and one that only a block has names nothing, with
+  the same hint (`in_block`, `in_block_names`).
+
+  - In `[cdc]` a name still starts at any level (`gg.a_q` is that of every `u`
+    when one module alone has such a block, else of a top-level unit), and
+    the last step may be a glob (`gg.*`). A glob stands for no block. Of a
+    module that is not analysed per instance, a tie holds in every instance,
+    as for any other net; else in the copies that stand for the instance named.
+  - An instance in a block is named with its blocks for such a net
+    (`lp[*].w/gg.a_q`). A net outside blocks, below an instance in a block, still
+    cannot be named with a path in `[cdc]`, and a guard reads that instance by its own
+    name.
+  - In a guard the path starts at the top level. A guard on a glob is not read,
+    so not one on `{lp[*].l_q}` either, and the hint offers no such name.
 
   A name with the block names the net or register in it, in each form a path
   to an instance has: `u/gg.a_q`, `u/gg/a_q`, `u:gg:a_q`, `u_gg_a_q`,

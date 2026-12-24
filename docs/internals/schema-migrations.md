@@ -1447,8 +1447,8 @@ JSON in the `nodes` table and in the IR blobs, so `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put. No id changes. The `unmatched_names` entries of the
 `clock_domains` payload get `in_block` / `in_block_count` and `in_block_names` /
 `in_block_name_count`, last. An older database
-says nothing about the block of a net, so an SDC name without the block still reaches
-it; the first `update` rebuilds the database since the tool changed
+says nothing about the block of a net, so an SDC or `[cdc]` name without the block still
+reaches it; the first `update` rebuilds the database since the tool changed
 ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `merge` does not: it
 keeps that reading and warns, by the new `meta` key `net_scopes`.
 

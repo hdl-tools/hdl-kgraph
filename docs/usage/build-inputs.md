@@ -624,7 +624,8 @@ top       = ["soc_top"]  # intended tops; lint's dead-module exempts them
 work = "src/vhdl"        # or: hdl-kgraph build --lib work=./src/vhdl
 
 [cdc]                    # quasi-static nets, tied like SDC set_case_analysis
-static = ["u_dft_ctrl/scan_mode_o"]   # get_nets patterns (see analyses.md)
+static = ["u_dft_ctrl/scan_mode_o"]   # get_nets patterns (see analyses.md);
+# a net in a generate block is named with it: "u/gg.a_en", "lp[*].en" (#476)
 # clock nets that are one domain in this build (a PLL stub, a tied clock mux);
 # groups of the same patterns (see analyses.md); an SDC divide-by-1 or
 # -combinational create_generated_clock adds its own group (#250). This one
