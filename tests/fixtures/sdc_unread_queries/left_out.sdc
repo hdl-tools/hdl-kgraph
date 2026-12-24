@@ -1,0 +1,5 @@
+create_clock -name A -period 5 [get_ports ca]
+create_clock -name B -period 7 [get_ports cb]
+create_generated_clock -name G -source [get_attribute [get_clocks A] sources] -divide_by 1 [get_nets c_q]
+set_clock_groups -asynchronous -group A -group B -group [get_registers a_q]
+set_false_path -from [all_clocks] -to [get_cells q_reg]

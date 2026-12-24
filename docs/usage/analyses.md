@@ -60,6 +60,7 @@ constraint has one of four effects on a crossing:
 | Tcl `set`, `lappend`, `foreach` / `if` over known values, `{*}` and `[list ...]` | Evaluated; a command with an argument that cannot be evaluated is not read, with a warning | [control flow](#sdc-control-flow), [lists](#sdc-tcl-lists) |
 | `if {[llength [get_ports -quiet p]] > 0}`, absence tests, `else`, `\|\|`, `get_nets` / `get_pins` / `get_cells`, `foreach v [get_ports -quiet p]` | The guarded commands are read under a guard that the analysis decides from the design | [guards](#sdc-guards), [wider](#sdc-wider-guards), [foreach](#sdc-foreach-guards) |
 | Query flags `-quiet`, `-verbose`, `-hierarchical` / `-hier`, `-nocase`; `-include_generated_clocks` | Not object names: `-hierarchical` makes a name without a path one of every level ([top level](#sdc-top-level-names)), `-quiet`, `-verbose` and `-nocase` are dropped, and `-include_generated_clocks` adds the generated clocks. Any other flag (`-filter`, `-regexp`, `-of_objects`, ...): the command is not read, with a warning. A unique prefix of an option (`-include`, `-q`) is that option; an ambiguous one is not known | [query flags](#sdc-query-flags), [prefixes](#sdc-query-option-prefixes) |
+| Any other query (`get_registers`, `all_inputs`, a proc), or one that names nothing (`[get_ports {}]`) | The command is not read, with a warning; a `set_clock_groups` keeps its other groups, a generated clock is read without its `-source` | [unread queries](#sdc-unread-queries) |
 
 What the analysis cannot apply is never dropped silently. Each name or
 command that does nothing, or does less than it seems to, is a build
@@ -2034,6 +2035,26 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `a_q`: `-quiet` was stored, listed in `unmatched_names` and warned as
   a net that matches nothing (and named an unnamed clock), and a
   `-filter` value was read as a name.
+- <a id="sdc-unread-queries"></a>**Object queries that are not read (#609).** Only `get_ports`,
+  `get_pins`, `get_nets`, `get_cells`, `get_clocks` and `all_clocks` are read. A
+  command with another one (`all_inputs`, Quartus' `get_registers`, a proc, a
+  misspelt name), or with one that names nothing, is not read at all, and the file
+  warns once: `c.sdc: 1 SDC command(s) with an object query that is not read or
+  names nothing (all_inputs; line 3); they constrain nothing`. `status --errors`
+  prints it. Before, only the option was dropped:
+
+  | Command | Read as, before | Now |
+  |---|---|---|
+  | `set_false_path -from [all_inputs] -to [get_clocks B]` | `-to [get_clocks B]`: every crossing into `B` declared asynchronous | not read |
+  | `set_false_path -from [get_registers c_q] -to [get_cells q_reg]` | `-to [get_cells q_reg]`: it waived the crossings of other registers too | not read |
+  | `set_false_path -from [get_registers a_q]` | nothing, without a word | not read |
+  | `set_clock_groups ... -group A -group B -group [get_registers a_q]` | `A` and `B` | the same, with a warning |
+  | `create_generated_clock -source [get_attribute ...] ... [get_nets c_q]` | without its `-source` | the same, with a warning |
+  | `set_false_path -from [all_clocks] -to [get_clocks B]` | `-to [get_clocks B]`, which says the same | the same |
+
+  To have the first ones read, name the objects: `[get_cells c_q_reg]`,
+  `[get_clocks A]`. Delay and multicycle commands, which this analysis does not
+  read, give no warning.
 - <a id="sdc-query-option-prefixes"></a>**Abbreviated query options (#326).** As in Vivado, DC/PrimeTime
   and OpenSTA, a flag may be any unique prefix of a query option:
   `[get_clocks -include ca]` (or `-include_gen`, `-i`) is

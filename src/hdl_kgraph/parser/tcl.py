@@ -356,6 +356,80 @@ def _unknown_query_flags(words: list[str]) -> set[str]:
     }
 
 
+def _unread_query(word: str) -> str:
+    """The command of an object word that names no object here (#609): a query that
+    is not modelled (``[get_registers a_q]``, ``[all_inputs]``, a proc) or one
+    without a name (``[get_ports {}]``); the word itself for an empty list. ``""``
+    for a word that names some object. Such a word must not read as an option that
+    is not there: without its ``-from``, a false path covers more."""
+    word = word.strip()
+    if not word.startswith(("[", "{")) or _object_patterns(word, "ports"):
+        return ""
+    head = _split_words(word[1:-1])[:1] if word.startswith("[") else []
+    return head[0] if head else word
+
+
+def _every_clock(word: str) -> bool:
+    """True for ``[all_clocks]``, and for ``[get_clocks]`` without a name."""
+    if not _is_query(word):
+        return False
+    head, *args = _split_words(word[1:-1])
+    return head in ("all_clocks", "get_clocks") and _query_args(head, args) == []
+
+
+def _unread_objects(words: list[str]) -> set[str]:
+    """The queries of an SDC command that name no object here
+    (:func:`_unread_query`, #609) and without which it must not be read: it would
+    cover more than it says, or nothing.
+
+    ``-from [all_clocks]`` (or ``-to``) next to another option says what the
+    command says without it, so it is none. A ``set_clock_groups`` keeps the pairs
+    of its other groups, if two are left. The ``-source`` and ``-master_clock`` of
+    a generated clock are :func:`_without_unread_source`'s. The delay and multicycle
+    commands constrain no crossing either way."""
+    head = words[0]
+    if head in ("create_clock", "create_generated_clock"):
+        # An empty list is no object, as in a virtual clock.
+        return {_unread_query(_clock_target(words))} - {"", "{}"}
+    if head == "set_clock_groups":
+        groups = [_unread_query(words[i + 1]) for i, w in enumerate(words[:-1]) if w == "-group"]
+        return set() if groups.count("") >= 2 else set(groups) - {""}
+    if head not in ("set_false_path", "set_case_analysis"):
+        return set()
+    options = {
+        i: words[i - 1] for i, w in enumerate(words) if i and words[i - 1] in _OBJECT_OPTIONS
+    }
+    first = 2 if head == "set_case_analysis" else 1  # behind the value it ties to
+    objects = [
+        i
+        for i, w in enumerate(words)
+        if i in options or (i >= first and w.startswith("[") and words[i - 1] != "-comment")
+    ]
+    unread = {i: query for i in objects if (query := _unread_query(words[i]))}
+    if len(unread) < len(objects):
+        for i in set(unread) & set(options):
+            role, _edge = _ENDPOINT_OPTIONS.get(options[i], ("", ""))
+            if role in ("from", "to") and _every_clock(words[i]):
+                del unread[i]
+    return set(unread.values())
+
+
+def _without_unread_source(words: list[str]) -> tuple[list[str], set[str]]:
+    """The words of a ``create_generated_clock`` without its ``-source`` and
+    ``-master_clock`` when one of them names no object here (#609), and the
+    queries that do not: the clock is there, its master is not known."""
+    at = [
+        i
+        for i, w in enumerate(words[:-1])
+        if words[0] == "create_generated_clock" and w in ("-source", "-master_clock")
+    ]
+    unread = {q for i in at if (q := _unread_query(words[i + 1]))}
+    if not unread:
+        return words, unread
+    drop = {i for k in at for i in (k, k + 1)}
+    return [w for i, w in enumerate(words) if i not in drop], unread
+
+
 #: The ``get_clocks`` flag that adds the clocks generated from the named ones (#311).
 INCLUDE_GENERATED = "-include_generated_clocks"
 
@@ -655,6 +729,15 @@ def _unevaluated_objects(words: list[str]) -> bool:
     return any(_unevaluated(w) for w in objects)
 
 
+def _clock_target(words: list[str]) -> str:
+    """The object word of a ``create_clock`` / ``create_generated_clock``: the last
+    query or list that is no option's value, NOT ``-source`` (that names the
+    generated clock's master) nor ``-waveform {0 5}``. ``""`` without one."""
+    values = {i + 1 for i, w in enumerate(words) if w in _CLOCK_VALUE_OPTIONS}
+    objects = [w for i, w in enumerate(words) if i and i not in values and w.startswith(("[", "{"))]
+    return objects[-1] if objects else ""
+
+
 def _expanded_to_bare(words: list[str], spans: list[tuple[int, str]]) -> bool:
     """True for a ``set_clock_groups`` with a ``{*}`` argument that names no
     ``-group`` (#278). Pass 1 may believe a list empty that a command it does
@@ -905,6 +988,11 @@ class _SdcScript:
         #: Lines of SDC fact commands with an object query whose flags are
         #: not modelled (#309), and those flags.
         self.unknown_queries: dict[int, set[str]] = {}
+        #: Lines of SDC fact commands with an object query that names no object
+        #: here (#609), and those queries: a command not read, and one read
+        #: without a group or the source of its clock.
+        self.unread_queries: dict[int, set[str]] = {}
+        self.without_query: dict[int, tuple[str, set[str]]] = {}
         #: ``set_clock_groups`` line -> groups left out because a condition
         #: not evaluated may have added them (#270).
         self.partial: dict[int, int] = {}
@@ -1046,6 +1134,20 @@ class _SdcScript:
                 # A query whose flag changes what matches (#309): not read.
                 self.unknown_queries.setdefault(line, set()).update(flags)
                 return
+            unread = _unread_objects(words)
+            if unread:
+                self.unread_queries.setdefault(line, set()).update(unread)
+                return
+            words, left_out = _without_unread_source(words)
+            left_out |= {
+                q
+                for i, w in enumerate(words[:-1])
+                if head == "set_clock_groups"
+                and w == "-group"
+                and (q := _unread_query(words[i + 1]))
+            }
+            if left_out:
+                self.without_query.setdefault(line, (head, set()))[1].update(left_out)
             if dropped:
                 self.partial[line] = self.partial.get(line, 0) + dropped
             self._record_clock(words)
@@ -1947,6 +2049,23 @@ class SdcParser(_TclConstraintParser):
                 f"query option not modelled ({', '.join(sorted(flags))}; line "
                 f"{_lines(set(script.unknown_queries))}); they constrain nothing"
             )
+        if script.unread_queries:
+            queries = set().union(*script.unread_queries.values())
+            ir.warnings.append(
+                f"{relpath}: {len(script.unread_queries)} SDC command(s) with an object "
+                f"query that is not read or names nothing ({', '.join(sorted(queries))}; line "
+                f"{_lines(set(script.unread_queries))}); they constrain nothing"
+            )
+        for line, (command, left_out) in sorted(script.without_query.items()):
+            what, then = (
+                ("a group", "its clocks are not declared")
+                if command == "set_clock_groups"
+                else ("the source of the clock", "its master is not known")
+            )
+            ir.warnings.append(
+                f"{relpath}:{line}: {command} is read without {what} "
+                f"({', '.join(sorted(left_out))} is not read or names nothing); {then}"
+            )
         # A set_false_path with only one of -setup/-hold or -rise/-fall, or a
         # one-edge object, is said after linking, where false paths of every
         # SDC file and every name of the same net complete it (#307).
@@ -1976,20 +2095,8 @@ class SdcParser(_TclConstraintParser):
         opts = _options(words)
         generated = command == "create_generated_clock"
         name = _name_word(opts.get("-name", ""))
-        # The clock's own net is the trailing positional object query (the last
-        # non-flag word that is an object query) — NOT ``-source`` (that names
-        # the generated clock's master, recorded only in attrs) nor any other
-        # option's value (``-waveform {0 5}``, ``-edges {1 3 5}``).
         values = {i + 1 for i, w in enumerate(words) if w in _CLOCK_VALUE_OPTIONS}
-        positionals = [
-            w
-            for i, w in enumerate(words)
-            if i > 0
-            and i not in values
-            and not w.startswith("-")
-            and (w.startswith("[") or w.startswith("{"))
-        ]
-        target = positionals[-1] if positionals else ""
+        target = _clock_target(words)
         # A name without a query, which is not read as an object (#532). A word
         # after an option that is not known here may be its value.
         bare = [

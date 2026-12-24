@@ -7282,6 +7282,33 @@ def test_incremental_matches_full_clock_objects(tmp_path: Path, fixtures_dir: Pa
         assert declared is (source != "sdc_clock")
 
 
+# -- #609: an object query that is not read ----------------------------------
+
+
+def test_incremental_matches_full_unread_query(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#609: update == build as the ``-from`` of a false path becomes a query that is
+    not read, and one that is again."""
+    src = fixtures_dir / "sdc_unread_queries"
+    shutil.copy(src / "top.sv", tmp_path / "top.sv")
+    (tmp_path / "c.sdc").write_text(
+        (src / "clocks.sdc").read_text()
+        + "set_false_path -from [get_cells a_q_reg] -to [get_clocks B]\n"
+    )
+    run_build(tmp_path)
+    for old, new, listed in (
+        ("[get_cells a_q_reg]", "[get_registers a_q]", {"a_q", "b_q", "c_q"}),
+        ("[get_registers a_q]", "[all_clocks]", {"a_q", "c_q"}),
+        ("[all_clocks]", "[get_cells a_q_reg]", {"b_q", "c_q"}),
+    ):
+        _replace(tmp_path, "c.sdc", old, new)
+        _update(tmp_path)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        payload = json.loads(incremental[1] or "{}")
+        assert {e["signal_name"] for e in payload["cdc_suspects"]} == listed
+
+
 # -- #518: a false path to a pin that a path only passes ---------------------
 
 
