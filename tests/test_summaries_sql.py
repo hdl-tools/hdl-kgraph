@@ -804,6 +804,9 @@ _FIXTURE_SETS = [
     ["sdc_slash_names/two.sv", "sdc_slash_names/two.sdc"],
     ["sdc_slash_names/below.sv", "sdc_slash_names/below.sdc"],
     ["sdc_slash_names/flat.vhd", "sdc_slash_names/vhd.sdc"],
+    # #609: commands with a query that is not read, and those read without it.
+    ["sdc_unread_queries/top.sv", "sdc_unread_queries/unread.sdc"],
+    ["sdc_unread_queries/top.sv", "sdc_unread_queries/left_out.sdc"],
     # #518: a -to input and a -from output pin that the path only passes, past
     # an inverter, a copy, beside flops of its own; into a reset; many nets.
     ["sdc_pin_feed_through/base.sv", "sdc_pin_feed_through/to.sdc"],

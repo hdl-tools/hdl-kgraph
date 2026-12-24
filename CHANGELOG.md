@@ -203,6 +203,18 @@ the major version, and schema changes ship with a migration.
   warning and a `sdc_clock_source` entry of `unmatched_names`. An `update` of an
   older database reads such SDC files again, once. No schema or IR version change.
 
+- **An SDC command with an object query that is not read no longer covers more than
+  it says (#609). Crossings can come back.** A query the parser does not know
+  (`all_inputs`, `get_registers`, a proc, a misspelt name) or that names nothing
+  (`[get_ports {}]`) was dropped with its option, so `set_false_path -from
+  [all_inputs] -to [get_clocks B]` declared every crossing into `B` asynchronous.
+  Alone, it did nothing, without a word. Such a `set_false_path`,
+  `set_case_analysis`, `create_clock` or `set_clock_groups` is not read now, and
+  the file warns with the query and the lines. A `set_clock_groups` keeps its other
+  groups if two are left, a generated clock is read without its `-source`, each with a
+  warning, and `-from [all_clocks]` beside another option reads as before. No
+  schema or IR version change.
+
 - **An SDC clock that is defined on no net is said (#532).** `create_clock` and
   `create_generated_clock` warned only when no net has the name of their object.
   Nothing was said when the object fits several copies (`[get_nets p/div]` with
