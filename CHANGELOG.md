@@ -166,6 +166,16 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A false path on an instance or net of one top no longer waives the
+  crossings of another (#584). Crossings can come back.** With `dst u (.d(x_q))`
+  in `top1` and `dst v (.d(y_q))` in `top2`, neither instantiated,
+  `set_false_path -through [get_nets x_q]` waived the crossing of `top2` as well,
+  without a warning. So did `-from [get_cells x_q_reg]`, `-to [get_cells u]`,
+  `-to [get_pins u/d]` and a port, and a testbench beside the chip was enough.
+  `dst` is now analysed per instance for such an object. A name both tops have
+  still stands for each top's own. Past the limit of that analysis the false
+  path waives nothing, with a warning. No schema or IR version change.
+
 - **A `get_ports` false path waives the crossings of its own port only (#583).
   Crossings can come back.** With `dst u (.d(x_o))` and `dst v (.d(y_o))`,
   `set_false_path -to [get_ports x_o]` waived the crossing of `y_o` as well,

@@ -1439,6 +1439,13 @@ order. The row of a filelist in `files`, its FILELIST node and its edges are now
 written by an `update` too; before, they stayed as first built. `SCHEMA_VERSION`
 and `IR_CODEC_VERSION` stay put.
 
+### False paths of one top need no bump (#584)
+
+#584 analyses a module per instance path where a `set_false_path` names an instance
+or net of one top-level unit and another uses the module, too. Nothing stored
+changes but the `clock_domains` payload, whose rows may split into one per
+instance, as for #583 below.
+
 ### False paths on ports need no bump (#583)
 
 #583 analyses modules per instance path for a `get_ports` object of a

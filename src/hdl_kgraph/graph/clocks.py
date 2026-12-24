@@ -3912,7 +3912,8 @@ class SdcObjects(_SdcChains):
 
     * a kept copy that also stands for an instance the path does not name
       in the same elaboration (:class:`_Tops`; a module analysed once for
-      two instances, ``u0`` named, ``u1`` not) is dropped. Since #279 the
+      two instances, ``u0`` named, ``u1`` not) is dropped, for a false path
+      (not *strict*) also in another elaboration (#584). Since #279 the
       clock and RDC views expand such a module for the object
       (:func:`sdc_expansion_roots`), so this is left for an expansion over
       the #180 budget;
