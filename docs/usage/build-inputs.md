@@ -517,7 +517,10 @@ cap u_cap(
 `query cdc` and `query rdc` list what the compile without defines has, and what only
 the others have, marked `[ifdef: with X]` (`only_with` in JSON) and at 0.6 at most.
 A crossing that several of them have is listed once, with the fewest defines. The
-clock domains are those of the compile without defines.
+clock domains are those of the compile without defines. An SDC false path or clock
+group is read in each choice, so it waives there what it waives in that compile. The
+notes about SDC objects, the crossings and processes that are not analysed
+(`clock_capped_count`, `ambiguous_processes`) and `cdc_analysis` cover all choices.
 
 Each other compile costs about as much time as the clock summary of the design. At
 most 8 are analysed. With more, or with more than 6 conditions,
@@ -529,12 +532,12 @@ not analysed; build with -D to list them
 ```
 
 Ports that carry no clock or reset count last, those that depend on the fewest
-conditions first. If they do not fit into the limit, nothing is left out: one more
-analysis has every connection of the remaining ports, whatever the branch. What only
-that one lists is marked `[ifdef: with a choice of X, Y, Z]`; some of it may be in no
-real compile, and it names one of the registers that the branches connect. What is
-listed without a mark is of the compile without defines only, however many branches
-there are.
+conditions first. If they do not fit into the limit, nothing is left out: the
+remaining ports share a few analyses. One or more (at most 3) have the skipped
+connection of each of these ports, and one has all connections of all of them, for the
+paths that pass two. What only these list is marked `[ifdef: with a choice of X, Y,
+Z]`; some of it may be in no real compile. What is listed without a mark is of the
+compile without defines only, however many branches there are.
 
 This is for the connections of an instance, by position or by name. Branches around an
 `assign` need no other analysis: both drive the net, the skipped one at 0.6. A clock that

@@ -918,12 +918,12 @@ def clock_summary(
     }
     groups = clocks.same_clock_groups(same_clock)
     suspect_objs, index = clocks.cdc_report(graph, view, tops, static, groups, async_groups)
-    ambiguous = clocks.shape_ambiguous(index, qual_of, name_of)
     suspects = jsonable(suspect_objs)
     flow = NetFlow()
     other_rows: list[OtherRows] = []
     other_resets: list[rdc.Found] = []
     other_indexes: list[clocks.CdcIndex] = []
+    collapsed = any(d.collapsed for d in domain_objs)
     if compiles.others:
         flow = clocks.net_flow(
             compiles,
@@ -937,13 +937,17 @@ def clock_summary(
                 for node, data in graph.nodes(data=True)
                 if data["kind"] is NodeKind.PORT
             },
+            clocks.GraphHierarchy(graph),
         )
     for taken in compiles.others:
         other_view = clocks.clock_view(graph, inactive, taken)
         objs, other = clocks.cdc_report(graph, other_view, tops, static, groups, async_groups)
         other_rows.append((taken.label, Sources(other_view.uf, flow), jsonable(objs)))
-        other_indexes.append(other)
+        collapsed = collapsed or bool(other_view.collapses)
         found: list[tuple[clocks.AliasView, list[rdc.RdcCrossing]]] = []
+        undecided: set[str] = set()
+        passed: set[tuple[str, str]] = set()
+        fed: dict[clocks.FedPin, set[str]] = {}
         rdc.graph_rdc_keys(
             graph,
             qual_of,
@@ -952,11 +956,18 @@ def clock_summary(
             other.same_clock_nets,
             async_groups,
             other.sdc_inactive,
-            generated_sources=other.generated_sources,
-            top_ports=other.sdc_top_ports,
-            taken=taken,
-            found=found,
+            undecided,
+            other.generated_sources,
+            passed,
+            other.sdc_top_ports,
+            fed,
+            taken,
+            found,
         )
+        clocks.note_undecided(other, undecided)
+        clocks.note_through_passed(other, passed)
+        clocks.note_fed_through(other, fed)
+        other_indexes.append(other)
         other_resets += [(taken.label, *each) for each in found]
     rdc_undecided: set[str] = set()
     rdc_passed: set[tuple[str, str]] = set()
@@ -981,12 +992,13 @@ def clock_summary(
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
     clocks.note_fed_through(index, rdc_fed)  # #518
-    clocks.note_other_compiles(index, other_indexes)  # #640
+    clocks.join_compiles(index, other_indexes)  # #639
+    ambiguous = clocks.shape_ambiguous(index, qual_of, name_of)
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing
         # list is incomplete by construction, not empty because the design is
         # clean (#176). Collapses resolved per instance (#180) do not degrade.
-        analysis_status(any(d.collapsed for d in domain_objs), ambiguous[0]),
+        analysis_status(collapsed, ambiguous[0]),
         domains,
         added_rows(suspects, Sources(view.uf, flow), other_rows, name_of),
         shape_alias_collapses(domain_objs, label),

@@ -60,7 +60,8 @@ constraint has one of four effects on a crossing:
 | `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
 | Tcl `set`, `lappend`, `foreach` / `if` over known values, `{*}` and `[list ...]` | Evaluated; a command with an argument that cannot be evaluated is not read, with a warning | [control flow](#sdc-control-flow), [lists](#sdc-tcl-lists) |
 | `if {[llength [get_ports -quiet p]] > 0}`, absence tests, `else`, `\|\|`, `get_nets` / `get_pins` / `get_cells`, `foreach v [get_ports -quiet p]` | The guarded commands are read under a guard that the analysis decides from the design | [guards](#sdc-guards), [wider](#sdc-wider-guards), [foreach](#sdc-foreach-guards) |
-| Query flags `-quiet`, `-verbose`, `-hierarchical` / `-hier`, `-nocase`; `-include_generated_clocks` | Not object names: the first four are dropped, and `-include_generated_clocks` adds the generated clocks. Any other flag (`-filter`, `-regexp`, `-of_objects`, ...): the command is not read, with a warning. A unique prefix of an option (`-include`, `-q`) is that option; an ambiguous one is not known | [query flags](#sdc-query-flags), [prefixes](#sdc-query-option-prefixes) |
+| Query flags `-quiet`, `-verbose`, `-hierarchical` / `-hier`, `-nocase`; `-include_generated_clocks` | Not object names: `-hierarchical` makes a name without a path one of every level ([top level](#sdc-top-level-names)), `-quiet`, `-verbose` and `-nocase` are dropped, and `-include_generated_clocks` adds the generated clocks. Any other flag (`-filter`, `-regexp`, `-of_objects`, ...): the command is not read, with a warning. A unique prefix of an option (`-include`, `-q`) is that option; an ambiguous one is not known | [query flags](#sdc-query-flags), [prefixes](#sdc-query-option-prefixes) |
+| Any other query (`get_registers`, `all_inputs`, a proc), or one that names nothing (`[get_ports {}]`) | The command is not read, with a warning; a `set_clock_groups` keeps its other groups, a generated clock is read without its `-source` | [unread queries](#sdc-unread-queries) |
 
 What the analysis cannot apply is never dropped silently. Each name or
 command that does nothing, or does less than it seems to, is a build
@@ -74,11 +75,14 @@ matched, take their place in this order too (#322):
 |---|---|---|
 | `static` | A `[cdc] static` pattern that ties no net | — |
 | `same_clock` | A `[cdc] same_clock` member that matches no net | `group` |
-| `set_case_analysis` | An SDC case-analysis object that ties no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427) | `file`, `line` |
-| `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net, or cannot say which of several copies it names (`declared_in`), so it merges nothing (#413); optional `flattened` / `flattened_count` and `indexed`, as for `sdc_clock` (#413) | `group` |
-| `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427) | `clock`, `file`, `line` |
+| `set_case_analysis` | An SDC case-analysis object that ties no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427), and `declared_in` with `below` or `top_units`, as there (#582) | `file`, `line` |
+| `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net, or cannot say which of several copies it names (`declared_in`), so it merges nothing (#413); optional `flattened` / `flattened_count` and `indexed`, as for `sdc_clock` (#413), and `below` or `top_units` (#582) | `group` |
+| `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427), and `declared_in` with `below` or `top_units`, as there (#582); optional `reason`, last (#532): `copies` (the object fits several copies and names none), `port` (only an internal net has the name of a `get_ports` object) or `bare` (a name without a query, which is not read), with `copies`, at most three full paths, plus `copy_count` past that | `clock`, `file`, `line` |
+| `sdc_clock_copies` | An own object of an SDC clock that fits several copies of a net which are analysed as one, so that the clock is defined on each (#532); `copies` / `copy_count` as for `sdc_clock` | `clock`, `file`, `line` |
+| `sdc_clock_source` | A `-source` object of a generated clock that matches no net, so the clock has no master from it (#533); not one that an `sdc_same_clock` or `sdc_generated_clock` entry covers. Optional keys as for `sdc_clock` | `clock`, `file`, `line` |
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
-| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`) | `file`, `line` |
+| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`); optional `below`, last, when a `get_cells` name without a path or `-hierarchical` has instances below the top level only: at most three paths that name them, plus `below_count` past that, or `top_units` when `[build].top` names several units, one inside the other, that each hold one (#521); the same for a register, pin or net name without a path, after `declared_in`, the modules that have one (#582) | `file`, `line` |
+| `set_clock_groups` | A `-group` object that names no clock, so its command declares nothing for it (#531); `matches` (at most 3, plus `match_count` past that) when it is a pattern: a group is read by name only | `file`, `line` |
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
@@ -527,9 +531,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (`-through [get_cells a_q_reg]`: a path passes a pin, not a cell)
   still matches no net and is said as a `set_false_path` entry.
 
-  A `get_cells` object that names a hierarchical instance (#329; pass 2
-  binds `get_cells u_sync` to every instance of that name, a glob to
-  every instance it matches) stands for the flops under it: the clocked
+  A `get_cells` object that names a hierarchical instance (#329;
+  `get_cells u_sync` names the one of the [top level](#sdc-top-level-cells),
+  a path or a glob the instances it matches) stands for the flops under it: the clocked
   processes of the module it instantiates and, transitively, of the
   modules inside. `-to [get_cells u_sync]` waives the crossings whose
   capturing process is under `u_sync` (into its data or its reset, so
@@ -545,6 +549,78 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   waived; if it still cannot be told (past the expansion bounds), the
   crossing stays listed and the command is undecided. Before #329 an
   instance object waived nothing and said nothing.
+
+  <a id="sdc-top-level-cells"></a>**A `get_cells` name without a path is one of
+  the top level (#521).** As in a timing tool, `[get_cells p]`, `[get_cells
+  {p*}]`, `{u[1]}` and `{gen[0].p}` name the instances that a top-level unit
+  declares, and no `p` further down. `-hierarchical` (`-hier`) names the `p` of
+  every level, and a path (`w/p`) says which one. Until then such a name took
+  every level, the reading of #329, so **a waiver that relied on that no longer
+  waives anything**. The build says so, and gives the paths: `SDC set_false_path
+  object 'p' (c.sdc:3) matches no net; it waives nothing; without a path or
+  -hierarchical it names top-level instances only, and those of that name are
+  further down: use get_cells -hierarchical, or a path (w/p), or set
+  [build].top to the unit the file is for`. (`below` in the `unmatched_names`
+  entry, and in the `query cdc` note.)
+
+  | with `leaf p` in `top` and `other p` in `top.w` | waives, before | now |
+  |---|---|---|
+  | `-to [get_cells p]` | the crossings into both | into `top.p` |
+  | `-to [get_cells -hierarchical p]` | into both | into both |
+  | `-to [get_cells w/p]` | into `top.w.p` | into `top.w.p` |
+  | `-to [get_cells p]`, only `w` has a `p` | into `top.w.p` | nothing, with the warning |
+
+  The top level is what `get_ports` takes for it (#269): the unit `[build].top`
+  names, and every unit that nothing in the build instantiates. So
+
+  - with several such units (two testbenches), the name is the `p` of each: each
+    is a design of its own;
+  - a block built on its own is its own top level. In a build with the unit
+    around it, or with its testbench, it is not, and its constraint file needs
+    `[build].top`, paths or `-hierarchical`;
+  - when `[build].top` is itself instantiated in the build and the unit around it
+    has a `p` too, the name is the one of `[build].top`. When `[build].top` names
+    both units, it is neither's, and the warning lists the units (`top_units`);
+  - a module that a `p` of one such unit and an instance of another name in
+    another unit share is [analysed apart](#sdc-tops-apart): only the crossings
+    into `p` are waived (#584; past the expansion limit, none);
+  - `current_instance` and XDC's `SCOPED_TO_REF` are not read: a file scoped to a
+    block is read like one for the top level.
+
+  `-hierarchical` does not reach into a generate block (`g.p`, #401), and a
+  name with a path is read from the leaf up as before, with or without it, for
+  `get_cells`, `get_pins`, `get_nets` and register names alike: `{p/q_reg}`
+  still fits the `p` of `w` when `top` has none.
+
+  <a id="sdc-top-level-names"></a>**So is a register, pin or net name without a
+  path (#582).** `[get_cells a_q_reg]`, `[get_pins a_q_reg/Q]`, `[get_nets a_q]`
+  and globs (`{*_q_reg}`) name what the top level declares. They stood for the
+  `a_q` of every module, so one line hid the crossings of modules it was not
+  meant for. The rule holds for the objects of `set_false_path`,
+  `create_clock`, `create_generated_clock` (its own and `-source`) and
+  `set_case_analysis` (there also for a bare word). **A waiver, a clock or a tie
+  that relied on the old reading no longer takes effect**, and the build says
+  so: `SDC set_false_path object 'a_q_reg' (c.sdc:3) matches no net; it waives
+  nothing; without a path or -hierarchical it names the top level only, and that
+  name is in 2 modules (m1, m2) further down: use -hierarchical, or a path
+  (u/a_q_reg, v/a_q_reg), or set [build].top to the unit the file is for`
+  (`declared_in` and `below` in the entry).
+
+  | with `a_q` in `top`, in `m1 u` and in `m2 v` | names, before | now |
+  |---|---|---|
+  | `[get_cells a_q_reg]`, `[get_pins a_q_reg/Q]`, `[get_nets a_q]`, `[get_nets {a_*}]` | `a_q` of all three | `a_q` of `top` |
+  | the same with `-hierarchical` | all three | all three |
+  | `[get_cells u/a_q_reg]`, `[get_nets u_a_q]` | that of `m1` | that of `m1` |
+  | `[get_nets a_q]`, `top` has none | those of `m1` and `m2` | nothing, with the warning |
+
+  When some module further down has the name and the top level has it too, the
+  top level's is named and nothing is said. A name without a path that is a
+  flattened one (`u_a_q` for `u/a_q`) is still split, but only when no module has
+  a net `u_a_q`. `-hierarchical` also stands for every copy of a module whose
+  copies are analysed apart; without it, a name that fits two copies names
+  neither. `get_ports` keeps its own rule (#269), Quartus' `get_registers`
+  is not read at all, and the `[cdc] static` and `[cdc] same_clock` patterns of
+  `hdl-kgraph.toml` keep theirs.
 
   A `-through` instance (#340; undecided before) stands for the paths
   through its pins, as timing tools read a hierarchical cell given to
@@ -755,8 +831,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     index per object.
   - Any other bracket is a class (`u[ab]`, `u[1-3]`, `u[!0]`), and so is a
     number of several digits in the middle of a name (`u[12]*`,
-    `gen_blk_[01]__u_sync`). One digit there is an index (`u1[0]*` does not
-    match `u10`), but for one between two `_`, where a flattened name spells
+    `gen_blk_[01]__u_sync`), unless it is the index of an instance in a
+    flattened name without a glob (`{m_g[12]_u}`, #530). One digit there is
+    an index (`u1[0]*` does not match `u10`), but for one between two `_`,
+    where a flattened name spells
     an element (`u_[0]__a_q`).
   - A glob elsewhere in the step keeps the index one: `{u*[0]}` names
     element 0 of every array it matches, and no `u10`.
@@ -764,6 +842,25 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `{u1[0]/q_reg}` and `{g[0].u/a_q}` name the SystemVerilog instances
     `\u1[0] ` and `\g[0].u ` (the backslash is no part of an escaped name),
     `{\u1[0]\}` the VHDL extended identifier.
+
+  <a id="sdc-slash-names"></a>An instance may hold a `/` in its own name
+  (#529): a flattening tool writes the element `u1[0]` of `m` as `\m/u1[0] `,
+  and its SDC still says `m/u1[0]/q_reg`. When a path names nothing step by step,
+  several of its parts are read as one such name, for the instance, and for a
+  register, pin or net in it:
+
+  | Design | SDC object | Names |
+  |---|---|---|
+  | `leaf \m/u1[0] (...)` | `{m/u1[0]}`, `{m/u1[0]/q_reg}`, `{m/u1[0]/a_q}` | that instance, and what is in it |
+  | the same, and a real `u1[0]` in `m` | `{m/u1[0]}` | the real one |
+  | the same | `{m\/u1[0]}`, `{m\/u1[0]/q_reg}` | `\m/u1[0]`: `\/` is a `/` in a name |
+  | `\a/b/c `, and `c` in `\a/b ` | `a/b/c` | neither, with a warning that lists `a\/b/c` and `a\/b\/c` |
+
+  A glob is compared part by part, so its `*` matches no `/`: `{m/u*/q_reg}`
+  names `\m/u1 ` and not `\m/n/u1 `. A path with a `\/` must mark every `/` of a
+  name so. A VHDL extended identifier is written as it is, `{\m/u1\/q_reg}`.
+  A net folded into such a name with a `_` (`{m/u1_a_q}`) matches no net, with
+  the warning.
 
   A generate-scope instance is named apart from a same-named instance or
   instance array in its parent (#394). With `leaf u [2:0] (...)` and
@@ -845,7 +942,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   instance has the name and the path reading above finds nothing, pass 2
   splits each plain step (between `/`) into instance names and generate
   labels of the design joined by `_`, reading `_<n>_` after a name as the
-  index `[n]`, and resolves the path those steps spell. So
+  index `[n]`, and resolves the path those steps spell. Tools that keep the
+  brackets write `gen_blk[0]_u_sync` and `m_u_arr[1]`; they name the same
+  (#530), also with a register or net folded in (`{m_u_arr[1]_q_reg}`) and
+  beside a glob (`{m_u*[0]}`). `{m_s_reg[0]}` is bit 0 of the register `s` of
+  `m` only if `m` has no element `s_reg[0]`, as for `m_s_reg_0_`. So
   `get_cells u_top_u_sync` reads as `u_top/u_sync`, `gen_if_u_gi` as
   `gen_if/u_gi`, `u_g/g_on_u_h` and `u_g_g_on_u_h` as `u_g/g_on/u_h`, and
   `gen_blk_0__u_sync` as `gen_blk[0].u_sync`, with the same verdicts (the
@@ -932,7 +1033,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
 
   - A real net, port or instance the name reaches as written wins, and no
     folded reading is tried. A name with no path that some module's net has
-    (`u_a_q`) names that net, as before; under a path (`m/u_a_q`) only the
+    (`u_a_q`) is that net's, so at the top level or with `-hierarchical` it
+    names it, and else nothing (#582); under a path (`m/u_a_q`) only the
     nets of the units the path reaches count, and a black-box cell keeps
     its pins.
   - Otherwise the name is split at each `_` into an instance path and a net
@@ -1060,8 +1162,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   waived both, with no warning. Copies that no one elaboration holds together
   are not ambiguous: a `u` under each of two top-level modules, or in each
   arm of an `if`-generate. Not covered: `set_case_analysis` ties every
-  copy an ambiguous path fits, in each form, and an instance object
-  (`[get_cells u]`) names every instance it matches. With both `u` of one
+  copy an ambiguous path fits, in each form, and `[get_cells -hierarchical
+  u]` names every instance it matches. With both `u` of one
   module, on the same clocks and in different parents, `{u:a_q}` matches no
   net, while `u/a_q` still waives the crossing they share.
 
@@ -1147,8 +1249,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `p0/u0` with `npair` instantiated twice expands `npair`), and it is
   listed in `instance_contexts`. Nothing is expanded for an object with no
   path, one that names no instance, one that names every instance (a glob
-  such as `u*/clk_out0`), or one whose other instances are only under
-  other tops (testbenches). The decision is made at analysis time from the
+  such as `u*/clk_out0`), or a clock object whose other instances are only
+  under other tops (testbenches); for a false path those
+  [count](#sdc-tops-apart). The decision is made at analysis time from the
   stored graph and the SDC, by both builders. Even when #180 already expands
   the target module under a different parent (so the module keeps a real
   copy for its other parents), a register, pin or net path into an
@@ -1161,14 +1264,41 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   analysis of `dst` makes `x` and `y` one net, so `-through [get_nets x]`,
   `-from [get_cells x_q_reg]` or `-from [get_cells s1]` (the instance
   driving `x`) used to waive the crossing into `v` as well. Every module
-  whose ports merge the named net with another net of the same elaboration
+  whose ports merge the named net with another net
   is now analysed per instance path: nets, pins, registers, black-box pins
-  and the outputs of `-from` / `-through` instances count. `get_ports`
-  objects do not (splitting for the reset and scan ports of a SoC costs many
-  modules), nor does a plain name of the shared module's own net
-  (`[get_nets d]`), which names it in every instance. Past the #180 budget
+  and the outputs of `-from` / `-through` instances count. A name of the
+  shared module's own net (`[get_nets -hierarchical d]`) does not, as it
+  names the net in every instance. Past the #180 budget
   the false path is undecided: both crossings stay listed, with a
-  `sdc_undecided_false_path` entry. Since #296:
+  `sdc_undecided_false_path` entry. <a id="sdc-port-copies"></a>A `get_ports`
+  object counts, too (#583): `-to [get_ports x_o]` on an output `x_o` of the
+  top level, or `-from [get_ports x_i]` in a testbench around the chip, waived
+  the crossing of every net that a module merges with the port's. As
+  the reset and scan ports of a SoC go into many modules, one is only split
+  for a port when a crossing may run through what it merges the port's net
+  with: something drives and something reads those nets, not all on one known
+  clock (nor, for resets, one reset). Otherwise no crossing of another port can
+  be waived, and none is split. A module analysed per instance for this
+  reason follows the rule for sub-module ports [below](#sdc-objects): a
+  `get_ports` name that is also the name of one of its ports no longer
+  reaches that one.
+
+  <a id="sdc-tops-apart"></a>**The other instance may be under another top (#584).**
+  Two units that nothing instantiates (a chip and the testbench of one of its
+  blocks, two testbenches) are two designs, and their clocks never meet, so #180
+  analyses a module they share once for both. A false path is not a clock: with
+  `dst u (.d(x_q))` in `top1` and `dst v (.d(y_q))` in `top2`, `-through [get_nets
+  x_q]`, `-to [get_cells u]`, `-to [get_pins u/d]` or `-to [get_ports x_o]` waived the
+  crossing of `top2` as well. `dst` is now analysed per instance path for such an
+  object, too, and only `top1`'s crossing is waived. For a `get_cells`
+  instance this includes the modules below it that another top uses. A name or
+  path that both tops have (`x_q` in each, `u` in each) still names each top's own,
+  and `[build].top` changes nothing here: a unit nothing instantiates is a design
+  of its own beside the configured one. Past the #180 budget nothing is waived,
+  with a warning. A `create_clock` or a `set_case_analysis` on such a net still acts on
+  the one analysis of both.
+
+  Since #296:
   - an object under an SDC guard that fails (#283) is not read, so it
     expands nothing either: the payload is the one without it, plus the
     `sdc_guard` entry;
@@ -1197,7 +1327,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
 
   | kind | recognized when | counts as |
   |---|---|---|
-  | `n_flop` | the reader copies the crossing net into a register (no operator, no non-constant select) that is copied into another register in the same domain, and so on; every register before the second stage feeds **only** the next stage. From the second stage on, a register that also feeds logic, a condition or another process ends the chain there, complete: logic after a synchronizer belongs to the capture domain (#253: `m1 <= req; m2 <= m1; m3 <= m2;` in one process with `en = m2 & ~m3` is a 2-flop, as with `m3` in a process of its own). In an edge-sensitive process a read after a blocking assignment sees its value, not a register (#261): `m1 = a; m2 <= m1;` and `m1 = a; m2 = m1;` are one flop, `m2 = m1; m1 = a;` two; where the order is not certain (only some `if`/`case` branches assign, a part select, a loop) the stage is not counted on that path. A register a blocking assignment sets and nothing reads (no process, no port) is no branch of the chain. Stages chain within a process, across processes and through plain `assign` buffers (`stages` is the count, a lower bound for an array/vector that shifts into itself) | synchronized |
+  | `n_flop` | the reader copies the crossing net into a register (no operator, no non-constant select) that is copied into another register in the same domain, and so on; every register before the second stage feeds **only** the next stage. From the second stage on, a register that also feeds logic, a condition or another process ends the chain there, complete: logic after a synchronizer belongs to the capture domain (#253: `m1 <= req; m2 <= m1; m3 <= m2;` in one process with `en = m2 & ~m3` is a 2-flop, as with `m3` in a process of its own). In an edge-sensitive process a read after a blocking assignment sees its value, not a register (#261): `m1 = a; m2 <= m1;` and `m1 = a; m2 = m1;` are one flop, `m2 = m1; m1 = a;` two; where the order is not certain (only some `if`/`case` branches assign, a part select, a loop) the stage is not counted on that path. A register a blocking assignment sets and nothing reads (no process, no port) is no branch of the chain. Stages chain within a process, across processes and through plain `assign` buffers (`stages` is the count, a lower bound for an array/vector that shifts into itself; a register that [only holds](#cdc-holds) is one stage) | synchronized |
   | `gray` | a multi-bit crossing into an n-flop synchronizer whose launching register is loaded from `b ^ (b >> 1)` (directly or through its combinational next-state), e.g. async-FIFO pointers | synchronized |
   | `handshake` | a crossing the reader only *copies*, in a process whose condition — the capture enable — is derived from a control that another crossing from the same domain synchronized: the req/ack (mux-recirculation) scheme. The enable is the synchronized net itself, or reaches it through one combinational net (`d_start = armed_q && req_m`, an edge detect `req_m & ~req_d`) and at most one register of the capture domain loaded straight from a single-bit (`n_flop`) one (#235: a registered edge detect, `start_q <= req_m & ~req_d`, or a register loading constants under it); a register loaded from logic of it (a decode) or from a gray pointer (a registered FIFO `empty`) does not count. `via` names the request's synchronizer: the process of its first stage, by declaration (`cdc_sync.always@114`). That the data is held stable meanwhile is not checked | synchronized |
   | `async_fifo` | data read out of a gray-pointer async FIFO's memory (#218), recognized from the memory, not from the reader: the launching process is the only writer of a net it writes only at an index computed from write-domain registers (`mem[wr_ptr] <= d`); the crossing is that net, or combinational logic of it at any depth with no other write-domain register in the cone, and every read of it is at an index computed from read-domain registers (`mem[rd_ptr]`); the write-index register is the pointer (binary, next to the gray one, or the gray one) that a `gray` crossing carries into the read domain, and the read-index register one carried back. Logic after the read belongs to the read domain, so a registered `empty` or a reader that uses the data in logic does not change it. That the reader only reads while the FIFO is not empty is **not** checked, as with `handshake`. `stages: null`; confidence is the weakest of the crossing and the two pointer synchronizers | synchronized |
@@ -1244,6 +1374,18 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `force`, a `let`, a clocking block, a modport expression or a checker instance
   that reads the register keeps it wide, too; an assertion or a covergroup is no
   reader.
+  <a id="cdc-element-gates"></a>**A read that enables a clock gate (#625)** reaches the
+  clock that is gated, not every clock. When `q[1]` enables a gate of the launching
+  clock or of a third one (a latch and an AND in a cell, also one level down, or `assign
+  en = q[1]; assign g = ca & en;`), only `q[0]` crosses into `cb`, and its two flops are an `n_flop`. This
+  holds only where the graph shows that the gated clock is not the capturing one: neither
+  is made of the other through a divider, an inverter, a mux, another gate or SDC's
+  `create_generated_clock -source`, and a third clock shares no origin with the capturing
+  one. The crossing stays wide when that is not known, as with a black-box gate or PLL, an
+  undriven clock or one bit of a clock vector, when the gated clock is also read as data
+  in the capturing clock, and when the bit is a clock itself. Three forms stay wide although
+  the bit does not cross: the bit selected in the gate's own expression (`ca & q[1]`), a gate
+  written as `en ? ca : 1'b0`, and a gate of a divided or muxed clock that clocks nothing else.
   Indices are compared as written: the same bit read as `q[1]` here and `q[K]`
   there stays wide, and so does one read in two modules unless both use the
   same number and the net has the same numeric range in both.
@@ -1281,11 +1423,39 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   net. Everything that needs the polarity reads an inverted net as before: reset
   synchronizers and the RDC view, clock gates, `set_case_analysis`, and clock and
   net aliases. In a VHDL port map (`d => not a_q`) the verdict stays `unknown`.
+- <a id="cdc-holds"></a>**A register that holds is one flop (#621).** `if (en) q <= a_q; else q
+  <= q;` is what `if (en) q <= a_q;` is: `no_synchronizer`. The hold may stand first (`q <= q;
+  if (en) ...`), in a `case`, or come through nets of the same module that only copy the
+  register (`assign n = q;`, `n = q;` in an `always_comb`, a `buf`), and it may be some bits of
+  a bus: in `s <= {s[1], a_q}` bit 1 holds. A bit that loads another bit is a stage: `s <=
+  {s[0], a_q}`, `s[1] <= s[0]`. The bits are compared where the declaration and the selects are
+  numbers; a concatenation or a part select with a parameter counts as a shift. Not followed: a
+  hold through an instance (`else q <= n;` with `buffer u (.i(q), .o(n));`), which still counts
+  as a second stage. A first flop whose hold goes through a net feeds that net too, so two such
+  flops are `logic_in_chain`.
+- <a id="cdc-target-index"></a>**A run-time index is read on either side of an assignment
+  (#623).** `assign w[i] = e;` lists `w` as launched by the register behind `i`, with
+  `logic_before_sync`, like `w[i] = e;` in an `always_comb` and like `assign n = v[i];`. So do
+  `w[i+:1]`, `{w[i], p}`, `sa[i].a` and a gate output `and g (w[i], ...)`. A constant, a
+  parameter and a genvar are not read. In front of a member (`sa[K].a`) and in the target of an
+  `assign`, a name the module does not declare counts as a constant when a package is imported.
+  Elsewhere (`v[K]` on the right, `v[K] <= ...`) such an imported `K` still counts as a run-time
+  index.
+- <a id="cdc-members"></a>**A struct member is read wherever it stands (#620).** `q <= (s.a);`
+  lists what `q <= s.a;` lists, with the same verdict. The parser takes a member for a
+  method call at the start of parentheses (`(s.a & d)`), of an index (`v[s.a]`) and of an
+  assignment pattern (`'{s.a, d}`), and used to read nothing there. A method call
+  (`v.or()`, `state.next()`, `queue.pop_front()`, `h.get()`) reads its object, and what it
+  returns is logic. So does a member with the name of a built-in method (`pkt.last`,
+  `s.next`, `s.size`): the two cannot be told apart. `pkg::K` and a method of an instance
+  (`u_bfm.get()`) read no net. What a method changes in its object (`queue.push_back(x)`)
+  is not followed.
 - <a id="vhdl-concurrent-registers"></a>**A concurrent VHDL assignment that waits for a clock edge is a register
   (#519).** `q <= d when rising_edge(clk);` is a flip-flop on `clk`, like the
   process with the `if`. The edge is `rising_edge` / `falling_edge`, or
   `clk'event` or `not clk'stable` beside a comparison of `clk`, in any condition of the
-  assignment or, for a `guarded` one, in the condition of its block. In `q <=
+  assignment or, for a `guarded` one, in the condition of its block; `q <= d when
+  clk'event;` counts, too, if it loads nothing without the event (#646). In `q <=
   '0' when rst = '1' else d when rising_edge(clk);` a reset-named net whose
   level loads a constant before the edge is an asynchronous reset, also for
   the RDC view; one with another name (`kill`) is data, so it stays
@@ -1293,9 +1463,26 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   copies, so two of them in a row are an `n_flop`. Only the synthesis form
   counts as a copy: a value or condition of any other kind (`rising_edge(clk) or
   en = '1'`, another value after the edge) is logic, and a shift register `s <=
-  s(0) & d` is `unknown` or judged by its name, as in a process. Not
-  followed: a selected assignment (`with ... select`), and an aggregate as the
-  target (`(a, b) <= ...`).
+  s(0) & d` is `unknown` or judged by its name, as in a process.
+- <a id="vhdl-process-clock"></a>**The clock of a VHDL process (#646)** is the net of a
+  `rising_edge` or `falling_edge` call, or the one whose event an `if`, an `elsif`, a
+  conditional assignment or a `wait until` tests beside its level: `clk'event and clk = '1'`,
+  `not clk'stable and clk = '0'`. Behind such an edge, or beside a call of an edge function,
+  another `'event` is a test of data. Two forms count only when the process waits for nothing
+  else: `if clk'event then` without a level, if every value is loaded there or in a branch
+  before it, and `wait until clk = '1'` as the only wait, without a timeout. If that wait
+  tests several nets, the clock is the only one with a clock's name. A process that drives a
+  signal and tests an event, or waits so, but has no clear clock gets the
+  [build warning](#cdc-clock-by-use) of #631 with the nets that may be it. `wait on clk`
+  followed by a test of its level, and several waits for a level, are not read.
+- <a id="vhdl-names-and-targets"></a>**VHDL names and targets (#624).** A signal or port may have
+  the name of an object of a standard library (`error`, `read`, `write`, `line`, `input`, `note`):
+  it counts as a net where the architecture, its entity or a package they use declares it, and not
+  in a process with a variable of that name. The library's own objects (`severity error`,
+  `write(l, s)`) are no nets. An edge function may stand with its library
+  (`ieee.std_logic_1164.rising_edge(clk)`). `with sel select m <= a when '1', b when others;` drives
+  `m` from `sel`, the values and the choices, and `(a, b) <= ...` drives both. Such assignments
+  record no facts, so a crossing through them is `unknown`, as through a process.
 - **A crossing is found whatever the depth of the logic in front of it
   (#213).** A net driven by combinational processes (no clock) takes the
   domains of every register reaching it through them, to a fixpoint: `assign
@@ -1304,21 +1491,27 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   driving `irq`), and a combinational loop terminates. `driver_id` is the
   launching register: the strongest path's (confidence is the minimum along
   it), then the shallowest, then the smaller id, so the result never depends
-  on edge order. Two things pass no domain on. A clocked process: a register
+  on edge order. A clocked process passes no domain on: a register
   launches on its own clock, and one clocked by several domains is skipped,
-  not treated as logic. A reset net (a RESETS target): it hands no domain to
-  the logic it gates, and it takes one as it did before #213 — from a register
+  not treated as logic. A reset net (a RESETS target) takes a domain only
+  as it did before #213 — from a register
   driving it directly or through one combinational process (a reset
   synchronizer's DFT output mux), so a reset deasserting in another domain is
   reported exactly as before. Followed deeper, a reset tree would carry its
   launchers' domains (a PLL lock, a JTAG-driven scan mux) to every flop it
   resets and every datapath it gates — about 1 800 more suspects on the
   validation SoC, all on reset networks; reset-domain crossings are
-  analysed separately (#225, below). The clock network — every net carrying a clock to a
+  analysed separately (#225, below). <a id="cdc-reset-data"></a>What a reset net did take it
+  hands on into logic (#641): a soft-reset or enable register is read as data, too, so with
+  `assign c = rst_q & e;` its crossing in `c` is listed like that of any register. Only into
+  another reset net it hands nothing. So the data view leaves out, without a count: a
+  register that gets to a reset net only through two or more processes, one that is a reset
+  itself and drives another reset net through logic, and in both cases the data logic behind
+  that net. The reset-domain view has the reset's own path. The clock network — every net carrying a clock to a
   clock pin through logic: a gated clock, a clock mux's inputs, a PLL model's
   pass-through output — takes a domain through one process at most too, so
   a synchronized clock-switch enable does not ride the clock path to a PLL
-  model that reads its own output clock; unlike a reset, such a net passes on
+  model that reads its own output clock; such a net, too, passes on
   what it took. A clock gate's **enable** is not on that network (#227): of
   a gate (`clk & en`, an ICG's `clk_i & en_latch`, the #216 `gate_terms`
   facts) only the clock term carries the clock — a clock, a net gated from
@@ -1344,7 +1537,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   the control never toggles in mission mode. An SDC
   `set_case_analysis 0|1 <objects>` (also `zero`/`one`; `rise`/`fall` only
   restrict transitions and tie nothing) ties the nets it names: a tied net
-  hands no domain on through combinational logic, like a reset net, so the
+  hands no domain on through combinational logic, so the
   logic it gates is not a crossing because of it. A flop that reads the tied
   net itself is still a crossing and stays listed — the control is still
   launched in one domain and sampled in another, and it changes when the
@@ -1366,7 +1559,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `g/u/sel_reg/Q`, an element `{u[1]/sel_reg/Q}` or `u_1__sel_reg/Q`, a
   `set_hierarchy_separator` path, a bare `sel_reg/Q`); a clock's own object
   (`create_clock` / `create_generated_clock [get_pins p1/div_reg/Q]`, `Q`
-  or `QN`) is read the same way. Only the output is read, because only it
+  or `QN`) is read the same way. The `-source` of a generated clock may also
+  name the clock pin of a register ([below](#sdc-source-clock-pin), #533).
+  Else only the output is read, because only it
   is a net here: a constant on an input pin (`D`, `CK`, a reset) is not
   carried through the flop, and a clock defined on its clock pin reaches
   that flop alone (not the net feeding it), so neither is tied or clocked.
@@ -1381,8 +1576,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     nets declared in a unit the path's instances reach, matched from the
     leaf up (the first instance may be under any parent: SDC paths are
     relative to the current design);
-  - a bare name matching one net ties it, wherever it is;
-  - a bare name matching several (`get_ports scan_mode_i` in an index of
+  - a name without a path is one of the [top level](#sdc-top-level-names)
+    (#582; until then a name that one net has tied it wherever it is), and with
+    `-hierarchical` ties every net of that name;
+  - `get_ports` of a name that one port has ties it, wherever it is;
+  - `get_ports` of a name that several have (`scan_mode_i` in an index of
     testbenches) ties only those in a top-level unit: a configured
     `[build].top` when there is one, else a unit nothing instantiates. A
     testbench's top-level port reaches the DUT's through the port binding,
@@ -1570,8 +1768,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   index, a `constant` as index (it has no node in the graph) and an attribute
   (`v(v'high)`) stay `unknown`. Not
   followed: an expression on a clock port (`.clk(clk & en)`), so it neither joins
-  nor creates a domain, and a plain select on a reset port (`.rst_n(r[0])`, see
-  the next item).
+  nor creates a domain.
 - **A bit or part of a net bound to a port is linked to the net (#224).** A
   port connection whose actual is one identifier with only constant or
   genvar selects — `.q_o(x[s])` with `s` the variable of an enclosing
@@ -1589,9 +1786,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   them inside it. No such link: a select by a run-time index (`x[sel_q]`) or
   by a name the design does not declare (which bit is driven is not known
   statically) and a VHDL `x(1)` or `x(i)` actual, which are followed as
-  [expressions](#port-expressions) (also onto a reset port), and any link touching a clock or reset
-  net — `.clk(clks[0])` and `.clk(clks[1])` stay two domains, and the reset
-  tree and `subsystems` are unchanged. A combinational process hands the
+  [expressions](#port-expressions) (also onto a reset port), and any link touching a clock
+  net — `.clk(clks[0])` and `.clk(clks[1])` stay two domains. A link onto a reset
+  port (`.rst_n(r[0])`) counts in the CDC and in the RDC view (#622), and a link is
+  not the one process through which a reset net takes a domain; the reset
+  tree and `subsystems` do not follow it. A combinational process hands the
   domains it reads to every net it drives, so before a crossing is
   classified its net is traced back through the assignments themselves
   (each assignment's data and index names, the process's conditions, and
@@ -1865,7 +2064,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   ratio (`-divide_by 2 [get_pins u_nodiv/clk_o]`, with no `u_nodiv`):
   pass 2 resolves a clock's object by its leaf name alone, so a typo in an
   instance path still landed on some net, and a port typo left a clock on
-  nothing, both without a word. Each is a `sdc_clock` entry, in the order of
+  nothing, both without a word. A name without a path is one of the [top
+  level](#sdc-top-level-names) here too (#582). Each is a `sdc_clock` entry, in the order of
   the [source table](#sdcxdc-support-at-a-glance), with `clock` (the clock's name) and `file` / `line`, and
   the warning reads `SDC clock 'div_clk' object 'u_nodiv/clk_o'
   (clocks.sdc:7) matches no net`. An object a same-clock group already
@@ -1934,7 +2134,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   top-level port and also other modules' ports still applies to all of
   them; since #294 a `set_false_path` object whose sub-module matches
   alone waive some crossing (no top-level match of that object, and no
-  other SDC declaration, waives it) is a `sdc_port_waiver` entry, in the
+  other SDC declaration, waives it; with several launching registers, at least
+  one of them only that way, #585) is a `sdc_port_waiver` entry, in the
   order of the [source table](#sdcxdc-support-at-a-glance), with `file` / `line`, `declared_in` (the sub-modules
   whose ports waive), `command`, `waived` (the signals, first 5;
   `waived_signal_count` past that) and `waived_count` (the crossings),
@@ -2008,14 +2209,64 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   guessed either. Before #264, a one-line body was skipped silently and
   the lines of a multi-line body were read as top-level commands, with
   their loop variable unset and both `if` branches at once.
+- <a id="sdc-clock-names"></a>**Clock names in braces, quotes and with an index (#531).**
+  `create_clock -name {clk_b}`, `"clk_b"`, `{b[0]}`, `"b\[0\]"` and `b\[0\]` name
+  the clocks `clk_b` and `b[0]`, as Tcl takes these characters out. So do the
+  names of `get_clocks`, `-group` and `-master_clock`, and of a UPF
+  `create_power_domain` / `-domain`. They were stored as written, and no command
+  could name such a clock: a `set_clock_groups` with it had no effect, silently,
+  and the crossings it declares asynchronous had no `declared_async`.
+  A `-group` object that names no clock is now a `set_clock_groups` entry of
+  `unmatched_names`, with the warning `SDC set_clock_groups object 'clk_x'
+  (c.sdc:3) names no clock; it declares nothing`. A pattern (`-group [get_clocks
+  {clk_*}]`) is not read in a group; the entry lists the clocks to write instead
+  (`matches`).
+- <a id="sdc-clock-objects"></a>**A clock object that defines the clock on no net (#532).**
+  What `set_clock_groups` and clock-to-clock false paths say of such a clock
+  has no effect. The build warned only when no net has the name of the object.
+  Now it does for every object that defines the clock on nothing:
+
+  | Object | Warning |
+  |---|---|
+  | `[get_nets p/div]`, with `p/div` and `x/p/div` | `matches no net; it fits 2 copies (p/div, x/p/div) and names none of them: a longer path names one, a glob in the path all of them` |
+  | `[get_ports div]`, `{div}`, and `div` is an internal net | `...; no port has the name: write [get_nets div] for the internal net` |
+  | `div`, `u/div` (no query, no braces), a port or not | `...; a name without a query is not read: write [get_ports div], or [get_nets div] for an internal net` |
+
+  When the two copies are of one module and analysed as one, the clock is
+  defined on both, as before, and a `sdc_clock_copies` entry says so.
+  Which crossings are listed does not change. A clock on a port that clocks no
+  register, and one without any object (a virtual clock), are not mentioned.
+- <a id="sdc-source-clock-pin"></a>**`-source` on the clock pin of a register (#533).**
+  Tools write the source of a divided clock as the clock pin of the register that
+  divides it. It is read as the net that clocks this register:
+
+  ```tcl
+  create_clock -name a -period 5 [get_ports ca]
+  create_generated_clock -name d -divide_by 2 -source [get_pins div_reg/CK] [get_pins div_reg/Q]
+  ```
+
+  Here `d` is generated from `a`, as with `-source [get_ports ca]`. The pin is
+  `C`, `CK`, `CP` or `CLK`, in any case, and the register has any form that a
+  false path reads: `p/div_reg/CK` in an instance, in that copy only, `{dv_reg[1]/C}`
+  for an element, a flattened or a VHDL name. When the processes that drive the
+  register have several clocks, or a glob fits registers of several, the object
+  names no master and the warning says so. A clock's own object is not read this
+  way: `create_clock [get_pins div_reg/CK]` stays refused.
+
+  A `-source` that matches no net is always said, `SDC generated clock 'd'
+  -source object 'nope' (c.sdc:2) matches no net`, and is an `sdc_clock_source`
+  entry. Before, it was said only for a divide-by-1 clock and where a waiver
+  asks for `-include_generated_clocks`.
 - <a id="sdc-query-flags"></a>**Object query flags (#309).** The options of a `get_ports` /
   `get_pins` / `get_nets` / `get_cells` / `get_clocks` query are not
   object names. `-quiet`, `-verbose`, `-hierarchical` (`-hier`),
   `-nocase` and `-include_generated_clocks` are dropped, wherever the query appears (a clock's objects
   or `-source`, `-from` / `-through` / `-to` and their `-rise_*` /
   `-fall_*` forms, `set_case_analysis`, `-group`, delay and multicycle
-  objects): `-hierarchical` is how objects are matched already (from the
-  leaf up), and `-nocase` could only add objects whose names differ by
+  objects): `-hierarchical` is how paths are matched already (from the
+  leaf up), but for a name without one, which is a
+  name of the [top level](#sdc-top-level-cells) without it (#521, #582); and
+  `-nocase` could only add objects whose names differ by
   letter case. `-include_generated_clocks` is recorded and modelled since
   #311 (next item). Any
   other flag (`-filter`, `-regexp`, `-of_objects`, ...) changes what the query matches in a
@@ -2027,6 +2278,26 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `a_q`: `-quiet` was stored, listed in `unmatched_names` and warned as
   a net that matches nothing (and named an unnamed clock), and a
   `-filter` value was read as a name.
+- <a id="sdc-unread-queries"></a>**Object queries that are not read (#609).** Only `get_ports`,
+  `get_pins`, `get_nets`, `get_cells`, `get_clocks` and `all_clocks` are read. A
+  command with another one (`all_inputs`, Quartus' `get_registers`, a proc, a
+  misspelt name), or with one that names nothing, is not read at all, and the file
+  warns once: `c.sdc: 1 SDC command(s) with an object query that is not read or
+  names nothing (all_inputs; line 3); they constrain nothing`. `status --errors`
+  prints it. Before, only the option was dropped:
+
+  | Command | Read as, before | Now |
+  |---|---|---|
+  | `set_false_path -from [all_inputs] -to [get_clocks B]` | `-to [get_clocks B]`: every crossing into `B` declared asynchronous | not read |
+  | `set_false_path -from [get_registers c_q] -to [get_cells q_reg]` | `-to [get_cells q_reg]`: it waived the crossings of other registers too | not read |
+  | `set_false_path -from [get_registers a_q]` | nothing, without a word | not read |
+  | `set_clock_groups ... -group A -group B -group [get_registers a_q]` | `A` and `B` | the same, with a warning |
+  | `create_generated_clock -source [get_attribute ...] ... [get_nets c_q]` | without its `-source` | the same, with a warning |
+  | `set_false_path -from [all_clocks] -to [get_clocks B]` | `-to [get_clocks B]`, which says the same | the same |
+
+  To have the first ones read, name the objects: `[get_cells c_q_reg]`,
+  `[get_clocks A]`. Delay and multicycle commands, which this analysis does not
+  read, give no warning.
 - <a id="sdc-query-option-prefixes"></a>**Abbreviated query options (#326).** As in Vivado, DC/PrimeTime
   and OpenSTA, a flag may be any unique prefix of a query option:
   `[get_clocks -include ca]` (or `-include_gen`, `-i`) is
@@ -2499,7 +2770,13 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     the async-reset form — `if (!x)`, `if (~x)`, `if (x)`, `if (x == 1'b0)`,
     `if (x == 0)`, parenthesised or inside `begin`/`end` — are asynchronous
     resets (or sets), `RESETS` at 1.0 with `evidence: "reset_test"`, and the
-    term never tested is the clock. Reset-like names are the fallback
+    term never tested is the clock. <a id="cdc-reset-bits"></a>A term can be a part
+    of a net (#622): `negedge r_q[0]` with `if (!r_q[0])`, `r_q[i]` or `s.a` is
+    a reset like a one-bit net, and its `RESETS` edge says `part: true`. The other
+    bits of `r_q` stay data: a condition on them counts, and they hand their clock
+    domain on through logic. The graph has one net per vector, so a bus whose bits
+    are synchronized resets of different clocks is listed in `rdc_crossings` when
+    one bit of it resets a flop, though each bit may go to its own clock. Reset-like names are the fallback
     (`evidence: "sensitivity"`): `rst`/`reset`/`clr`/`clear` with polarity,
     `sync` and direction suffixes, and one free word before a polarity
     suffix (`rst_tck_n`, `rst_a_n`, `rst_core_n`, `rst_sys_n_i`), while
@@ -2520,8 +2797,20 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     make every process it reset look multi-clock and silently drop out of
     the CDC analysis, and the reset net was exempt as "a clock net".
     VHDL processes are not affected: their clock comes from
-    `rising_edge`/`falling_edge`, never from the sensitivity list, and the
+    [the edge they test](#vhdl-process-clock), never from the sensitivity list, and the
     wider name rule only adds name-heuristic `RESETS` there.
+  - <a id="cdc-clock-by-use"></a>**The clock is the edge the body does not read (#631).** Where
+    names and plain tests leave no single clock, the body decides: of the edges, a flop reads
+    all but its clock. So `en_q` is an asynchronous control (`RESETS` with `evidence:
+    "body_read"`) and `clk` the clock in `always_ff @(posedge clk or negedge en_q)` with
+    `if (!en_q || x)`, `if ((en_q) == 1'b0)`, `q <= en_q ? d : 1'b0;`, `case (en_q)` or
+    `q <= d; if (!en_q) q <= 0;`, also through a function or task the module declares. The
+    same rule finds a clock with a reset-like name (`posedge clr`) that the body does not read,
+    if it reads the other edge. A body that waits (`#5;`, `@(posedge x)`, `wait`) or drives
+    nothing is no flop, and its edges stay as they are.
+    If no edge or several are not read, the clock is not clear: nothing
+    into or out of the process is listed, and the build says so in one warning
+    for all such processes, with the place of the first 5 (`top.sv:18 (a or b)`).
   - **Skipped processes: `cdc_analysis: "partial"` (#212).** A process still
     clocked by two or more domains (two real clocks in one sensitivity list,
     or two terms neither structure nor name can tell apart) has no single

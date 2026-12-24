@@ -200,10 +200,12 @@ def test_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
         ("-from [get_cells u0/s_q_reg]", [("x1", "ca", "cc")]),
         ("-from [get_pins u1/s_q_reg/C]", [("x0", "ca", "cb")]),
         ("-from [get_cells u2/s_q_reg]", [("q", "clk", "cb"), ("q", "clk", "cc")]),
-        # No path: every instance.
-        ("-from [get_cells s_q_reg]", []),
+        # No path: with -hierarchical every instance, and without none, as the
+        # top level has no s_q_reg (#582).
+        ("-from [get_cells -hierarchical s_q_reg]", []),
+        ("-from [get_cells s_q_reg]", [("q", "clk", "cb"), ("q", "clk", "cc")]),
     ],
-    ids=["none", "u0", "u1", "no-such-instance", "no-path"],
+    ids=["none", "u0", "u1", "no-such-instance", "every-level", "no-path"],
 )
 def test_register_per_instance(
     tmp_path: Path, fixtures_dir: Path, options: str, listed: list[tuple[str, str, str]]

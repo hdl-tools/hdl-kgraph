@@ -1,0 +1,5 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+create_clock -name k -period 3 [get_nets -hierarchical div]
+set_case_analysis 0 [get_nets -hier sel]
+set_false_path -from [get_cells -hierarchical a_q_reg]

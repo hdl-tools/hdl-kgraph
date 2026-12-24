@@ -93,9 +93,12 @@ Implementation notes:
     ``if``/``else if`` chain tests (``if (!x)``, ``if (x == 1'b0)``; #212,
     ``evidence: "reset_test"``) and reset-named terms (rst/reset/clr/clear)
     become RESETS at 1.0 (``async: True``) and a unique remaining term
-    CLOCKED_BY at 1.0, else each unclassified term CLOCKED_BY at 0.4
-    (``evidence: "ambiguous_sensitivity"``). A reset-named signal *read* in a
-    clocked block is a sync-reset RESETS at 0.4 (``evidence: "name"``).
+    CLOCKED_BY at 1.0; else the one term the body does not use is the clock
+    and the others are RESETS (``evidence: "body_read"``, #631); else each
+    unclassified term is CLOCKED_BY at 0.4 (``evidence:
+    "ambiguous_sensitivity"``) and the process gets ``unclear_clock``. A
+    reset-named signal *read* in a clocked block is a sync-reset RESETS at 0.4
+    (``evidence: "name"``).
   - PROPERTY/SEQUENCE/ASSERTION (labeled or ``assert@<line>``; statement
     flavor in ``attrs["statement"]``), COVERGROUP/COVERPOINT, CONSTRAINT,
     and CLOCKING_BLOCK nodes; ASSERTS_ON refs from assertion/property/
@@ -130,9 +133,11 @@ from hdl_kgraph.parser.base import (
     error_snippet,
     loop_nets,
     match_positional,
+    net_term,
     reset_test_term,
     validate_grammar,
 )
+from hdl_kgraph.parser.holds import UnitCopies, declared_range
 from hdl_kgraph.parser.positional import Branches, is_skipped, own_branches, stored_branches
 from hdl_kgraph.parser.preprocessor import BranchTest, LineOrigin, same_compile
 from hdl_kgraph.parser.primitives import UNKNOWN, behaviour_of, merged_behaviour
@@ -248,6 +253,13 @@ _DATAFLOW_SCOPE_KINDS = frozenset({NodeKind.MODULE, NodeKind.INTERFACE, NodeKind
 
 #: Procedural/continuous assignment node types (lvalue child + RHS).
 _ASSIGNMENT_TYPES = frozenset({"nonblocking_assignment", "operator_assignment", "net_assignment"})
+
+#: What makes a process wait in its body (#631), as a testbench does.
+_WAIT_TYPES = frozenset({"event_control", "wait_statement", "procedural_timing_control_statement"})
+#: A net name with the word for a clock in it (`core_clk`, `ck_i`, `clkdiv2`).
+_CLOCK_WORD_RE = re.compile(r"(?:^|_)(?:clk|clock|ck)|(?:clk|clock|ck)(?:$|_)", re.IGNORECASE)
+#: One bit of a net, by its number.
+_BIT_TERM_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*\[\d+\]")
 
 #: Statements whose children are alternatives (#261): an ``if``/``else if``
 #: chain, a ``case`` (its items), a ``randcase``, a ``fork`` (its order is not
@@ -730,6 +742,8 @@ class _Walker(_WalkerBase[_Scope]):
         self._file_subs: dict[str, _Subroutine] | None = None
         #: Port and net/variable names the current design unit declares (#239).
         self._unit_names: frozenset[str] = frozenset()
+        #: The plain copies of the current design unit (#621).
+        self._copies = UnitCopies()
         #: Task calls the clocked process being walked inlines, by call node
         #: id, and the one whose body is being walked (#272).
         self._inlines: dict[int, _Inline] = {}
@@ -905,7 +919,7 @@ class _Walker(_WalkerBase[_Scope]):
         )
         try:
             self._visit_children(node)
-            self._note_copies(scope_node)
+            self._note_port_branches(scope_node)
         finally:
             self.scopes.pop()
 
@@ -930,15 +944,62 @@ class _Walker(_WalkerBase[_Scope]):
         if keyword is not None and self._text(keyword) == "macromodule":
             attrs["is_macromodule"] = True
         unit = self._new_node(kind, name, node, **attrs)
-        saved = self._subs, self._unit_names, self._imports
+        saved = self._subs, self._unit_names, self._imports, self._copies
         self._subs = {**self._file_subroutines(node), **self._unit_subroutines(node)}
         self._unit_names = self._unit_signal_names(node)
         self._imports = self._unit_imports(node)
+        self._copies = UnitCopies()
         self._record_unseen(unit, node)
+        first = len(self.ir.nodes)
         try:
             self._visit_in_scope(node, unit)
+            self._copies.record(self._declared_ranges(self.ir.nodes[first:]))
         finally:
-            self._subs, self._unit_names, self._imports = saved
+            self._subs, self._unit_names, self._imports, self._copies = saved
+
+    @staticmethod
+    def _declared_ranges(nodes: Sequence[Node]) -> dict[str, tuple[int, int] | None]:
+        """The bits of each net among *nodes*; ``None`` where not known, or
+        where two nets of one name differ."""
+        out: dict[str, tuple[int, int] | None] = {}
+        for node in nodes:
+            if node.kind in (NodeKind.PORT, NodeKind.SIGNAL):
+                attrs = node.attrs
+                bits = declared_range(
+                    str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
+                )
+                out[node.name] = bits if out.get(node.name, bits) == bits else None
+        return out
+
+    def _note_copies(
+        self,
+        proc: Node,
+        assignments: list[TSNode],
+        clocked: bool,
+        locals_: set[str],
+        inlines: Iterable[_Inline] = (),
+    ) -> None:
+        """Tell :attr:`_copies` what the *assignments* of *proc* copy, and
+        those of the tasks it inlines (#621)."""
+        noted = self._copies.process(proc, clocked, locals_)
+
+        def texts(assignment: TSNode) -> tuple[str, str] | None:
+            lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+            value = self._child(assignment, "expression")
+            if lvalue is None or value is None:
+                return None
+            return self._text(lvalue), self._text(value)
+
+        noted.copies.extend(filter(None, map(texts, assignments)))
+        for inline in inlines:
+            written: list[TSNode] = []
+            self._find_all(inline.body, _ASSIGNMENT_TYPES, written)
+            own = {*inline.rename, *inline.locals_}
+            for pair in filter(None, map(texts, written)):
+                if own.isdisjoint(_WORD_RE.findall(" ".join(pair))):
+                    noted.copies.append(pair)
+                else:
+                    noted.task_copy(*pair, inline.rename)
 
     def _on_primitive(self, node: TSNode) -> None:
         """A user-defined primitive (#629): a PRIMITIVE node with its ``ports``,
@@ -1236,7 +1297,7 @@ class _Walker(_WalkerBase[_Scope]):
         here = self._own_branches(node, self.scope.branches)
         self.scope.port_copies.append(_PortCopy(port, here, kept))
 
-    def _note_copies(self, unit: Node) -> None:
+    def _note_port_branches(self, unit: Node) -> None:
         """Record on *unit* the `` `ifdef `` branches that declare each of its ports
         (``port_branches``, #579): ``[index, copies]`` with one ``[tests, place]`` per
         copy, none for a port that every compile has. The place of the copy the node
@@ -2064,7 +2125,7 @@ class _Walker(_WalkerBase[_Scope]):
             return None
         blocked: list[TSNode] = []
         self._find_all(body, _NO_INLINE_TYPES, blocked)
-        if blocked:
+        if any(self._member_object(call) is None for call in blocked):
             return None
         assignments: list[TSNode] = []
         self._find_all(body, _ASSIGNMENT_TYPES, assignments)
@@ -2717,25 +2778,12 @@ class _Walker(_WalkerBase[_Scope]):
         if expr is None or _WORD_RE.fullmatch(self._text(expr).strip()):
             return {}
         op, data, index = self._rhs_facts(expr)
-        # ``(s.a)`` parses as the call of a method ``a``: a read of ``s``. So does
-        # ``p::K``, but a package is no net.
-        objects: list[TSNode] = []
-        self._find_all(expr, frozenset({"method_call"}), objects)
-        called_on = {
-            self._hier_root(name)
-            for call in objects
-            if self._child(call, ".") is not None
-            for primary in self._children(call, "primary")
-            for name in self._children(primary, "hierarchical_identifier")
-        } - {""}
-        if not called_on <= {*data, *index}:
-            op, data = "logic", tuple({*data, *called_on})
         reads = set(data) - genvars
         used = set(index) - genvars
         if not reads and not used:
             return {}
         facts: dict[str, Any] = {"op": op, "data": sorted(reads), "index": sorted(used)}
-        called = self._call_reads(expr) | called_on
+        called = self._call_reads(expr)
         if elements := self._element_reads(expr, reads - called, set(genvars)):
             facts["elements"] = elements
         idents: list[TSNode] = []
@@ -2838,9 +2886,13 @@ class _Walker(_WalkerBase[_Scope]):
     ) -> None:
         """hierarchical_identifier nodes under *node* that name signals.
 
-        Skips subroutine callee names and ``pkg::``/object prefixes of method
-        calls; system-task names and macro usages never produce
-        hierarchical_identifier nodes, so they are excluded structurally.
+        Skips subroutine callee names and the ``pkg::`` of a package item;
+        system-task names and macro usages never produce
+        hierarchical_identifier nodes, so they are excluded structurally. What
+        a method is called on is read, also where the grammar only takes a
+        member for a method: ``(s.a)``, ``v[s.a]``, ``s.next`` (#620).
+        A run-time index the grammar takes for a constant is a
+        ``constant_primary`` node of its name (:meth:`_collect_index_idents`).
         *skip* prunes whole subtrees (e.g. a body walk skipping its event
         controls, which the clock/reset extraction handles).
         """
@@ -2848,22 +2900,91 @@ class _Walker(_WalkerBase[_Scope]):
             return
         if node.type == "hierarchical_identifier":
             out.append(node)
+            for child in self._children(node, "constant_bit_select"):
+                self._collect_index_idents(child, out)
+            return
+        if node.type == "net_lvalue":
+            for child in node.children:
+                if child.type == "constant_select":
+                    self._collect_index_idents(child, out)
+                else:
+                    self._collect_signal_idents(child, out, skip)
             return
         if node.type == "tf_call":
             skip_callee = True
             for child in node.children:
                 if skip_callee and child.type == "hierarchical_identifier":
                     skip_callee = False
+                    if child.named_child_count > 1 and self._hier_root(child) in self._unit_names:
+                        # ``h.get(x)``: *h*, unless it is an instance
+                        self._collect_signal_idents(child, out)
                     continue
                 self._collect_signal_idents(child, out, skip)
             return
         if node.type == "method_call":
-            body = self._child(node, "method_call_body")
-            if body is not None:
-                self._collect_signal_idents(body, out, skip)
+            on_object = self._child(node, ".") is not None  # else ``pkg::``
+            for child in node.children:
+                if child.type == "method_call_body" or (on_object and child.type == "primary"):
+                    self._collect_signal_idents(child, out, skip)
             return
         for child in node.children:
             self._collect_signal_idents(child, out, skip)
+
+    def _collect_index_idents(self, node: TSNode, out: list[TSNode]) -> None:
+        """The names in the select *node* of an ``assign`` target (``w[i]``) or
+        before a member (``s[i].a``), which the grammar parses as constant
+        expressions (#623). A range (``[3:K]``) and the width of an indexed one
+        are constants, and so are the names :meth:`_is_constant_name` knows."""
+        if node.type == "constant_range":
+            return
+        if node.type in ("hierarchical_identifier", "tf_call", "method_call"):
+            self._collect_signal_idents(node, out)
+            return
+        for child in node.children:
+            if child.type in ("+:", "-:"):
+                return
+            if node.type == "constant_primary" and child.type in _IDENTIFIER_TYPES:
+                if not self._is_constant_name(node, self._text(child)):
+                    out.append(node)
+            else:
+                self._collect_index_idents(child, out)
+
+    def _is_constant_name(self, node: TSNode, name: str) -> bool:
+        """Whether *name* at *node* is the variable of a generate loop, or comes
+        from an imported package: the unit declares no such signal, and its
+        text parses. A parameter of the unit is left to pass 2."""
+        if name in self._loop_genvars(node):
+            return True
+        if name in self._unit_names:
+            return False
+        explicit, wildcard = self._imports
+        if not wildcard and name not in explicit:
+            return False
+        unit: TSNode | None = node
+        while unit is not None and unit.type not in _UNIT_DECL_TYPES:
+            unit = unit.parent
+        return unit is not None and not unit.has_error
+
+    def _member_object(self, node: TSNode) -> TSNode | None:
+        """What the member *node* selects belongs to (``s`` of ``(s.a)``), when
+        the grammar reads it as the call of a method ``a`` (#620); else None.
+
+        A call has an argument list, or the name of a built-in method, which is
+        logic (``v.or``, ``state.next``): a member of such a name is taken for one.
+        """
+        while (
+            node.type in ("function_subroutine_call", "subroutine_call")
+            and node.named_child_count == 1
+        ):
+            node = node.named_children[0]
+        body = self._child(node, "method_call_body") if node.type == "method_call" else None
+        if (
+            body is None
+            or self._child(node, ".") is None
+            or any(child.type not in _IDENTIFIER_TYPES for child in body.children)
+        ):
+            return None
+        return self._child(node, "primary")
 
     def _lvalue_roots(self, lvalue: TSNode, out: list[TSNode]) -> None:
         """Driven root-identifier nodes of an lvalue (concats recurse;
@@ -3021,6 +3142,7 @@ class _Walker(_WalkerBase[_Scope]):
         proc.attrs["assigns"] = [
             [lhs, op, list(data), list(index)] for lhs, op, data, index in sorted(facts)
         ]
+        self._note_copies(proc, assignments, clocked, locals_, inlines.values())
         if shifts := {part for a in assignments if (part := self._shifted(a))}:
             proc.attrs["shifts"] = sorted(shifts)
         # Names read outside every assignment: conditions, case selectors.
@@ -3341,7 +3463,10 @@ class _Walker(_WalkerBase[_Scope]):
     def _copy_rhs(self, node: TSNode, data: set[str], index: set[str]) -> bool:
         """Collect *node*'s roots; True when it is a plain bit copy (#190)."""
         if node.type == "hierarchical_identifier":
+            named: list[TSNode] = []
+            self._collect_signal_idents(node, named)
             data.add(self._hier_root(node))
+            index.update(self._hier_root(n) for n in named[1:])  # ``s[i].a``
             return True
         if node.type == "select":
             idents: list[TSNode] = []
@@ -3350,6 +3475,9 @@ class _Walker(_WalkerBase[_Scope]):
             return True
         if node.type == "primary_literal":
             return True
+        held = self._member_object(node)
+        if held is not None:
+            return self._copy_rhs(held, data, index)
         if node.type not in _COPY_RHS_TYPES:
             return False
         ok = True
@@ -3369,6 +3497,9 @@ class _Walker(_WalkerBase[_Scope]):
             if not text or not set(text) <= {"~", "!"}:
                 return None
             return "not" if "!" in text else "invert"
+        held = self._member_object(node)
+        if held is not None:
+            return self._inversion(held)
         if node.type not in _COPY_RHS_TYPES:
             return None
         worst = "copy"
@@ -3535,6 +3666,7 @@ class _Walker(_WalkerBase[_Scope]):
             self._dataflow_ref(EdgeKind.READS, proc.id, root, expr, role="call")
         op, data, index = self._rhs_facts(expr)
         proc.attrs["assigns"] = [[name, op, list(data), list(index)]]
+        self._copies.process(proc, False, ()).copies.append((name, self._text(expr)))
         proc.attrs["cond_reads"] = []
         picks: dict[tuple[str, str], list[TSNode]] = {}
         self._pick_points(expr, picks)
@@ -3713,6 +3845,10 @@ class _Walker(_WalkerBase[_Scope]):
                     )
                 )
         proc.attrs["assigns"] = [[lhs, op, list(d), list(i)] for lhs, op, d, i in sorted(facts)]
+        if out_op == "copy":
+            self._copies.process(proc, False, ()).copies.extend(
+                (self._text(lvalue), self._text(expr)) for lvalue in outs for expr in inputs
+            )
         proc.attrs["cond_reads"] = []
         picks: dict[tuple[str, str], list[TSNode]] = {}
         for expr in inputs:
@@ -4092,19 +4228,84 @@ class _Walker(_WalkerBase[_Scope]):
             cond = self._first_conditional(branch)
         return tested
 
+    def _drives_a_net(self, body: TSNode) -> bool:
+        """Whether *body* assigns anything, itself or by a call."""
+        assignments: list[TSNode] = []
+        self._find_all(body, _ASSIGNMENT_TYPES, assignments)
+        if assignments:
+            return True
+        flows = [self._call_flow(call, sub) for call, sub in self._known_calls(body)]
+        return any(driven or writes for driven, *_, writes in flows)
+
+    def _delayed_assignment(self, node: TSNode) -> bool:
+        """Whether the timing control *node* is a delay before a nonblocking
+        assignment, the clock-to-output delay of a flop."""
+        if self._child(node, "delay_control") is None:
+            return False
+        inner = self._child(node, "statement_or_null", "statement")
+        while inner is not None and inner.type in ("statement_or_null", "statement"):
+            inner = next((c for c in inner.children if c.is_named), None)
+        if inner is not None and inner.type == "statement_item":
+            inner = next((c for c in inner.children if c.is_named), None)
+        return inner is not None and inner.type == "nonblocking_assignment"
+
+    def _unused_terms(
+        self, body: TSNode, terms: list[dict[str, object]]
+    ) -> list[dict[str, object]]:
+        """Those of the event control's edge *terms* that the process *body*
+        neither reads nor drives, itself or in a subroutine it calls (#631): the
+        clock of a flop is the only one. All of them, so no answer, for a body
+        that waits (``@(posedge x)``, ``#5;``, ``wait``), as a testbench does;
+        a delayed assignment (``#1 q <= d;``) is no wait."""
+        waits: list[TSNode] = []
+        self._find_all(body, _WAIT_TYPES, waits)
+        if not all(self._delayed_assignment(node) for node in waits):
+            return terms
+        idents: list[TSNode] = []
+        self._collect_signal_idents(body, idents)
+        used: dict[str, set[str | None]] = {}
+        for ident in idents:
+            used.setdefault(self._hier_root(ident), set()).add(
+                net_term(self._text(self._whole_term(ident)))
+            )
+        for call, sub in self._known_calls(body):
+            *_, reads, writes = self._call_flow(call, sub)
+            for name in (*reads, *writes):
+                used.setdefault(name, set()).add(None)
+
+        def is_used(term: dict[str, object]) -> bool:
+            # Another bit of its net (`v[1]` for `v[0]`) is not the term.
+            bit = _BIT_TERM_RE.fullmatch(str(term["term"]))
+            return any(
+                bit is None or other is None or not _BIT_TERM_RE.fullmatch(other) or other == bit[0]
+                for other in used.get(str(term["name"]), ())
+            )
+
+        return [t for t in terms if not is_used(t)]
+
     def _clock_reset_refs(
         self,
         src: Node,
         entries: list[dict[str, object]],
         site: TSNode,
         tested: Sequence[str] = (),
+        body: TSNode | None = None,
     ) -> tuple[bool, set[str]]:
         """CLOCKED_BY/RESETS refs from edge-sensitivity terms.
 
         With several edge terms, structure decides before names (#212): a term
         the outermost ``if`` chain tests (*tested*, :meth:`_reset_tests`) is an
         asynchronous reset, as is a reset-named one, and a unique untested term
-        is the clock. Structure is ignored if it would leave no clock at all.
+        is the clock. Structure is ignored if it would leave no clock at all. A
+        term that is a part of a net (``negedge r_q[0]``) is the reset when that
+        part or the whole net is tested, and when another part is, if nothing
+        else is a reset (#622).
+
+        Where that leaves no term or several for the clock, or one that *body*
+        uses while a reset-named one is not used, the one term the body does not
+        use is the clock and the others are asynchronous controls (#631,
+        :meth:`_unused_terms`). Else the process has no clear clock, which its
+        attr ``unclear_clock`` tells the build (the terms, for its warning).
 
         Returns (edge-clocked at 1.0, names already emitted as async RESETS) —
         the former enables the sync-reset name heuristic on the block's reads,
@@ -4125,11 +4326,30 @@ class _Walker(_WalkerBase[_Scope]):
             )
             return True, set()
         named = [t for t in edge_terms if RESET_NAME_RE.search(str(t["name"]))]
-        structural = [t for t in edge_terms if str(t["name"]) in tested and t not in named]
+        structural = [
+            t for t in edge_terms if t not in named and (t["name"] in tested or t["term"] in tested)
+        ]
+        if not named and not structural:
+            nets = {word[0] for test in tested if (word := _WORD_RE.match(test))}
+            structural = [t for t in edge_terms if t["name"] in nets]
         if len(named) + len(structural) == len(edge_terms):
             structural = []  # every term "tested": not the template, no clock left
         resets = [t for t in edge_terms if t in named or t in structural]
         others = [t for t in edge_terms if t not in resets]
+        by_use = False
+        several = len({t["name"] for t in others}) != 1
+        if (
+            body is not None
+            and (several or (named and not _CLOCK_WORD_RE.search(str(others[0]["name"]))))
+            and self._drives_a_net(body)
+        ):
+            unused = self._unused_terms(body, edge_terms)
+            if len({t["term"] for t in unused}) == 1 and (several or others[0] not in unused):
+                by_use = True
+                others = unused
+                resets = [t for t in edge_terms if t not in unused]
+            elif several:
+                src.attrs["unclear_clock"] = sorted({str(t["term"]) for t in others or resets})
         reset_names = {str(t["name"]) for t in resets}
         for term in resets:
             self._dataflow_ref(
@@ -4137,20 +4357,27 @@ class _Walker(_WalkerBase[_Scope]):
                 src.id,
                 str(term["name"]),
                 site,
-                # "reset_test": recognised by the if-template, not the name.
-                evidence="reset_test" if term in structural else "sensitivity",
+                # "reset_test": recognised by the if-template, not the name;
+                # "body_read": by its use in the body (#631).
+                evidence="reset_test"
+                if term in structural
+                else "sensitivity"
+                if term in named
+                else "body_read",
                 edge=term["edge"],
                 is_async=True,
+                **({} if term["term"] == term["name"] else {"part": True}),
             )
-        if len(others) == 1:
-            self._dataflow_ref(
-                EdgeKind.CLOCKED_BY,
-                src.id,
-                str(others[0]["name"]),
-                site,
-                evidence="sensitivity",
-                edge=others[0]["edge"],
-            )
+        if len(others) == 1 or by_use:
+            for term in others:
+                self._dataflow_ref(
+                    EdgeKind.CLOCKED_BY,
+                    src.id,
+                    str(term["name"]),
+                    site,
+                    evidence="sensitivity",
+                    edge=term["edge"],
+                )
             return True, reset_names
         for term in others:  # 0 or 2+ clock candidates: heuristic only
             self._dataflow_ref(
@@ -4182,22 +4409,27 @@ class _Walker(_WalkerBase[_Scope]):
             f"always@{origin.line}",
             node,
             style=style,
-            sensitivity=entries,
+            sensitivity=entries and [{k: e[k] for k in ("edge", "name")} for e in entries],
             combinational=combinational or None,
         )
         clocked = False
         async_resets: set[str] = set()
         if entries:
+            body = None
+            if event_control is not None and event_control.parent is not None:
+                body = self._child(event_control.parent, "statement_or_null", "statement")
             clocked, async_resets = self._clock_reset_refs(
-                proc, entries, event_control or node, self._reset_tests(event_control)
+                proc, entries, event_control or node, self._reset_tests(event_control), body
             )
         edged = any(entry["edge"] for entry in entries or ())
         reads = self._statement_dataflow(proc, node, clocked=edged)
-        # Conditions on an async/sync reset are not data the block depends on.
+        # Conditions on an async/sync reset are not data the block depends on,
+        # those on another part of its net are (#622).
+        other_parts = self._other_parts(node, entries or [], async_resets)
         proc.attrs["cond_reads"] = [
             n
             for n in proc.attrs.get("cond_reads", [])
-            if n not in async_resets and not RESET_NAME_RE.search(n)
+            if n in other_parts or (n not in async_resets and not RESET_NAME_RE.search(n))
         ]
         for entry in entries or ():
             if not entry["edge"] and str(entry["name"]) not in reads:
@@ -4217,6 +4449,38 @@ class _Walker(_WalkerBase[_Scope]):
                         evidence="name",
                         is_async=False,
                     )
+
+    @staticmethod
+    def _whole_term(ident: TSNode) -> TSNode:
+        """The net *ident* with the selects and members written behind it."""
+        whole = ident
+        while whole.parent is not None and whole.parent.type in (
+            "primary",
+            "method_call",
+            "subroutine_call",
+            "function_subroutine_call",
+        ):
+            whole = whole.parent
+        return whole
+
+    def _other_parts(
+        self, node: TSNode, entries: list[dict[str, object]], resets: set[str]
+    ) -> set[str]:
+        """The nets of *resets*, a part of which (``r_q[0]``) is the reset in the
+        event control *entries* of the process *node*, with another part, or the
+        whole net, in one of its conditions."""
+        parts = {str(e["term"]) for e in entries if e["name"] in resets}
+        nets = {str(e["name"]) for e in entries if e["name"] in resets} - parts
+        if not nets:
+            return set()
+        idents: list[TSNode] = []
+        self._collect_signal_idents(node, idents, skip=_ASSIGNMENT_TYPES | {"event_control"})
+        out: set[str] = set()
+        for ident in idents:
+            name = self._hier_root(ident)
+            if name in nets and net_term(self._text(self._whole_term(ident))) not in parts:
+                out.add(name)
+        return out
 
     # -- verification constructs (M5) -------------------------------------------
 
@@ -4268,6 +4532,7 @@ class _Walker(_WalkerBase[_Scope]):
                     {
                         "edge": self._text(edge_node) if edge_node is not None else None,
                         "name": self._hier_root(idents[0]),
+                        "term": net_term(self._text(expr)) or self._hier_root(idents[0]),
                     }
                 )
 

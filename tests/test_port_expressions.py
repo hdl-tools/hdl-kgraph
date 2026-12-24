@@ -149,10 +149,12 @@ def test_an_input_expression_is_the_assign_in_front(
 
 
 def test_a_member_in_parentheses_is_a_read(tmp_path: Path, fixtures_dir: Path) -> None:
-    """The grammar reads ``(s.a)`` as the call of a method ``a``."""
-    for k, expr in enumerate(("(s.a)", "en ^ s.a", "~(s.a)")):
+    """The grammar reads ``(s.a)`` as the call of a method ``a`` (#620)."""
+    many = "multi_bit_n_flop/2"
+    forms = {"(s.a)": many, "en ^ s.a": "logic_before_sync", "~(s.a)": many}
+    for k, (expr, verdict) in enumerate(forms.items()):
         payload = _built(fixtures_dir, tmp_path / str(k), f"sync u (cb, {expr}, q);")
-        assert _rows(payload) == _one("logic_before_sync")
+        assert _rows(payload) == _one(verdict)
 
 
 @pytest.mark.parametrize(
@@ -413,7 +415,8 @@ def test_a_vhdl_member_is_not_the_net_of_its_name(tmp_path: Path, fixtures_dir: 
         ("a ^ (a >> 1)", {"op": "gray", "data": ["a"], "index": []}),
         ("~a[3]", {"op": "invert", "data": ["a"], "index": [], "elements": {"a": ["3"]}}),
         ("a.f", {"op": "copy", "data": ["a"], "index": []}),
-        ("(a.f)", {"op": "logic", "data": ["a"], "index": []}),
+        ("(a.f)", {"op": "copy", "data": ["a"], "index": []}),
+        ("(a.f())", {"op": "logic", "data": ["a"], "index": []}),
     ],
 )
 def test_the_facts_of_a_connection(expr: str, facts: dict[str, Any] | None) -> None:

@@ -9,8 +9,8 @@ one of them, those of the other compile are missing. Two signals on one port
 would be one net as well, and a flop that reads one would get the crossings of the
 other. So the clock and reset analysis runs once for the compile without defines and
 once more for each other choice of such connections, and what only the others list
-is added (:func:`added_rows`). Signals past the limits share one more analysis, in
-which every branch counts (:attr:`Compiles.loose`).
+is added (:func:`added_rows`). Signals past the limits share a few more analyses
+(:attr:`Compiles.loose`).
 
 Shared by the NetworkX and the SQL builder, which differ only in how they read
 the connections.
@@ -34,6 +34,9 @@ if TYPE_CHECKING:
 #: How many compiles are analysed beside the one without defines; more are named
 #: in ``ifdef_compiles_left_out`` and in a build warning.
 MAX_COMPILES = 8
+
+#: At most this many analyses for the skipped signals of the other ports (#640).
+MAX_SWAPS = 3
 #: How many conditions are taken in every combination. With more of them each
 #: instance's own are, the others being as without defines; and one by one, each
 #: with what its branch needs, if an instance has more.
@@ -83,7 +86,8 @@ class Compiles:
     left_out: tuple[str, ...] = ()
     #: The connections that make the difference, for :func:`moving_nets`.
     choices: frozenset[Connection] = frozenset()
-    #: Those that are not told apart: only the default analysis is without them.
+    #: Those of the ports past the limits: the default analysis has the compiled ones
+    #: only, others have one of each port (:func:`_swaps`) and one has all.
     loose: frozenset[Connection] = frozenset()
 
 
@@ -177,9 +181,12 @@ def branch_compiles(
     if skipped:
         names = sorted({t.condition for c in loose for b in tests[c] for t in b if t.condition})
         more = f", +{len(names) - MAX_NAMED} more" if len(names) > MAX_NAMED else ""
-        analysed.insert(
-            0, Compile(f"a choice of {', '.join(names[:MAX_NAMED])}{more}", default.without)
-        )
+        label_ = f"a choice of {', '.join(names[:MAX_NAMED])}{more}"
+        swaps = _swaps({c: tests[c] for c in loose}, skipped)
+        analysed[:0] = [
+            *(Compile(label_, default.without | gone) for gone in swaps),
+            Compile(label_, default.without),
+        ]
         default = Compile("", default.without | skipped)
     return Compiles(
         default,
@@ -196,6 +203,31 @@ def _holds(alternatives: Iterable[Branches], assumed: Mapping[str, bool]) -> boo
         all(assumed.get(t.condition, t.default) == t.holds for t in branches)
         for branches in alternatives
     )
+
+
+def _swaps(
+    loose: Mapping[Connection, set[Branches]], skipped: set[Connection]
+) -> list[frozenset[Connection]]:
+    """What is missing where each port of the connections *loose* has the next one of
+    its *skipped* branches, or the compiled one if there are no more: every branch
+    counts once with no other of its port, so that a waiver of one signal leaves the
+    others. A path through two ports may need another combination."""
+    ports: dict[tuple[str, str], dict[frozenset[Branches], set[Connection]]] = defaultdict(dict)
+    for connection in sorted(skipped):
+        kinds = ports[connection[:2]]
+        kinds.setdefault(frozenset(loose[connection]), set()).add(connection)
+    out = []
+    for turn in range(min(MAX_SWAPS, max(map(len, ports.values())))):
+        kept: set[Connection] = set()
+        swapped = set()
+        for port, kinds in ports.items():
+            if turn < len(kinds):
+                kept |= list(kinds.values())[turn]
+                swapped.add(port)
+        out.append(
+            frozenset(c for c in loose if c not in kept and (c in skipped or c[:2] in swapped))
+        )
+    return out
 
 
 def _combinations(conditions: Iterable[str]) -> list[dict[str, bool]]:
@@ -275,6 +307,8 @@ class NetFlow:
     moving: Container[str] = frozenset()
     #: Get their value from a net that is one net with them.
     fed: Container[str] = frozenset()
+    #: The top-level units above a net or a process (``clocks.elaboration_tops``).
+    tops_of: Callable[[str], frozenset[str]] = lambda _node: frozenset()
 
 
 class Sources:
@@ -301,6 +335,16 @@ class Sources:
         if root not in self._of:
             self._of[root] = self._start(root)
         return self._of[root]
+
+    def beside(self, node: str, root: str) -> frozenset[str]:
+        """:meth:`of` *root*, less the nets that are never in one elaboration with
+        *node*. A module under several tops that is not analysed per instance joins the
+        nets of all of them; the others are no difference between two compiles."""
+        nets = self.of(root)
+        if len(nets) < 2:
+            return nets
+        tops = self._flow.tops_of(node)
+        return frozenset(n for n in nets if tops & self._flow.tops_of(n)) or nets
 
     def _start(self, root: str) -> frozenset[str]:
         from hdl_kgraph.graph.clocks import base_id
@@ -373,13 +417,13 @@ def added_rows(
     same = cache(same_sources)
     held: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
-        nets = [default.of(root) for root in row["roots"]]
+        nets = [default.beside(row["driver_id"], root) for root in row["roots"]]
         held[row["driver_id"], row["reader_id"]].append({**row, "same": nets})
     out = list(rows)
     for label, sources, found in others:
         fresh: list[dict[str, Any]] = []
         for row in found:
-            nets = [sources.of(root) for root in row["roots"]]
+            nets = [sources.beside(row["driver_id"], root) for root in row["roots"]]
             safe = row["declared_safe"] or not counts_unsynchronized(
                 row["synchronizer"], row.get("conditional")
             )
@@ -439,7 +483,7 @@ def shape_compiles(compiles: Compiles, qual_of: Callable[[str], str]) -> dict[st
     or reset depends on the branches."""
     out: dict[str, Any] = {}
     if compiles.others:
-        out["ifdef_compiles"] = [c.label for c in compiles.others]
+        out["ifdef_compiles"] = list(dict.fromkeys(c.label for c in compiles.others))
     if compiles.left_out:
         names = sorted({qual_of(inst) for inst, _formal, _actual in compiles.choices})
         out["ifdef_compiles_left_out"] = {

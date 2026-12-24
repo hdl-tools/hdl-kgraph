@@ -116,8 +116,10 @@ def test_counts_add_up_to_the_unconstrained_run(tmp_path: Path, fixtures_dir: Pa
     [
         # A bare name matching several nets, none in a top-level unit: none.
         ("set_case_analysis 0 [get_pins scan_mode_o]\n", []),
-        # A bare name matching one net: that net, wherever it is.
-        ("set_case_analysis 0 [get_nets key_eff]\n", ["ca_core.key_eff"]),
+        # A bare name is one of the top level (#582; before, one net had it, so
+        # that net wherever it is); -hierarchical names it at every level.
+        ("set_case_analysis 0 [get_nets key_eff]\n", []),
+        ("set_case_analysis 0 [get_nets -hierarchical key_eff]\n", ["ca_core.key_eff"]),
         # A glob on the instance path.
         (
             "set_case_analysis 0 [get_pins u_d*/scan_mode_o]\n",
@@ -130,7 +132,7 @@ def test_counts_add_up_to_the_unconstrained_run(tmp_path: Path, fixtures_dir: Pa
         # rise/fall only restrict transitions: not a tie.
         ("set_case_analysis rising [get_pins u_dft/scan_mode_o]\n", []),
     ],
-    ids=["ambiguous", "unique", "glob", "bare-object", "wrong-path", "rising"],
+    ids=["ambiguous", "below-top", "unique", "glob", "bare-object", "wrong-path", "rising"],
 )
 def test_which_nets_a_pattern_ties(
     tmp_path: Path, fixtures_dir: Path, sdc: str, tied: list[str]

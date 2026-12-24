@@ -4,8 +4,8 @@ Register-launch domains are carried through combinational processes to a
 fixpoint: the depth of the logic between the launching register and the
 capturing one no longer decides whether a crossing is reported. A loop
 terminates, the result does not depend on edge order, a clocked process
-(ambiguous ones included) never passes a domain on, and neither does a reset
-net, which takes one through one combinational process at most.
+(ambiguous ones included) never passes a domain on, and a reset net takes one
+through one combinational process at most, but hands it on into logic (#641).
 """
 
 from __future__ import annotations
@@ -174,7 +174,7 @@ def test_an_ambiguous_process_does_not_bridge() -> None:
     assert _analyse(clocked, reads, drives) == []
 
 
-def test_a_reset_net_takes_a_domain_through_one_process_at_most_and_hands_none_on() -> None:
+def test_a_reset_net_takes_a_domain_through_one_process_at_most_and_hands_it_on() -> None:
     clocked = [("r_a", "ca", 1.0), ("rd", "cb", 1.0)]
     reads = [("g", "rst_q", 1.0), ("c1", "rst", 1.0), ("c1", "d", 1.0), ("rd", "data", 1.0)]
     reads += [("rd", "rst", 1.0)]
@@ -185,8 +185,14 @@ def test_a_reset_net_takes_a_domain_through_one_process_at_most_and_hands_none_o
         ("data", "r_a", "ca", "rd", "cb", 1.0),
         ("rst", "r_a", "ca", "rd", "cb", 1.0),
     ]
-    # One process deep (the pre-#213 bridge): `rst` is reported, `data` is not.
-    assert _analyse(clocked, reads, drives, resets) == [("rst", "r_a", "ca", "rd", "cb", 1.0)]
+    # One process deep (the pre-#213 bridge): `rst` is reported, and so is
+    # `data`, unless it is a reset, too (#641).
+    assert _analyse(clocked, reads, drives, resets) == [
+        ("data", "r_a", "ca", "rd", "cb", 1.0),
+        ("rst", "r_a", "ca", "rd", "cb", 1.0),
+    ]
+    both = [*resets, ("rd", "data", 1.0)]
+    assert _analyse(clocked, reads, drives, both) == [("rst", "r_a", "ca", "rd", "cb", 1.0)]
     # Two processes deep: the fixpoint does not extend into the reset tree.
     reads2 = [("g", "rst_q", 1.0), ("g2", "mid", 1.0), *reads[1:]]
     drives2 = [("r_a", "rst_q", 1.0), ("g", "mid", 1.0), ("g2", "rst", 1.0), drives[2]]
@@ -197,9 +203,10 @@ def test_a_reset_net_keeps_the_domain_of_a_register_driving_it() -> None:
     clocked = [("r_a", "ca", 1.0), ("rd", "cb", 1.0)]
     reads = [("rd", "rst", 1.0), ("c1", "rst", 1.0), ("rd", "data", 1.0)]
     drives = [("r_a", "rst", 1.0), ("c1", "data", 1.0)]
-    # The reset-domain crossing on `rst` is reported; `data` gets nothing.
+    # The reset-domain crossing on `rst` is reported, and the data's (#641).
     assert _analyse(clocked, reads, drives, [("rd", "rst", 1.0)]) == [
-        ("rst", "r_a", "ca", "rd", "cb", 1.0)
+        ("data", "r_a", "ca", "rd", "cb", 1.0),
+        ("rst", "r_a", "ca", "rd", "cb", 1.0),
     ]
 
 

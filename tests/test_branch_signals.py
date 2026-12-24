@@ -15,7 +15,6 @@ import pytest
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import summary
 from hdl_kgraph.graph.branch_compiles import MAX_COMPILES, branch_compiles
-from hdl_kgraph.graph.clocks import CdcIndex, note_other_compiles
 from hdl_kgraph.pipeline import default_db_path, run_build
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 from hdl_kgraph.storage.summaries import clock_summary_sql
@@ -155,19 +154,27 @@ def test_a_false_path_through_a_cell_that_only_the_other_branch_passes(
     assert "unmatched_names" not in payload
 
 
-def test_the_notes_of_other_compiles_are_added_in_order() -> None:
-    def index(*rows: tuple[str, str]) -> CdcIndex:
-        found = CdcIndex({}, {}, {}, {}, {})
-        found.unmatched = [{"source": source, "name": name} for source, name in rows]
-        return found
-
-    index_ = index(("static", "s"), ("set_false_path", "p"), ("set_false_path", "r"))
-    others = [
-        index(("static", "t"), ("set_false_path", "p"), ("sdc_port_waiver", "w")),
-        index(("set_false_path", "p"), ("set_false_path", "z"), ("sdc_port_waiver", "w")),
-    ]
-    note_other_compiles(index_, others)
-    assert [row["name"] for row in index_.unmatched] == ["s", "p", "w"]
+@pytest.mark.parametrize("named", [True, False], ids=["name", "position"])
+@pytest.mark.parametrize("count", [1, MAX_COMPILES + 1], ids=["one", "past-the-limit"])
+@pytest.mark.parametrize("path", ["-from [get_cells b_o_reg]", "-to [get_ports b_o]"])
+def test_a_false_path_on_one_signal_keeps_the_crossing_of_the_other(
+    tmp_path: Path, path: str, count: int, named: bool
+) -> None:
+    """Without X the port reads ``b_o``, with X ``a_q``; only ``b_o`` is safe."""
+    text = (
+        "module cap (input logic c, d, output logic q);\n  always_ff @(posedge c) q <= d;\n"
+        "endmodule\nmodule top (input logic ca, cb, d, output logic b_o, a_q, output logic "
+        f"[{count}:0] q);\n  always_ff @(posedge ca) b_o <= d;\n"
+        "  always_ff @(posedge ca) a_q <= d;\n"
+    )
+    for n in range(count):
+        text += _cap(("a_q", "b_o"), named, f"u{n}", f"M{n}").replace("q[0]", f"q[{n}]") + "\n"
+    payload = _payload(tmp_path, text + "endmodule\n", sdc=f"set_false_path {path}\n")
+    listed = _rows(payload, text)
+    assert {row[0] for row in listed} == {"a_q"}
+    (only_with,) = {row[3] for row in listed}
+    assert only_with is not None
+    assert only_with.startswith("M0" if count == 1 else "a choice of ")
 
 
 def _many(count: int) -> str:
@@ -216,6 +223,8 @@ def test_signals_give_way_to_clocks() -> None:
     assert ("u0", "d", "a") in found.choices
     assert found.loose == {("u1", "d", "a"), ("u1", "d", "b")}
     assert ("u1", "d", "a") in found.default.without
-    assert found.others[0].label == "a choice of Z"
-    assert not any(("u1", "d", net) in c.without for c in found.others for net in "ab")
+    # The other branch of that port alone, then both of them.
+    assert [c.label for c in found.others[:2]] == ["a choice of Z"] * 2
+    parts = [{net for net in "ab" if ("u1", "d", net) in c.without} for c in found.others]
+    assert parts == [{"b"}, set(), *[set()] * (len(parts) - 2)]
     assert found.left_out == ()
