@@ -1135,6 +1135,13 @@ _FIXTURE_SETS = [
     ],
     # #496: a crossing on an undeclared net.
     ["update_undeclared_net/flop.sv", "update_undeclared_net/two_flops.sv"],
+    # #495: like-named modules share one undeclared net.
+    [
+        "update_undeclared_net/leaf.sv",
+        "update_undeclared_net/leaf_b.sv",
+        "update_undeclared_net/like_a.sv",
+        "update_undeclared_net/like_b.sv",
+    ],
 ]
 
 

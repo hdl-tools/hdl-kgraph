@@ -42,7 +42,10 @@ which can hide a crossing, so the next `update` parses the files that share
 such a header again, once, and reports `shared header's module not recorded`.
 Likewise, an `update` could rate a reference to an undeclared net at 0.8 instead
 of 0.6 (#496); the next one parses the files with such a reference again, once:
-`confidence of an undeclared net too high`.
+`confidence of an undeclared net too high`. An `update` that added the port an
+undeclared net is connected to could leave out the edge from the module to the
+net (#495); that is mended the same way: `module of an undeclared net not
+recorded`.
 
 `update` also records the macros each file tests (`` `ifdef ``, `` `ifndef ``,
 `` `elsif ``; every name of an [expression](build-inputs.md#conditions-a-name-or-an-expression))

@@ -131,6 +131,7 @@ from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
 from hdl_kgraph.storage.sqlite_store import (
     NOT_WAL_REASON,
+    DanglingEdgeError,
     FileMeta,
     PartialGraphError,
     SchemaVersionError,
@@ -353,11 +354,12 @@ MACRO_READING = "per-branch"
 #: Absent from databases an earlier ``update`` may have resolved in another.
 HEADER_SCOPE_META = "header_scope"
 
-#: ``meta`` key: how a reference to an undeclared net is rated: as ambiguous,
-#: by ``build`` and ``update`` (#496). Absent from databases an earlier
-#: ``update`` may have rated higher.
+#: ``meta`` key: how undeclared nets are stored: a reference to one is
+#: ambiguous (#496), and its module declares it (#495). An earlier ``update``
+#: may have rated a reference higher (no key), or left the module's edge out
+#: (no key, or ``"ambiguous"``).
 UNDECLARED_NETS_META = "undeclared_nets"
-UNDECLARED_NETS = "ambiguous"
+UNDECLARED_NETS = "ambiguous, declared"
 
 #: ``meta`` key: how the stored clock summary judges a crossing, one of
 #: :data:`CDC_READINGS`, oldest first. Absent from databases built before the
@@ -2189,6 +2191,8 @@ def run_update(
     if meta.get(UNDECLARED_NETS_META) != UNDECLARED_NETS:
         for path in store.load_units_overrating_undeclared_nets():
             unknown.setdefault(path, "confidence of an undeclared net too high")
+        for path in store.load_units_with_undeclared_orphans():
+            unknown.setdefault(path, "module of an undeclared net not recorded")
     if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
@@ -2328,7 +2332,7 @@ def run_update(
             dirty.update(grown)
         except _HeaderUnitsChanged as exc:
             dirty.update(exc.files)
-        except PartialGraphError as exc:
+        except (PartialGraphError, DanglingEdgeError) as exc:
             return full_rebuild(str(exc))
 
 

@@ -4267,7 +4267,9 @@ def link_incremental(
         if src in linker.graph:
             linker.graph.nodes[src]["attrs"]["flat_ambiguous"] = dict(sorted(by_pat.items()))
 
-    # 4. GC orphaned stubs, then re-derive TEST_COVERS over the spliced graph.
+    # 4. Settle the undeclared nets, GC orphaned stubs, then re-derive
+    #    TEST_COVERS over the spliced graph.
+    _settle_implicit_nets(linker)
     _gc_orphan_stubs(prior_graph)
     for edge in derive_test_covers(linker.graph):
         linker._emit_edge(edge.src, edge.dst, edge.kind, edge.confidence, edge.attrs)
@@ -4357,6 +4359,37 @@ def _remove_unit_edges(graph: nx.MultiDiGraph, src: str, dst: str, kind: EdgeKin
     for k in keys:
         graph.remove_edge(src, dst, k)
     return bool(keys)
+
+
+def _settle_implicit_nets(linker: _Linker) -> None:
+    """Give each stub of an undeclared net a DECLARES edge from the scopes that
+    refer to it, and from no other (#495).
+
+    A stub is named by its module (``top.n``), so like-named modules of several
+    files share it, and a reference that goes or comes changes which of them
+    declare it. The references of the others are not re-resolved. With one
+    declaring scope there is nothing to settle: the stub goes with its last
+    reference (:func:`_gc_orphan_stubs`)."""
+    graph = linker.graph
+    for net, data in list(graph.nodes(data=True)):
+        attrs = data.get("attrs", {})
+        if (
+            not attrs.get("unresolved")
+            or attrs.get("dangling")
+            or data["kind"] is not NodeKind.SIGNAL
+        ):
+            continue
+        edges = list(graph.in_edges(net, keys=True, data=True))
+        declared = {src for src, _, _, d in edges if d["kind"] is EdgeKind.DECLARES}
+        if len(declared) == 1:
+            continue
+        users = {src for src, _, _, d in edges if d["kind"] is not EdgeKind.DECLARES}
+        scopes = {linker._enclosing_unit_id(src) for src in users} - {None}
+        for src, _, key, d in edges:
+            if d["kind"] is EdgeKind.DECLARES and src not in scopes:
+                graph.remove_edge(src, net, key)
+        for scope in sorted(str(s) for s in scopes - declared):
+            _add_edge(graph, Edge(src=scope, dst=net, kind=EdgeKind.DECLARES))
 
 
 def _gc_orphan_stubs(graph: nx.MultiDiGraph) -> None:
