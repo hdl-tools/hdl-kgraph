@@ -7534,6 +7534,40 @@ def test_incremental_matches_full_path_of_another_top(
         assert [e["source"] for e in payload.get("unmatched_names", [])] == said
 
 
+def test_incremental_matches_full_path_beside_a_swapped_clock(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#647 with #639 and #651: update == build as a unit that instantiates the design
+    and one with a ``p`` of its own come, and as the branches stop swapping the clock."""
+    src = fixtures_dir / "sdc_path_from_top"
+    text = (src / "swap.sv").read_text()
+    shutil.copy(src / "swap.sdc", tmp_path)
+    (tmp_path / "swap.sv").write_text(text)
+    (tmp_path / "tb.sv").write_text("module tb; endmodule\n")
+    run_build(tmp_path)
+    ports, bind = "(input logic ca, cb, d);", "(.ca(ca), .cb(cb), .d(d));"
+    benches = f"module tb {ports} chip u {bind} endmodule\n"
+    benches += f"module unit_tb {ports} leaf p {bind} endmodule\n"
+    same = text.replace("    .ca(cb),\n", "    .ca(ca),\n")
+    assert same != text
+    for name, new, only, tops in (
+        ("tb.sv", benches, True, 1),
+        ("swap.sv", same, False, 1),
+        ("tb.sv", "module tb; endmodule\n", False, 0),
+        ("swap.sv", text, True, 0),
+    ):
+        (tmp_path / name).write_text(new)
+        report = _update_report(tmp_path)
+        _assert_took_incremental_link(report)
+        updated = [w for w in report.build.warnings if "SDC" in w]
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        built = [w for w in run_build(tmp_path).warnings if "SDC" in w]
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert updated == built
+        assert sum("names only what the top level of unit_tb" in w for w in built) == tops
+        assert ("ifdef_compiles" in json.loads(incremental[1] or "{}")) == only
+
+
 # -- #531: a clock name in braces --------------------------------------------
 
 
@@ -13486,6 +13520,16 @@ _HIDDEN_CASES = {
         ("assign c = a_q & e;", "assign r2 = a_q & e; assign c = r2;"
          " always_ff @(posedge ca or negedge r2) if (!r2) y <= 0; else y <= e;"),
         "assign c = r2;", "assign c = a_q;", set(), {"no_synchronizer"},
+    ),
+    # #651: a buffer on a reset and on data, which another instance or the only
+    # reset flop makes a shared one.
+    "shared_buffer": (
+        "cdc_shared_reset_buffer/top.sv", None, ".i(x), .o(w)", ".i(e), .o(w)",
+        {"logic_before_sync"}, set(),
+    ),
+    "shared_buffer_reset": (
+        "cdc_shared_reset_buffer/top.sv", ("bf u1(.i(r_q), .o(rb));", "bf u1(.i(x), .o(rb));"),
+        "bf u2(.i(x), .o(w));", "assign w = rb;", {"logic_before_sync"}, set(),
     ),
     # #646: a VHDL clock edge without an edge function, and a test of data.
     "vhdl_event": (

@@ -1411,6 +1411,12 @@ another version of the tool wrote (#526).
 metadata key changes. `update` rebuilds a database another version of the tool wrote (#526),
 and its stored summaries with it.
 
+### A module on a reset and on data needs no bump (#651)
+
+#651 changes which modules the clock and reset-domain views analyse per instance: no node, edge,
+attr, table or metadata key changes. `clock_domains` can list more modules in
+`instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
+
 ### Classic VHDL clock edges need no bump (#646)
 
 #646 adds CLOCKED_BY edges for `clk'event` and `wait until` in VHDL processes, in the shape of

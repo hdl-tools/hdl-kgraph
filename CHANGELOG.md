@@ -225,6 +225,13 @@ the major version, and schema changes ship with a migration.
   `set_false_path -from` another register behind the same logic no longer waives such a
   crossing. More crossings can be listed. No schema or IR version change.
 
+- **A module on a reset in one instance and on data in another hides no crossing (#651).** With
+  `bf u1(.i(r_q), .o(rst_n)); bf u2(.i(x), .o(w));` the nets `rst_n` and `w` were one net, which
+  counted as a reset, so a crossing that reached `w` through logic was missing, without a
+  warning. Such a module is now analysed per instance, as one on two clocks is. Past the limit
+  of that analysis (4096 instance paths) the net counts as data: the crossing is listed, with
+  rows that may not be real. More crossings can be listed. No schema or IR version change.
+
 - **A VHDL process with a classic clock edge has a clock (#646).** `if clk'event and clk = '1'
   then`, `not clk'stable`, `wait until clk'event and clk = '1'` and `wait until clk = '1'` clock
   a process like `rising_edge(clk)`, with the code that reads the edge of a concurrent

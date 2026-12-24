@@ -311,6 +311,9 @@ _FIXTURE_SETS = [
     ["vhdl_classic_edge/top.vhd"],
     ["cdc_reset_data/top.sv"],
     ["cdc_reset_data/top.vhd"],
+    # #651: one buffer module on a reset and on data.
+    ["cdc_shared_reset_buffer/top.sv"],
+    ["cdc_shared_reset_buffer/top.vhd"],
     # #579: connections of `ifdef branches that stand for each other.
     ["positional_branches/top.sv"],
     ["positional_branches/commas.sv"],
@@ -876,6 +879,9 @@ _FIXTURE_SETS = [
     # One that a testbench has at the top level and another further down.
     ["sdc_path_from_top/benches.sv", "sdc_path_from_top/both_box.sdc"],
     ["sdc_path_from_top/benches.sv", "sdc_path_from_top/benches.sdc"],
+    # Both beside a clock that an `ifdef branch swaps (#639) and a module on a reset
+    # and on data (#651).
+    ["sdc_path_from_top/swap.sv", "sdc_path_from_top/swap.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],
