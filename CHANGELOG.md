@@ -25,9 +25,9 @@ the major version, and schema changes ship with a migration.
   without the block does not reach: write u/gg.a_q`). The `unmatched_names` entry has
   `in_block` and `in_block_names`, last.
   The graph records the block of each net, process and instance (attributes
-  `generate`, `implicit_blocks` and `blocks`); no node id changes. `merge` of a database from an older version keeps
-  the old reading for its nets, and says so. No schema or IR version change; the first
-  `update` by this version rebuilds the database (#526).
+  `generate`, `implicit_blocks` and `blocks`); no node id changes. `merge` of a database
+  from an older version keeps the old reading for its nets, and says so. No schema or IR
+  version change; the first `update` by this version rebuilds the database (#526).
 
 - **An SDC name with the generate block names the net or register in it (#476).**
   `[get_nets u/gg.a_q]` matched nothing. It now names the `a_q` of `begin : gg` in `u`, and
@@ -250,8 +250,10 @@ the major version, and schema changes ship with a migration.
   own net at 1.0. A block's net with the name of a port (`gg.d` beside `d`) was read
   as the port: its crossings were listed for `d`, and a false path on `d` waived them.
   Clock nets of one name in two blocks were one clock, which hid each crossing between
-  them. A net that an `` `ifdef `` branch of the block declares, or that only follows
-  the reference, does not hide the outer one: both are listed, at 0.6. A function or
+  them. A net that an `` `ifdef `` branch of the block declares hides the outer one for
+  the code of that branch, and does not count for the code of the other. For a reference
+  outside the branches, or one before the declaration, both count, at 0.6. The bits of a
+  vector are told apart (#632, #661) for each of several with one name. A function or
   task reads and drives what it sees where it is declared, not where it is called. In
   a module with a syntax error, and for a name no block around the reference declares,
   all nets of the name count, as before. SV and VHDL. The first `update` by this

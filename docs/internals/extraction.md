@@ -221,7 +221,9 @@ block.
 A reference in a block means the innermost SIGNAL or PORT of its name around it. The
 next one out counts too, all at 0.6, where a compile exists that has the reference
 without the inner one: the inner one is in an `` `ifdef `` branch of its block (attribute
-`branch_only`, or `conditional`), or only follows the reference. What a function or task
+`branch_only`, the branches), or only follows the reference. The branches that the
+referring node is in (attribute `in_branches`) can say that the inner one is there, or
+that it is not; two conditions are the same if they are written the same. What a function or task
 says is looked up from the block that declares it. All nets of the name count where no
 declaration is around the reference, and in a unit with a syntax error (attribute
 `blocks_unsure`), as code behind the error may be in another block than it seems.

@@ -979,8 +979,10 @@ class _Walker(_WalkerBase[_Scope]):
             attrs["conditional"] = True
         if kind in SCOPED_KINDS:
             self._add_scope(ts_node, attrs)
-            if kind is NodeKind.SIGNAL and attrs.get("blocks") and self._of_a_branch(ts_node):
-                attrs["branch_only"] = True
+            if attrs.get("blocks") and kind is NodeKind.SIGNAL:
+                attrs["branch_only"] = self._branches_in_block(ts_node) or None
+            elif attrs.get("blocks"):
+                attrs["in_branches"] = self._own_branches(ts_node, self.scope.branches) or None
         node = Node(
             id=node_id,
             kind=kind,
@@ -2834,18 +2836,18 @@ class _Walker(_WalkerBase[_Scope]):
         numbers = self._block_numbers[parent.start_byte if parent is not None else -1]
         return [numbers.setdefault(b, len(numbers) + 1) for b in reversed(blocks)]
 
-    def _of_a_branch(self, node: TSNode | None) -> bool:
-        """Whether *node* is in an `` `ifdef `` branch that the generate block
-        around it, or its unit, is not in: there is a compile that has the one
-        without the other, in which the names in the block mean something else."""
+    def _branches_in_block(self, node: TSNode | None) -> list[list[Any]]:
+        """The `` `ifdef `` branches *node* is in that the generate block around
+        it, or its unit, is not in: there is a compile that has the one without
+        the other, in which the names in the block mean something else."""
         parent = node.parent if node is not None else None
         while parent is not None and parent.type not in _UNIT_DECL_TYPES:
             if parent.type == "generate_block" and not _chain_block(parent):
                 break
             parent = parent.parent
         if node is None or parent is None:
-            return False
-        return bool(own_branches(self._branches(parent), self._branches(node)))
+            return []
+        return self._own_branches(node, self._branches(parent))
 
     def _generate_scopes(self, node: TSNode) -> list[str] | None:
         """The generate blocks enclosing *node* in its unit, outermost first

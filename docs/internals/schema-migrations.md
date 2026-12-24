@@ -1500,9 +1500,10 @@ wrote (#526).
 
 A reference to a name that a unit declares more than once now has edges to the nets it
 can mean only, so READS, DRIVES, CLOCKED_BY and RESETS edges go away or have another
-confidence. Pass 1 adds two optional attributes: `branch_only` on a SIGNAL that an
-`` `ifdef `` branch of its generate block declares, and `blocks_unsure` on a design unit
-with generate blocks and a syntax error. A reference that a called subroutine makes may
+confidence. Pass 1 adds three optional attributes: `branch_only` on a SIGNAL that an
+`` `ifdef `` branch of its generate block declares (the branches, as in `branches`),
+`in_branches` on any other node of a block that is in one, and `blocks_unsure` on a
+design unit with generate blocks and a syntax error. A reference that a called subroutine makes may
 have `blocks`, and a CONNECTS reference `call_blocks` (name -> blocks): from where the
 link looks the name up. No edge has these. `holds` (#621) no longer mixes nets of one
 name. No table, column or IR encoding changes; `update` rebuilds a database another

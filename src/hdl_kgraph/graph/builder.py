@@ -1406,8 +1406,9 @@ class _Linker:
         those of *src_id*.
 
         The innermost declaration hides the others, unless a compile has the
-        reference without it: one of an `` `ifdef `` branch, or one that only
-        follows the reference. Then the next one out counts as well. Each scope's
+        reference without it: one of an `` `ifdef `` branch that *src_id* is not in,
+        or one that only follows the reference. Then the next one out counts as well.
+        One of a branch that no compile with *src_id* has does not count. Each scope's
         does where the blocks are not known: of a kind of node that does not say
         them, in a unit with a syntax error, and if no declaration is visible
         (a hierarchical name)."""
@@ -1425,12 +1426,31 @@ class _Linker:
         for node in signals:
             scopes[tuple(node.attrs.get("blocks") or ())].append(node)
         visible = [s for s in scopes if list(s) == blocks[: len(s)]] if known else []
+        # The conditions of the `ifdef branches around the reference; one that a
+        # `define has decided is not written there, and says nothing.
+        here = {t.condition: t.holds for t in read_branches(src.attrs.get("in_branches"))}
+        here.pop("", None)
+
+        def tests(node: Node) -> list[bool | None]:
+            """Of each branch *node* depends on: whether it is there, if known."""
+            held = read_branches(node.attrs.get("branch_only"))
+            return [here[t.condition] == t.holds if t.condition in here else None for t in held]
+
+        if visible and here:
+            there = {s: [n for n in scopes[s] if False not in tests(n)] for s in visible}
+            if any(there.values()):
+                scopes.update(there)
+                visible = [s for s in visible if there[s]]
         found: list[list[Node]] = []
         for scope in sorted(visible, key=len, reverse=True) or sorted(scopes):
-            sure = [n for n in scopes[scope] if not n.attrs.get("conditional")]
+            sure = [
+                n
+                for n in scopes[scope]
+                if not n.attrs.get("conditional") or (visible and here and all(tests(n)))
+            ]
             found.append(sure or scopes[scope])
             if visible and any(
-                not n.attrs.get("branch_only")
+                all(tests(n))
                 and not (line and n.file == src.file and n.line_span and n.line_span[0] > line)
                 for n in sure
             ):
