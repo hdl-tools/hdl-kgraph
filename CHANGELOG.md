@@ -122,6 +122,24 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A blank positional connection keeps its place (#508); hidden crossings are
+  listed.** `cap u_cap(, clk_b, a_q, q);` leaves the first port open (IEEE 1800
+  §23.3.2.1). The blank was dropped, so each signal behind it bound to the port
+  before its own (`en`=`clk_b`, `clk`=`a_q`, `d`=`q`), and the crossing into the
+  instance was **missing from the CDC view**, with and without defines. A blank
+  between two connections (`(clk_b, , a_q, q)`) gave no sign of it; a leading
+  one counted as a parse error, and behind it a one-letter name or a digit
+  (`(, x, , q)`) was lost altogether. A blank is now a connection with an empty
+  expression, as `.en()` is: the others bind to their own ports, lint reports
+  `open-port` for the blank's port instead of `unconnected-port` for the last
+  one, and a leading blank is no parse error. In a build without defines a
+  blank counts when that compile reads it, whatever a skipped `` `ifdef ``
+  branch has in its place (#487). A comma too many at the end of a list still
+  binds to nothing. Connections by name are unchanged. `update` rebuilds an
+  older database once if it holds positional connections (the meta key
+  `positional_bindings` has a new value); no schema or IR version change. The
+  SoC's graph is identical (it connects nothing by position).
+
 - **`update` follows a header that only the text used instead of the
   both-branches one includes (#484).** When a file's both-branches text does
   not parse, a text with some conditionals resolved is used (#408), and it can

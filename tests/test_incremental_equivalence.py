@@ -8600,6 +8600,55 @@ def test_incremental_matches_full_positional_bindings(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #508: a blank positional connection keeps its place ------------------------
+
+
+_BLANK, _FULL = "u_cap(, clk_b", "u_cap(1'b1, clk_b"
+_NO_EN = ("module cap(input logic en, ", "module cap(")
+
+
+@pytest.mark.parametrize(
+    ("start", "name", "edit", "actuals", "crossings"),
+    [
+        ((_BLANK, _FULL), "top.sv", (_FULL, _BLANK), ["", "clk_b", "a_q", "q"], 1),
+        (None, "top.sv", (_BLANK, _FULL), ["1'b1", "clk_b", "a_q", "q"], 1),
+        # Without the blank every connection moves to the port before.
+        (None, "top.sv", (_BLANK, "u_cap(clk_b"), ["clk_b", "a_q", "q"], 0),
+        ((_BLANK, "u_cap(clk_b"), "top.sv", ("u_cap(clk_b", _BLANK), ["", "clk_b", "a_q", "q"], 1),
+        # The blank's port goes: the clean caller's connections move, too.
+        (None, "cap.sv", _NO_EN, ["", "clk_b", "a_q", "q"], 0),
+    ],
+    ids=["gains", "filled", "loses", "inserted", "port-goes"],
+)
+def test_incremental_matches_full_blank_connections(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: tuple[str, str] | None,
+    name: str,
+    edit: tuple[str, str],
+    actuals: list[str],
+    crossings: int,
+) -> None:
+    for f in (fixtures_dir / "blank_connections" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    if start is not None:
+        _replace(tmp_path, "top.sv", *start)
+    run_build(tmp_path)
+    _replace(tmp_path, name, *edit)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    graph = _graph(tmp_path)
+    bound = sorted(
+        (d["attrs"]["position"], d["attrs"]["expr_text"])
+        for _, _, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.CONNECTS
+    )
+    assert [actual for _, actual in bound] == actuals
+    assert len(json.loads(_clock_summary(tmp_path))["cdc_suspects"]) == crossings
+    incremental = (_signature(graph), _clock_summary(tmp_path))
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #435: ids of same-named declarations on one line come from the source -----
 
 

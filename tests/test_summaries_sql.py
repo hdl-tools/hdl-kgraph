@@ -834,6 +834,24 @@ _FIXTURE_SETS = [
         )
     ),
     [f"positional_ports/hier/{n}.sv" for n in ("cap", "top", "leaf", "leaf_top")],
+    # #508: blanks in a positional connection list.
+    *(
+        [f"blank_connections/{name}.sv"]
+        for name in (
+            "leading",
+            "middle",
+            "two",
+            "generate",
+            "array",
+            "conditional",
+            "skipped_comma",
+            "trailing",
+            "extra_comma",
+            "letters",
+            "named",
+        )
+    ),
+    ["blank_connections/vhdl/cap.vhd", "blank_connections/vhdl/top.sv"],
     # #493: a macro that only a skipped `ifdef branch defines, tested in the
     # same file (either side, a file guard, an expression, an `elsif chain, the
     # text of a macro), in a later file and from a header; the control.

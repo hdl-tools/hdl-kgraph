@@ -1038,3 +1038,24 @@ before. Such files are known by their stored warning (`both-branches text does
 not parse`), and `update` parses them again once. No other database does any
 work. No table, column, meta key or IR encoding changes; `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### Blank positional connections need no bump, but one rebuild (#508)
+
+#508 makes pass 1 record a blank in a positional connection list as a `CONNECTS`
+ref with an empty `expr_text`, which `.port()` has too, and count its
+`position`. No attr, table, column or IR encoding changes. An older IR blob has
+too low a position for what stands behind a blank, and nothing in it tells, so
+the crossing into the instance can be hidden. The guard is #487's meta key,
+`positional_bindings`, with a new value:
+
+| Value | Written by builds | A stored binding may be wrong when |
+|---|---|---|
+| absent | before #487 | as below, or as given for #487 |
+| `per-branch` | from #487 to #508 | a SystemVerilog/Verilog instance is connected by position, or has no connection in a file with a parse error (a list such as `(, x)` was lost as one) |
+| `with-blanks` | since #508 | |
+
+An `update` that finds another value, with or without a file change, and with or
+without defines, does a full rebuild once if the graph holds such an instance. A
+list without a blank is a false alarm that costs one rebuild. Other databases go
+on and get the new value with their next change. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
