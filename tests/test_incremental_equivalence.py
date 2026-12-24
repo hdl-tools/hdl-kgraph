@@ -7219,6 +7219,35 @@ def test_incremental_matches_full_top_level_names(tmp_path: Path, fixtures_dir: 
         assert waived == [net.replace(".sel", ".a_q") for net in tied]
 
 
+# -- #531: a clock name in braces --------------------------------------------
+
+
+def test_incremental_matches_full_braced_clock_name(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#531: update == build as the clock a ``set_clock_groups`` of another file
+    names is renamed, loses its braces and gets the name back."""
+    src = fixtures_dir / "sdc_braced_clock_name"
+    shutil.copy(src / "base.sv", tmp_path / "base.sv")
+    lines = (src / "groups.sdc").read_text().splitlines(keepends=True)
+    (tmp_path / "clocks.sdc").write_text("".join(lines[:3]))
+    (tmp_path / "groups.sdc").write_text(lines[3])
+    run_build(tmp_path)
+    for old, new, missed in (
+        ('"b\\[0\\]"', "{b[1]}", ["b[0]"]),
+        ("{b[1]}", "{b[0]}", []),
+        ("{b[0]}", "b", ["b[0]"]),
+        ("-name b ", "-name b\\[0\\] ", []),
+    ):
+        _replace(tmp_path, "clocks.sdc", old, new)
+        _update(tmp_path)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        payload = json.loads(incremental[1] or "{}")
+        assert [u["name"] for u in payload.get("unmatched_names", [])] == missed
+        (entry,) = [e for e in payload["cdc_suspects"] if e["signal_name"] == "a_q"]
+        assert entry.get("declared_async", False) is not bool(missed)
+
+
 # -- #518: a false path to a pin that a path only passes ---------------------
 
 

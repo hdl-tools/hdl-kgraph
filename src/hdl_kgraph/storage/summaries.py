@@ -1447,6 +1447,36 @@ def _sql_clock_rows(
     ]
 
 
+def _sql_clock_group_misses(
+    conn: sqlite3.Connection, inactive: clocks.SdcInactive
+) -> list[clocks.GroupMiss]:
+    """SQL twin of :func:`hdl_kgraph.graph.clocks.graph_clock_group_misses` (#531)."""
+    skip = inactive.nodes
+    groups = [
+        (str(tc_id), json.loads(attrs), str(file or ""), int(line))
+        for tc_id, attrs, file, line in conn.execute(
+            "SELECT id, attrs, file, line_start FROM nodes WHERE kind = ? "
+            "AND json_extract(attrs, '$.set_type') = 'clock_groups'",
+            (NodeKind.TIMING_CONSTRAINT.value,),
+        )
+        if tc_id not in skip
+    ]
+    if not groups:
+        return []
+    edges = [
+        (str(src), str(pattern or ""), str(name))
+        for src, pattern, dst, name in conn.execute(
+            "SELECT e.src, json_extract(e.attrs, '$.pattern'), e.dst, dn.name "
+            "FROM edges e JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? AND dn.kind = ? "
+            "AND json_extract(e.attrs, '$.role') = 'group'",
+            (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
+        )
+        if dst not in skip
+    ]
+    names = {name for _id, name, _a, _f, _l in _sql_clock_rows(conn, skip)}
+    return clocks.clock_group_misses(groups, names, edges, inactive)
+
+
 def _sql_generated_objects(
     conn: sqlite3.Connection,
     black_box: clocks.BlackBoxNets | None = None,
@@ -2345,6 +2375,7 @@ def _cdc_suspects(
         clocks.pin_direction_notes(  # #391
             constraints, safe.paths.hier_pins, index, names.name, raw, view, resets
         ),
+        _sql_clock_group_misses(conn, inactive),
     )
     clocks.note_array_steps(index.unmatched, lambda: _sql_instance_arrays(conn))  # #427
     clocks.note_low_objects(

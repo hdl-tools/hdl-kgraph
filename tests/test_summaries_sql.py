@@ -773,6 +773,11 @@ _FIXTURE_SETS = [
     ["sdc_top_level_names/no_top.sv", "sdc_top_level_names/pins.sdc"],
     ["sdc_top_level_names/no_top.sv", "sdc_top_level_names/every.sdc"],
     ["sdc_top_level_names/base.vhd", "sdc_top_level_names/pins.sdc"],
+    # #531: a clock name in braces, in quotes, with an index and escaped; a
+    # set_clock_groups object that names no clock, or is a glob.
+    ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],
+    ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/paths.sdc"],
+    ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/misses.sdc"],
     # #518: a -to input and a -from output pin that the path only passes, past
     # an inverter, a copy, beside flops of its own; into a reset; many nets.
     ["sdc_pin_feed_through/base.sv", "sdc_pin_feed_through/to.sdc"],

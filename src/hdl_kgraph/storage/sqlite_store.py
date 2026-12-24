@@ -1071,6 +1071,26 @@ class SqliteStore:
                 )
             ]
 
+    def load_units_with_clock_names(self) -> list[str]:
+        """The SDC and UPF files that create or name a clock, or a power domain
+        (#531)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.file FROM nodes n JOIN file_irs f ON f.path = n.file "
+                    "WHERE n.kind IN (?, ?) OR (n.kind = ? AND "
+                    "json_extract(n.attrs, '$.set_type') IN ('false_path', 'clock_groups')) "
+                    "ORDER BY n.file",
+                    (
+                        NodeKind.CLOCK.value,
+                        NodeKind.POWER_DOMAIN.value,
+                        NodeKind.TIMING_CONSTRAINT.value,
+                    ),
+                )
+            ]
+
     def load_units_overrating_undeclared_nets(self) -> list[str]:
         """The units with a dataflow edge to an undeclared net that is rated as
         one to a declared net (#496). A clock edge an SDC ``create_clock`` backs
@@ -1345,6 +1365,17 @@ class SqliteStore:
                     "OR json_extract(c.attrs, '$.' || role.value) LIKE '%:%') LIMIT 1",
                     (NodeKind.TIMING_CONSTRAINT.value,),
                 ).fetchone()
+            return row is not None
+
+    def has_clock_groups(self) -> bool:
+        """Whether the design has a ``set_clock_groups`` (#531)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind = ? "
+                "AND json_extract(attrs, '$.set_type') = 'clock_groups' LIMIT 1",
+                (NodeKind.TIMING_CONSTRAINT.value,),
+            ).fetchone()
             return row is not None
 
     def has_bare_net_objects(self) -> bool:

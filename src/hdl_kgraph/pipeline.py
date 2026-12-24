@@ -391,10 +391,13 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: past logic completed it (#523); before ``top-level-cells`` a ``get_cells``
 #: name without a path named the instances of every level, and no stored edge
 #: said ``-hierarchical`` (#521); before ``top-level-names`` a register, pin or
-#: net name without a path did so for the nets (#582).
+#: net name without a path did so for the nets (#582); before ``clock-names`` the
+#: name of a clock or a power domain kept its braces, quotes and backslashes, and a
+#: ``set_clock_groups`` object that names no clock had no note (#531).
 #: ``update`` rebuilds a database from before ``elements`` once, if a process reads
 #: a net of several bits, and parses the SDC files with
-#: ``-hierarchical`` again in one from before ``top-level-names``. For the others
+#: ``-hierarchical`` again in one from before ``top-level-names``, and those with such
+#: a name in one from before ``clock-names``. For the others
 #: the graph is right as it is, so it recomputes the summaries once, if the
 #: database holds what they read otherwise (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
@@ -410,6 +413,7 @@ CDC_READINGS = (
     "half-notes",
     "top-level-cells",
     "top-level-names",
+    "clock-names",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -449,12 +453,23 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "get_cells names without a path naming the top level only"
     if "top-level-names" in later and store.has_bare_net_objects():
         return "register, pin and net names without a path naming the top level only"
+    if "clock-names" in later and store.has_clock_groups():
+        return "the warning for a set_clock_groups object that names no clock"
     return ""
 
 
 #: ``-hierarchical``, ``-hier`` or a shorter form in the text of an SDC file:
 #: one without needs no new parse for #521 and #582.
 _MAYBE_HIERARCHICAL_RE = re.compile(rb"-h(?!old\b)")
+
+
+#: A clock or power domain named by a word that Tcl takes characters out of,
+#: braces, quotes or backslashes, at its creation or its use (#531). The words
+#: before the name may end in a continued line.
+_QUOTED_NAME_RE = re.compile(
+    rb"(?:-(?:name|group|master_clock|domain)|create_power_domain)[\s\\]+"
+    rb"(?:[{\"]|[^\s\\]+\\[^\r\n])|get_clocks[^\]\r\n]*[\"\\]"
+)
 
 
 def _text_of(path: Path) -> bytes:
@@ -2288,6 +2303,11 @@ def run_update(
         for path in store.load_units_with_sdc_objects():
             if _MAYBE_HIERARCHICAL_RE.search(_text_of(base / path)):
                 unknown.setdefault(path, "-hierarchical not recorded")
+    # And those from before #531 with a name that kept its braces.
+    if "clock-names" in _later_readings(meta.get(CDC_READING_META)):
+        for path in store.load_units_with_clock_names():
+            if _QUOTED_NAME_RE.search(_text_of(base / path)):
+                unknown.setdefault(path, "clock and power domain names not unquoted")
     if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started

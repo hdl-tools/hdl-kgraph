@@ -212,9 +212,11 @@ def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
             return []
         out: list[tuple[str, str]] = []
         for arg in args:
-            for pat in _unbrace(arg):
+            for pat in _clock_names(arg) if kind == "clocks" else _unbrace(arg):
                 out.append((kind, pat))
         return out
+    if default_kind == "clocks" and not ("[get_" in word and word.startswith("{")):
+        return [(default_kind, name) for name in _clock_names(word)]
     if word.startswith("{") and word.endswith("}"):
         if "[" not in word:
             return [(default_kind, name) for name in _unbrace(word)]
@@ -224,6 +226,8 @@ def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
         for element in _split_words(word[1:-1]):
             if _is_query(element):
                 pairs.extend(_object_patterns(element, default_kind))
+            elif default_kind == "clocks":
+                pairs.append((default_kind, _clock_name(element, escaped=True)))
             else:
                 pairs.extend((default_kind, name) for name in _unbrace(element))
         return pairs
@@ -413,6 +417,36 @@ def _unbrace(token: str) -> list[str]:
     if token.startswith("{") and token.endswith("}"):
         return token[1:-1].split()
     return [token] if token else []
+
+
+def _name_word(word: str) -> str:
+    """The name a Tcl word gives a clock or a power domain (#531): without its
+    one level of ``{}`` or ``""``, and without the backslashes Tcl takes out of a
+    word that has no braces (``b\\[0\\]``)."""
+    word = word.strip()
+    if word.startswith("{") and word.endswith("}"):
+        return word[1:-1]
+    return re.sub(r"\\(.)", r"\1", _strip_word(word))
+
+
+def _clock_name(word: str, *, escaped: bool = False) -> str:
+    """The clock name or pattern one element of a ``get_clocks`` or ``-group``
+    word stands for: as :func:`_name_word`, and the ``\\[`` and ``\\]`` that a
+    pattern in braces escapes too, *escaped* when the whole word was in braces."""
+    if escaped and not word.startswith(('"', "{")):
+        word = f"{{{word}}}"
+    return re.sub(r"\\([\[\]])", r"\1", _name_word(word))
+
+
+def _clock_names(word: str) -> list[str]:
+    """The clock names or patterns of a ``get_clocks`` argument or a ``-group``
+    word (#531), a Tcl list: ``clk``, ``"clk"``, ``{a {b[0]}}``, ``b\\[0\\]``."""
+    word = word.strip()
+    if word.startswith("{") and word.endswith("}"):
+        return [_clock_name(element, escaped=True) for element in _split_words(word[1:-1])]
+    if len(word) >= 2 and word[0] == word[-1] == '"':
+        return [_clock_name(element) for element in _split_words(_name_word(word))]
+    return [_clock_name(word)] if word else []
 
 
 def _options(words: list[str]) -> dict[str, str]:
@@ -1160,7 +1194,7 @@ class _SdcScript:
         if words[0] not in ("create_clock", "create_generated_clock"):
             return
         if "-name" in words[:-1]:
-            name = _strip_word(words[words.index("-name") + 1])
+            name = _name_word(words[words.index("-name") + 1])
             held = self.clocks.get(name, self.guard)
             if held == _NO_GUARD or self.guard == _NO_GUARD:
                 self.clocks[name] = _NO_GUARD
@@ -1939,7 +1973,7 @@ class SdcParser(_TclConstraintParser):
         """
         opts = _options(words)
         generated = command == "create_generated_clock"
-        name = opts.get("-name", "")
+        name = _name_word(opts.get("-name", ""))
         # The clock's own net is the trailing positional object query (the last
         # non-flag word that is an object query) — NOT ``-source`` (that names
         # the generated clock's master, recorded only in attrs) nor any other
@@ -1957,7 +1991,7 @@ class SdcParser(_TclConstraintParser):
         if not name:
             # An unnamed clock takes the name of its first source object.
             objs = _object_patterns(target, "ports")
-            name = objs[0][1] if objs else f"clk@{line}"
+            name = _clock_name(objs[0][1]) if objs else f"clk@{line}"
         attrs: dict[str, object] = {
             "period": opts.get("-period"),
             "generated": generated or None,
@@ -2172,7 +2206,8 @@ class UpfParser(_TclConstraintParser):
         used_ids: set[str] = set()
         for line, words in commands:
             if words[0] == "create_power_domain" and len(words) >= 2:
-                domains[words[1]] = self._power_domain(ir, relpath, file_id, used_ids, words, line)
+                name = _name_word(words[1])
+                domains[name] = self._power_domain(ir, relpath, file_id, used_ids, words, line)
         for _line, words in commands:
             if words[0] in _UPF_STRATEGY_COMMANDS:
                 self._strategy(domains, words)
@@ -2187,7 +2222,7 @@ class UpfParser(_TclConstraintParser):
         line: int,
     ) -> Node:
         """Emit a POWER_DOMAIN node and a CONSTRAINS ref per named element instance."""
-        name = words[1]
+        name = _name_word(words[1])
         opts = _options(words)
         elements = _unbrace(opts.get("-elements", ""))
         attrs: dict[str, object] = {
@@ -2207,7 +2242,7 @@ class UpfParser(_TclConstraintParser):
     def _strategy(self, domains: dict[str, Node], words: list[str]) -> None:
         """Fold an isolation/retention/level-shifter strategy into its ``-domain`` node."""
         opts = _options(words)
-        domain = domains.get(opts.get("-domain", ""))
+        domain = domains.get(_name_word(opts.get("-domain", "")))
         if domain is None:
             return  # a strategy naming an unknown domain is dropped, not invented
         strategy: dict[str, object] = {

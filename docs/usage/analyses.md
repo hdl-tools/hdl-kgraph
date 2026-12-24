@@ -78,6 +78,7 @@ matched, take their place in this order too (#322):
 | `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427), and `declared_in` with `below` or `top_units`, as there (#582) | `clock`, `file`, `line` |
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
 | `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`); optional `below`, last, when a `get_cells` name without a path or `-hierarchical` has instances below the top level only: at most three paths that name them, plus `below_count` past that, or `top_units` when `[build].top` names several units, one inside the other, that each hold one (#521); the same for a register, pin or net name without a path, after `declared_in`, the modules that have one (#582) | `file`, `line` |
+| `set_clock_groups` | A `-group` object that names no clock, so its command declares nothing for it (#531); `matches` (at most 3, plus `match_count` past that) when it is a pattern: a group is read by name only | `file`, `line` |
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
@@ -1982,6 +1983,18 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   guessed either. Before #264, a one-line body was skipped silently and
   the lines of a multi-line body were read as top-level commands, with
   their loop variable unset and both `if` branches at once.
+- <a id="sdc-clock-names"></a>**Clock names in braces, quotes and with an index (#531).**
+  `create_clock -name {clk_b}`, `"clk_b"`, `{b[0]}`, `"b\[0\]"` and `b\[0\]` name
+  the clocks `clk_b` and `b[0]`, as Tcl takes these characters out. So do the
+  names of `get_clocks`, `-group` and `-master_clock`, and of a UPF
+  `create_power_domain` / `-domain`. They were stored as written, and no command
+  could name such a clock: a `set_clock_groups` with it had no effect, silently,
+  and the crossings it declares asynchronous had no `declared_async`.
+  A `-group` object that names no clock is now a `set_clock_groups` entry of
+  `unmatched_names`, with the warning `SDC set_clock_groups object 'clk_x'
+  (c.sdc:3) names no clock; it declares nothing`. A pattern (`-group [get_clocks
+  {clk_*}]`) is not read in a group; the entry lists the clocks to write instead
+  (`matches`).
 - <a id="sdc-query-flags"></a>**Object query flags (#309).** The options of a `get_ports` /
   `get_pins` / `get_nets` / `get_cells` / `get_clocks` query are not
   object names. `-quiet`, `-verbose`, `-hierarchical` (`-hier`),

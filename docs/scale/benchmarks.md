@@ -3829,6 +3829,11 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **Clock names in braces and quotes (#531).** Base and fix give the same four
+  clock payloads, byte for byte: the SoC's SDC writes its clock names bare, and
+  every `set_clock_groups` object of it names a clock. Build time is the same
+  within the noise (CPU, 10.6 · 11.4 · 9.6 · 11.0 s after).
+
   **So is a register, pin or net name without a path (#582).** Base and fix
   give the same four clock payloads, byte for byte (no SDC and the sky130 SDC, no
   defines and `-D SYNTHESIS`): the objects of the SoC's SDC are `get_ports` ones,

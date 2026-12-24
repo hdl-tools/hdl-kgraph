@@ -23,6 +23,7 @@ from hdl_kgraph.graph.clocks import (
     FED_INOUT,
     FED_RESET,
     GENERATED_REASONS,
+    clock_group_miss,
     listed_nets,
     low_object_hint,
     pin_flop_option,
@@ -204,6 +205,7 @@ _OWN_NOTE_SOURCES = (
     "sdc_generated_clock",
     "sdc_port_direction",
     "sdc_pin_direction",
+    "set_clock_groups",
 )
 
 
@@ -423,6 +425,16 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if ports
         else ""
     )
+    grouped = [r for r in every if r["source"] == "set_clock_groups"]
+    group_note = (
+        "note: set_clock_groups declares nothing for: "
+        + ", ".join(
+            f"{r['name']} ({r.get('file')}:{r.get('line')}; {clock_group_miss(r)})" for r in grouped
+        )
+        + "."
+        if grouped
+        else ""
+    )
     port_note = "\n".join(
         n
         for n in (
@@ -438,6 +450,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             direction_note,
             applied_direction_note,
             pin_note,
+            group_note,
         )
         if n
     )

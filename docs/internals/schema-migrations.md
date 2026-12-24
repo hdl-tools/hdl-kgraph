@@ -1314,3 +1314,11 @@ older one parses the SDC files again, once, that have a clock, a
 than `-hold`. Otherwise it computes the summaries again if some object of these,
 other than a `get_ports` one, names a net without an instance chain.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+#531 stores a clock's and a power domain's name without the braces, quotes and
+backslashes of its Tcl word, and so the clock patterns of a constraint.
+`cdc_reading` gets the value `clock-names`: an `update` of a database with an older
+one parses the SDC and UPF files again, once, that write such a name so. Otherwise
+it computes the summaries again if the design has a `set_clock_groups`, whose
+objects that name no clock are entries of `unmatched_names` now. The nodes keep
+their shape; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

@@ -8065,6 +8065,7 @@ UNMATCHED_SOURCES = (
     "sdc_clock",
     "sdc_port",
     "set_false_path",
+    "set_clock_groups",
     "sdc_guard",
     "sdc_port_waiver",
     "sdc_half_false_path",
@@ -8074,6 +8075,55 @@ UNMATCHED_SOURCES = (
     "sdc_port_direction",
     "sdc_pin_direction",
 )
+
+#: One ``-group`` object of a ``set_clock_groups`` that declares nothing (#531):
+#: ``(pattern, file, line, clocks)``, *clocks* those a pattern matches.
+GroupMiss = tuple[str, str, int, tuple[str, ...]]
+
+
+def clock_group_misses(
+    groups: Iterable[tuple[str, Mapping[str, Any], str, int]],
+    names: Container[str],
+    edges: Iterable[tuple[str, str, str]],
+    inactive: SdcInactive,
+) -> list[GroupMiss]:
+    """The ``-group`` objects of the ``set_clock_groups`` in *groups* (``(id,
+    attrs, file, line)``) that name none of the clocks *names* (#531): the group
+    is read by name, so a typing error declared nothing without a word, and so
+    does a glob. *edges* are the ``(id, pattern, clock name)`` pass 2 bound: what
+    the glob matches. Shared by both builders."""
+    bound: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for tc_id, pattern, clock in edges:
+        bound[(tc_id, pattern)].add(clock)
+    out: set[GroupMiss] = set()
+    for tc_id, attrs, file, line in groups:
+        if not (attrs.get("asynchronous") or attrs.get("exclusive")):
+            continue  # it declares nothing, whatever it names
+        for name in {
+            str(n) for group in active_groups(tc_id, attrs, inactive) or () for n in group
+        }:
+            if name not in names:
+                out.add((name, file, line, tuple(sorted(bound.get((tc_id, name), ())))))
+    return sorted(out)
+
+
+def graph_clock_group_misses(g: nx.MultiDiGraph, inactive: SdcInactive) -> list[GroupMiss]:
+    """:func:`clock_group_misses` over a materialised graph."""
+    return clock_group_misses(
+        [
+            (n, d["attrs"], str(d.get("file") or ""), int(d["line_span"][0]))
+            for n, d in g.nodes(data=True)
+            if d["kind"] is NodeKind.TIMING_CONSTRAINT
+            and d["attrs"].get("set_type") == "clock_groups"
+        ],
+        {str(d["name"]) for _n, d in g.nodes(data=True) if d["kind"] is NodeKind.CLOCK},
+        [
+            (src, str(d["attrs"].get("pattern") or ""), str(g.nodes[dst]["name"]))
+            for src, dst, d in _edges(g, EdgeKind.CONSTRAINS)
+            if d["attrs"].get("role") == "group" and g.nodes[dst]["kind"] is NodeKind.CLOCK
+        ],
+        inactive,
+    )
 
 
 def false_path_notes(constraints: Iterable[ConstraintRow]) -> dict[str, tuple[str, str, int]]:
@@ -8253,6 +8303,7 @@ def unmatched_names(
     port_directions_applied: Iterable[tuple[str, str, int, str, list[str]]] = (),
     flat_ambiguous: Mapping[tuple[str, str, int], FlatReadings] | None = None,
     pin_directions: Iterable[PinNote] = (),
+    group_misses: Iterable[GroupMiss] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -8430,6 +8481,12 @@ def unmatched_names(
             )
         else:
             add("sdc_pin_direction", name, file=file, line=line, role=role, direction=direction)
+    for name, file, line, matched_clocks in group_misses:  # #531
+        row = add("set_clock_groups", name, file=file, line=line)
+        if matched_clocks:
+            row["matches"] = list(matched_clocks[:MAX_DECLARED_IN])
+            if len(matched_clocks) > MAX_DECLARED_IN:
+                row["match_count"] = len(matched_clocks)
     return [rows[k] for k in sorted(rows)]
 
 
@@ -8768,6 +8825,17 @@ def _port_owners(row: Mapping[str, Any]) -> str:
     return ("a port of " if count == 1 else "ports of ") + ", ".join(units) + more
 
 
+def clock_group_miss(row: Mapping[str, Any]) -> str:
+    """Why a ``set_clock_groups`` entry of ``unmatched_names`` declares nothing
+    (#531)."""
+    found = list(row.get("matches") or ())
+    if not found:
+        return "names no clock"
+    more = int(row.get("match_count", len(found))) - len(found)
+    named = " ".join(found) + (f" and {more} more" if more > 0 else "")
+    return f"is a pattern, which is not read in a group: name the clocks it matches ({named})"
+
+
 def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
     """One line per listed ``unmatched_names`` entry of a clock payload
     (#254), and one for those beyond the cap: the build warning text. ``[]``
@@ -8917,6 +8985,11 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
                 f"SDC set_false_path -{role} object {name!r} ({where}) matches an {direction} "
                 f"pin of a hierarchical instance, which is no path {end}: it is read as a "
                 f"point on the path, waiving only the crossings on its net that pass it{hint}"
+            )
+        elif source == "set_clock_groups":
+            lines.append(
+                f"SDC set_clock_groups object {name!r} ({row.get('file')}:{row.get('line')}) "
+                f"{clock_group_miss(row)}; it declares nothing"
             )
         elif source == "set_false_path":
             where = f"{row.get('file')}:{row.get('line')}"
@@ -11258,6 +11331,7 @@ def cdc_report(
         pin_direction_notes(
             constraints, safe.paths.hier_pins, index, name_of, crossings, view, resets
         ),
+        graph_clock_group_misses(sdc, inactive),
     )
     note_array_steps(index.unmatched, lambda: graph_instance_arrays(g))  # #427
     note_low_objects(index.unmatched, inactive, sdc_place, lambda: graph_instance_arrays(g))

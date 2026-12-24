@@ -192,6 +192,9 @@ level (#521), if some `set_false_path` names anything but clocks. So it does for
 one from before a register, pin or net name without a path was (#582), if an SDC
 object other than a `get_ports` one names a net without an instance path. For
 these two it also parses the SDC files with `-hierarchical` again.
+So it does for one from before a `set_clock_groups` object that names no clock was
+said (#531), if there is a `set_clock_groups`. It parses the SDC and UPF files with
+a clock or power domain name in braces, quotes or backslashes again.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

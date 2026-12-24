@@ -164,6 +164,20 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A clock named in braces or quotes can be named by other commands (#531).**
+  `create_clock -name {clk_b}` was stored with its braces, `"clk_b"` with its
+  quotes and `b\[0\]` with its backslashes, so no `get_clocks` found it.
+  `set_clock_groups -asynchronous -group a -group clk_b` had no effect, without
+  a word, and `set_false_path` said that it names no clock. The name is now the
+  one Tcl gives it, for `create_clock`, `create_generated_clock`,
+  `-master_clock`, `get_clocks "clk_b"`, `-group` lists (`{a {b[0]}}`) and UPF
+  power domains. Crossings that the SDC declares safe or asynchronous are now
+  treated so. A `-group` object that names no clock, or is a pattern (`{clk_*}`,
+  which a group does not read), is a new `set_clock_groups` entry of
+  `unmatched_names`, with a warning and a `query cdc` note. An `update` of
+  an older database parses the files with such a name again, once. No schema or
+  IR version change.
+
 - **A half false path through a net is judged by the crossings past logic
   (#523).** With `assign m = ~a_q; ... q <= m;`, `set_false_path -setup
   -through [get_nets a_q]` and `-hold -from [get_clocks a] -to [get_cells
