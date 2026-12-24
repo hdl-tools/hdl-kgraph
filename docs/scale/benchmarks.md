@@ -4098,6 +4098,9 @@ Per task, median of 4 repetitions:
   instead of 6.7 s. One cell used 2000 times takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s
   instead of 0.6 s.
 
+  **A module on a clock and on data (#658).** Base 4b37429 (with #656 and #476): the clock
+  summary is byte-identical in the four runs, and takes the same CPU time within the noise.
+
   **Generate blocks, bits, `` `ifdef `` declarations and package tasks together (#476).** Base
   d80e832 (with #575, #576 and #632): the same 14 false crossings of `tb_mbist_tap.sv` are gone in
   each of the four runs as in the entry for references below (1256 to 1242, 802 to 788, 500 to 486

@@ -1494,6 +1494,13 @@ attr, table or metadata key changes. `clock_domains` can list more modules in
 entry stands for several uses of such a module. No node, edge, attr, table or metadata key
 changes. `update` rebuilds a database another version of the tool wrote (#526).
 
+### A module on a clock and on data needs no bump (#658)
+
+#658 changes which modules the clock and reset-domain views analyse per instance, as #651 does.
+`clock_domains` can list more modules in `instance_contexts` and `alias_collapses`. No node,
+edge, attr, table or metadata key changes. `update` rebuilds a database another version of the
+tool wrote (#526).
+
 ### SDC names with a generate block need no bump (#476)
 
 An SDC object that names a net or register with its generate block now has a CONSTRAINS

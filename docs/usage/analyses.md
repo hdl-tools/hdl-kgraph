@@ -3029,6 +3029,12 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     real top drives them from two clocks, would otherwise chain the top's two
     clocks into one domain. That case is expanded per instance like any other
     collapse.
+  - <a id="cdc-shared-clock-buffer"></a>**A module on a clock in one instance and on data in
+    another (#658)** is a collapse, too, where the one on data has no plain net on its
+    ports: `bf u1(.i(clk), .o(k)); bf u2(.i(a_q & e), .o(v[0]));`. It is expanded per
+    instance, so the crossing in `v[0]` is listed. If `k` clocks nothing itself, but only
+    goes into a clock gate or mux, the module stays one for both, and `clock_capped_count`
+    tells of the crossing (above).
   - What the expansion cannot resolve stays **`cdc_analysis: "degraded"`**:
     the domain is marked `collapsed` and the port and nets are listed in
     `alias_collapses`, and **`cdc_suspect_count` is then a lower bound, not a
