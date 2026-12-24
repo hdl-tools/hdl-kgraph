@@ -3997,9 +3997,10 @@ Per task, median of 4 repetitions:
 
   **A clock or reset that depends on an `` `ifdef `` (#639).** Base 9848e98 (with
   #629), the four runs of #520: no instance of the SoC has such a connection, and
-  every node, edge, crossing and summary is the same. The clock summary takes 3.9 s
-  as before. Each other compile costs about one more summary. With branches put
-  around the clock connection of instances in `soc_top`, runs without defines:
+  every node, edge, crossing and summary is the same, also on top of #641 (1a30b65). The
+  clock summary takes 3.9 s as before. Each other compile costs about one more summary.
+  With branches put around the clock connection of instances in `soc_top`, runs without
+  defines:
 
   | Instances with a branch of their own | Other compiles | Clock summary | `build` |
   | --- | --- | --- | --- |
