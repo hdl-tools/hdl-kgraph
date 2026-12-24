@@ -189,8 +189,8 @@ full rebuild: the database cannot be read here: unable to open database file (it
 
 Every command that only reads (`query`, `lint`, `status`, ...) and the MCP tools end
 with the same text as an error, and name the two ways out: `hdl-kgraph build` there,
-or a copy in a local directory. A database that is only locked by another program is
-not rebuilt.
+or a copy in a local directory. A database that is only locked by another program, or
+that is damaged, is not rebuilt.
 
 Versions up to 2.6.0 stored that part as the whole database, without a
 warning. The next `update` that finds a change repairs such a database, and

@@ -832,7 +832,12 @@ class SqliteStore:
             # shared memory ('unable to open database file', #525).
             message = str(exc).lower()
             if "no such table" not in message and "not a database" not in message:
-                if "locked" not in message and _marked_wal(self.db_path):
+                # A damaged file is no OperationalError: a copy would not help it.
+                if (
+                    isinstance(exc, sqlite3.OperationalError)
+                    and "locked" not in message
+                    and _marked_wal(self.db_path)
+                ):
                     raise DatabaseUnreadableError(
                         self.db_path,
                         f"the database cannot be read here: {exc} (it is in SQLite's WAL "

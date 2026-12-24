@@ -186,3 +186,19 @@ def test_a_file_that_is_no_database(moved: Path) -> None:
     assert not isinstance(error.value, DatabaseUnreadableError)
     reason = run_update(moved).full_rebuild_reason
     assert reason == f"{db} is not an hdl-kgraph database"
+
+
+@pytest.mark.parametrize("damage", ["overwritten", "cut"])
+def test_a_damaged_database_is_no_reason_to_rebuild(built: Path, damage: str) -> None:
+    """Its cause is another one, and a copy of it is damaged too."""
+    db = default_db_path(built)
+    data = db.read_bytes()
+    db.write_bytes(data[:6000] if damage == "cut" else data[:4096] + b"\xff" * 8192 + data[12288:])
+    damaged = db.read_bytes()
+    with pytest.raises(sqlite3.DatabaseError, match="malformed"):
+        run_update(built)
+    assert db.read_bytes() == damaged
+    result = CliRunner().invoke(main, ["query", "cdc", "--db", str(db)])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, sqlite3.DatabaseError)
+    assert "cannot be read here" not in result.output

@@ -138,7 +138,8 @@ the major version, and schema changes ship with a migration.
   `update` stopped with `OperationalError: unable to open database file` and `query`
   with a Python traceback. `update` now does a full rebuild and says `the database
   cannot be read here: ...`; the commands and MCP tools that only read say the same
-  and name `hdl-kgraph build`. A locked database is still an error, not a rebuild.
+  and name `hdl-kgraph build`. A locked or damaged database is still an
+  error, not a rebuild.
 
 - **`update` follows a parameter override into an instance array (#540); `query cdc`
   names the net `build` names.** With `leaf #(.W(K)) u [3:0] (.d(a_q));` in `mid`,
