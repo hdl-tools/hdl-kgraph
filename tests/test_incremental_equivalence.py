@@ -7048,6 +7048,43 @@ def test_incremental_matches_full_waived_launchers(tmp_path: Path, fixtures_dir:
         assert [e["waived_launchers"] for e in listed] == ([[waived]] if waived else [])
 
 
+# -- #516: instances a shared module merges --------------------------------
+
+
+def _edit_one_instance(p: Path) -> None:
+    _replace(p, "base.sv", "  dst v (.cb(cb), .d(y), .q(q2));\n", "")
+
+
+def _edit_second_instance(p: Path) -> None:
+    _replace(p, "base.sv", ".q(q1));\n", ".q(q1));\n  dst v (.cb(cb), .d(y), .q(q2));\n")
+
+
+def _edit_name_the_other(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_nets x]", "[get_nets y]")
+
+
+def test_incremental_matches_full_merged_instances(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#516: update == build as the second instance goes and comes back, and as
+    the SDC names the other one's net."""
+    src = fixtures_dir / "sdc_merged_instances"
+    shutil.copy(src / "base.sv", tmp_path / "base.sv")
+    shutil.copy(src / "net.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, listed in (
+        (_edit_one_instance, []),
+        (_edit_second_instance, ["y"]),
+        (_edit_name_the_other, ["x"]),
+        (_edit_unrelated, ["x"]),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        assert [e["signal_name"] for e in payload["cdc_suspects"]] == listed
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (

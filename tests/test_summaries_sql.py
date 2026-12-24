@@ -733,6 +733,15 @@ _FIXTURE_SETS = [
     ["sdc_waive_launchers/reset.sv", "sdc_waive_launchers/reset.sdc"],
     ["sdc_waive_launchers/depths.sv", "sdc_waive_launchers/depths.sdc"],
     ["sdc_waive_launchers/many.sv", "sdc_waive_launchers/many.sdc"],
+    # #516: two instances analysed once, one named by a false path: by net, by
+    # instance, by pin, by register, on a reset, by a black-box pin, in two tops.
+    ["sdc_merged_instances/base.sv", "sdc_merged_instances/net.sdc"],
+    ["sdc_merged_instances/base.sv", "sdc_merged_instances/cell.sdc"],
+    ["sdc_merged_instances/base.sv", "sdc_merged_instances/pin.sdc"],
+    ["sdc_merged_instances/regs.sv", "sdc_merged_instances/reg.sdc"],
+    ["sdc_merged_instances/reset.sv", "sdc_merged_instances/reg.sdc"],
+    ["sdc_merged_instances/black_box.sv", "sdc_merged_instances/box.sdc"],
+    ["sdc_merged_instances/tops.sv", "sdc_merged_instances/reg.sdc"],
     # #422: one-line conditionals: three alternatives of an instance on the
     # module header line (both-branches mode), with and without a false path.
     ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],
