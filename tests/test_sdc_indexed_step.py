@@ -155,7 +155,7 @@ def test_a_config_tie_on_no_element_ties_nothing(tmp_path: Path, fixtures_dir: P
     payload, _w, _g = _built(tmp_path, fixtures_dir, "base.sv", "", static=["u1[0]/sel"])
     assert "static_nets" not in payload
     payload, _w, _g = _built(tmp_path, fixtures_dir, "base.sv", "", static=["u10/sel"])
-    assert payload["static_nets"] == ["leaf.sel"]
+    assert payload["static_nets"] == ["top.u10.sel"]
 
 
 @_BOTH

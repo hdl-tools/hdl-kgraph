@@ -371,6 +371,8 @@ class NetFacts:
     conditional: bool = False  # as :attr:`ProcFacts.conditional`
     #: A port (it has a direction): a net the design may read from outside.
     port: bool = False
+    #: An output port: nothing outside its unit drives it.
+    output: bool = False
     unpacked_dims: str = ""
     #: The numbers of the generate blocks it is declared in (#476).
     blocks: tuple[int, ...] = ()
@@ -432,6 +434,7 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
         attr_hints=hints,
         conditional=bool(attrs.get("conditional")),
         port=attrs.get("direction") is not None,
+        output=str(attrs.get("direction")).lower() in ("output", "out", "buffer"),
         unpacked_dims=str(attrs.get("unpacked_dims") or ""),
         blocks=tuple(attrs.get("blocks") or ()),
     )

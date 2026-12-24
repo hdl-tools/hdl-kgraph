@@ -8,19 +8,21 @@ logic does not: a net that an ``&`` makes 0 is no tie.
 
 Only a net of one bit is followed, from a net of one bit. The analysis has one
 node for all bits of a net, and one tied bit of a vector says nothing of a copy of
-it. A net with any other driver keeps no value, nor does one whose name the
-process may mean two nets by.
+it. A net with any other driver has no value, nor does one whose name the
+process may mean two nets by, nor one that an input port merges with the net of
+another instance (:class:`~hdl_kgraph.graph.clocks.JoiningFormals`).
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from hdl_kgraph.graph.clocks import AliasView
     from hdl_kgraph.graph.synchronizers import Facts
+    from hdl_kgraph.graph.ties import TiedNets
 
 #: Process -> ``(net root, confidence, net)`` of what it reads or drives.
 Edges = Mapping[str, list[tuple[str, float, str]]]
@@ -30,41 +32,46 @@ _FLIPPED = {"0": "1", "1": "0"}
 
 def carry_ties(
     view: AliasView,
-    ties: Mapping[str, str],
-    values: Mapping[str, str],
+    tied: TiedNets,
+    nets: Iterable[str],
     reads: Edges,
     drives: Edges,
     readers: Mapping[str, Iterable[str]],
     drivers: Mapping[str, Iterable[str]],
     facts: Facts,
 ) -> tuple[dict[str, str], list[str]]:
-    """*values* (alias root -> tied value, of the tied nets *ties*) with those of the
-    nets behind plain copies and inversions, and those nets: real ids, or the copied
-    ids of a net that has a value in some instances only. A net that has a
-    value already keeps it. Shared by the CDC bridge and the RDC walk, and by
+    """The values of *tied* (alias root -> tied value; *nets* are the tied nets) with
+    those of the nets behind plain copies and inversions, and those nets: real ids,
+    or the copied ids of a net that has a value in some instances only. A net that
+    has a value already keeps it. Shared by the CDC bridge and the RDC walk, and by
     both builders."""
     from hdl_kgraph.graph.clocks import base_id
 
-    out = dict(values)
-    vector = {
-        root for net in ties if not _one_bit(facts, base_id(net)) for root in view.roots_of(net)
-    }
-    fresh = sorted(root for root, value in values.items() if value and root not in vector)
+    out = dict(tied.roots)
+    if facts is None or not any((*out.values(), *tied.reads.values())):
+        return out, []
+    vector = {r for net in nets if not _one_bit(facts, base_id(net)) for r in view.roots_of(net)}
+    pins = {view.find(net) for net, value in tied.reads.items() if value}
+    fresh = sorted({root for root, value in out.items() if value} | pins)
     prefetch = getattr(facts, "prefetch", None)  # the SQL facts batch their reads
     found: set[str] = set()
 
-    def moved(proc: str) -> dict[str, tuple[str, bool]]:
-        """Net of one bit that *proc* only moves another one to -> the root of
-        that one, and whether inverted."""
+    def moved(proc: str) -> dict[str, str | None]:
+        """Net of one bit that *proc* only moves another one to -> its value, ``""``
+        if unknown; None if the two are one net."""
         held = facts.proc(base_id(proc))
         if held is None or not held.moves:
             return {}
         sources, targets = _by_name(facts, reads, proc), _by_name(facts, drives, proc)
-        each: dict[str, tuple[str, bool]] = {}
+        each: dict[str, str | None] = {}
         for lhs, rhs, inverted in held.moves:
             source, target = sources.get(rhs, []), targets.get(lhs, [])
-            if len(source) == len(target) == 1 and source[0][1] and target[0][1]:
-                each[target[0][0]] = (source[0][2], inverted)
+            if len(source) == len(target) == 1 and source[0].bit and target[0].bit:
+                net, root = source[0].net, source[0].root
+                value = "" if root in vector else tied.reads.get(net) or out.get(root, "")
+                each[target[0].net] = _FLIPPED.get(value, "") if inverted else value
+                if root == target[0].root and not inverted:
+                    each[target[0].net] = None
         return each
 
     while fresh:
@@ -86,22 +93,19 @@ def carry_ties(
                 }
             )
         for root in near:
-            nets: set[str] = set()
+            here: set[str] = set()
             driven: set[str] = set()  # the values of its drivers, "" for no copy of a tie
             for proc in drivers.get(root, ()):
                 each = moved(proc)
                 for target, _conf, net in drives.get(proc, ()):
                     if target != root:
                         continue
-                    nets.add(net)
-                    source, inverted = each.get(net, ("", False))
-                    if source == root and not inverted:
-                        continue  # a rename: the two nets are one
-                    value = "" if source in vector else out.get(source, "")
-                    driven.add(_FLIPPED.get(value, "") if inverted else value)
-            if len(driven) == 1 and (value := driven.pop()):
+                    here.add(net)
+                    if (value := each.get(net, "")) is not None:
+                        driven.add(value)
+            if len(driven) == 1 and (value := driven.pop()) and not _joined(view, facts, root):
                 out[root] = value
-                found.update(nets)
+                found.update(here)
                 fresh.append(root)
     return out, _named(view, found)
 
@@ -111,15 +115,30 @@ def _one_bit(facts: Facts, net: str) -> bool:
     return held is not None and not held.wide
 
 
-def _by_name(facts: Facts, edges: Edges, proc: str) -> dict[str, list[tuple[str, bool, str]]]:
-    """Name -> the ``(net id, whether of one bit, root)`` that *proc* means by it."""
+def _joined(view: AliasView, facts: Facts, root: str) -> bool:
+    """Whether an input port makes the net *root* one with a net of another instance.
+    An output port does not: what drives it, drives them all."""
     from hdl_kgraph.graph.clocks import base_id
 
-    out: dict[str, list[tuple[str, bool, str]]] = defaultdict(list)
+    held = [facts.net(base_id(formal)) for formal in view.joining(root)]
+    return any(net is None or not net.output for net in held)
+
+
+class _Net(NamedTuple):
+    net: str
+    bit: bool  # of one bit
+    root: str
+
+
+def _by_name(facts: Facts, edges: Edges, proc: str) -> dict[str, list[_Net]]:
+    """Name -> the nets that *proc* means by it."""
+    from hdl_kgraph.graph.clocks import base_id
+
+    out: dict[str, list[_Net]] = defaultdict(list)
     for root, _conf, net in edges.get(proc, ()):
         held = facts.net(base_id(net))
         if held is not None:
-            out[held.name].append((net, not held.wide, root))
+            out[held.name].append(_Net(net, not held.wide, root))
     return out
 
 

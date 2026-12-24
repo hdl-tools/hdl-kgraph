@@ -446,6 +446,24 @@ the major version, and schema changes ship with a migration.
   of that analysis (4096 instance paths) the net counts as data: the crossing is listed, with
   rows that may not be real. More crossings can be listed. No schema or IR version change.
 
+- **A `set_case_analysis` or `[cdc] static` tie holds for the instances on the tied net only (#657).**
+  With `bf u1(.i(a)); bf u2(.i(b));`, a tie on `a` hid the crossing of `b` through `u2`, too, and a
+  tie on the select of one multiplexer picked the operand of every other one. Only
+  `static_suppressed_count` told of it. The module is now analysed per instance. A tie on an input pin
+  (`[get_pins v/en]`) no longer ties the net in front of the pin, so another instance on that net
+  keeps its crossings, in the reset-domain report, too. `[cdc] static = ["u1/i"]` now names one
+  instance, as `[get_nets u1/i]` does. Where the instances cannot be told apart (more than 4096
+  paths), the tie does not hold and a warning says so. More crossings can be listed. No schema or
+  IR version change.
+
+- **A module on a clock in one instance and on data in another hides no crossing (#658).** With
+  `bf u1(.i(clk), .o(k)); bf u2(.i(a_q & e), .o(v[0]));`, where the instance on data has an
+  expression or a part of a net on each port, its ports counted as clock nets, and a crossing
+  from `a_q` through `v[0]` was missing, without a warning; so was one into a reset domain. Such
+  a module is now analysed per instance, as one with plain nets there is. Past the limit of that
+  analysis (4096 instance paths) `cdc_analysis` says `degraded`. More crossings can be listed. No
+  schema or IR version change.
+
 - **A synchronizer cell used rightly in one place no longer hides a wrong use in another
   (#656).** `sync2 u1(.d(a_q)); sync2 u2(.d(b_q & e));` was one `n_flop` entry, for either use.
   Each use is now judged by what drives the cell and what follows it: `u2` is

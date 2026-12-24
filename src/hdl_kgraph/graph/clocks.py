@@ -124,6 +124,8 @@ Everything here is name-level and evidence-scored — no elaboration:
   data would fall under the limit for reset nets and its crossings be hidden.
   Where the expansion cannot separate the two, the net counts as data
   (:attr:`AliasView.reset_data`).
+  So is one with a clock port that carries data in another instance over a part
+  of a net or an expression only (#658, :func:`clock_data_collapses`).
 * **Reset tree.** RESETS edges grouped by alias-root: which nets reset which
   processes, async (1.0, from edge sensitivity) vs name-heuristic (0.4).
   Since #201 the reset aliasing is resolved exactly like the clock aliasing,
@@ -206,6 +208,7 @@ from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, Language, NodeKind
 if TYPE_CHECKING:
     from hdl_kgraph.graph.cell_paths import CellPaths
     from hdl_kgraph.graph.synchronizers import Facts, ProcFacts, Synchronizer, Unsynchronized
+    from hdl_kgraph.graph.ties import Naming
 
 #: ``attrs["evidence"]`` stamped on a CLOCKED_BY edge an SDC ``create_clock`` upgraded.
 SDC_CLOCK_EVIDENCE = "sdc_create_clock"
@@ -1630,10 +1633,9 @@ class AliasView:
     #: The formal ports that have several `` `ifdef `` branches at once in this
     #: analysis (:attr:`Compile.joined`, #640), per instance copy.
     choices: frozenset[str] = frozenset()
-    #: Alias-roots -> those of their formal ports that the instances of a module
-    #: connect to different nets, or some of them to none (:func:`joining_formals`,
-    #: #428), per instance copy.
-    joining: Callable[[set[str]], frozenset[str]] = lambda _roots: frozenset()
+    #: Alias-root -> the formal ports on it that the instances of a module connect
+    #: to different nets, or some of them to none (:class:`JoiningFormals`, #428).
+    joining: Callable[[str], list[str]] = lambda _root: []
     #: Whether the compile analysed has a connection, ``(instance, port, net,
     #: expression)`` (:meth:`Compile.has`, #639).
     has: Callable[[str, str, str, str], bool] = lambda *_connection: True
@@ -1728,23 +1730,25 @@ class AliasView:
         the module from a deeper parent than the other) stands for the
         copies whose instance path ends like its own, and for every copy
         when none does."""
+        return {self.uf.find(copy) for copy in self.standing(node_id)}
+
+    def standing(self, node_id: str) -> list[str]:
+        """The ids of this view that *node_id* stands for (:meth:`roots_of`)."""
         path = ctx_path(node_id)
         ctx = self.contexts
         if path is not None:
             base = base_id(node_id)
             module = ctx.owner.get(base) if ctx is not None else None
             if ctx is not None and module is not None and path in ctx.paths.get(module, ()):
-                return {self.uf.find(node_id)}
+                return [node_id]
             copies = ctx.copies(base) if ctx is not None else [base]
             ends = [
                 c
                 for c in copies
                 if (cp := ctx_path(c)) is not None and cp[len(cp) - len(path) :] == path
             ]
-            return {self.uf.find(c) for c in ends or copies}
-        if ctx is None:
-            return {self.uf.find(node_id)}
-        return {self.uf.find(c) for c in ctx.copies(node_id)}
+            return ends or copies
+        return [node_id] if ctx is None else ctx.copies(node_id)
 
     def copy_instances(self, node_id: str) -> list[tuple[str, str]]:
         """``(alias-root, instance)`` of every copy of a real node: the last
@@ -2024,32 +2028,42 @@ def still_merged(
     return frozenset(s.formal_id for found in sites.values() for s in found) & wanted
 
 
-def joining_formals(
-    bindings: list[Binding],
-    links: Iterable[SelectBinding],
-    hierarchy: Callable[[], Hierarchy],
-    uf: _UnionFind,
-    ctx: InstanceContexts | None,
-    roots: set[str],
-) -> frozenset[str]:
-    """The formal ports on the nets *roots* that have several actuals in the
+class JoiningFormals:
+    """Alias-root -> the formal ports on it that have several actuals in the
     analysis: what is known of one actual, an input port may not hand on to the
     others (#428). A part of a net, an expression (*links*) and an instance that
     leaves the port open count as an actual of their own."""
 
-    def copies(found: Iterable[Binding]) -> list[tuple[str, str]]:
-        found = list(found) if ctx is None else ctx.bindings(found)
-        return [(formal, actual) for _inst, formal, actual, _conf in found]
+    def __init__(
+        self,
+        bindings: list[Binding],
+        links: Iterable[SelectBinding],
+        hierarchy: Callable[[], Hierarchy],
+        uf: _UnionFind,
+        contexts: InstanceContexts | None,
+    ) -> None:
+        self._uf, self._contexts = uf, contexts
+        self._every = lambda: with_links(bindings, links)
+        self._hierarchy = hierarchy
+        self._actuals: dict[str, dict[str, set[str]]] | None = None  # by root, formal
+        self._unbound: Callable[[list[str]], list[Binding]] = lambda _formals: []
 
-    every = with_links(bindings, links)
-    real = {ctx_node(formal) for formal, _actual in copies(every) if uf.find(formal) in roots}
-    if not real:
-        return frozenset()
-    opened = unbound_formals(every, hierarchy)(sorted(real))
-    actuals: dict[str, set[str]] = defaultdict(set)
-    for formal, actual in copies(b for b in (*every, *opened) if b[1] in real):
-        actuals[formal].add(actual)
-    return frozenset(f for f, nets in actuals.items() if len(nets) > 1 and uf.find(f) in roots)
+    def __call__(self, root: str) -> list[str]:
+        if self._actuals is None:
+            every = self._every()
+            self._unbound = unbound_formals(every, self._hierarchy)
+            self._actuals = defaultdict(lambda: defaultdict(set))
+            self._add(every)
+        here = self._actuals.get(root, {})
+        if single := sorted({own_id(f) for f, nets in here.items() if len(nets) == 1}):
+            self._add(self._unbound(single))
+        return sorted(formal for formal, nets in here.items() if len(nets) > 1)
+
+    def _add(self, bindings: Iterable[Binding]) -> None:
+        assert self._actuals is not None
+        ctx = self._contexts
+        for _inst, formal, actual, _conf in bindings if ctx is None else ctx.bindings(bindings):
+            self._actuals[self._uf.find(formal)][formal].add(actual)
 
 
 def reset_data_formals(
@@ -2114,6 +2128,71 @@ def reset_data_formals(
     data = spread(data, lambda n: inward(n) - always)
     mixed = maybe & data
     return sorted(f for f in actuals if len(actuals[f]) > 1 and one.find(f) in mixed), opened
+
+
+@dataclass
+class ClockDataSites:
+    """The formal ports that are a clock net in one instance of their module and in
+    another carry data over a part of a net or an expression (#658), as collapse
+    sites by alias-root, and the *bindings* with those connections."""
+
+    bindings: list[Binding]
+    sites: dict[str, list[AliasCollapse]] = field(default_factory=dict)
+
+    def left(
+        self,
+        ctx: InstanceContexts,
+        copies: Iterable[tuple[str, str]],
+        clocks: Iterable[str],
+        uf: _UnionFind,
+        kept: Container[str],
+    ) -> dict[str, list[AliasCollapse]]:
+        """Those of :attr:`sites`, of the ports *kept*, that *ctx* does not tell
+        apart (:data:`MAX_CONTEXTS`); *copies* and *clocks* are in its ids."""
+        ours = {s.formal_id: s for sites in self.sites.values() for s in sites}
+        ours = {formal: site for formal, site in ours.items() if formal in kept}
+        if not ours:
+            return {}
+        out: dict[str, dict[str, AliasCollapse]] = defaultdict(dict)
+        for formal in reset_data_formals(ctx.bindings(self.bindings), copies, clocks)[0]:
+            if (site := ours.get(own_id(formal))) is not None:
+                out[uf.find(formal)][site.formal_id] = site
+        return {root: [sites[f] for f in sorted(sites)] for root, sites in out.items()}
+
+
+def clock_data_collapses(
+    bindings: list[Binding],
+    links: Sequence[SelectBinding],
+    copies: Iterable[tuple[str, str]],
+    clocks: Iterable[str],
+    uf: _UnionFind,
+) -> ClockDataSites:
+    """The collapse sites that :func:`alias_collapses` does not see (#658).
+
+    ``bf u1 (.i(clk), .o(k))`` and ``bf u2 (.i(a & e), .o(v[0]))`` bind one net to
+    each port of ``bf``, so no two nets are merged. But the ports are clock nets,
+    onto which no link goes (:func:`select_links`), so the data of ``u2`` ended
+    there. A port that is a clock in every instance is no such site, as for a
+    reset (:func:`reset_data_formals`). *links* are the ports connected to a part
+    of a net or an expression. Shared by both builders."""
+    clocks = list(clocks)
+    # A bit that is a clock is bound as a net here (#661), not as a part of one.
+    bits = {(step_id(inst), formal, whole_net(net)) for inst, formal, net, _conf in bindings}
+    links = [link for link in links if link[:3] not in bits]
+    ends = {uf.find(formal) for _inst, formal, _net, _conf, _outward in links}
+    ends &= {uf.find(net) for net in clocks}
+    if not ends:
+        return ClockDataSites(bindings)
+    every = with_links(bindings, links)
+    formals = reset_data_formals(every, copies, clocks)[0]
+    nets: dict[str, set[str]] = {f: set() for f in formals if uf.find(f) in ends}
+    for formal, net in (*(b[1:3] for b in bindings), *(link[1:3] for link in links)):
+        if formal in nets:
+            nets[formal].add(net)
+    sites: dict[str, list[AliasCollapse]] = defaultdict(list)
+    for formal, found in sorted(nets.items()):
+        sites[uf.find(formal)].append(AliasCollapse(formal, tuple(sorted(found))))
+    return ClockDataSites(every if sites else bindings, dict(sites))
 
 
 def unbound_formals(
@@ -2509,11 +2588,21 @@ def _resolve_aliases(
     taken = clock_copies(uf, [pair for pair, _c in local], (d for _s, d in clocked))
     collapses = alias_collapses(pairs, uf, {uf.find(dst) for _src, dst in clocked}, taken)
     merged_clocks = frozenset(collapses)
+    linked = clock_data_collapses(  # #658
+        bindings,
+        links,
+        taken,
+        [d for _s, d in (clocked if clock_edges is None else clock_edges)],
+        uf,
+    )
+    for root, found in linked.sites.items():
+        held = {site.formal_id for site in collapses.get(root, ())}
+        collapses[root] = [*collapses.get(root, ()), *(s for s in found if s.formal_id not in held)]
     ctx: InstanceContexts | None = None
     if collapses:
         h = hierarchy_once()
         # Only nets that can coexist in one elaboration are a harmful merge.
-        collapses = coexisting_collapses(collapses, bindings, h, taken)
+        collapses = coexisting_collapses(collapses, linked.bindings, h, taken)
         if collapses:
             split = bit_splits(bits, h)
             ctx = instance_contexts(collapses, bindings, h, split=split)
@@ -2571,7 +2660,7 @@ def _resolve_aliases(
             merged=still_merged(merging, every, uf),
             bits=bits,
             reset_data=frozenset(mixed),
-            joining=partial(joining_formals, bindings, links, hierarchy_once, uf, None),
+            joining=JoiningFormals(bindings, links, hierarchy_once, uf, None),
         )
     harmful = {site.formal_id for sites in collapses.values() for site in sites}
     pairs = ctx.pairs(bindings)
@@ -2585,6 +2674,8 @@ def _resolve_aliases(
         for root, sites in alias_collapses(pairs, uf, roots, taken).items()
         if (kept := [site for site in sites if site.formal_id in harmful])
     }
+    for root, sites in linked.left(ctx, taken, dsts, uf, harmful).items():
+        remaining.setdefault(root, sites)
     return AliasView(
         uf,
         remaining,
@@ -2596,7 +2687,7 @@ def _resolve_aliases(
         reset_data=still_reset_data(set(mixed), ctx, [*every, *opened], taken, resets)
         if mixed
         else frozenset(),
-        joining=partial(joining_formals, bindings, links, hierarchy_once, uf, ctx),
+        joining=JoiningFormals(bindings, links, hierarchy_once, uf, ctx),
     )
 
 
@@ -4272,6 +4363,13 @@ class _SdcChains:
             if len(out) > MAX_SDC_CHAINS:
                 return None
         return out
+
+    def too_many(self, target: str, path: list[str]) -> bool:
+        """Whether the unit of the net *target* has more instance chains than are
+        compared with *path*."""
+        h, tops = self._lookup()
+        unit = tops.unit_of_instance(target)
+        return self._chains([(i,) for i in h.instances_of([unit]).get(unit, [])], path) is None
 
     def _in_scope(self, insts: Iterable[str]) -> bool:
         """Some of the instances *insts* is declared in a generate block of
@@ -7000,6 +7098,10 @@ PORT_DIRECTION_MISS: Mapping[str, str] = {
 }
 
 
+#: The words for the direction of an input port.
+INPUT_DIRECTIONS = frozenset({"input", "in"})
+
+
 def misdirected_port(role: str, direction: object) -> bool:
     """True when a ``get_ports`` match with *direction* names no valid
     startpoint (``-from``), endpoint (``-to``) or flop-to-flop path point
@@ -8809,6 +8911,7 @@ def case_analysis_ties(
     ambiguous: dict[tuple[str, str], list[str]] | None = None,
     roots: bool = False,
     narrow: Callable[[str, str, str, tuple[str, ...]], Iterable[str]] | None = None,
+    named: dict[str, set[Naming]] | None = None,
 ) -> dict[str, str]:
     """The nets SDC ``set_case_analysis`` ties (#222), real ids, sorted, each
     with the value it is tied to (``"0"`` / ``"1"``, #236; ``""`` when two
@@ -8846,6 +8949,8 @@ def case_analysis_ties(
     an object bound through an instance chain (*via*, #387) is narrowed
     even with no ``/`` path, and one whose narrowing ties nothing (an
     element the analysis does not split) counts as matching no net.
+    *named*, when given, collects how the constraints name each id (#657,
+    :func:`~hdl_kgraph.graph.ties.tie_scope`).
     Shared by the NetworkX and SQL paths.
     """
     groups: dict[tuple[str, str, str], set[str]] = defaultdict(set)
@@ -8923,14 +9028,18 @@ def case_analysis_ties(
                 units = {name_of(unit_of(t)) for t in targets}
                 ambiguous.setdefault((tc, pattern), sorted(units))
         kept |= chained
-        if narrow is not None:
-            kept = {
-                n
-                for t in kept
-                if path or (tc, query, pattern, t) in via_of
-                for via in sorted(via_of.get((tc, query, pattern, t), {()}))
-                for n in narrow(t, query, pattern, via)
-            } | {t for t in kept if not path and (tc, query, pattern, t) not in via_of}
+        tied_by = [
+            (n, via)
+            for t in kept
+            for via in sorted(via_of.get((tc, query, pattern, t), {()}))
+            for n in (
+                [t] if narrow is None or not (path or via) else narrow(t, query, pattern, via)
+            )
+        ]
+        kept = {n for n, _via in tied_by}
+        if named is not None:
+            for n, via in tied_by:
+                named.setdefault(n, set()).add((tc, query, pattern, via))
         if kept and matched is not None:
             matched.add((tc, pattern))
         for t in sorted(kept):
@@ -10139,6 +10248,7 @@ def unmatched_names(
     clock_notes: Mapping[ClockDecl, ClockNote] | None = None,
     source_misses: Iterable[SourceMiss] = (),
     other_objects: Iterable[OtherObject] = (),
+    unheld: Container[tuple[str, str]] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -10171,7 +10281,8 @@ def unmatched_names(
     object as several paths below them (#392), then ``flattened_instance:
     false`` for those (#396); a ``set_case_analysis``, a ``sdc_clock``
     (#392) and a ``sdc_same_clock`` entry (#413) carry ``flattened`` the
-    same way. Each
+    same way. A tie in *unheld* (:func:`~hdl_kgraph.graph.ties.not_held`, #657) has
+    ``not_apart: true``: its net is one with other instances'. Each
     object an SDC guard needs that does not exist (*guard_misses*,
     :attr:`SdcInactive.misses`, #283) is a ``sdc_guard`` entry with its
     ``query`` (``ports`` / ``cells``) and the ``file`` / ``line`` of the
@@ -10238,7 +10349,9 @@ def unmatched_names(
     for i, text in enumerate(static):
         key = (CONFIG_STATIC_ID.format(i), static_pattern(text))
         if key not in matched:
-            add("static", text.strip(), case_ambiguous.get(key))
+            row = add("static", text.strip(), case_ambiguous.get(key))
+            if key in unheld:
+                row["not_apart"] = True
     for tc_id, pattern, file, line in decls:
         if (tc_id, pattern) not in matched:
             row = add(
@@ -10249,6 +10362,8 @@ def unmatched_names(
                 line=line,
             )
             flat(row, pattern, file, line)
+            if (tc_id, pattern) in unheld:
+                row["not_apart"] = True
     for i, text in misses:
         units = group_ambiguous.get((i, text))
         if i < len(groups):
@@ -11295,6 +11410,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             if units and source != "sdc_port"
             else "matches no net"
         )
+        if row.get("not_apart"):  # #657
+            miss = "is one net with those of other instances, which are not analysed apart"
         hint = "; name one by its instance path" if units and source != "sdc_port" else ""
         if source != "sdc_generated_clock":  # its name is the clock's
             hint = hint or register_object_hint(source, name)  # #403
@@ -11762,7 +11879,8 @@ class CdcIndex:
     #: sorted. See :func:`_bridge_combinational`.
     capped: list[tuple[str, str, str, str]] = field(default_factory=list)
     #: The nets an SDC ``set_case_analysis`` ties (#222), real ids, sorted
-    #: (:func:`case_analysis_targets`).
+    #: (:func:`case_analysis_targets`), without those the analysis does not tell
+    #: apart from other instances' (#657), whose tie does not hold.
     static_nets: list[str] = field(default_factory=list)
     #: Crossings those ties hide (#222), whole :data:`Crossing` tuples,
     #: sorted: found with the tied nets handing their domains on, and not
@@ -11772,8 +11890,9 @@ class CdcIndex:
     #: do not refute are counted.
     static: list[Crossing] = field(default_factory=list)
     #: The value each of :attr:`static_nets` is tied to (``"0"`` / ``"1"``,
-    #: ``""`` unknown), real ids (#236).
-    static_values: dict[str, str] = field(default_factory=dict)
+    #: ``""`` unknown), real ids (#236); a :class:`~hdl_kgraph.graph.ties.Ties`
+    #: for those of a design (#657).
+    static_values: Mapping[str, str] = field(default_factory=dict)
     #: The nets that have a value because plain copies and inversions hand on that of
     #: a tied net (#428, :func:`~hdl_kgraph.graph.tie_copies.carry_ties`), as
     #: :attr:`static_nets`.
@@ -11845,53 +11964,62 @@ class CdcIndex:
     count_hidden: Callable[[], None] = lambda: None
 
 
-def tied_values(view: AliasView, static_values: Mapping[str, str]) -> dict[str, str]:
-    """Alias root -> the value its tied nets are tied to (#236): ``""`` when
-    they disagree, or when one's value is unknown."""
-    out: dict[str, str] = {}
-    for net, value in sorted(static_values.items()):
-        for root in view.roots_of(net):
-            if out.setdefault(root, value) != value:
-                out[root] = ""
-    return out
-
-
 def tied_drops(
     reads: Mapping[str, list[tuple[str, float, str]]],
     readers: Mapping[str, Iterable[str]],
     values: Mapping[str, str],
     facts: Any,
     expressions: Mapping[str, ProcFacts | None] = MappingProxyType({}),
+    pins: Mapping[str, str] = MappingProxyType({}),
+    clocked: Container[str] = (),
 ) -> dict[str, set[str]]:
     """Process -> the net roots it no longer reads under the ties (#236).
 
     A process's ``select_drops`` facts (``(select, value, names)``) name what
     it reads only in the operands, branches or case items that a select tied
     to *value* does not pick. Only the readers of a tied root (*values*:
-    alias root -> tied value, :func:`tied_values`) are looked at; a select
+    alias root -> tied value) and of the nets behind a tied pin (*pins*: net as
+    read -> value, #657; :class:`~hdl_kgraph.graph.ties.TiedNets`) are looked at; a select
     counts as tied when every root its name resolves to in the process is
     tied to that value. A root is dropped when every name it is read by is.
     *reads* are :attr:`CdcIndex.reads`, *facts* a
     :class:`~hdl_kgraph.graph.synchronizers.Facts`, *expressions* are
-    :attr:`CdcIndex.expressions`. Shared by the CDC bridge
+    :attr:`CdcIndex.expressions`. A process that is not *clocked* reads nothing
+    behind a tied pin: a constant launches nothing. Shared by the CDC bridge
     and the RDC walk, and by both builders.
     """
 
     def facts_of(proc: str) -> ProcFacts | None:
         return expressions[proc] if proc in expressions else facts.proc(base_id(proc))
 
-    procs = sorted({p for root, value in values.items() if value for p in readers.get(root, ())})
+    def value_of(read: tuple[str, str]) -> str | None:
+        root, sig = read
+        return values.get(root) or pins.get(sig)
+
+    out: dict[str, set[str]] = {}
+    behind: set[str] = set()  # the readers behind a tied pin
+    if pins:
+        for proc, read in reads.items():
+            held = {root for root, _conf, sig in read if sig in pins}
+            if held:
+                behind.add(proc)
+            if held and proc not in clocked:
+                out[proc] = held - {root for root, _conf, sig in read if sig not in pins}
+    if facts is None or not any((*values.values(), *pins.values())):
+        return {proc: gone for proc, gone in out.items() if gone}
+    tied = {p for root, value in values.items() if value for p in readers.get(root, ())}
+    procs = sorted(tied | behind)
     prefetch = getattr(facts, "prefetch", None)  # the SQL facts batch their reads
     if prefetch is not None and procs:
         prefetch({base_id(p) for p in procs})
     procs = [p for p in procs if (pf := facts_of(p)) is not None and pf.select_drops]
     if prefetch is not None and procs:
         prefetch({base_id(s) for p in procs for _r, _c, s in reads.get(p, ())})
-    out: dict[str, set[str]] = {}
     for proc in procs:
         pf = facts_of(proc)
         assert pf is not None
         by_name: dict[str, set[str]] = defaultdict(set)
+        selects: dict[str, set[tuple[str, str]]] = defaultdict(set)
         anonymous: set[str] = set()
         for read_root, _conf, sig in reads.get(proc, ()):
             net = facts.net(base_id(sig))
@@ -11899,16 +12027,17 @@ def tied_drops(
                 anonymous.add(read_root)
             else:
                 by_name[net.name].add(read_root)
+                selects[net.name].add((read_root, sig))
         gone: set[str] = set()
         for sel, value, names in pf.select_drops:
-            sel_roots = by_name.get(sel)
-            if sel_roots and all(values.get(r) == value for r in sel_roots):
+            sel_reads = selects.get(sel)
+            if sel_reads and all(value_of(read) == value for read in sel_reads):
                 gone.update(names)
         dropped = {r for name in gone for r in by_name.get(name, ())}
         dropped -= anonymous.union(*(by_name[n] for n in by_name if n not in gone))
         if dropped:
-            out[proc] = dropped
-    return out
+            out[proc] = out.get(proc, set()) | dropped
+    return {proc: gone for proc, gone in out.items() if gone}
 
 
 def cdc_crossings(
@@ -11974,6 +12103,7 @@ def cdc_analysis(
     With *defer* the reruns wait for :attr:`CdcIndex.count_hidden`, for a caller
     that may drop the analysis (:func:`~hdl_kgraph.graph.shared_cells.settle`).
     """
+    from hdl_kgraph.graph import ties
     from hdl_kgraph.graph.tie_copies import carry_ties
 
     find = view.find
@@ -11997,12 +12127,10 @@ def cdc_analysis(
     reset_nets -= {find(formal) for formal in view.reset_data}
     # Nets tied by SDC case analysis: the alias roots of every copy (#222).
     static_values = (
-        {n: static_nets[n] for n in sorted(static_nets)}
-        if isinstance(static_nets, Mapping)
-        else {n: "" for n in sorted(set(static_nets))}
+        static_nets if isinstance(static_nets, Mapping) else dict.fromkeys(set(static_nets), "")
     )
-    tied = sorted(static_values)
-    static_roots: set[str] = set().union(*(view.roots_of(net) for net in tied))
+    tied = ties.held(view, static_values)
+    static_roots = tied.roots.keys()
     ambiguous = {p for p, d in proc_domain.items() if not d[0]}
     proc_domain = {p: d for p, d in proc_domain.items() if d[0]}
 
@@ -12053,20 +12181,10 @@ def cdc_analysis(
             drivers[find(sig)].add(x.id)
     expressions = {x.id: x.facts for x in view.expressions}
     # What the tied selects no longer pick (#236): only the tied runs drop it.
-    drops: dict[str, set[str]] = {}
-    derived: list[str] = []
-    if facts is not None and any(static_values.values()):
-        values, derived = carry_ties(
-            view,
-            static_values,
-            tied_values(view, static_values),
-            read_facts,
-            drive_facts,
-            readers,
-            drivers,
-            facts,
-        )
-        drops = tied_drops(read_facts, readers, values, facts, expressions)
+    values, derived = carry_ties(
+        view, tied, static_values, read_facts, drive_facts, readers, drivers, facts
+    )
+    drops = tied_drops(read_facts, readers, values, facts, expressions, tied.reads, clocked_procs)
     tied_reads = {
         **reads_of_proc,
         **{
@@ -12111,13 +12229,13 @@ def cdc_analysis(
         drivers={k: sorted(v) for k, v in drivers.items()},
         ambiguous=ambiguous,
         ambiguous_roots={p: sorted(proc_roots[p]) for p in sorted(ambiguous)},
-        static_nets=tied,
+        static_nets=sorted(tied.nets),
         links=links,
         expressions=expressions,
         static_values=static_values,
         static_derived=derived,
         static_drops=drops,
-        held_nets=static_roots,
+        held_nets=set(static_roots),
         reset_nets=reset_nets,
         one_step_nets=set(reset_nets) | set(network.carrying),
     )
@@ -13838,7 +13956,7 @@ def cdc_report(
         data = g.nodes[node_id]
         return str(data["name"]), str(data.get("file") or ""), int(data["line_span"][0])
 
-    from hdl_kgraph.graph import shared_cells, synchronizers
+    from hdl_kgraph.graph import shared_cells, synchronizers, ties
 
     def node_facts(node_id: str, key: str) -> tuple[str, dict[str, Any]] | None:
         data = g.nodes.get(node_id)
@@ -13863,6 +13981,25 @@ def cdc_report(
 
     from hdl_kgraph.graph.bit_reach import BitReach
 
+    bindings = bit_bindings(taken.bindings(alias_bindings(g)), view.bits)
+    linked = [
+        *taken.bindings(select_bindings(g)),
+        *expression_operands(taken.expressions(expression_bindings(g))),
+    ]
+    # The modules with a tied net on some instances only (#657).
+    named: dict[str, set[Naming]] = {}
+    case_analysis_ties(case_refs, lambda: GraphHierarchy(g), name_of, tops, named=named)
+    scope = ties.tie_scope(
+        named,
+        bindings,
+        linked,
+        lambda: GraphHierarchy(sdc),
+        name_of,
+        lambda: graph_port_directions(g),
+    )
+    if ties.apart(scope.modules, view):
+        view = clock_view(g, inactive, taken, scope.modules)
+
     bit_facts = GraphBitFacts(g)
     reach: list[BitReach] = []
 
@@ -13874,41 +14011,42 @@ def cdc_report(
             g, view, inactive, sources=sources, uncovered=half_ids, top=top
         )
         objects = SdcObjects(view, lambda: GraphHierarchy(sdc), name_of, black_box)
+        namings: dict[str, set[Naming]] = {}
+        tied = case_analysis_ties(
+            case_refs,
+            lambda: GraphHierarchy(g),
+            name_of,
+            tops,
+            matched,
+            case_ambiguous,
+            narrow=objects.tied,
+            named=namings,
+        )
         crossings, index = cdc_analysis(
             view,
             clocked,
             reads,
             drives,
             resets_whole,
-            case_analysis_ties(
-                case_refs,
-                lambda: GraphHierarchy(g),
-                name_of,
-                tops,
-                matched,
-                case_ambiguous,
-                narrow=objects.tied,
-            ),
+            ties.Ties(tied, (n for n, by in namings.items() if scope.pin(n, by)), scope),
             facts,
             defer=True,
         )
         bits = reach[0].again(index, view) if reach else BitReach(bit_facts, index, view, facts)
         reach[:] = [bits]
         crossings = synchronizers.refine_crossings(index, crossings, facts, base_id, bits)
+        unheld = ties.not_held(namings, index.static_nets, matched)
         return shared_cells.Analysis(
-            crossings, index, safe, objects, half_ids, matched, case_ambiguous, bits
+            crossings, index, safe, objects, half_ids, matched, case_ambiguous, bits, unheld
         )
 
     # The modules whose instances the verdicts have to tell apart (#656).
     settled = shared_cells.settle(
         view,
-        lambda cells: clock_view(g, inactive, taken, cells),
+        lambda cells: clock_view(g, inactive, taken, [*scope.modules, *cells]),
         analyse,
-        bit_bindings(taken.bindings(alias_bindings(g)), view.bits),
-        [
-            *taken.bindings(select_bindings(g)),
-            *expression_operands(taken.expressions(expression_bindings(g))),
-        ],
+        bindings,
+        linked,
         facts,
         lambda: GraphHierarchy(g),
         apart,
@@ -14147,6 +14285,7 @@ def cdc_report(
             generated, sdc_place, lambda: GraphHierarchy(g), name_of, tops, generated_miss
         ),
         other_clock_objects(graph_clock_rows(sdc)),
+        unheld=found.unheld,
     )
     note_array_steps(index.unmatched, lambda: graph_instance_arrays(g))  # #427
     note_low_objects(
