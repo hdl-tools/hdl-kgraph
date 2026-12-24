@@ -357,6 +357,10 @@ class ProcFacts:
     loops: Mapping[str, Any] = field(default_factory=dict, hash=False)
     #: It stands for a constant value in a declaration (``logic [1:0] v = 0;``).
     initial: bool = False
+    #: ``(net, source, inverted)``: the nets it only copies or inverts another net
+    #: to, of plain names (``attrs["net_aliases"]``, #198, ``attrs["moves"]``, #428).
+    #: None of a process that some `ifdef or generate branch leaves out.
+    moves: tuple[tuple[str, str, bool], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -404,6 +408,12 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         loops=attrs.get("loops") or {},
         initial=bool(attrs.get("decl_init"))
         and not any(data or index for _lhs, _op, data, index in attrs.get("assigns") or ()),
+        moves=()
+        if attrs.get("conditional") or attrs.get("cond_generate")
+        else (
+            *((str(lhs), str(rhs), False) for lhs, rhs in attrs.get("net_aliases") or ()),
+            *((str(lhs), str(rhs), bool(inv)) for lhs, rhs, inv in attrs.get("moves") or ()),
+        ),
     )
 
 

@@ -1630,6 +1630,10 @@ class AliasView:
     #: The formal ports that have several `` `ifdef `` branches at once in this
     #: analysis (:attr:`Compile.joined`, #640), per instance copy.
     choices: frozenset[str] = frozenset()
+    #: Alias-roots -> those of their formal ports that the instances of a module
+    #: connect to different nets, or some of them to none (:func:`joining_formals`,
+    #: #428), per instance copy.
+    joining: Callable[[set[str]], frozenset[str]] = lambda _roots: frozenset()
     #: Whether the compile analysed has a connection, ``(instance, port, net,
     #: expression)`` (:meth:`Compile.has`, #639).
     has: Callable[[str, str, str, str], bool] = lambda *_connection: True
@@ -2018,6 +2022,34 @@ def still_merged(
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
     sites = alias_collapses(pairs, uf, {uf.find(formal) for formal in wanted})
     return frozenset(s.formal_id for found in sites.values() for s in found) & wanted
+
+
+def joining_formals(
+    bindings: list[Binding],
+    links: Iterable[SelectBinding],
+    hierarchy: Callable[[], Hierarchy],
+    uf: _UnionFind,
+    ctx: InstanceContexts | None,
+    roots: set[str],
+) -> frozenset[str]:
+    """The formal ports on the nets *roots* that have several actuals in the
+    analysis: what is known of one actual, an input port may not hand on to the
+    others (#428). A part of a net, an expression (*links*) and an instance that
+    leaves the port open count as an actual of their own."""
+
+    def copies(found: Iterable[Binding]) -> list[tuple[str, str]]:
+        found = list(found) if ctx is None else ctx.bindings(found)
+        return [(formal, actual) for _inst, formal, actual, _conf in found]
+
+    every = with_links(bindings, links)
+    real = {ctx_node(formal) for formal, _actual in copies(every) if uf.find(formal) in roots}
+    if not real:
+        return frozenset()
+    opened = unbound_formals(every, hierarchy)(sorted(real))
+    actuals: dict[str, set[str]] = defaultdict(set)
+    for formal, actual in copies(b for b in (*every, *opened) if b[1] in real):
+        actuals[formal].add(actual)
+    return frozenset(f for f, nets in actuals.items() if len(nets) > 1 and uf.find(f) in roots)
 
 
 def reset_data_formals(
@@ -2539,6 +2571,7 @@ def _resolve_aliases(
             merged=still_merged(merging, every, uf),
             bits=bits,
             reset_data=frozenset(mixed),
+            joining=partial(joining_formals, bindings, links, hierarchy_once, uf, None),
         )
     harmful = {site.formal_id for sites in collapses.values() for site in sites}
     pairs = ctx.pairs(bindings)
@@ -2563,6 +2596,7 @@ def _resolve_aliases(
         reset_data=still_reset_data(set(mixed), ctx, [*every, *opened], taken, resets)
         if mixed
         else frozenset(),
+        joining=partial(joining_formals, bindings, links, hierarchy_once, uf, ctx),
     )
 
 
@@ -11740,6 +11774,10 @@ class CdcIndex:
     #: The value each of :attr:`static_nets` is tied to (``"0"`` / ``"1"``,
     #: ``""`` unknown), real ids (#236).
     static_values: dict[str, str] = field(default_factory=dict)
+    #: The nets that have a value because plain copies and inversions hand on that of
+    #: a tied net (#428, :func:`~hdl_kgraph.graph.tie_copies.carry_ties`), as
+    #: :attr:`static_nets`.
+    static_derived: list[str] = field(default_factory=list)
     #: process -> the net roots it no longer reads under the ties: those only
     #: a tied select's unpicked operands read (:func:`tied_drops`, #236).
     static_drops: dict[str, set[str]] = field(default_factory=dict)
@@ -11936,6 +11974,8 @@ def cdc_analysis(
     With *defer* the reruns wait for :attr:`CdcIndex.count_hidden`, for a caller
     that may drop the analysis (:func:`~hdl_kgraph.graph.shared_cells.settle`).
     """
+    from hdl_kgraph.graph.tie_copies import carry_ties
+
     find = view.find
     # Process -> its unique domain (root, confidence); ambiguous ones skipped.
     proc_domain: dict[str, tuple[str, float]] = {}
@@ -12013,11 +12053,20 @@ def cdc_analysis(
             drivers[find(sig)].add(x.id)
     expressions = {x.id: x.facts for x in view.expressions}
     # What the tied selects no longer pick (#236): only the tied runs drop it.
-    drops = (
-        tied_drops(read_facts, readers, tied_values(view, static_values), facts, expressions)
-        if facts is not None and any(static_values.values())
-        else {}
-    )
+    drops: dict[str, set[str]] = {}
+    derived: list[str] = []
+    if facts is not None and any(static_values.values()):
+        values, derived = carry_ties(
+            view,
+            static_values,
+            tied_values(view, static_values),
+            read_facts,
+            drive_facts,
+            readers,
+            drivers,
+            facts,
+        )
+        drops = tied_drops(read_facts, readers, values, facts, expressions)
     tied_reads = {
         **reads_of_proc,
         **{
@@ -12066,6 +12115,7 @@ def cdc_analysis(
         links=links,
         expressions=expressions,
         static_values=static_values,
+        static_derived=derived,
         static_drops=drops,
         held_nets=static_roots,
         reset_nets=reset_nets,
@@ -12612,7 +12662,9 @@ def shape_static(
     instance path like ``cdc_suspect_count``, so that the two add up to the
     count without the ties (unlike :func:`capped_count`); and
     ``static_suppressed``, the qualified names of the nets those crossings
-    are on, most crossings first, then by name. Lists are capped at
+    are on, most crossings first, then by name; ``static_derived_count`` and
+    ``static_derived``, the nets that plain copies and inversions hand a tied
+    net's value on to (:attr:`CdcIndex.static_derived`, #428). Lists are capped at
     :data:`MAX_STATIC_NAMES`. Shared by both builders."""
     out: dict[str, Any] = {}
     nets = sorted({qualified_label(n, qual_of, name_of) for n in index.static_nets})
@@ -12626,6 +12678,10 @@ def shape_static(
         out["static_suppressed_count"] = len(index.static)
         ranked = sorted(per_net.items(), key=lambda kv: (-kv[1], kv[0]))
         out["static_suppressed"] = [name for name, _n in ranked[:MAX_STATIC_NAMES]]
+    if index.static_derived:
+        derived = sorted({qualified_label(n, qual_of, name_of) for n in index.static_derived})
+        out["static_derived_count"] = len(derived)
+        out["static_derived"] = derived[:MAX_STATIC_NAMES]
     return out
 
 
