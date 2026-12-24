@@ -903,6 +903,8 @@ _FIXTURE_SETS = [
     ],
     # #411: clocks on cells, and with a cell as the -source.
     ["sdc_clock_on_cell/top.sv", "sdc_clock_on_cell/clocks.sdc"],
+    # #481: names of set_case_analysis in braces, quotes and lists.
+    ["sdc_case_spellings/top.sv", "sdc_case_spellings/ties.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],

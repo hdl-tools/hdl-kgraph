@@ -509,6 +509,27 @@ def _unbrace(token: str) -> list[str]:
     return [token] if token else []
 
 
+def _case_objects(word: str) -> list[tuple[str, str]]:
+    """The ``(query, pattern)`` of each object in a ``set_case_analysis`` word. A
+    name without a query is a pin or port (#222), however Tcl writes the word
+    (#481): ``p1/sel``, ``{p1/sel p2/sel}``, ``"p1/sel"``, ``p1/sel\\[0\\]``."""
+    word = word.strip()
+    if word.startswith("["):
+        return _object_patterns(word, "pins")
+    if _strip_word(word) == word:
+        return [("pins", _name_word(word))]
+    out: list[tuple[str, str]] = []
+    for element in _split_words(_strip_word(word)):
+        if _is_query(element):
+            out += _object_patterns(element, "pins")
+        elif element.startswith("{"):
+            out += [("pins", name) for name in _unbrace(element)]
+        else:  # Tcl takes the backslashes out of a word in quotes, not in braces
+            name = _strip_word(element)
+            out.append(("pins", name if word.startswith("{") else _name_word(name)))
+    return out or [("pins", word)]  # an empty list, which the build then names
+
+
 def _name_word(word: str) -> str:
     """The name a Tcl word gives a clock or a power domain (#531): without its
     one level of ``{}`` or ``""``, and without the backslashes Tcl takes out of a
@@ -2264,6 +2285,16 @@ class SdcParser(_TclConstraintParser):
                 node.attrs["clock"] = words[i + 1]
                 i += 2
                 continue
+            elif command == "set_case_analysis" and i == 1 and not word.startswith("["):
+                node.attrs["value"] = _name_word(word)
+            elif command == "set_case_analysis" and not word.startswith("-"):
+                asked = _strip_word(word) if word.startswith('"') else word
+                level = _every_level(asked)
+                _note_paths_of_every_level(node, "to", asked)
+                for query_kind, pattern in _case_objects(word):
+                    endpoints.setdefault("to", []).append(pattern)
+                    extra = level(query_kind, pattern)
+                    self._constrains(ir, node.id, query_kind, pattern, line, role="to", **extra)
             elif word.startswith("[") or word.startswith("{"):
                 # A trailing/standalone object query (e.g. set_input_delay's port list).
                 level = _every_level(word)
@@ -2272,11 +2303,6 @@ class SdcParser(_TclConstraintParser):
                     endpoints.setdefault("to", []).append(pattern)
                     extra = level(query_kind, pattern)
                     self._constrains(ir, node.id, query_kind, pattern, line, role="to", **extra)
-            elif command == "set_case_analysis" and i > 1 and not word.startswith("-"):
-                # A bare object name (``set_case_analysis 0 scan_mode``): a pin
-                # or port, resolved like ``get_pins`` (#222).
-                endpoints.setdefault("to", []).append(word)
-                self._constrains(ir, node.id, "pins", word, line, role="to")
             elif not word.startswith("-") and i == 1:
                 node.attrs["value"] = word  # multicycle count / delay value
             i += 1

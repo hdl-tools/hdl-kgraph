@@ -4085,6 +4085,13 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **`set_case_analysis` names in braces and quotes (#481).** The clock summary is byte-identical
+  in the four runs, as the SDC names each port with `get_ports`; the builds take no more CPU
+  time than before (14 to 18 s). In 1454 small random designs (up to four levels of instances, selects in and
+  outside generate blocks) with 3682 names in random spellings, each name ties the nets that the
+  design's own instance tree gives for it, and each crossing it does not reach stays listed;
+  without the change 166 of the first 197 designs differ.
+
   **SDC clocks on cells (#411).** Base 4c6a45b (the entry below): the clock summary is
   byte-identical in the four runs, as the SDC puts no clock on a cell, and the builds take the same
   CPU time (18 to 28 s before, 19 to 24 s now).

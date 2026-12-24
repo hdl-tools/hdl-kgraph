@@ -1696,7 +1696,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   a module analysed per instance path ties only those copies (#296):
   `set_case_analysis 0 [get_nets u0/sel]` on a module instantiated twice
   expands it (#279) and hides `u0`'s crossing only, and `static_nets`
-  names the copy (`ctop.u0.sel`). The Quartus form `{u0:sel}` reads the
+  names the copy (`ctop.u0.sel`). A name without a query is a pin or port, as with
+  `get_pins`, in each way Tcl writes a word (#481): `u0/sel`, `{u0/sel}`,
+  `"u0/sel"`, `[list u0/sel u1/sel]`, `u0/sel\[0\]`; the value may be in braces or
+  quotes, too. The Quartus form `{u0:sel}` reads the
   same, and `{u:1:sel}` (or `{u[1]/sel}`, #388) on an instance array ties only element 1 (#387,
   [false paths](#sdc-async-groups)). The objects are `get_ports`, `get_pins`,
   `get_nets` or a bare name, resolved by name and then narrowed, so one
@@ -1720,6 +1723,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `-source` (they take pins and ports, #411). Each of these matches no net, and its warning names the output
   pin to use instead (`... matches no net; it ties nothing; 'D' is an
   input pin of the register, ...: name its output pin 'p1/sel_reg/Q' ...`).
+  For a cell as the `-source` it names the clock pin first (`p1/div_reg/C`), as
+  the output of the divider is the generated clock itself.
   The narrowing:
   - a hierarchical path (`u_dft_ctrl/scan_mode_o`, globs allowed) keeps the
     nets declared in a unit the path's instances reach, matched from the

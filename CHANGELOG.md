@@ -11,6 +11,17 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **`set_case_analysis` reads a name the same way however Tcl writes it (#481). More nets are
+  tied.** `set_case_analysis 0 {p1/sel}` matched no net, while `set_case_analysis 0 p1/sel`
+  tied it: a name in braces was read as a port. In Tcl both are the same word, as are
+  `"p1/sel"`, `[list p1/sel]` and `$l`. Each now ties what the bare name ties, also with several names
+  (`{p1/sel p2/sel}`), a register's output pin, a glob, and a net in a generate block. So
+  does a name with escaped brackets (`p1/v\[0\]`). A value in braces or quotes (`{0}`)
+  tied nothing without a word, and is read now. **A tie can also stop working:** `{scan_mode}` tied
+  a port `scan_mode` of a sub-module where the top level has none; as for `scan_mode`, it now
+  matches nothing, and the build warns. `set_input_delay` and the other commands read a braced
+  name as a port, as before. No schema or IR version change.
+
 - **An SDC clock on a cell is reported (#411).** `create_clock [get_cells p1/div_reg]`
   defined no clock and said nothing, so the false paths of that clock did nothing either.
   The same held for an instance (`[get_cells p1]`), a cell that does not exist, a clock
@@ -18,7 +29,9 @@ the major version, and schema changes ship with a migration.
   ports, pins and nets. Now the build warns (`SDC clock 'z' object 'p1/div_reg'
   (c.sdc:5) matches no net; a clock is defined on pins and ports, not a cell: name the
   register's output pin 'p1/div_reg/Q'`), and `unmatched_names` has an `sdc_clock` or
-  `sdc_clock_source` entry with `query: "cells"` or `"clocks"`, last. Which crossings are
+  `sdc_clock_source` entry with `query: "cells"` or `"clocks"`, last. For a `-source` the
+  warning names the register's clock pin (`p1/div_reg/C`) first, as the output of a divider is
+  the generated clock itself. Which crossings are
   listed or waived does not change. The CLOCK node has no CONSTRAINS edge to the instance any
   more, and lists such objects in the attributes `other_objects` and `other_sources`. No schema or
   IR version change.
