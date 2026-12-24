@@ -889,8 +889,6 @@ class _Classifier:
             else:
                 logic = True
         sole = len(readers) == 1 and not used_in_logic
-        if k >= 2 and (reg, "readers") in self._joined:
-            sole = False
         nxt: _Verdict | None = None
         if sole and stages:
             nxt = self.stage(reg, stages[0], domain, k, hops + 1)
@@ -917,9 +915,16 @@ class _Classifier:
         if k >= 2:
             # Already synchronized; a further clean stage only adds to the count.
             behind, self.asked = self.asked, asked
-            if nxt is not None and nxt[1] == "ok" and nxt[0] > k:
+            # What not every instance has behind it is no stage, and no harm either.
+            behind = behind or set()
+            if (
+                nxt is not None
+                and nxt[1] == "ok"
+                and nxt[0] > k
+                and self._joined.isdisjoint(behind)
+            ):
                 if asked is not None:
-                    asked |= behind or set()
+                    asked |= behind
                 return nxt
             return k, "ok", 1.0
         if logic:
@@ -929,14 +934,17 @@ class _Classifier:
         return k, "unknown", 1.0
 
     def _add_final(self, reg: str, owner: str) -> None:
-        """Record a synchronized net and the plain buffers it feeds directly."""
+        """Record a synchronized net and the plain buffers it feeds directly. The
+        verdict on this crossing does not rest on these: what uses one asks."""
         self._finals.add(reg)
+        asked, self.asked = self.asked, None
         for reader in self._ix.readers.get(reg, []):
             if reader == owner or reader in self._ix.proc_domain or reader in self._ix.ambiguous:
                 continue
             shape = self.shape(reader)
             if shape is not None and reg not in shape.logic:
                 self._finals |= shape.edges.get(reg, set()) - {reg}
+        self.asked = asked
 
     def handshake(self, sig: str, proc: str, launch: str, capture: str) -> Synchronizer | None:
         """Data captured under a synchronized control from its own domain.

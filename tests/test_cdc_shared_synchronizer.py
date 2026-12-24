@@ -407,3 +407,70 @@ def test_random_designs(tmp_path: Path) -> None:
             assert verdict in here, (seed, cell, path, clock, verdict, here, shared)
             compared += 1
     assert compared > 60
+
+
+# -- with bits of vectors (#632, #661) and `ifdef branches (#640) ---------------- #
+
+_SYNC = """
+module sync(input logic ck, d, output logic q);
+  logic m;
+  always_ff @(posedge ck) begin m <= d; q <= m; end
+endmodule
+"""
+_BITS = "always_ff @(posedge ca) v[0] <= d; always_ff @(posedge cb) v[1] <= d;"
+
+
+def _crossing(tmp_path: Path, body: str, cells: str = _SYNC) -> list[tuple[str, list[str]]]:
+    ports = "input logic ca, cb, d, e, input logic [2:0] ck, output logic y"
+    text = f"module top({ports});\n  logic [1:0] v, w;\n  {body}\nendmodule{cells}"
+    return _rows(_build(tmp_path, text))
+
+
+@pytest.mark.parametrize("other", ["v[1]", "v[1] & e"])
+def test_only_the_instance_whose_bit_crosses_is_listed(tmp_path: Path, other: str) -> None:
+    """`v[1]` is written on the clock that reads it, in `u2`."""
+    uses = f"sync u1(.ck(cb), .d(v[0]), .q(w[0])); sync u2(.ck(cb), .d({other}), .q(w[1]));"
+    assert [instances for _v, instances in _crossing(tmp_path, f"{_BITS} {uses}")] == [["top.u1"]]
+
+
+def test_a_shared_buffer_keeps_the_bits_apart(tmp_path: Path) -> None:
+    uses = "buf1 u1(.d(v[0]), .q(w[0])); buf1 u2(.d(v[1]), .q(w[1]));"
+    cell = "\nmodule buf1(input logic d, output logic q);\n  assign q = d;\nendmodule\n"
+    read = "always_ff @(posedge {}) y <= w[1];"
+    assert _crossing(tmp_path / "one", f"{_BITS} {uses} {read.format('cb')}", cell) == []
+    assert len(_crossing(tmp_path / "two", f"{_BITS} {uses} {read.format('ca')}", cell)) == 1
+
+
+@pytest.mark.parametrize(
+    "right",
+    [
+        "sync u1[1:0](.ck(ck[1]), .d(v), .q(w));",
+        "genvar i; for (i = 0; i < 2; i++) begin : g\n"
+        "    sync u1(.ck(ck[1]), .d(v[i]), .q(w[i]));\n  end",
+        "sync u1(.ck(ck[1]), .d(a), .q(w[0]));",
+    ],
+)
+def test_on_a_bit_of_a_clock_vector(tmp_path: Path, right: str) -> None:
+    """Both uses are on `ck[1]`: no other clock splits the cell."""
+    data = "logic a; always_ff @(posedge ck[0]) begin v <= {d, e}; a <= d; end"
+    wrong = "sync u2(.ck(ck[1]), .d(a & e), .q(y));"
+    rows = _crossing(tmp_path, f"{data}\n  {right}\n  {wrong}")
+    assert [verdict for verdict, _i in rows] == [_BEFORE, "n_flop"]
+    assert rows[0][1] == ["top.u2"]
+    assert all("u1" in path for path in rows[1][1])
+
+
+_BRANCHES = "sync u2(.ck(cb),\n`ifdef X\n .d({}),\n`else\n .d({}),\n`endif\n .q(y));"
+
+
+def test_a_net_that_one_branch_has_in_logic(tmp_path: Path) -> None:
+    """Both branches have `a`, so no compile tells them apart: the strictest
+    verdict holds for the port, and none is stricter in front of it."""
+    data = "logic a, b; always_ff @(posedge ca) a <= d;"
+    one = f"{data} {_BRANCHES.format('a', 'a & e')}"
+    assert _crossing(tmp_path / "one", one) == [(_BEFORE, ["top.u2"])]
+    # `b` is behind the second flop, whatever follows it.
+    for branches in (("b", "b & e"), ("b & e", "b")):
+        two = f"{data} own u1(.ck(cb), .d(a), .q(b)); {_BRANCHES.format(*branches)}"
+        cells = _SYNC.replace("module sync", "module own") + _SYNC
+        assert _crossing(tmp_path / f"{len(branches[0])}", two, cells) == [("n_flop", [])]
