@@ -80,8 +80,8 @@ from hdl_kgraph.parser.base import (
     loop_nets,
     validate_grammar,
 )
+from hdl_kgraph.parser.vhdl_register import CLOCK_NAME_RE as _CLOCK_NAME_RE
 from hdl_kgraph.parser.vhdl_register import (
-    CLOCK_NAME_RE,
     ClockedAssignment,
     edge_function,
     is_library_name,
@@ -652,7 +652,7 @@ class _Walker(_WalkerBase[_Scope]):
                 clock_names.add(name)
                 emit(EdgeKind.CLOCKED_BY, name, site, evidence="edge_function", edge=edge)
         if not clocks and len(sensitivity) <= 2:
-            candidates = [n for n in sensitivity if CLOCK_NAME_RE.search(n)]
+            candidates = [n for n in sensitivity if _CLOCK_NAME_RE.search(n)]
             if len(candidates) == 1:
                 clock_names.add(candidates[0])
                 emit(
