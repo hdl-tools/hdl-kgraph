@@ -12308,6 +12308,34 @@ def test_incremental_matches_full_port_expressions(
     assert updated == _tables(tmp_path)
 
 
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_package_constant_select(
+    tmp_path: Path, fixtures_dir: Path, back: bool
+) -> None:
+    """#520: `v[sel_pkg::BIT]` is wiring, for an update as for a build."""
+
+    def verdicts() -> list[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return [(e["synchronizer"] or {"kind": e["why"]})["kind"] for e in payload["cdc_suspects"]]
+
+    for source in ("cells.sv", "top.sv"):
+        shutil.copy(fixtures_dir / "port_expression" / source, tmp_path)
+    edits = [_PORT_SV, "sync u (cb, v[sel_pkg::BIT], q);"]
+    expected = [["no_synchronizer"], ["multi_bit_n_flop"]]
+    if back:
+        _replace(tmp_path, "top.sv", *edits)
+        edits.reverse()
+        expected.reverse()
+    run_build(tmp_path)
+    assert verdicts() == expected[0]
+    _replace(tmp_path, "top.sv", *edits)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert verdicts() == expected[1]
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 def test_incremental_matches_full_port_expression_cells(tmp_path: Path, fixtures_dir: Path) -> None:
     """#520: a port becomes an output, or goes away, in the file of the module;
     the expression on it is in one the edit does not touch."""

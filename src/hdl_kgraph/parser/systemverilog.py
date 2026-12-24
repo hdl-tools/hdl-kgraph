@@ -2501,12 +2501,14 @@ class _Walker(_WalkerBase[_Scope]):
         if expr is None or _WORD_RE.fullmatch(self._text(expr).strip()):
             return {}
         op, data, index = self._rhs_facts(expr)
-        # ``(s.a)`` parses as the call of a method ``a``: a read of ``s``.
+        # ``(s.a)`` parses as the call of a method ``a``: a read of ``s``. So does
+        # ``p::K``, but a package is no net.
         objects: list[TSNode] = []
         self._find_all(expr, frozenset({"method_call"}), objects)
         called_on = {
             self._hier_root(name)
             for call in objects
+            if self._child(call, ".") is not None
             for primary in self._children(call, "primary")
             for name in self._children(primary, "hierarchical_identifier")
         } - {""}

@@ -114,6 +114,15 @@ def _one(verdict: str, launcher: str = "top.always") -> list[tuple[str, str, str
         ("~v[1]", "logic_before_sync", "logic_before_sync"),
         ("v[i]", "logic_before_sync", "logic_before_sync"),
         ("^v", "logic_before_sync", "logic_before_sync"),
+        # A constant of a package: wiring, of a bit that is not known.
+        ("v[sel_pkg::BIT]", "no_synchronizer", "multi_bit_n_flop/2"),
+        ("v[ sel_pkg::BIT ]", "no_synchronizer", "multi_bit_n_flop/2"),
+        ("v[sel_pkg::BIT+0]", "no_synchronizer", "multi_bit_n_flop/2"),
+        ("v[(sel_pkg::BIT)]", "no_synchronizer", "multi_bit_n_flop/2"),
+        ("v[sel_pkg::BIT:sel_pkg::BIT]", "no_synchronizer", "multi_bit_n_flop/2"),
+        ("{v[sel_pkg::BIT]}", "no_synchronizer", "multi_bit_n_flop/2"),
+        ("~v[sel_pkg::BIT]", "logic_before_sync", "logic_before_sync"),
+        ("sel_pkg::BIT ? a_q : en", "logic_before_sync", "logic_before_sync"),
         # Members of a packed struct register.
         ("s.a", "no_synchronizer", "multi_bit_n_flop/2"),
         ("s.b[1]", "no_synchronizer", "multi_bit_n_flop/2"),
@@ -155,6 +164,8 @@ def test_a_member_in_parentheses_is_a_read(tmp_path: Path, fixtures_dir: Path) -
         ("{2{v[1]}}", "n_flop/2"),
         ("{v[1], ~v[2]}", "logic_before_sync"),
         ("~v[2:1]", "logic_before_sync"),
+        ("v[sel_pkg::BIT+:2]", "multi_bit_n_flop/2"),
+        ("{sel_pkg::BIT, a_q}", "logic_before_sync"),
         ("v[i+:2]", "logic_before_sync"),
     ],
 )
@@ -197,6 +208,25 @@ def test_an_output_expression_drives_what_it_names(
     read = "w.a" if "w.a" in body else "x"
     payload = _built(fixtures_dir, tmp_path / "p", f"{body} always_ff @(posedge cb) q <= {read};")
     assert _rows(payload) == _one(expected, "src.always")
+
+
+@pytest.mark.parametrize(
+    ("cell", "verdict"), [("cap", "no_synchronizer"), ("sync", "multi_bit_n_flop/2")]
+)
+def test_an_output_selected_by_a_package_constant(
+    tmp_path: Path, fixtures_dir: Path, cell: str, verdict: str
+) -> None:
+    pre = "logic [3:0] w2; logic [1:0] t2; "
+    read = f" {cell} u (.cb(cb), .d(w2[sel_pkg::BIT]), .q(q));"
+    one = "src s2 (.ca(ca), .d(d), .q(%s));"
+    found = _built(fixtures_dir, tmp_path / "a", f"{pre}{one % 'w2[sel_pkg::BIT+:2]'}{read}")
+    control = _built(
+        fixtures_dir,
+        tmp_path / "b",
+        f"{pre}{one % 't2'} assign w2[sel_pkg::BIT+:2] = t2;{read}",
+    )
+    assert _rows(control) == _one(verdict, "src.always")
+    assert _rows(found) == _one(verdict, "src.always")
 
 
 def test_a_run_time_index_of_an_output_crosses(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -312,6 +342,8 @@ def test_a_select_with_any_index_is_followed(
         "s.b(1)",
         "to_x01(s.a)",
         "not v(1)",
+        "v(sel_pkg.BIT)",
+        "v(work.sel_pkg.BIT)",
     ],
 )
 def test_a_vhdl_expression_is_followed_and_never_a_synchronizer(
