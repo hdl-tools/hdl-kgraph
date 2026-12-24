@@ -221,6 +221,15 @@ you edited:
   element of the instance array `u1` or an escaped name `\u1[0] `, never
   `u10`: adding or removing either in an HDL file flips the waiver and the
   object's `unmatched_names` entry on the next `update`.
+- **Flattened names re-resolve on HDL edits (#479).** `m_u/a_q` names the SV
+  instances `m/u` in that case only: renaming `U` to `u` in an HDL file flips
+  the waiver on the next `update`. A database built before #479 drops a
+  waiver of the wrong case on its first `update` that finds a change.
+- **An ambiguous path loses its waiver on HDL edits (#477).** `{u:a_*}`
+  names the one `u` of the design; adding a second one under another parent,
+  or in another module, drops the waiver and warns on the next `update`. A
+  database built before #477 drops a waiver of both on its first `update`
+  that finds a change.
 - **Register-name objects re-resolve on HDL edits (#316).** A
   `set_false_path` `-from` / `-to` `get_cells a_q_reg` or `get_pins
   a_q_reg/D` names the net `a_q` only when no instance is called `a_q_reg`
@@ -230,10 +239,15 @@ you edited:
   object's `set_false_path` entry, on the next `update`; so does moving that
   instance into a generate block, where it no longer has the plain name
   (#415), or out of it. A Quartus path `m:leaf:s_reg` is read again when an
-  instance `s_reg` of the unit `leaf` comes or goes under `m` (#478).
+  instance `s_reg` of the unit `leaf` comes or goes under `m` (#478), and
+  `{leaf:p:q_reg}` when an instance `p` of the unit `leaf` does (#513); a
+  database built before #513 drops the wrong waiver on its first `update`
+  that finds a change.
   Since #328 the same holds for a Design Compiler bit (`a_q_reg_3_`: turning
   `a_q` into a vector or a scalar), a glob stem, and `w_reg[0]` beside an
-  instance `w_reg` (making `w_reg` an instance array, or no longer one). Since
+  instance `w_reg` (making `w_reg` an instance array, or no longer one), and
+  since #475 for `w_reg_0_`; a database built before that gives the waiver to
+  the element on its first `update` that finds a change. Since
   #437 it holds for a glob path with a lower-case pin (`{u*/s_reg/d}`:
   renaming the port `d` of the instance it names leaves the registers it
   matches).

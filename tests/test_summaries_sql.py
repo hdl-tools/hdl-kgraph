@@ -1013,6 +1013,41 @@ _FIXTURE_SETS = [
     ["sdc_indexed_step/classes.sv", "sdc_indexed_step/classes.sdc"],
     ["sdc_indexed_step/registers.sv", "sdc_indexed_step/registers.sdc"],
     ["sdc_indexed_step/cells.sv", "sdc_indexed_step/cells.sdc"],
+    # #513: Quartus's entity:instance in front of the last step of a path.
+    ["sdc_quartus_entity_mid/base.sv", "sdc_quartus_entity_mid/objects.sdc"],
+    ["sdc_quartus_entity_mid/base.vhd", "sdc_quartus_entity_mid/objects.sdc"],
+    ["sdc_quartus_entity_mid/mid.sv", "sdc_quartus_entity_mid/objects.sdc"],
+    ["sdc_quartus_entity_mid/mid.sv", "sdc_quartus_entity_mid/separator.sdc"],
+    ["sdc_quartus_entity_mid/elsewhere.sv", "sdc_quartus_entity_mid/objects.sdc"],
+    ["sdc_quartus_entity_mid/tie.sv", "sdc_quartus_entity_mid/tie.sdc"],
+    ["sdc_quartus_entity_mid/cells.sv", "sdc_quartus_entity_mid/cells.sdc"],
+    # #475: a Design Compiler bit that is an instance array element's name too.
+    ["sdc_dc_bit_instance/base.sv", "sdc_dc_bit_instance/cells.sdc"],
+    ["sdc_dc_bit_instance/mid.sv", "sdc_dc_bit_instance/cells.sdc"],
+    ["sdc_dc_bit_instance/block.sv", "sdc_dc_bit_instance/cells.sdc"],
+    ["sdc_dc_bit_instance/dims.sv", "sdc_dc_bit_instance/dims.sdc"],
+    ["sdc_dc_bit_instance/launch.sv", "sdc_dc_bit_instance/launch.sdc"],
+    ["sdc_dc_bit_instance/units.sv", "sdc_dc_bit_instance/units.sdc"],
+    # #477: ambiguous paths with a glob net, register or pin, or with a u in two
+    # modules; one that names a copy, one whose instance path is the glob, the
+    # elements of two arrays, black-box pins, two tops and `ifdef alternatives.
+    ["sdc_ambiguous_glob_leaf/base.sv", "sdc_ambiguous_glob_leaf/nets.sdc"],
+    ["sdc_ambiguous_glob_leaf/hub.sv", "sdc_ambiguous_glob_leaf/registers.sdc"],
+    ["sdc_ambiguous_glob_leaf/parents.sv", "sdc_ambiguous_glob_leaf/one.sdc"],
+    ["sdc_ambiguous_glob_leaf/parents.vhd", "sdc_ambiguous_glob_leaf/one.sdc"],
+    ["sdc_ambiguous_glob_leaf/parents.sv", "sdc_ambiguous_glob_leaf/steps.sdc"],
+    ["sdc_ambiguous_glob_leaf/arrays.sv", "sdc_ambiguous_glob_leaf/arrays.sdc"],
+    ["sdc_ambiguous_glob_leaf/cells.sv", "sdc_ambiguous_glob_leaf/cells.sdc"],
+    ["sdc_ambiguous_glob_leaf/parents_cells.sv", "sdc_ambiguous_glob_leaf/cells.sdc"],
+    ["sdc_ambiguous_glob_leaf/tops.sv", "sdc_ambiguous_glob_leaf/nets.sdc"],
+    ["sdc_ambiguous_glob_leaf/alternatives.sv", "sdc_ambiguous_glob_leaf/alternatives.sdc"],
+    # #479: flattened names in another case: SV as written, VHDL in any case,
+    # a path that crosses languages, a generate label and a black-box cell.
+    ["sdc_flattened_case/base.sv", "sdc_flattened_case/base.sdc"],
+    ["sdc_flattened_case/base.vhd", "sdc_flattened_case/vhdl.sdc"],
+    ["sdc_flattened_case/mixed.sv", "sdc_flattened_case/mixed.vhd", "sdc_flattened_case/mixed.sdc"],
+    ["sdc_flattened_case/gen.sv", "sdc_flattened_case/gen.sdc"],
+    ["sdc_flattened_case/cells.sv", "sdc_flattened_case/cells.sdc"],
     # #433: directives in the text of a macro: a conditional that picks the
     # unsynchronized reader of a crossing, one behind another macro, one the
     # source closes, and an `include of an instance.
