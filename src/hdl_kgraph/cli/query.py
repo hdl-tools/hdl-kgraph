@@ -311,7 +311,8 @@ def _cdc_unmatched_note(payload: dict) -> str:
     pins = [r for r in every if r["source"] == "sdc_pin_direction"]
     pin_note = (
         "note: set_false_path object matches a pin of a hierarchical instance, which is no "
-        "path startpoint or endpoint, so it is read as its net, not as the flop behind it: "
+        "path startpoint or endpoint, so it is read as a point on the path, not as the flop behind "
+        "it: "
         + ", ".join(
             f"{r['name']} (-{r.get('role')} {r.get('direction')} pin, "
             f"{r.get('file')}:{r.get('line')}"
