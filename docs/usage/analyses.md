@@ -1829,7 +1829,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   other logic, a net or source of more than one bit (or of a named type, whose
   width is not known), as one tied bit says nothing of a copy of the vector, a
   net with another driver, a copy in an `if`/`case` generate block or in one
-  `` `ifdef `` branch, an inversion in a port connection (`.sel(~e)`), and `[cdc] static` nets, which have no value. A
+  `` `ifdef `` branch, an inversion in the connection of a port or gate (`.sel(~e)`), and `[cdc] static` nets, which have no value. A
   net with a tie of its own keeps it. An input port that several instances
   connect to different nets does not hand such a value on, unless the module is
   analysed per instance: the crossings behind it stay listed. Tie that port

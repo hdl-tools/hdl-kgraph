@@ -4671,9 +4671,6 @@ class _Walker(_WalkerBase[_Scope]):
             proc.attrs["parts"] = known
         # Bare-name forms are the #198 / #216 facts of the equivalent assign.
         bare_outs = [self._bare_lvalue(lv) for lv in outs]
-        if gate in ("buf", "not") and len(inputs) == 1:
-            moves = [self._move(out, inputs[0], gate == "not") for out in bare_outs]
-            self._move_facts(proc, inst, moves)
         bare_ins = [self._bare_name(expr) for expr in inputs]
         if not all(bare_outs) or not all(bare_ins) or not bare_ins:
             return
@@ -4685,6 +4682,8 @@ class _Walker(_WalkerBase[_Scope]):
             gates = [[o, terms] for o in bare_outs if o not in terms]
             if gates:
                 proc.attrs["gate_terms"] = gates
+            if gate == "not":
+                self._move_facts(proc, inst, [[o, terms[0], True] for o, _terms in gates])
 
     # -- tied selects (#236) ------------------------------------------------- #
 
@@ -4944,10 +4943,11 @@ class _Walker(_WalkerBase[_Scope]):
         rhs = self._bare_name(expr)
         return [lhs, rhs] if lhs and rhs and rhs != lhs else None
 
-    def _move(self, lhs: str, expr: TSNode, inverted: bool = False) -> list[Any] | None:
+    def _move(self, lhs: str, expr: TSNode) -> list[Any] | None:
         """``[lhs, rhs, inverted]`` when *expr* is a bare identifier behind any
         number of ``~`` and ``!`` (#428), else None. For one bit the two are the
         same; the linked design knows the widths."""
+        inverted = False
         while True:
             expr = self._strip_parens(expr)
             if rhs := self._bare_name(expr):

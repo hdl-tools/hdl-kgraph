@@ -87,7 +87,7 @@ _CARRIED = [
     ("always_comb {sel} = e;", 0),
     ("buf g (sel, e);", 0),
     ("not g (sel, e);", 1),
-    ("not g (t, sel, ~e);", 0),
+    ("not g (t, sel, e);", 1),
     ("udp_inv g (sel, e);", 1),
     ("buffer g (.i(e), .o(sel));", 0),
     ("inv g (.i(e), .o(t)); inv h (.i(t), .o(sel));", 0),
@@ -116,6 +116,9 @@ _NOT_CARRIED = [
     "always_ff @(posedge ca) sel <= e;",
     "initial sel = e;",
     "assign sel = ~~e;",
+    "not g (sel, ~e);",
+    "udp_inv g (sel, ~e);",
+    "buffer g (.i(~e), .o(sel));",
     "`ifdef GATED\n assign sel = d;\n`else\n assign sel = e;\n`endif",
 ]
 
