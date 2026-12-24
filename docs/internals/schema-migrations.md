@@ -1299,6 +1299,65 @@ an `update` of a database with an older one computes the summaries again, once,
 if some `set_false_path` names anything but clocks. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### `get_cells -hierarchical` on an edge needs no bump (#521)
+
+#521 reads a false path's `get_cells` name without a path as one of the top
+level, when the summaries are computed. With `-hierarchical` the reference of
+pass 1 and its CONSTRAINS edge carry `hierarchical: true`, present only then. An
+older database lacks it, so `cdc_reading` gets the value `top-level-cells`: an
+`update` of a database with an older one parses the SDC files again, once, that
+have a `set_false_path` and an option starting with `-h` other than `-hold`, and
+otherwise computes the summaries again under the condition of #517.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+#582 reads a register, pin or net name without a path the same way, for false
+paths, clocks and `set_case_analysis`. The references of all three carry
+`hierarchical: true` for `-hierarchical` (still present only then), so
+`cdc_reading` gets the value `top-level-names`: an `update` of a database with an
+older one parses the SDC files again, once, that have a clock, a
+`set_false_path` or a `set_case_analysis` and an option starting with `-h` other
+than `-hold`. Otherwise it computes the summaries again if some object of these,
+other than a `get_ports` one, names a net without an instance chain.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+#531 stores a clock's and a power domain's name without the braces, quotes and
+backslashes of its Tcl word, and so the clock patterns of a constraint.
+`cdc_reading` gets the value `clock-names`: an `update` of a database with an older
+one parses the SDC and UPF files again, once, that write such a name so. Otherwise
+it computes the summaries again if the design has a `set_clock_groups`, whose
+objects that name no clock are entries of `unmatched_names` now. The nodes keep
+their shape; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+#532 stores the name without a query that a `create_clock` or
+`create_generated_clock` gives for its object, which is not read, as `bare` on the
+CLOCK (present only then). `cdc_reading` gets the value `clock-objects`: an
+`update` of a database with an older one parses the SDC files with a virtual clock
+again, once, and otherwise computes the summaries again if some clock has an
+object that no net is bound to or that has an instance path. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+#533 binds a `-source` object on the clock pin of a register to the net that the
+register drives (a CONSTRAINS edge with the role `master_source`, as for its
+output pin). `cdc_reading` gets the value `source-pins`: an `update` of a database
+with an older one parses the SDC files with such an object again, once, so that
+they are linked, and otherwise computes the summaries again if some `-source`
+object is bound to no net or has an instance path. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
+#530 reads a flattened name that keeps the brackets of an element
+(`{m_u1[0]_q_reg}`), which bound no edge before, or one to the register `s` for
+`{m_s_reg[0]}` where `m` has an element `s_reg[0]`. `cdc_reading` gets the value
+`flat-indexes`: an `update` of a database with an older one parses the SDC files
+with such a name again, once, so that they are linked. A bit of a net or register
+with a `_` in its name looks the same, so such a file is parsed again too.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+#529 reads several `/` parts of an SDC path as the one name of an instance that
+holds the `/` (`\m/u1`). Such a path bound no edge before, and `{\m/u1}` was
+undecided. `cdc_reading` gets the value `slash-names`: an `update` of a database
+with an older one, if an instance has such a name, parses the SDC files that have
+a `/` again, once, so that they are linked. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
 ### The tool that wrote the database needs no bump (#526)
 
 #526 adds one `meta` key, `tool_fingerprint`: the SHA-256 over the version and

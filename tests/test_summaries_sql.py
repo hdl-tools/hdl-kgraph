@@ -798,6 +798,60 @@ _FIXTURE_SETS = [
     ["sdc_ambiguous_modules/no_top.sv", "sdc_ambiguous_modules/regs.sdc"],
     ["sdc_ambiguous_modules/same_module.sv", "sdc_ambiguous_modules/regs.sdc"],
     ["sdc_ambiguous_modules/tops.sv", "sdc_ambiguous_modules/chain.sdc"],
+    # #521: get_cells names without a path: at two levels, of two modules or of
+    # one, only further down (a loop, an array), of two tops, -hierarchical, VHDL.
+    ["sdc_ambiguous_modules/base.sv", "sdc_top_level_cells/plain.sdc"],
+    ["sdc_ambiguous_modules/base.sv", "sdc_top_level_cells/every.sdc"],
+    ["sdc_ambiguous_modules/same_module.sv", "sdc_top_level_cells/from.sdc"],
+    ["sdc_ambiguous_modules/tops.sv", "sdc_top_level_cells/plain.sdc"],
+    ["sdc_ambiguous_modules/no_top.sv", "sdc_top_level_cells/through.sdc"],
+    ["sdc_top_level_cells/deep.sv", "sdc_top_level_cells/plain.sdc"],
+    ["sdc_top_level_cells/deep.sv", "sdc_top_level_cells/every.sdc"],
+    ["sdc_ambiguous_modules/base.vhd", "sdc_top_level_cells/plain.sdc"],
+    # #582: a register, pin and net name without a path, of a false path, a
+    # clock and a case analysis: at the top level too, only further down,
+    # -hierarchical, globs, VHDL.
+    ["sdc_top_level_names/base.sv", "sdc_top_level_names/plain.sdc"],
+    ["sdc_top_level_names/base.sv", "sdc_top_level_names/every.sdc"],
+    ["sdc_top_level_names/base.sv", "sdc_top_level_names/globs.sdc"],
+    ["sdc_top_level_names/no_top.sv", "sdc_top_level_names/plain.sdc"],
+    ["sdc_top_level_names/no_top.sv", "sdc_top_level_names/pins.sdc"],
+    ["sdc_top_level_names/no_top.sv", "sdc_top_level_names/every.sdc"],
+    ["sdc_top_level_names/base.vhd", "sdc_top_level_names/pins.sdc"],
+    ["sdc_top_level_names/copies.sv", "sdc_top_level_names/copies.sdc"],
+    # #531: a clock name in braces, in quotes, with an index and escaped; a
+    # set_clock_groups object that names no clock, or is a glob.
+    ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],
+    ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/paths.sdc"],
+    ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/misses.sdc"],
+    # #532: a clock object that fits several copies, apart or analysed as one,
+    # names an internal net with get_ports, or has no query.
+    ["sdc_clock_objects/paths.sv", "sdc_clock_objects/ambiguous.sdc"],
+    ["sdc_clock_objects/one.sv", "sdc_clock_objects/no_net.sdc"],
+    ["sdc_clock_objects/apart.sv", "sdc_clock_objects/no_net.sdc"],
+    # #533: a -source on the clock pin of a register, flat, an element, in the
+    # copy a path names and in VHDL; a -source that matches no net.
+    ["sdc_source_clock_pin/flat.sv", "sdc_source_clock_pin/same.sdc"],
+    ["sdc_source_clock_pin/copies.sv", "sdc_source_clock_pin/include.sdc"],
+    ["sdc_source_clock_pin/flat.vhd", "sdc_source_clock_pin/include.sdc"],
+    ["sdc_source_clock_pin/copies.sv", "sdc_source_clock_pin/misses.sdc"],
+    # #530: a flattened name with the index of an element or iteration in
+    # brackets, exact and globbed; one that also spells a register.
+    ["sdc_flat_name_index/array.sv", "sdc_flat_name_index/array.sdc"],
+    ["sdc_flat_name_index/array.sv", "sdc_flat_name_index/globs.sdc"],
+    ["sdc_flat_name_index/loop.sv", "sdc_flat_name_index/loop.sdc"],
+    ["sdc_flat_name_index/loop.vhd", "sdc_flat_name_index/loop.sdc"],
+    ["sdc_flat_name_index/shadow.sv", "sdc_flat_name_index/shadow.sdc"],
+    # An instance whose own name holds a / (#529).
+    ["sdc_slash_names/flat.sv", "sdc_slash_names/flat.sdc"],
+    ["sdc_slash_names/flat.sv", "sdc_slash_names/globs.sdc"],
+    ["sdc_slash_names/both.sv", "sdc_slash_names/both.sdc"],
+    ["sdc_slash_names/two.sv", "sdc_slash_names/two.sdc"],
+    ["sdc_slash_names/below.sv", "sdc_slash_names/below.sdc"],
+    ["sdc_slash_names/flat.vhd", "sdc_slash_names/vhd.sdc"],
+    # #609: commands with a query that is not read, and those read without it.
+    ["sdc_unread_queries/top.sv", "sdc_unread_queries/unread.sdc"],
+    ["sdc_unread_queries/top.sv", "sdc_unread_queries/left_out.sdc"],
     # #518: a -to input and a -from output pin that the path only passes, past
     # an inverter, a copy, beside flops of its own; into a reset; many nets.
     ["sdc_pin_feed_through/base.sv", "sdc_pin_feed_through/to.sdc"],

@@ -42,6 +42,7 @@ import hashlib
 import json
 import os
 import posixpath
+import re
 import sqlite3
 import time
 from collections import deque
@@ -80,7 +81,12 @@ from hdl_kgraph.graph.builder import (
     link_graph,
     link_incremental,
 )
-from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE, apply_sdc_clock_evidence
+from hdl_kgraph.graph.clocks import (
+    REGISTER_SOURCE_PINS,
+    SDC_CLOCK_EVIDENCE,
+    apply_sdc_clock_evidence,
+    register_pin,
+)
 from hdl_kgraph.graph.header_copies import (
     MODULE_KINDS,
     StoredCopies,
@@ -416,11 +422,30 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: passes had no note (#518); before ``inout-pins`` a ``-to`` inout pin waived no
 #: crossing past logic, and one before a reset had no note (#522); before
 #: ``half-notes`` a half false path ``-through`` a net was noted when only crossings
-#: past logic completed it (#523).
+#: past logic completed it (#523); before ``top-level-cells`` a ``get_cells``
+#: name without a path named the instances of every level, and no stored edge
+#: said ``-hierarchical`` (#521); before ``top-level-names`` a register, pin or
+#: net name without a path did so for the nets (#582); before ``clock-names`` the
+#: name of a clock or a power domain kept its braces, quotes and backslashes, and a
+#: ``set_clock_groups`` object that names no clock had no note (#531); before
+#: ``clock-objects`` a clock object that defines the clock on no net was only said
+#: when no net has its name (#532); before ``source-pins`` the clock pin of a
+#: register named no master clock as a ``-source``, and a ``-source`` that matches
+#: no net was only said where a waiver asks for it (#533); before ``flat-indexes``
+#: a flattened name with an index in brackets was bound to no net, or to the
+#: register it names where no instance has the name (#530); before
+#: ``slash-names`` a path through an instance whose own name holds a ``/``
+#: (``\\m/u1``) named nothing (#529).
 #: ``update`` rebuilds a database from before ``elements`` once, if a process reads
-#: a net of several bits. For the others the graph is right as it is, so it
-#: recomputes the summaries once, if the database holds what they read otherwise
-#: (:func:`_outdated_reading`).
+#: a net of several bits, and parses the SDC files with
+#: ``-hierarchical`` again in one from before ``top-level-names``, and those with such
+#: a name in one from before ``clock-names``, or a clock without an object in one
+#: from before ``clock-objects``, or a ``-source`` clock pin in one from before
+#: ``source-pins``, or a flattened name with an index in one from before
+#: ``flat-indexes``, or any with a path in one from before ``slash-names``, if an
+#: instance has such a name. For the others
+#: the graph is right as it is, so it recomputes the summaries once, if the
+#: database holds what they read otherwise (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
 CDC_READINGS = (
     "unpacked-dims",
@@ -432,6 +457,13 @@ CDC_READINGS = (
     "fed-through-pins",
     "inout-pins",
     "half-notes",
+    "top-level-cells",
+    "top-level-names",
+    "clock-names",
+    "clock-objects",
+    "source-pins",
+    "flat-indexes",
+    "slash-names",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -467,7 +499,45 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "false paths on an inout pin, or on a pin before a reset"
     if "half-notes" in later and store.has_false_path_objects():
         return "the note for half false paths through a net"
+    if "top-level-cells" in later and store.has_false_path_objects():
+        return "get_cells names without a path naming the top level only"
+    if "top-level-names" in later and store.has_bare_net_objects():
+        return "register, pin and net names without a path naming the top level only"
+    if "clock-names" in later and store.has_clock_groups():
+        return "the warning for a set_clock_groups object that names no clock"
+    if "clock-objects" in later and store.has_clock_objects():
+        return "the warning for an SDC clock object that defines the clock on no net"
+    if "source-pins" in later and store.has_clock_objects("sources"):
+        return "the -source objects of SDC generated clocks"
     return ""
+
+
+#: ``-hierarchical``, ``-hier`` or a shorter form in the text of an SDC file:
+#: one without needs no new parse for #521 and #582.
+_MAYBE_HIERARCHICAL_RE = re.compile(rb"-h(?!old\b)")
+
+
+#: A clock or power domain named by a word that Tcl takes characters out of,
+#: braces, quotes or backslashes, at its creation or its use (#531). The words
+#: before the name may end in a continued line.
+_QUOTED_NAME_RE = re.compile(
+    rb"(?:-(?:name|group|master_clock|domain)|create_power_domain)[\s\\]+"
+    rb"(?:[{\"]|[^\s\\]+\\[^\r\n])|get_clocks[^\]\r\n]*[\"\\]"
+)
+
+
+#: A flattened name with an index in brackets (``m_u1[0]_u``, #530). A bit of a
+#: register or a bus (``data_o[3]``) reads the same, and costs one more parse.
+_FLAT_INDEX_RE = re.compile(rb"[\w$\]]_[\w$]*\[\s*(?:\d+|\*)\s*\]|\]_\w")
+
+
+def _text_of(path: Path) -> bytes:
+    """What *path* holds, or nothing if it cannot be read: then it is not
+    among the discovered files, or pass 0 reports it."""
+    try:
+        return path.read_bytes()
+    except OSError:
+        return b""
 
 
 def _include_order(
@@ -2483,6 +2553,37 @@ def _update(
             unknown.setdefault(path, "expression on a port not recorded")
     for path, why in stale.items():
         unknown.setdefault(path, why)
+    # And the SDC files from before #521 and #582: no object says -hierarchical.
+    if "top-level-names" in _later_readings(meta.get(CDC_READING_META)):
+        for path in store.load_units_with_sdc_objects():
+            if _MAYBE_HIERARCHICAL_RE.search(_text_of(base / path)):
+                unknown.setdefault(path, "-hierarchical not recorded")
+    # And those from before #531 with a name that kept its braces.
+    if "clock-names" in _later_readings(meta.get(CDC_READING_META)):
+        for path in store.load_units_with_clock_names():
+            if _QUOTED_NAME_RE.search(_text_of(base / path)):
+                unknown.setdefault(path, "clock and power domain names not unquoted")
+    # And those from before #532 with a clock that may have an object without a
+    # query.
+    if "clock-objects" in _later_readings(meta.get(CDC_READING_META)):
+        for path in store.load_units_with_virtual_clocks():
+            unknown.setdefault(path, "clock objects without a query not recorded")
+    # And those from before #533 with a -source on the clock pin of a register,
+    # which was bound to no net.
+    if "source-pins" in _later_readings(meta.get(CDC_READING_META)):
+        for path, pattern in store.load_clock_sources():
+            if register_pin(pattern) in REGISTER_SOURCE_PINS:
+                unknown.setdefault(path, "-source clock pins not bound")
+    # And those from before #530 with a flattened name that keeps the brackets.
+    if "flat-indexes" in _later_readings(meta.get(CDC_READING_META)):
+        for path in store.load_units_with_sdc_objects():
+            if _FLAT_INDEX_RE.search(_text_of(base / path)):
+                unknown.setdefault(path, "flattened names with an index not read")
+    # And those from before #529 that may name an instance whose name holds a /.
+    if "slash-names" in _later_readings(meta.get(CDC_READING_META)) and store.has_slash_names():
+        for path in store.load_units_with_sdc_objects():
+            if b"/" in _text_of(base / path):
+                unknown.setdefault(path, "instance names with a / not read")
     reordered = _reordered(meta.get(FILELIST_ORDER_META), _filelist_order(discovered, inputs))
     if not changes and not cdc_changed and not outdated and not unknown and not reordered:
         report.up_to_date = True

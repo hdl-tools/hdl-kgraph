@@ -282,11 +282,13 @@ def test_quartus_entity_path_with_declared_separator(tmp_path: Path, fixtures_di
 
 @pytest.mark.parametrize("obj", ["v:s_reg", "[uv]:s_reg", "v:*_reg", "g:s_reg"])
 def test_an_instance_named_before_stays_alone(tmp_path: Path, fixtures_dir: Path, obj: str) -> None:
-    """A cell the object already named as an instance stays all it names."""
+    """A cell the object already named as an instance stays all it names. g is a
+    generate block of a unit below the top: that name needs -hierarchical (#521)."""
+    flag = "-hierarchical " if obj[0] == "g" else ""
     payload, warnings, edges = _built(
         tmp_path,
         fixtures_dir / _SHADOW / "scopes.sv",
-        f"set_false_path -to [get_cells {{{obj}}}]",
+        f"set_false_path -to [get_cells {flag}{{{obj}}}]",
     )
     unit, via = ("mid", "") if obj[0] == "g" else ("oth", "v")
     assert edges == [(f"{unit}.s_reg", "cells", via)]

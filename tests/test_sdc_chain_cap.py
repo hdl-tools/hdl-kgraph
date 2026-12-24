@@ -86,13 +86,13 @@ def _fixture(fixtures_dir: Path, line: str) -> tuple[str, str]:
 
 
 _OBJECTS = [
-    ("-to [get_cells u_c]", "u_c", [_ONCE], []),
-    ("-from [get_cells u_l]", "u_l", [_ONCE], []),
+    ("-to [get_cells -hierarchical u_c]", "u_c", [_ONCE], []),
+    ("-from [get_cells -hierarchical u_l]", "u_l", [_ONCE], []),
     # #343: a path names the u_a copy only (#279 expansion) under the cap.
     ("-to [get_cells u_a/u_c]", "u_a/u_c", [_UA], [_UB]),
     ("-from [get_cells u_b/u_l]", "u_b/u_l", [_UB], [_UA]),
     # #340: the crossing leaves the instance u_l through its pins.
-    ("-through [get_cells u_l]", "u_l", [_ONCE], []),
+    ("-through [get_cells -hierarchical u_l]", "u_l", [_ONCE], []),
     ("-through [get_cells u_a/u_c]", "u_a/u_c", [_UA], [_UB]),
 ]
 _IDS = ["to", "from", "to-path", "from-path", "through", "through-path"]
@@ -180,7 +180,9 @@ def _tree(levels: int) -> str:
     return "\n".join(out)
 
 
-@pytest.mark.parametrize("line", ["-to [get_cells u_c]", "-from [get_cells u_l]"])
+@pytest.mark.parametrize(
+    "line", ["-to [get_cells -hierarchical u_c]", "-from [get_cells -hierarchical u_l]"]
+)
 @pytest.mark.parametrize(("levels", "over"), [(12, False), (13, True)], ids=["at-cap", "past-cap"])
 def test_real_cap(tmp_path: Path, fixtures_dir: Path, line: str, levels: int, over: bool) -> None:
     """The real cap, unpatched: 2**12 chains are enumerated and waived,

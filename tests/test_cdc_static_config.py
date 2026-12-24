@@ -2,9 +2,11 @@
 
 A design without SDC (or whose SDC lacks the DFT ties) lists its quasi-static
 nets in ``hdl-kgraph.toml``. Each entry has exactly the effect of the
-equivalent ``set_case_analysis 0 [get_nets <entry>]`` — same pattern rules,
-same CDC and RDC payload, byte for byte — and is stored with the build so the
-SQL fallback and ``update`` see the same set.
+equivalent ``set_case_analysis 0 [get_nets <entry>]`` — same pattern rules
+(but a name without a path that one net has is tied wherever that net is, for
+which the SDC line needs ``-hierarchical`` since #582), same CDC and RDC
+payload, byte for byte — and is stored with the build so the SQL fallback and
+``update`` see the same set.
 """
 
 from __future__ import annotations
@@ -68,7 +70,7 @@ def _build(
         # An ambiguous bare name on no top: none.
         (["scan_mode_o"], "set_case_analysis 0 [get_pins scan_mode_o]\n"),
         # A bare name matching one net.
-        (["key_eff"], "set_case_analysis 0 [get_nets key_eff]\n"),
+        (["key_eff"], "set_case_analysis 0 [get_nets -hierarchical key_eff]\n"),
         # Globs on the path and on the leaf.
         (["u_d*/scan_mode_o"], "set_case_analysis 0 [get_pins u_d*/scan_mode_o]\n"),
         (["u_dft/scan_*"], "set_case_analysis 0 [get_pins u_dft/scan_*]\n"),
