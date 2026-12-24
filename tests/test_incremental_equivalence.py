@@ -3625,7 +3625,7 @@ def _edit_drop_fall(p: Path) -> None:
 
 def _edit_fall_by_alias(p: Path) -> None:
     # The -fall half names the same net through u_sub/x: still completed.
-    _replace(p, "fall.sdc", "[get_nets a_q]", "[get_pins u_sub/x]")
+    _replace(p, "fall.sdc", "[get_nets a_q]", "[get_nets u_sub/x]")
 
 
 @pytest.mark.parametrize(
@@ -6966,6 +6966,50 @@ def test_incremental_matches_full_pin_past_logic(
         done = [e["signal_name"] for e in payload.get("cdc_suppressed", [])]
         left = [e["signal_name"] for e in payload["cdc_suspects"]]
         assert (done, left) == (([net], []) if waived else ([], [net]))
+
+
+# -- #515: a pin of an instance names the paths that pass it ---------------
+
+
+def _edit_pin_to_net(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_pins u/d]", "[get_nets a_q]")
+
+
+def _edit_pin_other_copy(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_pins u/d]", "[get_pins v/d]")
+
+
+def _edit_pin_rebound(p: Path) -> None:
+    # u/d leaves the net of a_q: no crossing passes it.
+    _replace(p, "direct.sv", "leaf u (.cb(cb), .d(a_q)", "leaf u (.cb(cb), .d(d)")
+
+
+@pytest.mark.parametrize("sdc", ["through.sdc", "to.sdc", "joint.sdc"])
+@pytest.mark.parametrize(
+    ("edit", "listed"),
+    [
+        (_edit_unrelated, 2),
+        (_edit_pin_to_net, 0),
+        (_edit_pin_other_copy, 2),
+        (_edit_pin_rebound, 2),
+    ],
+)
+def test_incremental_matches_full_pin_through(
+    tmp_path: Path, fixtures_dir: Path, sdc: str, edit: Callable[[Path], None], listed: int
+) -> None:
+    """#515: update == build when a pin object becomes a net or the other
+    copy's pin, and when the pin leaves the net."""
+    src = fixtures_dir / "sdc_pin_through"
+    shutil.copy(src / "direct.sv", tmp_path / "direct.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert len(payload["cdc_suspects"]) == listed
 
 
 # -- #423: SDC objects naming VHDL names in any case -------------------------

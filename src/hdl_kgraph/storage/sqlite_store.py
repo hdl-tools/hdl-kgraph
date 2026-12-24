@@ -1248,6 +1248,19 @@ class SqliteStore:
                 )
             ]
 
+    def has_false_path_pins(self) -> bool:
+        """Whether some ``set_false_path`` object names a port by
+        ``get_pins``: a pin of a hierarchical instance (#515)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM edges e JOIN nodes c ON c.id = e.src JOIN nodes p ON p.id = e.dst "
+                "WHERE e.kind = ? AND p.kind = ? AND json_extract(e.attrs, '$.query') = 'pins' "
+                "AND json_extract(c.attrs, '$.set_type') = 'false_path' LIMIT 1",
+                (EdgeKind.CONSTRAINS.value, NodeKind.PORT.value),
+            ).fetchone()
+            return row is not None
+
     def has_extended_vhdl_names(self) -> bool:
         """Whether a database built before #436 may hold a VHDL extended
         identifier (``\\N\\``), which it stores in lower case: some VHDL node,

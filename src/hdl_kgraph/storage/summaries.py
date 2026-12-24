@@ -1321,17 +1321,17 @@ def _declared_safe_crossings(
                         # This match names no net, but a net of the same
                         # name in the option still does (#348).
                         obj_roots = frozenset()
-                    found.append(((*obj, obj_roots, False), query == "ports"))
                     pin = clocks.hier_pin(
                         obj[0], str(query or ""), obj[1], NodeKind(dkind), direction
                     )
                     if pin and obj_roots:
                         pins[obj].add((pin, str(dst)))  # #391
-                        if pin == clocks.PATH_PIN_DIRECTIONS[obj[0]]:  # #429
-                            found_paths = objects.pin_paths(
-                                str(dst), str(query or ""), obj[1], reg_via
-                            )
-                            pin_paths.extend((*obj, p) for p in found_paths)
+                        found_paths = objects.pin_paths(
+                            str(dst), str(query or ""), obj[1], reg_via, pin
+                        )
+                        pin_paths.extend((*obj, p) for p in found_paths)  # #429
+                        obj_roots = frozenset()  # the pin, not its net (#515)
+                    found.append(((*obj, obj_roots, False), query == "ports"))
                     if query == clocks.REGISTER_QUERY:
                         registers.add(obj)  # #316
                     elif query == "ports":

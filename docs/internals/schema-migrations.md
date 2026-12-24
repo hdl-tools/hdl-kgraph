@@ -1130,3 +1130,21 @@ has more than one unpacked element and a `type_text` of one bit; nothing is
 parsed or linked. A later change to how a crossing is judged adds a value.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and read-only commands show an
 older database's summary as stored.
+
+### A false path on a pin needs no bump, but new summaries (#515)
+
+#515 reads a pin of a hierarchical instance (`get_pins u/d`) in a
+`set_false_path` as the paths that pass it, not as its net. No attr, table,
+column or IR encoding changes, and the stored graph is right, but the stored
+`clock_domains` summary may waive crossings that the pin does not name. The
+guard is #509's meta key, `cdc_reading`, with a new value:
+
+| Value | Written by builds | The stored summary may be wrong when |
+|---|---|---|
+| absent | before #509 | as given for #509, or as below |
+| `unpacked-dims` | from #509 to #515 | some `set_false_path` object names a port by `get_pins` |
+| `through-pins` | since #515 | |
+
+An `update` that finds an older value computes the summaries again from the
+stored rows, once, if the graph holds what the later readings judge otherwise;
+nothing is parsed or linked.

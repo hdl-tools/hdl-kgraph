@@ -91,8 +91,8 @@ def _warning(role: str, name: str, flop: str = "", line: int = 3) -> str:
     )
     return (
         f"SDC set_false_path -{role} object {name!r} (c.sdc:{line}) matches an {direction} pin "
-        f"of a hierarchical instance, which is no path {end}: it is read as its net, waiving "
-        f"only the crossings on that net{hint}"
+        f"of a hierarchical instance, which is no path {end}: it is read as a point on "
+        f"the path, waiving only the crossings on its net that pass it{hint}"
     )
 
 
@@ -399,8 +399,8 @@ def test_cdc_note() -> None:
     }
     assert _cdc_unmatched_note(payload) == (
         "note: set_false_path object matches a pin of a hierarchical instance, which is no "
-        "path startpoint or endpoint, so it is read as its net, not as the flop behind it: "
-        "u/ca (-from input pin, c.sdc:3), "
+        "path startpoint or endpoint, so it is read as a point on the path, not as the "
+        "flop behind it: u/ca (-from input pin, c.sdc:3), "
         "u/q (-to output pin, c.sdc:3; name -to [get_pins u/q_reg/D]), "
         "u[1]/q (-to output pin, c.sdc:3; name -to [get_cells {u[1]/q_reg}])."
     )
@@ -419,8 +419,8 @@ def test_query_cdc_and_rdc_say_it(tmp_path: Path, fixtures_dir: Path) -> None:
         notes = [line for line in result.output.splitlines() if line.startswith("note:")]
         assert notes == [
             "note: set_false_path object matches a pin of a hierarchical instance, which is "
-            "no path startpoint or endpoint, so it is read as its net, not as the flop behind "
-            "it: u/q (-to output pin, c.sdc:3; name -to [get_pins u/q_reg/D]), "
+            "no path startpoint or endpoint, so it is read as a point on the path, not as the "
+            "flop behind it: u/q (-to output pin, c.sdc:3; name -to [get_pins u/q_reg/D]), "
             "v/d (-from input pin, c.sdc:4; name -from [get_cells v/a_q_reg])."
         ]
 
@@ -434,9 +434,10 @@ def test_query_cdc_and_rdc_say_it(tmp_path: Path, fixtures_dir: Path) -> None:
         ("to", "pins", "u:1:q", NodeKind.PORT, "buffer", "output"),
         ("to", "pins", "u/io", NodeKind.PORT, "inout", "inout"),
         ("to", "pins", "u/x", NodeKind.PORT, None, "inout"),
-        # Not a hierarchical pin: a -through, a net, a register pin's
-        # signal, a top-level name, or no port.
-        ("through", "pins", "u/q", NodeKind.PORT, "output", ""),
+        # Since #515 in a -through too.
+        ("through", "pins", "u/q", NodeKind.PORT, "output", "output"),
+        # Not a hierarchical pin: a net, a register pin's signal, a
+        # top-level name, or no port.
         ("to", "nets", "u/q", NodeKind.PORT, "output", ""),
         ("to", "registers", "u/q_reg/D", NodeKind.PORT, "output", ""),
         ("to", "pins", "q", NodeKind.PORT, "output", ""),
