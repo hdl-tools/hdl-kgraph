@@ -1032,6 +1032,7 @@ def _rdc_keys(
         lambda: _process_edges(conn, EdgeKind.DRIVES),
         views.selects,
         views.sdc_paths(sdc_inactive),
+        lambda: _net_reads(conn),
     )
     index = rdc.rdc_index(
         view,
@@ -1186,6 +1187,7 @@ class SharedViews:
                 self.selects,
                 _edge_pairs(conn, EdgeKind.RESETS),
                 self.sdc_paths(inactive),
+                lambda: _net_reads(conn),
             )
         return self._clock_views[key]
 
@@ -1385,8 +1387,11 @@ def _declared_safe_crossings(
                     )
                     reg_via = _register_via(query, via, selects)
                     obj_roots = frozenset(objects.roots(dst, str(query or ""), obj[1], reg_via))
-                    if query != "ports" and objects.merged(obj_roots):
-                        elements.add(obj)  # #516
+                    if state in (
+                        clocks.PORT_KEPT,
+                        clocks.PORT_WARNED,
+                    ) and objects.merged(obj_roots):
+                        elements.add(obj)  # #516, #583
                     if state == clocks.PORT_WARNED:
                         unit = clocks.sub_top_of(top, (tc_id, obj[1], dst))
                         if unit is not None:
@@ -1979,13 +1984,14 @@ def _sql_sdc_paths(
     elements: list[clocks.ElementSelect] = []
     chains: list[tuple[str, str, tuple[str, ...]]] = []
     merging: set[tuple[str, bool]] = set()  # #516
+    ports: set[tuple[str, bool]] = set()  # #583
     names = _Names(conn)
     included = functools.cache(lambda: _includes_generated(conn, inactive))
-    for ref, src, kind, src_attrs, dst, role, query, pattern, via, selects in conn.execute(
+    for ref, src, kind, src_attrs, dst, role, query, pattern, via, selects, way in conn.execute(
         "SELECT e.rowid, e.src, sn.kind, sn.attrs, e.dst, json_extract(e.attrs, '$.role'), "
         "json_extract(e.attrs, '$.query'), "
         "json_extract(e.attrs, '$.pattern'), json_extract(e.attrs, '$.via'), "
-        "json_extract(e.attrs, '$.selects') "
+        "json_extract(e.attrs, '$.selects'), json_extract(dn.attrs, '$.direction') "
         "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
         "WHERE e.kind = ? AND dn.kind IN (?, ?) AND (sn.kind = ? OR (sn.kind = ? "
         "AND json_extract(sn.attrs, '$.set_type') IN ('false_path', 'case_analysis')))",
@@ -2012,6 +2018,8 @@ def _sql_sdc_paths(
                 merging |= clocks.merging_net(
                     str(dst), str(query or ""), path, {"via": _json(via), "query": query}
                 )
+                if clocks.port_merges(role, attrs, str(query or ""), way):
+                    ports.add((str(dst), clocks.idle_port(role, way)))
     # The instance objects of the false paths (#329), by name path (#343).
     for ref, src, dst, edge in _cell_edges(conn):
         if src in skip or ref in inactive.edges:  # #521
@@ -2046,7 +2054,7 @@ def _sql_sdc_paths(
         ]
     )
     return clocks.sdc_paths(
-        [*objects, *named], names.name, [*elements, *parts], [*chains, *ids], merging
+        [*objects, *named], names.name, [*elements, *parts], [*chains, *ids], merging, ports
     )
 
 
@@ -2645,6 +2653,11 @@ def _process_edges(conn: sqlite3.Connection, kind: EdgeKind) -> Iterator[tuple[s
         "WHERE e.kind = ? AND n.kind = ?",
         (kind.value, NodeKind.PROCESS.value),
     )
+
+
+def _net_reads(conn: sqlite3.Connection) -> list[tuple[str, str, float]]:
+    """The *reads* of :func:`hdl_kgraph.graph.clocks.alias_view` (#583)."""
+    return [*_process_edges(conn, EdgeKind.READS), *_process_edges(conn, EdgeKind.RESETS)]
 
 
 def _kinds_of(conn: sqlite3.Connection, ids: set[str]) -> dict[str, str]:

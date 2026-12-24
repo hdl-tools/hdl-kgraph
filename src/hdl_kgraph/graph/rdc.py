@@ -134,12 +134,21 @@ def rdc_view(
     drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
     selects: Iterable[clocks.SelectBinding] = (),
     sdc: clocks.SdcPaths | None = None,
+    reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
 ) -> clocks.AliasView:
     """The aliasing the RDC analysis reads: clock *and* reset targets as roots,
     expanded like the clock view where an SDC object names one instance
     (*sdc*, #279)."""
     return clocks.alias_view(
-        bindings, [*clocked, *resets], hierarchy, copies, gates, drives, selects, sdc=sdc
+        bindings,
+        [*clocked, *resets],
+        hierarchy,
+        copies,
+        gates,
+        drives,
+        selects,
+        sdc=sdc,
+        reads=reads,
     )
 
 
@@ -761,6 +770,7 @@ def graph_rdc_keys(
         lambda: process_edges(EdgeKind.DRIVES),
         clocks.select_bindings(g),
         clocks.graph_sdc_paths(g, sdc_inactive),
+        lambda: [*process_edges(EdgeKind.READS), *process_edges(EdgeKind.RESETS)],
     )
     index = rdc_index(
         view,
