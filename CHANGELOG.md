@@ -122,6 +122,17 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A query says when the last `update` did not finish (#524).** `update` commits
+  the new graph, then recomputes the summaries. Cut off in between (out of memory,
+  Ctrl-C), it leaves the clock, CDC and RDC summaries of the older design, and
+  `query cdc` answered "no CDC suspects found" from them without a word. Every
+  command that reads the database, and `detect-changes`, now prints `warning: an
+  update of this database did not finish or is still running, so this answer may be
+  out of date; ...` on stderr. A JSON object (`--json`, `tools`, MCP answers) also
+  gets the text as its last key, `database_warning`; `mental_model` lists it in
+  `trust.warnings` too. Exit codes, JSON lists and answers from a good database
+  stay as they are.
+
 - **`update` rebuilds once after the tool was upgraded, also when no file
   changed (#526).** It said "up to date" and kept the older version's graph and
   summaries, so a crossing that a fix in the new version lists stayed hidden until

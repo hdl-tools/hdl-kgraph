@@ -22,6 +22,7 @@ from hdl_kgraph.cli._options import (
     _resolve_options,
 )
 from hdl_kgraph.cli.render import emit_json as _emit_json
+from hdl_kgraph.cli.render import note_database_warning
 from hdl_kgraph.config import (
     BuildConfig,
     ConfigError,
@@ -212,6 +213,7 @@ def detect_changes(
                     "or use --git/--svn/--p4/--vcs"
                 )
             try:
+                note_database_warning(db_path)
                 changes = scan_changes(source, db_path, options)
                 changed_tool = tool_change(SqliteStore(db_path).load_meta())
             except SchemaVersionError as exc:

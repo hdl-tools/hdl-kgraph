@@ -24,7 +24,8 @@ hdl-kgraph export --format graphml # GraphML/GEXF/JSON for Gephi, Cytoscape
 
 The `query`, `lint`, and `metrics` reporting commands take `--json` for
 scripting. `visualize` and `export` write files instead (`export --format
-graphml|gexf|json`).
+graphml|gexf|json`). If the last `update` did not finish, every one of them
+[warns on stderr](incremental.md#update).
 
 ## SDC/XDC support at a glance
 

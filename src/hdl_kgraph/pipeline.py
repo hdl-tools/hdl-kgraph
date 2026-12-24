@@ -134,13 +134,14 @@ from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
 from hdl_kgraph.storage.sqlite_store import (
     NOT_WAL_REASON,
+    UPDATE_PENDING_META,
     DanglingEdgeError,
     FileMeta,
     PartialGraphError,
     SchemaVersionError,
     SqliteStore,
     StoredUnit,
-    summary_refresh_unfinished,
+    update_unfinished,
 )
 
 DB_DIRNAME = ".hdl-kgraph"
@@ -317,10 +318,6 @@ def _discover(
 #: ``meta`` key: the discovered files moved after their includers (#443), as
 #: a JSON list in compile order. Absent from databases built before #443.
 INCLUDE_ORDER_META = "include_order"
-#: Set while an ``update`` writes the database, cleared once every step after
-#: the delta write succeeded (#446): a database still carrying it is not
-#: claimed up to date, and the next ``update`` rebuilds it.
-UPDATE_PENDING_META = "update_pending"
 #: ``meta`` key: the :func:`_tool_fingerprint` of the tool that wrote the database
 #: (#526), beside its ``tool_version``. Another tool may read the same sources
 #: differently, so ``update`` rebuilds a database with another value, or with none
@@ -2159,9 +2156,9 @@ def run_update(
         return full_rebuild(str(exc))
     if meta.get("root") != str(base):
         return full_rebuild(f"build root changed (was {meta.get('root')})")
-    # The second also says that a `[cdc]`-only recompute was cut off, or that two
+    # This also says that a `[cdc]`-only recompute was cut off, or that two
     # updates overlapped and the derived data may be a mix of both (#454).
-    if UPDATE_PENDING_META in meta or summary_refresh_unfinished(meta):
+    if update_unfinished(meta):
         return full_rebuild("the previous update did not finish")
     if meta.get("options_hash", "").startswith("merged:"):
         # A merged database has no single set of build inputs to diff against;

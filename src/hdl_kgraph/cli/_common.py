@@ -12,6 +12,7 @@ import click
 import networkx as nx
 
 from hdl_kgraph.cli._base import CliError
+from hdl_kgraph.cli.render import note_database_warning
 from hdl_kgraph.pipeline import find_db
 from hdl_kgraph.storage.sqlite_store import SchemaVersionError, SqliteStore
 
@@ -83,7 +84,9 @@ class _ProgressRenderer:
 
 
 def _resolve_db(db_path: Path | None) -> Path:
-    """The database path to read, defaulting to the nearest one upward."""
+    """The database path to read, defaulting to the nearest one upward. Every
+    command that reads a database comes here, so this warns of an unfinished
+    ``update`` (#524)."""
     if db_path is None:
         db_path = find_db(Path.cwd())
         if db_path is None:
@@ -93,6 +96,7 @@ def _resolve_db(db_path: Path | None) -> Path:
             )
     if not db_path.is_file():
         raise CliError(f"database not found: {db_path}")
+    note_database_warning(db_path)
     return db_path
 
 

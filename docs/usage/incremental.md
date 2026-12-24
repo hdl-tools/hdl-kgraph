@@ -84,6 +84,20 @@ marks the database (meta `update_pending`) until the summaries refreshed
 after it are written too: if a step after the write fails, the next `update`
 rebuilds instead of reporting the database up to date.
 
+Until then the graph is the new one and the summaries (clocks, CDC, RDC, ...) are
+the old ones, so `query cdc` can miss a crossing that the last edit made. Every
+command that reads such a database says so on stderr (#524); its exit code and
+its output stay as they are:
+
+```text
+warning: an update of this database did not finish or is still running, so this answer may be out of date; if no update is running, run `hdl-kgraph update`
+```
+
+Where the answer is a JSON object (`--json`, `tools`, the MCP server) the text is
+also its last key, `database_warning`. A `--json` answer that is a list, as of
+`query cdc`, has no place for it: read stderr. An `update` that stops before it
+writes, on a parse for example, leaves the last good database without a warning.
+
 ### When the summaries are kept (#454)
 
 The clock / CDC / RDC, subsystem, power, protocol and UVM summaries, the
