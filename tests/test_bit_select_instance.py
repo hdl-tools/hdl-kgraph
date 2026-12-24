@@ -122,31 +122,27 @@ def test_the_instance_is_seen_by_the_other_views(tmp_path: Path, fixtures_dir: P
 
 
 @pytest.mark.parametrize(
-    ("line", "instances", "unseen"),
+    ("line", "instances"),
     [
-        # A primitive of this text has no ports in the graph.
-        ("two g (w[0], q[2], q[1]);", [], ["q", "w"]),
-        ("two (w[0], q[2], q[1]);", [], ["q", "w"]),
-        ("cell_x (strong0, weak1) g (w[0], q[2], q[1]);", [], ["q", "w"]),
-        # No name: not a module, whatever it is.
-        ("cell_x (w[0], q[2], q[1]);", [], ["q", "w"]),
-        # Nothing in this text says that it is a primitive: a black box.
-        ("cell_x g (w[0], q[2], q[1]);", ["cell_x g"], None),
+        # A primitive of this text (#629); its process reads and drives the nets.
+        ("two g (w[0], q[2], q[1]);", ["two g"]),
+        ("two (w[0], q[2], q[1]);", ["two two@25"]),
+        # Nothing in this text says what it is: a black box.
+        ("cell_x (strong0, weak1) g (w[0], q[2], q[1]);", ["cell_x g"]),
+        ("cell_x (w[0], q[2], q[1]);", ["cell_x cell_x@25"]),
+        ("cell_x g (w[0], q[2], q[1]);", ["cell_x g"]),
         # A gate has no name of a design unit.
-        ("and g (w[0], q[2], q[1]);", [], None),
+        ("and g (w[0], q[2], q[1]);", []),
     ],
 )
-def test_primitives_stay_primitives(
-    tmp_path: Path,
-    fixtures_dir: Path,
-    line: str,
-    instances: list[str],
-    unseen: list[str] | None,
+def test_primitives_are_instances_too(
+    tmp_path: Path, fixtures_dir: Path, line: str, instances: list[str]
 ) -> None:
     graph, _payload, errors = _build(tmp_path, fixtures_dir, line)
     assert (_instances(graph), errors) == (instances, 0)
-    top = graph.nodes["top.sv::module:top"]["attrs"]
-    assert top.get("unseen_reads") == ({"": unseen} if unseen else None)
+    assert "unseen_reads" not in graph.nodes["top.sv::module:top"]["attrs"]
+    followed = [n for n in graph if "::process:top.two@" in n or n.endswith("process:top.g")]
+    assert len(followed) == line.startswith("two")
 
 
 @pytest.mark.parametrize(

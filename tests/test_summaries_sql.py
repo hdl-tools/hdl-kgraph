@@ -303,6 +303,8 @@ _FIXTURE_SETS = [
     # #579: connections of `ifdef branches that stand for each other.
     ["positional_branches/top.sv"],
     ["positional_branches/commas.sv"],
+    # #629: user-defined primitives, declared in another file.
+    ["primitives/cells.v", "primitives/top.v"],
     # #577: attributes in positional connection lists.
     ["connection_attribute/top.sv"],
     # #569: an instance whose first positional connection is a bit select.

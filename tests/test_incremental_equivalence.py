@@ -12951,6 +12951,117 @@ def test_update_lists_the_crossing_an_undefineall_uncovers(
     assert crossings() == []
 
 
+# -- #629: user-defined primitives ----------------------------------------------
+
+_UDP_FF = """primitive cell_x(q, d, ck); output q; reg q; input d, ck;
+table 0 r:?:0; 1 r:?:1; ? f:?:-; * ?:?:-; endtable endprimitive
+"""
+_UDP_LOGIC = """primitive cell_x(q, d, ck); output q; input d, ck;
+table 0 ?:0; 1 0:0; 1 1:1; endtable endprimitive
+"""
+_UDP_MODULE = "module cell_x(output logic q, input d, ck); assign q = d; endmodule\n"
+_UDP_TOP = """module top(input logic ca, cb, d, output logic q);
+  logic a_q; wire w;
+  always_ff @(posedge ca) a_q <= d;
+  cell_x u(w, a_q, cb);
+  always_ff @(posedge cb) q <= w;
+endmodule
+module bystander(input logic a, output logic b); other v(b, a, a); endmodule
+"""
+_UDP_FILES: dict[str, dict[str, str]] = {
+    "none": {},
+    "flop": {"u.v": _UDP_FF},
+    "logic": {"u.v": _UDP_LOGIC},
+    "module": {"u.v": _UDP_MODULE},
+    "renamed": {"u.v": _UDP_FF.replace("cell_x", "other")},
+    "twice": {"u.v": _UDP_FF, "u2.v": _UDP_FF},
+    "differing": {"u.v": _UDP_FF, "u2.v": _UDP_LOGIC},
+    "both": {"u.v": _UDP_FF, "u2.v": _UDP_MODULE},
+    "header": {"u.vh": _UDP_FF, "u.v": '`include "u.vh"\n', "u2.v": '`include "u.vh"\n'},
+    "header-once": {"u.vh": _UDP_FF, "u2.v": '`include "u.vh"\n'},
+    "header-unused": {"u.vh": _UDP_FF, "u2.v": "module lone; endmodule\n"},
+    "defined": {"u.v": "`define SIM\n`ifdef SIM\n" + _UDP_FF + "`endif\n"},
+    "conditional": {"u.v": "`ifdef SIM\n" + _UDP_FF + "`endif\n"},
+}
+
+
+def _put_udp_files(root: Path, files: dict[str, str]) -> None:
+    for name in ("u.v", "u2.v", "u.vh"):
+        if name in files:
+            (root / name).write_text(files[name])
+        else:
+            (root / name).unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        *((state, other) for state in _UDP_FILES for other in ("none", "flop") if state != other),
+        ("none", "logic"),
+        ("none", "both"),
+        ("none", "header"),
+        ("flop", "module"),
+        ("flop", "logic"),
+        ("flop", "both"),
+        ("flop", "twice"),
+        ("flop", "header"),
+        ("header", "header-once"),
+        ("header-once", "header-unused"),
+        ("header-unused", "header"),
+    ],
+    ids="-to-".join,
+)
+def test_incremental_matches_full_primitives(tmp_path: Path, before: str, after: str) -> None:
+    """The file of the instance does not change: only what its name is does."""
+    (tmp_path / "top.sv").write_text(_UDP_TOP)
+    _put_udp_files(tmp_path, _UDP_FILES[before])
+    run_build(tmp_path)
+
+    def crossings() -> list[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return sorted(e["signal_name"] for e in payload["cdc_suspects"])
+
+    _put_udp_files(tmp_path, _UDP_FILES[after])
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), crossings()
+    run_build(tmp_path)
+    assert (updated, listed) == (_tables(tmp_path), crossings())
+    if after in ("flop", "logic", "header", "both"):
+        assert listed == {"flop": ["a_q"], "header": ["a_q"], "logic": ["w"]}.get(after, listed)
+        assert listed
+
+
+def test_only_the_instances_of_a_changed_primitive_are_parsed_again(tmp_path: Path) -> None:
+    (tmp_path / "top.sv").write_text(_UDP_TOP)
+    (tmp_path / "far.sv").write_text("module far(input a, output b); buf (b, a); endmodule\n")
+    (tmp_path / "u.v").write_text(_UDP_FF)
+    run_build(tmp_path)
+    options = BuildOptions(bounded_link=_BOUNDED_LINK)
+    (tmp_path / "u.v").write_text("// the same\n" + _UDP_FF)
+    report = run_update(tmp_path, options=options)
+    assert (sorted(report.reparsed), report.full_rebuild_reason) == (["u.v"], None)
+    (tmp_path / "u.v").write_text(_UDP_LOGIC)
+    report = run_update(tmp_path, options=options)
+    assert report.full_rebuild_reason is None
+    assert report.reparsed == {
+        "top.sv": "has an instance of primitive cell_x",
+        "u.v": "changed",
+    }
+
+
+def test_incremental_matches_full_a_primitive_in_a_header_of_the_instance(tmp_path: Path) -> None:
+    (tmp_path / "u.vh").write_text(_UDP_FF)
+    (tmp_path / "top.sv").write_text('`include "u.vh"\n' + _UDP_TOP)
+    (tmp_path / "z.sv").write_text(_UDP_TOP.replace("top", "z"))
+    run_build(tmp_path)
+    for text in (_UDP_LOGIC, _UDP_FF, ""):
+        (tmp_path / "u.vh").write_text(text)
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path)
+
+
 # -- #569: a bit select as the first positional connection ---------------------
 
 

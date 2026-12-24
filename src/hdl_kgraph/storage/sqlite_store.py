@@ -50,7 +50,7 @@ import sqlite3
 import time
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -60,6 +60,7 @@ import networkx as nx
 
 from hdl_kgraph import __version__
 from hdl_kgraph.enrich.base import Discrepancy
+from hdl_kgraph.graph import primitives
 from hdl_kgraph.graph.builder import _SCOPED_REF_KINDS, RefRecord
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE
 from hdl_kgraph.graph.summary import BUILDERS
@@ -986,6 +987,37 @@ class SqliteStore:
                 if isinstance(keys, list):
                     callers.append((node_id, file, [str(k) for k in keys]))
         return tasks, callers
+
+    def load_primitive_facts(
+        self, names: Iterable[str]
+    ) -> list[tuple[str, str, str, primitives.Declared]]:
+        """The stored declarations of the user-defined primitives and of *names*,
+        those of modules too (#629): ``(id, unit, name, declaration)``."""
+        query = "SELECT id, unit, name, kind, file, attrs FROM nodes WHERE kind"
+        with self._connect() as conn:
+            self._check_version(conn)
+            rows = conn.execute(f"{query} = ?", (NodeKind.PRIMITIVE.value,)).fetchall()
+            kinds = sorted(kind.value for kind in primitives.MODULE_KINDS)
+            marks = ", ".join("?" * len(kinds))
+            for name in sorted({row[2] for row in rows}.union(names)):
+                rows += conn.execute(f"{query} IN ({marks}) AND name = ?", (*kinds, name))
+        out: list[tuple[str, str, str, primitives.Declared]] = []
+        for node_id, unit, name, kind, file, stored in rows:
+            attrs = json.loads(stored)
+            if not attrs.get("unresolved"):
+                declared = primitives.Declared.of(NodeKind(kind), file, attrs)
+                out.append((node_id, unit, name, declared))
+        return out
+
+    def load_instances_of(self, names: Container[str]) -> list[tuple[str, str, str]]:
+        """``(id, file, target)`` of the instances whose target is one of *names*."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            rows = conn.execute(
+                "SELECT id, file, json_extract(attrs, '$.target') FROM nodes WHERE kind = ?",
+                (NodeKind.INSTANCE.value,),
+            )
+            return [(node_id, file, target) for node_id, file, target in rows if target in names]
 
     def load_units(self) -> dict[str, StoredUnit]:
         """Load the per-unit pass-1 IRs persisted for incremental updates."""

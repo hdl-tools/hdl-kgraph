@@ -45,7 +45,11 @@ Implementation notes:
     is a PROCESS of its own per instance, ``<type>@<line>`` with
     ``attrs["style"] = "gate"`` (#239): DRIVES its output (and inout)
     terminals, READS the rest, with the same register-transfer facts as the
-    equivalent ``assign``. A call to a task or function the design unit
+    equivalent ``assign``. A user-defined primitive (UDP, #629) is a PRIMITIVE
+    node with what its table does (``attrs["behaviour"]``) and each instance
+    of one an INSTANCE like one of a module; the link adds its PROCESS, as the
+    primitive may be declared in another file (:mod:`hdl_kgraph.graph.primitives`).
+    A call to a task or function the design unit
     declares drives its ``output``/``inout``/``ref`` actuals; a same-file
     package or ``$unit`` subroutine's argument directions are used too. What
     a unit-local callee's body reads or writes of the unit's own ports and
@@ -131,6 +135,7 @@ from hdl_kgraph.parser.base import (
 )
 from hdl_kgraph.parser.positional import Branches, is_skipped, own_branches, stored_branches
 from hdl_kgraph.parser.preprocessor import BranchTest, LineOrigin, same_compile
+from hdl_kgraph.parser.primitives import UNKNOWN, behaviour_of, merged_behaviour
 from hdl_kgraph.parser.sv_normalize import (
     BRANCH_COMMA,
     blank_open_attributes,
@@ -194,6 +199,8 @@ _UNPACKED_DIMS = (
 _SELECTED_RE = re.compile(r"(?<![\w$.`])([A-Za-z_]\w*)\s*\[")
 _CONSTANT_INDEX_RE = re.compile(r"(?:\$clog2\b|[\w'+\-*/%()<>])+")
 
+#: The table of a user-defined primitive (#629).
+_TABLE_RE = re.compile(r"\btable\b(.*?)\bendtable\b", re.DOTALL)
 #: What may hold a dot that is none of the code: a comment or a string. And an
 #: escaped identifier, which may hold any of the three (#548).
 _OPAQUE_RE = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\])*"|\\\S+""", re.DOTALL)
@@ -219,7 +226,6 @@ _UNSEEN_TYPES = frozenset(
         "let_declaration",
         "net_alias",
         "procedural_continuous_assignment",
-        "udp_instantiation",
     }
 )
 
@@ -745,8 +751,6 @@ class _Walker(_WalkerBase[_Scope]):
         #: Per generate scope (by its byte span): its generate constructs'
         #: start bytes, in order, and the names it declares (#393).
         self._genblk_scopes: dict[tuple[int, int], tuple[list[int], frozenset[str]]] = {}
-        #: The primitives this text declares, found on first use (#569).
-        self._primitives: frozenset[str] | None = None
         #: :meth:`_as_expression` by text (#569).
         self._expressions: dict[str, TSNode | None] = {}
 
@@ -936,6 +940,44 @@ class _Walker(_WalkerBase[_Scope]):
         finally:
             self._subs, self._unit_names, self._imports = saved
 
+    def _on_primitive(self, node: TSNode) -> None:
+        """A user-defined primitive (#629): a PRIMITIVE node with its ``ports``,
+        the output first, and the ``behaviour`` of its table
+        (:func:`~hdl_kgraph.parser.primitives.behaviour_of`). The link makes a
+        PROCESS of each instance of it (:mod:`hdl_kgraph.graph.primitives`)."""
+        self._count_subtree_errors(node)
+        header = self._child(node, "udp_ansi_declaration", "udp_nonansi_declaration")
+        table = _TABLE_RE.findall(_plain_code(self._text(node)))
+        if header is None or not (name := self._identifier(header)) or not table:
+            return  # `extern primitive`, or broken
+        listed = self._child(header, "udp_declaration_port_list", "udp_port_list") or header
+        names: list[TSNode] = []
+        for item in listed.children:
+            for part in item.children or [item]:
+                if part.type != "attribute_instance":
+                    self._find_all(part, frozenset(_IDENTIFIER_TYPES), names)
+        ports = [self._text(ident) for ident in names]
+        # In both-branches mode there may be a table per `ifdef branch.
+        behaviours = {behaviour_of(text, len(ports) - 1) for text in table}
+        behaviour = merged_behaviour(behaviours, len(ports) - 1)
+        self._new_node(
+            NodeKind.PRIMITIVE,
+            name,
+            node,
+            ports=[
+                {"name": port, "direction": "input" if at else "output"}
+                for at, port in enumerate(ports)
+            ],
+            behaviour=behaviour.stored(),
+        )
+        if behaviour.kind == UNKNOWN:
+            origin = self._origin(node)
+            self.ir.warnings.append(
+                f"{origin.file}:{origin.line}: the clock of primitive {name} cannot be told "
+                "from its table; its output is followed as logic of all its inputs, "
+                "its state is not"
+            )
+
     def _record_unseen(self, unit: Node, node: TSNode) -> None:
         """Record on the design unit *unit* what its text reads that no edge
         shows (#548):
@@ -971,7 +1013,7 @@ class _Walker(_WalkerBase[_Scope]):
                 kind = child.type
                 if kind in _UNIT_DECL_TYPES or kind == "package_declaration":
                     continue
-                if kind in _UNSEEN_TYPES and not self._instantiates_module(child):
+                if kind in _UNSEEN_TYPES:
                     note("", names(child))
                     continue
                 if kind in ("initial_construct", "final_construct"):
@@ -2135,43 +2177,6 @@ class _Walker(_WalkerBase[_Scope]):
 
     # -- instantiations ------------------------------------------------------------------
 
-    def _instantiates_module(self, node: TSNode) -> bool:
-        """Whether a ``udp_instantiation`` is one of a module, for all this text
-        tells (#569): each instance has a name, there is no drive strength, and
-        the text declares no primitive of that name (outside skipped `` `ifdef ``
-        branches), or a module too. A primitive of another file is a black box,
-        as it is with a plain net first (``mux2 u (y, a, b);``)."""
-        if node.type != "udp_instantiation":
-            return False
-        if self._primitives is None:
-            root = node
-            while root.parent is not None:
-                root = root.parent
-            self._primitives = frozenset(
-                self._identifier(header)
-                for unit in self._children(root, "udp_declaration")
-                if not self._origin(unit).ambiguous
-                for header in self._children(
-                    unit, "udp_ansi_declaration", "udp_nonansi_declaration"
-                )
-            ) - {
-                self._identifier(self._child(unit, *_HEADER_TYPES) or unit)
-                for unit in self._children(root, "module_declaration")
-            }
-        return (
-            self._child(node, "drive_strength") is None
-            and all(
-                self._child(i, "name_of_instance") for i in self._children(node, "udp_instance")
-            )
-            and self._identifier(node) not in self._primitives
-        )
-
-    def _on_udp_instantiation(self, node: TSNode) -> None:
-        if self._instantiates_module(node):
-            self._on_instantiation(node)
-        else:
-            self._visit_children(node)
-
     def _on_instantiation(self, node: TSNode) -> None:
         self._count_subtree_errors(node)
         target = self._identifier(node)
@@ -2200,6 +2205,9 @@ class _Walker(_WalkerBase[_Scope]):
         for hier in self._children(node, *_INSTANCE_TYPES):
             name_node = self._child(hier, "name_of_instance")
             inst_name = self._identifier(name_node) if name_node is not None else ""
+            if not inst_name and hier.type == "udp_instance":
+                # Only a primitive may go without a name: named as a gate is.
+                inst_name = f"{target}@{self._origin(hier).line}"
             if not inst_name:
                 continue
             # An instance array's dimensions (``u[3:0]``, #328): its element
@@ -2530,7 +2538,12 @@ class _Walker(_WalkerBase[_Scope]):
         connections = self._child(hier, "list_of_port_connections")
         listed = connections.children if connections is not None else []
         if hier.type == "udp_instance":
-            listed = [c for c in hier.children if c.type not in ("name_of_instance", "(", ")")]
+            listed = []
+            for child in hier.children:
+                if child.type == "ERROR" and not self._text(child).strip(", \t\r\n"):
+                    listed += child.children  # the comma behind a blank
+                elif child.type not in ("name_of_instance", "(", ")"):
+                    listed.append(child)
         elif connections is None:
             return
         attrs: dict[str, object]
@@ -4378,7 +4391,11 @@ class _Walker(_WalkerBase[_Scope]):
         "class_constructor_declaration": _on_constructor,
         "dpi_import_export": _on_dpi,
         "module_instantiation": _on_instantiation,
-        "udp_instantiation": _on_udp_instantiation,
+        # As a primitive's first terminal is an lvalue, the grammar takes an
+        # instance of a module that starts with a bit select for one (#569). The
+        # link tells which it is: either may be declared in another file (#629).
+        "udp_instantiation": _on_instantiation,
+        "udp_declaration": _on_primitive,
         "package_import_declaration": _on_import,
         "parameter_override": _on_defparam,
         # M5: dataflow + clocks

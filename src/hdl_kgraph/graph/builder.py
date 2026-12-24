@@ -146,7 +146,8 @@ from hdl_kgraph.schema import (
 )
 
 # Node kinds an INSTANTIATES target name may resolve to, per language family.
-_SV_INSTANTIABLE = (NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM, NodeKind.PRIMITIVE)
+_SV_CONNECTABLE = (NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM)
+_SV_INSTANTIABLE = (*_SV_CONNECTABLE, NodeKind.PRIMITIVE)
 _VHDL_INSTANTIABLE = (NodeKind.ENTITY,)
 
 # (same-language kinds, cross-language fallback kinds) per edge kind, from
@@ -155,8 +156,9 @@ _VHDL_INSTANTIABLE = (NodeKind.ENTITY,)
 # fallback.
 _REF_TARGET_KINDS: dict[EdgeKind, tuple[tuple[NodeKind, ...], tuple[NodeKind, ...]]] = {
     EdgeKind.INSTANTIATES: (_SV_INSTANTIABLE, _VHDL_INSTANTIABLE),
-    EdgeKind.CONNECTS: (_SV_INSTANTIABLE, _VHDL_INSTANTIABLE),
-    EdgeKind.PARAMETERIZES: (_SV_INSTANTIABLE, _VHDL_INSTANTIABLE),
+    # An instance of a primitive has a PROCESS in place of these (#629).
+    EdgeKind.CONNECTS: (_SV_CONNECTABLE, _VHDL_INSTANTIABLE),
+    EdgeKind.PARAMETERIZES: (_SV_CONNECTABLE, _VHDL_INSTANTIABLE),
     EdgeKind.IMPORTS: ((NodeKind.PACKAGE,), ()),
     EdgeKind.EXTENDS: ((NodeKind.CLASS,), ()),
     EdgeKind.IMPLEMENTS: ((NodeKind.ENTITY,), ()),

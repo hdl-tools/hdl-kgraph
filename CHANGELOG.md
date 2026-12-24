@@ -122,6 +122,21 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **User-defined primitives are followed (#629); hidden crossings are listed.** A
+  net driven by an instance of a `primitive` had no driver, so a crossing through a
+  mux of a cell library, or into a flop that is a primitive, was not listed, with no
+  warning. The table is now read for what it does: each instance is a gate, a
+  flop or a latch as the same code by hand would be, also where the primitive is
+  declared in another file, and in `merge`. A table with one input that copies or
+  inverts is a buffer or an inverter; every other table without a state is logic of
+  all its inputs. If the clock of a table with a state cannot be told, its output is
+  followed as logic of all its inputs, and the build warns with the name of the
+  primitive; it also warns when a primitive is not declared alike everywhere. An
+  instance without a name is an INSTANCE too, named `<primitive>@<line>`, and a
+  black box if no file declares it. See [analyses](docs/usage/analyses.md). The first
+  `update` by this version rebuilds the database (#526). No schema or IR version
+  change.
+
 - **A positional connection that stands for one of another `` `ifdef `` branch binds to
   the same port (#579); hidden crossings are listed.** In `` cap u (cb, `ifdef X a_q,
   `else b_q, `endif q); `` without defines, `a_q` was bound to no port, and its
