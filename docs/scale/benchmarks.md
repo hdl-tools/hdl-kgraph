@@ -3995,11 +3995,17 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
-  **A signal that depends on an `` `ifdef `` (#640).** Base 72b6430 (with #639), the
+  **A signal that depends on an `` `ifdef `` (#640).** Base d74ce84 (with #639), the
   four runs of #520: no instance of the SoC has such a connection either, so every
-  node, edge, crossing and summary is the same, and no other compile is analysed. In
-  random small designs with such branches, 117 of 1176 were listed with a crossing that
-  no compile has; none is now, and none is missing.
+  node, edge, crossing and summary is the same (1256 and 802 crossings), no other
+  compile is analysed, and the clock summary takes the same time (6.7 s before, 6.9 s
+  now, CPU). With branches put around inputs of `soc_top`'s instances that no clock or
+  reset comes through, it takes 9.7 s with one such port, 46 s with three (all 7 other
+  choices) and 57 s with nine (9 more analyses); the base, which does not tell signals
+  apart, needs 6 s. With nine ports of which eight are on the way of a reset, it takes
+  106 s (17 more analyses), and 56 s before. In random small designs with such branches,
+  117 of 1176 were listed with a crossing that no compile has; now none of 3743 is, and
+  none is missing. Designs past the limit can have some, marked as `a choice of`.
 
   **A clock or reset that depends on an `` `ifdef `` (#639).** Base 9848e98 (with
   #629), the four runs of #520: no instance of the SoC has such a connection, and
