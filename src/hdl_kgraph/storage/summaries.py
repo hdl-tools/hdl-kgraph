@@ -1309,6 +1309,8 @@ def _declared_safe_crossings(
                     )
                     reg_via = _register_via(query, via, selects)
                     obj_roots = frozenset(objects.roots(dst, str(query or ""), obj[1], reg_via))
+                    if query != "ports" and objects.merged(obj_roots):
+                        elements.add(obj)  # #516
                     if state == clocks.PORT_WARNED:
                         unit = clocks.sub_top_of(top, (tc_id, obj[1], dst))
                         if unit is not None:
@@ -1342,7 +1344,7 @@ def _declared_safe_crossings(
                 box_roots = frozenset(objects.roots(box.net, box.query, box_pattern, box.via))
                 boxed = clocks.black_box_false_path_objects(attrs, box_pattern, box_roots)
                 found.extend((obj, False) for obj in boxed)
-                if clocks.undecided_box(objects, box):
+                if clocks.undecided_box(objects, box) or objects.merged(box_roots):
                     elements.update((role, box_pattern) for role, *_rest in boxed)  # #416
             paths.add(
                 tc_id,
@@ -1793,6 +1795,7 @@ def _sql_sdc_paths(
     objects: list[tuple[str, str, str]] = []
     elements: list[clocks.ElementSelect] = []
     chains: list[tuple[str, str, tuple[str, ...]]] = []
+    merging: set[tuple[str, bool]] = set()  # #516
     names = _Names(conn)
     included = functools.cache(lambda: _includes_generated(conn, inactive))
     for src, kind, src_attrs, dst, role, query, pattern, via, selects in conn.execute(
@@ -1822,11 +1825,15 @@ def _sql_sdc_paths(
             )  # #350, #373
             objects.append((str(dst), str(query or ""), path))
             chains += clocks.id_chain(str(dst), str(query or ""), _register_via(query, via))
+            if clocks.is_false_path(NodeKind(kind), attrs):
+                merging |= clocks.merging_net(
+                    str(dst), str(query or ""), path, {"via": _json(via), "query": query}
+                )
     # The instance objects of the false paths (#329), by name path (#343).
-    for src, dst, pattern, via, element, selects in conn.execute(
+    for src, dst, pattern, via, element, selects, role in conn.execute(
         "SELECT e.src, e.dst, json_extract(e.attrs, '$.pattern'), "
         "json_extract(e.attrs, '$.via'), json_extract(e.attrs, '$.element'), "
-        "json_extract(e.attrs, '$.selects') "
+        "json_extract(e.attrs, '$.selects'), json_extract(e.attrs, '$.role') "
         "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
         "WHERE e.kind = ? AND dn.kind = ? AND sn.kind = ? "
         "AND json_extract(sn.attrs, '$.set_type') = 'false_path'",
@@ -1839,7 +1846,11 @@ def _sql_sdc_paths(
             path = clocks.cell_object_path(str(pattern or ""), obj, names.name)
             objects.append((str(dst), clocks.INSTANCE_QUERY, path))
             chains += clocks.cell_id_chain(str(pattern or ""), path, obj)  # #394
+            if role != "to":
+                merging |= {(port, False) for port in _output_ports(conn, str(dst))}
     black_box = _sql_black_box_nets(conn)
+    boxes = _sql_black_box_constraint_objects(conn, black_box, skip)
+    merging |= {(box.net, False) for _tc, _pattern, box in boxes}
     named, parts, ids = clocks.box_sdc_paths(
         [
             *_sql_black_box_objects(conn, black_box, skip),
@@ -1852,10 +1863,30 @@ def _sql_sdc_paths(
                 black_box,
                 "sources",
             ),
-            *_sql_black_box_constraint_objects(conn, black_box, skip),
+            *boxes,
         ]
     )
-    return clocks.sdc_paths([*objects, *named], names.name, [*elements, *parts], [*chains, *ids])
+    return clocks.sdc_paths(
+        [*objects, *named], names.name, [*elements, *parts], [*chains, *ids], merging
+    )
+
+
+def _output_ports(conn: sqlite3.Connection, inst: str) -> list[str]:
+    """SQL twin of :func:`hdl_kgraph.graph.clocks._graph_output_ports` (#516)."""
+    return [
+        str(port)
+        for (port,) in conn.execute(
+            "SELECT p.id FROM edges i JOIN edges d ON d.src = i.dst AND d.kind = ? "
+            "JOIN nodes p ON p.id = d.dst AND p.kind = ? WHERE i.kind = ? AND i.src = ? "
+            "AND COALESCE(json_extract(p.attrs, '$.direction'), '') != 'input'",
+            (
+                EdgeKind.DECLARES.value,
+                NodeKind.PORT.value,
+                EdgeKind.INSTANTIATES.value,
+                inst,
+            ),
+        )
+    ]
 
 
 def _clock_port_refs(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[clocks.PortRef]:

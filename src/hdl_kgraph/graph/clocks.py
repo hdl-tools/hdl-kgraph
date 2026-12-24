@@ -1370,6 +1370,9 @@ class AliasView:
     #: module is expanded (#180), joined or not: :func:`clock_network` reads
     #: their terms to tell a clock term from an enable or a select (#227).
     gates: list[Gate] = field(default_factory=list)
+    #: The formal ports that still merge a net some ``set_false_path`` object
+    #: names with another instance's (:func:`still_merged`, #516).
+    merged: frozenset[str] = frozenset()
 
     def find(self, node_id: str) -> str:
         return self.uf.find(node_id)
@@ -1450,6 +1453,72 @@ class SdcPaths:
     #: do not tell apart (``g.u`` beside an instance array ``u``) is still
     #: expanded for.
     chains: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    #: ``(net id, plain)`` of the nets the ``set_false_path`` objects other
+    #: than ``get_ports`` ones name (#516): a net, a pin, a register's, a
+    #: black-box pin's, or an output port of a ``-from`` / ``-through``
+    #: instance object. *plain* for one with no instance path, which names
+    #: every instance of the unit declaring it. Read by
+    #: :func:`merging_formals`.
+    merging: tuple[tuple[str, bool], ...] = ()
+
+
+def merging_formals(
+    sdc: SdcPaths | None,
+    bindings: list[Binding],
+    uf: _UnionFind,
+    hierarchy: Callable[[], Hierarchy],
+    copies: Iterable[tuple[str, str]] = (),
+) -> dict[str, list[str]]:
+    """The formal ports that merge a net a ``set_false_path`` object names
+    with another instance's (#516), each with the modules declaring it.
+
+    ``dst u (.d(x))`` and ``dst v (.d(y))`` make ``x`` and ``y`` one net
+    through ``dst.d`` (:func:`alias_collapses`, #176, judged here for the
+    named nets, not for the clocks), so a false path on ``x``, or from the
+    register or instance driving it, reached the crossing on ``y``, too.
+    Analysed per instance path (#180), the two are told apart. Only nets that
+    can coexist in one elaboration count (:func:`coexisting_collapses`), and
+    not a formal of the unit whose net a plain name names: it names that net
+    in every instance. Port objects are left out: a net of the top level is
+    seldom merged by more than its own fan-out, and splitting for them costs
+    many modules (the reset and scan ports of a SoC). Shared by both
+    builders."""
+    if sdc is None or not sdc.merging:
+        return {}
+    named: dict[str, set[tuple[str, bool]]] = defaultdict(set)
+    for net, plain in sdc.merging:
+        named[uf.find(net)].add((net, plain))
+    pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
+    sites = alias_collapses(pairs, uf, named, copies)
+    if not sites:
+        return {}
+    h = hierarchy()
+    sites = coexisting_collapses(sites, bindings, h, copies)
+    formals = sorted({site.formal_id for found in sites.values() for site in found})
+    declarers = h.declarers(formals)
+    tops = _Tops(h)
+    out: dict[str, list[str]] = {}
+    for root, found in sorted(sites.items()):
+        units = {tops.unit_of_instance(net) if plain else "" for net, plain in named[root]}
+        for site in found:
+            modules = declarers.get(site.formal_id, [])
+            if any(unit not in modules for unit in units):
+                out[site.formal_id] = modules
+    return out
+
+
+def still_merged(
+    formals: Iterable[str], pairs: Iterable[tuple[str, str]], uf: _UnionFind
+) -> frozenset[str]:
+    """Those of *formals* (:func:`merging_formals`) that still join several
+    nets of the alias *pairs*: their module could not be analysed per
+    instance (:data:`MAX_CONTEXTS`). A false path on their net is undecided."""
+    wanted = set(formals)
+    if not wanted:
+        return frozenset()
+    pairs = list(pairs)
+    sites = alias_collapses(pairs, uf, {uf.find(formal) for formal in wanted})
+    return frozenset(s.formal_id for found in sites.values() for s in found) & wanted
 
 
 def sdc_expansion_roots(
@@ -1644,8 +1713,10 @@ def _resolve_aliases(
         collapses = coexisting_collapses(collapses, bindings, h, taken)
         if collapses:
             ctx = instance_contexts(collapses, bindings, h)
-    if sdc is not None and (sdc.objects or sdc.elements or sdc.chains):
+    merging = merging_formals(sdc, bindings, uf, hierarchy_once, taken)  # #516
+    if sdc is not None and (sdc.objects or sdc.elements or sdc.chains or merging):
         extra = sdc_expansion_roots(sdc, hierarchy_once(), ctx)
+        extra = sorted({*extra, *(m for modules in merging.values() for m in modules)})
         split = element_splits(sdc)  # #349
         if split:
             # Each split instance's module is expanded, so the instance is
@@ -1660,6 +1731,7 @@ def _resolve_aliases(
             collapses,
             copy_conf=_copy_conf(uf, local, taken),
             target_roots={uf.find(dst) for _src, dst in clocked},
+            merged=still_merged(merging, pairs, uf),
         )
     harmful = {site.formal_id for sites in collapses.values() for site in sites}
     pairs = ctx.pairs(bindings)
@@ -1673,7 +1745,14 @@ def _resolve_aliases(
         for root, sites in alias_collapses(pairs, uf, roots, taken).items()
         if (kept := [site for site in sites if site.formal_id in harmful])
     }
-    return AliasView(uf, remaining, ctx, _copy_conf(uf, local, taken), roots)
+    return AliasView(
+        uf,
+        remaining,
+        ctx,
+        _copy_conf(uf, local, taken),
+        roots,
+        merged=still_merged(merging, pairs, uf),
+    )
 
 
 def gate_sources(
@@ -3698,6 +3777,14 @@ class SdcObjects(_SdcChains):
             return ""
         return self._lookup()[1].unit_of_instance(obj.net)
 
+    def merged(self, roots: frozenset[str]) -> bool:
+        """Whether a net of *roots* stands for several instances' nets, only
+        some of them named, as their module could not be analysed per instance
+        (:attr:`AliasView.merged`, #516): a ``set_false_path`` object on it is
+        undecided."""
+        find = self._view.find
+        return bool(roots) and any(find(formal) in roots for formal in self._view.merged)
+
     def element_exact(self, target: str, via: tuple[str, ...]) -> bool:
         """Whether a register name bound through the instance chain *via*
         with keyed elements (#350, #349) names its element's flops exactly:
@@ -3933,6 +4020,7 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
     objects: list[tuple[str, str, str]] = []
     elements: list[ElementSelect] = []
     chains: list[tuple[str, str, tuple[str, ...]]] = []
+    merging: set[tuple[str, bool]] = set()  # #516
     for src, target, data in _edges(g, EdgeKind.CONSTRAINS):
         kind = g.nodes[target]["kind"]
         attrs = data["attrs"]
@@ -3944,6 +4032,8 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
                 path = cell_object_path(pattern, obj, lambda n: str(g.nodes[n]["name"]))
                 objects.append((target, INSTANCE_QUERY, path))  # #329, #343
                 chains += cell_id_chain(pattern, path, obj)  # #394
+                if attrs.get("role") != "to":
+                    merging |= {(port, False) for port in _graph_output_ports(g, target)}
             continue
         if kind not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
@@ -3957,9 +4047,13 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
             )  # #350, #373
             objects.append((target, str(attrs.get("query", "")), pattern))
             chains += id_chain(target, str(attrs.get("query", "")), register_via(attrs))
+            if is_false_path(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
+                merging |= merging_net(target, str(attrs.get("query", "")), pattern, attrs)
     black_box = graph_black_box_nets(g)
     # Every black-box constraint object is a false-path endpoint or a
     # net-tying case analysis (:func:`has_black_box_candidate`).
+    boxes = graph_black_box_constraint_objects(g, black_box)
+    merging |= {(box.net, False) for _tc, _pattern, box in boxes}
     named, parts, ids = box_sdc_paths(
         [
             *graph_black_box_objects(g, black_box),
@@ -3972,12 +4066,41 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
                 black_box,
                 "sources",
             ),
-            *graph_black_box_constraint_objects(g, black_box),
+            *boxes,
         ]
     )
     return sdc_paths(
-        [*objects, *named], lambda n: str(g.nodes[n]["name"]), [*elements, *parts], [*chains, *ids]
+        [*objects, *named],
+        lambda n: str(g.nodes[n]["name"]),
+        [*elements, *parts],
+        [*chains, *ids],
+        merging,
     )
+
+
+def _graph_output_ports(g: nx.MultiDiGraph, inst: str) -> set[str]:
+    """The ports of the units the INSTANCE *inst* instantiates that are no
+    input: what a path launched in it, or passing it, leaves by (#516)."""
+    return {
+        port
+        for _i, unit, d in g.out_edges(inst, data=True)
+        if d["kind"] is EdgeKind.INSTANTIATES
+        for _u, port, dd in g.out_edges(unit, data=True)
+        if dd["kind"] is EdgeKind.DECLARES
+        and g.nodes[port]["kind"] is NodeKind.PORT
+        and g.nodes[port]["attrs"].get("direction") != "input"
+    }
+
+
+def merging_net(
+    target: str, query: str, pattern: str, attrs: Mapping[str, Any]
+) -> set[tuple[str, bool]]:
+    """The :attr:`SdcPaths.merging` entry of the ``set_false_path`` net
+    object ``query pattern`` on *target*, its CONSTRAINS edge's *attrs*: none
+    for a ``get_ports`` one. Shared by both builders."""
+    if query == "ports":
+        return set()
+    return {(target, not object_path(query, pattern) and not register_via(attrs))}
 
 
 def via_elements(attrs: Mapping[str, Any]) -> list[ElementSelect]:
@@ -4021,14 +4144,16 @@ def sdc_paths(
     name_of: Callable[[str], str],
     elements: Iterable[ElementSelect] = (),
     chains: Iterable[tuple[str, str, tuple[str, ...]]] = (),
+    merging: Iterable[tuple[str, bool]] = (),
 ) -> SdcPaths | None:
     """The :class:`SdcPaths` of *objects* that have an instance path, of
-    the *elements* named (#349) and of the instance id *chains* (#394), or
-    ``None``."""
+    the *elements* named (#349), of the instance id *chains* (#394) and of
+    the *merging* nets (#516), or ``None``."""
     kept = tuple(sorted({obj for obj in objects if object_path(obj[1], obj[2])}))
     named = tuple(sorted(set(elements)))
     by_id = tuple(sorted(set(chains)))
-    return SdcPaths(kept, name_of, named, by_id) if kept or named or by_id else None
+    nets = tuple(sorted(set(merging)))
+    return SdcPaths(kept, name_of, named, by_id, nets) if kept or named or by_id or nets else None
 
 
 def id_chain(target: str, query: str, via: Iterable[str]) -> list[tuple[str, str, tuple[str, ...]]]:
@@ -6186,6 +6311,8 @@ def _declared_safe_crossings(
                     )
                     via = register_via(data["attrs"])
                     roots = frozenset(objects.roots(tgt, query, pattern, via))
+                    if query != "ports" and objects.merged(roots):
+                        elements.add((role, pattern))  # #516
                     if state == PORT_WARNED:
                         unit = sub_top_of(top, (tc_id, pattern, tgt))
                         if unit is not None:
@@ -6221,7 +6348,7 @@ def _declared_safe_crossings(
                 roots = frozenset(objects.roots(box.net, box.query, pattern, box.via))
                 boxed = black_box_false_path_objects(attrs, pattern, roots)
                 found.extend((obj, False) for obj in boxed)
-                if undecided_box(objects, box):
+                if undecided_box(objects, box) or objects.merged(roots):
                     elements.update((role, pattern) for role, *_rest in boxed)  # #416
             paths.add(
                 tc_id,
