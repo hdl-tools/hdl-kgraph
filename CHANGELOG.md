@@ -235,9 +235,11 @@ the major version, and schema changes ship with a migration.
   relations went to only one of them, which could be another one on the next
   `build` or `update`; and the SQL version of the summary (bounded `update`)
   listed the instance under one of them only. Each module now has its subsystem
-  and its relations, in both. No other design's summary changes, and an older
-  database is corrected when its summaries are next computed. No schema or IR
-  version change.
+  and its relations, in both. Of same-named instances of one top (the arms of an
+  `` `ifdef ``, or one in a header and one beside it) the first by id now keeps
+  the plain `top/instance`; before, it was the first one read, so `update` could
+  name another one than `build`, and swap their relations. An older database is
+  corrected when its summaries are next computed. No schema or IR version change.
 
 - **A false path on one instance's net no longer waives the crossing of another
   instance of the same module (#516); hidden crossings are listed.** Two
