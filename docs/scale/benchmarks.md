@@ -3897,6 +3897,19 @@ Per task, median of 4 repetitions:
   clocks only. Build time is the same within the noise; the nets of the SDC
   objects are read once, and only if some object has an instance path.
 
+  **A false path keeps to the port it names (#583).** Base 6a6662a (with #520,
+  #540 and #512), four runs without `pnr/`: no crossing is added, gone, waived or
+  listed again; suspects / unsynchronized / waived stay 1 246 / 351 / 0 · 792 /
+  225 / 0 without the sky130 SDC and 502 / 327 / 744 · 308 / 209 / 484 with it, and
+  `rdc_count` is 15 (34 suppressed). The `get_ports` false paths of the SDC and of the
+  FPGA board's XDC split about 30 modules more, `IBUF`, `OBUF` and `IOBUF` among them.
+  With each pad's `OBUF` on its own, two crossings into the pad registers of the
+  board (`pwm_o`, `spi_sclk_o`) name the logic before those registers
+  (`logic_before_sync`, `via` the assign) instead of `logic_in_chain`. The
+  clock summary takes 0.5 to 0.9 s more CPU time (4.4 → 5.2 s and 5.0 → 5.7 s
+  without defines); the machine was busy, so read this as about 15 %. Without any
+  constraint file the work is the same (29.6 million calls before and after).
+
   **A false path keeps to the instance it names (#516).** Base and fix give the
   same four clock payloads, byte for byte: the SoC's SDC names ports and clocks
   only, which split nothing. Build time is the same within the noise (CPU,
