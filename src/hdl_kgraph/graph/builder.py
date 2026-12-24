@@ -49,7 +49,8 @@ M3 — VHDL and mixed-language linking:
 
 * CONSTRAINS refs (SDC object names) reach no INSTANCE (#401) and no SIGNAL
   (#476) declared in a generate block by a name that leaves the block out
-  (``_unscoped``): pass 1 records the blocks in the ``generate`` attr.
+  (``_unscoped``): pass 1 records the blocks in the ``generate`` attr. A net
+  or register is named with its blocks (:mod:`hdl_kgraph.graph.block_paths`).
 
 M5 — dataflow, clocks, and verification refs:
 
@@ -90,7 +91,7 @@ from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from itertools import product, repeat
 from pathlib import Path
-from typing import Any, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import networkx as nx
 
@@ -148,6 +149,9 @@ from hdl_kgraph.schema import (
     Node,
     NodeKind,
 )
+
+if TYPE_CHECKING:
+    from hdl_kgraph.graph.block_paths import BlockPaths
 
 # Node kinds an INSTANTIATES target name may resolve to, per language family.
 _SV_CONNECTABLE = (NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM)
@@ -963,6 +967,7 @@ class _Linker:
         self._slash_names: dict[int, list[tuple[str, bool]]] | None = None
         # Memo of _block_labels (#424).
         self._labels: list[tuple[str, bool]] | None = None
+        self._blocks: BlockPaths | None = None
         # Memo of _nets_called (#417).
         self._net_units: dict[tuple[tuple[NodeKind, ...], str], _NetUnits] = {}
         # The flattened cell names already warned about as ambiguous (#351).
@@ -2667,67 +2672,11 @@ class _Linker:
             return []  # an array's elements are named with an index (#427)
         unit_id = self._enclosing_unit_id(inst_id)
         unit, vhdl = self._unit_name(inst_id)
-        # VHDL (#352): labels match as every VHDL name (sdc_step_matches),
-        # and a loop index may be written gen_blk(0).
-        loop_select = _VHDL_LOOP_SELECT_RE if vhdl else _LOOP_SELECT_RE
-        blocks: list[str] = []  # the blocks' labels, innermost first (#349)
-        loops: list[str] = []  # the loop indexes named, innermost first
-        lit_bounds = list(node.attrs.get("loop_ranges") or ())  # outermost first
-        loop_part = False
-        j = k - 1
-        scopes = list(node.attrs.get("generate") or ())
-        # The §27.6 names of the unnamed blocks (#393): a path names an
-        # unnamed block by that name only, as a named one by its label (#419).
-        implicit = list(node.attrs.get("implicit_blocks") or ())
-        for at_scope in range(len(scopes) - 1, -1, -1):
-            scope = scopes[at_scope]
-            if j < 0:
-                return []  # the path starts inside a generate block
-            label = str(scope).removesuffix("[]")
-            block, block_selects = steps[j]
-            shown = label or _implicit_name(implicit, at_scope)
-            if not shown:
-                # An unnamed block whose §27.6 name the IR does not hold (a
-                # blob from before #393): no step is known to name it, so it
-                # matches none, and a genblk<n> step says why (#419).
-                if _UNNAMED_BLOCK_RE.fullmatch(block):
-                    self._warn_unnamed_unknown(node, block)
-                return []
-            if not sdc_step_matches(shown, block, vhdl):
-                return []
-            if str(scope).endswith("[]"):
-                index = loop_select.fullmatch(block_selects) if block_selects else None
-                if block_selects and index is None:
-                    return []
-                if not block_selects and unindexed_array_step(block, True):
-                    return []  # a loop's iterations are named with an index too (#427)
-                at = (index.group(1) or index.group(index.lastindex or 1)) if index else "*"
-                bound = lit_bounds[-1 - len(loops)] if len(lit_bounds) > len(loops) else None
-                if bound and at != "*" and not int(bound[0]) <= int(at) <= int(bound[1]):
-                    return []  # past the loop's literal bounds (#349)
-                loop_part = loop_part or at != "*"
-                loops.append(at)
-                blocks.append(f"{shown}[{at}]")
-            else:
-                if block_selects:
-                    return []
-                blocks.append(shown)
-            j -= 1
-        candidates: list[tuple[tuple[str, ...], _Selects]] = []
-        if j < 0:
-            candidates.append(((), ()))
-        else:
-            for parent in self._instances_at(steps[j]):
-                target = str(self.node_obj[parent].attrs.get("target", ""))
-                same = target == unit or (vhdl and vhdl_name(target) == vhdl_name(unit))
-                if not unit or not same:
-                    continue
-                for via, above in self._cell_chains(parent, steps, j):
-                    candidates.append(((*via, parent), above))
-                    if len(candidates) >= MAX_CELL_PATHS:
-                        break
-                if len(candidates) >= MAX_CELL_PATHS:
-                    break
+        inside = self._match_blocks(node, steps, k - 1, vhdl)
+        if inside is None:
+            return []
+        j, blocks, loops, loop_part = inside
+        candidates = self._parent_chains(unit, vhdl, steps, j)
         out: list[tuple[tuple[str, ...], _Selects]] = []
         for via, above in candidates:
             env = self._chain_env(unit_id, via)
@@ -2774,9 +2723,84 @@ class _Linker:
                 return out
         return out
 
+    def _match_blocks(
+        self, node: Node, steps: list[tuple[str, str]], j: int, vhdl: bool
+    ) -> tuple[int, list[str], list[str], bool] | None:
+        """How the steps ending with ``steps[j]`` name the generate blocks around
+        *node* in its unit (its ``generate`` attr): the step before them (-1 for
+        none), the blocks' labels with their index, innermost first (#349), the
+        loop indexes named, innermost first, and whether they are only some
+        iterations of a loop; ``None`` when they do not."""
+        # VHDL (#352): labels match as every VHDL name (sdc_step_matches),
+        # and a loop index may be written gen_blk(0).
+        loop_select = _VHDL_LOOP_SELECT_RE if vhdl else _LOOP_SELECT_RE
+        blocks: list[str] = []
+        loops: list[str] = []
+        lit_bounds = list(node.attrs.get("loop_ranges") or ())  # outermost first
+        loop_part = False
+        scopes = list(node.attrs.get("generate") or ())
+        # The §27.6 names of the unnamed blocks (#393): a path names an
+        # unnamed block by that name only, as a named one by its label (#419).
+        implicit = list(node.attrs.get("implicit_blocks") or ())
+        for at_scope in range(len(scopes) - 1, -1, -1):
+            scope = scopes[at_scope]
+            if j < 0:
+                return None  # the path starts inside a generate block
+            label = str(scope).removesuffix("[]")
+            block, block_selects = steps[j]
+            shown = label or _implicit_name(implicit, at_scope)
+            if not shown:
+                # An unnamed block whose §27.6 name the IR does not hold (a
+                # blob from before #393): no step is known to name it, so it
+                # matches none, and a genblk<n> step says why (#419).
+                if _UNNAMED_BLOCK_RE.fullmatch(block):
+                    self._warn_unnamed_unknown(node, block)
+                return None
+            if not sdc_step_matches(shown, block, vhdl):
+                return None
+            if str(scope).endswith("[]"):
+                index = loop_select.fullmatch(block_selects) if block_selects else None
+                if block_selects and index is None:
+                    return None
+                if not block_selects and unindexed_array_step(block, True):
+                    return None  # a loop's iterations are named with an index too (#427)
+                at = (index.group(1) or index.group(index.lastindex or 1)) if index else "*"
+                bound = lit_bounds[-1 - len(loops)] if len(lit_bounds) > len(loops) else None
+                if bound and at != "*" and not int(bound[0]) <= int(at) <= int(bound[1]):
+                    return None  # past the loop's literal bounds (#349)
+                loop_part = loop_part or at != "*"
+                loops.append(at)
+                blocks.append(f"{shown}[{at}]")
+            else:
+                if block_selects:
+                    return None
+                blocks.append(shown)
+            j -= 1
+        return j, blocks, loops, loop_part
+
+    def _parent_chains(
+        self, unit: str, vhdl: bool, steps: list[tuple[str, str]], j: int
+    ) -> list[tuple[tuple[str, ...], _Selects]]:
+        """The instance chains down to the design unit *unit* that the steps up
+        to ``steps[j]`` name, each with the elements it selects
+        (:meth:`_cell_chains`); one empty chain without a step (*j* -1)."""
+        if j < 0:
+            return [((), ())]
+        found: list[tuple[tuple[str, ...], _Selects]] = []
+        for parent in self._instances_at(steps[j]):
+            target = str(self.node_obj[parent].attrs.get("target", ""))
+            same = target == unit or (vhdl and vhdl_name(target) == vhdl_name(unit))
+            if not unit or not same:
+                continue
+            for via, above in self._cell_chains(parent, steps, j):
+                found.append(((*via, parent), above))
+                if len(found) >= MAX_CELL_PATHS:
+                    return found
+        return found
+
     def _warn_unnamed_unknown(self, node: Node, step: str) -> None:
         """Warn, once per file and step, that the SDC path step *step*
-        (``genblk<n>``) reached the unnamed generate block around INSTANCE
+        (``genblk<n>``) reached the unnamed generate block around
         *node*, whose IEEE 1800 §27.6 name its IR does not hold (#419): the
         step matches no block there, so the object waives (or ties) nothing
         through it, rather than every unnamed block as before."""
@@ -2916,7 +2940,9 @@ class _Linker:
             self._step_names = frozenset(others), frozenset(map(vhdl_name, vhdl))
         return self._step_names
 
-    def _flat_steps(self, token: str) -> list[list[tuple[str, str]]]:
+    def _flat_steps(
+        self, token: str, names: tuple[frozenset[str], frozenset[str]] | None = None
+    ) -> list[list[tuple[str, str]]]:
         """The ways the flattened name *token* splits into cell path steps
         (#351): each step an instance name or generate label of the design
         (or an unnamed ``genblk<n>``), followed by any loop indices
@@ -2927,8 +2953,9 @@ class _Linker:
         A piece names a VHDL instance or label in any case and any other
         exactly (:func:`sdc_step_matches`, #423, #479), and a step keeps the
         case *token* writes it in, for :meth:`_path_chains` to match: ``m_u``
-        does not name ``M/U`` of an SV design."""
-        known, known_vhdl = self._known_steps()
+        does not name ``M/U`` of an SV design. *names* are those a step may have,
+        if not :meth:`_known_steps`."""
+        known, known_vhdl = names or self._known_steps()
         lowered = vhdl_name(token)
         out: list[list[tuple[str, str]]] = []
         dead: set[int] = set()  # where no split of the rest starts (#417)
@@ -3880,6 +3907,23 @@ class _Linker:
             extra.update(_leaf_glob(ref, pair in every))
             self._emit(ref, sig, confidence, extra=extra)
 
+    def _block_signals(self) -> list[str]:
+        """The SIGNAL nodes in generate blocks, sorted."""
+        if isinstance(self.definitions, dict):
+            found = _definition_items(self.definitions, {NodeKind.SIGNAL})
+            ids = {i for _key, nets in found for i in nets}
+        else:
+            ids = self.definitions.in_blocks()
+        return sorted(i for i in ids if self.node_obj[i].attrs.get("blocks"))
+
+    def _block_paths(self) -> BlockPaths:
+        """The nets in generate blocks, as an SDC path names them (#476)."""
+        if self._blocks is None:
+            from hdl_kgraph.graph.block_paths import BlockPaths
+
+            self._blocks = BlockPaths(self)
+        return self._blocks
+
     def _resolve_constrains(self, ref: UnresolvedRef) -> None:
         """Resolve a CONSTRAINS ref (an SDC object query) to design nodes.
 
@@ -3892,6 +3936,8 @@ class _Linker:
         sep = self._ref_sep(ref)
         if self._reads_as_entity(ref, query, sep):
             return  # Quartus's name of another instance (#513)
+        if self._block_paths().resolve(ref, query, sep):
+            return  # a net or register in a generate block (#476)
         if self._resolve_register(ref, query):
             return
         kinds = _CONSTRAINS_QUERY_KINDS.get(query, _CONSTRAINS_DEFAULT_KINDS)

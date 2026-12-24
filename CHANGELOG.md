@@ -22,12 +22,25 @@ the major version, and schema changes ship with a migration.
   (#401). Now such a name is the unit's own net only, and one that only a block has
   names nothing: its crossings are listed again, and the build warns (`... matches no
   net; it waives nothing; leaf.gg.a_q is declared in a generate block, which a name
-  without the block does not reach`). The `unmatched_names` entry has `in_block`, last.
+  without the block does not reach: write u/gg.a_q`). The `unmatched_names` entry has
+  `in_block` and `in_block_names`, last.
   The graph records the block of each net, process and instance (attributes
   `generate`, `implicit_blocks` and `blocks`); no node id changes. A `[cdc] static` or
   `same_clock` name reads as before. `merge` of a database from an older version keeps
   the old reading for its nets, and says so. No schema or IR version change; the first
   `update` by this version rebuilds the database (#526).
+
+- **An SDC name with the generate block names the net or register in it (#476).**
+  `[get_nets u/gg.a_q]` matched nothing. It now names the `a_q` of `begin : gg` in `u`, and
+  `gt.t_q` that of a block of the top level, in each form a path to an instance has:
+  `u/gg/a_q`, `u:gg:a_q`, `u_gg_a_q`, `u/gg.a_q_reg/Q`, `genblk1.x_q` for an unnamed block,
+  VHDL in any case. It holds for `set_false_path`, `set_case_analysis`, `create_clock` and
+  `create_generated_clock` (with `-source`). `{lp[*].l_q}` names every iteration of a loop.
+  One iteration (`{lp[0].l_q}`), or the loop without an index, names nothing, as the graph
+  holds the net of all iterations as one, and the build says what to write. The iteration
+  of an instance above is told apart (`{lp[0].u/gg.a_q}`). A flattened name that reads more
+  than one way names nothing (#351), nor does `gg.a_q` in a module that also has the escaped
+  net `\gg.a_q `. No schema or IR version change.
 
 - **An SDC path starts at the top level (#647). Waivers, clocks and ties of a
   block's own SDC file can stop working, and some that did nothing take effect.**

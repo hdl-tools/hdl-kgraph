@@ -699,6 +699,19 @@ class _LazyDefs:
                 merged.setdefault(key, []).extend(ids)
         return list(merged.items())
 
+    def in_blocks(self) -> set[str]:
+        """The SIGNAL nodes that may be in a generate block (#476): the stored ones
+        that are, and all of the spliced dirty overlay."""
+        rows = self._conn.execute(
+            "SELECT id, file, unit FROM nodes WHERE kind = ? AND attrs LIKE '%\"blocks\"%'",
+            (NodeKind.SIGNAL.value,),
+        )
+        found = {str(nid) for nid, file, unit in rows if not _owned(unit, file, self._dirty)}
+        for (kind, _name), ids in self._overlay.items():
+            if kind is NodeKind.SIGNAL:
+                found.update(ids)
+        return found
+
     def __getitem__(self, key: tuple[NodeKind, str]) -> list[str]:
         return self._overlay[key]  # append target for spliced dirty defs
 

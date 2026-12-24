@@ -745,7 +745,9 @@ def _sql_instance_arrays(conn: sqlite3.Connection) -> clocks.IndexedNames:
     return out
 
 
-def _sql_block_nets(conn: sqlite3.Connection, name_of: Callable[[str], str]) -> clocks.BlockNets:
+def _sql_block_nets(
+    conn: sqlite3.Connection, name_of: Callable[[str], str], tops: Iterable[str]
+) -> clocks.BlockNets:
     """:func:`hdl_kgraph.graph.clocks.graph_block_nets` over SQLite (#476)."""
     return clocks.block_nets(
         conn.execute(
@@ -759,6 +761,7 @@ def _sql_block_nets(conn: sqlite3.Connection, name_of: Callable[[str], str]) -> 
         ),
         _SqlHierarchy(conn),
         name_of,
+        tops,
     )
 
 
@@ -1633,7 +1636,7 @@ def _declared_safe_crossings(
                         pin_paths.extend((*obj, p) for p in found_paths)  # #429
                         obj_roots = frozenset()  # the pin, not its net (#515)
                     found.append(((*obj, obj_roots, False), query == "ports"))
-                    if query == clocks.REGISTER_QUERY:
+                    if query in clocks.REGISTER_QUERIES:
                         registers.add(obj)  # #316
                     elif query == "ports":
                         ports.add(obj)  # #324
@@ -2699,7 +2702,7 @@ def _cdc_suspects(
     )
     clocks.note_other_tops(index.unmatched, inactive, sdc_place, constraints, tops)
     clocks.note_clock_objects(index.unmatched, clock_notes, lambda: _sql_instance_arrays(conn))
-    in_blocks = functools.cache(lambda: _sql_block_nets(conn, names.name))
+    in_blocks = functools.cache(lambda: _sql_block_nets(conn, names.name, tops))
     clocks.note_block_nets(index.unmatched, in_blocks)
     clocks.note_source_objects(
         index.unmatched, generated_miss, readings, lambda: _sql_instance_arrays(conn), in_blocks

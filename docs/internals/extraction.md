@@ -226,6 +226,9 @@ says is looked up from the block that declares it. All nets of the name count wh
 declaration is around the reference, and in a unit with a syntax error (attribute
 `blocks_unsure`), as code behind the error may be in another block than it seems.
 
+An SDC object names a SIGNAL in a block by its blocks (`gg.a_q`, `u/gg/a_q`), which
+`graph/block_paths.py` reads before the other readers look for nets outside any block.
+
 If one of these matters to you, an issue with the
 smallest HDL file that needs it is the most useful contribution.
 

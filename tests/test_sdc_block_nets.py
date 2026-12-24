@@ -19,6 +19,7 @@ from click.testing import CliRunner
 
 from hdl_kgraph.cli.main import main
 from hdl_kgraph.graph import summary
+from hdl_kgraph.graph.clocks import _brace
 from hdl_kgraph.merge import run_merge
 from hdl_kgraph.pipeline import NET_SCOPES_META, default_db_path, run_build, run_update
 from hdl_kgraph.storage.sqlite_store import SqliteStore
@@ -175,13 +176,22 @@ def test_a_name_that_only_a_block_has_names_nothing(
     payload, warnings = _build(tmp_path, name, text, "set_false_path " + line.format(n="b_q"))
     assert not _waived(payload)
     (row,) = payload["unmatched_names"]
-    assert list(row)[-1] == "in_block"
+    assert list(row)[-2:] == ["in_block", "in_block_names"]
     assert row["in_block"] == ["leaf.gg.b_q"]
+    (full,) = row["in_block_names"]
+    assert full.replace(":", "/").startswith("u/gg.b_q")
     (warning,) = (w for w in warnings if "false_path" in w)
     assert warning.endswith(
         "matches no net; it waives nothing; leaf.gg.b_q is declared in a generate block, "
-        "which a name without the block does not reach"
+        f"which a name without the block does not reach: write {_brace(full)}"
     )
+    # The name it says is the one.
+    option, query = line.split(" [")[0], line.split("[")[1].split(" ")[0]
+    again = f"set_false_path {option} [{query} {{{full}}}]"
+    payload, _warnings = _build(tmp_path / "again", name, text, again)
+    assert {net for net, _line in _waived(payload, "u")} == {"b_q"}
+    assert not _waived(payload, "v")
+    assert "unmatched_names" not in payload
 
 
 @pytest.mark.parametrize(
@@ -290,7 +300,7 @@ def test_a_clock_without_the_block_is_on_no_net(
     assert row["in_block"] == ["leaf.gg.b_q"]
     # Not "write [get_nets ...]", which would not reach it either.
     assert "reason" not in row
-    assert not [w for w in warnings if "write" in w]
+    assert not [w for w in warnings if "[get_nets " in w.partition("write")[2]]
 
 
 def test_the_source_of_a_clock_a_waiver_asks_for(tmp_path: Path, design: tuple[str, str]) -> None:
@@ -333,7 +343,8 @@ def test_the_hint_lists_five(tmp_path: Path) -> None:
     )
     (row,) = payload["unmatched_names"]
     assert row["in_block"] == [f"top.g{i}.x" for i in range(5)]
-    assert (list(row)[-1], row["in_block_count"]) == ("in_block_count", 7)
+    assert row["in_block_count"] == row["in_block_name_count"] == 7
+    assert row["in_block_names"] == ["g0.x", "g1.x", "g2.x"]
     assert any("top.g4.x, +2 more are declared in generate blocks" in w for w in warnings)
 
 

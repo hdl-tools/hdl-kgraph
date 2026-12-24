@@ -1417,6 +1417,15 @@ and its stored summaries with it.
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### SDC names with a generate block need no bump (#476)
+
+An SDC object that names a net or register with its generate block now has a CONSTRAINS
+edge to it. Below an instance the edge has the attributes it has without the block
+(`via`, ...). For a net of a top-level unit `query` is `block_nets` or `block_registers`,
+values no edge had before: the steps of `pattern` are blocks, not instances. No table,
+column or IR encoding changes; `update` rebuilds a database another version of the tool
+wrote (#526).
+
 ### References by generate block need no bump (#476)
 
 A reference to a name that a unit declares more than once now has edges to the nets it
@@ -1436,7 +1445,8 @@ version of the tool wrote (#526).
 COVERPOINT, and `blocks` to all five. They are absent outside any block, and free-form
 JSON in the `nodes` table and in the IR blobs, so `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put. No id changes. The `unmatched_names` entries of the
-`clock_domains` payload get `in_block` / `in_block_count`, last. An older database
+`clock_domains` payload get `in_block` / `in_block_count` and `in_block_names` /
+`in_block_name_count`, last. An older database
 says nothing about the block of a net, so an SDC name without the block still reaches
 it; the first `update` rebuilds the database since the tool changed
 ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `merge` does not: it

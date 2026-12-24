@@ -81,7 +81,7 @@ matched, take their place in this order too (#322):
 | `sdc_clock_copies` | An own object of an SDC clock that fits several copies of a net which are analysed as one, so that the clock is defined on each (#532); `copies` / `copy_count` as for `sdc_clock` | `clock`, `file`, `line` |
 | `sdc_clock_source` | A `-source` object of a generated clock that matches no net, so the clock has no master from it (#533); not one that an `sdc_same_clock` or `sdc_generated_clock` entry covers. Optional keys as for `sdc_clock` | `clock`, `file`, `line` |
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
-| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`); optional `below`, last, when a `get_cells` name without a path or `-hierarchical` has instances below the top level only: at most three paths that name them, plus `below_count` past that, or `top_units` when `[build].top` names several units, one inside the other, that each hold one (#521); the same for a register, pin or net name without a path, after `declared_in`, the modules that have one (#582); and for a path whose first step is only further down than the top level, then `relative: true` and, where the object also reads as a flattened name from the top level, `flattened_name_of` with those paths (#647); and optional `in_block`, last, when only generate blocks have a net of the name: where, as `unit.block.net`, at most five, plus `in_block_count` past that (#476) | `file`, `line` |
+| `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`); optional `below`, last, when a `get_cells` name without a path or `-hierarchical` has instances below the top level only: at most three paths that name them, plus `below_count` past that, or `top_units` when `[build].top` names several units, one inside the other, that each hold one (#521); the same for a register, pin or net name without a path, after `declared_in`, the modules that have one (#582); and for a path whose first step is only further down than the top level, then `relative: true` and, where the object also reads as a flattened name from the top level, `flattened_name_of` with those paths (#647); and optional `in_block`, last, when only generate blocks have a net of the name: where, as `unit.block.net`, at most five, plus `in_block_count` past that, then `in_block_names`, how to write it from the top level, at most three, plus `in_block_name_count` past that (#476) | `file`, `line` |
 | `set_clock_groups` | A `-group` object that names no clock, so its command declares nothing for it (#531); `matches` (at most 3, plus `match_count` past that) when it is a pattern: a group is read by name only | `file`, `line` |
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
@@ -972,11 +972,36 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   only a block has the name, the object matches no net and the build says
   where it is: `SDC set_false_path object 'u/a_q' (c.sdc:3) matches no net;
   it waives nothing; leaf.gg.a_q is declared in a generate block, which a
-  name without the block does not reach`. The `unmatched_names` entry
-  carries that as `in_block` (module, blocks, net; a loop as `g[*]`, an
-  unnamed block by its `genblk<n>` name), and `query cdc` prints it. A
+  name without the block does not reach: write u/gg.a_q`. The
+  `unmatched_names` entry carries that as `in_block` (module, blocks, net; a
+  loop as `g[*]`, an unnamed block by its `genblk<n>` name) and
+  `in_block_names` (what to write, at most three), and `query cdc` prints it. A
   `[cdc] static` or `same_clock` name still finds a net in a block by its
   name alone.
+
+  A name with the block names the net or register in it, in each form a path
+  to an instance has: `u/gg.a_q`, `u/gg/a_q`, `u:gg:a_q`, `u_gg_a_q`,
+  `u/gg.a_q_reg`, `u/gg.a_q_reg/Q`, and `gt.t_q` for a block of the top level.
+  Every block is named, outermost first (`gt.nn.n_q`), an unnamed one by its
+  `genblk<n>` name; VHDL in any case. A path of blocks alone starts at the top
+  level, also with a glob (`*/a_q`); `-hierarchical gg.a_q` finds the block at
+  every level.
+
+  - A loop takes `[*]`: `{lp[*].l_q}` is the net of every iteration. The graph
+    holds one net for all of them, so one iteration (`{lp[0].l_q}`, `lp_0__l_q`,
+    VHDL `lp(0).l_q`) names nothing, nor does the loop without an index, also
+    when it runs once: `... top.lp[*].l_q is declared in a generate loop, whose
+    iterations are not told apart, so a name of one, or without an index,
+    reaches none: write {lp[*].l_q} for all of them`. Above an instance an
+    iteration is told apart: `{lp[0].u/gg.a_q}` is of `lp[0].u` alone.
+  - A glob after the blocks fits their nets alone (`u/gg.*`). One in the path
+    may stand for a block (`u/*/a_q`) where no instance it fits has such a net;
+    `u/*` and `*_q` do not look into blocks.
+  - A net whose own name is the flattened one (`gg_a_q`) wins. A flattened name
+    that also reads another way (a block `h` in `g` and an instance `g_h`) names
+    neither, as for instances (#351), and is warned with the readings.
+  - `{\gg.a_q }` is the SV escaped net. If a design has that and the block's
+    net, `gg.a_q` without the backslash may be either, and names neither.
 
   Nor does a plain step reach into an instance array or a generate loop
   (#427): arrays and loops read a missing index one way. A timing tool

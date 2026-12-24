@@ -889,6 +889,9 @@ _FIXTURE_SETS = [
     # #476: names without the generate block of the net: waivers, clocks and a tie.
     ["sdc_block_nets/top.sv", "sdc_block_nets/names.sdc"],
     ["sdc_block_nets/top.vhd", "sdc_block_nets/names.sdc"],
+    # #476: names with the generate block of the net: waivers, clocks and a tie.
+    ["sdc_block_paths/top.sv", "sdc_block_paths/names.sdc"],
+    ["sdc_block_paths/top.vhd", "sdc_block_paths/names.sdc"],
     # #476: nets of one name in a unit and in its blocks, each with its readers.
     ["generate_block_refs/top.sv"],
     ["generate_block_refs/top.vhd"],
