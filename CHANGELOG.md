@@ -160,6 +160,32 @@ the major version, and schema changes ship with a migration.
   `update` of a database that has a process reading a multi-bit net rebuilds it
   once (`cdc_reading` is now `elements`). No schema or IR version change.
 
+- **`update` no longer fails with `KeyError: 'kind'` when an undeclared net's
+  port goes (#495).** With `leaf u(.a(n));` and no `n` in the parent, an edit
+  that took `leaf`'s port `a` away, or `leaf` itself, or its file, ended with a
+  traceback, on both link paths. The graph was written, with an edge to a
+  missing node, and `query cdc` gave the summary of before the edit, which can
+  **hide a crossing**, until the next command rebuilt. The other way round,
+  a port that came, left out the edge from the module to the net. Now the
+  module's edge comes and goes with the net, also where files define modules of
+  one name and share it. Should an edge point at a missing node all the same,
+  the write is rolled back and the update rebuilds. The next `update` of an
+  older database without such an edge parses the file again, once (`module of an
+  undeclared net not recorded`). No schema or IR change; the SoC's graph is
+  identical.
+
+- **An SDC path that fits instances of two different modules names nothing
+  (#521); hidden crossings are listed.** With `leaf p` in `top` and `other p`
+  in `top.w`, `set_false_path -to [get_cells {p/q_reg}]` waived the crossings
+  of both, with no warning; with both `p` of one module it matched no net, as
+  documented. It now matches no net in both cases, with the warning, for
+  registers, pins, nets and black-box pins, in the `/`, `:` and flattened forms,
+  and for a clock defined on such an object. A path that only one instance fits
+  (`w/p/q_reg`), a glob in an instance step (`{*/p/q_reg}`), `[get_cells p]`
+  and `set_case_analysis` read as before. An `update` of an older database with
+  such objects computes the summaries again, once. No schema or IR version
+  change.
+
 - **`query subsystems` gives the same answer on every run (#557).** Several files
   can define a module of the same name and include the same header in it. An
   instance written in that header belongs to each of those modules, but its

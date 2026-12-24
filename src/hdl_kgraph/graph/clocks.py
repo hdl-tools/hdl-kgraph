@@ -945,6 +945,11 @@ def qualified_label(
 #: only the net (the edge's ``leaf_glob``, #477).
 BoundChains = dict[tuple[str, str], list[tuple[tuple[str, ...], bool]]]
 
+#: The ``(net id, instance chain, leaf_glob)`` of every net each SDC object is
+#: bound to, by ``(query, pattern)`` (#521); the chain is empty for one read by
+#: name.
+ObjectNets = dict[tuple[str, str], list[tuple[str, tuple[str, ...], bool]]]
+
 
 class Hierarchy(Protocol):
     """The structural lookups :func:`instance_contexts` needs, batched.
@@ -978,6 +983,8 @@ class Hierarchy(Protocol):
     #: the instance chains the SDC objects that name the net are bound through
     #: (#477, :data:`BoundChains`)
     def bound_chains(self, target: str) -> BoundChains: ...
+    #: every net each SDC object is bound to (#521, :data:`ObjectNets`)
+    def object_nets(self) -> ObjectNets: ...
 
 
 class GraphHierarchy:
@@ -1068,6 +1075,16 @@ class GraphHierarchy:
             data["attrs"]
             for _src, _dst, data in self._g.in_edges(target, data=True)
             if data["kind"] is EdgeKind.CONSTRAINS
+        )
+
+    def object_nets(self) -> ObjectNets:
+        return object_nets(
+            (net, data["attrs"])
+            for src, node in self._g.nodes(data=True)
+            if node["kind"] in (NodeKind.CLOCK, NodeKind.TIMING_CONSTRAINT)
+            for _src, net, data in self._g.out_edges(src, data=True)
+            if data["kind"] is EdgeKind.CONSTRAINS
+            and self._g.nodes[net]["kind"] in (NodeKind.PORT, NodeKind.SIGNAL)
         )
 
 
@@ -2788,6 +2805,16 @@ def bound_chains(edges: Iterable[Mapping[str, Any]]) -> BoundChains:
     return {key: sorted(found) for key, found in out.items()}
 
 
+def object_nets(edges: Iterable[tuple[str, Mapping[str, Any]]]) -> ObjectNets:
+    """:data:`ObjectNets` of the ``(net id, attrs)`` of the CONSTRAINS *edges*
+    to a net. Shared by both builders."""
+    out: dict[tuple[str, str], set[tuple[str, tuple[str, ...], bool]]] = defaultdict(set)
+    for net, attrs in edges:
+        key = (str(attrs.get("query") or ""), str(attrs.get("pattern") or ""))
+        out[key].add((net, register_via(attrs), bool(attrs.get("leaf_glob"))))
+    return {key: sorted(found) for key, found in out.items()}
+
+
 def quartus_register_path(query: str, pattern: str) -> list[str]:
     """The instance path of a register object (:data:`REGISTER_QUERY`) whose
     steps are plain names or globs joined by ``/``, with a Quartus ``:``
@@ -3386,7 +3413,7 @@ def _passes(chain: InstancePath, inst: str, via: tuple[str, ...]) -> bool:
 
 #: How an instance chain reads (:meth:`SdcObjects._spelling`): the unit it
 #: starts in, and the name and generate blocks of each step.
-_Spelling = tuple[str, list[tuple[str, tuple[str, ...]]]]
+_Spelling = tuple[str, tuple[tuple[str, tuple[str, ...]], ...]]
 
 
 class SdcObjects(_SdcChains):
@@ -3416,7 +3443,9 @@ class SdcObjects(_SdcChains):
       the #180 budget;
     * two kept copies in one elaboration, for an instance path with no glob
       (or no path), mean the object names one of them and we cannot tell
-      which: the object names nothing. A glob in the net's own name does not
+      which: the object names nothing. So do two nets of different modules
+      that one instance path reaches (``p/q_reg`` with a ``p`` of ``leaf``
+      and one of ``other``, #521, :meth:`fits_others`). A glob in the net's own name does not
       change that (#477: ``{u:a_*}``, ``u_a_*_reg``), nor does pass 2 having
       bound the object through several chains (a ``u`` in two modules,
       :meth:`_names_one`).
@@ -3440,6 +3469,9 @@ class SdcObjects(_SdcChains):
         self._black_box = black_box
         self._bound: dict[str, BoundChains] = {}  # by net
         self._held: dict[tuple[str, tuple[str, ...]], frozenset[str]] = {}
+        self._nets: ObjectNets | None = None  # by object, read once
+        #: :meth:`_object_places` by object, then by module.
+        self._places: dict[tuple[str, str], dict[str, dict[_Spelling, frozenset[str]]]] = {}
         self._spelt: dict[tuple[str, ...], _Spelling] = {}  # by chain
         self._contents: dict[str, tuple[list[str], list[str]]] = {}
         self._processes: dict[frozenset[CellObject], tuple[frozenset[str], frozenset[str]]] = {}
@@ -3636,7 +3668,84 @@ class SdcObjects(_SdcChains):
                 seen |= held
             if any(seen & self._held_through(target, other) for other in others):
                 return []  # nor which of the chains pass 2 found (#477)
+            if self.fits_others(target, query, pattern, chain):
+                return []  # nor which module's net (#521)
         return [copy for copy, _held in kept]
+
+    def fits_others(self, target: str, query: str, pattern: str, via: tuple[str, ...] = ()) -> bool:
+        """Whether the instance path of the object ``query pattern``, which
+        names one instance, also reaches a net of another module than
+        *target*'s in the same elaboration (#521): ``p/q_reg`` with ``leaf p``
+        in ``top`` and ``other p`` in ``wrap``. Pass 2 binds the object to a net
+        of each. An `` `ifdef `` or ``if``-generate alternative of the same
+        path is no other instance (:meth:`_spelling`). ``False`` for an object
+        with no path or with a glob in it."""
+        if not via and not object_path(query, pattern):
+            return False
+        places = self._object_places(query, pattern)
+        unit = self._unit_of(target)
+        if not (set(places) - {unit}) or not self._one_instance(target, query, pattern, via):
+            return False
+        mine = self._reached(target, query, pattern, via)
+        return any(
+            here != there and tops & held
+            for other, reached in places.items()
+            if other != unit
+            for there, held in reached.items()
+            for here, tops in mine.items()
+        )
+
+    def _object_places(
+        self, query: str, pattern: str
+    ) -> dict[str, dict[_Spelling, frozenset[str]]]:
+        """:meth:`_reached` of every net the object is bound to, by the module
+        declaring it; empty when one module declares them all. Memoised."""
+        key = (query, pattern)
+        if key not in self._places:
+            if query in (BLACK_BOX_QUERY, BLACK_BOX_CELL_QUERY):
+                boxes = self._black_box(pattern) if self._black_box else ()
+                nets = [(b.net, b.via, b.leaf_glob) for b in boxes if b.query == query]
+            else:
+                if self._nets is None:
+                    self._nets = self._lookup()[0].object_nets()
+                nets = self._nets.get(key, [])
+            out: dict[str, dict[_Spelling, frozenset[str]]] = defaultdict(dict)
+            if len({self._unit_of(net) for net, _via, _glob in nets}) > 1:
+                for net, via, _glob in nets:
+                    if self._one_instance(net, query, pattern, via):
+                        found = out[self._unit_of(net)]
+                        for read, tops in self._reached(net, query, pattern, via).items():
+                            found[read] = found.get(read, frozenset()) | tops
+            self._places[key] = dict(out)
+        return self._places[key]
+
+    def _one_instance(self, target: str, query: str, pattern: str, via: tuple[str, ...]) -> bool:
+        """Whether the object names one instance: no glob in its path."""
+        if via:
+            return self._names_one(target, query, pattern, via)[0]
+        return not any(ch in "".join(object_path(query, pattern)) for ch in "*?[")
+
+    def _unit_of(self, target: str) -> str:
+        """The module (entity) that declares the net *target*."""
+        ctx = self._view.contexts
+        if ctx is not None and target in ctx.owner:
+            return ctx.owner[target]
+        return self._lookup()[1].unit_of_instance(target)
+
+    def _reached(
+        self, target: str, query: str, pattern: str, via: tuple[str, ...]
+    ) -> dict[_Spelling, frozenset[str]]:
+        """How the instance paths by which the object reaches *target* read
+        (:meth:`_spelling`), each with the top-level units it is under."""
+        ids = tuple(via if self.decided(*via) else map(step_id, via))
+        path = ids or tuple(object_path(query, pattern))
+        out: dict[_Spelling, frozenset[str]] = {}
+        unit = self._unit_of(target)
+        for _copy, _held, chains in self._kept_chains(target, list(path), bool(via)) or []:
+            for insts in chains:
+                read = self._spelling(insts[len(insts) - len(path) :])
+                out[read] = out.get(read, frozenset()) | self._tops_of(insts, unit)
+        return out
 
     def _names_one(
         self, target: str, query: str, pattern: str, via: tuple[str, ...]
@@ -3677,7 +3786,7 @@ class SdcObjects(_SdcChains):
             infos = h.step_infos(ids)
             self._spelt[via] = (
                 tops.unit_of_instance(ids[0]),
-                [(infos[i][0], infos[i][4]) if i in infos else (i, ()) for i in ids],
+                tuple((infos[i][0], tuple(infos[i][4])) if i in infos else (i, ()) for i in ids),
             )
         return self._spelt[via]
 
@@ -3868,6 +3977,13 @@ class SdcObjects(_SdcChains):
         the chains it names; ``None`` for a net with no path and one copy
         (that copy, with no hierarchy lookup). With *ids*, *path* is the
         instance ids a chain ends with (#350), not their names."""
+        found = self._kept_chains(target, path, ids)
+        return None if found is None else [(copy, held) for copy, held, _chains in found]
+
+    def _kept_chains(
+        self, target: str, path: list[str], ids: bool = False
+    ) -> list[tuple[str, frozenset[str], list[InstancePath]]] | None:
+        """:meth:`_kept`, each copy with the instance chains *path* names."""
         ctx = self._view.contexts
         expanded = ctx is not None and target in ctx.owner
         copies = self._copies(target)
@@ -3880,7 +3996,7 @@ class SdcObjects(_SdcChains):
             for inst in h.instances_of([unit]).get(unit, [])
             if ctx is None or inst not in ctx.owner
         ] or [()]
-        kept: list[tuple[str, frozenset[str]]] = []
+        kept: list[tuple[str, frozenset[str], list[InstancePath]]] = []
         for copy in copies:
             cpath = ctx_path(copy)
             chains = self._chains([cpath] if cpath is not None else outside, path)
@@ -3888,14 +4004,16 @@ class SdcObjects(_SdcChains):
                 continue
             hit: frozenset[str] = frozenset()
             miss: frozenset[str] = frozenset()
+            by: list[InstancePath] = []
             for insts in chains:
                 named = _ends_with(insts, tuple(path)) if ids else self._named(insts, path)
                 if named:
+                    by.append(insts)
                     hit |= self._tops_of(insts, unit)
                 else:
                     miss |= self._tops_of(insts, unit)
             if hit and not hit & miss:
-                kept.append((copy, hit))
+                kept.append((copy, hit, by))
         return kept
 
 
@@ -4325,7 +4443,7 @@ def sdc_backed_clocks(
                 # expanded: an element the analysis does not split backs
                 # nothing (strict, as for the clock view, #387, #402).
                 backed |= objects.roots(target, query, pattern, via, strict=True)
-            else:
+            elif not objects.fits_others(target, query, pattern):  # #521
                 backed |= view.roots_of(target)
     backed -= set(view.collapses)
     out: set[tuple[str, str]] = set()
