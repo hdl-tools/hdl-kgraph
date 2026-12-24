@@ -122,6 +122,20 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An expression on a port no longer ends the path (#520); hidden crossings
+  are listed.** `cap u (.d(~a_q));` carried nothing from `a_q` into the instance,
+  so the crossing was missing from `query cdc`, and with `.rn(!r_q)` the reset
+  crossing from `query rdc` too, with no warning. Any expression is now followed
+  like the same expression in an `assign` in front of the instance, and judged
+  the same: `{a_q}` can be synchronized inside the instance, `~a_q` is
+  `logic_before_sync`. It holds for inputs, outputs (`.q({x, y})`), positional
+  connections, struct and record members, run-time selects (`.d(v[i])`, until now
+  documented as not followed) and VHDL port maps (`d => not a_q`, `unknown`).
+  Expressions on a clock port still join no domains. More crossings are listed: on the
+  validation SoC 463 -> 502 with the SDC and 1199 -> 1246 without. An `update` of an
+  older database parses the files with such a connection again, once (`expression
+  on a port not recorded`). No schema or IR version change.
+
 - **A VHDL register written as a concurrent assignment is clocked (#519); hidden
   crossings are listed.** `q <= a_q when rising_edge(clk_b);` was stored as
   combinational logic, so no crossing from or into `q` was found and its clock

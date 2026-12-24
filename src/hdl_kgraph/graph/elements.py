@@ -325,8 +325,9 @@ class ElementReads:
                 continue
             if proc in self._ix.links:
                 return False
+            reader = proc if proc in self._ix.expressions else self._base(proc)
             for net in {sig for r, _conf, sig in self._ix.reads.get(proc, ()) if r == root}:
-                element = element_of(self._base(proc), self._base(net))
+                element = element_of(reader, self._base(net))
                 if element is None:
                     return False
                 found.add((self._base(net), element))
@@ -403,6 +404,12 @@ class ElementReads:
                 for root, inst in self._copies(net)
                 if not inst or _folded(self._name_of(inst)) in before
             )
+        carried = {
+            (net, port)
+            for x in self._ix.expressions
+            for net, _c, _s in self._ix.reads.get(x, ())
+            for port, _c, _s in self._ix.drives.get(x, ())
+        }
         for read in self._design.port_reads():
             if read.net.startswith("unresolved:"):  # a `bind` in another unit
                 nets.update(self._nets_named(read.net_name))
@@ -410,7 +417,9 @@ class ElementReads:
                 continue
             elif read.net_name not in (read.expr, vhdl_name(read.expr)):
                 for formal, actual in self._pairs(read.inst, read.formal, read.net):
-                    self._flows[self._find(actual)].add(self._find(formal))
+                    pair = self._find(actual), self._find(formal)
+                    if pair not in carried:  # else judged as the reader it is
+                        self._flows[pair[0]].add(pair[1])
             elif read.arrayed:
                 self._split.update(self._roots_of(read.net))
         for scope, expr in sorted(set(self._design.odd_connections())):

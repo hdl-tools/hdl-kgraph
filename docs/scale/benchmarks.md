@@ -3911,6 +3911,25 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **Expressions on ports are followed (#520).** Base 8c954bf (with #519), four
+  runs, without and with the sky130 SDC:
+
+  | Run | suspects | unsynchronized | groups | clock-domains tokens |
+  |---|---|---|---|---|
+  | no SDC | 1199 -> 1246 | 312 -> 351 | 255 -> 263 | 19,607 -> 19,741 |
+  | no SDC, `-D SYNTHESIS` | 771 -> 792 | 212 -> 225 | 193 -> 197 | 18,741 -> 18,776 |
+  | SDC | 463 -> 502 | 288 -> 327 | 133 -> 139 | 30,710 -> 30,750 |
+  | SDC, `-D SYNTHESIS` | 295 -> 308 | 196 -> 209 | 97 -> 99 | 29,607 -> 29,676 |
+
+  No crossing is gone; the domains and the RDC entries are the same. The 47 new
+  rows (21 with `-D SYNTHESIS`) come from three places: the data of an async FIFO
+  behind a select with a package constant (`async_fifo`, 8 rows), and two
+  synchronizers fed by `~x` (`logic_before_sync`). All of them are also found by
+  the base when these connections are written as assigns. Two rows change their
+  reason from `logic_before_sync` to `logic_in_chain`. The first `update` of a base
+  database gives the build's rows. Four builds and reports take 44.1 s -> 46.0 s
+  (median of 3; the runs of each spread over 3 s and 7 s).
+
   **Concurrent VHDL registers are clocked (#519).** The SoC has no VHDL file, so
   nothing changes.
 

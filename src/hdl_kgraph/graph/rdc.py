@@ -93,6 +93,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from hdl_kgraph.graph import clocks, synchronizers
+from hdl_kgraph.graph.port_expressions import PortExpression
 
 #: The reasons a reset-domain crossing is reported, in precedence order.
 RDC_REASONS = (
@@ -134,12 +135,23 @@ def rdc_view(
     drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
     selects: Iterable[clocks.SelectBinding] = (),
     sdc: clocks.SdcPaths | None = None,
+    expressions: Iterable[PortExpression] = (),
 ) -> clocks.AliasView:
     """The aliasing the RDC analysis reads: clock *and* reset targets as roots,
     expanded like the clock view where an SDC object names one instance
     (*sdc*, #279)."""
+    clocked = list(clocked)
     return clocks.alias_view(
-        bindings, [*clocked, *resets], hierarchy, copies, gates, drives, selects, sdc=sdc
+        bindings,
+        [*clocked, *resets],
+        hierarchy,
+        copies,
+        gates,
+        drives,
+        selects,
+        sdc=sdc,
+        expressions=expressions,
+        clock_edges=clocked,
     )
 
 
@@ -150,7 +162,7 @@ def rdc_index(
     drives: Iterable[tuple[str, str, float]],
 ) -> clocks.CdcIndex:
     """The per-process facts of *view*: :func:`clocks.cdc_analysis`'s index
-    without the bridge (domains, reads, drives, select links)."""
+    without the bridge (domains, reads, drives, select links, expressions)."""
     find = view.find
     proc_domain: dict[str, tuple[str, float]] = {}
     proc_roots: dict[str, set[str]] = defaultdict(set)
@@ -168,7 +180,9 @@ def rdc_index(
     readers: dict[str, set[str]] = defaultdict(set)
     drivers: dict[str, set[str]] = defaultdict(set)
     link_reads = [(lid, src, conf) for lid, src, _dst, conf in view.links]
+    link_reads += [(x.id, sig, conf) for x in view.expressions for sig, conf in x.reads]
     link_drives = [(lid, dst, conf) for lid, _src, dst, conf in view.links]
+    link_drives += [(x.id, sig, conf) for x in view.expressions for sig, conf in x.drives]
     for proc, sig, conf in [*view.expand_edges(reads), *link_reads]:
         read_facts[proc].append((find(sig), conf, sig))
         readers[find(sig)].add(proc)
@@ -184,6 +198,7 @@ def rdc_index(
         ambiguous=ambiguous,
         ambiguous_roots={p: sorted(proc_roots[p]) for p in sorted(ambiguous)},
         links={lid: (find(src), find(dst)) for lid, src, dst, _c in view.links},
+        expressions={x.id: x.facts for x in view.expressions},
     )
 
 
@@ -296,7 +311,7 @@ def rdc_crossings(
     drops: dict[str, set[str]] = {}
     if isinstance(static_nets, Mapping) and any(static_nets.values()):
         values = clocks.tied_values(view, static_nets)
-        drops = clocks.tied_drops(index.reads, index.readers, values, facts)
+        drops = clocks.tied_drops(index.reads, index.readers, values, facts, index.expressions)
     # A flop reading a synchronous reset only where a tied select does not
     # pick it (#236) is not reset by it: like the CDC bridge's reader.
     by_sync = per_reset(
@@ -761,6 +776,7 @@ def graph_rdc_keys(
         lambda: process_edges(EdgeKind.DRIVES),
         clocks.select_bindings(g),
         clocks.graph_sdc_paths(g, sdc_inactive),
+        clocks.expression_bindings(g),
     )
     index = rdc_index(
         view,

@@ -11965,3 +11965,81 @@ def test_update_with_a_macro_named_fallback(tmp_path: Path) -> None:
     updated = _tables(tmp_path)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+# -- #520: port connections that are expressions ----------------------------
+
+_PORT_SV = "cap u (.cb(cb), .d(a_q), .q(q));"
+_PORT_VHDL = "u : entity work.cap port map (cb => cb, d => a_q, q => q);"
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new", "before", "after"),
+    [
+        ("top.sv", _PORT_SV, "cap u (.cb(cb), .d(~a_q), .q(q));", (1, 0), (1, 0)),
+        ("top.sv", _PORT_SV, "sync u (cb, {v[1]}, q);", (1, 0), (1, 0)),
+        ("top.sv", _PORT_SV, "sync u (cb, en & d, q);", (1, 0), (0, 0)),
+        ("top.sv", _PORT_SV, "rcap u (cb, !r_q, 1'b1, q);", (1, 0), (1, 1)),
+        (
+            "top.sv",
+            _PORT_SV,
+            "src u (ca, d, {x, y}); always_ff @(posedge cb) q <= x;",
+            (1, 0),
+            (1, 0),
+        ),
+        ("top.vhd", _PORT_VHDL, _PORT_VHDL.replace("a_q", "not a_q"), (1, 0), (1, 0)),
+        ("top.vhd", _PORT_VHDL, _PORT_VHDL.replace("a_q", "s.a"), (1, 0), (1, 0)),
+        ("top.vhd", _PORT_VHDL, _PORT_VHDL.replace("a_q", "not en"), (1, 0), (0, 0)),
+    ],
+    ids=["inverted", "bit", "no_register", "reset", "output", "vhdl", "vhdl_record", "vhdl_none"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_port_expressions(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    name: str,
+    old: str,
+    new: str,
+    before: tuple[int, int],
+    after: tuple[int, int],
+    back: bool,
+) -> None:
+    """#520: update == build when a connection becomes an expression, or a name
+    again, whose module is in a file the edit does not touch."""
+
+    def counts() -> tuple[int, int]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return payload["cdc_suspect_count"], payload.get("rdc_count", 0)
+
+    for source in {"cells.sv", name}:
+        shutil.copy(fixtures_dir / "port_expression" / source, tmp_path)
+    if back:
+        _replace(tmp_path, name, old, new)
+        old, new, before, after = new, old, after, before
+    run_build(tmp_path)
+    assert counts() == before
+    _replace(tmp_path, name, old, new)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert counts() == after
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_incremental_matches_full_port_expression_cells(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#520: a port becomes an output, or goes away, in the file of the module;
+    the expression on it is in one the edit does not touch."""
+    for source in ("cells.sv", "forms.sv"):
+        shutil.copy(fixtures_dir / "port_expression" / source, tmp_path)
+    run_build(tmp_path)
+    for old, new in (
+        ("input logic ca, d, output logic [1:0] q);", "input logic ca, d, inout logic [1:0] q);"),
+        ("input logic cb, input logic [1:0] d,", "input logic cb, input logic [1:0] e, d,"),
+        ("module sync (input logic cb, d,", "module sync (input logic cb, output logic d,"),
+        ("module rcap (", "module rcap_old ("),
+    ):
+        _replace(tmp_path, "cells.sv", old, new)
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), new

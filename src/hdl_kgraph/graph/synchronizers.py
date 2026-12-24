@@ -525,11 +525,16 @@ class _Classifier:
             self._shapes[proc] = self._build_shape(proc)
         return self._shapes[proc]
 
+    def _proc_facts(self, proc: str) -> ProcFacts | None:
+        """The facts of *proc*, or of the expression on a port it is (#520)."""
+        expressions: Mapping[str, ProcFacts | None] = getattr(self._ix, "expressions", {})
+        return expressions[proc] if proc in expressions else self._facts.proc(self._base(proc))
+
     def _build_shape(self, proc: str) -> _Shape | None:
         link = getattr(self._ix, "links", {}).get(proc)
         if link is not None:
             return self._link_shape(proc, *link)
-        facts = self._facts.proc(self._base(proc))
+        facts = self._proc_facts(proc)
         if facts is None or facts.assigns is None:
             return None
         read_root: dict[str, str] = {}
@@ -1330,7 +1335,7 @@ class _Classifier:
         return self._elements.one_bit(register, capture, self._element)
 
     def _element(self, proc: str, net: str) -> tuple[str, ...] | None:
-        facts, held = self._facts.proc(proc), self._facts.net(net)
+        facts, held = self._proc_facts(proc), self._facts.net(net)
         return None if facts is None or held is None else facts.elements.get(held.name)
 
 

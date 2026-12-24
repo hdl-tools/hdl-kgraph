@@ -50,6 +50,12 @@ from hdl_kgraph.graph.elements import (
     odd_connection,
     port_read_from,
 )
+from hdl_kgraph.graph.port_expressions import (
+    ExpressionRow,
+    PortExpression,
+    is_expression,
+    port_expressions,
+)
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
@@ -555,6 +561,48 @@ def _select_bindings(conn: sqlite3.Connection) -> list[clocks.SelectBinding]:
     ]
 
 
+def _expression_bindings(conn: sqlite3.Connection) -> list[PortExpression]:
+    """SQL twin of ``clocks.expression_bindings`` (#520): the derived
+    connections neither :func:`_alias_bindings` nor :func:`_select_bindings`
+    takes, joined to the formal PORT as they are."""
+    rows = conn.execute(
+        """
+        SELECT e.src, p.id, p.name, e.dst, n.name, e.confidence, e.kind,
+               json_extract(e.attrs,'$.expr_text')
+        FROM edges e
+        JOIN nodes n ON n.id=e.dst
+        JOIN edges i ON i.src=e.src AND i.kind=?
+        JOIN edges d ON d.src=i.dst AND d.kind=?
+        JOIN nodes p ON p.id=d.dst AND p.kind=?
+                    AND p.name=json_extract(e.attrs,'$.via_port')
+        WHERE e.kind IN (?, ?) AND json_extract(e.attrs,'$.derived')='connects'
+          AND COALESCE(json_extract(e.attrs,'$.select'), '') != 'static'
+        """,
+        (
+            EdgeKind.INSTANTIATES.value,
+            EdgeKind.DECLARES.value,
+            NodeKind.PORT.value,
+            EdgeKind.READS.value,
+            EdgeKind.DRIVES.value,
+        ),
+    )
+    found: list[ExpressionRow] = []
+    for inst, formal, port, actual, name, conf, kind, text in rows:
+        expr = str(text or "").strip()
+        if is_expression(expr, name, vhdl_name(expr)):
+            outward = kind == EdgeKind.DRIVES.value
+            found.append((inst, formal, port, actual, name, conf, outward, expr))
+    recorded = {
+        (inst, str(text or "").strip()): json.loads(facts)
+        for inst, text, facts in conn.execute(
+            "SELECT src, json_extract(attrs, '$.expr_text'), json_extract(attrs, '$.expr_facts') "
+            "FROM edges WHERE kind = ? AND json_extract(attrs, '$.expr_facts') IS NOT NULL",
+            (EdgeKind.CONNECTS.value,),
+        )
+    }
+    return port_expressions(found, recorded)
+
+
 def _edge_pairs(conn: sqlite3.Connection, kind: EdgeKind) -> list[tuple[str, str]]:
     """Every ``(src, dst)`` of *kind*."""
     return conn.execute("SELECT src, dst FROM edges WHERE kind = ?", (kind.value,)).fetchall()
@@ -1011,6 +1059,7 @@ def _rdc_keys(
         lambda: _process_edges(conn, EdgeKind.DRIVES),
         views.selects,
         views.sdc_paths(sdc_inactive),
+        views.expressions,
     )
     index = rdc.rdc_index(
         view,
@@ -1142,6 +1191,10 @@ class SharedViews:
     def selects(self) -> list[clocks.SelectBinding]:
         return _select_bindings(self._conn)
 
+    @functools.cached_property
+    def expressions(self) -> list[PortExpression]:
+        return _expression_bindings(self._conn)
+
     def sdc_paths(self, inactive: clocks.SdcInactive) -> clocks.SdcPaths | None:
         if inactive.nodes not in self._sdc_paths:
             self._sdc_paths[inactive.nodes] = _sql_sdc_paths(self._conn, inactive)
@@ -1163,6 +1216,7 @@ class SharedViews:
                 self.selects,
                 _edge_pairs(conn, EdgeKind.RESETS),
                 self.sdc_paths(inactive),
+                self.expressions,
             )
         return self._clock_views[inactive.nodes]
 

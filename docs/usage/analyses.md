@@ -1500,6 +1500,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   connections inside generate branches are followed as always. So a clock
   that only conditional code connects stays a separate domain and its
   crossings are reported.
+- <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the
+  instance (#520).** `sync u (.d(~a_q), ...);` lists what `assign t = ~a_q;`
+  and `.d(t)` list, with the same verdict: logic (`~`, `&`, `?:`, a cast, a
+  function call, a run-time select `v[i]`) in front of a synchronizer is
+  `logic_before_sync`, with the instance as `via`; `(a_q)`, `{a_q}` and
+  `{v[1]}` are plain copies. This holds for named and
+  positional connections, for the members of a struct (`.d(s.a)`), and for
+  an output, which drives every net it names (`.q({x, y})`). An expression on
+  a reset port (`.rn(!r_q)`) counts in the CDC and in the RDC view. With several
+  names in it the confidence is at most 0.6. In VHDL (`d => not a_q`, `d =>
+  s.a`, `d => v(1)`) the parser does not record what such an expression does, so
+  nothing behind it reads as synchronized: the verdict is `unknown`. Not
+  followed: an expression on a clock port (`.clk(clk & en)`), so it neither joins
+  nor creates a domain, and a plain select on a reset port (`.rst_n(r[0])`, see
+  the next item).
 - **A bit or part of a net bound to a port is linked to the net (#224).** A
   port connection whose actual is one identifier with only constant or
   genvar selects — `.q_o(x[s])` with `s` the variable of an enclosing
@@ -1514,9 +1529,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   bit is reported on the whole bus. A link is never an alias: `.a(bus[0])`
   and `.b(bus[1])` on one instance do not make `a` and `b` one net, so a
   harness gathering every output of a design into one bus does not merge
-  them inside it. Not followed: a select by a run-time index (`x[sel_q]`) or
+  them inside it. No such link: a select by a run-time index (`x[sel_q]`) or
   by a name the design does not declare (which bit is driven is not known
-  statically), a VHDL `x(i)` actual, and any link touching a clock or reset
+  statically) and a VHDL `x(i)` actual, which are followed as
+  [expressions](#port-expressions), and any link touching a clock or reset
   net — `.clk(clks[0])` and `.clk(clks[1])` stay two domains, and the reset
   tree and `subsystems` are unchanged. A combinational process hands the
   domains it reads to every net it drives, so before a crossing is

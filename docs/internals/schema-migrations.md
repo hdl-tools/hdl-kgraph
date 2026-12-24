@@ -1287,3 +1287,15 @@ to its clock. Builds and updates write a new meta key, `vhdl_registers`. An
 VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
+
+### Expressions on ports need no bump, but one re-parse (#520)
+
+#520 gives the CONNECTS ref and edge of a SystemVerilog connection that is an
+expression the attr `expr_facts` (`op`, `data`, `index`, and `elements` and
+`select_drops` when there are any), what a continuous assign of it would
+record. The derived READS and DRIVES edges get one for a net the text does not
+show (an escaped name, a net a called function reads). Builds and updates write
+a new meta key, `port_expressions`. An `update`, with or without a file change,
+of a database without it parses the units again that hold a connection of more
+than one name; a VHDL one has no such facts, but its summary has to be computed
+again. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

@@ -245,7 +245,8 @@ class UnresolvedRef:
     ``INSTANTIATES``  INSTANCE node / target module  --
     ``CONNECTS``      INSTANCE node / target module  ``port_name: str | None``,
       (per binding)                                  ``position: int | None``,
-                                                     ``wildcard: bool``, ``expr_text: str``
+                                                     ``wildcard: bool``, ``expr_text: str``,
+                                                     ``expr_facts: dict`` (an expression)
     ``PARAMETERIZES`` INSTANCE node / target module  ``param_name: str | None``,
       (per override)                                 ``position: int | None``,
                                                      ``value_text: str``
@@ -264,7 +265,9 @@ class UnresolvedRef:
     PORT/PARAMETER children via their declaration-order ``attrs["index"]``,
     those of skipped `` `ifdef `` branches (``conditional`` children, refs below
     1.0) apart from the others (#487). A blank positional connection has an empty
-    ``expr_text``, as ``.port()`` has (#508).
+    ``expr_text``, as ``.port()`` has (#508). ``expr_facts`` is what an assign of
+    the expression to the port would record (#520): ``op``, ``data``, ``index``,
+    ``elements``, ``select_drops``; SystemVerilog only.
     The M5 dataflow kinds (the last three rows) are **scoped**: ``target_name``
     resolves against the referring node's enclosing design unit's children,
     never globally — see :mod:`hdl_kgraph.graph.builder`. ``confidence`` on

@@ -3719,7 +3719,12 @@ class _Linker:
         if flows is None or not actual_text or actual_text == ".*":
             return
         vhdl = self._src_language(ref) is Language.VHDL
-        identifiers = _lex_identifiers(actual_text, vhdl)
+        lexed = _lex_identifiers(actual_text, vhdl)
+        # What the text does not name as such: an escaped name, a net that a
+        # function called in it reads (#520).
+        facts = ref.attrs.get("expr_facts") or {}
+        implied = {*facts.get("data", ()), *facts.get("index", ())}.difference(lexed)
+        identifiers = [*lexed, *sorted(implied)]
         if not identifiers:
             return  # a constant actual: no dataflow
         unit_id = self._enclosing_unit_id(ref.src_id)
@@ -3749,6 +3754,8 @@ class _Linker:
                 if name == static_base or target == array_sliced:
                     attrs["select"] = "static"
                 for kind in flows:
+                    if name in implied and kind is EdgeKind.DRIVES and name not in facts["data"]:
+                        continue
                     self._emit_edge(
                         ref.src_id, target, kind, min(base, cap, ref.confidence), dict(attrs)
                     )

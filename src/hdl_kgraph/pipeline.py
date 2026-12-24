@@ -343,6 +343,11 @@ VHDL_NAMES_META = "vhdl_extended_names"
 #: parses the units again that hold a concurrent VHDL assignment.
 VHDL_REGISTERS_META = "vhdl_registers"
 
+#: ``meta`` key: a port connection that is an expression has its facts stored
+#: and is followed (#520). Absent from databases built before: ``update`` parses
+#: the units again that hold such a connection.
+PORT_EXPRESSIONS_META = "port_expressions"
+
 #: ``meta`` key: how positional connections and overrides are bound. Absent
 #: from databases built before those of skipped branches were kept apart (#487),
 #: ``"per-branch"`` before a blank connection took its place in the list (#508):
@@ -1949,6 +1954,8 @@ def _execute(
     store.set_meta(VHDL_NAMES_META, "as written")
     # And #519's registers.
     store.set_meta(VHDL_REGISTERS_META, "concurrent")
+    # And #520's port connections.
+    store.set_meta(PORT_EXPRESSIONS_META, "followed")
     # And #487's and #508's positional bindings.
     store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.
@@ -2258,6 +2265,10 @@ def run_update(
     if VHDL_REGISTERS_META not in meta:
         for path in store.load_units_with_vhdl_assignments():
             unknown.setdefault(path, "clock of a concurrent assignment not recorded")
+    # And those with an expression on a port, not followed before #520.
+    if PORT_EXPRESSIONS_META not in meta:
+        for path in store.load_units_with_port_expressions():
+            unknown.setdefault(path, "expression on a port not recorded")
     for path, why in stale.items():
         unknown.setdefault(path, why)
     if not changes and not cdc_changed and not outdated and not unknown:
