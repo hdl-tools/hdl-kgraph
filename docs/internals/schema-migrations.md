@@ -1324,6 +1324,12 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Members read as method calls need no bump (#620)
+
+#620 adds READS edges, and names in the `assigns`, `cond_reads` and `expr_facts` attrs, for
+nets a process reads as `(s.a)` or through a method (`v.or()`). No new attr, table, column or
+metadata key; `update` rebuilds a database another version of the tool wrote (#526).
+
 ### Inverters in the assignment facts need no bump (#606)
 
 #606 gives the `assigns` facts of a PROCESS and the `expr_facts` of a CONNECTS

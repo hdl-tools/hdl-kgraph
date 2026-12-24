@@ -1281,6 +1281,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   net. Everything that needs the polarity reads an inverted net as before: reset
   synchronizers and the RDC view, clock gates, `set_case_analysis`, and clock and
   net aliases. In a VHDL port map (`d => not a_q`) the verdict stays `unknown`.
+- <a id="cdc-members"></a>**A struct member is read wherever it stands (#620).** `q <= (s.a);`
+  lists what `q <= s.a;` lists, with the same verdict. The parser takes a member for a
+  method call at the start of parentheses (`(s.a & d)`), of an index (`v[s.a]`) and of an
+  assignment pattern (`'{s.a, d}`), and used to read nothing there. A method call
+  (`v.or()`, `state.next()`, `queue.pop_front()`, `h.get()`) reads its object, and what it
+  returns is logic. So does a member with the name of a built-in method (`pkt.last`,
+  `s.next`, `s.size`): the two cannot be told apart. `pkg::K` and a method of an instance
+  (`u_bfm.get()`) read no net. What a method changes in its object (`queue.push_back(x)`)
+  is not followed.
 - <a id="vhdl-concurrent-registers"></a>**A concurrent VHDL assignment that waits for a clock edge is a register
   (#519).** `q <= d when rising_edge(clk);` is a flip-flop on `clk`, like the
   process with the `if`. The edge is `rising_edge` / `falling_edge`, or

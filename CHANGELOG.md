@@ -122,6 +122,15 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A struct member in parentheses no longer hides its crossing (#620).** `q <=
+  (s.a);`, `(s.a & d)`, `if ((s.a))`, `assign n = (s.a);`, `v[s.a]`, `'{s.a, d}` and
+  members called like a built-in method (`pkt.last`) read nothing, because the grammar
+  parses them as method calls, so the crossing of `s` was missing with no warning. They
+  now read `s` like `s.a` does elsewhere, and `.d((s.a))` on a port is judged like
+  `.d(s.a)` instead of as logic. A real method call (`v.or()`, `state.next()`) reads its
+  object, as logic. More crossings can be listed; on the validation SoC nothing changes.
+  No schema or IR version change.
+
 - **An inverter in front of or inside a synchronizer no longer counts as glitch
   logic (#606).** `assign n = ~a_q;` in front of two flops was
   `logic_before_sync`, and `m <= ~a_q;` in the first one `logic_in_chain`. An
