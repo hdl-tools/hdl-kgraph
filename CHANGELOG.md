@@ -276,6 +276,15 @@ the major version, and schema changes ship with a migration.
   `set_false_path -from` another register behind the same logic no longer waives such a
   crossing. More crossings can be listed. No schema or IR version change.
 
+- **A false path deep in the hierarchy no longer hides the crossing of another instance (#662).**
+  With `set_false_path -from [get_cells p]` and `p2`, both of a module `mid` with a `wrap` in it,
+  the crossing below another instance of `wrap`, `top.u`, was neither listed nor waived, without
+  a warning. The same went for a `set_case_analysis` with such a path, and for a module that is
+  analysed per instance for its clocks. Such a crossing is listed now, in a row without an
+  instance if no path names it. If a module in there had two clocks tied together in one of its
+  instances (`.ca(cb), .cb(cb)`), one such path or clock even emptied the whole list of
+  crossings. More crossings can be listed. No schema or IR version change.
+
 - **A module on a reset in one instance and on data in another hides no crossing (#651).** With
   `bf u1(.i(r_q), .o(rst_n)); bf u2(.i(x), .o(w));` the nets `rst_n` and `w` were one net, which
   counted as a reset, so a crossing that reached `w` through logic was missing, without a
