@@ -1487,6 +1487,25 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### Paths through configured VHDL instances need no bump (#480)
+
+SDC names get CONSTRAINS edges, with `via`, through the instances that a configuration binds,
+as through other instances. No attr, table, column or IR encoding changes; `update` rebuilds a
+database another version of the tool wrote (#526).
+
+### Spellings of `set_case_analysis` names need no bump (#481)
+
+A name in braces, quotes or a list gets CONSTRAINS edges with `query: "pins"`, like the bare
+name (it was `"ports"`), and `value` has no braces or quotes. No attr, table, column or IR
+encoding changes; `update` rebuilds a database another version of the tool wrote (#526).
+
+### Clocks on cells need no bump (#411)
+
+A CLOCK whose object or `-source` is a `get_cells` or `get_clocks` one lists it as
+`[query, pattern]` in the optional attrs `other_objects` and `other_sources`, last. It has no
+CONSTRAINS edge to the instance any more. No table, column or IR encoding changes; `update`
+rebuilds a database another version of the tool wrote (#526).
+
 ### A synchronizer cell judged per use needs no bump (#656)
 
 #656 changes which modules the CDC report analyses per instance and adds `sources` and

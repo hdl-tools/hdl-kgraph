@@ -196,6 +196,10 @@ def _substitute(words: list[str], variables: dict[str, str]) -> list[str]:
     return [_VAR_RE.sub(repl, w) for w in words]
 
 
+#: The object queries whose objects a clock can be on: those that name a net.
+_NET_QUERIES = frozenset({"ports", "pins", "nets"})
+
+
 def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
     """Parse one object-query word into ``(query_kind, pattern)`` pairs.
 
@@ -505,6 +509,25 @@ def _unbrace(token: str) -> list[str]:
     return [token] if token else []
 
 
+def _case_objects(word: str) -> list[tuple[str, str]]:
+    """The ``(query, pattern)`` of each object in a ``set_case_analysis`` word. A
+    name without a query is a pin or port (#222), however Tcl writes the word
+    (#481): ``p1/sel``, ``{p1/sel p2/sel}``, ``"p1/sel"``, ``p1/sel\\[0\\]``."""
+    word = word.strip()
+    if word.startswith("["):
+        return _object_patterns(word, "pins")
+    if _strip_word(word) == word:
+        return [("pins", _name_word(word))]
+    out: list[tuple[str, str]] = []
+    for element in _split_words(_strip_word(word)):
+        if _is_query(element):
+            out += _object_patterns(element, "pins")
+        else:  # one name, or in braces of its own a list of them
+            names = _unbrace(element) if element.startswith("{") else [element]
+            out += [("pins", _clock_name(n, escaped=word.startswith("{"))) for n in names]
+    return out or [("pins", word)]  # an empty list, which the build then names
+
+
 def _name_word(word: str) -> str:
     """The name a Tcl word gives a clock or a power domain (#531): without its
     one level of ``{}`` or ``""``, and without the backslashes Tcl takes out of a
@@ -517,8 +540,9 @@ def _name_word(word: str) -> str:
 
 def _clock_name(word: str, *, escaped: bool = False) -> str:
     """The clock name or pattern one element of a ``get_clocks`` or ``-group``
-    word stands for: as :func:`_name_word`, and the ``\\[`` and ``\\]`` that a
-    pattern in braces escapes too, *escaped* when the whole word was in braces."""
+    word stands for, or the pin one of a ``set_case_analysis`` list (#481): as
+    :func:`_name_word`, and the ``\\[`` and ``\\]`` that a pattern in braces
+    escapes too, *escaped* when the whole word was in braces."""
     if escaped and not word.startswith(('"', "{")):
         word = f"{{{word}}}"
     return re.sub(r"\\([\[\]])", r"\1", _name_word(word))
@@ -2137,6 +2161,7 @@ class SdcParser(_TclConstraintParser):
             # An unnamed clock takes the name of its first source object.
             objs = _object_patterns(target, "ports")
             name = _clock_name(objs[0][1]) if objs else f"clk@{line}"
+        own = _object_patterns(target, "ports")
         attrs: dict[str, object] = {
             "period": opts.get("-period"),
             "generated": generated or None,
@@ -2147,14 +2172,10 @@ class SdcParser(_TclConstraintParser):
             "multiply_by": opts.get("-multiply_by"),
             # The clock's own net objects, whether or not pass 2 resolves
             # them, so one that matches no net can be named (#264).
-            "objects": [
-                pat
-                for kind, pat in _object_patterns(target, "ports")
-                if kind in ("ports", "pins", "nets")
-            ]
-            or None,
+            "objects": [pat for kind, pat in own if kind in _NET_QUERIES] or None,
         }
         sources: list[tuple[str, str]] = []
+        other_sources: list[list[str]] = []
         source = ""
         if generated:
             # What reads a generated clock as its source's own clock (#250):
@@ -2162,11 +2183,9 @@ class SdcParser(_TclConstraintParser):
             # waveform or say it passes the source through. Present only when
             # given, so a clock without them stores what it did before.
             source = words[words.index("-source") + 1] if "-source" in words[:-1] else ""
-            sources = [
-                (kind, pat)
-                for kind, pat in _object_patterns(source, "pins")
-                if kind in ("ports", "pins", "nets")
-            ]
+            named = _object_patterns(source, "pins")
+            sources = [(kind, pat) for kind, pat in named if kind in _NET_QUERIES]
+            other_sources = [[kind, pat] for kind, pat in named if kind not in _NET_QUERIES]
             attrs["sources"] = [pat for _kind, pat in sources] or None
             for flag in _GENERATED_WAVEFORM_OPTIONS:
                 if flag in words:
@@ -2178,9 +2197,15 @@ class SdcParser(_TclConstraintParser):
                 master = _object_patterns(words[words.index("-master_clock") + 1], "clocks")
                 if master:
                     attrs["master_clock"] = master[0][1]
+        # The cells and clocks among them: a clock is on no such object, so each
+        # is reported and binds nothing (#411).
+        attrs["other_objects"] = [
+            [kind, pat] for kind, pat in own if kind not in _NET_QUERIES
+        ] or None
+        attrs["other_sources"] = other_sources or None
         node = self._new_node(ir, relpath, file_id, used_ids, NodeKind.CLOCK, name, line, attrs)
         for objects, word, role in (
-            (_object_patterns(target, "ports"), target, "clock_source"),
+            ([(k, p) for k, p in own if k in _NET_QUERIES], target, "clock_source"),
             (sources, source, "master_source"),
         ):
             level = _every_level(word)
@@ -2259,6 +2284,16 @@ class SdcParser(_TclConstraintParser):
                 node.attrs["clock"] = words[i + 1]
                 i += 2
                 continue
+            elif command == "set_case_analysis" and i == 1 and not word.startswith("["):
+                node.attrs["value"] = _name_word(word)
+            elif command == "set_case_analysis" and not word.startswith("-"):
+                asked = _strip_word(word) if word.startswith('"') else word
+                level = _every_level(asked)
+                _note_paths_of_every_level(node, "to", asked)
+                for query_kind, pattern in _case_objects(word):
+                    endpoints.setdefault("to", []).append(pattern)
+                    extra = level(query_kind, pattern)
+                    self._constrains(ir, node.id, query_kind, pattern, line, role="to", **extra)
             elif word.startswith("[") or word.startswith("{"):
                 # A trailing/standalone object query (e.g. set_input_delay's port list).
                 level = _every_level(word)
@@ -2267,11 +2302,6 @@ class SdcParser(_TclConstraintParser):
                     endpoints.setdefault("to", []).append(pattern)
                     extra = level(query_kind, pattern)
                     self._constrains(ir, node.id, query_kind, pattern, line, role="to", **extra)
-            elif command == "set_case_analysis" and i > 1 and not word.startswith("-"):
-                # A bare object name (``set_case_analysis 0 scan_mode``): a pin
-                # or port, resolved like ``get_pins`` (#222).
-                endpoints.setdefault("to", []).append(word)
-                self._constrains(ir, node.id, "pins", word, line, role="to")
             elif not word.startswith("-") and i == 1:
                 node.attrs["value"] = word  # multicycle count / delay value
             i += 1

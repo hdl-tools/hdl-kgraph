@@ -228,8 +228,9 @@ def test_the_hierarchy_separator_applies(tmp_path: Path, fixtures_dir: Path, obj
             "cg1",
             ["a_q@top.p1@top.p2"],
             {},
-            "; a generated clock names pins and ports, not a cell: name the register's output"
-            " pin 'p1/div_reg/Q'",
+            "; a generated clock names pins and ports, not a cell: name the register's clock"
+            " pin 'p1/div_reg/C' for the clock it divides, or its output pin 'p1/div_reg/Q' for"
+            " a clock it drives",
         ),
         (
             "gen.sv",
@@ -359,7 +360,8 @@ def test_the_source_names_the_master(
             "p1/div_reg",
             ["a_q@top.p1@top.p2"],
             "; -source object 'p1/div_reg' matches no net; a generated clock names pins and"
-            " ports, not a cell: name the register's output pin 'p1/div_reg/Q'",
+            " ports, not a cell: name the register's clock pin 'p1/div_reg/C' for the clock it"
+            " divides, or its output pin 'p1/div_reg/Q' for a clock it drives",
         ),
     ],
 )

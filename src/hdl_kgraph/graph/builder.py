@@ -1008,10 +1008,9 @@ class _Linker:
         # a list of instance paths, or ``{"paths": [...], "instance": false}``
         # for a net, pin or register object's readings (#396).
         self.flat_ambiguous: defaultdict[str, dict[str, Any]] = defaultdict(dict)
-        # Unit parameter environments and target -> instance index, built lazily
-        # for resolving parameter-bounded loops and arrays (#370).
+        # Unit parameter environments, built lazily for resolving parameter-bounded
+        # loops and arrays (#370).
         self._param_envs: dict[str, dict[str, int]] = {}
-        self._insts_by_target: dict[str, list[str]] | None = None
         # Memo of _inst_flat_segments: (instance, chain above it) -> segments.
         self._flat_segment_cache: dict[tuple[str, tuple[str, ...]], _FlatSegments] = {}
         # Memo of _match_flat_glob without binds: token -> matches.
@@ -2090,7 +2089,7 @@ class _Linker:
         """:meth:`_bind_register_chains` for signals :meth:`_by_unit` sorted."""
         pairs: list[_NetPair] = []
         for inst, via, sels in found[:MAX_CELL_PATHS]:
-            target = str(self.node_obj[inst].attrs.get("target", ""))
+            target = self._bound_unit(self.node_obj[inst])  # #480
             for sig, unit, vhdl in units.get(vhdl_name(target), ()):
                 if vhdl or unit == target:
                     pairs.append((sig, inst, via, sels))
@@ -2530,26 +2529,6 @@ class _Linker:
                     )
         return params
 
-    def _instances_of_unit(self, unit_name: str, vhdl: bool) -> list[str]:
-        """All INSTANCE node ids whose ``target`` names *unit_name* (#370)."""
-        if self._insts_by_target is None:
-            by_target: dict[str, list[str]] = defaultdict(list)
-            for _key, ids in _definition_items(self.definitions, {NodeKind.INSTANCE}):
-                for inst_id in ids:
-                    node = self.node_obj.get(inst_id)
-                    if node is None:
-                        continue
-                    tgt = str(node.attrs.get("target") or "")
-                    if tgt:
-                        by_target[tgt].append(inst_id)
-                        low = vhdl_name(tgt)
-                        if low != tgt:
-                            by_target[low].append(inst_id)
-            self._insts_by_target = by_target
-        if vhdl:
-            return self._insts_by_target.get(vhdl_name(unit_name), [])
-        return self._insts_by_target.get(unit_name, [])
-
     def _eval_overrides(
         self,
         inst_id: str,
@@ -2622,7 +2601,7 @@ class _Linker:
                     if unit.kind is NodeKind.ARCHITECTURE
                     else unit.name
                 )
-                insts = self._instances_of_unit(uname, vhdl) if uname else []
+                insts = self._instances_bound_to(uname, vhdl) if uname else []
                 if insts:
                     per_param: dict[str, list[int | None]] = defaultdict(list)
                     has_non_override: set[str] = set()
@@ -2869,7 +2848,7 @@ class _Linker:
             return [((), ())]
         found: list[tuple[tuple[str, ...], _Selects]] = []
         for parent in self._instances_at(steps[j]):
-            target = str(self.node_obj[parent].attrs.get("target", ""))
+            target = self._bound_unit(self.node_obj[parent])  # #480
             same = target == unit or (vhdl and vhdl_name(target) == vhdl_name(unit))
             if not unit or not same:
                 continue
@@ -3358,7 +3337,7 @@ class _Linker:
                 for via, cur_unit, cur_vhdl in frontier:
                     if not cur_unit:
                         continue
-                    for parent in sorted(set(self._instances_of_unit(cur_unit, cur_vhdl))):
+                    for parent in sorted(set(self._instances_bound_to(cur_unit, cur_vhdl))):
                         if parent == inst_id or parent in via:
                             continue
                         new_via = (parent, *via)

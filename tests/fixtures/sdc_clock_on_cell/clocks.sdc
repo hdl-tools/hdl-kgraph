@@ -1,0 +1,5 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+create_clock -name z -period 3 [list [get_cells p1/div_reg] [get_pins p2/div_reg/Q]]
+create_generated_clock -name g -source [get_cells p1] -divide_by 2 [get_cells p1/gdiv_reg]
+set_false_path -from [get_clocks z] -to [get_clocks b]
