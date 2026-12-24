@@ -1288,6 +1288,27 @@ class SqliteStore:
                 )
             ]
 
+    def load_read_types(self) -> list[tuple[str, str]]:
+        """The distinct ``(type_text, unpacked_dims)`` of the ports and signals
+        a SystemVerilog/Verilog process reads (#548)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                (str(type_text), str(dims))
+                for type_text, dims in conn.execute(
+                    "SELECT DISTINCT COALESCE(json_extract(n.attrs, '$.type_text'), ''), "
+                    "COALESCE(json_extract(n.attrs, '$.unpacked_dims'), '') "
+                    "FROM edges e JOIN nodes n ON n.id = e.dst JOIN nodes p ON p.id = e.src "
+                    "WHERE e.kind = ? AND p.kind = ? AND p.language IN (?, ?)",
+                    (
+                        EdgeKind.READS.value,
+                        NodeKind.PROCESS.value,
+                        Language.VERILOG.value,
+                        Language.SYSTEMVERILOG.value,
+                    ),
+                )
+            ]
+
     def has_false_path_objects(self) -> bool:
         """Whether some ``set_false_path`` names a net, pin, port or cell, not
         clocks only (#517), or has an object with a path, which may be a pin of
@@ -1370,11 +1391,39 @@ class SqliteStore:
             ).fetchone()
             return bool(row[0])
 
-    def has_macro_events(self) -> bool:
-        """Whether any stored unit defines or undefines a macro."""
+    def has_conditional_subroutines(self) -> bool:
+        """Whether some stored unit declares a SystemVerilog/Verilog task or
+        function and some unit tests a macro: one that an earlier unit may set
+        (``tested``), or one that a unit sets itself (its events) (#510)."""
         with self._connect() as conn:
             self._check_version(conn)
-            row = conn.execute("SELECT 1 FROM file_irs WHERE macro_events != '[]' LIMIT 1")
+            row = conn.execute(
+                "SELECT 1 WHERE EXISTS (SELECT 1 FROM nodes "
+                "WHERE kind IN (?, ?) AND language IN (?, ?)) "
+                "AND EXISTS (SELECT 1 FROM file_irs WHERE macro_events != '[]' "
+                "OR json_extract(macro_deps, '$.tested') != '{}')",
+                (
+                    NodeKind.TASK.value,
+                    NodeKind.FUNCTION.value,
+                    Language.VERILOG.value,
+                    Language.SYSTEMVERILOG.value,
+                ),
+            ).fetchone()
+            return row is not None
+
+    def has_macro_events(self, skipped: bool = False) -> bool:
+        """Whether any stored unit defines or undefines a macro, or, with
+        *skipped*, does so in a branch a compile without defines skips (#511;
+        recorded since #493)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            where = "macro_events != '[]'"
+            if skipped:
+                where = (
+                    "EXISTS (SELECT 1 FROM json_each(macro_events) "
+                    "WHERE json_extract(value, '$.skipped'))"
+                )
+            row = conn.execute(f"SELECT 1 FROM file_irs WHERE {where} LIMIT 1")
             return row.fetchone() is not None
 
     def set_meta(self, key: str, value: str) -> None:

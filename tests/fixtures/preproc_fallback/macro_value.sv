@@ -1,11 +1,9 @@
-// #440: the skipped branch only defines a macro, whose use does not parse.
-`ifndef GATES
-`define DELAY
-`else
-`define DELAY #(
+// #440: only the skipped branch defines a macro (#511), whose use does not parse.
+`ifdef GATES
+`define EXTRA leaf spare (
 `endif
 module top(input logic ca, cb, d, output logic q);
-  assign `DELAY q = d;
+  `EXTRA
 `ifdef FAST
   fast_leaf u (.ca(ca), .cb(cb), .d(d), .q(q));
 `else

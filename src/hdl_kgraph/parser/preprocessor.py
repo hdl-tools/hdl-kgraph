@@ -304,10 +304,10 @@ class PreprocessedFile:
     #: The conditionals :meth:`Preprocessor.selecting` was to resolve that are
     #: not in a branch this text drops, in order (#440).
     resolved_conditionals: list[Conditional] = field(default_factory=list)
-    #: ``(name, definition before, in MacroTable.plain before)`` per table
+    #: ``(name, last definition before, MacroTable.plain's before)`` per table
     #: mutation, in order: undoing them gives the table this unit started
     #: from (#408).
-    prior_macros: list[tuple[str, MacroDef | None, bool]] = field(default_factory=list)
+    prior_macros: list[tuple[str, MacroDef | None, MacroDef | None]] = field(default_factory=list)
     #: #446: the macro state this unit read but did not set itself, so an
     #: earlier unit set it (or left it unset). ``tested``: name ->
     #: :meth:`MacroTable.tested` when the unit started, per
@@ -355,16 +355,20 @@ def header_hash(data: bytes | None) -> str:
 class MacroTable:
     """Macro definitions carried across files in compile order.
 
-    A use of a macro finds the last definition read, whichever branch it is
-    in. A test must know more (#493): in both-branches mode a `` `define `` or
-    `` `undef `` may stand in a branch that a compile without defines skips.
-    Such a *skipped* mutation leaves :attr:`plain` as it is."""
+    In both-branches mode a `` `define `` or `` `undef `` may stand in a branch
+    that a compile without defines skips. Such a *skipped* mutation leaves
+    :attr:`plain`, what that compile has, as it is: a test (#493) and a use
+    (#511) go by it. Only where that compile has no definition does a use find
+    the last one read. (Inside the skipped branch, :meth:`Preprocessor._macro`
+    finds that branch's own.)"""
 
     def __init__(self, defines: dict[str, str | None] | None = None) -> None:
+        #: The last definitions read, whichever branch they are in.
         self._defs: dict[str, MacroDef] = {}
-        #: The names a compile without defines has defined here.
-        self.plain: set[str] = set()
-        #: The macros whose own text names a directive (#433). While there is
+        #: The macros a compile without defines has defined here.
+        self.plain: dict[str, MacroDef] = {}
+        #: The macros whose own text may name a directive (#433): one of a
+        #: skipped branch stays until selected code sets it. While there is
         #: none, no expansion holds one and no line is looked at for it.
         self.directive_names: set[str] = set()
         for name, value in (defines or {}).items():
@@ -373,17 +377,16 @@ class MacroTable:
     def define(self, macro: MacroDef, *, skipped: bool = False) -> None:
         self._defs[macro.name] = macro
         if not skipped:
-            self.plain.add(macro.name)
+            self.plain[macro.name] = macro
+            self.directive_names.discard(macro.name)
         if _names_directive(macro):
             self.directive_names.add(macro.name)
-        else:
-            self.directive_names.discard(macro.name)
 
     def undef(self, name: str, *, skipped: bool = False) -> None:
         self._defs.pop(name, None)
-        self.directive_names.discard(name)
         if not skipped:
-            self.plain.discard(name)
+            self.plain.pop(name, None)
+            self.directive_names.discard(name)
 
     def apply(self, event: MacroEvent) -> None:
         """Replay one recorded mutation (M4 incremental update)."""
@@ -393,6 +396,12 @@ class MacroTable:
             self.undef(event.name, skipped=event.skipped)
 
     def get(self, name: str) -> MacroDef | None:
+        """What a use of *name* outside any skipped branch that sets it stands
+        for: the definition a compile without defines has, else the last one."""
+        return self.plain.get(name) or self._defs.get(name)
+
+    def last(self, name: str) -> MacroDef | None:
+        """The last definition of *name*, whichever branch it is in."""
         return self._defs.get(name)
 
     def defined(self, name: str) -> bool:
@@ -428,7 +437,7 @@ class MacroTable:
     def copy(self) -> MacroTable:
         table = MacroTable()
         table._defs = dict(self._defs)
-        table.plain = set(self.plain)
+        table.plain = dict(self.plain)
         table.directive_names = set(self.directive_names)
         return table
 
@@ -437,12 +446,14 @@ class MacroTable:
 
         Valid only while *pp* is the last unit preprocessed against it."""
         table = self.copy()
-        for name, prior, plain in reversed(pp.prior_macros):
-            if prior is None:
-                table.undef(name)
-            else:
-                table.define(prior)
-            (table.plain.add if plain else table.plain.discard)(name)
+        for name, last, plain in reversed(pp.prior_macros):
+            table.undef(name)
+            if plain is not None:
+                table.define(plain)
+            if last is None:
+                table.undef(name, skipped=True)
+            elif last is not plain:
+                table.define(last, skipped=True)
         return table
 
 
@@ -489,9 +500,9 @@ class _Frame:
     changed: bool = False  # ... or defined or undefined a macro (#440)
     row: int = 0  # the output row the chain starts at (#440)
     tests: tuple[BranchTest, ...] = ()  # what the current branch takes (#488)
-    # The macros the current branch, a skipped one, defined (or undefined):
-    # a compile that reads it has them so up to its end (#493).
-    macros: dict[str, bool] = field(default_factory=dict)
+    # The macros the current branch, a skipped one, defined (or undefined:
+    # None): a compile that reads it has them so up to its end (#493, #511).
+    macros: dict[str, MacroDef | None] = field(default_factory=dict)
 
 
 class Preprocessor:
@@ -554,10 +565,10 @@ class Preprocessor:
         self._branches: tuple[BranchTest, ...] = ()  # of every frame of _cond (#488)
         self._out: list[str] = []
         self._pp = pp
-        # The names this unit defined or undefined, and what a test of each
-        # found before; those it did so in code a compile without defines
-        # reads (#493).
-        self._touched: dict[str, bool | None] = {}
+        # The names this unit defined or undefined, and what a test and a use
+        # of each found before; those it did so in code a compile without
+        # defines reads (#493).
+        self._touched: dict[str, tuple[bool | None, MacroDef | None]] = {}
         self._settled: set[str] = set()
         self._process(path, relpath, text, include_stack=(path,))
         if self._cond:
@@ -802,7 +813,7 @@ class Preprocessor:
                 read(start)
                 if not stack:
                     used_at = width - left
-                self._note_expand(name, macro)
+                self._note_expand(name)
                 origin = LineOrigin(file=relpath, line=line, ambiguous=self._ambiguous())
                 self._expand_one(macro, raw, end, origin)
                 # A macro whose text ends in this one's name, with the
@@ -878,32 +889,49 @@ class Preprocessor:
         (#446); the unit's own skipped branches do not replace it."""
         for frame in reversed(self._cond):
             if name in frame.macros:
-                defined = frame.macros[name]
+                defined = frame.macros[name] is not None
                 break
         else:
             defined = name in self.macros.plain
             if not dead and name not in self._settled:
-                state = self._touched.get(name, self.macros.tested(name))
+                state, _ = self._touched.get(name, (self.macros.tested(name), None))
                 self._pp.macro_tests.setdefault(name, state)
         return defined, defined and self.macros.defined(name)
 
-    def _note_expand(self, name: str, macro: MacroDef | None) -> None:
-        """Record a use of a name this unit has not set itself (#446)."""
-        if name not in self._touched:
-            self._pp.macro_expands.setdefault(
-                name, None if macro is None else macro_signature(macro)
-            )
+    def _macro(self, name: str) -> MacroDef | None:
+        """The definition a use of *name* here expands (#511): the one of the
+        innermost skipped branch open here that sets it, as in a compile that
+        reads that branch, else what :meth:`MacroTable.get` finds."""
+        for frame in reversed(self._cond):
+            if name in frame.macros:
+                return frame.macros[name]
+        return self.macros.get(name)
 
-    def _note_change(self, name: str, defined: bool) -> bool:
-        """Record that this unit sets the macro *name* now, what it was before
-        (#408), and the skipped branch that does it (#440). True if there is
-        one: a compile without defines then does not (#493)."""
-        self._touched.setdefault(name, self.macros.tested(name))
-        self._pp.prior_macros.append((name, self.macros.get(name), name in self.macros.plain))
+    def _note_expand(self, name: str) -> None:
+        """Record a use of a name whose definition an earlier unit set, or
+        could set (#446)."""
+        if name in self._settled or any(name in frame.macros for frame in self._cond):
+            return
+        macro = self.macros.get(name)
+        if name in self._touched:
+            # Only this unit's skipped branches set it: their text is found
+            # here unless a compile without defines has one from before (#511).
+            state, macro = self._touched[name]
+            self._pp.macro_tests.setdefault(name, state)
+            if state is False:
+                return
+        self._pp.macro_expands.setdefault(name, None if macro is None else macro_signature(macro))
+
+    def _note_change(self, name: str, macro: MacroDef | None) -> bool:
+        """Record that this unit sets the macro *name* to *macro* now, what it
+        was before (#408), and the skipped branch that does it (#440). True if
+        there is one: a compile without defines then does not (#493)."""
+        self._touched.setdefault(name, (self.macros.tested(name), self.macros.get(name)))
+        self._pp.prior_macros.append((name, self.macros.last(name), self.macros.plain.get(name)))
         for frame in reversed(self._cond):
             if not frame.selected:
                 frame.changed = True
-                frame.macros[name] = defined
+                frame.macros[name] = macro
                 return True
         self._settled.add(name)
         return False
@@ -916,7 +944,7 @@ class Preprocessor:
             )
 
     def _undef(self, name: str) -> None:
-        skipped = self._note_change(name, defined=False)
+        skipped = self._note_change(name, None)
         self.macros.undef(name, skipped=skipped)
         self._pp.macro_events.append(MacroEvent(op="undef", name=name, skipped=skipped))
 
@@ -1015,7 +1043,7 @@ class Preprocessor:
             rest = rest[length:]
         body = rest.strip()
         macro = MacroDef(name=name, params=params, body=body, file=relpath, line=line)
-        skipped = self._note_change(name, defined=True)
+        skipped = self._note_change(name, macro)
         self.macros.define(macro, skipped=skipped)
         self._pp.macro_defs.append(macro)
         self._pp.macro_events.append(
@@ -1289,8 +1317,8 @@ class Preprocessor:
             if name in _STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
                 out.append(match.group(0))  # passthrough / recursion guard
                 continue
-            macro = self.macros.get(name)
-            self._note_expand(name, macro)
+            macro = self._macro(name)
+            self._note_expand(name)
             if macro is None:
                 self._pp.macro_uses.append(
                     MacroUse(
@@ -1341,7 +1369,7 @@ class Preprocessor:
         """The macro a use of *name* expands, inside the macros of *stack*."""
         if name in _STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
             return None
-        return self.macros.get(name)
+        return self._macro(name)
 
     def _holds_directive(
         self, text: str, words: Sequence[tuple[int, str]], stack: tuple[str, ...]

@@ -75,6 +75,8 @@ def _alt(name: str, line: int, index: int, direction: str, **attrs: object) -> _
 
 
 _LOGIC = {"type_text": "logic"}
+#: A skipped branch declares the port with another type (#548).
+_OTHER: dict[str, object] = {"other_type": True}
 
 _HEADER = {
     "skipped_first": [
@@ -102,7 +104,7 @@ _HEADER = {
         _port("ca", 54, 0, "input"),
         _alt("fpga", 56, 1, "input"),
         _alt("asic", 58, 2, "input"),
-        _port("d", 60, 3, "input", type_text="[7:0]"),
+        _port("d", 60, 3, "input", type_text="[7:0]", **_OTHER),
         _port("dbg", 60, 4, "input"),
         _port("q", 62, 5, "output"),
     ],
@@ -136,11 +138,11 @@ _BODY = {
         _port("q", 13, 2, "output"),
     ],
     "direction_chain": [
-        _port("d", 23, 0, "input", type_text="[7:0]"),
+        _port("d", 23, 0, "input", type_text="[7:0]", **_OTHER),
         _port("q", 23, 1, "output"),
     ],
     "typed": [
-        _port("a", 41, 0, "output", type_text="reg signed [7:0]"),
+        _port("a", 41, 0, "output", type_text="reg signed [7:0]", **_OTHER),
         _port(
             "b",
             41,
@@ -149,22 +151,23 @@ _BODY = {
             type_text="reg [1:0]",
             is_net=False,
             attributes={"ASYNC_REG": "TRUE"},
+            **_OTHER,
         ),
-        _port("c", 41, 2, "output", net_type="wire", is_net=True),
-        _port("d", 41, 3, "output", type_text="logic", unpacked_dims="[1:0]"),
+        _port("c", 41, 2, "output", net_type="wire", is_net=True, **_OTHER),
+        _port("d", 41, 3, "output", type_text="logic", unpacked_dims="[1:0]", **_OTHER),
     ],
     "split": [
         _port("q", 68, 0, "output", type_text="reg"),
-        _port("r", 68, 1, "output", type_text="reg", is_net=False),
-        _port("s", 68, 2, "output", type_text="reg", is_net=False),
-        _port("t", 68, 3, "output", type_text="reg"),
+        _port("r", 68, 1, "output", type_text="reg", is_net=False, **_OTHER),
+        _port("s", 68, 2, "output", type_text="reg", is_net=False, **_OTHER),
+        _port("t", 68, 3, "output", type_text="reg", **_OTHER),
     ],
     "in_list": [
         _port("a", 92, 0, "input"),
         _port("b", 92, 1, "input"),
         _port("d", 92, 2, "inout", type_text="[1:0]"),
     ],
-    "unlisted": [_port("q", 104, 0, "output"), _port("e", 108, 1, "input")],
+    "unlisted": [_port("q", 104, 0, "output"), _port("e", 108, 1, "input", **_OTHER)],
     # Skipped declarations only: the last direction, unchanged.
     "undeclared": [_port("d", 114, 0, "inout"), _port("q", 114, 1, "output")],
 }
@@ -173,7 +176,7 @@ _ANSI = {
     "ansi_chain": [
         _alt("fpga", 5, 0, "input", type_text="input"),
         _alt("asic", 7, 1, "input", type_text="input"),
-        _port("d", 9, 2, "input", type_text="input"),
+        _port("d", 9, 2, "input", type_text="input", **_OTHER),
         _port("dbg", 9, 3, "input", type_text="input"),
         _port("q", 11, 4, "output", type_text="output"),
     ],
@@ -210,10 +213,16 @@ def test_plain_ports_are_those_of_a_selected_branch_build(
     tmp_path: Path, fixtures_dir: Path, name: str, module: str
 ) -> None:
     """The unconditional ports, in order, are what a build that reads only the
-    selected branches declares; a skipped branch's own port only adds itself."""
+    selected branches declares; a skipped branch's own port only adds itself, and
+    another type there a mark (#548)."""
     both, select = (
         [
-            (port, line, confidence, {k: v for k, v in attrs.items() if k != "index"})
+            (
+                port,
+                line,
+                confidence,
+                {k: v for k, v in attrs.items() if k not in ("index", *_OTHER)},
+            )
             for port, line, confidence, attrs in _nets(graph, module)
             if "conditional" not in attrs
         ]

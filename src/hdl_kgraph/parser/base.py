@@ -18,7 +18,8 @@ project risk) is isolated here, and M7 adds elaboration-accurate backends
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Generic, Protocol, TypeVar
@@ -280,6 +281,62 @@ class UnresolvedRef:
     # non-selected both-branches preprocessor regions. The linker emits
     # min(resolution confidence, this).
     confidence: float = CONFIDENCE_RESOLVED
+
+
+def match_positional(
+    connections: Sequence[tuple[bool, str]], declared: Sequence[bool]
+) -> list[int | None]:
+    """The port each positional connection of an instance binds to (#487), as an
+    index into *declared*; None for no port. Parameters bind alike, and so do
+    the arguments of a task or function call (#510).
+
+    *connections* holds ``(conditional, expression)``, with an empty expression
+    for a blank (#508), and *declared* whether a port is ``conditional``, both in
+    source order. Conditional means that a
+    compile without defines skips the branch it stands in (both-branches mode).
+
+    1. The n-th unconditional connection binds to the n-th unconditional port,
+       as in that compile. With more such connections than ports, which that
+       compile rejects, the first conditional ports that make up the number
+       count as unconditional. A blank behind the last port, as a comma too
+       many leaves it, is not one more: it binds to none.
+    2. Conditional connections bind, in order, to the conditional ports that
+       stand behind as many unconditional ones; to none when there is none
+       left. When there are too many, those that repeat an unconditional
+       connection are passed over first: a port that both branches of an
+       `` `ifdef `` declare is one port (#408, #444).
+    """
+    missing = sum(not cond for cond, _ in connections) - sum(not cond for cond in declared)
+    for text in [text for cond, text in connections if not cond][::-1]:
+        if missing <= 0 or text:
+            break
+        missing -= 1
+    ports: list[int] = []
+    spare: defaultdict[int, list[int]] = defaultdict(list)  # unconditional before -> ports
+    for index, cond in enumerate(declared):
+        if cond and missing <= 0:
+            spare[len(ports)].append(index)
+        else:
+            ports.append(index)
+            missing -= cond
+    bound: list[int | None] = [None] * len(connections)
+    waiting: defaultdict[int, list[int]] = defaultdict(list)
+    seen = 0
+    for at, (cond, _) in enumerate(connections):
+        if cond:
+            waiting[seen].append(at)
+        else:
+            bound[at] = ports[seen] if seen < len(ports) else None
+            seen += 1
+    unconditional = {text for cond, text in connections if not cond}
+    for before, group in waiting.items():
+        excess = len(group) - len(spare[before])
+        for at in group:
+            if excess > 0 and connections[at][1] in unconditional:
+                excess -= 1
+            elif spare[before]:
+                bound[at] = spare[before].pop(0)
+    return bound
 
 
 def loop_nets(

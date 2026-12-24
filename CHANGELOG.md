@@ -136,6 +136,71 @@ the major version, and schema changes ship with a migration.
   macro named `fallback` in an `` `ifdef `` every `update` failed with
   `KeyError: 'fallback'`. No schema or IR version change.
 
+- **A false path to or from a pin that a path only passes is said (#518).**
+  `set_false_path -to [get_pins u/d]` waives nothing on a path that enters `u`
+  at `d`, leaves it again and ends in a flop of the parent, and neither does
+  `-from [get_pins u/q]` where no flop of `u` launches the path. That is as
+  intended and stays, but nothing said so. Such a line is now a
+  `sdc_pin_feed_through` entry of `unmatched_names` (`file`, `line`, `role`,
+  and `listed`, the nets of the crossings that stay listed), a build warning
+  and a `query cdc` / `query rdc` note; `-through` the pin waives such a
+  crossing. No crossing is newly waived or listed. An `update` of an older
+  database with a `get_pins` false path computes the summaries again, once.
+  No schema or IR version change.
+
+- **A `` `define `` in a skipped `` `ifdef `` branch no longer changes the macro for
+  later code (#511); hidden crossings are listed.** Without defines, the last
+  `` `define `` or `` `undef `` read gave a macro its text, whichever branch it was
+  in. After `` `ifdef FPGA `define CAP_CLK clk_a `endif `` every flop on
+  `` `CAP_CLK `` was read on `clk_a` instead of `clk_b`, at full confidence, and
+  **its crossing was not listed**, with no warning. A use now has the text a
+  compile without defines gives it, which is what a build with an unrelated `-D`
+  reads. Inside the skipped branch its own text holds, and a macro that only
+  skipped branches define keeps its text. A problem in shared code that only the
+  `FPGA` build has now takes `-D FPGA` to be seen. A skipped branch that gives a
+  macro a text that does not parse no longer causes a fallback and its warning.
+  The SoC's graph is identical. An `update` of an older database built without
+  defines rebuilds it once if a skipped branch sets a macro (`macro_reading` is
+  now `plain-text`). No schema or IR version change.
+
+- **Arguments of a skipped `` `ifdef `` branch no longer shift a task or function
+  call (#510); hidden crossings are listed.** Without defines, `input logic dbg`
+  in such a branch took a place in the argument list. `load(d, v, a_q)` then gave
+  `a_q` to `dbg`, so nothing drove `a_q` and **its crossing into another clock was
+  not listed**. An argument without a direction behind it (`q1`) became an input
+  with the same result, by name too. Arguments now bind and inherit as the ports
+  of an instance do (#487, #488): what a compile without defines binds is
+  unaffected by the skipped branches, and those of a skipped branch are matched
+  apart. This holds for tasks and functions of the module, of the file and of
+  packages, also in another file. A synchronizer written as a task with such an
+  argument is now recognized (`n_flop/2`, was `logic_in_chain`). The SoC has no
+  such argument, and its graph is identical. An `update` of an older database
+  built without defines that holds a subroutine and tests a macro rebuilds it once
+  (new meta key `subroutine_arguments`). No schema or IR version change.
+
+- **One constant element of a register crosses as one bit (#548).** `assign w =
+  q[1];` through two flops was judged by the width of `q`, so a proper
+  synchronizer of one bit read `multi_bit_n_flop`, unsynchronized, for a packed
+  vector as for an unpacked array. It is now `n_flop`, written with a number or a
+  constant (`q[K]`), read directly, through an `assign` or through ports. All
+  reads of the register that can reach the capture clock count together: a second
+  element, a slice, a variable index, an enable or a reset taken from it leaves
+  the crossing wide. So does whatever the graph cannot decide: an element that is
+  itself a vector, a type name that is not known to be one plain vector, a
+  parameter whose value differs or is not known, a black box or a `bind` on the
+  net, another declaration in a skipped `` `ifdef `` branch. The graph has no edge
+  for a hierarchical reference (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL
+  external name), so such a name anywhere in the design leaves the nets it can
+  mean wide; so do an `initial` block, a `let`, a clocking block or a modport
+  expression that reads the register. On the SoC only the four
+  crossings of #509 change back (`soc_top.pmu_cpu_iso_en` under four tops), so
+  every count is the one from before #509 (`unsynchronized_count` 312 and 212
+  with `-D SYNTHESIS`). With this, a queue or dynamic array (`logic q [$]`)
+  counts as multi-bit; it had been read as one element. A VHDL process records
+  no register transfers, so its crossings read `unknown` as before. The first
+  `update` of a database that has a process reading a multi-bit net rebuilds it
+  once (`cdc_reading` is now `elements`). No schema or IR version change.
+
 - **`update` no longer fails with `KeyError: 'kind'` when an undeclared net's
   port goes (#495).** With `leaf u(.a(n));` and no `n` in the parent, an edit
   that took `leaf`'s port `a` away, or `leaf` itself, or its file, ended with a
@@ -278,15 +343,9 @@ the major version, and schema changes ship with a migration.
   synchronizer module; an unknown size (`[N]`) counts as many, as in a packed
   range. `[0:0]` and `[1]` are one element. FIFO memories do not depend on
   this check and read as before. One constant element (`assign w = q[1];`)
-  counts as the whole array, as one bit of a packed vector does: a possible
-  false alarm, on the safe side. On the SoC four crossings change, one signal
-  under four tops, and they are such a false alarm; no `async_fifo` row changes
-  (`unsynchronized_count` 312 to 324 without defines, where eight rows of the
-  synchronizer's skipped branches count with them, and 212 to 216 with
-  `-D SYNTHESIS`). An `update` of an
-  older database that holds such an array computes the summaries again, once,
-  also with no file changed (new meta key `cdc_reading`). No schema or IR
-  version change.
+  is judged on its own (#548, above). An older database that holds such an
+  array is rebuilt by its next `update`, also with no file changed (new meta key
+  `cdc_reading`). No schema or IR version change.
 
 - **A blank positional connection keeps its place (#508); hidden crossings are
   listed.** `cap u_cap(, clk_b, a_q, q);` leaves the first port open (IEEE 1800

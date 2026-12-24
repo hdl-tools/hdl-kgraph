@@ -165,15 +165,26 @@ its place (#508), if a SystemVerilog/Verilog instance is connected by position,
 or has no connection in a file with a parse error.
 So does one from before a signal declared by a type name alone (`byte_t q;`)
 kept its type (#514), if it holds one.
-A database from before unpacked dimensions counted for a net's width (#509) is
-not rebuilt: if it holds an array that was read as one bit (`logic q [7:0]`), the
-next `update` computes the summaries again from the stored graph, once.
-So is one from before a false path on a pin kept to that pin (#515), if some
-`set_false_path` names a port with `get_pins`, and one from before a crossing
-needed every launching register waived (#517) or a false path kept to the
-instance it names (#516), if some `set_false_path` names anything but clocks.
-So is one from before a path that fits instances of two modules named nothing
-(#521), under the same condition or if a clock is defined on a path.
+So does one from before a use of a macro had the text a compile without defines
+gives it (#511), if it was built without defines and a skipped `` `ifdef `` branch
+defines or undefines a macro.
+So does one from before the arguments of a skipped `` `ifdef `` branch took no
+place in a task or function call (#510), if it was built without defines, holds a
+SystemVerilog/Verilog task or function and tests any macro.
+So does one from before a process said which one element of a net it reads (`q[1]`,
+#548), if a SystemVerilog/Verilog process reads a net of more than one bit; so
+one from before unpacked dimensions counted for a net's width (#509) is rebuilt
+too.
+A database from before a false path on a pin kept to that pin (#515) is not
+rebuilt: if some `set_false_path` names a port with `get_pins`, the next `update`
+computes the summaries again from the stored graph, once.
+So it does for one from before a crossing needed every launching register waived
+(#517) or a false path kept to the instance it names (#516), if some
+`set_false_path` names anything but clocks.
+So it does for one from before a path that fits instances of two modules named
+nothing (#521), under the same condition or if a clock is defined on a path.
+So it does for one from before a pin that a path only passes was said (#518), if
+some `set_false_path` names a port with `get_pins`.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save
@@ -298,6 +309,10 @@ you edited:
   `q_reg` into an assign, renaming the flop or the port, or adding and
   removing the SDC line updates the entry and the warning on the next
   `update`, as a build would.
+- **Pins a path only passes (#518).** Whether the path past a `-to` / `-from`
+  pin ends in a flop of the instance is read from the current HDL: adding a
+  flop inside `u` removes the `sdc_pin_feed_through` entry and the warning on
+  the next `update`, and removing it brings them back.
 - **The half false path warning is said after linking (#307).** A
   `set_false_path` with only `-setup` / `-hold`, `-rise` / `-fall` or a
   one-edge object is checked against the false paths of every SDC file of

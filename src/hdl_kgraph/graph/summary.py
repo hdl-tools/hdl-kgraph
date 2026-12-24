@@ -905,6 +905,7 @@ def clock_summary(
     ambiguous = clocks.shape_ambiguous(index, qual_of, name_of)
     rdc_undecided: set[str] = set()
     rdc_passed: set[tuple[str, str]] = set()
+    rdc_fed: dict[clocks.FedPin, set[str]] = {}
     rdc_keys = rdc.graph_rdc_keys(
         graph,
         qual_of,
@@ -917,9 +918,11 @@ def clock_summary(
         index.generated_sources,
         rdc_passed,
         index.sdc_top_ports,
+        rdc_fed,
     )
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
+    clocks.note_fed_through(index, rdc_fed)  # #518
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing
         # list is incomplete by construction, not empty because the design is

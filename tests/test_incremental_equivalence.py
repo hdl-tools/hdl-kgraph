@@ -30,6 +30,7 @@ from hdl_kgraph.parser.preprocessor import PreprocessedFile, Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.pipeline import (
     HEADER_SCOPE_META,
+    MACRO_READING,
     MACRO_READING_META,
     PORT_DECLS_META,
     UNDECLARED_NETS_META,
@@ -7130,6 +7131,58 @@ def test_incremental_matches_full_ambiguous_modules(tmp_path: Path, fixtures_dir
         assert json.loads(incremental or "{}").get("cdc_suppressed_count", 0) == waived
 
 
+# -- #518: a false path to a pin that a path only passes ---------------------
+
+
+def _edit_flop_in_pass(p: Path) -> None:
+    _replace(
+        p,
+        "mixed.sv",
+        "  assign o = ~d;\n",
+        "  logic o_q;\n  always_ff @(posedge cb) o_q <= t;\n  assign o = o_q;\n",
+    )
+
+
+def _edit_no_flop_in_pass(p: Path) -> None:
+    _replace(
+        p,
+        "mixed.sv",
+        "  logic o_q;\n  always_ff @(posedge cb) o_q <= t;\n  assign o = o_q;\n",
+        "  assign o = ~d;\n",
+    )
+
+
+def _edit_through_pin(p: Path) -> None:
+    _replace(p, "c.sdc", "-to [get_pins u/d]", "-through [get_pins u/d]")
+
+
+def test_incremental_matches_full_pin_feed_through(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#518: update == build as a flop inside ``u`` ends the path past the pin
+    and goes again, and as the SDC says ``-through``."""
+    src = fixtures_dir / "sdc_pin_feed_through"
+    shutil.copy(src / "mixed.sv", tmp_path / "mixed.sv")
+    shutil.copy(src / "to.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _fed_nets(tmp_path) == [["w"]]
+    for edit, fed in (
+        (_edit_flop_in_pass, []),
+        (_edit_no_flop_in_pass, [["w"]]),
+        (_edit_through_pin, []),
+        (_edit_unrelated, []),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        assert _fed_nets(tmp_path) == fed
+
+
+def _fed_nets(root: Path) -> list[list[str]]:
+    rows = json.loads(_clock_summary(root) or "{}").get("unmatched_names", [])
+    return [r["listed"] for r in rows if r["source"] == "sdc_pin_feed_through"]
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (
@@ -8291,9 +8344,10 @@ def test_incremental_matches_full_fallback_conditionals(
 def test_incremental_matches_full_macro_only_the_fallback_reads(
     tmp_path: Path, fixtures_dir: Path, kind: str
 ) -> None:
-    """#440: the skipped branch sets KIND, so only the text the file falls back
-    to reads the one an earlier file defines. Before, an edit of that one did
-    not re-parse the file."""
+    """#440: the skipped branch sets KIND, and the use behind it reads the one
+    an earlier file defines, in the text the file falls back to and, since #511,
+    in the both-branches text. Before, an edit of that one did not re-parse the
+    file."""
     for name in ("leaf.sv", "fast_leaf.sv"):
         shutil.copy(fixtures_dir / "preproc_fallback" / name, tmp_path / name)
     (tmp_path / "a.sv").write_text("`define KIND leaf\n")
@@ -8306,7 +8360,7 @@ def test_incremental_matches_full_macro_only_the_fallback_reads(
         tmp_path, "a.sv", "`define KIND leaf", "" if kind == "`undef" else f"`define KIND {kind}"
     )
     report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
-    assert report.reparsed == {"a.sv": "changed", "top.sv": "`KIND changed"}
+    assert report.reparsed == {"a.sv": "changed", "top.sv": "uses `KIND"}
     incremental = (_signature(_graph(tmp_path)), _fb_view(tmp_path))
     run_build(tmp_path)
     assert incremental == (_signature(_graph(tmp_path)), _fb_view(tmp_path))
@@ -8854,6 +8908,152 @@ def test_incremental_matches_full_unpacked_width(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #548: one constant element of a register crosses as one bit ---------------
+
+
+def _ce_second_added(p: Path) -> None:
+    _replace(p, "mid.sv", "pick u_b", "pick #(.K(2)) u_b")
+
+
+def _ce_second_removed(p: Path) -> None:
+    _replace(p, "mid.sv", "pick #(.K(2)) u_b", "pick u_b")
+
+
+def _ce_default(p: Path) -> None:
+    _replace(p, "pick.sv", "K = 1", "K = 3")
+
+
+def _ce_defparam(p: Path) -> None:
+    (p / "other.sv").write_text("module other;\n  defparam top.u_mid.u_a.K = 2;\nendmodule\n")
+
+
+def _ce_undefparam(p: Path) -> None:
+    (p / "other.sv").write_text("module other;\nendmodule\n")
+
+
+def _ce_whole_reader(p: Path) -> None:
+    (p / "other.sv").write_text(
+        "module other(input logic clk, input logic [7:0] r, output logic [7:0] o);\n"
+        "  always_ff @(posedge clk) o <= r;\nendmodule\n"
+    )
+
+
+def _ce_box(p: Path) -> None:
+    _replace(p, "top.sv", "  mid u_mid", "  other u_other (.clk(cb), .r(bus), .o());\n  mid u_mid")
+
+
+def _ce_other(text: str) -> Callable[[Path], None]:
+    """other.sv holds *text*: a file that nothing of the crossing is in."""
+
+    def edit(p: Path) -> None:
+        (p / "other.sv").write_text(text)
+
+    return edit
+
+
+_ce_reference = _ce_other(
+    "module other(input logic clk, output logic o);\n"
+    "  always_ff @(posedge clk) o <= top.u_launch.a_q[2];\nendmodule\n"
+)
+#: Of the port the register comes to; no node or edge but the module says so.
+_ce_function = _ce_other(
+    "module other;\n  function logic f();\n    return top.u_mid.r[2];\n  endfunction\nendmodule\n"
+)
+_ce_package = _ce_other(
+    "package other;\n  function logic f();\n    return top.bus[2];\n  endfunction\nendpackage\n"
+)
+_ce_emptied = _ce_other("package other;\nendpackage\n")
+
+
+def _ce_watch(value: str) -> Callable[[Path], None]:
+    def edit(p: Path) -> None:
+        (p / "watch.vhd").write_text(
+            "entity watch is port (o : out bit); end entity;\n"
+            f"architecture a of watch is begin\n  o <= {value};\nend architecture;\n"
+        )
+
+    return edit
+
+
+_ce_external = _ce_watch("<<signal .top.BUS : bit_vector(7 downto 0)>>(2)")
+_ce_no_external = _ce_watch("'0'")
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "one_bit"),
+    [
+        ((), _ce_second_added, False),
+        ((_ce_second_added,), _ce_second_removed, True),
+        # Both readers then pick bit 3, or u_b alone keeps its override.
+        ((), _ce_default, True),
+        ((_ce_second_added,), _ce_default, False),
+        # In a file of its own: nothing of the crossing is parsed again.
+        ((_ce_undefparam,), _ce_defparam, False),
+        ((_ce_defparam,), _ce_undefparam, True),
+        ((), _ce_defparam, False),
+        # A black box's connection, then the module that is behind it.
+        ((), _ce_box, False),
+        ((_ce_box,), _ce_whole_reader, False),
+        ((_ce_whole_reader,), _ce_box, False),
+        ((_ce_box, _ce_whole_reader), _ce_undefparam, False),
+        # A hierarchical reference in a file of its own.
+        ((), _ce_reference, False),
+        ((_ce_reference,), _ce_undefparam, True),
+        ((_ce_undefparam,), _ce_function, False),
+        ((_ce_function,), _ce_undefparam, True),
+        ((_ce_emptied,), _ce_package, False),
+        ((_ce_package,), _ce_emptied, True),
+        ((), _ce_external, False),
+        ((_ce_external,), _ce_no_external, True),
+    ],
+    ids=[
+        "second_added",
+        "second_removed",
+        "default",
+        "default_and_override",
+        "defparam_added",
+        "defparam_removed",
+        "defparam_file_added",
+        "box_added",
+        "box_defined",
+        "whole_reader_added",
+        "whole_reader_loses_its_ports",
+        "reference_added",
+        "reference_removed",
+        "reference_in_a_function_added",
+        "reference_in_a_function_removed",
+        "reference_in_a_package_added",
+        "reference_in_a_package_removed",
+        "external_name_added",
+        "external_name_removed",
+    ],
+)
+def test_incremental_matches_full_constant_element(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: tuple[Callable[[Path], None], ...],
+    edit: Callable[[Path], None],
+    one_bit: bool,
+) -> None:
+    """#548: update == build when an edit elsewhere adds or removes the read of
+    a second element, or changes which one is read."""
+    for f in (fixtures_dir / "constant_element" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    for step in start:
+        step(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    kinds = {
+        (entry["synchronizer"] or {}).get("kind")
+        for entry in json.loads(incremental[1] or "")["cdc_suspects"]
+    }
+    assert ("n_flop" in kinds, "multi_bit_n_flop" in kinds) == (one_bit, not one_bit)
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #514: a signal declared by a type name counts as wide ---------------------
 
 
@@ -8888,6 +9088,104 @@ def test_incremental_matches_full_typedef_width(
     _replace(tmp_path, "types.sv", "logic valid; logic [2:0] tag;", "logic valid;")
     assert _update_report(tmp_path).full_rebuild_reason is None
     incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #510: arguments of a skipped `ifdef branch --------------------------------
+
+
+_SA_ARG = "`ifdef DBG\n      input logic dbg,\n`endif\n"
+
+
+def _sa_drop(p: Path) -> None:
+    _replace(p, "pkg.sv", _SA_ARG, "")
+
+
+def _sa_restore(p: Path) -> None:
+    text = (p / "pkg.sv").read_text()
+    (p / "pkg.sv").write_text(
+        text.replace("      output logic y1,\n", "      output logic y1,\n" + _SA_ARG)
+    )
+
+
+def _sa_always(p: Path) -> None:
+    _replace(p, "pkg.sv", _SA_ARG, "      input logic dbg,\n")
+
+
+def _sa_conditional(p: Path) -> None:
+    _replace(p, "pkg.sv", "      input logic dbg,\n", _SA_ARG)
+
+
+def _sa_other_macro(p: Path) -> None:
+    _replace(p, "pkg.sv", "`ifdef DBG", "`ifdef TRACE")
+
+
+_SA_CALLS = {"pkg_written", "pkg_inherits", "pkg_inherits_named", "pkg_plain"}
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "listed"),
+    [
+        (None, _sa_drop, _SA_CALLS),
+        (_sa_drop, _sa_restore, _SA_CALLS),
+        (None, _sa_other_macro, _SA_CALLS),
+        # With dbg in every compile, `written(d, y, a_q)` drives no a_q. By
+        # name, q1 is an input as dbg is.
+        (None, _sa_always, {"pkg_plain"}),
+        (_sa_always, _sa_conditional, _SA_CALLS),
+    ],
+    ids=["dropped", "added", "other_macro", "in_every_compile", "conditional"],
+)
+def test_incremental_matches_full_subroutine_args(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    listed: set[str],
+) -> None:
+    """#510: update == build when only the package file changes which of its
+    tasks' arguments are of a skipped branch; the calls are in another file."""
+    for f in (fixtures_dir / "subroutine_args" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    crossings = {
+        entry["signal_id"].rpartition(":")[2].partition(".")[0]
+        for entry in json.loads(incremental[1] or "")["cdc_suspects"]
+    }
+    assert crossings - {"pkg_sync"} == listed
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "listed"),
+    [
+        ("input logic dbg", "output logic dbg", True),
+        ("output logic y1", "input logic y1", False),
+    ],
+    ids=["skipped_direction", "inherited_direction"],
+)
+def test_incremental_matches_full_subroutine_direction(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, listed: bool
+) -> None:
+    """#510: q1 takes its direction from y1, whatever the skipped dbg has."""
+    shutil.copy(fixtures_dir / "subroutine_args" / "hidden.sv", tmp_path / "t.sv")
+    run_build(tmp_path)
+    _replace(tmp_path, "t.sv", old, new)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    crossings = {
+        entry["signal_id"].rpartition(":")[2]
+        for entry in json.loads(incremental[1] or "")["cdc_suspects"]
+    }
+    assert ("inherits_named.a_q" in crossings) is listed
+    assert "written_ordered.a_q" in crossings
     run_build(tmp_path)
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
@@ -10761,6 +11059,137 @@ def test_update_keeps_an_older_database_no_skipped_branch_can_concern(
     report = run_update(tmp_path, options=options)
     assert (report.full_rebuild_reason, report.reparsed) == (None, {"m_mid.sv": "changed"})
     assert MACRO_READING_META in store.load_meta()
+
+
+# -- #511: a use of a macro has the text a compile without defines has -----------
+
+
+_MT_PLAIN = "`define CAP_CLK clk_b\n"
+_MT_SKIPPED = _MT_PLAIN + "`ifdef FPGA\n`define CAP_CLK clk_a\n`endif\n"
+_MT_SKIPPED_DATA = _MT_PLAIN + "`ifdef FPGA\n`define CAP_CLK d\n`endif\n"
+_MT_UNDEF = _MT_PLAIN + "`ifdef FPGA\n`undef CAP_CLK\n`endif\n"
+_MT_SELECTED = _MT_PLAIN + "`ifndef FPGA\n`define CAP_CLK clk_a\n`endif\n"
+_MT_ONLY_SKIPPED = "`ifdef FPGA\n`define CAP_CLK clk_a\n`endif\n"
+
+
+def _mt_project(root: Path, fixtures_dir: Path, config: str) -> None:
+    """a_config.sv holds *config*; b_top.sv uses CAP_CLK, and so does z_late.sv
+    behind a skipped `` `define `` of its own."""
+    fixtures = fixtures_dir / "preproc_macro_text" / "files"
+    (root / "a_config.sv").write_text(config)
+    shutil.copy(fixtures / "b_top.sv", root)
+    late = (fixtures / "b_top.sv").read_text().replace("module top", "module late")
+    (root / "z_late.sv").write_text(_MT_ONLY_SKIPPED + late)
+
+
+_MT_LISTED = [("b_top.sv", 1.0), ("z_late.sv", 1.0)]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "view"),
+    [
+        (_MT_PLAIN, _MT_SKIPPED, _MT_LISTED),
+        (_MT_SKIPPED, _MT_PLAIN, _MT_LISTED),
+        (_MT_SKIPPED, _MT_SKIPPED_DATA, _MT_LISTED),
+        (_MT_PLAIN, _MT_UNDEF, _MT_LISTED),
+        (_MT_UNDEF, _MT_SKIPPED, _MT_LISTED),
+        (_MT_SKIPPED, _MT_SELECTED, []),
+        (_MT_SELECTED, _MT_SKIPPED, _MT_LISTED),
+        (_MT_ONLY_SKIPPED, _MT_SKIPPED, _MT_LISTED),
+        (_MT_SKIPPED, _MT_ONLY_SKIPPED, []),
+        # b_top.sv then has no text at all, z_late.sv its own.
+        (_MT_SKIPPED, "", []),
+        ("", _MT_SKIPPED, _MT_LISTED),
+    ],
+    ids=[
+        "gain",
+        "lose",
+        "other_text",
+        "undef",
+        "undef_to_define",
+        "to_selected",
+        "to_skipped",
+        "gain_plain",
+        "lose_plain",
+        "lose_all",
+        "gain_all",
+    ],
+)
+def test_incremental_matches_full_macro_text_of_a_skipped_branch(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    before: str,
+    after: str,
+    view: list[tuple[str, float]],
+) -> None:
+    """#511: update == build when an earlier file gains, changes or loses a
+    skipped `` `define `` of a macro, or the text beside it."""
+    _mt_project(tmp_path, fixtures_dir, before)
+    run_build(tmp_path)
+    (tmp_path / "a_config.sv").write_text(after)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    assert _sd_view(tmp_path) == view
+    _sd_matches_build(tmp_path)
+
+
+def test_incremental_replays_both_texts_of_a_stored_macro(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#511: the file with the skipped branch is not parsed, only its stored
+    events are replayed."""
+    _mt_project(tmp_path, fixtures_dir, _MT_SKIPPED)
+    run_build(tmp_path)
+    for name in ("b_top.sv", "z_late.sv"):
+        _replace(tmp_path, name, "a_q <= d;", "a_q <= !d;")
+        report = _update_report(tmp_path)
+        assert (report.full_rebuild_reason, report.reparsed) == (None, {name: "changed"})
+        assert _sd_view(tmp_path) == _MT_LISTED
+        _sd_matches_build(tmp_path)
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["no-change", "another-file"])
+def test_update_of_a_database_with_the_last_text_matches_full(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    """#511: a database built before misses the crossings: it is rebuilt, once."""
+    _mt_project(tmp_path, fixtures_dir, _MT_SKIPPED)
+    (tmp_path / "m_mid.sv").write_text("module mid (input logic a);\nendmodule\n")
+    with monkeypatch.context() as patched:
+        patched.setattr(Preprocessor, "_macro", lambda self, name: self.macros.last(name))
+        store = SqliteStore(run_build(tmp_path).db_path)
+    assert _sd_view(tmp_path) == []  # missed
+    store.set_meta(MACRO_READING_META, "per-branch")
+    if edited:
+        _replace(tmp_path, "m_mid.sv", "logic a", "logic b")
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason == "database predates macro texts kept per `ifdef branch"
+    assert _sd_view(tmp_path) == _MT_LISTED
+    _sd_matches_build(tmp_path)
+    assert _update_report(tmp_path).up_to_date
+
+
+@pytest.mark.parametrize("case", ["defines", "selected-only", "no-macros"])
+def test_update_keeps_an_older_database_without_a_skipped_text(
+    tmp_path: Path, fixtures_dir: Path, case: str
+) -> None:
+    """#511: built with defines, or without a macro of a skipped branch, it is
+    right as it is; the update marks it as read the new way."""
+    _mt_project(tmp_path, fixtures_dir, _MT_SKIPPED if case == "defines" else _MT_PLAIN)
+    if case != "defines":
+        (tmp_path / "z_late.sv").unlink()
+    if case == "no-macros":
+        (tmp_path / "a_config.sv").write_text("")
+        _replace(tmp_path, "b_top.sv", "`CAP_CLK", "clk_b")
+    options = BuildOptions(
+        defines={"OTHER": ""} if case == "defines" else {}, bounded_link=_BOUNDED_LINK
+    )
+    store = SqliteStore(run_build(tmp_path, options=options).db_path)
+    store.set_meta(MACRO_READING_META, "per-branch")
+    assert run_update(tmp_path, options=options).up_to_date
+    _replace(tmp_path, "b_top.sv", "a_q <= d;", "a_q <= !d;")
+    report = run_update(tmp_path, options=options)
+    assert (report.full_rebuild_reason, report.reparsed) == (None, {"b_top.sv": "changed"})
+    assert store.load_meta()[MACRO_READING_META] == MACRO_READING
 
 
 # -- #497: one header in like-named modules of several files ---------------------
