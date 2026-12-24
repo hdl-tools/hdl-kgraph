@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from hdl_kgraph.config import BuildOptions
-from hdl_kgraph.graph import summary
+from hdl_kgraph.graph import builder, summary
 from hdl_kgraph.pipeline import default_db_path, run_build
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 from hdl_kgraph.storage.summaries import clock_summary_sql
@@ -185,3 +186,56 @@ def test_ambiguous_glob_unmatched_entry(tmp_path: Path, fixtures_dir: Path) -> N
             "flattened": ["u_x/y_z", "u_x_y/z"],
         }
     ]
+
+
+_MANY = """\
+set_false_path -to [get_cells gen_blk_*__u_sync]
+set_false_path -to [get_cells {gen_tri_[01]__u_sync}]
+set_false_path -to [get_cells u_top_*sync]
+set_false_path -to [get_cells gen_nope_*__u_sync]
+set_false_path -from [get_cells gen_nope_*__u_sync]
+"""
+
+
+def _counted(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]]:
+    """The calls of the linker's method *name*, each with its linker."""
+    calls: list[tuple[Any, ...]] = []
+    real = getattr(builder._Linker, name)
+
+    def counting(self: Any, *args: Any) -> Any:
+        calls.append((self, *args))
+        return real(self, *args)
+
+    monkeypatch.setattr(builder._Linker, name, counting)
+    return calls
+
+
+def _repeated(calls: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    keys = [(id(linker), *args) for linker, *args in calls]
+    return sorted(key[1:] for key, n in Counter(keys).items() if n > 1)
+
+
+def test_globs_share_the_flattened_names(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#600: every wildcard name built the flattened name of every instance
+    chain again, which took most of an ``update`` of a real SoC."""
+    segments = _counted(monkeypatch, "_inst_flat_segments")
+    matches = _counted(monkeypatch, "_match_flat_glob")
+    payload, _said = _built(tmp_path, fixtures_dir, _MANY)
+    assert _waived(payload) == sorted([_GEN, _TRI01, _TOP])
+    assert segments and _repeated(segments) == []
+    # ``gen_nope_*__u_sync`` stands in two lines and is matched once.
+    assert "gen_nope_*__u_sync" in {token for _linker, token, _binds in matches}
+    assert _repeated([c for c in matches if c[2] is None]) == []
+
+
+def test_the_bound_on_kept_names_changes_no_result(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With room for one chain only (#600) the names are built again, not lost."""
+    kept = _built(tmp_path / "kept", fixtures_dir, _MANY)
+    monkeypatch.setattr(builder, "MAX_FLAT_SEGMENTS", 1)
+    segments = _counted(monkeypatch, "_inst_flat_segments")
+    assert _built(tmp_path / "bound", fixtures_dir, _MANY) == kept
+    assert _repeated(segments)

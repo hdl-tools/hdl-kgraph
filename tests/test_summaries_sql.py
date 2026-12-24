@@ -210,6 +210,26 @@ _FIXTURE_SETS = [
     ["sdc_foreach_guards/ftop.sv", "sdc_foreach_guards/loop.sdc"],
     ["sdc_foreach_guards/ftop.sv", "sdc_foreach_guards/list.sdc"],
     ["sdc_foreach_guards/ftop.sv", "sdc_foreach_guards/missing.sdc"],
+    # #512: one header in like-named modules of several files: a process, an
+    # instance, tasks and generate blocks, and a black-box pin on a false path.
+    [
+        "update_shared_header/a.sv",
+        "update_shared_header/b.sv",
+        "update_shared_header/c.sv",
+        "update_shared_header/cap.svh",
+    ],
+    [
+        "shared_header_copies/rich_cross.sv",
+        "shared_header_copies/rich_same.sv",
+        "shared_header_copies/rich.svh",
+        "update_shared_header/ff.sv",
+    ],
+    [
+        "shared_header_copies/bb_first.sv",
+        "shared_header_copies/bb_last.sv",
+        "shared_header_copies/bb.svh",
+        "shared_header_copies/bb.sdc",
+    ],
     # #276: unsynchronized crossings between asynchronous clock groups stay
     # listed (`declared_async`), CDC and RDC.
     ["async_groups/async_groups.sv", "async_groups/async_groups.sdc"],
