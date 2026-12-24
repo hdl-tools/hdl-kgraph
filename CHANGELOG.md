@@ -122,6 +122,15 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A register that writes its hold out is no longer a two-stage synchronizer (#621).**
+  `if (en) q <= a_q; else q <= q;` was listed as `n_flop` with 2 stages: a single flop
+  passed as synchronized. The hold now reads as if it were not written, also at the top of
+  the process, in a `case`, through nets that only copy the register (`assign n = q;`,
+  `n = q;` in an `always_comb`) and for some bits of a bus (`s <= {s[1], a_q}`).
+  Such a flop is `no_synchronizer`. Shift registers (`s <= {s[0], a_q}`) and two real
+  flops stay `n_flop`; `stages` no longer counts a hold. On the validation SoC nothing
+  changes. No schema or IR version change.
+
 - **The run-time index of an `assign` target no longer hides its crossing (#623).** In
   `assign w[i] = e;` the register behind `i` decides which bit changes, but it was not
   read, so its crossing was missing with no warning; the same statement in an

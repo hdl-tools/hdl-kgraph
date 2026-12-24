@@ -12903,6 +12903,16 @@ _HIDDEN_CASES = {
         "cdc_reset_bit/top.sv", (_RESET_FF + _RESET_PORTS, _RESET_PORT),
         ".rst_n(n)", ".rst_n(r_q[0])", set(), {"no_synchronizer"},
     ),
+    # #621: a bus that holds a bit or shifts it, directly and through a net.
+    "hold": (
+        "cdc_hold/top.sv", ("if (en) q <= a_q; else q <= q;", "s <= {s[1], a_q};"),
+        "s[1]", "s[0]", {"no_synchronizer"}, {"n_flop"},
+    ),
+    "hold_net": (
+        "cdc_hold/top.sv",
+        ("if (en) q <= a_q; else q <= q;", "if (en) s[0] <= a_q; else s <= t; assign t = s;"),
+        "t = s;", "t = {s[0], a_q};", {"no_synchronizer"}, {"n_flop", "logic_in_chain"},
+    ),
     # #623: the index of an `assign` target, a constant or a register.
     "index_target": (
         "cdc_index_target/top.sv", None, "assign w[i]", "assign w[K]",

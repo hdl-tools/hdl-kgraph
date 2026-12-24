@@ -1324,6 +1324,13 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Registers that hold need no bump (#621)
+
+#621 gives a clocked PROCESS the attr `holds`, only where there are any: `[register, source]`
+pairs, where the source (the register itself, or a net of the unit it feeds) only brings the
+register's own bits back to their places. No table, column or metadata key changes; `update`
+rebuilds a database another version of the tool wrote (#526).
+
 ### Indexes of a target need no bump (#623)
 
 #623 adds READS edges, and index names in the `assigns` and `expr_facts` attrs, for the

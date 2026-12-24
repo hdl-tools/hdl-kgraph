@@ -130,6 +130,7 @@ from hdl_kgraph.parser.base import (
     reset_test_term,
     validate_grammar,
 )
+from hdl_kgraph.parser.holds import UnitCopies, declared_range
 from hdl_kgraph.parser.preprocessor import BranchTest, LineOrigin, same_compile
 from hdl_kgraph.parser.sv_normalize import normalize_sv_source, original_column
 from hdl_kgraph.schema import (
@@ -699,6 +700,8 @@ class _Walker(_WalkerBase[_Scope]):
         self._file_subs: dict[str, _Subroutine] | None = None
         #: Port and net/variable names the current design unit declares (#239).
         self._unit_names: frozenset[str] = frozenset()
+        #: The plain copies of the current design unit (#621).
+        self._copies = UnitCopies()
         #: Task calls the clocked process being walked inlines, by call node
         #: id, and the one whose body is being walked (#272).
         self._inlines: dict[int, _Inline] = {}
@@ -886,15 +889,62 @@ class _Walker(_WalkerBase[_Scope]):
         if keyword is not None and self._text(keyword) == "macromodule":
             attrs["is_macromodule"] = True
         unit = self._new_node(kind, name, node, **attrs)
-        saved = self._subs, self._unit_names, self._imports
+        saved = self._subs, self._unit_names, self._imports, self._copies
         self._subs = {**self._file_subroutines(node), **self._unit_subroutines(node)}
         self._unit_names = self._unit_signal_names(node)
         self._imports = self._unit_imports(node)
+        self._copies = UnitCopies()
         self._record_unseen(unit, node)
+        first = len(self.ir.nodes)
         try:
             self._visit_in_scope(node, unit)
+            self._copies.record(self._declared_ranges(self.ir.nodes[first:]))
         finally:
-            self._subs, self._unit_names, self._imports = saved
+            self._subs, self._unit_names, self._imports, self._copies = saved
+
+    @staticmethod
+    def _declared_ranges(nodes: Sequence[Node]) -> dict[str, tuple[int, int] | None]:
+        """The bits of each net among *nodes*; ``None`` where not known, or
+        where two nets of one name differ."""
+        out: dict[str, tuple[int, int] | None] = {}
+        for node in nodes:
+            if node.kind in (NodeKind.PORT, NodeKind.SIGNAL):
+                attrs = node.attrs
+                bits = declared_range(
+                    str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
+                )
+                out[node.name] = bits if out.get(node.name, bits) == bits else None
+        return out
+
+    def _note_copies(
+        self,
+        proc: Node,
+        assignments: list[TSNode],
+        clocked: bool,
+        locals_: set[str],
+        inlines: Iterable[_Inline] = (),
+    ) -> None:
+        """Tell :attr:`_copies` what the *assignments* of *proc* copy, and
+        those of the tasks it inlines (#621)."""
+        noted = self._copies.process(proc, clocked, locals_)
+
+        def texts(assignment: TSNode) -> tuple[str, str] | None:
+            lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+            value = self._child(assignment, "expression")
+            if lvalue is None or value is None:
+                return None
+            return self._text(lvalue), self._text(value)
+
+        noted.copies.extend(filter(None, map(texts, assignments)))
+        for inline in inlines:
+            written: list[TSNode] = []
+            self._find_all(inline.body, _ASSIGNMENT_TYPES, written)
+            own = {*inline.rename, *inline.locals_}
+            for pair in filter(None, map(texts, written)):
+                if own.isdisjoint(_WORD_RE.findall(" ".join(pair))):
+                    noted.copies.append(pair)
+                else:
+                    noted.task_copy(*pair, inline.rename)
 
     def _record_unseen(self, unit: Node, node: TSNode) -> None:
         """Record on the design unit *unit* what its text reads that no edge
@@ -2864,6 +2914,7 @@ class _Walker(_WalkerBase[_Scope]):
         proc.attrs["assigns"] = [
             [lhs, op, list(data), list(index)] for lhs, op, data, index in sorted(facts)
         ]
+        self._note_copies(proc, assignments, clocked, locals_, inlines.values())
         if shifts := {part for a in assignments if (part := self._shifted(a))}:
             proc.attrs["shifts"] = sorted(shifts)
         # Names read outside every assignment: conditions, case selectors.
@@ -3387,6 +3438,7 @@ class _Walker(_WalkerBase[_Scope]):
             self._dataflow_ref(EdgeKind.READS, proc.id, root, expr, role="call")
         op, data, index = self._rhs_facts(expr)
         proc.attrs["assigns"] = [[name, op, list(data), list(index)]]
+        self._copies.process(proc, False, ()).copies.append((name, self._text(expr)))
         proc.attrs["cond_reads"] = []
         picks: dict[tuple[str, str], list[TSNode]] = {}
         self._pick_points(expr, picks)
@@ -3565,6 +3617,10 @@ class _Walker(_WalkerBase[_Scope]):
                     )
                 )
         proc.attrs["assigns"] = [[lhs, op, list(d), list(i)] for lhs, op, d, i in sorted(facts)]
+        if out_op == "copy":
+            self._copies.process(proc, False, ()).copies.extend(
+                (self._text(lvalue), self._text(expr)) for lvalue in outs for expr in inputs
+            )
         proc.attrs["cond_reads"] = []
         picks: dict[tuple[str, str], list[TSNode]] = {}
         for expr in inputs:
