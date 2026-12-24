@@ -12871,6 +12871,12 @@ def test_incremental_matches_full_inverter(
 # -- reads that hid a crossing --------------------------------------------------
 
 _MEMBER = "always_ff @(posedge cb) q <= (s.a);"
+_RESET_FF = "  always_ff @(posedge cb or negedge r_q[0]) if (!r_q[0]) q <= 1'b0; else q <= d;\n"
+_RESET_PORTS = (
+    "  ff u_bus (.cb(cb), .rst_n(bus_q[1]), .d(d), .q(y));\n"
+    "  ff_bus u_part (.cb(cb), .rst_n(bus_q), .d(d), .q(z));\n"
+)
+_RESET_PORT = "  ff u (.cb(cb), .rst_n(n), .d(d), .q(q));\n"
 
 #: ``(fixture, body or None, old, new, verdicts before, after)``: the line of the
 #: fixture the tests edit replaced by the body, then the edit *old* -> *new*.
@@ -12883,6 +12889,19 @@ _HIDDEN_CASES = {
     "member_port": (
         "cdc_member/top.sv", (_MEMBER, "sync u (.cb(cb), .d(d), .q(q));"), ".d(d)", ".d((s.a))",
         set(), {"multi_bit_n_flop"},
+    ),
+    # #622: a bit of a register as the reset, in a process and on a port.
+    "reset_bit": (
+        "cdc_reset_bit/top.sv", (_RESET_PORTS, ""), "negedge r_q[0]) if (!r_q[0])",
+        "negedge arst_n) if (!arst_n)", {"no_synchronizer"}, set(),
+    ),
+    "reset_bit_logic": (
+        "cdc_reset_bit/top.sv", (_RESET_PORTS, ""), "(!r_q[0]) q <= 1'b0; else q",
+        "(!r_q[0]) q <= 1'b0; else if (r_q[1]) q", {"no_synchronizer"}, {"logic_in_chain"},
+    ),
+    "reset_bit_port": (
+        "cdc_reset_bit/top.sv", (_RESET_FF + _RESET_PORTS, _RESET_PORT),
+        ".rst_n(n)", ".rst_n(r_q[0])", set(), {"no_synchronizer"},
     ),
 }  # fmt: skip
 

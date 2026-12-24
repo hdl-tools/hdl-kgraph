@@ -3936,6 +3936,11 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **A bit of a register as a reset (#622).** Base 1d951cf (with #606), the four runs of
+  #520: 10 rows are new in each run, no row is gone and no other one changes. All 10 are
+  launched by the input shift register of `ecp5_timing_harness`, whose bits are wired to the
+  reset pins of the SoC (`.rst_n_i(in_sr[0])`). The domains and RDC entries are the same.
+
   **Members in parentheses are read (#620).** Base 1d951cf (with #606), the four runs of
   #520: every row, count, domain and RDC entry is the same, and so is every READS edge: no
   process there reads a net only in such a form.

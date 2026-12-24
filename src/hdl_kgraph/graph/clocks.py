@@ -41,9 +41,9 @@ Everything here is name-level and evidence-scored — no elaboration:
   (:func:`select_links`). A union would be wrong here: binding
   ``.a(bus[0])`` and ``.b(bus[1])`` would make ``a`` and ``b`` one net, so a
   harness gathering every output of a SoC into one bus would merge all of
-  them inside the SoC. A link touching a clock or reset net (a CLOCKED_BY or
-  RESETS target's root) is not taken: ``.clk(clks[0])`` never carries a
-  domain, and a bit of a reset bus never joins a reset tree; nor is any taken
+  them inside the SoC. A link touching a clock net (a CLOCKED_BY target's
+  root) is not taken: ``.clk(clks[0])`` never carries a domain. One onto a
+  reset is (#622), but it never joins two reset trees; none is taken
   by the reset view, the collapse detection or the instance confidences. A
   dynamic select (a run-time index, or a name the design does not declare)
   is no such link: which bit it drives is not known statically; nor is a VHDL
@@ -439,8 +439,8 @@ def select_links(
     Each binding is re-keyed per instance path like a whole-net one
     (:meth:`InstanceContexts.pairs`) and oriented the way data flows: formal to
     actual for an output, actual to formal for an input. *guarded* are the
-    ``(src, dst)`` edges whose targets must not take part (CLOCKED_BY and
-    RESETS): a link with either net in such a target's alias component is
+    ``(src, dst)`` edges whose targets must not take part (CLOCKED_BY; a reset
+    may, #622): a link with either net in such a target's alias component is
     dropped, as is one inside a single component. Sorted, deduplicated (a
     binding through two candidate definitions, or both halves of an inout,
     can repeat), keeping the highest confidence. The sources of the dropped
@@ -1277,18 +1277,23 @@ class InstanceContexts:
 
 def expression_collapses(
     expressions: Iterable[PortExpression],
+    selects: Iterable[SelectBinding],
     pairs: Iterable[tuple[str, str]],
     uf: _UnionFind,
     roots: Container[str],
 ) -> list[str]:
     """The formal ports of *roots* (the reset nets) that instances connect to
-    different things, one of them an expression (#520): as for two nets on one
-    formal (:func:`alias_collapses`), what one instance is connected to does
-    not reset the other, so their modules are resolved per instance."""
+    different things, one of them an expression (#520) or a part of a net
+    (#622): as for two nets on one formal (:func:`alias_collapses`), what one
+    instance is connected to does not reset the other, so their modules are
+    resolved per instance."""
     fed: dict[str, set[tuple[str, str]]] = defaultdict(set)
     for e in expressions:
         if not e.outward and uf.find(e.formal) in roots:
             fed[e.formal].add((e.inst, e.expr))
+    for inst, formal, actual, _conf, outward in selects:
+        if not outward and uf.find(formal) in roots:
+            fed[formal].add((inst, actual))
     for formal, actual in pairs:
         if formal in fed:
             fed[formal].add(("", actual))
@@ -1462,10 +1467,10 @@ class AliasView:
     #: node -> the key of :attr:`gated` its net belonged to before the join.
     gated_members: dict[str, str] = field(default_factory=dict)
     #: Constant / genvar select bindings as directed copies (#224), in the ids
-    #: the analysis uses (per-instance copies included); clock view only.
+    #: the analysis uses (per-instance copies included); clock and RDC views.
     links: list[Link] = field(default_factory=list)
     #: The nets a port reads an element of over no link, as the binding touches
-    #: a clock or reset net (:func:`select_links`).
+    #: a clock net (:func:`select_links`).
     unlinked: set[str] = field(default_factory=set)
     #: The port connections that are expressions (#520), each a combinational
     #: process of its own, in the ids the analysis uses.
@@ -1767,7 +1772,6 @@ def alias_view(
     gates: Iterable[Gate] = (),
     drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
     selects: Iterable[SelectBinding] = (),
-    guarded: Iterable[tuple[str, str]] = (),
     sdc: SdcPaths | None = None,
     expressions: Iterable[PortExpression] = (),
     clock_edges: Iterable[tuple[str, str]] | None = None,
@@ -1785,22 +1789,22 @@ def alias_view(
     gated clock to its source's domain (:func:`gate_sources`); *drives* (the
     PROCESS DRIVES edges, ``(proc, net, conf)``) is only called when there are
     gates, to tell an enable from an undriven input. *selects* (#224, the
-    clock view only) become :attr:`AliasView.links` once everything else is
+    clock and RDC views) become :attr:`AliasView.links` once everything else is
     resolved — after the gates, so #216 sees exactly what it saw before —
-    minus those touching a *clocked* target or one of *guarded* (``(src,
-    dst)``, the RESETS edges for the clock view; :func:`select_links`). They
+    minus those touching a clock (:func:`select_links`). They
     never change the union-find. Shared by the NetworkX and SQL paths, which
     differ only in how they read *bindings*, *clocked*, *copies*, *gates*,
-    *selects*, *guarded* and the hierarchy. *sdc* (the clock and RDC views)
+    *selects* and the hierarchy. *sdc* (the clock and RDC views)
     adds the modules an SDC object names one instance of to the expansion
     (:func:`sdc_expansion_roots`, #279). *expressions* (#520) become
-    :attr:`AliasView.expressions`, minus those onto the target of one of
-    *clock_edges* (*clocked* when not given); they do not alias either. With
+    :attr:`AliasView.expressions`, minus those onto a clock, the target of one
+    of *clock_edges* (*clocked* when not given); they do not alias either. With
     *clock_edges* (the RDC view), the other targets are resets, resolved per
-    instance where expressions feed them (:func:`expression_collapses`).
+    instance where expressions or selects feed them (:func:`expression_collapses`).
     """
     clocked = list(clocked)
     expressions = list(expressions)
+    selects = list(selects)
     clock_edges = None if clock_edges is None else list(clock_edges)
     view = _resolve_aliases(
         bindings,
@@ -1810,11 +1814,13 @@ def alias_view(
         sdc,
         [] if clock_edges is None else expressions,
         {dst for _src, dst in clock_edges or ()},
+        [] if clock_edges is None else selects,
     )
     gate_sources(view, gates, drives)
-    selects = list(selects)
     if selects:
-        view.links = select_links(view, selects, [*clocked, *guarded], view.unlinked)
+        view.links = select_links(
+            view, selects, clocked if clock_edges is None else clock_edges, view.unlinked
+        )
     if expressions:
         clock_roots = _target_roots(view, clocked if clock_edges is None else clock_edges)
         view.expressions = expression_links(
@@ -1831,6 +1837,7 @@ def _resolve_aliases(
     sdc: SdcPaths | None = None,
     expressions: Sequence[PortExpression] = (),
     clock_nets: Container[str] = (),
+    selects: Iterable[SelectBinding] = (),
 ) -> AliasView:
     clocked = list(clocked)
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
@@ -1855,7 +1862,7 @@ def _resolve_aliases(
             ctx = instance_contexts(collapses, bindings, h)
     merging = merging_formals(sdc, bindings, uf, hierarchy_once, taken)  # #516
     shared = expression_collapses(
-        expressions, pairs, uf, {uf.find(d) for _s, d in clocked if d not in clock_nets}
+        expressions, selects, pairs, uf, {uf.find(d) for _s, d in clocked if d not in clock_nets}
     )
     if shared or (sdc is not None and (sdc.objects or sdc.elements or sdc.chains or merging)):
         extra = sdc_expansion_roots(sdc, hierarchy_once(), ctx) if sdc is not None else []
@@ -2042,7 +2049,6 @@ def clock_view(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> Alias
             if g.nodes[u]["kind"] is NodeKind.PROCESS
         ],
         select_bindings(g),
-        [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
         graph_sdc_paths(g, inactive),
         expression_bindings(g),
     )
@@ -9201,7 +9207,8 @@ def cdc_analysis(
     untied rerun read every net, so the crossings that hides are counted in
     :attr:`CdcIndex.static` too.
 
-    *resets* are the RESETS edges whose src is a process (#213): a reset net,
+    *resets* are the RESETS edges whose src is a process (#213), without those
+    of a part of a net only (``part``, #622), whose other parts may be data: a reset net,
     like a net of the clock network (:func:`clock_network`), takes a domain
     through one combinational process at most, as before, and hands none on
     (:func:`_bridge_combinational`). The gates of *view* (:attr:`AliasView.gates`)
@@ -9305,6 +9312,7 @@ def cdc_analysis(
         reset_nets,
         network.carrying,
         static_roots,
+        links,
     )
     crossings = _reader_crossings(proc_domain, tied_reads, clock_nets, sig_domain)
     seen = {(c[0], c[2], c[3], c[4]) for c in crossings}
@@ -9338,6 +9346,7 @@ def cdc_analysis(
                 readers,
                 reset_nets,
                 static_nets=static_roots,
+                links=links,
             )
         )
     static: list[Crossing] = []
@@ -9355,6 +9364,7 @@ def cdc_analysis(
                 readers,
                 reset_nets,
                 network.carrying,
+                links=links,
             ),
             reads_of_proc,
         )
@@ -9519,6 +9529,7 @@ def _bridge_combinational(
     reset_nets: Container[str] = (),
     clock_nets: Container[str] = (),
     static_nets: Container[str] = (),
+    links: Container[str] = (),
 ) -> dict[str, dict[str, tuple[float, str]]]:
     """Carry register-launch domains through combinational logic, to a fixpoint (#213).
 
@@ -9556,6 +9567,11 @@ def _bridge_combinational(
     A gate's enable or AND-OR select is not on it (#227): it takes domains
     at any depth, and only the gated clock it drives is capped.
 
+    A bit of a net on a port (*links*, #224) is a wire: it does not count
+    towards the one process of a reset or clock-network net (#622), so a
+    synchronizer writing ``rst[0]`` and a flop reset by it are paired as over a
+    one-bit net. The paths are kept apart by how many processes they count.
+
     A net an SDC ``set_case_analysis`` ties (*static_nets*, #222) hands
     nothing on, like a reset: it is constant in mission mode, so the logic it
     feeds takes no domain from it. It keeps the domains it takes itself.
@@ -9579,10 +9595,11 @@ def _bridge_combinational(
     best entry; on a net only registers drive, that is the strongest drive,
     ties to the smaller id.
     """
-    # net root -> domain root -> bottleneck confidence -> (depth, launching driver)
-    levels: dict[str, dict[str, dict[float, tuple[int, str]]]] = {}
+    # net root -> domain root -> (bottleneck confidence, processes that are no
+    # link, at most two counted) -> (depth, launching driver)
+    levels: dict[str, dict[str, dict[tuple[float, int], tuple[int, str]]]] = {}
     for sig, root, conf, driver in launched:
-        _keep_nearest(levels.setdefault(sig, {}).setdefault(root, {}), conf, 0, driver)
+        _keep_nearest(levels.setdefault(sig, {}).setdefault(root, {}), (conf, 0), 0, driver)
     comb = sorted(p for p in drives_of_proc if p not in clocked)
     is_comb = set(comb)
     pending = [
@@ -9598,14 +9615,16 @@ def _bridge_combinational(
     while pending:
         proc = pending.pop()
         queued.discard(proc)
-        inherited: dict[str, dict[float, tuple[int, str]]] = {}
+        inherited: dict[str, dict[tuple[float, int], tuple[int, str]]] = {}
+        step = 0 if proc in links else 1
         for read_sig, rconf in reads_of_proc.get(proc, []):
             if read_sig in reset_nets or read_sig in static_nets:
                 continue  # a reset or a tied net gating logic does not launch data
             for root, by_conf in levels.get(read_sig, {}).items():
                 into = inherited.setdefault(root, {})
-                for conf, (depth, driver) in by_conf.items():
-                    _keep_nearest(into, min(conf, rconf), depth + 1, driver)
+                for (conf, steps), (depth, driver) in by_conf.items():
+                    level = min(conf, rconf), min(steps + step, 2)
+                    _keep_nearest(into, level, depth + 1, driver)
         for sig, dconf in drives_of_proc[proc]:
             # A reset or clock-network net takes a domain through one process
             # at most, as before #213.
@@ -9614,9 +9633,10 @@ def _bridge_combinational(
             sig_levels = levels.setdefault(sig, {})
             for root, by_conf in inherited.items():
                 into = sig_levels.setdefault(root, {})
-                for conf, (depth, driver) in by_conf.items():
-                    if cap is None or depth <= cap:
-                        changed |= _keep_nearest(into, min(conf, dconf), depth, driver)
+                for (conf, steps), (depth, driver) in by_conf.items():
+                    if cap is None or steps <= cap:
+                        level = min(conf, dconf), steps
+                        changed |= _keep_nearest(into, level, depth, driver)
             if changed:
                 for reader in readers.get(sig, ()):
                     if reader in is_comb and reader not in queued:
@@ -9627,18 +9647,22 @@ def _bridge_combinational(
         domains = sig_domain.setdefault(sig, {})
         for root, by_conf in by_root.items():
             if by_conf:  # empty when a capped reset net took nothing
-                best = max(by_conf)
-                domains[root] = (best, by_conf[best][1])
+                best = max(conf for conf, _steps in by_conf)
+                nearest = min(held for (conf, _steps), held in by_conf.items() if conf == best)
+                domains[root] = (best, nearest[1])
     return sig_domain
 
 
 def _keep_nearest(
-    levels: dict[float, tuple[int, str]], conf: float, depth: int, driver: str
+    levels: dict[tuple[float, int], tuple[int, str]],
+    level: tuple[float, int],
+    depth: int,
+    driver: str,
 ) -> bool:
-    """Keep, at bottleneck *conf*, the shallowest path, then the smallest launcher id."""
-    held = levels.get(conf)
+    """Keep, at *level*, the shallowest path, then the smallest launcher id."""
+    held = levels.get(level)
     if held is None or (depth, driver) < held:
-        levels[conf] = (depth, driver)
+        levels[level] = (depth, driver)
         return True
     return False
 
@@ -9669,13 +9693,14 @@ def bridged_launchers(index: CdcIndex, net: str) -> dict[str, dict[str, tuple[fl
                 if held is None or (-got[0], got[1]) < (-held[0], held[1]):
                     regs[proc] = got
                 continue
-            if proc in index.ambiguous or left == 0:
+            step = 0 if proc in index.links else 1
+            if proc in index.ambiguous or (left is not None and left < step):
                 continue
             gone = index.static_drops.get(proc, ())
             for read, rconf, _sig in index.reads.get(proc, ()):
                 if read in index.held_nets or read in gone:
                     continue
-                allowed = None if left is None else left - 1
+                allowed = None if left is None else left - step
                 if read in index.one_step_nets:
                     allowed = 1 if allowed is None else min(allowed, 1)
                 into = levels.setdefault((read, allowed), {})
@@ -10803,11 +10828,11 @@ def cdc_report(
     safe = _declared_safe_crossings(g, view, inactive, sources=sources, uncovered=half_ids, top=top)
     black_box = graph_black_box_nets(g)
 
-    def process_edges(kind: EdgeKind) -> list[tuple[str, str, float]]:
+    def process_edges(kind: EdgeKind, whole: bool = False) -> list[tuple[str, str, float]]:
         return [
             (u, v, d["confidence"])
             for u, v, d in _edges(g, kind)
-            if g.nodes[u]["kind"] is NodeKind.PROCESS
+            if g.nodes[u]["kind"] is NodeKind.PROCESS and not (whole and d["attrs"].get("part"))
         ]
 
     def name_of(node_id: str) -> str:
@@ -10843,7 +10868,7 @@ def cdc_report(
         process_edges(EdgeKind.CLOCKED_BY),
         process_edges(EdgeKind.READS),
         process_edges(EdgeKind.DRIVES),
-        process_edges(EdgeKind.RESETS),
+        process_edges(EdgeKind.RESETS, whole=True),
         case_analysis_ties(
             graph_case_analysis_refs(sdc, black_box)
             + (

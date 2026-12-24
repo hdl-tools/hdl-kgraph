@@ -1214,7 +1214,6 @@ class SharedViews:
                 self.gates,
                 lambda: _process_edges(conn, EdgeKind.DRIVES),
                 self.selects,
-                _edge_pairs(conn, EdgeKind.RESETS),
                 self.sdc_paths(inactive),
                 self.expressions,
             )
@@ -2082,7 +2081,7 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
         list(_process_edges(conn, EdgeKind.READS)),
         list(_process_edges(conn, EdgeKind.DRIVES)),
-        list(_process_edges(conn, EdgeKind.RESETS)),
+        list(_process_edges(conn, EdgeKind.RESETS, whole=True)),
         clocks.case_analysis_ties(
             _case_analysis_refs(conn, black_box, skip)
             + (
@@ -2507,8 +2506,11 @@ class _SqlSyncFacts(synchronizers.MappingFacts):
 # --------------------------------------------------------------------------- #
 # bounded node-attribute fetches
 # --------------------------------------------------------------------------- #
-def _process_edges(conn: sqlite3.Connection, kind: EdgeKind) -> Iterator[tuple[str, str, float]]:
-    """``(src, dst, confidence)`` for edges of *kind* whose src is a PROCESS node.
+def _process_edges(
+    conn: sqlite3.Connection, kind: EdgeKind, whole: bool = False
+) -> Iterator[tuple[str, str, float]]:
+    """``(src, dst, confidence)`` for edges of *kind* whose src is a PROCESS node;
+    *whole*: not those to a part of a net only (``part``, #622).
 
     Pushes the ``kind='process'`` filter into SQL (a join), so the oracle's
     ``if g.nodes[proc]["kind"] is not PROCESS: continue`` never needs every
@@ -2516,7 +2518,8 @@ def _process_edges(conn: sqlite3.Connection, kind: EdgeKind) -> Iterator[tuple[s
     """
     yield from conn.execute(
         "SELECT e.src, e.dst, e.confidence FROM edges e JOIN nodes n ON n.id = e.src "
-        "WHERE e.kind = ? AND n.kind = ?",
+        "WHERE e.kind = ? AND n.kind = ?"
+        + (" AND json_extract(e.attrs, '$.part') IS NULL" if whole else ""),
         (kind.value, NodeKind.PROCESS.value),
     )
 

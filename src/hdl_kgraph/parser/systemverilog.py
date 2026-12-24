@@ -126,6 +126,7 @@ from hdl_kgraph.parser.base import (
     error_snippet,
     loop_nets,
     match_positional,
+    net_term,
     reset_test_term,
     validate_grammar,
 )
@@ -3905,7 +3906,10 @@ class _Walker(_WalkerBase[_Scope]):
         With several edge terms, structure decides before names (#212): a term
         the outermost ``if`` chain tests (*tested*, :meth:`_reset_tests`) is an
         asynchronous reset, as is a reset-named one, and a unique untested term
-        is the clock. Structure is ignored if it would leave no clock at all.
+        is the clock. Structure is ignored if it would leave no clock at all. A
+        term that is a part of a net (``negedge r_q[0]``) is the reset when that
+        part or the whole net is tested, and when another part is, if nothing
+        else is a reset (#622).
 
         Returns (edge-clocked at 1.0, names already emitted as async RESETS) —
         the former enables the sync-reset name heuristic on the block's reads,
@@ -3926,7 +3930,12 @@ class _Walker(_WalkerBase[_Scope]):
             )
             return True, set()
         named = [t for t in edge_terms if RESET_NAME_RE.search(str(t["name"]))]
-        structural = [t for t in edge_terms if str(t["name"]) in tested and t not in named]
+        structural = [
+            t for t in edge_terms if t not in named and (t["name"] in tested or t["term"] in tested)
+        ]
+        if not named and not structural:
+            nets = {word[0] for test in tested if (word := _WORD_RE.match(test))}
+            structural = [t for t in edge_terms if t["name"] in nets]
         if len(named) + len(structural) == len(edge_terms):
             structural = []  # every term "tested": not the template, no clock left
         resets = [t for t in edge_terms if t in named or t in structural]
@@ -3942,6 +3951,7 @@ class _Walker(_WalkerBase[_Scope]):
                 evidence="reset_test" if term in structural else "sensitivity",
                 edge=term["edge"],
                 is_async=True,
+                **({} if term["term"] == term["name"] else {"part": True}),
             )
         if len(others) == 1:
             self._dataflow_ref(
@@ -3983,7 +3993,7 @@ class _Walker(_WalkerBase[_Scope]):
             f"always@{origin.line}",
             node,
             style=style,
-            sensitivity=entries,
+            sensitivity=entries and [{k: e[k] for k in ("edge", "name")} for e in entries],
             combinational=combinational or None,
         )
         clocked = False
@@ -3994,11 +4004,13 @@ class _Walker(_WalkerBase[_Scope]):
             )
         edged = any(entry["edge"] for entry in entries or ())
         reads = self._statement_dataflow(proc, node, clocked=edged)
-        # Conditions on an async/sync reset are not data the block depends on.
+        # Conditions on an async/sync reset are not data the block depends on,
+        # those on another part of its net are (#622).
+        other_parts = self._other_parts(node, entries or [], async_resets)
         proc.attrs["cond_reads"] = [
             n
             for n in proc.attrs.get("cond_reads", [])
-            if n not in async_resets and not RESET_NAME_RE.search(n)
+            if n in other_parts or (n not in async_resets and not RESET_NAME_RE.search(n))
         ]
         for entry in entries or ():
             if not entry["edge"] and str(entry["name"]) not in reads:
@@ -4018,6 +4030,32 @@ class _Walker(_WalkerBase[_Scope]):
                         evidence="name",
                         is_async=False,
                     )
+
+    def _other_parts(
+        self, node: TSNode, entries: list[dict[str, object]], resets: set[str]
+    ) -> set[str]:
+        """The nets of *resets*, a part of which (``r_q[0]``) is the reset in the
+        event control *entries* of the process *node*, with another part, or the
+        whole net, in one of its conditions."""
+        parts = {str(e["term"]) for e in entries if e["name"] in resets}
+        nets = {str(e["name"]) for e in entries if e["name"] in resets} - parts
+        if not nets:
+            return set()
+        idents: list[TSNode] = []
+        self._collect_signal_idents(node, idents, skip=_ASSIGNMENT_TYPES | {"event_control"})
+        out: set[str] = set()
+        for ident in idents:
+            name, whole = self._hier_root(ident), ident
+            while whole.parent is not None and whole.parent.type in (
+                "primary",
+                "method_call",
+                "subroutine_call",
+                "function_subroutine_call",
+            ):
+                whole = whole.parent
+            if name in nets and net_term(self._text(whole)) not in parts:
+                out.add(name)
+        return out
 
     # -- verification constructs (M5) -------------------------------------------
 
@@ -4069,6 +4107,7 @@ class _Walker(_WalkerBase[_Scope]):
                     {
                         "edge": self._text(edge_node) if edge_node is not None else None,
                         "name": self._hier_root(idents[0]),
+                        "term": net_term(self._text(expr)) or self._hier_root(idents[0]),
                     }
                 )
 

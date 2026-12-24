@@ -122,6 +122,17 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A bit of a register used as a reset no longer hides its crossing (#622).**
+  `always_ff @(posedge cb or negedge r_q[0]) if (!r_q[0]) ...`, with `r_q` clocked by
+  `ca`, looked like a process with two clocks and was skipped (`cdc_analysis: "partial"`),
+  and `.rst_n(r_q[0])` was not linked to the port at all, with no warning. Both are now
+  read like a one-bit reset, in the CDC and in the RDC view; so are `r_q[i]` and `s.a`.
+  A reset synchronizer built as a vector (`s <= {s[0], 1'b1}`, used as `s[1]`) is
+  recognized. A bit on a port no longer counts as a process where a reset or clock-network
+  net takes a clock domain through one process at most. More crossings are listed: 10 on
+  the validation SoC, all from a register of a timing harness wired to the reset pins.
+  No schema or IR version change.
+
 - **A struct member in parentheses no longer hides its crossing (#620).** `q <=
   (s.a);`, `(s.a & d)`, `if ((s.a))`, `assign n = (s.a);`, `v[s.a]`, `'{s.a, d}` and
   members called like a built-in method (`pkt.last`) read nothing, because the grammar

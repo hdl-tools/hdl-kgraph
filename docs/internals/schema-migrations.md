@@ -1324,6 +1324,14 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Reset bits need no bump (#622)
+
+A process with `negedge r_q[0]` gets a RESETS edge at 1.0 to `r_q`, where it had a CLOCKED_BY
+edge at 0.4, and its clock is certain. The edge has one more attr, `part` (`true`, only on a
+reset that is a part of its net). A `select: "static"` connection to a reset port is judged in
+the summaries; its edge is unchanged. No new table, column or metadata key; `update` rebuilds a
+database another version of the tool wrote (#526).
+
 ### Members read as method calls need no bump (#620)
 
 #620 adds READS edges, and names in the `assigns`, `cond_reads` and `expr_facts` attrs, for

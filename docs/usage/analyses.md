@@ -1579,8 +1579,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   index, a `constant` as index (it has no node in the graph) and an attribute
   (`v(v'high)`) stay `unknown`. Not
   followed: an expression on a clock port (`.clk(clk & en)`), so it neither joins
-  nor creates a domain, and a plain select on a reset port (`.rst_n(r[0])`, see
-  the next item).
+  nor creates a domain.
 - **A bit or part of a net bound to a port is linked to the net (#224).** A
   port connection whose actual is one identifier with only constant or
   genvar selects — `.q_o(x[s])` with `s` the variable of an enclosing
@@ -1598,9 +1597,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   them inside it. No such link: a select by a run-time index (`x[sel_q]`) or
   by a name the design does not declare (which bit is driven is not known
   statically) and a VHDL `x(1)` or `x(i)` actual, which are followed as
-  [expressions](#port-expressions) (also onto a reset port), and any link touching a clock or reset
-  net — `.clk(clks[0])` and `.clk(clks[1])` stay two domains, and the reset
-  tree and `subsystems` are unchanged. A combinational process hands the
+  [expressions](#port-expressions) (also onto a reset port), and any link touching a clock
+  net — `.clk(clks[0])` and `.clk(clks[1])` stay two domains. A link onto a reset
+  port (`.rst_n(r[0])`) counts in the CDC and in the RDC view (#622), and a link is
+  not the one process through which a reset net takes a domain; the reset
+  tree and `subsystems` do not follow it. A combinational process hands the
   domains it reads to every net it drives, so before a crossing is
   classified its net is traced back through the assignments themselves
   (each assignment's data and index names, the process's conditions, and
@@ -2474,7 +2475,13 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     the async-reset form — `if (!x)`, `if (~x)`, `if (x)`, `if (x == 1'b0)`,
     `if (x == 0)`, parenthesised or inside `begin`/`end` — are asynchronous
     resets (or sets), `RESETS` at 1.0 with `evidence: "reset_test"`, and the
-    term never tested is the clock. Reset-like names are the fallback
+    term never tested is the clock. <a id="cdc-reset-bits"></a>A term can be a part
+    of a net (#622): `negedge r_q[0]` with `if (!r_q[0])`, `r_q[i]` or `s.a` is
+    a reset like a one-bit net, and its `RESETS` edge says `part: true`. The other
+    bits of `r_q` stay data: a condition on them counts, and they hand their clock
+    domain on through logic. The graph has one net per vector, so a bus whose bits
+    are synchronized resets of different clocks is listed in `rdc_crossings` when
+    one bit of it resets a flop, though each bit may go to its own clock. Reset-like names are the fallback
     (`evidence: "sensitivity"`): `rst`/`reset`/`clr`/`clear` with polarity,
     `sync` and direction suffixes, and one free word before a polarity
     suffix (`rst_tck_n`, `rst_a_n`, `rst_core_n`, `rst_sys_n_i`), while
