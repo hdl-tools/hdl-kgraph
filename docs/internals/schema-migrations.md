@@ -1487,6 +1487,12 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### Design Compiler's bits of arrays, named types and nets need no bump (#589)
+
+`a_q_reg_3_` and `a_q_3_` get CONSTRAINS edges to nets that they did not name. No attr, table,
+column or IR encoding changes; `update` rebuilds a database another version of the tool wrote
+(#526).
+
 ### A reading for each match of a `get_pins` glob needs no bump (#431)
 
 #431 changes how the crossings read a mixed glob, not its CONSTRAINS edges. In `clock_domains`

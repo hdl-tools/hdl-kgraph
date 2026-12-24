@@ -129,6 +129,7 @@ from hdl_kgraph.graph.provenance import (
     node_unit,
     plan_provenance,
 )
+from hdl_kgraph.graph.synchronizers import multi_bit
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
 from hdl_kgraph.names import (
@@ -215,7 +216,7 @@ _SCOPED_REF_KINDS = frozenset(
 #: What a ref tells the link alone, and no edge: what a positional one binds to
 #: (#579; the edges that derive from it have the branches, #639), and the
 #: generate blocks that a called subroutine's names are looked up from (#476).
-_LINK_ONLY = frozenset({"branches", "compile", "blocks", "call_blocks"})
+_LINK_ONLY = frozenset({"branches", "compile", "blocks", "call_blocks", "net_bits"})
 
 #: Unit kinds that own the port/signal namespace scoped refs resolve in.
 _SCOPED_UNIT_KINDS = frozenset(
@@ -355,10 +356,35 @@ _VECTOR_TYPE_RE = re.compile(
 )
 
 
-def _is_vector(attrs: Mapping[str, Any]) -> bool:
-    """Whether a SIGNAL / PORT with *attrs* is a vector: what a Design
-    Compiler register bit (``a_q_reg_3_``, #328) may name."""
-    return bool(_VECTOR_TYPE_RE.search(str(attrs.get("type_text") or "")))
+#: The :func:`register_role` of the object of a ``set_case_analysis``.
+CASE_ROLE = "case_analysis"
+
+
+def _is_vector(attrs: Mapping[str, Any], role: str | None = None) -> bool:
+    """Whether a SIGNAL / PORT with *attrs* is a vector or an array: what a
+    Design Compiler bit (``a_q_reg_3_``, #328; ``a_q_3_``) may name. So is a net
+    with unpacked dimensions, and one of a named type (``t a_q;``), whose width
+    is not known (#589), but not for a ``set_case_analysis`` object (*role*
+    :data:`CASE_ROLE`): a tie takes a select as one bit wide, so one bit of ``a_q``
+    would tie all of ``if (a_q)``, and hide the crossings that it selects."""
+    type_text = str(attrs.get("type_text") or "")
+    if _VECTOR_TYPE_RE.search(type_text):
+        return True
+    return role != CASE_ROLE and (bool(attrs.get("unpacked_dims")) or multi_bit(type_text))
+
+
+#: A net's name with Design Compiler's bits (``a_q_3_``, ``mem_1__2_``, #589).
+_NET_BITS_RE = re.compile(r"(?<=[A-Za-z0-9$*?\]])((?:_\d+_)+)$")
+
+
+def _net_bits(pattern: str) -> str | None:
+    """The ``get_nets`` name *pattern* with its Design Compiler bits as selects
+    (``u/mem_1__2_`` -> ``u/mem[1][2]``, #589), or ``None`` without any."""
+    match = _NET_BITS_RE.search(pattern)
+    if match is None:
+        return None
+    selects = "".join(f"[{bit}]" for bit in re.findall(r"\d+", match[1]))
+    return pattern[: match.start()] + selects
 
 
 _SELECT_RE = re.compile(r"\[\s*(\d+|\*)\s*\]")
@@ -1001,6 +1027,7 @@ class _Linker:
         self._net_units: dict[tuple[tuple[NodeKind, ...], str], _NetUnits] = {}
         # The flattened cell names already warned about as ambiguous (#351).
         self._flat_warned: set[tuple[str, str]] = set()
+        self._object_edges: list[bool] = []  # of the SDC object being resolved (#589)
         # (file, genblk<n> step) pairs already warned about as naming an
         # unnamed block whose §27.6 name the IR does not hold (#419).
         self._unnamed_warned: set[tuple[str, str]] = set()
@@ -1745,7 +1772,7 @@ class _Linker:
             return False
         # A net-tying set_case_analysis or a clock's object names a register
         # by its output pin only (#403, register_role).
-        role = register_role(src.kind, src.attrs, str(ref.attrs.get("role", "")))
+        role = self._object_role(ref)
         if role is None:
             return False
         sep = self._ref_sep(ref)
@@ -1771,7 +1798,7 @@ class _Linker:
                 return False  # a net, port or pin really called ``d`` (#437)
         if self._ends_in_slash_name(cell_path):
             return False  # an instance ``\\m/s_reg`` (#529)
-        candidates = self._unshadowed(self._register_signals(leaf, match), own)
+        candidates = self._unshadowed(self._register_signals(leaf, match, role), own)
         # A cell glob matches the instances it names too (#328).
         both = _is_glob(leaf) and query == "cells"
         glob_path = False
@@ -2037,13 +2064,20 @@ class _Linker:
         units = {unit(inst) for inst in own}
         return [signal for signal in signals if unit(signal) not in units]
 
-    def _register_signals(self, leaf: str, match: re.Match[str]) -> list[str]:
+    def _object_role(self, ref: UnresolvedRef) -> str | None:
+        """The :func:`register_role` of the SDC object *ref*."""
+        src = self.node_obj.get(ref.src_id)
+        if src is None:
+            return None
+        return register_role(src.kind, src.attrs, str(ref.attrs.get("role", "")))
+
+    def _register_signals(self, leaf: str, match: re.Match[str], role: str | None) -> list[str]:
         """The nets a register cell *match* (:func:`register_cell`) of the
         signal *leaf* can name: a vector for Design Compiler's bits (#328),
         a VHDL net for a ``_REG`` suffix in another case (#423)."""
         signals = self._leaf_signals(_SIGNAL_KINDS, leaf)
         if match["dc"]:
-            signals = [t for t in signals if _is_vector(self.node_obj[t].attrs)]
+            signals = [t for t in signals if _is_vector(self.node_obj[t].attrs, role)]
         if register_any_case(match):
             signals = [t for t in signals if self._is_vhdl(t)]
         return signals
@@ -2144,7 +2178,7 @@ class _Linker:
             inst_token = stem[:pos]
             sig_leaf = stem[pos + 1 :]
             leaf_glob = _is_glob(sig_leaf)
-            signals = self._register_signals(sig_leaf, match)
+            signals = self._register_signals(sig_leaf, match, self._object_role(ref))
             if not signals:
                 continue
             inst_path = f"{prefix}/{inst_token}" if prefix else inst_token
@@ -3153,6 +3187,7 @@ class _Linker:
         or register under one, #392). The attr keeps a list for instance
         readings, as since #372, and ``{"paths": [...], "instance": false}``
         for the others, so the ``query cdc`` note says the same (#396)."""
+        path = str(ref.attrs.get("net_bits") or path)  # as the command has it (#589)
         key = (ref.src_id, path)
         if key not in self._flat_warned:
             self._flat_warned.add(key)
@@ -3985,7 +4020,34 @@ class _Linker:
         return self._blocks
 
     def _resolve_constrains(self, ref: UnresolvedRef) -> None:
-        """Resolve a CONSTRAINS ref (an SDC object query) to design nodes.
+        """Resolve a CONSTRAINS ref (an SDC object query) to design nodes, as
+        :meth:`_resolve_object` reads it. A ``get_nets`` name that names nothing
+        and ends in Design Compiler's bits (``a_q_3_``) is read once more as the
+        bit of a vector or an array (``a_q[3]``, #589), as ``a_q_reg_3_`` is."""
+        self._object_edges = []
+        self._resolve_object(ref)
+        name = _net_bits(ref.target_name) if ref.attrs.get("query") == "nets" else None
+        if name is None or self._object_role(ref) in (None, CASE_ROLE):
+            return
+        if (ref.src_id, ref.target_name) in self._flat_warned or self._net_as_written(ref):
+            return
+        self._resolve_object(
+            replace(ref, target_name=name, attrs={**ref.attrs, "net_bits": ref.target_name})
+        )
+
+    def _net_as_written(self, ref: UnresolvedRef) -> bool:
+        """Whether the ``get_nets`` object *ref*, just resolved, names a net as
+        it is written. ``u/a_q_3_`` is matched by its leaf, so its edges can all
+        lead to an ``a_q_3_`` of a unit that ``u`` is no instance of."""
+        path, _slash, leaf = ref.target_name.rpartition("/")
+        if not self._object_edges or not path or any(self._object_edges):
+            return bool(self._object_edges)
+        steps = _cell_steps(path, sep=self._ref_sep(ref)) or [(path, "")]
+        signals = self._leaf_signals(_CONSTRAINS_QUERY_KINDS["nets"], leaf)
+        return bool(self._bind_register_chains(self._path_chains(steps), signals))
+
+    def _resolve_object(self, ref: UnresolvedRef) -> None:
+        """Resolve the object name of a CONSTRAINS *ref* to design nodes.
 
         Exact unique match resolves at 1.0; a glob's unique match at 0.8 and a
         glob/exact tie at 0.6 (ROADMAP M10). An object the design never declares
@@ -4428,6 +4490,10 @@ class _Linker:
         port_name: str | None = None,
         extra: dict[str, Any] | None = None,
     ) -> None:
+        # Whether this one follows the path of an SDC object, not its leaf name.
+        self._object_edges.append(bool(extra and ("via" in extra or "query" in extra)))
+        if ref.attrs.get("net_bits") and not _is_vector(self.node_obj[dst].attrs):
+            return  # ``a_q_3_`` names no bit of a one-bit net (#589)
         attrs: dict[str, object] = {
             k: v for k, v in ref.attrs.items() if v is not None and k not in _LINK_ONLY
         }

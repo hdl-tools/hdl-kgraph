@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A Design Compiler bit names a bit of an unpacked array or a named type, and of a net (#589).
+  More crossings can be waived.** `get_cells a_q_reg_3_` and `get_pins a_q_reg_3_/Q` named the
+  register `a_q` for `logic [3:0] a_q`, but matched no net for `logic a_q [4]` and `t a_q`.
+  `get_nets a_q_3_` matched no net for any type. Each now names what `{a_q_reg[3]}` and
+  `{a_q[3]}` do, in a false path or a clock. A net called `a_q_3_` still wins, and `logic a_q`
+  has no such bit. `set_case_analysis` does not read these new names, as one tied bit would tie
+  the whole net where it is a select. No schema or IR version change.
+
 - **Each match of a `get_pins` glob in a false path has its own reading (#431). More crossings
   can be waived, and some are listed again.** Where `u/q` is a port of the instance `u` and `s` a net in it, `set_false_path
   -from [get_clocks a] -to [get_pins {u/[qs]}]` waived nothing, while the list `{u/s u/q}` waived

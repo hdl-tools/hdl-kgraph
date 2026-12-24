@@ -485,7 +485,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - a Design Compiler bit after `change_names -rules verilog`
     (`a_q_reg_3_`, `mem_reg_1__2_`), naming the whole register as
     `a_q_reg[3]` does, but only when `a_q` is a vector (a packed or VHDL
-    range, or an integer type): a one-bit `b_q` has no `b_q_reg_0_`. The
+    range, or an integer type) or, since #589, has unpacked dimensions
+    (`logic a_q [4]`) or a named type (`word_t a_q`, whose width is not
+    looked up): a one-bit `b_q` has no `b_q_reg_0_`. `get_nets a_q_3_` and
+    `get_nets mem_1__2_` name such a net's bit the same way (#589), as
+    `get_nets {a_q[3]}` does, when no net has the name as written. A
+    `set_case_analysis` reads neither the array, the named type nor the
+    `get_nets` form: a select is taken as one bit wide, so one tied bit would
+    tie all of `if (a_q)`. The
     two bit forms never read one name two ways (`x_reg_3__reg` is the
     register of a signal `x_reg_3_`);
   - a glob stem (`get_cells a_*_reg`, `*_reg`, `?_q_reg`, `[ab]_q_reg`,
