@@ -567,9 +567,11 @@ def _tool_fingerprint() -> str:
 def tool_change(meta: Mapping[str, str]) -> str | None:
     """How the tool that wrote a database with *meta* differs from this one, or
     None if it is the same, by version and by its installed sources (#526)."""
-    if meta.get(TOOL_META) == _tool_fingerprint():
-        return None
     wrote = meta.get("tool_version")
+    # The version too: one from before the key writes its version and leaves the
+    # key of the tool before it.
+    if wrote == __version__ and meta.get(TOOL_META) == _tool_fingerprint():
+        return None
     if wrote != __version__:
         return f"the tool changed ({wrote or 'unknown version'} -> {__version__})"
     if TOOL_META not in meta:
