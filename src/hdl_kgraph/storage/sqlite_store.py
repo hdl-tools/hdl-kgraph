@@ -1181,18 +1181,24 @@ class SqliteStore:
             ).fetchone()
             return row is not None
 
-    def load_unpacked_net_types(self) -> list[tuple[str, str]]:
+    def load_read_types(self) -> list[tuple[str, str]]:
         """The distinct ``(type_text, unpacked_dims)`` of the ports and signals
-        with an unpacked dimension (#509)."""
+        a SystemVerilog/Verilog process reads (#548)."""
         with self._connect() as conn:
             self._check_version(conn)
             return [
                 (str(type_text), str(dims))
                 for type_text, dims in conn.execute(
-                    "SELECT DISTINCT COALESCE(json_extract(attrs, '$.type_text'), ''), "
-                    "json_extract(attrs, '$.unpacked_dims') FROM nodes WHERE kind IN (?, ?) "
-                    "AND json_extract(attrs, '$.unpacked_dims') IS NOT NULL",
-                    (NodeKind.PORT.value, NodeKind.SIGNAL.value),
+                    "SELECT DISTINCT COALESCE(json_extract(n.attrs, '$.type_text'), ''), "
+                    "COALESCE(json_extract(n.attrs, '$.unpacked_dims'), '') "
+                    "FROM edges e JOIN nodes n ON n.id = e.dst JOIN nodes p ON p.id = e.src "
+                    "WHERE e.kind = ? AND p.kind = ? AND p.language IN (?, ?)",
+                    (
+                        EdgeKind.READS.value,
+                        NodeKind.PROCESS.value,
+                        Language.VERILOG.value,
+                        Language.SYSTEMVERILOG.value,
+                    ),
                 )
             ]
 

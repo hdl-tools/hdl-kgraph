@@ -148,9 +148,9 @@ its place (#508), if a SystemVerilog/Verilog instance is connected by position,
 or has no connection in a file with a parse error.
 So does one from before a signal declared by a type name alone (`byte_t q;`)
 kept its type (#514), if it holds one.
-A database from before unpacked dimensions counted for a net's width (#509) is
-not rebuilt: if it holds an array that was read as one bit (`logic q [7:0]`), the
-next `update` computes the summaries again from the stored graph, once.
+So does one from before unpacked dimensions counted for a net's width (#509), or
+from before a process said which one element of a net it reads (`q[1]`, #548), if
+a SystemVerilog/Verilog process reads a net of more than one bit.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

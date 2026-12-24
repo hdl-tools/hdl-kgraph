@@ -8688,6 +8688,98 @@ def test_incremental_matches_full_unpacked_width(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #548: one constant element of a register crosses as one bit ---------------
+
+
+def _ce_second_added(p: Path) -> None:
+    _replace(p, "mid.sv", "pick u_b", "pick #(.K(2)) u_b")
+
+
+def _ce_second_removed(p: Path) -> None:
+    _replace(p, "mid.sv", "pick #(.K(2)) u_b", "pick u_b")
+
+
+def _ce_default(p: Path) -> None:
+    _replace(p, "pick.sv", "K = 1", "K = 3")
+
+
+def _ce_defparam(p: Path) -> None:
+    (p / "other.sv").write_text("module other;\n  defparam top.u_mid.u_a.K = 2;\nendmodule\n")
+
+
+def _ce_undefparam(p: Path) -> None:
+    (p / "other.sv").write_text("module other;\nendmodule\n")
+
+
+def _ce_whole_reader(p: Path) -> None:
+    (p / "other.sv").write_text(
+        "module other(input logic clk, input logic [7:0] r, output logic [7:0] o);\n"
+        "  always_ff @(posedge clk) o <= r;\nendmodule\n"
+    )
+
+
+def _ce_box(p: Path) -> None:
+    _replace(p, "top.sv", "  mid u_mid", "  other u_other (.clk(cb), .r(bus), .o());\n  mid u_mid")
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "one_bit"),
+    [
+        ((), _ce_second_added, False),
+        ((_ce_second_added,), _ce_second_removed, True),
+        # Both readers then pick bit 3, or u_b alone keeps its override.
+        ((), _ce_default, True),
+        ((_ce_second_added,), _ce_default, False),
+        # In a file of its own: nothing of the crossing is parsed again.
+        ((_ce_undefparam,), _ce_defparam, False),
+        ((_ce_defparam,), _ce_undefparam, True),
+        ((), _ce_defparam, False),
+        # A black box's connection, then the module that is behind it.
+        ((), _ce_box, False),
+        ((_ce_box,), _ce_whole_reader, False),
+        ((_ce_whole_reader,), _ce_box, False),
+        ((_ce_box, _ce_whole_reader), _ce_undefparam, False),
+    ],
+    ids=[
+        "second_added",
+        "second_removed",
+        "default",
+        "default_and_override",
+        "defparam_added",
+        "defparam_removed",
+        "defparam_file_added",
+        "box_added",
+        "box_defined",
+        "whole_reader_added",
+        "whole_reader_loses_its_ports",
+    ],
+)
+def test_incremental_matches_full_constant_element(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: tuple[Callable[[Path], None], ...],
+    edit: Callable[[Path], None],
+    one_bit: bool,
+) -> None:
+    """#548: update == build when an edit elsewhere adds or removes the read of
+    a second element, or changes which one is read."""
+    for f in (fixtures_dir / "constant_element" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    for step in start:
+        step(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    kinds = {
+        (entry["synchronizer"] or {}).get("kind")
+        for entry in json.loads(incremental[1] or "")["cdc_suspects"]
+    }
+    assert ("n_flop" in kinds, "multi_bit_n_flop" in kinds) == (one_bit, not one_bit)
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #514: a signal declared by a type name counts as wide ---------------------
 
 

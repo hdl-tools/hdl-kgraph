@@ -1100,17 +1100,37 @@ SystemVerilog/Verilog SIGNAL has neither `type_text` nor `net_type`. No other
 declaration gives such a SIGNAL, so there is no needless rebuild. The rows above
 in that table apply as well. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
-### The width of unpacked arrays needs no bump, but new summaries (#509)
+### The width of unpacked arrays and of one element need no bump, but one rebuild (#509, #548)
 
 #509 makes the synchronizer check count a net's `unpacked_dims`, an attr that
-every v11 database has (#369). No attr, table, column or IR encoding changes,
-and the stored graph is right. The stored `clock_domains` summary may not be: it
-can call an array's crossing `n_flop`, synchronized. An `update` that finds a
-change computes it again, as the tool is not the one that wrote it (#454), but
-one without a change left it alone. So every build and update writes a new meta
-key, `cdc_reading` (`"unpacked-dims"`). An `update` of a database without it
-computes the summaries again from the stored rows, once, if some PORT or SIGNAL
-has more than one unpacked element and a `type_text` of one bit; nothing is
-parsed or linked. A later change to how a crossing is judged adds a value.
+every v11 database has (#369). #548 judges a crossing by one bit when only one
+constant element of the net crosses. For that pass 1 records new optional attrs:
+
+- PROCESS `elements`: `{"q": ["1"]}`, the index texts of the one element the
+  process reads of a net, if that is all it reads of it.
+- TYPEDEF `type_text` and `unpacked_dims`: what the name stands for.
+- PORT `other_type`: a skipped `` `ifdef `` branch declares the port with another
+  type.
+- design units: `defparam` and `type_parameters`, which make a parameter's value
+  or a type's name uncertain.
+
+It also records the unpacked dimensions `[]`, `[$]` and `[string]` of ports and
+signals, which had been left out, so a queue counted as one element.
+
+Without these attrs a crossing counts as wide, the safe side. But a stored
+`clock_domains` summary from before #509 can call an array's crossing `n_flop`,
+and one from before #548 shows an alarm that `build` does not. The meta key
+`cdc_reading` tells them apart:
+
+| Value | Written by builds | The stored result may differ when |
+|---|---|---|
+| absent | before #509 | a process reads an array, or one element of a net |
+| `unpacked-dims` | from #509 to #548 | a process reads one element of a net, or a queue |
+| `elements` | since #548 | |
+
+Neither older database says which element is read, so an `update` that finds
+another value than its own does a full rebuild once if a SystemVerilog/Verilog
+process reads a port or signal of more than one bit, with or without a file
+change. A later change to how a crossing is judged adds a value.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and read-only commands show an
 older database's summary as stored.
