@@ -179,6 +179,19 @@ and rewrite the database. To get the fast path back, put the database on a
 local disk (`--db`); the first update there may rebuild once more.
 `update` also rebuilds when the database is removed or replaced while it runs.
 
+A database that was built where WAL works, and then copied to or mounted from such
+a file system, cannot be read there at all (#525). `update` rebuilds it, whether a
+file changed or not:
+
+```text
+full rebuild: the database cannot be read here: unable to open database file (it is in SQLite's WAL mode, which needs shared memory and a writable directory)
+```
+
+Every command that only reads (`query`, `lint`, `status`, ...) and the MCP tools end
+with the same text as an error, and name the two ways out: `hdl-kgraph build` there,
+or a copy in a local directory. A database that is only locked by another program is
+not rebuilt.
+
 Versions up to 2.6.0 stored that part as the whole database, without a
 warning. The next `update` that finds a change repairs such a database, and
 the files it lost count as added. Only if every lost file has been deleted

@@ -147,6 +147,7 @@ from hdl_kgraph.storage.sqlite_store import (
     NOT_WAL_REASON,
     UPDATE_PENDING_META,
     DanglingEdgeError,
+    DatabaseUnreadableError,
     FileMeta,
     PartialGraphError,
     SchemaVersionError,
@@ -2254,6 +2255,8 @@ def run_update(
     try:
         meta = store.load_meta()
         stored_hashes = store.load_file_hashes()
+    except DatabaseUnreadableError as exc:
+        return full_rebuild(exc.reason)
     except SchemaVersionError as exc:
         return full_rebuild(str(exc))
     if meta.get("root") != str(base):

@@ -122,6 +122,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A database in WAL mode on a file system without WAL gives a clear message, and
+  `update` rebuilds it (#525).** Copied to, or mounted from, some network file
+  systems, a database that `build` wrote elsewhere cannot be read by SQLite.
+  `update` stopped with `OperationalError: unable to open database file` and `query`
+  with a Python traceback. `update` now does a full rebuild and says `the database
+  cannot be read here: ...`; the commands and MCP tools that only read say the same
+  and name `hdl-kgraph build`. A locked database is still an error, not a rebuild.
+
 - **`update` follows a parameter override into an instance array (#540); `query cdc`
   names the net `build` names.** With `leaf #(.W(K)) u [3:0] (.d(a_q));` in `mid`,
   the value of `K` decides whether `a_q` is split over the elements. When another
