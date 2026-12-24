@@ -10739,6 +10739,47 @@ def timed_launchers(
     return out, taken
 
 
+def waived_by_ports(
+    index: CdcIndex,
+    waived: Iterable[tuple[Crossing, bool]],
+    safe: DeclaredSafe,
+    resets: Container[tuple[str, str]],
+    launchers_of: Callable[[str], Mapping[str, Mapping[str, int]] | None],
+    async_groups: str,
+) -> list[str]:
+    """The nets of the *waived* crossings (each with whether it counts as
+    unsynchronized) that *safe*, the declarations without the sub-module
+    matches of a ``get_ports`` object (:func:`mixed_port_drops`), do not waive
+    (#294). A crossing is waived when every launching register is (#517), so
+    one register that only the port waives is enough (#585):
+    :func:`timed_launchers` finds it. Shared by both builders."""
+    rows = list(waived)
+    again, _taken = timed_launchers(
+        index, [crossing for crossing, _unsync in rows], safe, resets, launchers_of, set()
+    )
+    out: list[str] = []
+    for (net, driver, root, proc, reader_root, _conf), (_crossing, unsynchronized) in zip(
+        again, rows, strict=True
+    ):
+        ends = (
+            crossing_ends(
+                index,
+                net,
+                root,
+                reader_root,
+                driver,
+                (proc,),
+                (proc, net) in resets,
+                safe.paths.through,
+            )
+            if safe.paths.joint
+            else None
+        )
+        if not sdc_verdict(safe, net, root, reader_root, unsynchronized, async_groups, ends)[0]:
+            out.append(net)
+    return out
+
+
 def capped_count(index: CdcIndex) -> int:
     """``clock_capped_count`` of the clock payload (#227): the crossings the
     clock-network cap hides (:attr:`CdcIndex.capped`), per-instance copies
@@ -11903,14 +11944,8 @@ def cdc_report(
         else set()
     )
     undecided: set[str] = set()
-    crossings, waived = timed_launchers(
-        index,
-        crossings,
-        safe,
-        resets,
-        synchronizers.launch_cones(index, facts, base_id),
-        undecided,
-    )
+    cones = synchronizers.launch_cones(index, facts, base_id)
+    crossings, waived = timed_launchers(index, crossings, safe, resets, cones, undecided)
     sites = CrossingSites(view, qual_of, name_of, tops)
     generated = graph_generated_objects(sdc, black_box)
     declared = sdc_same_clock(
@@ -12006,7 +12041,7 @@ def cdc_report(
         if mixed
         else safe
     )
-    sub_waived: list[tuple[str, str]] = []
+    all_waived: list[tuple[Crossing, bool]] = []
     index.sdc_inactive = inactive
     index.generated_sources = sources
     index.sdc_top_ports = top
@@ -12042,15 +12077,8 @@ def cdc_report(
             continue
         if not declared_safe:
             listed.append(feed_key(sig, root, (proc,), reader_root))
-        # Waived, but not without the sub-module get_ports matches (#294).
-        if (
-            declared_safe
-            and mixed
-            and not sdc_verdict(
-                sub_safe, sig, root, reader_root, unsynchronized, async_groups, ends
-            )[0]
-        ):
-            sub_waived.append((sig, str(node["name"])))
+        else:
+            all_waived.append((crossing, unsynchronized))
         suspects.append(
             CdcSuspect(
                 signal_id=base_id(sig),
@@ -12081,6 +12109,9 @@ def cdc_report(
     path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())
     generated_miss = graph_generated_misses(sdc, view, sources, inactive)
     readings = flat_ambiguous_readings([*constraints, *graph_clock_rows(sdc)])
+    by_ports = (
+        waived_by_ports(index, all_waived, sub_safe, resets, cones, async_groups) if mixed else []
+    )
     index.unmatched = unmatched_names(
         static,
         case_decls_,
@@ -12096,7 +12127,7 @@ def cdc_report(
         constraint_notes,
         path_misses,
         inactive.misses,
-        port_waivers(mixed, objects, sub_waived),
+        port_waivers(mixed, objects, [(n, name_of(base_id(n))) for n in by_ports]),
         half_false_path_notes(constraints, safe.paths.settle(half_ids)),
         generated_miss,
         port_direction_notes(constraints, safe.paths.misdirected),

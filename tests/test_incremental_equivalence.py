@@ -2942,6 +2942,46 @@ def test_incremental_matches_full_sdc_submodule_port_waiver(
     assert before != incremental
 
 
+def _edit_waiver_second_covered(p: Path) -> None:
+    with (p / "c.sdc").open("a") as sdc:
+        sdc.write("set_false_path -from [get_cells a2_q_reg]\n")
+
+
+def _edit_waiver_second_open(p: Path) -> None:
+    _replace(p, "c.sdc", "set_false_path -from [get_cells a2_q_reg]\n", "")
+
+
+def _edit_waiver_one_launcher(p: Path) -> None:
+    _replace(p, "two.sv", "a1_q ^ a2_q", "a1_q")
+
+
+def _edit_waiver_two_launchers(p: Path) -> None:
+    _replace(p, "two.sv", "assign m = a1_q;", "assign m = a1_q ^ a2_q;")
+
+
+def test_incremental_matches_full_port_waiver_launchers(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#585: update == build as the note on the port goes and comes back with
+    the false path on the second launching register, and with that register."""
+    src = fixtures_dir / "sdc_port_waiver_launchers"
+    shutil.copy(src / "two.sv", tmp_path / "two.sv")
+    shutil.copy(src / "first.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, noted in (
+        (_edit_waiver_second_covered, False),
+        (_edit_waiver_second_open, True),
+        (_edit_waiver_one_launcher, False),
+        (_edit_waiver_two_launchers, True),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        assert payload["cdc_suppressed_count"] == 1
+        assert ("unmatched_names" in payload) is noted
+
+
 # -- #239: gate primitives, task outputs and subroutine bodies, on update ------
 
 

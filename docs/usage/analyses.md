@@ -2036,7 +2036,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   top-level port and also other modules' ports still applies to all of
   them; since #294 a `set_false_path` object whose sub-module matches
   alone waive some crossing (no top-level match of that object, and no
-  other SDC declaration, waives it) is a `sdc_port_waiver` entry, in the
+  other SDC declaration, waives it; with several launching registers, at least
+  one of them only that way, #585) is a `sdc_port_waiver` entry, in the
   order of the [source table](#sdcxdc-support-at-a-glance), with `file` / `line`, `declared_in` (the sub-modules
   whose ports waive), `command`, `waived` (the signals, first 5;
   `waived_signal_count` past that) and `waived_count` (the crossings),

@@ -166,6 +166,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **The note that a false path waives only through a sub-module's port stays
+  while one launching register needs it (#585).** `set_false_path -to
+  [get_ports x]` that waives a crossing at the port `x` of a sub-module is
+  a `sdc_port_waiver` entry (#294). With two launching registers and a second
+  false path on one of them, the entry could be gone, though the other
+  register was still waived by the wrong port only. No crossing is listed
+  or waived differently. No schema or IR version change.
+
 - **A false path on an instance or net of one top no longer waives the
   crossings of another (#584). Crossings can come back.** With `dst u (.d(x_q))`
   in `top1` and `dst v (.d(y_q))` in `top2`, neither instantiated,

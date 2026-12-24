@@ -1439,6 +1439,11 @@ order. The row of a filelist in `files`, its FILELIST node and its edges are now
 written by an `update` too; before, they stayed as first built. `SCHEMA_VERSION`
 and `IR_CODEC_VERSION` stay put.
 
+### The note on a sub-module port needs no bump (#585)
+
+#585 adds a missing `sdc_port_waiver` row to `unmatched_names` of the
+`clock_domains` payload. Its keys stay as they are; nothing else changes.
+
 ### False paths of one top need no bump (#584)
 
 #584 analyses a module per instance path where a `set_false_path` names an instance

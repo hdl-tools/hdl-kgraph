@@ -571,6 +571,10 @@ _FIXTURE_SETS = [
     ["sdc_submodule_port_waiver/design.sv", "sdc_submodule_port_waiver/pins.sdc"],
     ["sdc_submodule_port_waiver/through_top.sv", "sdc_submodule_port_waiver/sub.sdc"],
     ["sdc_submodule_port_waiver/wrapped.sv", "sdc_submodule_port_waiver/sub.sdc"],
+    # #585: the same with two and three launching registers.
+    ["sdc_port_waiver_launchers/two.sv", "sdc_port_waiver_launchers/first.sdc"],
+    ["sdc_port_waiver_launchers/three.sv", "sdc_port_waiver_launchers/last.sdc"],
+    ["sdc_port_waiver_launchers/reset.sv", "sdc_port_waiver_launchers/first.sdc"],
     # #252: reset synchronizers renamed by a plain assign (and the negatives:
     # a second driver, a renamed input port, a single stage), alone and next
     # to the #225 synchronizers and the #238 synchronous resets.

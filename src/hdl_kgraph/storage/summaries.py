@@ -2293,14 +2293,8 @@ def _cdc_suspects(
         else set()
     )
     undecided: set[str] = set()
-    raw, waived = clocks.timed_launchers(
-        index,
-        raw,
-        safe,
-        resets,
-        synchronizers.launch_cones(index, facts, clocks.base_id),
-        undecided,
-    )
+    cones = synchronizers.launch_cones(index, facts, clocks.base_id)
+    raw, waived = clocks.timed_launchers(index, raw, safe, resets, cones, undecided)
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
     base = clocks.base_id
@@ -2415,7 +2409,7 @@ def _cdc_suspects(
         if mixed
         else safe
     )
-    sub_waived: list[tuple[str, str]] = []
+    all_waived: list[tuple[clocks.Crossing, bool]] = []
     index.sdc_inactive = inactive
     index.generated_sources = sources
     index.sdc_top_ports = top
@@ -2451,18 +2445,16 @@ def _cdc_suspects(
         rows.append((*row, verdict))
         if not verdict[0]:
             listed.append(clocks.feed_key(sig, root, (proc,), reader_root))
-        # Waived, but not without the sub-module get_ports matches (#294).
-        if (
-            verdict[0]
-            and mixed
-            and not clocks.sdc_verdict(
-                sub_safe, sig, root, reader_root, unsynchronized, async_groups, ends
-            )[0]
-        ):
-            sub_waived.append((sig, attrs[base(sig)][0]))
+        else:
+            all_waived.append((row[0], unsynchronized))
     path_misses += clocks.idle_through_misses(index, constraints, safe.paths.idle_through())
     generated_miss = _sql_generated_misses(conn, view, names, inactive, sources)
     readings = clocks.flat_ambiguous_readings([*constraints, *_clock_flat_rows(conn)])
+    by_ports = (
+        clocks.waived_by_ports(index, all_waived, sub_safe, resets, cones, async_groups)
+        if mixed
+        else []
+    )
     index.unmatched = clocks.unmatched_names(
         static or [],
         case_decls,
@@ -2478,7 +2470,7 @@ def _cdc_suspects(
         constraint_notes,
         path_misses,
         inactive.misses,
-        clocks.port_waivers(mixed, objects, sub_waived),
+        clocks.port_waivers(mixed, objects, [(n, attrs[base(n)][0]) for n in by_ports]),
         clocks.half_false_path_notes(constraints, safe.paths.settle(half_ids)),
         generated_miss,
         clocks.port_direction_notes(constraints, safe.paths.misdirected),
