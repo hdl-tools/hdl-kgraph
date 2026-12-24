@@ -122,6 +122,25 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An unpacked array counts as multi-bit (#509); unsafe crossings no longer
+  pass as synchronized.** The multi-bit check read the packed range only, so
+  `reg q [7:0]` or `logic q [8]` through a two-flop synchronizer was reported
+  as `n_flop/2`, **synchronized**, where `reg [7:0] q` is `multi_bit_n_flop`,
+  unsynchronized. Now unpacked dimensions of more than one element count, on
+  ports (ANSI and not) and signals, in the module and through the port of a
+  synchronizer module; an unknown size (`[N]`) counts as many, as in a packed
+  range. `[0:0]` and `[1]` are one element. FIFO memories do not depend on
+  this check and read as before. One constant element (`assign w = q[1];`)
+  counts as the whole array, as one bit of a packed vector does: a possible
+  false alarm, on the safe side. On the SoC four crossings change, one signal
+  under four tops, and they are such a false alarm; no `async_fifo` row changes
+  (`unsynchronized_count` 312 to 324 without defines, where eight rows of the
+  synchronizer's skipped branches count with them, and 212 to 216 with
+  `-D SYNTHESIS`). An `update` of an
+  older database that holds such an array computes the summaries again, once,
+  also with no file changed (new meta key `cdc_reading`). No schema or IR
+  version change.
+
 - **A blank positional connection keeps its place (#508); hidden crossings are
   listed.** `cap u_cap(, clk_b, a_q, q);` leaves the first port open (IEEE 1800
   §23.3.2.1). The blank was dropped, so each signal behind it bound to the port

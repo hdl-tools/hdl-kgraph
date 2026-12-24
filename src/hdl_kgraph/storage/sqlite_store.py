@@ -1146,6 +1146,21 @@ class SqliteStore:
             ).fetchone()
             return row is not None
 
+    def load_unpacked_net_types(self) -> list[tuple[str, str]]:
+        """The distinct ``(type_text, unpacked_dims)`` of the ports and signals
+        with an unpacked dimension (#509)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                (str(type_text), str(dims))
+                for type_text, dims in conn.execute(
+                    "SELECT DISTINCT COALESCE(json_extract(attrs, '$.type_text'), ''), "
+                    "json_extract(attrs, '$.unpacked_dims') FROM nodes WHERE kind IN (?, ?) "
+                    "AND json_extract(attrs, '$.unpacked_dims') IS NOT NULL",
+                    (NodeKind.PORT.value, NodeKind.SIGNAL.value),
+                )
+            ]
+
     def has_extended_vhdl_names(self) -> bool:
         """Whether a database built before #436 may hold a VHDL extended
         identifier (``\\N\\``), which it stores in lower case: some VHDL node,

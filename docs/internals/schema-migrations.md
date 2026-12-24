@@ -1069,3 +1069,18 @@ without defines, does a full rebuild once if the graph holds such an instance. A
 list without a blank is a false alarm that costs one rebuild. Other databases go
 on and get the new value with their next change. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### The width of unpacked arrays needs no bump, but new summaries (#509)
+
+#509 makes the synchronizer check count a net's `unpacked_dims`, an attr that
+every v11 database has (#369). No attr, table, column or IR encoding changes,
+and the stored graph is right. The stored `clock_domains` summary may not be: it
+can call an array's crossing `n_flop`, synchronized. An `update` that finds a
+change computes it again, as the tool is not the one that wrote it (#454), but
+one without a change left it alone. So every build and update writes a new meta
+key, `cdc_reading` (`"unpacked-dims"`). An `update` of a database without it
+computes the summaries again from the stored rows, once, if some PORT or SIGNAL
+has more than one unpacked element and a `type_text` of one bit; nothing is
+parsed or linked. A later change to how a crossing is judged adds a value.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and read-only commands show an
+older database's summary as stored.

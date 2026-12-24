@@ -8649,6 +8649,43 @@ def test_incremental_matches_full_blank_connections(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #509: the unpacked dimensions of a net count for its width ----------------
+
+
+_UW_ARRAY = "clk, input logic d [7:0], output logic q [7:0]);\n  logic s [7:0];"
+_UW_BIT = "clk, input logic d, output logic q);\n  logic s;"
+_UW_ONE = "clk, input logic d [0:0], output logic q [0:0]);\n  logic s [0:0];"
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "kind"),
+    [
+        (_UW_BIT, _UW_ARRAY, "multi_bit_n_flop"),
+        (_UW_ARRAY, _UW_BIT, "n_flop"),
+        (_UW_ARRAY, _UW_ONE, "n_flop"),
+    ],
+    ids=["added", "removed", "one-element"],
+)
+def test_incremental_matches_full_unpacked_width(
+    tmp_path: Path, fixtures_dir: Path, start: str, edit: str, kind: str
+) -> None:
+    """#509: update == build when the array port of the synchronizer the
+    crossing enters gains or loses its dimension; the top is clean."""
+    for f in (fixtures_dir / "unpacked_width" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    if start != _UW_ARRAY:
+        _replace(tmp_path, "sync.sv", _UW_ARRAY, start)
+    run_build(tmp_path)
+    _replace(tmp_path, "sync.sv", start, edit)
+    report = _update_report(tmp_path)
+    assert (report.full_rebuild_reason, list(report.reparsed)) == (None, ["sync.sv"])
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    (crossing,) = json.loads(incremental[1])["cdc_suspects"]
+    assert crossing["synchronizer"]["kind"] == kind
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #435: ids of same-named declarations on one line come from the source -----
 
 

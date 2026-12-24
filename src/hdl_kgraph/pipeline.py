@@ -80,6 +80,7 @@ from hdl_kgraph.graph.builder import (
 )
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE, apply_sdc_clock_evidence
 from hdl_kgraph.graph.summary import build_summaries
+from hdl_kgraph.graph.synchronizers import many_elements, multi_bit
 from hdl_kgraph.ids import file_node_id, library_node_id
 from hdl_kgraph.incremental import (
     SCRIPT_LANGUAGES,
@@ -344,6 +345,13 @@ POSITIONAL_READING = "with-blanks"
 #: database once, if it was built without defines and sets any macro.
 MACRO_READING_META = "macro_reading"
 MACRO_READING = "per-branch"
+
+#: ``meta`` key: how the stored clock summary judges a crossing. Absent from
+#: databases built before the unpacked dimensions of a net counted for its width
+#: (#509). The graph is right as it is, so ``update`` recomputes the summaries of
+#: such a database once, if it holds an array that was read as one bit.
+CDC_READING_META = "cdc_reading"
+CDC_READING = "unpacked-dims"
 
 
 def _include_order(
@@ -1856,6 +1864,8 @@ def _execute(
     store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.
     store.set_meta(MACRO_READING_META, MACRO_READING)
+    # And #509's widths: the summaries are of this run, or of one like it (#454).
+    store.set_meta(CDC_READING_META, CDC_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
     if incremental:
@@ -2102,19 +2112,29 @@ def run_update(
         or meta.get("cdc_async_groups", json.dumps(DEFAULT_ASYNC_GROUPS))
         != async_groups_meta(options)
     )
+    # Computed before #509: an array of single bits counted as one bit, so an
+    # unsafe crossing reads as synchronized.
+    outdated = meta.get(CDC_READING_META) != CDC_READING and any(
+        many_elements(dims) and not multi_bit(type_text)
+        for type_text, dims in store.load_unpacked_net_types()
+    )
     # Units stored without the macro state they read (#483): whether they are
     # current is unknown, so they are parsed again, with or without a change.
     unknown = {path: "macro state not recorded" for path in store.load_units_without_macro_deps()}
     # Likewise those that fell back before #484, without the other texts' headers.
     for path in store.load_units_without_fallback_includes(fallback.NOTE):
         unknown.setdefault(path, "fallback includes not recorded")
-    if not changes and not cdc_changed and not unknown:
+    if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
         return report
     if not changes and not unknown:
         if progress is not None:
-            progress("recomputing summaries ([cdc] static, same_clock or async_groups changed)")
+            progress(
+                "recomputing summaries ([cdc] static, same_clock or async_groups changed)"
+                if cdc_changed
+                else "recomputing summaries (database predates the width of unpacked arrays)"
+            )
         # Every stored unit is reused as is.
         units = store.unit_count()
         report.build = BuildReport(
@@ -2126,6 +2146,7 @@ def run_update(
         store.set_meta("cdc_static", static_meta(options))
         store.set_meta("cdc_same_clock", same_clock_meta(options))
         store.set_meta("cdc_async_groups", async_groups_meta(options))
+        store.set_meta(CDC_READING_META, CDC_READING)
         _refresh_summaries_and_counts_from_db(store, report.build, options)
         report.build.warnings = [*options.warnings, *unmatched_warnings(store)]
         report.elapsed_s = time.perf_counter() - started
