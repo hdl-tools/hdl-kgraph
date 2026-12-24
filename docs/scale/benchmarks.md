@@ -4085,6 +4085,13 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **SDC names through VHDL configurations (#480).** The clock summary is byte-identical in the
+  four runs, as the design has no configuration; the builds take the same CPU time (16 to 21 s). In
+  1482 small random VHDL designs (3281 instances bound by a configuration, half of the designs with
+  another entity of the component's name) with 2951 names in `/`, `:`, flattened and register
+  form, each false path waives the copies that the design's own instance tree gives, and no other;
+  without the change 119 of the first 198 designs differ, all with crossings that stay listed.
+
   **`set_case_analysis` names in braces and quotes (#481).** The clock summary is byte-identical
   in the four runs, as the SDC names each port with `get_ports`; the builds take no more CPU
   time than before (14 to 18 s). In 1454 small random designs (up to four levels of instances, selects in and

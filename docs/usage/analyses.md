@@ -811,7 +811,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   is a `:` before the cell or pin of a `/` path (`m/p1:a_q_reg`,
   `p1/q_reg:D`), for `set_false_path`, `set_case_analysis`, clocks and
   `-source`: each names what `p1/a_q_reg` names, `p1`'s copy only
-  (before, it matched no net). `leaf:s_reg` stays unmatched where
+  (before, it matched no net). An instance that a VHDL configuration binds
+  (`for all : leaf_c use entity work.leaf_e`) is read as one of that entity in
+  every form of a path (#480). `leaf:s_reg` stays unmatched where
   `s_reg` is an instance of the unit `leaf`: that is Quartus's
   `entity:instance` name of it, no register, also where an instance is
   called `leaf`. That holds at any depth (#478): `m:leaf:s_reg`,

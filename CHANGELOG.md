@@ -11,6 +11,16 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **SDC names reach a VHDL instance that a configuration binds (#480). More crossings can be
+  waived, and more nets tied.** With `for all : leaf_c use entity work.leaf_e`, `u/a_q`
+  named the net in `u`, but `{u:a_q}`, `{u:a_q_reg}`, `u_a_q` and `u_a_q_reg` matched no net, and
+  so did a path through a bound parent (`top_u/u:a_q`), with a generate index
+  (`{g(0)/u/a_q}`), or to a net in a generate block (`{u/gg.a_q}`). They compared the
+  component's name with the entity's. Now each names what it names for `u : entity
+  work.leaf_e`. The bounds of a generate loop take the generics of such an instance, too. An
+  instance that is bound to an entity without a file still matches no net. No schema or IR
+  version change.
+
 - **`set_case_analysis` reads a name the same way however Tcl writes it (#481). More nets are
   tied.** `set_case_analysis 0 {p1/sel}` matched no net, while `set_case_analysis 0 p1/sel`
   tied it: a name in braces was read as a port. In Tcl both are the same word, as are
