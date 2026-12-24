@@ -439,3 +439,51 @@ def test_update_is_build_when_a_configuration_binds_another_entity(
     assert _listed(tmp_path, updated) == {"2"}
     run_build(tmp_path)
     assert _payload(tmp_path, BuildOptions()) == updated
+
+
+_TWO_STEPS = """
+module fe(input logic c, d, en, output logic q);
+  always_ff @(posedge c) if (en) q <= d;
+endmodule
+module blk(input logic c, d, en, output logic q);
+  fe v(.c(c), .d(d), .en(en), .q(q));
+endmodule
+module top(input logic ca, cb, d, e, e2, output logic [1:0] q);
+  logic s_q;
+  always_ff @(posedge ca) s_q <= d;
+  blk m1(.c(cb), .d(s_q), .en(e), .q(q[0]));
+  blk m2(.c(cb), .d(s_q), .en(EN2), .q(q[1]));
+endmodule
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "left"),
+    [
+        ("m1/v/en", {"m2"}),
+        ("m1.v.en", {"m2"}),
+        ("m1/*/en", {"m2"}),
+        ("m2/v/en", {"m1"}),
+        ("m*/v/en", set()),
+        ("m3/v/en", {"m1", "m2"}),
+    ],
+)
+@pytest.mark.parametrize("one_net", [False, True])
+def test_a_configured_path_through_two_instances(
+    tmp_path: Path, name: str, left: set[str], one_net: bool
+) -> None:
+    """``[cdc] static`` ties the copy its path names, not every one. It names a net
+    as ``get_nets`` does: with one enable net for both, the tie is on both."""
+    text = _TWO_STEPS.replace("EN2", "e" if one_net else "e2")
+    payload, warnings = _build(tmp_path, text, static=(name,))
+    listed: set[str] = set()
+    for row in payload["cdc_suspects"]:
+        # A row that names no instance stands for all of them.
+        listed |= {p.split(".")[1] for p in row.get("instances") or ["top.m1", "top.m2"]}
+    if name == "m3/v/en":
+        (warning,) = warnings
+        assert name in warning and "it ties nothing" in warning
+        assert listed == left
+    else:
+        assert warnings == []
+        assert listed == (set() if one_net else left)
