@@ -236,7 +236,9 @@ you edited:
   instance `s_reg` of the unit `leaf` comes or goes under `m` (#478).
   Since #328 the same holds for a Design Compiler bit (`a_q_reg_3_`: turning
   `a_q` into a vector or a scalar), a glob stem, and `w_reg[0]` beside an
-  instance `w_reg` (making `w_reg` an instance array, or no longer one). Since
+  instance `w_reg` (making `w_reg` an instance array, or no longer one), and
+  since #475 for `w_reg_0_`; a database built before that gives the waiver to
+  the element on its first `update` that finds a change. Since
   #437 it holds for a glob path with a lower-case pin (`{u*/s_reg/d}`:
   renaming the port `d` of the instance it names leaves the registers it
   matches).

@@ -435,6 +435,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     array (`sub w_reg[3:0] (...)`, index in range) still wins and names no
     net, as `get_cells w_reg` itself does.
 
+    <a id="sdc-dc-bit-instance"></a>That rule covers the Design Compiler
+    spelling too since #475: beside that array, `w_reg_0_` and `m/w_reg_0_`
+    are the element `w_reg[0]`, and `w_reg_0_/D` matches no net. Before, they
+    named the register `w`, so its crossing was waived in place of the
+    element's, with no warning. `w_reg_7_`, past the array's bounds, is the
+    register, as is `w_reg_0_` where the array is in a generate block
+    (`g_w_reg_0_` is its element). A glob path (`{u*/w_reg_0_}`) names the
+    registers only, and the Quartus form (`{m:w_reg_0_}`) matches no net.
+
   A register name whose signal does not exist or is not a flop, another
   pin (`-to [get_pins a_q_reg/Q]`, `-from [get_pins a_q_reg/CLR]`,
   `-through [get_pins a_q_reg/D]`), or a register cell in `-through`

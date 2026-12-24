@@ -9424,6 +9424,54 @@ def test_incremental_matches_full_indexed_step(
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #475: a Design Compiler bit beside an instance array -----------------------------------
+
+
+@pytest.mark.parametrize("obj", ["cells s_reg_0_", "pins s_reg_0_/D", "cells m/s_reg_0_"])
+def test_incremental_matches_full_dc_bit_instance(
+    tmp_path: Path, fixtures_dir: Path, obj: str
+) -> None:
+    """#475: update == build when an HDL edit adds the instance array ``s_reg``
+    beside the register ``s``, puts index 0 past its bounds and removes it: the
+    object of a clean SDC file names the register, the element or nothing, and
+    the register again."""
+    src = fixtures_dir / "sdc_dc_bit_instance"
+    text = (src / "mid.sv").read_text()
+    leaf, mid, top = text.rsplit("\nmodule ", 2)
+    array = next(x for x in mid.splitlines(keepends=True) if x.startswith("  leaf s_reg "))
+    (tmp_path / "leaf.sv").write_text(leaf)
+    (tmp_path / "mid.sv").write_text(f"module {mid.replace(array, '')}\n")
+    (tmp_path / "top.sv").write_text(f"module {top}")
+    line = f"set_false_path -to [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(waived: list[str]) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert [
+            i
+            for e in payload.get("cdc_suppressed", [])
+            for i in e.get("instances") or [e["signal_name"]]
+        ] == waived
+        assert ("unmatched_names" in payload) is not bool(waived)
+
+    run_build(tmp_path)
+    check(["a_q"])
+    element = [] if obj.startswith("pins") else ["mid.s_reg[0]"]
+    past = array.replace("[1:0]", "[2:1]")
+    for old, new, waived in (
+        ("endmodule", array + "endmodule", element),
+        (array, past, ["a_q"]),
+        (past, array, element),
+        (array, "", ["a_q"]),
+    ):
+        _replace(tmp_path, "mid.sv", old, new)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(waived)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #477: an ambiguous path with a glob net, or a u in two modules --------------------------
 
 

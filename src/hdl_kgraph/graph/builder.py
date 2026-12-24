@@ -1582,17 +1582,21 @@ class _Linker:
     def _cells_called(self, cell: str) -> list[str]:
         """The instances the register cell name *cell* (its last path step)
         is also the name of, in any scope: those called *cell*, and the
-        instance arrays its bit selects index (#328)."""
-        base = drop_bit_select(cell)
+        instance arrays its bit selects index (#328), written ``[0]`` or, as
+        Design Compiler and a flattening tool do, ``_0_`` (#475)."""
         out = self._defined((NodeKind.INSTANCE,), cell)
-        if base != cell:
+        base = drop_bit_select(cell)
+        selects = cell[len(base) :]
+        match = register_cell(cell)
+        if match and match["dc"]:
+            base = cell[: match.start("dc")]
+            selects = "".join(f"[{bit}]" for bit in re.findall(r"\d+", match["dc"]))
+        if selects:
             out.extend(
                 i
                 for i in self._defined((NodeKind.INSTANCE,), base)
                 if _indexes_array(
-                    self.node_obj[i].attrs.get("array"),
-                    cell[len(base) :],
-                    self._array_ranges_of(i),
+                    self.node_obj[i].attrs.get("array"), selects, self._array_ranges_of(i)
                 )
             )
         return out

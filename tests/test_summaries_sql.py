@@ -990,6 +990,13 @@ _FIXTURE_SETS = [
     ["sdc_indexed_step/classes.sv", "sdc_indexed_step/classes.sdc"],
     ["sdc_indexed_step/registers.sv", "sdc_indexed_step/registers.sdc"],
     ["sdc_indexed_step/cells.sv", "sdc_indexed_step/cells.sdc"],
+    # #475: a Design Compiler bit that is an instance array element's name too.
+    ["sdc_dc_bit_instance/base.sv", "sdc_dc_bit_instance/cells.sdc"],
+    ["sdc_dc_bit_instance/mid.sv", "sdc_dc_bit_instance/cells.sdc"],
+    ["sdc_dc_bit_instance/block.sv", "sdc_dc_bit_instance/cells.sdc"],
+    ["sdc_dc_bit_instance/dims.sv", "sdc_dc_bit_instance/dims.sdc"],
+    ["sdc_dc_bit_instance/launch.sv", "sdc_dc_bit_instance/launch.sdc"],
+    ["sdc_dc_bit_instance/units.sv", "sdc_dc_bit_instance/units.sdc"],
     # #477: ambiguous paths with a glob net, register or pin, or with a u in two
     # modules; one that names a copy, one whose instance path is the glob, the
     # elements of two arrays, black-box pins, two tops and `ifdef alternatives.
