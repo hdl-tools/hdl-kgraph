@@ -801,6 +801,11 @@ _FIXTURE_SETS = [
     ["nonansi_branches/header.sv"],
     ["nonansi_branches/body.sv", "nonansi_branches/ansi.sv"],
     [f"nonansi_branches/order/{name}" for name in ("sync.v", "top.v", "clocks.sdc")],
+    # #482: ANSI ports that continue the one before them: every form, a
+    # multi-bit crossing, and an instance array that slices their actual.
+    ["ansi_ports/forms.sv"],
+    ["ansi_ports/multibit/m.sv", "ansi_ports/multibit/c.sdc"],
+    ["ansi_ports/array/top.sv"],
     # #443: headers that sort before their includer, spliced into it (a
     # guarded body, a port list, a stub branch's endmodule), and a late twin.
     ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],

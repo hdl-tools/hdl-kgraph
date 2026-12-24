@@ -106,6 +106,26 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An ANSI port that continues the one before it has its type (#482); this
+  can list crossings an earlier build passed as synchronized.** In
+  `output reg [7:0] y, q`, `q` kept the direction but got no type, so no
+  width: an 8-bit crossing from `q` through a plain two-flop synchronizer
+  read as `n_flop/2` instead of the unsafe `multi_bit_n_flop`, without a
+  warning. A port that gives neither direction nor type now has both of the
+  port before it, as the language defines (IEEE 1800 23.2.2.3): keyword, net
+  type, signing, packed range, named type or interface, as if they were
+  written out. So the `clk, rst` of `input clk, rst` read alike in
+  `port-map`, an SDC register bit name (`q_reg_3_`) finds such a port's
+  register, and an instance array slices the vector on such a port per
+  element. A port with a direction or a type of its own starts afresh
+  (`input [7:0] a, input b` and `input logic [7:0] a, logic b` keep `b` at one
+  bit), unpacked dimensions stay with their name, and a `.name(expr)` port
+  neither takes a type nor passes one on. Non-ANSI lists were right (#450). A
+  database built before keeps the port without a type, so the next `update`
+  rebuilds it once if it has a SystemVerilog/Verilog port without one, whether
+  or not a file changed; until then, treat its `n_flop` crossings of such
+  ports as unchecked. No schema or IR change; the SoC's graph is identical.
+
 - **A `-to` input pin, or `-from` output pin, of a hierarchical instance
   waives the crossing past logic behind it (#429).** `set_false_path -to
   [get_pins u/d]` was read as the crossings on `u/d`'s own net (#391), so
@@ -230,8 +250,8 @@ the major version, and schema changes ship with a migration.
   (`{u_x_*/A}` for the cell `u_x/bb`), in SV and VHDL, for a glob in any step
   of the path (`{u_c*/u_x_*/n}`), and for a real instance in a generate block
   (`{*/u_h/n}` for `h.u_h`). An exact name keeps #351's rule: a real instance
-  of that name decides. A `create_clock` object that names no net keeps its
-  edge (#424). No schema or IR change.
+  of that name decides. No schema or IR
+  change.
 
 - **An SDC path with a step that names no instance no longer constrains
   nets it does not name (#424).** `set_false_path -to [get_cells

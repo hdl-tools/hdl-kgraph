@@ -21,7 +21,8 @@ from typing import Any
 import pytest
 
 from hdl_kgraph.config import BuildOptions
-from hdl_kgraph.pipeline import default_db_path, run_build, run_update
+from hdl_kgraph.parser.systemverilog import SystemVerilogParser
+from hdl_kgraph.pipeline import PORT_DECLS_META, default_db_path, run_build, run_update
 from hdl_kgraph.schema import EdgeKind, NodeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 
@@ -8934,3 +8935,98 @@ def test_incremental_matches_full_folded_net(
         check(nets, flattened)
         run_build(tmp_path)
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #482: an ANSI port that continues the one before it has its type ----------
+
+
+def _ap_drop(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, q", "output reg y, q")
+
+
+def _ap_add(p: Path) -> None:
+    _replace(p, "m.sv", "output reg y, q", "output reg [7:0] y, q")
+
+
+def _ap_spell(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, q", "output reg [7:0] y, output reg [7:0] q")
+
+
+def _ap_shorten(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, output reg [7:0] q", "output reg [7:0] y, q")
+
+
+def _ap_scalar(p: Path) -> None:
+    _replace(p, "m.sv", "output reg [7:0] y, q", "output reg [7:0] y, output reg q")
+
+
+def _ap_view(root: Path) -> tuple[str | None, str]:
+    """The type of m.q and what the 2-flop behind it is."""
+    (q,) = (d for _, d in _graph(root).nodes(data=True) if d["qualified_name"] == "m.q")
+    (entry,) = json.loads(_clock_summary(root) or "{}")["cdc_suspects"]
+    return q["attrs"].get("type_text"), entry["synchronizer"]["kind"]
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view"),
+    [
+        (None, _ap_drop, ("output reg", "n_flop")),
+        (_ap_drop, _ap_add, ("output reg [7:0]", "multi_bit_n_flop")),
+        (None, _ap_spell, ("output reg [7:0]", "multi_bit_n_flop")),
+        (_ap_spell, _ap_shorten, ("output reg [7:0]", "multi_bit_n_flop")),
+        (None, _ap_scalar, ("output reg", "n_flop")),
+    ],
+    ids=["drop-range", "add-range", "spell-out", "shorten", "own-type"],
+)
+def test_incremental_matches_full_continued_ansi_port(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[str, str],
+) -> None:
+    """#482: update == build (graph, clock summary) when the range of the first
+    port of `output reg [7:0] y, q` comes or goes: q's follows it."""
+    shutil.copytree(fixtures_dir / "ansi_ports" / "multibit", tmp_path, dirs_exist_ok=True)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _ap_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+def test_update_of_a_database_without_continued_port_types_matches_full(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#482: a database built before holds q without a type, in the graph and
+    in the unit's stored parse result: an update must not reuse either, also
+    when another file is the one that changed."""
+    parse = SystemVerilogParser.parse
+
+    def old_parse(self: SystemVerilogParser, *args: Any, **kwargs: Any) -> Any:
+        ir = parse(self, *args, **kwargs)
+        for node in ir.nodes:
+            if node.kind is NodeKind.PORT and node.name == "q":
+                node.attrs.pop("type_text", None)
+        return ir
+
+    shutil.copytree(fixtures_dir / "ansi_ports" / "multibit", tmp_path, dirs_exist_ok=True)
+    (tmp_path / "other.sv").write_text("module other (input logic a);\nendmodule\n")
+    monkeypatch.setattr(SystemVerilogParser, "parse", old_parse)
+    db = run_build(tmp_path).db_path
+    monkeypatch.undo()
+    assert _ap_view(tmp_path) == (None, "n_flop")  # the unsafe reading of main
+    # `set_meta` closes its handle, which an update on Windows needs.
+    SqliteStore(db).set_meta(PORT_DECLS_META, "merged")
+    _replace(tmp_path, "other.sv", "logic a", "logic b")
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason == "database predates typed continued ANSI ports"
+    updated = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _ap_view(tmp_path) == ("output reg [7:0]", "multi_bit_n_flop")
+    run_build(tmp_path)
+    assert updated == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _update_report(tmp_path).up_to_date

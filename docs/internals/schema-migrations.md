@@ -918,3 +918,28 @@ it is parsed again. As for #432 to #434, no released database can: each is v10
 or older and rebuilds once for v11 (same release). A v11 database built from
 an unreleased commit before #435 needs one `build`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### Types of continued ANSI ports need no bump, but one rebuild (#482)
+
+#482 makes pass 1 give an ANSI port without direction and type (`q` in
+`output reg [7:0] y, q`) the `type_text` of the port before it. The attr is an
+existing one, and no table, column or IR encoding changes. As for #450, a
+stale IR blob is not conservative: its port has no width, so a multi-bit
+crossing reads as synchronized. The guard is #450's meta key,
+`port_declarations`, with a new value: it now names the reading of port
+declarations that every stored unit has.
+
+| Value | Written by builds | A stored port may be wrong when |
+|---|---|---|
+| absent | before #450 | it has no `type_text`, or a SIGNAL has its name |
+| `merged` | from #450 to #482 | it has no `type_text` |
+| `inherited` | since #482 | |
+
+An `update` that finds another value than its own does a full rebuild once if
+the graph holds a port the older reading may have wrong, with or without a file
+change, and otherwise goes on and writes its own value. One query serves both
+older values, so a scalar non-ANSI `output q;`, or a SIGNAL with a port's name,
+costs a `merged` database one rebuild it did not need. A later change to how
+ports read adds a value, not a key. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put, so read-only commands still open an older database, with its old
+types.

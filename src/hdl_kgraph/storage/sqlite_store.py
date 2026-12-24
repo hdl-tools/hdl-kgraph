@@ -885,10 +885,11 @@ class SqliteStore:
             return row[0] if row else None
 
     def has_split_port_declarations(self) -> bool:
-        """Whether a database built before #450 may hold a Verilog port that a
-        parse now reads differently: one without a type (a non-ANSI port never
-        had one; neither has ``b`` of an ANSI ``input a, b``, a false alarm
-        that costs one rebuild), or one with a SIGNAL of the same name."""
+        """Whether a database built before #450 or #482 may hold a Verilog port
+        that a parse now reads differently: one without a type (before #450 no
+        non-ANSI port had one; before #482 neither had ``q`` of an ANSI
+        ``output reg [7:0] y, q``; a non-ANSI ``output q;`` never has, a false
+        alarm that costs one rebuild), or one with a SIGNAL of the same name."""
         with self._connect() as conn:
             self._check_version(conn)
             row = conn.execute(
