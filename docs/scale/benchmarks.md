@@ -3797,6 +3797,16 @@ Per task, median of 4 repetitions:
   `rtl/soc/axi4_crossbar.sv` re-parse one file, as before, and give the
   build's rows.
 
+  **A blank positional connection keeps its place (#508).** Base 89167c5
+  (with #484), same exclusions. The SoC connects nothing by position, so all
+  rows of `nodes`, `edges`, `files` and `summaries` are byte-identical to the
+  base's in all four runs (no SDC and sky130 SDC; no defines and
+  `-D SYNTHESIS`): 12 100 / 31 574 · 11 905 / 30 316 nodes / edges without the
+  SDC, 12 149 / 32 047 · 11 954 / 30 789 with it, and 1 199 / 312 · 771 / 212
+  suspects / unsynchronized without it, 463 / 288 · 295 / 196 with it. The
+  clock-domains row is unchanged, too (19 607 · 18 741 graph tokens without the
+  SDC, 30 710 · 29 607 with it).
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

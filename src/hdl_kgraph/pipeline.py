@@ -331,9 +331,12 @@ PORT_DECLS_READING = "per-branch"
 #: case (#436). Absent from databases built before.
 VHDL_NAMES_META = "vhdl_extended_names"
 
-#: ``meta`` key: positional connections and overrides are bound with those of
-#: skipped branches apart (#487). Absent from databases built before.
+#: ``meta`` key: how positional connections and overrides are bound. Absent
+#: from databases built before those of skipped branches were kept apart (#487),
+#: ``"per-branch"`` before a blank connection took its place in the list (#508):
+#: ``update`` rebuilds such a database once, if it may hold one of them.
 POSITIONAL_META = "positional_bindings"
+POSITIONAL_READING = "with-blanks"
 
 #: ``meta`` key: how the stored parse results read macros. Absent from
 #: databases built before a macro that only a skipped branch defines was open
@@ -1849,8 +1852,8 @@ def _execute(
     store.set_meta(PORT_DECLS_META, PORT_DECLS_READING)
     # And #436's extended identifiers, likewise.
     store.set_meta(VHDL_NAMES_META, "as written")
-    # And #487's positional bindings.
-    store.set_meta(POSITIONAL_META, "per-branch")
+    # And #487's and #508's positional bindings.
+    store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.
     store.set_meta(MACRO_READING_META, MACRO_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
@@ -2066,6 +2069,11 @@ def run_update(
         # ports, which hides crossings, and a stored unit does not say which
         # positional parameter overrides are of a skipped branch.
         return full_rebuild("database predates positional bindings per `ifdef branch")
+    if meta.get(POSITIONAL_META) != POSITIONAL_READING and store.has_positional_connections():
+        # Built before #508: a blank took no place, so what stood behind it is
+        # bound to the port before its own, which hides crossings, and no stored
+        # position tells. Only a re-parse mends that.
+        return full_rebuild("database predates blank positional connections")
     if (
         meta.get(MACRO_READING_META) != MACRO_READING
         and not inputs.defines

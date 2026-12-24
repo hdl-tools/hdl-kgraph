@@ -136,6 +136,9 @@ The same goes for one from before such a port continued no port of another
 header.
 So does one from before VHDL extended identifiers kept their case (#436), if
 it holds one.
+So does one from before a blank positional connection (`cap u(, clk, d);`) kept
+its place (#508), if a SystemVerilog/Verilog instance is connected by position,
+or has no connection in a file with a parse error.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

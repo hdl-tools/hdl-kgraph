@@ -109,6 +109,7 @@ import tree_sitter_systemverilog
 from tree_sitter import Language as TSLanguage
 from tree_sitter import Node as TSNode
 from tree_sitter import Parser as TSParser
+from tree_sitter import Tree as TSTree
 
 from hdl_kgraph.graph import protocols
 from hdl_kgraph.ids import decl_node_id, file_node_id
@@ -164,6 +165,17 @@ _PORT_NAME_LISTS = (
 )
 #: Identifier-shaped words of an expression's text (genvar lookup, #224).
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+
+_COMMENT_TYPES = frozenset({"one_line_comment", "block_comment"})
+
+#: The name :func:`_fill_leading_blanks` puts in a leading blank of a
+#: positional connection list, ``cap u(, clk, d)`` (#508).
+_OPEN_CONNECTION = "__hdl_kgraph_open__"
+#: A ``(`` with only white space and comments up to a ``,``. A ``.`` behind it
+#: starts a connection by name, and such a list has no blanks.
+_LEADING_BLANK_RE = re.compile(
+    rb"\((?:\s|//[^\n]*\n|/\*.*?\*/)*,(?!(?:\s|//[^\n]*\n|/\*.*?\*/)*\.)", re.DOTALL
+)
 
 #: Scopes whose nets/variables are design signals (dataflow endpoints).
 _DATAFLOW_SCOPE_KINDS = frozenset({NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM})
@@ -2017,55 +2029,116 @@ class _Walker(_WalkerBase[_Scope]):
         connections = self._child(hier, "list_of_port_connections")
         if connections is None:
             return
-        position = 0
-        for child in connections.children:
-            attrs: dict[str, object] | None = None
-            if child.type == "named_port_connection":
-                if self._child(child, ".*") is not None:
-                    attrs = {
-                        "port_name": None,
-                        "position": None,
-                        "wildcard": True,
-                        "expr_text": ".*",
-                    }
-                else:
-                    expr = self._child(child, "expression")
-                    port_name = self._identifier(child)
-                    if expr is not None:
-                        expr_text = self._text(expr)
-                    elif self._child(child, "(") is not None:
-                        expr_text = ""  # `.name()` — explicitly open
-                    else:
-                        expr_text = port_name  # `.name` shorthand: like-named signal
-                    attrs = {
-                        "port_name": port_name,
-                        "position": None,
-                        "wildcard": False,
-                        "expr_text": expr_text,
-                    }
-            elif child.type == "ordered_port_connection":
+        attrs: dict[str, object]
+        slots = self._ordered_slots(connections)
+        if slots is not None:
+            for position, (node, text, confidence) in enumerate(slots):
                 attrs = {
                     "port_name": None,
                     "position": position,
                     "wildcard": False,
-                    "expr_text": self._text(child),
+                    "expr_text": text,
                 }
-                position += 1
-            if attrs is not None:
-                if genvars and "[" in str(attrs["expr_text"]):
-                    used = sorted(genvars.intersection(_WORD_RE.findall(str(attrs["expr_text"]))))
-                    if used:
-                        attrs["genvars"] = used
-                self.ir.unresolved_refs.append(
-                    UnresolvedRef(
-                        edge_kind=EdgeKind.CONNECTS,
-                        src_id=inst.id,
-                        target_name=target,
-                        line_span=self._span(child),
-                        attrs=attrs,
-                        confidence=self._ref_confidence(child),
-                    )
-                )
+                self._connection_ref(node, inst, target, attrs, confidence, genvars)
+            return
+        for child in self._children(connections, "named_port_connection"):
+            if self._child(child, ".*") is not None:
+                attrs = {
+                    "port_name": None,
+                    "position": None,
+                    "wildcard": True,
+                    "expr_text": ".*",
+                }
+            else:
+                expr = self._child(child, "expression")
+                port_name = self._identifier(child)
+                if expr is not None:
+                    expr_text = self._text(expr)
+                elif self._child(child, "(") is not None:
+                    expr_text = ""  # `.name()` — explicitly open
+                else:
+                    expr_text = port_name  # `.name` shorthand: like-named signal
+                attrs = {
+                    "port_name": port_name,
+                    "position": None,
+                    "wildcard": False,
+                    "expr_text": expr_text,
+                }
+            self._connection_ref(child, inst, target, attrs, self._ref_confidence(child), genvars)
+
+    def _ordered_slots(self, connections: TSNode) -> list[tuple[TSNode, str, float]] | None:
+        """The connections of a positional list, ``(node, expression, site
+        confidence)`` in source order; None for a list by name.
+
+        A blank (``cap u(clk, , d)``) leaves its port open (LRM §23.3.2.1). The
+        grammar has no node for it, so it is read off the commas (#508) and gets
+        an empty expression, as ``.en()`` has. In both-branches mode the blanks
+        are those of the list without its skipped `` `ifdef `` branches, and,
+        as connections of a skipped branch, those only the whole text has.
+        """
+        if self._child(connections, "named_port_connection") is not None:
+            return None
+        slots: list[tuple[TSNode, str, float]] = []
+        # Whether a connection stands behind the last comma: of the whole text,
+        # and of the list a compile without defines reads.
+        filled = selected_filled = False
+        selected_comma = False
+        broken = False  # what fills the place is a syntax error
+        last: TSNode | None = None
+        for child in connections.children:
+            if child.type in _COMMENT_TYPES:
+                continue
+            last = child
+            confidence = self._ref_confidence(child)
+            selected = confidence >= CONFIDENCE_RESOLVED
+            if child.type == ",":
+                if selected and not selected_filled:
+                    slots.append((child, "", CONFIDENCE_RESOLVED))
+                elif not filled:
+                    slots.append((child, "", CONFIDENCE_AMBIGUOUS))
+                filled = broken = False
+                if selected:
+                    selected_filled, selected_comma = False, True
+                continue
+            ordered = child.type == "ordered_port_connection"
+            if ordered and broken:
+                slots.pop()
+            if ordered or not filled:
+                text = self._text(child)
+                slots.append((child, "" if text == _OPEN_CONNECTION else text, confidence))
+                broken = not ordered
+            filled = True
+            selected_filled = selected_filled or selected
+        if last is not None:  # a list that ends with a comma ends with a blank
+            if selected_comma and not selected_filled:
+                slots.append((last, "", CONFIDENCE_RESOLVED))
+            elif not filled:
+                slots.append((last, "", CONFIDENCE_AMBIGUOUS))
+        return slots
+
+    def _connection_ref(
+        self,
+        node: TSNode,
+        inst: Node,
+        target: str,
+        attrs: dict[str, object],
+        confidence: float,
+        genvars: frozenset[str],
+    ) -> None:
+        if genvars and "[" in str(attrs["expr_text"]):
+            used = sorted(genvars.intersection(_WORD_RE.findall(str(attrs["expr_text"]))))
+            if used:
+                attrs["genvars"] = used
+        self.ir.unresolved_refs.append(
+            UnresolvedRef(
+                edge_kind=EdgeKind.CONNECTS,
+                src_id=inst.id,
+                target_name=target,
+                line_span=self._span(node),
+                attrs=attrs,
+                confidence=confidence,
+            )
+        )
 
     # -- imports -------------------------------------------------------------------------
 
@@ -3647,7 +3720,7 @@ class SystemVerilogParser:
         # before parsing; line-count-preserving, so *line_map* stays valid.
         source = normalize_sv_source(text).encode()
         try:
-            tree = self._parser.parse(source)
+            source, tree = _fill_leading_blanks(self._parser, source)
             walker = _Walker(ir, relpath, language, source, line_map, extern_tasks, text)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
@@ -3656,6 +3729,46 @@ class SystemVerilogParser:
         except Exception as exc:  # defensive: a walker bug must not abort the build
             ir.record_parse_error(f"{relpath}: internal parser error ({exc})")
         return ir
+
+
+def _fill_leading_blanks(parser: TSParser, source: bytes) -> tuple[bytes, TSTree]:
+    """Parse *source* with :data:`_OPEN_CONNECTION` in the leading blank of each
+    positional connection list (``cap u(, clk, d)``, #508). Returns the text
+    parsed as well.
+
+    The grammar has no rule for a list that starts with a blank. How it recovers
+    depends on what follows: a one-letter name or a digit is lost as a symbol of
+    a UDP table, and a call ``f(a)`` can end the instance. With a name in the
+    blank the list parses, and the code, which is valid, counts no parse error.
+    The name is inserted within its line, so the line map holds, and holds no
+    comma, so :func:`original_column` tells it from the text.
+    """
+    tree = parser.parse(source)
+    # An insertion can uncover a list that the error before it had swallowed.
+    while tree.root_node.has_error:
+        blanks = [
+            match.end() - 1
+            for match in _LEADING_BLANK_RE.finditer(source)
+            if _opens_connections(tree.root_node, match.start())
+        ]
+        if not blanks:
+            break
+        ends = [*blanks, len(source)]
+        parts = [source[a:b] for a, b in zip([0, *blanks], ends, strict=True)]
+        source = _OPEN_CONNECTION.encode().join(parts)
+        tree = parser.parse(source)
+    return source, tree
+
+
+def _opens_connections(root: TSNode, paren: int) -> bool:
+    """Whether the ``(`` at byte *paren* opens an instance's connection list."""
+    node = root.descendant_for_byte_range(paren, paren + 1)
+    return (
+        node is not None
+        and node.type == "("
+        and node.parent is not None
+        and node.parent.type == "hierarchical_instance"
+    )
 
 
 _EXTERN_PARSER: TSParser | None = None

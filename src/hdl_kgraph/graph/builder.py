@@ -724,14 +724,16 @@ def _match_positional(
     """The port each positional connection of an instance binds to (#487), as an
     index into *declared*; None for no port. Parameters bind alike.
 
-    *connections* holds ``(conditional, expression)`` and *declared* whether a
-    port is ``conditional``, both in source order. Conditional means that a
+    *connections* holds ``(conditional, expression)``, with an empty expression
+    for a blank (#508), and *declared* whether a port is ``conditional``, both in
+    source order. Conditional means that a
     compile without defines skips the branch it stands in (both-branches mode).
 
     1. The n-th unconditional connection binds to the n-th unconditional port,
        as in that compile. With more such connections than ports, which that
        compile rejects, the first conditional ports that make up the number
-       count as unconditional.
+       count as unconditional. A blank behind the last port, as a comma too
+       many leaves it, is not one more: it binds to none.
     2. Conditional connections bind, in order, to the conditional ports that
        stand behind as many unconditional ones; to none when there is none
        left. When there are too many, those that repeat an unconditional
@@ -739,6 +741,10 @@ def _match_positional(
        `` `ifdef `` declare is one port (#408, #444).
     """
     missing = sum(not cond for cond, _ in connections) - sum(not cond for cond in declared)
+    for text in [text for cond, text in connections if not cond][::-1]:
+        if missing <= 0 or text:
+            break
+        missing -= 1
     ports: list[int] = []
     spare: defaultdict[int, list[int]] = defaultdict(list)  # unconditional before -> ports
     for index, cond in enumerate(declared):
@@ -3943,6 +3949,13 @@ class _Linker:
                 dst = self._stub_child(target, child_kind, str(name))
         elif ref.attrs.get("position") is not None:
             dst = self._positional_child(ref, target, kids)
+        if (
+            dst is None
+            and ref.edge_kind is EdgeKind.CONNECTS
+            and ref.attrs.get("position") is not None
+            and not ref.attrs.get("expr_text")
+        ):
+            return  # a blank without a port (#508): it connects nothing to nothing
         if dst is None:
             # Named binding matching no declared child of a resolved target,
             # or positional overflow: point at the target itself so the
