@@ -131,6 +131,7 @@ from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
 from hdl_kgraph.storage.sqlite_store import (
     NOT_WAL_REASON,
+    DanglingEdgeError,
     FileMeta,
     PartialGraphError,
     SchemaVersionError,
@@ -348,16 +349,25 @@ POSITIONAL_READING = "with-blanks"
 MACRO_READING_META = "macro_reading"
 MACRO_READING = "per-branch"
 
+#: ``meta`` key: how the stored parse results bind the arguments of a task or
+#: function call. Absent from databases built before those of skipped
+#: `` `ifdef `` branches were kept apart (#510): ``update`` rebuilds such a
+#: database once, if it was built without defines, holds a subroutine and tests
+#: a macro.
+SUBROUTINE_ARGS_META = "subroutine_arguments"
+SUBROUTINE_ARGS_READING = "per-branch"
+
 #: ``meta`` key: in which of the like-named modules that include a header its
 #: names are resolved: the last one compiled, by ``build`` and ``update`` (#497).
 #: Absent from databases an earlier ``update`` may have resolved in another.
 HEADER_SCOPE_META = "header_scope"
 
-#: ``meta`` key: how a reference to an undeclared net is rated: as ambiguous,
-#: by ``build`` and ``update`` (#496). Absent from databases an earlier
-#: ``update`` may have rated higher.
+#: ``meta`` key: how undeclared nets are stored: a reference to one is
+#: ambiguous (#496), and its module declares it (#495). An earlier ``update``
+#: may have rated a reference higher (no key), or left the module's edge out
+#: (no key, or ``"ambiguous"``).
 UNDECLARED_NETS_META = "undeclared_nets"
-UNDECLARED_NETS = "ambiguous"
+UNDECLARED_NETS = "ambiguous, declared"
 
 #: ``meta`` key: how the stored clock summary judges a crossing, one of
 #: :data:`CDC_READINGS`, oldest first. Absent from databases built before the
@@ -366,11 +376,13 @@ UNDECLARED_NETS = "ambiguous"
 #: the pin's net (#515); before ``every-launcher`` one from a register waived a
 #: crossing that others launch, too (#517); before ``merged-instances`` one on
 #: a net waived the crossings of other instances that share a module (#516); before
-#: ``module-paths`` an SDC path that fits instances of two modules named both
-#: (#521); before ``fed-through-pins`` a ``-to`` / ``-from`` pin that a path only
-#: passes had no note (#518).
-#: The graph is right as it is, so ``update`` recomputes the summaries of a database
-#: with an older reading once, if it holds what the later ones read otherwise
+#: ``module-paths`` an SDC path that fits instances of two modules named both (#521);
+#: before ``elements`` no stored process said which one element of a net it reads
+#: (#548); before ``fed-through-pins`` a ``-to`` / ``-from`` pin that a path only
+#: passes had no note (#518). ``update`` rebuilds a database from before ``elements``
+#: once, if a process reads a net of several bits. For the others the graph is right
+#: as it is, so it recomputes the summaries once, if the database holds what they
+#: read otherwise
 #: (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
 CDC_READINGS = (
@@ -379,16 +391,22 @@ CDC_READINGS = (
     "every-launcher",
     "merged-instances",
     "module-paths",
+    "elements",
     "fed-through-pins",
 )
 CDC_READING = CDC_READINGS[-1]
 
 
+def _later_readings(reading: str | None) -> tuple[str, ...]:
+    """The :data:`CDC_READINGS` that came after *reading*."""
+    return CDC_READINGS[CDC_READINGS.index(reading) + 1 if reading in CDC_READINGS else 0 :]
+
+
 def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
     """What the stored clock summary, computed with *reading*
-    (:data:`CDC_READING_META`), may have judged wrongly, or ``""``."""
-    since = CDC_READINGS.index(reading) + 1 if reading in CDC_READINGS else 0
-    later = CDC_READINGS[since:]
+    (:data:`CDC_READING_META`), may have judged wrongly from a graph that is
+    right, or ``""``."""
+    later = _later_readings(reading)
     if "unpacked-dims" in later and any(
         many_elements(dims) and not multi_bit(type_text)
         for type_text, dims in store.load_unpacked_net_types()
@@ -1920,6 +1938,8 @@ def _execute(
     store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.
     store.set_meta(MACRO_READING_META, MACRO_READING)
+    # And #510's task and function arguments.
+    store.set_meta(SUBROUTINE_ARGS_META, SUBROUTINE_ARGS_READING)
     # And #497's modules of a shared header.
     store.set_meta(HEADER_SCOPE_META, "last")
     # And #496's undeclared nets.
@@ -2160,6 +2180,23 @@ def run_update(
         # skipped branch defines, and its events do not tell that macro from
         # one every compile has (#493). Only a re-parse mends that.
         return full_rebuild("database predates macros defined per `ifdef branch")
+    if (
+        meta.get(SUBROUTINE_ARGS_META) != SUBROUTINE_ARGS_READING
+        and not inputs.defines
+        and store.has_conditional_subroutines()
+    ):
+        # Built before #510: a call may drive what its task only reads, or
+        # nothing, which hides crossings. No node stands for an argument, so any
+        # subroutine beside any test counts. Only a re-parse mends that.
+        return full_rebuild("database predates task arguments bound per `ifdef branch")
+
+    if "elements" in _later_readings(meta.get(CDC_READING_META)) and any(
+        multi_bit(type_text) or many_elements(dims) for type_text, dims in store.load_read_types()
+    ):
+        # Built before #548: no unit says that a process reads one element only,
+        # so its crossing counts as wide. Before #509 one of an array of single
+        # bits counted as one bit, which hid it. Only a re-parse mends both.
+        return full_rebuild("database predates the elements a process reads")
 
     if progress is not None:
         progress("scanning for changed files")
@@ -2194,6 +2231,8 @@ def run_update(
     if meta.get(UNDECLARED_NETS_META) != UNDECLARED_NETS:
         for path in store.load_units_overrating_undeclared_nets():
             unknown.setdefault(path, "confidence of an undeclared net too high")
+        for path in store.load_units_with_undeclared_orphans():
+            unknown.setdefault(path, "module of an undeclared net not recorded")
     if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
@@ -2333,7 +2372,7 @@ def run_update(
             dirty.update(grown)
         except _HeaderUnitsChanged as exc:
             dirty.update(exc.files)
-        except PartialGraphError as exc:
+        except (PartialGraphError, DanglingEdgeError) as exc:
             return full_rebuild(str(exc))
 
 

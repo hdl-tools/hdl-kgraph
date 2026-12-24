@@ -526,6 +526,11 @@ for every file. `update` keeps `build`'s result: it reads the stored
 the text (or the ambiguity) of a package task that a clean file's process
 looked up, it re-parses that file too, with its include dependents.
 
+A task with an argument of a skipped `` `ifdef `` branch has one line in front
+of that text since #510: `// hdl-kgraph arguments: ` and a JSON list with the
+name, direction, `conditional` flag and branches of each argument, which the text
+alone does not tell. An older reader takes the line for a comment.
+
 ### SDC object names need no bump (#298)
 
 #298 adds one optional attr in pass 1: `clock_objects` on a
@@ -1066,6 +1071,22 @@ The compile order itself is not stored. Readers of a linked database that need
 the module of such a node (the SDC pins of black-box cells) go by the units'
 paths, which is the compile order unless a filelist gives another.
 
+### Subroutine arguments per branch need no bump, but one rebuild (#510)
+
+#510 makes pass 1 bind the arguments of a task or function call, and give an
+argument without a direction one, as a compile without defines does. The edges
+and the `assigns`, `cond_reads` and `blocking` attrs of the calling process
+change; no attr, table, column or IR encoding does, apart from the line in
+`inline_source` ([#284](#package-tasks-of-another-file-need-no-bump-284)). A
+stale IR blob can lack the driver of a register, which hides its crossings. So
+every build and update writes a new meta key, `subroutine_arguments`
+(`"per-branch"`). An `update`, with or without a file change, of a database
+without it does a full rebuild once if it was built without defines, holds a
+SystemVerilog/Verilog `TASK` or `FUNCTION`, and some unit tests a macro or sets
+one. No stored attr tells whether the test is in an argument list, so a
+subroutine beside any test is a false alarm that costs one rebuild.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### The confidence of undeclared nets needs no bump (#496)
 
 A reference to a net that no declaration names goes to a stub, at 0.6 at most.
@@ -1075,6 +1096,12 @@ store 0.8 or 1.0. Builds and updates write a new meta key, `undeclared_nets`
 another value or none parses the units again that hold a dataflow, clock or
 reset edge above 0.6 to an unresolved SIGNAL, but for a clock edge raised by an
 SDC `create_clock`. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+An `update` before #495 could also store such a net without the DECLARES edge
+from its module. The value is now `"ambiguous, declared"`, and an `update` that
+finds another one parses the units that refer to a net without that edge too. An
+edge to a node that is not stored needs no guard: that update failed, so
+`update_pending` makes the next one rebuild.
 
 ### Blank positional connections need no bump, but one rebuild (#508)
 
@@ -1138,10 +1165,13 @@ guard is #509's meta key, `cdc_reading`, with a new value:
 | absent | before #509 | as given for #509, or as below |
 | `unpacked-dims` | from #509 to #515 | some `set_false_path` object names a port by `get_pins` |
 | `through-pins` | from #515 to #517 | as given for #517 |
+| `every-launcher` | from #517 to #516 | as given for #516 |
+| `merged-instances` | from #516 to #548 | as given for #548 |
+| `elements` | since #548 | |
 
 An `update` that finds an older value computes the summaries again from the
 stored rows, once, if the graph holds what the later readings judge otherwise;
-nothing is parsed or linked.
+nothing is parsed or linked, unless #548 asks for a rebuild.
 
 ### A crossing with several launchers needs no bump, but new summaries (#517)
 
@@ -1170,6 +1200,36 @@ computed; the CONSTRAINS edges are as before. `cdc_reading` gets the value
 `module-paths`; an `update` of a database with an older one computes the
 summaries again, once, under the condition of #517 or if a clock object or
 `-source` has a path. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### One element of a net needs no bump, but one rebuild (#548)
+
+#548 judges a crossing by one bit when only one constant element of the net
+crosses. For that pass 1 records new optional attrs:
+
+- PROCESS `elements`: `{"q": ["1"]}`, the index texts of the one element the
+  process reads of a net, if that is all it reads of it.
+- TYPEDEF `type_text` and `unpacked_dims`: what the name stands for.
+- PORT `other_type`: a skipped `` `ifdef `` branch declares the port with another
+  type.
+- design units: `defparam` and `type_parameters`, which make a parameter's value
+  or a type's name uncertain; `member_names`, the ends of the hierarchical
+  references in the unit's text (`["u.q"]` for `top.u[0].q[2]`); `unseen_reads`,
+  `{by: [nets]}`, the unit's nets read in a construct without edges, where `by`
+  is `""` or the function, named block or modport port that a reference has to
+  name; `block_names`, the labels of its blocks. What a file holds outside its
+  units puts its `member_names` on the file's first declaration, as does a VHDL
+  file with external names.
+
+It also records the unpacked dimensions `[]`, `[$]` and `[string]` of ports and
+signals, which had been left out, so a queue counted as one element.
+
+Without these attrs a crossing counts as wide, the safe side, but `update` would
+then not give what `build` gives, and a queue would keep passing as one bit. The
+guard is `cdc_reading` once more, with the new value `elements` (see the table
+above). An `update` that finds an older value, or none, does a full rebuild once
+if a SystemVerilog/Verilog process reads a port or signal of more than one bit,
+with or without a file change. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put,
+and read-only commands show an older database's summary as stored.
 
 ### The note for a pin that a path only passes needs no bump (#518)
 
