@@ -122,6 +122,16 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`detect-changes --closure` lists every file that `update` parses again (#536).**
+  It followed the stored includes and macro uses of a changed file only. A file that
+  tests a macro which is no longer defined, one that includes a header which was
+  missing and exists now, or one that calls a changed package task was not listed. It
+  now runs the steps of `update` up to the link, without a write, and gives the same
+  reasons. When the next `update` would rebuild everything, a note on stderr (`rebuild`
+  in `--json`) says why. With `--git`, `--svn`, `--p4` or `--vcs` it lists the stored
+  dependents, now also of an added file, and notes that the list may be incomplete.
+  Exit codes, and the output without `--closure`, are unchanged.
+
 - **A database in WAL mode on a file system without WAL gives a clear message, and
   `update` rebuilds it (#525).** Copied to, or mounted from, some network file
   systems, a database that `build` wrote elsewhere cannot be read by SQLite.

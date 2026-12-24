@@ -439,7 +439,7 @@ hdl-kgraph detect-changes --git    # ...or vs git HEAD (any ref works)
 hdl-kgraph detect-changes --svn    # ...or vs the svn base (any revision works)
 hdl-kgraph detect-changes --p4     # ...or the Perforce workspace's local changes
 hdl-kgraph detect-changes --vcs    # ...or auto-detect which VCS the tree uses
-hdl-kgraph detect-changes --closure  # include files dirtied via include/macro deps
+hdl-kgraph detect-changes --closure  # ...and the unchanged files `update` parses again
 ```
 
 `--git`, `--svn`, and `--p4` each take an optional ref/revision
@@ -457,6 +457,35 @@ set as structured data. After an upgrade of the tool a
 Without a VCS option the list has every included file, too, whatever its suffix
 and also if no filelist names it (#543). The VCS options list files with an HDL,
 script or filelist suffix only.
+
+### `--closure` (#536)
+
+`--closure` adds a `~` line for each unchanged file that the next `update` parses
+again, with the reason `update` prints:
+
+```text
+M a.sv
+A new.svh
+~ b.sv (`G no longer defined)
+~ d.sv (include 'new.svh' now resolvable)
+```
+
+It runs the steps of the `update` up to the link and writes nothing, so it finds
+also what only the changed text tells: a macro that is no longer defined, a
+package task with another body, a second module of one name that includes the
+same header. It therefore preprocesses the design and parses the changed files.
+A header in between that is no source file is listed as well.
+
+If the next `update` would rebuild the database, a note on stderr gives the reason
+(`build options changed (...)`, `the previous update did not finish`), and `--json`
+has it as `rebuild`. The `~` lines are then the stored dependents of the changed
+files, though a rebuild parses every file. The exit code still says only whether a
+file changed: 0 with that note alone. A failure inside these steps is an error (2).
+
+With a VCS option the changes are not those since the last build, so the list has
+the stored dependents only: who includes a changed file, uses a macro it defines,
+or includes a file that was added. A file that only tests a macro (`` `ifdef G ``)
+may be missing from it, and a note on stderr says so.
 
 ## `impact`
 
