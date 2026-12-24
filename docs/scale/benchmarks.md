@@ -3829,6 +3829,14 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **A false path on a pin waives only the paths that pass the pin (#515).** Base
+  ce22bf2 (with #509), same exclusions. The SoC's SDC has no `-through` and no
+  pin object, so all four `clock_domains` payloads (no SDC and sky130 SDC; no
+  defines and `-D SYNTHESIS`) are byte-identical to the base's: 1 199 / 324 ·
+  771 / 216 suspects / unsynchronized without the SDC, 475 / 300 · 299 / 200
+  with it, `cdc_suppressed_count` 724 · 472, and `rdc_count` 15 (34 suppressed)
+  in both.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

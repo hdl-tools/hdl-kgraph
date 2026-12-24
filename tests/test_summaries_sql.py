@@ -710,6 +710,20 @@ _FIXTURE_SETS = [
     ["sdc_hier_pins/selects.sv", "sdc_hier_pins/pathpins.sdc"],
     ["sdc_hier_pins/selects_out.sv", "sdc_hier_pins/pathpins_joint.sdc"],
     ["sdc_hier_pins/selects_twin.sv", "sdc_hier_pins/pathpins.sdc"],
+    # #515: a pin names the paths that pass it, not every one on its net: into
+    # one copy, out of a module, by one of two pins, straight through, and into
+    # a reset (CDC and RDC).
+    ["sdc_pin_through/base.sv", "sdc_pin_through/through.sdc"],
+    ["sdc_pin_through/base.sv", "sdc_pin_through/joint.sdc"],
+    ["sdc_pin_through/direct.sv", "sdc_pin_through/through.sdc"],
+    ["sdc_pin_through/direct.sv", "sdc_pin_through/to.sdc"],
+    ["sdc_pin_through/direct.sv", "sdc_pin_through/from.sdc"],
+    ["sdc_pin_through/direct.sv", "sdc_pin_through/halves.sdc"],
+    ["sdc_pin_through/output.sv", "sdc_pin_through/out_through.sdc"],
+    ["sdc_pin_through/output.sv", "sdc_pin_through/out_from.sdc"],
+    ["sdc_pin_through/twins.sv", "sdc_pin_through/through.sdc"],
+    ["sdc_pin_through/wire.sv", "sdc_pin_through/out_through.sdc"],
+    ["sdc_pin_through/reset.sv", "sdc_pin_through/reset.sdc"],
     # #422: one-line conditionals: three alternatives of an instance on the
     # module header line (both-branches mode), with and without a false path.
     ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],

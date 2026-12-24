@@ -346,12 +346,33 @@ POSITIONAL_READING = "with-blanks"
 MACRO_READING_META = "macro_reading"
 MACRO_READING = "per-branch"
 
-#: ``meta`` key: how the stored clock summary judges a crossing. Absent from
-#: databases built before the unpacked dimensions of a net counted for its width
-#: (#509). The graph is right as it is, so ``update`` recomputes the summaries of
-#: such a database once, if it holds an array that was read as one bit.
+#: ``meta`` key: how the stored clock summary judges a crossing, one of
+#: :data:`CDC_READINGS`, oldest first. Absent from databases built before the
+#: unpacked dimensions of a net counted for its width (#509); before
+#: ``through-pins`` a false path on a pin of an instance waived every crossing on
+#: the pin's net (#515). The graph is right as it is, so ``update`` recomputes the
+#: summaries of a database with an older reading once, if it holds what the later
+#: ones read otherwise (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
-CDC_READING = "unpacked-dims"
+CDC_READINGS = ("unpacked-dims", "through-pins")
+CDC_READING = CDC_READINGS[-1]
+
+
+def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
+    """What the stored clock summary, computed with *reading*
+    (:data:`CDC_READING_META`), may have judged wrongly, or ``""``."""
+    since = CDC_READINGS.index(reading) + 1 if reading in CDC_READINGS else 0
+    later = CDC_READINGS[since:]
+    if "unpacked-dims" in later and any(
+        many_elements(dims) and not multi_bit(type_text)
+        for type_text, dims in store.load_unpacked_net_types()
+    ):
+        # An array of single bits counted as one bit, so an unsafe crossing
+        # reads as synchronized (#509).
+        return "the width of unpacked arrays"
+    if "through-pins" in later and store.has_false_path_pins():
+        return "false paths that keep to the pin they name"
+    return ""
 
 
 def _include_order(
@@ -1864,7 +1885,8 @@ def _execute(
     store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.
     store.set_meta(MACRO_READING_META, MACRO_READING)
-    # And #509's widths: the summaries are of this run, or of one like it (#454).
+    # And how crossings are judged (#509, #515): the summaries are of this run, or
+    # of one like it (#454).
     store.set_meta(CDC_READING_META, CDC_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
@@ -2112,12 +2134,7 @@ def run_update(
         or meta.get("cdc_async_groups", json.dumps(DEFAULT_ASYNC_GROUPS))
         != async_groups_meta(options)
     )
-    # Computed before #509: an array of single bits counted as one bit, so an
-    # unsafe crossing reads as synchronized.
-    outdated = meta.get(CDC_READING_META) != CDC_READING and any(
-        many_elements(dims) and not multi_bit(type_text)
-        for type_text, dims in store.load_unpacked_net_types()
-    )
+    outdated = _outdated_reading(store, meta.get(CDC_READING_META))
     # Units stored without the macro state they read (#483): whether they are
     # current is unknown, so they are parsed again, with or without a change.
     unknown = {path: "macro state not recorded" for path in store.load_units_without_macro_deps()}
@@ -2133,7 +2150,7 @@ def run_update(
             progress(
                 "recomputing summaries ([cdc] static, same_clock or async_groups changed)"
                 if cdc_changed
-                else "recomputing summaries (database predates the width of unpacked arrays)"
+                else f"recomputing summaries (database predates {outdated})"
             )
         # Every stored unit is reused as is.
         units = store.unit_count()

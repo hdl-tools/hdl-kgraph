@@ -122,6 +122,25 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A false path on a pin of an instance waives only the paths that pass that
+  pin (#515); hidden crossings are listed.** `-through [get_pins u/d]` was read
+  as the net on the pin, so it also waived the crossing into another copy `v`
+  on that net and the one through logic of the parent, with no warning; so did
+  `-to` / `-from` such a pin when the crossing is on the pin's own net. Now an
+  input pin names the paths that go on into `u`, an output pin those that come
+  out of it (not a capture inside `u` beside the pin), alone and with other
+  options, in CDC and RDC alike; a path straight through `u` passes both. A
+  crossing only some of whose paths pass the pin, or that the graph cannot
+  place (a module analysed once for an instance in `u` and one outside), stays
+  listed with the `sdc_undecided_false_path` note. A `-to` output or `-from`
+  input pin is read the same way on its net and is still noted, with new words:
+  "it is read as a point on the path, waiving only the crossings on its net
+  that pass it". To waive every load of a net, name the net: `get_nets a_q` and
+  `get_nets u/d` read as before, as do black-box and register pins. An `update`
+  of an older database with such an object computes the summaries again, once,
+  also with no file changed (new value of the meta key `cdc_reading`). No
+  schema or IR version change.
+
 - **An unpacked array counts as multi-bit (#509); unsafe crossings no longer
   pass as synchronized.** The multi-bit check read the packed range only, so
   `reg q [7:0]` or `logic q [8]` through a two-flop synchronizer was reported

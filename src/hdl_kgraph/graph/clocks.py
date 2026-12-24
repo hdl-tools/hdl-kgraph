@@ -3240,14 +3240,15 @@ def cell_object_path(pattern: str, obj: CellObject, name_of: Callable[[str], str
 
 
 class PinPath(NamedTuple):
-    """One pin of a hierarchical instance (:func:`hier_pin`) a ``-to`` or
-    ``-from`` object names, as a point the crossings' paths pass
-    (:func:`_pin_state`, #429): the alias-*root* of its net, the processes
+    """One pin of a hierarchical instance (:func:`hier_pin`) a false path
+    object names, as a point the crossings' paths pass (:func:`_pin_state`,
+    #429; :func:`_through_pins_state`, #515): the alias-*root* of its net, the processes
     and select links surely (*under*) and only maybe (*maybe*) inside the
     instance (:meth:`SdcObjects.processes`), the ``(port, alias-root)`` of the
     instance's *other* ports (where a path may leave or enter it too), whether
     it stands for a *single* instance (not every element of an array analysed
-    once), and the *port* itself (its per-instance copy)."""
+    once), the *port* itself (its per-instance copy), and its *direction*
+    (``"input"``, ``"output"``, or ``"inout"`` for any other)."""
 
     root: str
     under: frozenset[str]
@@ -3255,6 +3256,7 @@ class PinPath(NamedTuple):
     others: frozenset[tuple[str, str]]
     single: bool
     port: str
+    direction: str = "input"
 
 
 def _ends_with(chain: InstancePath, steps: tuple[str, ...]) -> bool:
@@ -3582,12 +3584,17 @@ class SdcObjects(_SdcChains):
         return self._held[key]
 
     def pin_paths(
-        self, target: str, query: str, pattern: str, via: tuple[str, ...] = ()
+        self,
+        target: str,
+        query: str,
+        pattern: str,
+        via: tuple[str, ...] = (),
+        direction: str = "input",
     ) -> list[PinPath]:
         """The pins of hierarchical instances (:func:`hier_pin`) the object
         ``query pattern`` names, one :class:`PinPath` per copy of the port
-        *target* that :meth:`roots` reads it as (#429). Shared by both
-        builders."""
+        *target* (of *direction*) that :meth:`roots` reads it as (#429).
+        Shared by both builders."""
         h, tops = self._lookup()
         ctx = self._view.contexts
         find = self._view.find
@@ -3623,6 +3630,7 @@ class SdcObjects(_SdcChains):
                     ),
                     self._single(starts),
                     copy,
+                    direction,
                 )
             )
         return out
@@ -4795,20 +4803,20 @@ _PIN_DIRECTIONS: Mapping[str, str] = {
 
 #: The pin direction of a hierarchical instance that is noted in each role
 #: (:func:`hier_pin`, #391): a ``-to`` output pin, whose net the flop behind
-#: it drives, and a ``-from`` input pin, whose net that flop reads. Read as
-#: its net, neither waives that flop's crossings. A ``-to`` input pin
-#: (``u_sync/d``) or ``-from`` output pin is read as its net too, but that
-#: net is the crossing's own when the flop behind it captures or launches
-#: it, and with logic between the two the pin follows the path
-#: (:data:`PATH_PIN_DIRECTIONS`, #429), so the line does what it says and is
-#: not noted.
+#: it drives, and a ``-from`` input pin, whose net that flop reads. Read as a
+#: point the paths pass, neither waives that flop's crossings. A ``-to`` input
+#: pin (``u_sync/d``) or ``-from`` output pin is read so too, but the crossing
+#: into or out of the flop behind it passes it, also with logic between the
+#: two (:data:`PATH_PIN_DIRECTIONS`, #429), so the line does what it says and
+#: is not noted.
 NOTED_PIN_DIRECTIONS: Mapping[str, str] = {"to": "output", "from": "input"}
 
 #: The pin direction of a hierarchical instance that, in each role, also
 #: waives the crossings whose paths pass the pin with logic between it and
 #: the flop behind it (:func:`_pin_state`, #429): a ``-to`` input pin, a
 #: ``-from`` output pin. The others (:data:`NOTED_PIN_DIRECTIONS`, an inout)
-#: waive only the crossings on their net.
+#: waive only the crossings that pass them on their own net. A ``-through``
+#: pin of any direction waives both (#515).
 PATH_PIN_DIRECTIONS: Mapping[str, str] = {"to": "input", "from": "output"}
 
 
@@ -4816,18 +4824,21 @@ def hier_pin(role: str, query: str, pattern: str, kind: NodeKind, direction: obj
     """``"input"`` / ``"output"`` when the ``set_false_path`` *role* object
     *pattern* of *query* matches, as a node of *kind* with *direction*, a
     port of a hierarchical instance (``get_pins u/q``: a pin on the
-    instance's boundary, not a cell's), in a ``-from`` or ``-to`` option;
-    ``"inout"`` for such a pin of any other direction; else ``""`` (#391).
+    instance's boundary, not a cell's); ``"inout"`` for such a pin of any
+    other direction; else ``""`` (#391).
 
-    Such a pin is no path startpoint or endpoint: the path ``a_q_reg/Q ->
-    q_reg/D`` ends at the flop, before it reaches ``u/q``. It is read as its
-    net, a through point, alone and with other options alike
-    (:attr:`JointFalsePath.pins`), never as the flop behind it; a ``-to``
-    input pin and a ``-from`` output pin also match the crossings whose
-    paths pass them (:data:`PATH_PIN_DIRECTIONS`, #429); a ``-to`` output
-    pin and a ``-from`` input pin are noted (:data:`NOTED_PIN_DIRECTIONS`,
+    It names the paths that pass that pin, not every one on its net (#515,
+    :func:`_through_pins_state`): not those into another instance on the same
+    net, nor one inside the instance beside an output pin. No path starts or
+    ends at such a pin (the path ``a_q_reg/Q -> q_reg/D`` ends at the flop,
+    before it reaches ``u/q``), so in a ``-from`` or ``-to`` option it is a
+    point the paths pass too, alone and with other options alike, never the
+    flop behind it. There it covers the crossings on its own net; a ``-to``
+    input pin and a ``-from`` output pin also those past it
+    (:data:`PATH_PIN_DIRECTIONS`, #429); a ``-to`` output pin and a ``-from``
+    input pin are noted (:data:`NOTED_PIN_DIRECTIONS`,
     :func:`pin_direction_notes`). Shared by both builders."""
-    if role not in ("from", "to") or query != "pins" or kind is not NodeKind.PORT:
+    if role not in FALSE_PATH_ROLES or query != "pins" or kind is not NodeKind.PORT:
         return ""
     if len(split_sdc_path(pattern)) < 2:
         return ""
@@ -4943,7 +4954,12 @@ class CrossingEnds:
     ``-through`` instance is matched against the processes under it
     (:func:`_through_instance_state`). *through_reads* (#429) are the
     ``(process, read, net as read)`` of those steps, the last no alias-root:
-    which of two ports on one net a process reads (:func:`_pin_steps`)."""
+    which of two ports on one net a process reads (:func:`_pin_steps`).
+    *through_drives* (#515) are the ``(process, driven, net as driven)`` of
+    those steps and of the launching register's nets, and of the crossing net
+    alone when the walk was cut; *capture_reads* the ``(process, net as
+    read)`` of the capturing registers on the crossing net: where a path
+    enters or leaves an instance (:func:`_through_pins_state`)."""
 
     net: str
     launch_root: str
@@ -4959,6 +4975,8 @@ class CrossingEnds:
     capturers: frozenset[str] = frozenset()
     through_hops: frozenset[tuple[str, str, str]] = frozenset()
     through_reads: frozenset[tuple[str, str, str]] = frozenset()
+    through_drives: frozenset[tuple[str, str, str]] = frozenset()
+    capture_reads: frozenset[tuple[str, str]] = frozenset()
 
 
 #: Cap on the read edges :func:`comb_paths` examines per crossing (#327):
@@ -5068,6 +5086,17 @@ def crossing_ends(
     captured = frozenset(r for p in capturers for r, _c, _s in index.drives.get(p, ()))
     launch_nets = frozenset({net}) if net in launched or not launched else launched
     procs = frozenset(capturers)
+    launch_drives = {
+        (launcher, r, name)
+        for r, _c, name in index.drives.get(launcher, ())
+        if through and r in launch_nets
+    }
+    capture_reads = frozenset(
+        (p, name)
+        for p in (sorted(procs) if through else ())
+        for r, _c, name in index.reads.get(p, ())
+        if r == net
+    )
     if not through or net in launch_nets:
         return CrossingEnds(
             net,
@@ -5078,10 +5107,17 @@ def crossing_ends(
             reset,
             launcher=launcher,
             capturers=procs,
+            through_drives=frozenset(launch_drives),
+            capture_reads=capture_reads,
         )
     cone, nets, edges, known, cut = comb_paths(index, net, launch_nets)
     reach = nets if known else cone
     hops = frozenset() if cut else comb_hops(index, net, reach)
+    feeds = (
+        {(proc, net) for proc in index.drivers.get(net, ())}
+        if cut
+        else {(proc, dst) for _s, proc, dst in hops}
+    )
     return CrossingEnds(
         net,
         launch_root,
@@ -5102,6 +5138,14 @@ def crossing_ends(
             for src, _c, name in index.reads.get(proc, ())
             if src in reach
         ),
+        frozenset(launch_drives)
+        | {
+            (proc, dst, name)
+            for proc, dst in feeds
+            for r, _c, name in index.drives.get(proc, ())
+            if r == dst
+        },
+        capture_reads,
     )
 
 
@@ -5366,6 +5410,124 @@ def _pin_state(role: str, pins: Iterable[PinPath], ends: CrossingEnds) -> int:
     return MATCH if sure and ends.through_known and not _avoids(ends, sure) else UNDECIDED
 
 
+#: Whether a process uses a pin's net by the pin itself (or another one the
+#: option names), by another port of the instance on that net, or by some
+#: other name or several (:func:`_port_use`).
+_OWN, _OTHER, _UNKNOWN = "own", "other", "unknown"
+
+
+def _port_use(names: set[str], pin: PinPath, twins: set[str]) -> str:
+    """How a process that uses the net of *pin* by *names* names it; *twins*
+    are the instance's other ports on the net that the option does not name."""
+    if names and not names & twins and names <= {pin.port, *(p for p, _r in pin.others)}:
+        return _OWN
+    return _OTHER if names and names <= twins else _UNKNOWN
+
+
+def _pin_passed(pin: PinPath, feed: tuple[int, str], take: tuple[int, str], shared: bool) -> int:
+    """Whether a path passes *pin* between the process that drives its net
+    (*feed*) and the one that reads it (*take*), each ``(whether it is in
+    the pin's instance, how it names the net)`` (#515): into the instance for
+    an input pin, out of it for an output pin, either for another one.
+    *shared* when the option leaves out another port of the instance on the
+    net: a process that does not name the port may go by that one."""
+    (feed_in, feed_use), (take_in, take_use) = feed, take
+    into = out = NO_MATCH
+    if pin.direction != "output" and take_in != NO_MATCH and take_use != _OTHER:
+        if pin.direction == "input" and take_use == _OWN:
+            into = take_in  # nothing inside drives an input port's net
+        elif feed_in == NO_MATCH:
+            into = UNDECIDED if shared and take_use != _OWN else take_in
+        elif pin.direction == "input" or feed_in == UNDECIDED or shared:
+            into = UNDECIDED
+    if pin.direction != "input" and feed_in != NO_MATCH and feed_use != _OTHER:
+        if take_in == NO_MATCH:
+            out = UNDECIDED if shared and feed_use != _OWN else feed_in
+        elif UNDECIDED in (feed_in, take_in):
+            out = UNDECIDED
+        elif shared and take_use != _OWN:
+            # Out by the pin and back in by the other port.
+            out = MATCH if (feed_use, take_use) == (_OWN, _OTHER) else UNDECIDED
+    return max(into, out)
+
+
+def _through_pins_state(
+    pins: Iterable[PinPath], ends: CrossingEnds, roots: frozenset[str] = frozenset()
+) -> int:
+    """How the hierarchical *pins* of one option, with its nets *roots*, meet
+    a crossing's *ends*, as points its paths pass (#515): :data:`MATCH` when
+    every path from the launching to the capturing registers passes one of
+    them (:func:`_pin_passed`) or a net of *roots*, :data:`UNDECIDED` when
+    only some do, or when it cannot be told (a walk past its bound, a module
+    analysed once for an instance in the pin's and one outside), else
+    :data:`NO_MATCH`. Each path is read as steps, a process that reads one
+    net and drives the next, and the capture as the last one."""
+    pins = list(pins)
+    named = {pin.port for pin in pins}
+    captures = {(ends.net, proc, "") for proc in ends.capturers}
+    names: dict[tuple[str, str], set[str]] = defaultdict(set)  # (process, net) -> as read
+    for proc, src, name in ends.through_reads:
+        names[proc, src].add(name)
+    for proc, name in ends.capture_reads:
+        names[proc, ends.net].add(name)
+    feeds: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    for proc, dst, name in ends.through_drives:
+        feeds[dst][proc].add(name)
+    by_root: dict[str, list[PinPath]] = defaultdict(list)
+    for pin in pins:
+        by_root[pin.root].append(pin)
+
+    def side(proc: str, pin: PinPath) -> int:
+        return MATCH if proc in pin.under else UNDECIDED if proc in pin.maybe else NO_MATCH
+
+    sure: set[tuple[str, str, str]] = set()
+    some = ends.through_cut and any(root != ends.net for root in by_root)
+    for step in [*sorted(captures), *sorted(ends.through_hops)]:
+        net, reader, _dst = step
+        if net not in by_root:
+            continue
+        states = set()
+        for driver, driven in sorted(feeds[net].items()) or [("", set())]:
+            best = NO_MATCH
+            for pin in by_root[net]:
+                twins = {port for port, root in pin.others if root == net} - named
+                feed = (
+                    (side(driver, pin), _port_use(driven, pin, twins))
+                    if driver
+                    else (UNDECIDED, _UNKNOWN)  # what drives the net is not known
+                )
+                take = (side(reader, pin), _port_use(names[reader, net], pin, twins))
+                best = max(best, _pin_passed(pin, feed, take, bool(twins)))
+            states.add(best)
+        if states == {MATCH}:
+            sure.add(step)
+        elif states != {NO_MATCH}:
+            some = True
+    if not sure:
+        return UNDECIDED if some else NO_MATCH
+    if captures <= sure:
+        return MATCH
+    if ends.net in ends.launch_nets or not ends.through_known:
+        return UNDECIDED
+    sure |= {hop for hop in ends.through_hops if hop[0] in roots or hop[2] in roots}
+    return UNDECIDED if _avoids(ends, sure) else MATCH
+
+
+def _pins_meet(
+    role: str, pins: list[PinPath], ends: CrossingEnds, roots: frozenset[str] = frozenset()
+) -> int:
+    """How the hierarchical *pins* of one option in *role*, with its nets
+    *roots*, meet a crossing's *ends*: a ``-through`` one as a point its paths
+    pass (:func:`_through_pins_state`, #515), a ``-to`` or ``-from`` one so on
+    the pin's own net only, and past logic with the option's end of the
+    crossing behind the pin (:func:`_pin_state`, #429)."""
+    if role == "through":
+        return _through_pins_state(pins, ends, roots)
+    own = [pin for pin in pins if pin.root == ends.net]
+    past = [pin for pin in pins if pin.direction == PATH_PIN_DIRECTIONS[role]]
+    return max(_through_pins_state(own, ends), _pin_state(role, past, ends))
+
+
 @dataclass(frozen=True)
 class JointFalsePath:
     """A ``set_false_path`` whose objects span several options and include a
@@ -5396,20 +5558,20 @@ class JointFalsePath:
     #: stands for every element's flop, so a crossing they alone match is
     #: undecided, as for an element instance object (#343).
     elements: frozenset[str] = frozenset()
-    #: The ``-from`` / ``-to`` pins of a hierarchical instance (``get_pins
-    #: u/q``, :func:`hier_pin`, #391): no path startpoint or endpoint, so
-    #: each is read as its net, matching only a crossing on that net, as it
-    #: is alone, never the flop that drives it or that it feeds; those of
-    #: :attr:`pin_paths` match past it too.
+    #: The ``-from`` / ``-to`` objects matching a pin of a hierarchical
+    #: instance (``get_pins u/q``, :func:`hier_pin`, #391): no path startpoint
+    #: or endpoint. What else such a pattern matches (``get_pins u/*``) is read
+    #: as its net, matching only a crossing on that net, as it is alone.
     pins: frozenset[str] = frozenset()
-    #: ``(role, pattern, pin)`` of each ``-to`` input and ``-from`` output
-    #: pin of a hierarchical instance (:data:`PATH_PIN_DIRECTIONS`, #429):
-    #: it also matches the crossings whose paths pass it (:func:`_pin_state`).
+    #: ``(role, pattern, pin)`` of each pin of a hierarchical instance
+    #: (:func:`hier_pin`): it matches the crossings whose paths pass it
+    #: (:func:`_through_pins_state`, #515); a ``-from`` / ``-to`` one those
+    #: on its own net, and past logic as :func:`_pin_state` reads it (#429).
     pin_paths: tuple[tuple[str, str, PinPath], ...] = ()
 
     def reads_through(self) -> bool:
         """True when some option is a ``-through`` (#327), or names a pin the
-        crossings' paths may pass (:attr:`pin_paths`, #429)."""
+        crossings' paths may pass (:attr:`pin_paths`)."""
         return bool(self.pin_paths) or any(role == "through" for role, _objs in self.options)
 
     def named_roots(self) -> set[str]:
@@ -5452,7 +5614,7 @@ class JointFalsePath:
             ]
             # A -through register is matched as the launch (#328).
             launch = [(p, r) for p, r in nets if role == "through" and p in self.launch_pins]
-            # A hierarchical pin is read as its net (#391).
+            # Matched by the pattern of a hierarchical pin: its net (#391).
             pins = [(p, r) for p, r in nets if role != "through" and p in self.pins]
             nets = [(p, r) for p, r in nets if (p, r) not in launch and (p, r) not in pins]
             best = self._nets_state(role, nets, ends) if nets else NO_MATCH
@@ -5461,9 +5623,9 @@ class JointFalsePath:
             for p, roots in pins:
                 if ends.net in roots:
                     best = max(best, UNDECIDED if p in self.elements else MATCH)
-            # A crossing past a -to input pin or before a -from output pin (#429).
+            # The paths that pass a hierarchical pin (#429, #515).
             passed = [(p, pin) for r, p, pin in self.pin_paths if r == role]
-            state_at = self._pins_state(role, passed, ends)
+            state_at = self._pins_state(role, passed, ends, nets)
             best = max(best, state_at)
             # An instance stands for the flops under it (#329).
             best = max(best, _instance_state(role, insts, ends))
@@ -5475,18 +5637,30 @@ class JointFalsePath:
             hits.extend((role, p) for p, roots in pins if ends.net in roots)
             hits.extend((role, o[0]) for o in insts if _instance_state(role, [o], ends))
             if state_at == best:
-                hits.extend((role, p) for p, pin in passed if _pin_state(role, [pin], ends))
+                hits.extend((role, p) for p, pin in passed if _pins_meet(role, [pin], ends))
             state = min(state, best)
         return state, edge_pattern(self.attrs, *hits)
 
-    def _pins_state(self, role: str, pins: list[tuple[str, PinPath]], ends: CrossingEnds) -> int:
-        """:func:`_pin_state` of the ``(pattern, pin)`` *pins* of one option:
-        undecided, not a match, when the match needs a pin of some elements
-        the analysis cannot tell apart (:attr:`elements`, #350)."""
-        state = _pin_state(role, [pin for _p, pin in pins], ends)
-        if state == MATCH:
+    def _pins_state(
+        self,
+        role: str,
+        pins: list[tuple[str, PinPath]],
+        ends: CrossingEnds,
+        nets: Iterable[tuple[str, frozenset[str]]] = (),
+    ) -> int:
+        """:func:`_pins_meet` of the ``(pattern, pin)`` *pins* of one option,
+        *nets* its net objects: undecided, not a match, when the match needs
+        a pin or net of some elements the analysis cannot tell apart
+        (:attr:`elements`, #350)."""
+        if not pins:
+            return NO_MATCH
+        nets = list(nets)
+        roots: frozenset[str] = frozenset().union(*(r for _p, r in nets))
+        state = _pins_meet(role, [pin for _p, pin in pins], ends, roots)
+        if state == MATCH and any(p in self.elements for p, _x in [*pins, *nets]):
             whole = [pin for p, pin in pins if p not in self.elements]
-            if len(whole) < len(pins) and _pin_state(role, whole, ends) != MATCH:
+            roots = frozenset().union(*(r for p, r in nets if p not in self.elements))
+            if _pins_meet(role, whole, ends, roots) != MATCH:
                 return UNDECIDED
         return state
 
@@ -5530,12 +5704,21 @@ class FalsePaths:
         self.every_clock = frozenset(every_clock)
         self.pair_cover: EdgeCover[tuple[str, str]] = EdgeCover()
         self.root_cover: EdgeCover[str] = EdgeCover()
+        #: :attr:`root_cover` with the nets of the lone hierarchical pins, which
+        #: waive only the crossings that pass them (#515): what completes a
+        #: half false path on a net with no crossing to judge it by.
+        self.net_cover: EdgeCover[str] = EdgeCover()
         self.joint: list[JointFalsePath] = []
         self._by_key: dict[str, list[JointFalsePath]] = defaultdict(list)
         #: The half false paths that are not joint (#307).
         self.halves: list[str] = []
+        #: Those of them naming hierarchical pins only: judged by the crossings
+        #: they match, if any (#515).
+        self.pin_halves: set[str] = set()
         #: The joint half false paths (#307, #314).
         self.joint_halves: set[str] = set()
+        #: The false paths :meth:`waives` found to match some crossing.
+        self._matched: set[str] = set()
         #: The joint half false paths that match a crossing :meth:`waives`
         #: found not waived: they stay timed for it (#307, #314).
         self.open_halves: set[str] = set()
@@ -5586,7 +5769,7 @@ class FalsePaths:
         self._covered = (pairs, roots)
         if uncovered is not None:
             uncovered |= uncovered_false_paths(
-                self.halves, [(self.pair_cover, pairs), (self.root_cover, roots)]
+                self.halves, [(self.pair_cover, pairs), (self.net_cover, roots)]
             )
         return pairs, roots
 
@@ -5637,17 +5820,15 @@ class FalsePaths:
         they alone match is undecided (:attr:`JointFalsePath.elements`;
         alone, a ``-through`` is matched as a joint one and a ``-from`` /
         ``-to`` net through :attr:`element_nets`), never waived on the net
-        every element shares. *pins* maps each ``(role, pattern)``
-        ``-from`` / ``-to`` object matching a pin of a hierarchical instance
-        (:func:`hier_pin`, #391) to its ``(direction, port id)`` matches: no
-        path startpoint or endpoint, it is read as its net with other options
-        too (:attr:`JointFalsePath.pins`), as alone, and a ``-to`` output or
-        ``-from`` input pin is noted (:data:`NOTED_PIN_DIRECTIONS`,
-        :attr:`hier_pins`). *pin_paths* are the ``(role, pattern, pin)`` of
-        the ``-to`` input and ``-from`` output pins among them
+        every element shares. *pins* maps each ``(role, pattern)`` object
+        matching a pin of a hierarchical instance (:func:`hier_pin`, #391) to
+        its ``(direction, port id)`` matches; a ``-to`` output or ``-from``
+        input pin is noted (:data:`NOTED_PIN_DIRECTIONS`, :attr:`hier_pins`).
+        *pin_paths* are their ``(role, pattern, pin)``
         (:meth:`SdcObjects.pin_paths`): alone and with other options, each
-        also covers the crossings whose paths pass it
-        (:attr:`JointFalsePath.pin_paths`, #429)."""
+        covers the crossings whose paths pass it, not every one on its net
+        (:attr:`JointFalsePath.pin_paths`, #429, #515), so the caller passes
+        those matches with no net roots."""
         objs = list(objects)
         passed = tuple(sorted(set(pin_paths), key=lambda p: (p[0], p[1], p[2].port)))
         pins = pins or {}
@@ -5682,14 +5863,20 @@ class FalsePaths:
                                 (tc_id, edge_pattern(attrs, (role, pat)))
                             )
                     continue
-                self.root_cover.add(roots, edge_pattern(attrs, (role, pat)), tc_id)
+                for cover in (self.root_cover, self.net_cover):
+                    cover.add(roots, edge_pattern(attrs, (role, pat)), tc_id)
+            for role, pat, pin in passed:
+                if (role, pat) not in elements:
+                    self.net_cover.add({pin.root}, edge_pattern(attrs, (role, pat)), tc_id)
             add_false_path_pairs(self.pair_cover, attrs, clock_objects, tc_id, self.every_clock)
             if half:
                 self.halves.append(tc_id)
+                if passed and not self.root_cover.owned(tc_id):
+                    self.pin_halves.add(tc_id)
             # A lone -through also covers the crossings past its nets, when
-            # every path into them passes through one (#327), as does a lone
-            # -to input or -from output pin of an instance (#429): matched
-            # like a joint one, its halves still judged by their nets.
+            # every path into them passes through one (#327): matched like a
+            # joint one, its halves still judged by their nets. So is a lone
+            # pin of an instance, by the crossings that pass it (#429, #515).
             objs = [
                 (role, pat, roots, False)
                 for role, pat, roots in nets
@@ -5697,7 +5884,9 @@ class FalsePaths:
             ]
             if not objs and not inst_objs and not passed:
                 return
-        if half and (len(options) > 1 or bool(inst_objs) or any(o[:2] in registers for o in objs)):
+        if half and (
+            len(options) > 1 or bool(inst_objs or passed) or any(o[:2] in registers for o in objs)
+        ):
             self.joint_halves.add(tc_id)
         data_pins, reset_pins, launch_pins = (
             frozenset(
@@ -5743,7 +5932,7 @@ class FalsePaths:
             frozenset(
                 o[1] for o in [*(o[:2] for o in objs), *(p[:2] for p in passed)] if o in elements
             ),
-            frozenset(pat for _role, pat in pins),
+            frozenset(pat for role, pat in pins if role != "through"),
             passed,
         )
         self.joint.append(joint)
@@ -5812,6 +6001,7 @@ class FalsePaths:
             if state == MATCH:
                 sure.add(pattern)
                 matched.append(tc_id)
+                self._matched.add(tc_id)
             else:
                 maybe.add(pattern)
                 pending.append(tc_id)
@@ -5829,15 +6019,22 @@ class FalsePaths:
         single-option half whose open net roots had crossings, all waived
         with the joint false paths (#314), is completed after all; a joint
         half is open when a crossing it matches is not waived
-        (:attr:`open_halves`)."""
+        (:attr:`open_halves`), and so is one on hierarchical pins (#515). A net
+        with no crossing is judged by the false paths that name it, by a pin
+        too (:attr:`net_cover`), as is a pin no crossing passes."""
         pairs, roots = self._covered
+        named = self.net_cover.covered()
+        done = (self._seen - self._open) | (named - self._seen)
         out = set(self.open_halves)
         for tc_id in uncovered:
-            open_roots = self.root_cover.owned(tc_id) - roots
+            lone_pin = tc_id in self.pin_halves
+            if lone_pin and tc_id in self._matched:
+                continue
+            open_roots = self.net_cover.owned(tc_id) - roots
             settled = (
                 bool(open_roots)
                 and self.pair_cover.owned(tc_id) <= pairs
-                and open_roots <= self._seen - self._open
+                and open_roots <= (named if lone_pin else done)
             )
             if not settled:
                 out.add(tc_id)
@@ -5997,7 +6194,6 @@ def _declared_safe_crossings(
                         # This match names no net, but a net of the same
                         # name in the option still does (#348).
                         roots = frozenset()
-                    found.append(((role, pattern, roots, False), query == "ports"))
                     pin = hier_pin(
                         role,
                         query,
@@ -6007,9 +6203,10 @@ def _declared_safe_crossings(
                     )
                     if pin and roots:
                         pins[(role, pattern)].add((pin, tgt))  # #391
-                        if pin == PATH_PIN_DIRECTIONS[role]:  # #429
-                            found_paths = objects.pin_paths(tgt, query, pattern, via)
-                            pin_paths.extend((role, pattern, p) for p in found_paths)
+                        found_paths = objects.pin_paths(tgt, query, pattern, via, pin)
+                        pin_paths.extend((role, pattern, p) for p in found_paths)  # #429
+                        roots = frozenset()  # the pin, not its net (#515)
+                    found.append(((role, pattern, roots, False), query == "ports"))
                     if query == REGISTER_QUERY:
                         registers.add((role, pattern))  # #316
                     elif query == "ports":
@@ -7911,8 +8108,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             )
             lines.append(
                 f"SDC set_false_path -{role} object {name!r} ({where}) matches an {direction} "
-                f"pin of a hierarchical instance, which is no path {end}: it is read as its net, "
-                f"waiving only the crossings on that net{hint}"
+                f"pin of a hierarchical instance, which is no path {end}: it is read as a "
+                f"point on the path, waiving only the crossings on its net that pass it{hint}"
             )
         elif source == "set_false_path":
             where = f"{row.get('file')}:{row.get('line')}"
