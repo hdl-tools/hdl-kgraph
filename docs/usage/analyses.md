@@ -59,7 +59,7 @@ constraint has one of four effects on a crossing:
 | `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
 | Tcl `set`, `lappend`, `foreach` / `if` over known values, `{*}` and `[list ...]` | Evaluated; a command with an argument that cannot be evaluated is not read, with a warning | [control flow](#sdc-control-flow), [lists](#sdc-tcl-lists) |
 | `if {[llength [get_ports -quiet p]] > 0}`, absence tests, `else`, `\|\|`, `get_nets` / `get_pins` / `get_cells`, `foreach v [get_ports -quiet p]` | The guarded commands are read under a guard that the analysis decides from the design | [guards](#sdc-guards), [wider](#sdc-wider-guards), [foreach](#sdc-foreach-guards) |
-| Query flags `-quiet`, `-verbose`, `-hierarchical` / `-hier`, `-nocase`; `-include_generated_clocks` | Not object names: the first four are dropped, and `-include_generated_clocks` adds the generated clocks. Any other flag (`-filter`, `-regexp`, `-of_objects`, ...): the command is not read, with a warning. A unique prefix of an option (`-include`, `-q`) is that option; an ambiguous one is not known | [query flags](#sdc-query-flags), [prefixes](#sdc-query-option-prefixes) |
+| Query flags `-quiet`, `-verbose`, `-hierarchical` / `-hier`, `-nocase`; `-include_generated_clocks` | Not object names: `-hierarchical` makes a name without a path one of every level ([top level](#sdc-top-level-names)), `-quiet`, `-verbose` and `-nocase` are dropped, and `-include_generated_clocks` adds the generated clocks. Any other flag (`-filter`, `-regexp`, `-of_objects`, ...): the command is not read, with a warning. A unique prefix of an option (`-include`, `-q`) is that option; an ambiguous one is not known | [query flags](#sdc-query-flags), [prefixes](#sdc-query-option-prefixes) |
 
 What the analysis cannot apply is never dropped silently. Each name or
 command that does nothing, or does less than it seems to, is a build
@@ -602,7 +602,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   When some module further down has the name and the top level has it too, the
   top level's is named and nothing is said. A name without a path that is a
   flattened one (`u_a_q` for `u/a_q`) is still split, but only when no module has
-  a net `u_a_q`. `get_ports` keeps its own rule (#269), Quartus' `get_registers`
+  a net `u_a_q`. `-hierarchical` also stands for every copy of a module whose
+  copies are analysed apart; without it, a name that fits two copies names
+  neither. `get_ports` keeps its own rule (#269), Quartus' `get_registers`
   is not read at all, and the `[cdc] static` and `[cdc] same_clock` patterns of
   `hdl-kgraph.toml` keep theirs.
 

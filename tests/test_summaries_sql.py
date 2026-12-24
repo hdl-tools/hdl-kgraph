@@ -773,6 +773,7 @@ _FIXTURE_SETS = [
     ["sdc_top_level_names/no_top.sv", "sdc_top_level_names/pins.sdc"],
     ["sdc_top_level_names/no_top.sv", "sdc_top_level_names/every.sdc"],
     ["sdc_top_level_names/base.vhd", "sdc_top_level_names/pins.sdc"],
+    ["sdc_top_level_names/copies.sv", "sdc_top_level_names/copies.sdc"],
     # #518: a -to input and a -from output pin that the path only passes, past
     # an inverter, a copy, beside flops of its own; into a reset; many nets.
     ["sdc_pin_feed_through/base.sv", "sdc_pin_feed_through/to.sdc"],

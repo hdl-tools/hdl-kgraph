@@ -789,6 +789,16 @@ class _SqlHierarchy:
             )
         )
 
+    def every_level(self) -> frozenset[tuple[str, str]]:
+        return frozenset(
+            (str(query or ""), str(pattern or ""))
+            for query, pattern in self._conn.execute(
+                "SELECT DISTINCT json_extract(attrs, '$.query'), json_extract(attrs, '$.pattern') "
+                "FROM edges WHERE kind = ? AND json_extract(attrs, '$.hierarchical')",
+                (EdgeKind.CONSTRAINS.value,),
+            )
+        )
+
 
 def _json(text: object) -> Any:
     """A JSON value an SQL ``json_extract`` read as text, or ``None``."""
