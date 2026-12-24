@@ -1331,6 +1331,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   so both expansions run together. If the expansion exceeds the
   #180 budget, the module stays analysed once and the object declares
   nothing, as before.
+  Instances of the expanded modules that no path to them passes, at any
+  depth below another module or top, share one more analysis (#662): their
+  crossing is listed in a row whose `instances` is empty.
   A `set_false_path` object on the *other* side of a port expands, too
   (#516). With `dst u (.d(x))` and `dst v (.d(y))` on the same clocks, one
   analysis of `dst` makes `x` and `y` one net, so `-through [get_nets x]`,
