@@ -1172,3 +1172,12 @@ the value `every-launcher`; an `update` of a database with an older one computes
 the summaries again, once, if some `set_false_path` names an object other than a
 clock. A design in which no such path starts at a register is a false alarm that
 costs one recomputation. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### False paths on merged nets need no bump, but new summaries (#516)
+
+#516 analyses the modules that merge a net named by a `set_false_path` object
+per instance path. The `clock_domains` payload keeps its keys; rows may split
+into one per instance, with their `instances` and `instance_contexts`.
+`cdc_reading` gets the value `merged-instances`; an `update` of a database with
+an older one computes the summaries again under the condition of #517.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

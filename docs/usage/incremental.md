@@ -170,8 +170,8 @@ not rebuilt: if it holds an array that was read as one bit (`logic q [7:0]`), th
 next `update` computes the summaries again from the stored graph, once.
 So is one from before a false path on a pin kept to that pin (#515), if some
 `set_false_path` names a port with `get_pins`, and one from before a crossing
-needed every launching register waived (#517), if some `set_false_path` names
-anything but clocks.
+needed every launching register waived (#517) or a false path kept to the
+instance it names (#516), if some `set_false_path` names anything but clocks.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save
