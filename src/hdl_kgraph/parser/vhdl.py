@@ -70,7 +70,7 @@ from tree_sitter import Node as TSNode
 from tree_sitter import Parser as TSParser
 
 from hdl_kgraph.graph import protocols
-from hdl_kgraph.graph.selects import vhdl_select
+from hdl_kgraph.graph.selects import nets_in, read_net_expr, vhdl_net_text, vhdl_select
 from hdl_kgraph.ids import decl_node_id, file_node_id
 from hdl_kgraph.names import EXTENDED_ID, vhdl_identifiers, vhdl_name
 from hdl_kgraph.parser.base import (
@@ -108,6 +108,7 @@ VHDL_LANGUAGE = TSLanguage(tree_sitter_vhdl.language())
 DEFAULT_LIBRARY = "work"
 
 
+_AFTER_RE = re.compile(r"\bafter\b.*", re.IGNORECASE | re.DOTALL)
 #: A selected name ``lib.unit``, split at its last dot outside an extended
 #: identifier.
 _SELECTED_RE = re.compile(rf"(.+)\.({EXTENDED_ID}|[^.\\]*)", re.DOTALL)
@@ -762,6 +763,40 @@ class _Walker(_WalkerBase[_Scope]):
                 self._dataflow_ref(EdgeKind.READS, proc, name, site, role="rhs")
         if register is not None:
             self._register_refs(proc, register, seen, node)
+        elif len(targets) == 1 and guard is None:
+            self._part_copy(proc, node, targets[0])
+
+    def _part_copy(self, proc: Node, node: TSNode, target: TSNode) -> None:
+        """``attrs["part_copies"]`` of a concurrent assignment that copies or gates
+        nets or parts of them, as the SystemVerilog parser records them (#661);
+        whole nets, too. Only the clocks of a design that uses bits of vectors as
+        clocks read it (:mod:`hdl_kgraph.graph.bits`)."""
+        branches = self._branches(node)
+        if len(branches) != 1 or branches[0][1] is not None:
+            return
+        value = _AFTER_RE.sub("", self._text(branches[0][0]))
+        left, right = vhdl_net_text(self._text(target)), vhdl_net_text(value)
+        if left is None or right is None:
+            return
+        found: dict[str, list[str]] = {}
+        for text in (left, right):
+            for name, select in nets_in(read_net_expr(text)):
+                found.setdefault(name, []).append(select)
+        if read_net_expr(left)[0] != "net" or not nets_in(read_net_expr(right)):
+            return
+        proc.attrs["part_copies"] = [[left, right]]
+        if self._in_conditional_generate(node):
+            proc.attrs["cond_generate"] = True
+        if loops := self._loop_facts(node, found):
+            proc.attrs["loops"] = loops
+
+    def _in_conditional_generate(self, node: TSNode) -> bool:
+        parent = node.parent
+        while parent is not None and parent.type not in _SCOPE_STOP:
+            if parent.type in ("if_generate", "case_generate_statement"):
+                return True
+            parent = parent.parent
+        return False
 
     def _guard(self, node: TSNode) -> TSNode | None:
         """The condition a ``guarded`` assignment waits for: that of the

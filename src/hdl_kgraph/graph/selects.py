@@ -33,6 +33,15 @@ _WIDTH_RE = re.compile(r"\d+")
 _MAX_DEPTH = 64
 
 
+_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+_VHDL_COMMENT_RE = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
+
+
+def without_comments(text: str) -> str:
+    """The SystemVerilog expression *text* without its comments."""
+    return _COMMENT_RE.sub(" ", text)
+
+
 def split_select(select: str) -> list[str] | None:
     """The steps of a select text without blanks: ``[1][3:0].a`` -> ``["[1]",
     "[3:0]", ".a"]``; ``None`` for another text."""
@@ -212,9 +221,103 @@ class _Reader:
 
 def read_net_expr(text: str) -> NetExpr:
     """The :data:`NetExpr` of the SystemVerilog expression *text*."""
+    text = without_comments(text)
     reader = _Reader(text)
     out = reader.gate(0)
     return out if not text[reader.at :].strip() else UNKNOWN
+
+
+_VHDL_TOKEN_RE = re.compile(
+    r"\s*(?:(?P<name>[A-Za-z]\w*)|(?P<bit>'[^']')|(?P<string>\"[01]+\")|(?P<op>=>|.))", re.DOTALL
+)
+
+
+def vhdl_net_text(text: str) -> str | None:
+    """The VHDL expression *text* as :func:`read_net_expr` reads it: ``ck(1) & ca``
+    -> ``{ck[1],ca}``, ``clk and not en(i)`` -> ``clk&~en[i]``, ``(others => ca)`` ->
+    ``{$all{ca}}``; ``None`` when it is made of anything else."""
+    text = _VHDL_COMMENT_RE.sub(" ", text)
+    reader = _VhdlReader(text)
+    out = reader.logic()
+    return out if out is not None and not text[reader.at :].strip() else None
+
+
+class _VhdlReader:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.at = 0
+        self.depth = 0
+
+    def token(self, *ops: str) -> str:
+        """The next token in lower case, passed if it is one of *ops*."""
+        found = _VHDL_TOKEN_RE.match(self.text, self.at)
+        token = found.group().strip().lower() if found else ""
+        if found and token in ops:
+            self.at = found.end()
+        return token
+
+    def logic(self) -> str | None:
+        parts = [self.concat()]
+        joint = ""
+        while (word := self.token("and", "or")) in ("and", "or"):
+            joint += "&" if word == "and" else "|"
+            parts.append(self.concat())
+        found = [part for part in parts if part is not None]
+        if len(found) != len(parts):
+            return None
+        return found[0] + "".join(op + part for op, part in zip(joint, found[1:], strict=True))
+
+    def concat(self) -> str | None:
+        parts = [self.term()]
+        while self.token("&") == "&":
+            parts.append(self.term())
+        found = [part for part in parts if part is not None]
+        if len(found) != len(parts):
+            return None
+        return found[0] if len(found) == 1 else f"{{{','.join(found)}}}"
+
+    def term(self) -> str | None:
+        if self.depth > _MAX_DEPTH:
+            return None
+        self.depth += 1
+        found = self.one()
+        self.depth -= 1
+        return found
+
+    def one(self) -> str | None:
+        if self.token("not") == "not":
+            inner = self.term()
+            return None if inner is None else f"~{inner}"
+        if self.token("(") == "(":
+            return self.group()
+        found = _VHDL_TOKEN_RE.match(self.text, self.at)
+        if found is None or found["op"]:
+            return None
+        self.at = found.end()
+        if found["bit"]:
+            return "1'b" + (found["bit"][1] if found["bit"][1] in "01" else "x")
+        if found["string"]:
+            return f"{len(found['string']) - 2}'b{found['string'][1:-1]}"
+        start = self.at
+        while selected := re.match(r"\s*(?:(\()|\.\s*[A-Za-z]\w*)", self.text[self.at :]):
+            opened = self.at + selected.end() - 1
+            self.at = _closing(self.text, opened) if selected[1] else self.at + selected.end()
+            if self.at <= 0:
+                return None
+        return found["name"].lower() + vhdl_select(self.text[start : self.at])
+
+    def group(self) -> str | None:
+        """What stands behind a ``(``, to its ``)``: an expression or an aggregate."""
+        if self.token("others") == "others":
+            inner = self.logic() if self.token("=>") == "=>" else None
+            return f"{{$all{{{inner}}}}}" if inner is not None and self.token(")") == ")" else None
+        parts = [self.logic()]
+        while self.token(",") == ",":
+            parts.append(self.logic())
+        found = [part for part in parts if part is not None]
+        if len(found) != len(parts) or self.token(")") != ")":
+            return None
+        return f"({found[0]})" if len(found) == 1 else f"{{{','.join(found)}}}"
 
 
 def nets_in(expr: NetExpr) -> list[tuple[str, str]]:
@@ -278,6 +381,8 @@ def bit_of(
                 return bit_of(part, at, net_width, count)
             at -= width
         return ("constant", 1)
+    if expr[0] == "times" and expr[1] == "$all":  # ``(others => ...)`` in VHDL
+        return bit_of(expr[2], 0, net_width, count)
     if expr[0] == "times":
         width = width_of(expr[2], net_width, count)
         if width is None or width <= 0:

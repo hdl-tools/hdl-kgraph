@@ -152,6 +152,7 @@ from hdl_kgraph.graph.bits import (
     ClockBits,
     PortRow,
     Refs,
+    bit_id,
     clock_bits,
     split_bit_id,
     whole_net,
@@ -1078,7 +1079,7 @@ class Hierarchy(Protocol):
 
     def every_level(self) -> frozenset[tuple[str, str]]: ...
 
-    def clocks_of(self, net: str) -> list[str]: ...
+    def clocks_of(self, net: str) -> list[tuple[str, str]]: ...
 
 
 class GraphHierarchy:
@@ -1192,14 +1193,14 @@ class GraphHierarchy:
             if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"].get("hierarchical")
         )
 
-    def clocks_of(self, net: str) -> list[str]:
-        """The nets that clock the processes driving *net* (#533)."""
+    def clocks_of(self, net: str) -> list[tuple[str, str]]:
+        """The processes driving *net*, each with the nets that clock it (#533)."""
         drivers = {
             u for u, _v, d in self._g.in_edges(net, data=True) if d["kind"] is EdgeKind.DRIVES
         }
         return sorted(
             {
-                clock
+                (proc, clock)
                 for proc in drivers
                 for _u, clock, d in self._g.out_edges(proc, data=True)
                 if d["kind"] is EdgeKind.CLOCKED_BY
@@ -4465,23 +4466,24 @@ class SdcObjects(_SdcChains):
         view = self._view
         if query == REGISTER_CLOCK_QUERY:
             copies = self._named_copies(target, REGISTER_QUERY, pattern, via, strict)
-            named = [clock for copy in copies for clock in self._clock_copy(target, copy)]
-            select = ""
-        else:
-            named = self._named_copies(target, query, pattern, via, strict)
-            select = bit_select(query, pattern)
+            return {view.find(clock) for copy in copies for clock in self._clock_copy(target, copy)}
+        named = self._named_copies(target, query, pattern, via, strict)
+        select = bit_select(query, pattern)
         return {view.find(bit) for net in named for bit in view.bits_of(net, select, not strict)}
 
     def _clock_copy(self, net: str, copy: str) -> list[str]:
-        """The net that clocks the register *net*, in the module copy that
-        holds *copy* of it (#533)."""
-        clocks = self._lookup()[0].clocks_of(net)
+        """The net, or the bit of one (#661), that clocks the register *net*, in
+        the module copy that holds *copy* of it (#533)."""
+        edges = self._lookup()[0].clocks_of(net)
+        if (bits := self._view.bits) is not None:
+            edges = [each for proc, clock in edges for each in bits.edge(proc, clock, True)]
+        clocks = sorted({clock for _proc, clock in edges})
         ctx, path = self._view.contexts, ctx_path(copy)
         if len(clocks) != 1:
             return []
-        if ctx is None or clocks[0] not in ctx.owner:
+        if ctx is None or (owner := ctx.module_of(clocks[0])) is None:
             return clocks
-        if ctx.owner[clocks[0]] != ctx.owner.get(net):
+        if owner != ctx.owner.get(net):
             return []  # of another module: which copy of it?
         return clocks if path is None else [ctx_id(clocks[0], path)]
 
@@ -11499,7 +11501,8 @@ def same_clock_groups(groups: Iterable[Iterable[str]]) -> SameClock:
 #: One net a ``[cdc] same_clock`` pattern resolves to (#248): ``(real net
 #: id, the instance names of the pattern's path)``; with a last ``True``, the
 #: path is the instance ids a black-box pin is told by (#416,
-#: :attr:`BlackBoxNet.via`).
+#: :attr:`BlackBoxNet.via`). The id is that of a bit (``bits.bit_id``) if the
+#: pattern names one (#661).
 #: One an SDC generated clock's object names (#250) is a :class:`ClockObject`,
 #: read like the clock's own objects (#413).
 SameClockNet = tuple[str, tuple[str, ...]] | tuple[str, tuple[str, ...], bool] | ClockObject
@@ -11678,14 +11681,20 @@ def same_clock_nets(
                 )
                 found += len(hits)
                 chained = {(r[3], r[5]) for r in here if len(r) > 5 and r[5] and r[3] in hits}
-                nets.update((net, via, True) for net, via in chained)  # #416
-                nets.update((net, path) for net in hits.keys() - {net for net, _via in chained})
+                bit = bit_select(query, pattern)  # #661
+                nets.update((_named_bits(net, bit), via, True) for net, via in chained)  # #416
+                plain = hits.keys() - {net for net, _via in chained}
+                nets.update((_named_bits(net, bit), path) for net in plain)
             if not found and unmatched is not None:
                 unmatched.append((i, text))
                 if ambiguous is not None and (tc_id, pattern) in held:
                     ambiguous[(i, text)] = held[(tc_id, pattern)]
         out.append(sorted(nets))
     return out
+
+
+def _named_bits(net: str, select: str) -> str:
+    return bit_id(net, select) if select else net
 
 
 def same_clock_roots(
@@ -11704,10 +11713,11 @@ def same_clock_roots(
     if isinstance(net, ClockObject):
         return objects.roots(*net, strict=True)
     node, path = net[:2]
+    node, select = split_bit_id(node)
     by_id = len(net) > 2
     part = by_id and any(ELEM_SEP in inst for inst in path)
     if view.contexts is None:
-        return set() if part else {view.find(node)}
+        return set() if part else {view.find(bit) for bit in view.bits_of(node, select)}
     out: set[str] = set()
     for copy in view.contexts.copies(node):
         ctx = ctx_path(copy)
@@ -11726,7 +11736,7 @@ def same_clock_roots(
             vhdl = [inst in view.contexts.vhdl for inst in insts]  # #423
             if not all(map(sdc_step_matches, names, path[len(path) - n :], vhdl)):
                 continue
-        out.add(view.find(copy))
+        out.update(view.find(bit) for bit in view.bits_of(copy, select))
     return out
 
 

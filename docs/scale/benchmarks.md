@@ -3995,6 +3995,14 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **The bits of a clock vector (#661).** Base f862b52, no defines and `-D SYNTHESIS`, each
+  with and without the SoC's SDC file: no clock pin of the SoC is on a bit of a vector, and
+  every node, edge, crossing and summary is the same (1472 and 974 crossings, 500 and 314
+  with the SDC file). The database grows by 0.2 % (34.69 to 34.77 MB) for the new facts, and
+  the build takes the same time (CPU, 23 s). 160 random designs with clock vectors in loops,
+  instance arrays, concatenations and gates list the same 526 crossings as the same designs
+  with one scalar per bit; of the 239 in the first 60 of them the base lists none.
+
   **`++`, `--` and streaming targets as writes (#660).** Base b9a748d. The SoC steps only loop
   variables and has no streaming target: every node, edge, row and summary is the same, with no
   defines and with `-D SYNTHESIS`.

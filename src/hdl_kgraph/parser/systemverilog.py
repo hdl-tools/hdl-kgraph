@@ -124,7 +124,7 @@ from tree_sitter import Parser as TSParser
 from tree_sitter import Tree as TSTree
 
 from hdl_kgraph.graph import protocols
-from hdl_kgraph.graph.selects import is_part_copy
+from hdl_kgraph.graph.selects import is_part_copy, without_comments
 from hdl_kgraph.ids import decl_node_id, file_node_id
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
@@ -3816,7 +3816,8 @@ class _Walker(_WalkerBase[_Scope]):
         """Record in ``attrs["part_copies"]`` (``[[lhs, rhs], ...]``) an ``assign``
         that copies or gates parts of nets: ``ck[0] = ca``, ``ck = {cb, ca}``,
         ``gck[i] = clk & en[i]`` (:func:`~hdl_kgraph.graph.selects.read_net_expr`)."""
-        left, right = "".join(lhs.split()), " ".join(rhs.split())
+        left = "".join(without_comments(lhs).split())
+        right = " ".join(without_comments(rhs).split())
         if not is_part_copy(left, right):
             return
         proc.attrs.setdefault("part_copies", []).append([left, right])
@@ -4600,7 +4601,8 @@ class _Walker(_WalkerBase[_Scope]):
         for net, texts in ((src.attrs.get("parts") or {}).get("c") or {}).items():
             found[net] = set(texts)
         for term in terms:
-            name, text = str(term["name"]), str(term["term"])
+            name = str(term["name"])
+            text = "".join(without_comments(str(term["term"])).split())
             part = text[len(name) :] if text.startswith(name) else ""
             found.setdefault(name, set()).add(part)
         loops = self._loop_facts(

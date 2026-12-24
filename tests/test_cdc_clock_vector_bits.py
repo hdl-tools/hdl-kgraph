@@ -1,0 +1,331 @@
+"""The bits of a clock vector are clocks of their own (#661).
+
+``always_ff @(posedge ck[0])`` and ``@(posedge ck[1])`` were one domain, so no
+crossing between them was listed. Each bit is traced to its source, and bits of
+one source stay one clock.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hdl_kgraph.graph import bits, clocks, summary
+from hdl_kgraph.graph.branch_compiles import branch_compiles
+from hdl_kgraph.graph.selects import (
+    UNKNOWN,
+    bit_of,
+    range_bounds,
+    read_net_expr,
+    split_select,
+    vhdl_net_text,
+    vhdl_select,
+    width_of,
+)
+from hdl_kgraph.pipeline import default_db_path, run_build
+from hdl_kgraph.storage.sqlite_store import SqliteStore
+from hdl_kgraph.storage.summaries import clock_summary_sql
+
+_DIR = "clock_vector_bits"
+
+
+def _payload(root: Path, **config: Any) -> dict[str, Any]:
+    """The clock summary, the same from both builders and without internal ids."""
+    store = SqliteStore(default_db_path(root))
+    graph, _files, _meta = store.load()
+    payload = summary.clock_summary(graph, **config)
+    with store._connect() as conn:
+        assert json.dumps(clock_summary_sql(conn, **config)) == json.dumps(payload)
+    text = json.dumps(payload, ensure_ascii=False)
+    assert bits.BIT_MARK not in text and clocks.CTX_MARK not in text and "\\u001b" not in text
+    return payload
+
+
+def _crossings(payload: dict[str, Any]) -> dict[str, set[tuple[str, ...]]]:
+    """module -> its crossings ``(signal, launch, capture, compile)``."""
+    out: dict[str, set[tuple[str, ...]]] = {}
+    for entry in payload["cdc_suspects"]:
+        scope = entry["signal_id"].rpartition(":")[2].partition(".")[0]
+        row = [entry["signal_name"], entry["driver_domain"], entry["reader_domain"]]
+        if entry.get("only_with"):
+            row.append(entry["only_with"])
+        out.setdefault(scope, set()).add(tuple(row))
+    return out
+
+
+def _build(tmp_path: Path, *files: Path, **texts: str) -> dict[str, Any]:
+    for file in files:
+        shutil.copy(file, tmp_path / file.name)
+    for name, text in texts.items():
+        (tmp_path / name.replace("__", ".")).write_text(text)
+    run_build(tmp_path)
+    return _payload(tmp_path)
+
+
+#: fixture -> module -> the crossings ``(signal, launch, capture)`` it lists. Every
+#: other module of the fixture lists none.
+_LISTED: dict[str, dict[str, set[tuple[str, ...]]]] = {
+    "bits.sv": {
+        "port_bits": {("a", "ck[0]", "ck[1]")},
+        "concat": {("a", "ca", "cb")},
+        "one_by_one": {("a", "ca", "cb")},
+        "members": {("a", "ca", "cb")},
+        "black_box": {("a", "ck[0]", "ck[1]")},
+        "divided": {("a", "ck[0]", "ck[1]")},
+        "synced": {("a", "ck[0]", "ck[1]")},
+        "reset_bits": {("r", "ck[0]", "ck[1]")},
+    },
+    "gated.sv": {
+        "gated_vector": {("a", "ck[0]", "ck[1]")},
+        # Before, too: an enable that no process drives may be a clock (#216).
+        "gated_by_input": {("z", "clk", "gck")},
+    },
+    "ports.sv": {
+        "inst_bits": {("a", "ck[0]", "ck[1]")},
+        "two": {("m", "k[0]", "k[1]")},  # of `u_two` and of `inst_slice`, not of `u_same`
+        "from_output": {("a", "ca", "cb")},
+        "loop_process": {("s", "ck[1]", "ck[0]")},
+        "loop_inst": {("s", "ck[1]", "ck[0]")},
+        "loop_local": {("s", "ck[1]", "ck[0]")},
+        "inst_array": {("s", "ck[1]", "ck[0]")},
+    },
+    "unknown.sv": {},
+    "branches.sv": {
+        "leaf": {("d", "ck[0]", "ck[1]", "MORE")},
+        "other": {("d", "ck[0]", "c")},
+        "pair": {("m", "ca", "cb", "MORE")},
+    },
+    # A row is named after the architecture.
+    "bits.vhd": {
+        "bits": {("a", "ck[0]", "ck[1]")},
+        "looped": {("s", "ck[1]", "ck[0]")},
+        "two": {("a", "ca", "cb")},
+    },
+}
+
+
+@pytest.mark.parametrize("name", _LISTED)
+def test_crossings_between_bits(tmp_path: Path, fixtures_dir: Path, name: str) -> None:
+    """Bits of several sources are several clocks, bits of one source are one."""
+    payload = _build(tmp_path, fixtures_dir / _DIR / name)
+    assert _crossings(payload) == _LISTED[name]
+
+
+def test_only_the_instances_on_two_clocks(tmp_path: Path, fixtures_dir: Path) -> None:
+    payload = _build(tmp_path, fixtures_dir / _DIR / "ports.sv")
+    rows = [r for r in payload["cdc_suspects"] if r["signal_name"] == "m"]
+    assert sorted(i for r in rows for i in r["instances"]) == ["inst_mixed.u_two", "inst_slice.u"]
+    rows = [r for r in payload["cdc_suspects"] if r["signal_id"].endswith("loop_inst.s")]
+    assert [r["driver_id"].rpartition(":")[2] for r in rows] == ["ff.always@4"]
+
+
+def test_gated_bits_are_in_the_domain_of_their_clock(tmp_path: Path, fixtures_dir: Path) -> None:
+    payload = _build(tmp_path, fixtures_dir / _DIR / "gated.sv")
+    gated = {
+        (d["qualified_name"], g["clock"]) for d in payload["domains"] for g in d.get("gated", ())
+    }
+    assert ("gated_bits.clk", "gck") in gated
+    assert {("gated_vector.ck[0]", "gck[0]"), ("gated_vector.ck[1]", "gck[1]")} <= gated
+
+
+def test_the_reset_of_a_bit(tmp_path: Path, fixtures_dir: Path) -> None:
+    payload = _build(tmp_path, fixtures_dir / _DIR / "bits.sv")
+    (row,) = payload["rdc_crossings"]
+    assert (row["resets"], row["launch_domains"], row["reset_domains"]) == (
+        ["reset_bits.r"],
+        ["ck[0]"],
+        ["ck[1]"],
+    )
+
+
+def test_a_bit_that_is_not_known_is_said(tmp_path: Path, fixtures_dir: Path) -> None:
+    """The net is one clock there, as before, but not without a word."""
+    shutil.copy(fixtures_dir / _DIR / "unknown.sv", tmp_path)
+    report = run_build(tmp_path)
+    assert _payload(tmp_path)["undecided_clock_bits"] == {
+        "count": 3,
+        "pins": [
+            "either_term.gck (clk & en[0])",
+            "either_term.gck (clk & en[1])",
+            "picked.always@4 (ck[s])",
+        ],
+    }
+    (line,) = [w for w in report.warnings if "not known" in w]
+    assert "picked.always@4 (ck[s])" in line and "crossing between them is not listed" in line
+
+
+@pytest.mark.parametrize("name", ["bits.sv", "ports.sv", "gated.sv", "bits.vhd"])
+def test_nothing_to_say_otherwise(tmp_path: Path, fixtures_dir: Path, name: str) -> None:
+    assert "undecided_clock_bits" not in _build(tmp_path, fixtures_dir / _DIR / name)
+
+
+# -- objects and settings that name a bit ------------------------------------------- #
+_SUB = """module sub(input logic [2:0] k, input logic d, output logic q);
+  logic a, b, c;
+  always_ff @(posedge k[0]) a <= d;
+  always_ff @(posedge k[1]) b <= a;
+  always_ff @(posedge k[2]) c <= b;
+  always_ff @(posedge k[0]) q <= c;
+endmodule
+module top(input logic [2:0] ck, input logic d, output logic y);
+  logic m;
+  sub u(.k(ck), .d(d), .q(m));
+  always_ff @(posedge ck[1]) y <= m;
+endmodule
+"""
+_CLOCKS = "".join(
+    f"create_clock -name C{i} -period {i + 1} [get_ports {{ck[{i}]}}]\n" for i in range(3)
+)
+_ALL = {"a", "b", "c", "q"}
+
+
+def _flat(text: str) -> str:
+    """The same with a scalar for each bit."""
+    text = text.replace("[2:0] ck", "ck_0, ck_1, ck_2").replace("[2:0] k", "k_0, k_1, k_2")
+    text = text.replace(".k(ck)", ".k_0(ck_0), .k_1(ck_1), .k_2(ck_2)")
+    return re.sub(r"\b(c?k)\[(\d)\]", r"\1_\2", text)
+
+
+@pytest.mark.parametrize(
+    ("sdc", "listed"),
+    [
+        (_CLOCKS, _ALL),
+        (_CLOCKS + "set_clock_groups -asynchronous -group C0 -group C1\n", _ALL),
+        (_CLOCKS + "set_false_path -from [get_clocks C0] -to [get_clocks C1]\n", _ALL),
+        ("set_false_path -from [get_cells u/a_reg]\n", {"b", "c", "q"}),
+        # One clock on two of the bits, in three ways to name them.
+        (
+            "create_generated_clock -name G -divide_by 1 -source [get_ports {ck[0]}] "
+            "[get_ports {ck[1]}]\n",
+            {"b", "c"},
+        ),
+        (
+            "create_generated_clock -name G -divide_by 1 -source [get_pins {u/k[0]}] "
+            "[get_pins {u/k[1]}]\n",
+            {"b", "c"},
+        ),
+        (
+            "create_generated_clock -name G -divide_by 1 -source [get_pins u/a_reg/CK] "
+            "[get_ports {ck[1]}]\n",
+            {"b", "c"},
+        ),
+    ],
+)
+def test_sdc_names_one_bit(tmp_path: Path, sdc: str, listed: set[str]) -> None:
+    """An object on ``ck[0]`` means what one on a scalar in its place does."""
+
+    def rows(root: Path, rtl: str, constraints: str) -> list[dict[str, Any]]:
+        root.mkdir()
+        payload = _build(root, top__sv=rtl, top__sdc=constraints)
+        kept = [
+            {k: v for k, v in r.items() if not k.endswith("_id")}
+            for r in payload["cdc_suspects"] + payload["cdc_suppressed"]
+        ]
+        assert {r["signal_name"] for r in payload["cdc_suspects"]} == listed
+        text: list[dict[str, Any]] = json.loads(_flat(json.dumps(kept)))
+        return text
+
+    vector = rows(tmp_path / "vector", _SUB, sdc)
+    assert vector == rows(tmp_path / "scalar", _flat(_SUB), _flat(sdc))
+
+
+@pytest.mark.parametrize(
+    ("group", "listed"),
+    [
+        (["ck[0]", "ck[1]"], {"b", "c"}),
+        (["u.k[1]", "ck[2]"], {"a", "c", "q"}),
+        (["ck"], set()),  # all bits of it
+        (["ck[*]"], set()),
+    ],
+)
+def test_same_clock_names_bits(tmp_path: Path, group: list[str], listed: set[str]) -> None:
+    (tmp_path / "top.sv").write_text(_SUB)
+    run_build(tmp_path)
+    payload = _payload(tmp_path, same_clock=[group])
+    assert {r["signal_name"] for r in payload["cdc_suspects"]} == listed
+    assert payload["same_clock_suppressed_count"] == len(_ALL - listed)
+
+
+# -- branches --------------------------------------------------------------------------- #
+def test_branches_on_two_bits_of_one_net() -> None:
+    """One connection for the nets, two for the clocks; on data they are one."""
+    rows = [
+        ("u", "c", "ck", [[["X", True, False]]], "ck[1]"),
+        ("u", "c", "ck", [[["X", False, False]]], "ck[0]"),
+    ]
+    found = branch_compiles(rows, lambda formals: formals)
+    assert [c.label for c in found.others] == ["X"]
+    for compile_, text, other in (
+        (found.default, "ck[0]", "ck[1]"),
+        (found.others[0], "ck[1]", "ck[0]"),
+    ):
+        assert compile_.has("u", "c", "ck") and compile_.has("u", "c", "ck", text)
+        assert not compile_.has("u", "c", "ck", other)
+    assert ("u", "c", "ck") in found.choices
+    assert not branch_compiles(rows, lambda _formals: set()).others
+
+
+# -- reading expressions ------------------------------------------------------------------ #
+@pytest.mark.parametrize(
+    ("text", "expr"),
+    [
+        ("ck", ("net", "ck", "")),
+        ("ck [ 1 ]", ("net", "ck", "[1]")),
+        ("s.a[2:1]", ("net", "s", ".a[2:1]")),
+        ("{cb, // the high one\n ca}", ("cat", (("net", "cb", ""), ("net", "ca", "")))),
+        ("{2{ck[0]}}", ("times", "2", ("net", "ck", "[0]"))),
+        ("clk & ~en[i]", ("gate", (("net", "clk", ""), ("gate", (("net", "en", "[i]"),))))),
+        ("{a + b, ca}", ("cat", (UNKNOWN, ("net", "ca", "")))),
+        ("2'b01", ("constant", 2)),
+        ("s ? a : b", UNKNOWN),
+        ("f(a)", UNKNOWN),
+        ("{a, b", UNKNOWN),
+    ],
+)
+def test_expressions(text: str, expr: tuple[Any, ...]) -> None:
+    assert read_net_expr(text) == expr
+
+
+def test_the_bit_of_an_expression() -> None:
+    widths = {("a", ""): 1, ("v", ""): 4, ("v", "[2:1]"): 2}
+
+    def bit(text: str, at: int) -> tuple[Any, ...]:
+        return bit_of(read_net_expr(text), at, lambda n, s: widths.get((n, s)), int)
+
+    assert bit("{a, v}", 3) == ("bit", "v", "", 3)
+    assert bit("{a, v}", 4) == ("bit", "a", "", 0)
+    assert bit("{3{v[2:1]}}", 3) == ("bit", "v", "[2:1]", 1)
+    assert bit("a & 1'b1", 0) == ("gate", (("bit", "a", "", 0),))
+    assert bit("{a, w}", 1) == UNKNOWN  # `w` may have any width
+    assert bit("{w, a}", 1) == ("bit", "w", "", 0)
+    assert width_of(read_net_expr("{a, {2{v}}}"), lambda n, s: widths.get((n, s)), int) == 9
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("ck(1) & ca", "{ck[1],ca}"),
+        ("clk and not EN(i)", "clk&~en[i]"),
+        ("(others => ca)", "{$all{ca}}"),
+        ("(cb, ca)", "{cb,ca}"),
+        ("ck(3 downto 2)", "ck[3:2]"),
+        ("a xor b", None),
+        ("(0 => a, 1 => b)", None),
+        ("a and", None),
+    ],
+)
+def test_vhdl_expressions(text: str, expected: str | None) -> None:
+    assert vhdl_net_text(text) == expected
+
+
+def test_selects() -> None:
+    assert split_select("[1][3:0].a") == ["[1]", "[3:0]", ".a"]
+    assert split_select("[1") is None and split_select("x") is None
+    assert vhdl_select("(1, 0).A") == "[1][0].a"
+    assert range_bounds("[i+:2]") == ("i", "+:", "2")
+    assert range_bounds("[a?b:c]") == ("a?b:c", "", "")

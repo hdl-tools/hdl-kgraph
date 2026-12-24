@@ -924,12 +924,12 @@ class _SqlHierarchy:
             )
         )
 
-    def clocks_of(self, net: str) -> list[str]:
+    def clocks_of(self, net: str) -> list[tuple[str, str]]:
         return [
-            str(clock)
-            for (clock,) in self._conn.execute(
-                "SELECT DISTINCT c.dst FROM edges d JOIN edges c ON c.src = d.src "
-                "WHERE d.dst = ? AND d.kind = ? AND c.kind = ? ORDER BY c.dst",
+            (str(proc), str(clock))
+            for proc, clock in self._conn.execute(
+                "SELECT DISTINCT c.src, c.dst FROM edges d JOIN edges c ON c.src = d.src "
+                "WHERE d.dst = ? AND d.kind = ? AND c.kind = ? ORDER BY c.src, c.dst",
                 (net, EdgeKind.DRIVES.value, EdgeKind.CLOCKED_BY.value),
             )
         ]

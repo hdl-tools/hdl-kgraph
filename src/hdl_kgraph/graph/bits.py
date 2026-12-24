@@ -298,6 +298,8 @@ class _Walk:
         self._names: dict[str, str] = {}
         self._decls = Declarations(facts.design, self._name)
         self._find = _groups(pairs)
+        self._decl: dict[str, Decl | None] = {}
+        self._dims: dict[str, list[tuple[int | None, int | None]] | None] = {}
         self._drives = drives
         self._driven: set[str] | None = None
         self._uses: dict[str, list[_Use]] = defaultdict(list)  # of a port
@@ -306,8 +308,6 @@ class _Walk:
         self._assigns: dict[str, list[_Assign]] = defaultdict(list)  # that drive a net
         self._read_assigns()
         self._inst_loops = facts.attrs({use.inst for uses in self._uses.values() for use in uses})
-        self._decl: dict[str, Decl | None] = {}
-        self._dims: dict[str, list[tuple[int | None, int | None]] | None] = {}
         self._found: dict[Bit, list[_Source]] = {}
         self._envs: dict[Any, list[dict[str, int]] | None] = {}
         self._hot: set[str] = set()  # whole nets
@@ -319,6 +319,19 @@ class _Walk:
         self._same: dict[frozenset[Any], bool] = {}
 
     # -- the design -------------------------------------------------------- #
+    def _is_plain(
+        self, left: NetExpr, right: NetExpr, drives: Mapping[str, tuple[str, float]]
+    ) -> bool:
+        """Whether a VHDL assignment copies or gates whole scalar nets: a net that
+        one drives is a clock of its own, in every design (#216)."""
+        if left[0] != "net" or any(select for _name, select in (*nets_in(left), *nets_in(right))):
+            return False
+        net = drives.get(left[1], ("",))[0]
+        decl = self._declared(net)
+        if decl is None or decl.language is not Language.VHDL:
+            return False
+        return self._dimensions(net) == []
+
     def _name(self, net: str) -> str:
         if net not in self._names:
             self._names.update(self._facts.names([net]))
@@ -366,6 +379,8 @@ class _Walk:
             for lhs, rhs in attrs.get("part_copies") or ():
                 exprs.append((read_net_expr(lhs), read_net_expr(rhs)))
             for left, right in exprs:
+                if self._is_plain(left, right, ends[EdgeKind.DRIVES]):
+                    continue
                 made = _Assign(
                     proc,
                     left,

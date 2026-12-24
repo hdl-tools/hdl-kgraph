@@ -1732,9 +1732,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   are one clock when a port connection's actual is a bare identifier, or when
   a continuous assign copies one into the other (`assign clk_o = clk_i;`, bare
   identifiers on both sides) and either net is a clock. A gated or muxed clock
-  (`clk & en`, `sel ? a : b`), a bit select (`clks[0]`) or a data copy is not
+  (`clk & en`, `sel ? a : b`) or a data copy is not
   followed as an alias (a gated clock joins its source's *domain* instead, next
-  item). A copy inside an `if`/`case` generate branch is not followed either
+  item); a bit select (`clks[0]`) is where bits of a vector clock flops
+  ([below](#clock-vector-bits)). A copy inside an `if`/`case` generate branch is not followed either
   — generate conditions are not elaborated, and a stub PLL's passthrough branch
   (`assign core_clk = pll_clk;`) must not merge the PLL output with its
   reference — nor one in an `` `ifdef `` alternative kept with no defines. The
@@ -1748,6 +1749,28 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   connections inside generate branches are followed as always. So a clock
   that only conditional code connects stays a separate domain and its
   crossings are reported.
+- <a id="clock-vector-bits"></a>**The bits of a clock vector are clocks of their own (#661).**
+  With `always_ff @(posedge ck[0])` and `always_ff @(posedge ck[1])`, `ck[0]` and `ck[1]`
+  are two domains, named like that, and a crossing between them is listed. Each bit that is
+  on a clock pin is followed to its source, through ports, part selects and concatenations
+  (`.k({cb, ca})`, `.k(ck[2:1])`), instance arrays, struct members, `assign ck[1] = cb;`,
+  `assign ck = {cb, ca};` and the generate loops with known bounds. **Bits with the same
+  source are one clock**: `assign ck = {2{clk}};`, and a gated clock per bit (`assign gck[i] =
+  clk & en[i];`), lists nothing between `gck[0]` and `gck[1]`. Bits of a black box's output
+  or of a register (a divider) have no source in common, so they are apart. An instance in a
+  loop is then analysed per element where the elements are on different clocks, and a
+  process in a loop per clock.
+  - In VHDL, `ck(0)`, `ck <= cb & ca;`, `ck <= (others => clk);` and `gck(i) <= clk and en(i);`
+    are read the same way. A concurrent assignment of whole scalar signals (`clk2 <= clk;`) is
+    not: as before, both are domains.
+  - An SDC object or a `[cdc] same_clock` member that names one bit (`[get_ports {ck[0]}]`,
+    `"u_pll.ck[1]"`) means that bit; one that names the whole net means all of them. A
+    `[cdc] static` pattern and `set_case_analysis` tie the whole net.
+  - Where the bit is not known, the net stays one clock, and a build warning and
+    `undecided_clock_bits` in the payload (`count`, `pins`, the first 5) say where: a run-time
+    index (`posedge ck[sel]`), a loop with unknown bounds or more than 64 iterations, and a gate all of whose terms may
+    be the clock (`gck[i] = clk & en[i]` where no process drives `en` and `clk` clocks
+    nothing itself).
 - <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the
   instance (#520).** `sync u (.d(~a_q), ...);` lists what `assign t = ~a_q;`
   and `.d(t)` list, with the same verdict: logic (`&`, `?:`, a cast, a
@@ -1945,7 +1968,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     structure to read, and a cell name is not evidence; give the analysis a
     behavioural model, as `tools/dft/*_cell_models.v` do on the validation
     SoC). A procedural gate (`always_comb gclk = clk & en;`) and VHDL are not
-    recognised yet.
+    recognised yet (a VHDL one of [bits of a vector](#clock-vector-bits) is).
   - **Reported in the domain, not as crossings.** The gated net is listed in
     its source domain's `gated` as `{clock, from, via}` — `from` is the net it
     is gated from (the domain's clock, or another gated clock), `via` the
