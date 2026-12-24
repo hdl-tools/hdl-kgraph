@@ -30,6 +30,11 @@ architecture r of rcap is begin
 end architecture;
 
 library ieee; use ieee.std_logic_1164.all;
+package sel_pkg is
+  constant BIT : integer := 1;
+end package;
+
+library ieee; use ieee.std_logic_1164.all;
 entity top is
   port (ca, cb, d, en : in std_logic; q : out std_logic);
 end entity;
