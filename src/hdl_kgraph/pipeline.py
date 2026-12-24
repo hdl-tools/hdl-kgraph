@@ -312,11 +312,12 @@ UPDATE_PENDING_META = "update_pending"
 #: ``meta`` key: how the stored parse results read port declarations. Absent
 #: from databases built before a port and its body redeclaration became one
 #: typed PORT (#450), ``"merged"`` before an ANSI port that continues the one
-#: before it got its type (#482). A change to the reading that an old parse
+#: before it got its type (#482), ``"inherited"`` before it continued no port of
+#: another `` `ifdef `` branch (#488). A change to the reading that an old parse
 #: result must not outlive takes a new value: ``update`` then rebuilds a
 #: database with another one, once, if it holds a port the change may concern.
 PORT_DECLS_META = "port_declarations"
-PORT_DECLS_READING = "inherited"
+PORT_DECLS_READING = "per-branch"
 
 #: ``meta`` key: the stored parse results keep a VHDL extended identifier's
 #: case (#436). Absent from databases built before.
@@ -1733,7 +1734,7 @@ def _execute(
     # the ones whose position changes.
     store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
     # Every stored unit has the ports a parse reads now: `update` rebuilt an
-    # older database with any it would read differently (#450, #482).
+    # older database with any it would read differently (#450, #482, #488).
     store.set_meta(PORT_DECLS_META, PORT_DECLS_READING)
     # And #436's extended identifiers, likewise.
     store.set_meta(VHDL_NAMES_META, "as written")
@@ -1920,15 +1921,20 @@ def run_update(
     if meta.get("options_hash") != options_hash(base, options, inputs):
         return full_rebuild("build options changed (defines/incdirs/sources/libraries)")
 
-    if meta.get(PORT_DECLS_META) != PORT_DECLS_READING and store.has_split_port_declarations():
+    ports_as_read = meta.get(PORT_DECLS_META)
+    if ports_as_read != PORT_DECLS_READING and store.has_outdated_ports(ports_as_read):
         # A stored unit lacks a port's width, so a multi-bit crossing can read
-        # as synchronized. Only a re-parse mends that.
-        if PORT_DECLS_META not in meta:
+        # as synchronized, or has the wrong direction, so one can be missing.
+        # Only a re-parse mends that.
+        if ports_as_read is None:
             # Built before #450: no type on any non-ANSI port, and a SIGNAL of
             # its own for the redeclaration.
             return full_rebuild("database predates typed non-ANSI ports")
-        # Built before #482: `q` of an ANSI `output reg [7:0] y, q`.
-        return full_rebuild("database predates typed continued ANSI ports")
+        if ports_as_read == "merged":
+            # Built before #482: `q` of an ANSI `output reg [7:0] y, q`.
+            return full_rebuild("database predates typed continued ANSI ports")
+        # Built before #488: a port that continues one of a skipped branch.
+        return full_rebuild("database predates ANSI ports continued per `ifdef branch")
     if VHDL_NAMES_META not in meta and store.has_extended_vhdl_names():
         # Built before #436: the stored units hold `\N\` and `\n\` as one
         # lower-case name, so an SDC object naming one can waive the other.

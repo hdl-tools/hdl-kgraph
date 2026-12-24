@@ -106,6 +106,26 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An ANSI port continues no port of another `` `ifdef `` branch (#488);
+  this can list crossings an earlier build missed.** With no defines every
+  branch is parsed, and a port without a direction took that of the port
+  before it, even of one in a branch a compile without defines skips. With
+  `` input logic a, `ifdef DBG output logic dbg, `endif b `` the input `b` read
+  as an output, and lint said it is never driven. The other way round an
+  output read as an input: where the instance connects it to a bit of a
+  vector (`.q(v[0])`), the vector counted as never driven and the **crossing
+  on it was not listed**. Such a port now continues the port before it in the
+  compile that reads it: behind a conditional, the last port of the selected
+  branch; in a skipped branch, one of the same branch or else the port before
+  the conditional, never one of another branch of the chain; for nested
+  conditionals, several branches on one line and headers too, and for its type
+  (#482) as well. Two conditionals on the same macro count as one. A list that
+  starts in a skipped branch and gives no direction behind it reads as with
+  the macro, as before. Ports with a direction of their own, port order and
+  `index`, non-ANSI lists and builds with defines are unchanged. The next
+  `update` of a database built before rebuilds it once, if it has a port that
+  may read differently. No schema or IR change; the SoC's graph is identical.
+
 - **An ANSI port that continues the one before it has its type (#482); this
   can list crossings an earlier build passed as synchronized.** In
   `output reg [7:0] y, q`, `q` kept the direction but got no type, so no

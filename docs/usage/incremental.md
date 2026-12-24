@@ -69,6 +69,9 @@ because rebuild *is* the migration.
 So does, once, a database from before every port kept its type, if it has a
 SystemVerilog/Verilog port without one: non-ANSI ports (#450), and ANSI ports
 that continue the one before them, as `q` in `output reg [7:0] y, q` (#482).
+The same goes for one from before such a port continued no port of another
+`` `ifdef `` branch (#488), if it has a port that gives no direction in its
+header.
 So does one from before VHDL extended identifiers kept their case (#436), if
 it holds one.
 

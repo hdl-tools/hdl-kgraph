@@ -931,15 +931,30 @@ declarations that every stored unit has.
 
 | Value | Written by builds | A stored port may be wrong when |
 |---|---|---|
-| absent | before #450 | it has no `type_text`, or a SIGNAL has its name |
-| `merged` | from #450 to #482 | it has no `type_text` |
-| `inherited` | since #482 | |
+| absent | before #450 | it has no `type_text`, or one without a direction, or a SIGNAL has its name |
+| `merged` | from #450 to #482 | it has no `type_text`, or one without a direction |
+| `inherited` | from #482 to #488 | it is any port |
+| `per-branch` | since #488 | |
 
 An `update` that finds another value than its own does a full rebuild once if
 the graph holds a port the older reading may have wrong, with or without a file
-change, and otherwise goes on and writes its own value. One query serves both
-older values, so a scalar non-ANSI `output q;`, or a SIGNAL with a port's name,
-costs a `merged` database one rebuild it did not need. A later change to how
-ports read adds a value, not a key. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+change, and otherwise goes on and writes its own value. One query serves the
+first two values, so a scalar non-ANSI `output q;`, or a SIGNAL with a port's
+name, costs a `merged` database one rebuild it did not need. A later change to
+how ports read adds a value, not a key. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put, so read-only commands still open an older database, with its old
 types.
+
+### Ports continued per branch need no bump, but share that rebuild (#488)
+
+#488 makes pass 1 give an ANSI port without a direction that of the port
+before it in the compile that reads it, not of one in a skipped `` `ifdef ``
+branch. No attr, table, column or IR encoding changes. A stale IR blob has the
+wrong direction, which can hide a crossing, so `port_declarations` gets the
+value `per-branch` (see the table above). Before #482 such a port has no
+`type_text`, or, with a type of its own (`logic q`), one that names no
+direction, which a non-ANSI port's never does either: again a false alarm that
+costs one rebuild. Between #482 and #488, which no release has, a continued
+port looks like one that is spelled out, so a database with any
+SystemVerilog/Verilog port is rebuilt. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put.

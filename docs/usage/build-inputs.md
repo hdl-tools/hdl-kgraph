@@ -367,6 +367,27 @@ The same holds for a non-ANSI port (#444), of which one copy is always kept:
   writes `output reg q;`. Declarations in skipped branches count only when
   there are no others.
 
+An ANSI port that leaves out its direction, or direction and type, continues
+the port before it in the compile that reads it (#488), not simply the one
+above it in the text. In
+
+```systemverilog
+module m (
+  input logic a,
+`ifdef DBG
+  output logic dbg,
+  dbg2,
+`endif
+  b
+);
+```
+
+`dbg2` is an `output logic` and `b`, like `a`, an `input logic`. Behind an
+`` `ifdef … `else … `endif `` the last port of the selected branch counts, and
+in a skipped branch that starts without a direction the port before the
+conditional. Conditions are compared as written, so two conditionals on `DBG`
+go together, but not one on `(!DBG)` with the `` `else `` of one on `DBG`.
+
 A port that only a skipped branch lists stays `conditional` at 0.6, and takes
 an index: the ports behind it count one more than in a compile without defines.
 
