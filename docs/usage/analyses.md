@@ -1246,15 +1246,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   reader.
   <a id="cdc-element-gates"></a>**A read that enables a clock gate (#625)** reaches the
   clock that is gated, not every clock. When `q[1]` enables a gate of the launching
-  clock or of a third one (`assign g = ca & q[1];`, a latch and an AND in a cell, also
-  one level down), only `q[0]` crosses into `cb`, and its two flops are an `n_flop`. This
+  clock or of a third one (a latch and an AND in a cell, also one level down, or `assign
+  en = q[1]; assign g = ca & en;`), only `q[0]` crosses into `cb`, and its two flops are an `n_flop`. This
   holds only where the graph shows that the gated clock is not the capturing one: neither
   is made of the other through a divider, an inverter, a mux, another gate or SDC's
   `create_generated_clock -source`, and a third clock shares no origin with the capturing
   one. The crossing stays wide when that is not known, as with a black-box gate or PLL, an
   undriven clock or one bit of a clock vector, when the gated clock is also read as data
-  in the capturing clock, when a third clock that clocks nothing but the gate is not a
-  design input, and when the bit is a clock itself.
+  in the capturing clock, and when the bit is a clock itself. Three forms stay wide although
+  the bit does not cross: the bit selected in the gate's own expression (`ca & q[1]`), a gate
+  written as `en ? ca : 1'b0`, and a gate of a divided or muxed clock that clocks nothing else.
   Indices are compared as written: the same bit read as `q[1]` here and `q[K]`
   there stays wide, and so does one read in two modules unless both use the
   same number and the net has the same numeric range in both.
