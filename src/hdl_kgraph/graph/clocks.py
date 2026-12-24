@@ -147,6 +147,14 @@ import networkx as nx
 
 from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
+from hdl_kgraph.graph.branch_compiles import (
+    Compile,
+    Compiles,
+    NetFlow,
+    branch_compiles,
+    moving_nets,
+    upstream,
+)
 from hdl_kgraph.graph.const_expr import split_array_dims
 from hdl_kgraph.graph.elements import (
     UNSEEN_ATTRS,
@@ -287,6 +295,8 @@ class CdcSuspect:
     #: an SDC ``set_false_path`` waives (#517, :func:`timed_launchers`), named by
     #: :func:`launcher_label`: only their paths are not timed.
     waived_launchers: tuple[str, ...] = ()
+    #: The clock nets on both sides and the signal, as analysed (#639).
+    roots: tuple[str, str, str] = ("", "", "")
 
 
 class _UnionFind:
@@ -2142,7 +2152,6 @@ def _resolve_aliases(
     reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
 ) -> AliasView:
     clocked = list(clocked)
-    bindings = one_clock_per_port(bindings, clocked)
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
     cached: list[Hierarchy] = []
 
@@ -2346,11 +2355,15 @@ def _copy_conf(
     return conf
 
 
-def clock_view(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> AliasView:
+def clock_view(
+    g: nx.MultiDiGraph, inactive: SdcInactive | None = None, taken: Compile | None = None
+) -> AliasView:
     """:func:`alias_view` over a materialised graph; *inactive* are the SDC
-    facts whose guard fails (#283, :func:`graph_sdc_paths`)."""
+    facts whose guard fails (#283, :func:`graph_sdc_paths`), *taken* the compile
+    to analyse (#639), the one without defines if None."""
+    taken = taken or graph_compiles(g).default
     return alias_view(
-        alias_bindings(g),
+        taken.bindings(alias_bindings(g)),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
         lambda: GraphHierarchy(g),
         assign_copies(g),
@@ -2360,15 +2373,106 @@ def clock_view(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> Alias
             for u, v, d in _edges(g, EdgeKind.DRIVES)
             if g.nodes[u]["kind"] is NodeKind.PROCESS
         ],
-        select_bindings(g),
+        taken.bindings(select_bindings(g)),
         graph_sdc_paths(g, inactive),
-        expression_bindings(g),
+        taken.expressions(expression_bindings(g)),
         reads=lambda: [
             (u, v, d["confidence"])
             for u, v, d in _edges(g, EdgeKind.READS, EdgeKind.RESETS)
             if g.nodes[u]["kind"] is NodeKind.PROCESS
         ],
     )
+
+
+def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
+    """:func:`~hdl_kgraph.graph.branch_compiles.branch_compiles` over a
+    materialised graph. SQL twin: ``storage.summaries.SharedViews.compiles``."""
+    derived = [
+        (u, v, d["attrs"])
+        for u, v, d in _edges(g, EdgeKind.READS, EdgeKind.DRIVES)
+        if d["attrs"].get("derived") == "connects"
+    ]
+    branched = {u for u, _v, attrs in derived if attrs.get("branches")}
+    rows = [
+        (inst, formal, actual, attrs.get("branches"))
+        for inst, actual, attrs in derived
+        if inst in branched
+        for formal in _formal_ports(g, inst, str(attrs.get("via_port", "")))
+    ]
+
+    def process_edges(kind: EdgeKind) -> list[tuple[str, str]]:
+        return [(u, v) for u, v, _d in _edges(g, kind) if g.nodes[u]["kind"] is NodeKind.PROCESS]
+
+    return branch_compiles(
+        rows,
+        lambda formals: on_clock(
+            formals,
+            alias_bindings(g),
+            select_bindings(g),
+            expression_bindings(g),
+            [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
+            [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
+            process_edges(EdgeKind.READS),
+            process_edges(EdgeKind.DRIVES),
+        ),
+    )
+
+
+def on_clock(
+    formals: set[str],
+    bindings: Iterable[Binding],
+    selects: Iterable[SelectBinding],
+    expressions: Iterable[PortExpression],
+    clocked: Iterable[tuple[str, str]],
+    resets: Iterable[tuple[str, str]],
+    reads: Iterable[tuple[str, str]],
+    drives: Iterable[tuple[str, str]],
+) -> set[str]:
+    """Those of the ports *formals* that a clock or a reset comes through, as a
+    net, an element or an expression, and through any logic (#639)."""
+    uf = alias_uf((formal, actual) for _inst, formal, actual, _conf in bindings)
+    reads, drives = list(reads), list(drives)
+    links = [(f, a, outward) for _i, f, a, _c, outward in selects]
+    links += [(e.formal, net, e.outward) for e in expressions for net, _c in (*e.nets, *e.index)]
+    for at, (formal, actual, outward) in enumerate(links):
+        src, dst = (formal, actual) if outward else (actual, formal)
+        reads.append((f"{LINK_SEP}{at}", src))
+        drives.append((f"{LINK_SEP}{at}", dst))
+    clocked = list(clocked)
+    targets = [net for _src, net in (*clocked, *resets)]
+    found = upstream(targets, uf.find, {src for src, _net in clocked}, reads, drives)
+    return {formal for formal in formals if uf.find(formal) in found}
+
+
+def net_flow(
+    compiles: Compiles,
+    bindings: Iterable[Binding],
+    selects: Iterable[SelectBinding],
+    expressions: Iterable[PortExpression],
+    copies: Iterable[Copy],
+    gates: Iterable[Gate],
+    directions: Mapping[str, str],
+    hierarchy: Hierarchy,
+) -> NetFlow:
+    """How the nets are connected, to tell those of the analyses of *compiles* apart
+    (#639); *directions* are those of the ports by id."""
+    flows: list[tuple[tuple[str, str, str] | None, str, str]] = []
+    for inst, formal, actual, _conf in bindings:
+        direction = directions.get(formal, "")
+        if direction not in ("output", "out", "buffer"):
+            flows.append(((inst, formal, actual), actual, formal))
+        if direction not in ("input", "in"):
+            flows.append(((inst, formal, actual), formal, actual))
+    flows += [(None, rhs, lhs) for _p, lhs, rhs, _c in copies]
+    fed = {dst for _connection, _src, dst in flows}
+    # What follows takes a clock on, but is no net with it.
+    ends = [(i, f, a, outward) for i, f, a, _conf, outward in selects]
+    ends += [(e.inst, e.formal, n, e.outward) for e in expressions for n, _c in (*e.nets, *e.index)]
+    for inst, formal, actual, outward in ends:
+        src, dst = (formal, actual) if outward else (actual, formal)
+        flows.append(((inst, formal, actual), src, dst))
+    flows += [(None, term, lhs) for _p, lhs, terms, _c in gates for term in terms]
+    return NetFlow(moving_nets(compiles, flows), fed, elaboration_tops(hierarchy))
 
 
 def shape_instance_contexts(
@@ -2759,30 +2863,6 @@ class _ConditionalUnits:
         if not stack:
             self._memo[unit] = result
         return result
-
-
-def one_clock_per_port(
-    bindings: list[Binding], clocked: Iterable[tuple[str, str]]
-) -> list[Binding]:
-    """*bindings* without those of a skipped `` `ifdef `` branch that put another
-    net on a clock port than the one a compile without defines has there (#579).
-
-    ``cap u (`ifdef X ca, `else cb, `endif ...)`` has one clock in each compile.
-    With both bindings the two nets are one, and no crossing between their
-    domains is listed, in ``cap`` or anywhere else. *clocked* is as for
-    :func:`alias_view`, which has resets there for the RDC view. Such a binding
-    is told by its confidence: it is below that of another one of the same port
-    of the same instance.
-    """
-    best: dict[tuple[str, str], float] = {}
-    for inst, formal, _actual, conf in bindings:
-        best[inst, formal] = max(conf, best.get((inst, formal), conf))
-    weaker = {b for b in bindings if b[3] < best[b[0], b[1]]}
-    if not weaker:
-        return bindings
-    uf = alias_uf((formal, actual) for _inst, formal, actual, _conf in bindings)
-    roots = {uf.find(dst) for _src, dst in clocked}
-    return [b for b in bindings if b not in weaker or uf.find(b[1]) not in roots]
 
 
 def coexisting_collapses(
@@ -10100,6 +10180,54 @@ def shape_unmatched(index: CdcIndex) -> dict[str, Any]:
     }
 
 
+#: The sources of ``unmatched_names`` that depend on the crossings.
+_CROSSING_NOTES = (
+    "sdc_port_waiver",
+    "sdc_undecided_false_path",
+    "sdc_pin_feed_through",
+    "sdc_pin_direction",
+)
+
+
+def join_compiles(index: CdcIndex, others: Iterable[CdcIndex]) -> None:
+    """Add to *index* what the *others*, the analyses of the compiles whose
+    `` `ifdef `` branches connect other nets (#639), say beside their crossings: the
+    notes about SDC objects that depend on crossings, the processes with no single
+    clock (#212) and the crossings the clock-network cap hides (#227). A
+    ``set_false_path`` object that matches in one of them has no note. Shared by both
+    builders."""
+    others = list(others)
+    skipped = {base_id(proc) for proc in index.ambiguous_roots}
+    capped = {(base_id(key[0]), base_id(key[2])) for key in index.capped}
+    for other in others:
+        for proc, roots in other.ambiguous_roots.items():
+            if base_id(proc) not in skipped:
+                index.ambiguous_roots.setdefault(proc, roots)
+        fresh_keys = [k for k in other.capped if (base_id(k[0]), base_id(k[2])) not in capped]
+        index.capped = [*index.capped, *fresh_keys]
+        capped |= {(base_id(key[0]), base_id(key[2])) for key in fresh_keys}
+
+    def key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+        return tuple(row.get(k) for k in ("source", "name", "file", "line", "role"))
+
+    for other in others:
+        missed = {key(row) for row in other.unmatched if row["source"] == "set_false_path"}
+        index.unmatched = [
+            row
+            for row in index.unmatched
+            if row["source"] != "set_false_path" or key(row) in missed
+        ]
+    known = set(map(key, index.unmatched))
+    fresh: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for other in others:
+        for row in other.unmatched:
+            if row["source"] in _CROSSING_NOTES and key(row) not in known:
+                fresh.setdefault(key(row), row)
+    if fresh:
+        rows = [*index.unmatched, *fresh.values()]
+        index.unmatched = sorted(rows, key=lambda r: UNMATCHED_SOURCES.index(r["source"]))
+
+
 def _declared_in(row: Mapping[str, Any]) -> str:
     """``"2 modules (board, leaf)"`` from an ``unmatched_names`` entry's
     ``declared_in`` (#269), ``""`` without one."""
@@ -10503,7 +10631,7 @@ def reset_view(g: nx.MultiDiGraph) -> AliasView:
     aliasing are separate views: a copy on a reset path never merges clocks.
     """
     return alias_view(
-        alias_bindings(g),
+        graph_compiles(g).default.bindings(alias_bindings(g)),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
         lambda: GraphHierarchy(g),
         assign_copies(g),
@@ -12835,6 +12963,7 @@ def cdc_report(
                     for reg in waived.get((sig, root, proc, reader_root), ())
                     if not declared_safe
                 ),
+                roots=(root, reader_root, sig),
             )
         )
     path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())

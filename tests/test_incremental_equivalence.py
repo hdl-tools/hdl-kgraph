@@ -13936,6 +13936,50 @@ def test_incremental_matches_full_positional_branches(
     assert listed[1 if back else 0]  # the fixture as it is
 
 
+# -- #639: `ifdef branches that connect another clock or reset -----------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["added", "removed"])
+@pytest.mark.parametrize("port", ["c", "r"])
+@pytest.mark.parametrize("named", [True, False], ids=["name", "position"])
+def test_incremental_matches_full_branch_clocks(
+    tmp_path: Path, port: str, named: bool, back: bool
+) -> None:
+    """An edit puts the clock, or the reset, of an instance into two branches."""
+    (tmp_path / "cap.sv").write_text(
+        "module cap (input logic c, r, d, output logic q);\n"
+        "  always_ff @(posedge c or negedge r) if (!r) q <= 0; else q <= d;\nendmodule\n"
+    )
+    nets = {"c": "cb", "r": "rb", "d": "b_q", "q": "q"}
+
+    def top(branches: bool) -> str:
+        parts = []
+        for name, net in nets.items():
+            lines = [f".{name}({n})" if named else n for n in (net.replace("b", "a", 1), net)]
+            chosen = f"\n`ifdef X\n{lines[0]}\n`else\n{lines[1]}\n`endif\n"
+            parts.append(chosen if branches and name == port else lines[1])
+        return (
+            "module top (input logic ca, cb, d, output logic q);\n  logic b_q, ra, rb;\n"
+            "  always_ff @(posedge cb) b_q <= d;\n  always_ff @(posedge ca) ra <= d;\n"
+            f"  always_ff @(posedge cb) rb <= d;\n  cap u ({', '.join(parts)});\nendmodule\n"
+        )
+
+    listed = []
+    for branches in (True, False) if back else (False, True):
+        (tmp_path / "top.sv").write_text(top(branches))
+        if not listed:
+            run_build(tmp_path)
+        else:
+            _update(tmp_path)
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        listed.append((branches, "only_with" in str(payload["cdc_suspects"])))
+        assert payload.get("ifdef_compiles") == (["X"] if branches else None)
+    assert listed[0] == listed[0][:1] * 2 and listed[1] == listed[1][:1] * 2
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #526: another version of the tool wrote the database ----------------------
 
 

@@ -726,8 +726,10 @@ def summary_inputs(options: BuildOptions) -> str:
 
 def unmatched_warnings(store: SqliteStore) -> list[str]:
     """The build warnings for the ``[cdc] static`` / ``same_clock`` names and
-    SDC case-analysis / generated-clock objects that match no net (#254),
-    read from the stored clock summary (``clocks.unmatched_lines``)."""
+    SDC case-analysis / generated-clock objects that match no net (#254), and for
+    the `` `ifdef `` branches whose clocks were not all analysed (#639), read from
+    the stored clock summary (``clocks.unmatched_lines``)."""
+    from hdl_kgraph.graph.branch_compiles import left_out_lines
     from hdl_kgraph.graph.clocks import unmatched_lines
 
     raw = store.load_summary("clock_domains")
@@ -737,7 +739,9 @@ def unmatched_warnings(store: SqliteStore) -> list[str]:
         payload = json.loads(raw)
     except ValueError:
         return []
-    return unmatched_lines(payload) if isinstance(payload, dict) else []
+    if not isinstance(payload, dict):
+        return []
+    return unmatched_lines(payload) + left_out_lines(payload)
 
 
 def header_copy_warnings(store: SqliteStore) -> list[str]:
