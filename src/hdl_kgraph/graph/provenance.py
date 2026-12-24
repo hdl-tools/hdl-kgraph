@@ -46,6 +46,26 @@ def node_unit(node: Node, unit: str) -> str:
     return "" if node.attrs.get("unresolved") else unit
 
 
+def declaring_scope(rows: Iterable[tuple[str, str]], order: Mapping[str, int] | None) -> str | None:
+    """The scope a node's names resolve in, of the (scope, unit) of each
+    DECLARES edge to it: the one whose unit compiles last, as a full link
+    leaves it (#497). A header spliced into like-named modules of several
+    files has its nodes once, and an edge from each module.
+
+    *order* ranks the units; without it (a reader of a linked graph, which
+    does not record it) their paths do, the order files are discovered in.
+    A pass-2 edge has no unit: it comes first, so any pass-1 edge wins."""
+
+    def rank(row: tuple[str, str]) -> tuple[float, str, str]:
+        scope, unit = row
+        if order is None or not unit:
+            return (-1, unit, scope)
+        return (order.get(unit, -1), unit, scope)
+
+    last = max(rows, key=rank, default=None)
+    return last[0] if last is not None else None
+
+
 @dataclass
 class ProvenancePlan:
     """What an incremental link writes for the contested items."""
@@ -64,6 +84,8 @@ class ProvenancePlan:
     reowned: dict[str, str] = field(default_factory=dict)
     #: The clean IRs decoded for the search, by unit.
     decoded: dict[str, FileIR] = field(default_factory=dict)
+    #: Every unit's place in compile order (the filelist / library IRs last).
+    order: dict[str, int] = field(default_factory=dict)
 
 
 def plan_provenance(
@@ -89,11 +111,11 @@ def plan_provenance(
     may produce an orphan, for a caller with every IR at hand); *clean_ir* decodes a clean
     unit's IR; *tail_irs* (filelist / library IRs, always at hand) come after
     every unit."""
-    plan = ProvenancePlan()
     tail_rank = {ir.path: len(order) + i for i, ir in enumerate(tail_irs)}
+    plan = ProvenancePlan(order={**tail_rank, **order})
 
     def rank(unit: str) -> float:
-        return order.get(unit, tail_rank.get(unit, math.inf))
+        return plan.order.get(unit, math.inf)
 
     fresh_nodes: dict[str, tuple[str, Node]] = {}
     fresh_edges: dict[EdgeKey, tuple[str, Edge]] = {}

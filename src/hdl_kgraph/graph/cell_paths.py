@@ -15,6 +15,7 @@ nothing and emits no edge.
 from __future__ import annotations
 
 import sqlite3
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
@@ -31,6 +32,7 @@ from hdl_kgraph.graph.builder import (
     _Selects,
 )
 from hdl_kgraph.graph.clocks import sdc_step_matches
+from hdl_kgraph.graph.provenance import declaring_scope
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.base import UnresolvedRef
 from hdl_kgraph.schema import EdgeKind, Node, NodeKind
@@ -176,10 +178,15 @@ def graph_cell_paths(g: nx.MultiDiGraph) -> CellPaths:
         if not node.attrs.get("unresolved"):  # as link_incremental seeds them
             linker.definitions[(node.kind, node.name)].append(node_id)
             linker.definitions_ci[(node.kind, vhdl_name(node.name))].append(node_id)
+    scopes: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
     for src, dst, data in g.edges(data=True):
         if data["kind"] is EdgeKind.DECLARES:
             linker.children[src].append(linker.node_obj[dst])
-            linker.parent[dst] = src
+            scopes[dst].append((src, data.get("unit", "")))
+    for dst, rows in scopes.items():
+        scope = declaring_scope(rows, None)
+        if scope is not None:
+            linker.parent[dst] = scope
     return CellPaths(linker)
 
 

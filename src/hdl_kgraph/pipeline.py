@@ -342,6 +342,11 @@ POSITIONAL_META = "positional_bindings"
 MACRO_READING_META = "macro_reading"
 MACRO_READING = "per-branch"
 
+#: ``meta`` key: in which of the like-named modules that include a header its
+#: names are resolved: the last one compiled, by ``build`` and ``update`` (#497).
+#: Absent from databases an earlier ``update`` may have resolved in another.
+HEADER_SCOPE_META = "header_scope"
+
 
 def _include_order(
     discovered: list[DiscoveredFile], base: Path, options: BuildOptions, inputs: _Inputs
@@ -1853,6 +1858,8 @@ def _execute(
     store.set_meta(POSITIONAL_META, "per-branch")
     # And #493's macros of skipped branches.
     store.set_meta(MACRO_READING_META, MACRO_READING)
+    # And #497's modules of a shared header.
+    store.set_meta(HEADER_SCOPE_META, "last")
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
     if incremental:
@@ -2100,6 +2107,10 @@ def run_update(
     # Likewise those that fell back before #484, without the other texts' headers.
     for path in store.load_units_without_fallback_includes(fallback.NOTE):
         unknown.setdefault(path, "fallback includes not recorded")
+    # And the modules an `update` before #497 may have confused.
+    if HEADER_SCOPE_META not in meta:
+        for path in store.load_units_sharing_declarations():
+            unknown.setdefault(path, "shared header's module not recorded")
     if not changes and not cdc_changed and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started

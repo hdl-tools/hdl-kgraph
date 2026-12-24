@@ -1038,3 +1038,19 @@ before. Such files are known by their stored warning (`both-branches text does
 not parse`), and `update` parses them again once. No other database does any
 work. No table, column, meta key or IR encoding changes; `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### The module of a shared header needs no bump (#497)
+
+A node of a header that like-named modules of several files include has one row
+and a DECLARES edge from each module. Its names are resolved in the module
+whose unit compiles last. `build` always did so; an `update` before #497 could
+resolve them in another one, and the row does not tell. So every build and
+update writes a new meta key, `header_scope` (`"last"`), and an `update`, with
+or without a file change, of a database without it parses the units again that
+declare a node some other scope declares too. No other database does any work.
+No table, column or IR encoding changes; `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
+The compile order itself is not stored. Readers of a linked database that need
+the module of such a node (the SDC pins of black-box cells) go by the units'
+paths, which is the compile order unless a filelist gives another.

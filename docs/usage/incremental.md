@@ -34,6 +34,13 @@ re-links a re-parsed file by it: a header's nodes go with a file that stops
 including it, or come back as another includer's, exactly as a full build
 keeps them (the first includer in compile order owns them).
 
+Several files can define a module of the same name and include the same header
+in it. The header's processes and instances are then stored once, and their
+names are resolved in one of those modules: the last in compile order, by
+`build` and by `update` (#497). A database from before may hold another choice,
+which can hide a crossing, so the next `update` parses the files that share
+such a header again, once, and reports `shared header's module not recorded`.
+
 `update` also records the macros each file tests (`` `ifdef ``, `` `ifndef ``,
 `` `elsif ``; every name of an [expression](build-inputs.md#conditions-a-name-or-an-expression))
 and expands without defining them. When an earlier file starts
