@@ -53,7 +53,6 @@ from hdl_kgraph.graph.branch_compiles import (
     Compiles,
     NetFlow,
     OtherRows,
-    Sources,
     added_rows,
     branch_compiles,
     shape_compiles,
@@ -178,7 +177,7 @@ def clock_summary_sql(
         rows, other = _cdc_suspects(
             conn, other_view, names, tops, list(static), groups, async_groups, inactive
         )
-        nets = Sources(other_view.uf, flow)
+        nets = other_view.sources(flow)
         analyses.append(other_view.bits)
         other_rows.append((taken, nets, rows, clocks.row_launchers(other)))
         collapsed = collapsed or bool(other_view.collapses)
@@ -240,7 +239,7 @@ def clock_summary_sql(
     return summary.assemble_clock_payload(
         summary.analysis_status(collapsed, ambiguous[0]),
         _clock_domains(conn, view, domain_objs, names),
-        added_rows(suspects, Sources(view.uf, flow), other_rows, names.name),
+        added_rows(suspects, view.sources(flow), other_rows, names.name),
         summary.shape_alias_collapses(domain_objs, label),
         clocks.shape_instance_contexts(view, names.qual, names.name),
         ambiguous,

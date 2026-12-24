@@ -172,6 +172,8 @@ class ClockBits:
     #: each clock port whose elements are not known: they are one. And ``(net, "",
     #: terms)`` of the gates of which each term may be the clock.
     undecided: list[tuple[str, str, str]] = field(default_factory=list)
+    #: The bits that get their value from a net that is one net with them.
+    fed: set[str] = field(default_factory=set)
 
     @functools.cached_property
     def apart(self) -> list[str]:
@@ -1231,6 +1233,7 @@ class _Walk:
                 if (here, there) != (bit[0], source.bits[0][0]):
                     out.replaced.add((source.node, bit[0], source.bits[0][0]))
                 out.assigns.append((source.node, here, there, source.conf))
+                out.fed.add(here)
             elif source.kind == "gate":
                 terms = sorted({self._id(b, ids) for b in source.bits})
                 nets = sorted({b[0] for b in source.bits})
@@ -1248,6 +1251,7 @@ class _Walk:
                     u for f, u in self._ports[bit[0]] if f == formal[0] and u.inst == source.node
                 )
                 self._bind(out, use, source, ids[formal], here, ids, (formal[0], bit[0]))
+                out.fed.add(here)
 
     def _emit_uses(self, out: ClockBits, bit: Bit, ids: dict[Bit, str]) -> None:
         for use in self._uses.get(bit[0], ()):
@@ -1259,6 +1263,7 @@ class _Walk:
                 if bit[0] in self._merged and ids[net] != net[0]:
                     continue
                 self._bind(out, use, source, ids[bit], ids[net], ids, (bit[0], net[0]))
+                out.fed.add(ids[bit])
 
     def _bind(
         self,

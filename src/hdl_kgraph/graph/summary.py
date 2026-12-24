@@ -26,7 +26,6 @@ from hdl_kgraph.graph.bits import shape_undecided
 from hdl_kgraph.graph.branch_compiles import (
     NetFlow,
     OtherRows,
-    Sources,
     added_rows,
     shape_compiles,
 )
@@ -939,7 +938,7 @@ def clock_summary(
     for taken in compiles.others:
         other_view = clocks.clock_view(graph, inactive, taken)
         objs, other = clocks.cdc_report(graph, other_view, tops, static, groups, async_groups)
-        nets = Sources(other_view.uf, flow)
+        nets = other_view.sources(flow)
         analyses.append(other_view.bits)
         other_rows.append((taken, nets, jsonable(objs), clocks.row_launchers(other)))
         collapsed = collapsed or bool(other_view.collapses)
@@ -999,7 +998,7 @@ def clock_summary(
         # clean (#176). Collapses resolved per instance (#180) do not degrade.
         analysis_status(collapsed, ambiguous[0]),
         domains,
-        added_rows(suspects, Sources(view.uf, flow), other_rows, name_of),
+        added_rows(suspects, view.sources(flow), other_rows, name_of),
         shape_alias_collapses(domain_objs, label),
         # Modules analysed per instance path because they are instantiated on
         # more than one clock (#180).

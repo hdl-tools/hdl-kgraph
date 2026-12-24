@@ -448,9 +448,11 @@ class Sources:
     """What each net of an analysis is the net of: the nets at its start, which are
     the same in every compile. A formal port is not enough: ``cap.c`` is on another
     clock in each, and is one net with every ``.c(...)`` of a module that is not
-    analysed per instance."""
+    analysed per instance. *bits_fed* are the bits of clock vectors (#661) that are
+    fed in this analysis."""
 
-    def __init__(self, uf: Any, flow: NetFlow) -> None:
+    def __init__(self, uf: Any, flow: NetFlow, bits_fed: Container[str] = ()) -> None:
+        self._bits_fed = bits_fed
         self._find: Callable[[str], str] = uf.find
         self._flow = flow
         self._nodes: Iterable[str] = uf._parent
@@ -480,12 +482,15 @@ class Sources:
         return frozenset(n for n in nets if tops & self._flow.tops_of(n)) or nets
 
     def _start(self, root: str) -> frozenset[str]:
-        from hdl_kgraph.graph.clocks import base_id
+        from hdl_kgraph.graph.clocks import CTX_SEP, base_id
+
+        def is_fed(net: str) -> bool:
+            return base_id(net) in self._flow.fed or net.rsplit(CTX_SEP, 1)[-1] in self._bits_fed
 
         kept = [
             n for n in {root, *self._members.get(root, ())} if base_id(n) not in self._flow.moving
         ]
-        return frozenset([n for n in kept if base_id(n) not in self._flow.fed] or kept)
+        return frozenset([n for n in kept if not is_fed(n)] or kept)
 
     def named(self, sources: frozenset[str]) -> str | None:
         """The net of this analysis that has the *sources* of a net of another."""

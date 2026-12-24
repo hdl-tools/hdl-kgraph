@@ -168,6 +168,7 @@ from hdl_kgraph.graph.branch_compiles import (
     Compiles,
     Flows,
     NetFlow,
+    Sources,
     branch_compiles,
     moving_nets,
     upstream,
@@ -1621,6 +1622,10 @@ class AliasView:
     #: The formal ports that have several `` `ifdef `` branches at once in this
     #: analysis (:attr:`Compile.joined`, #640), per instance copy.
     choices: frozenset[str] = frozenset()
+
+    def sources(self, flow: NetFlow) -> Sources:
+        """The nets at the start of each net, to compare it with another analysis."""
+        return Sources(self.uf, flow, () if self.bits is None else self.bits.fed)
 
     def bit_nets(self) -> set[str]:
         """The alias-roots of the nets a bit of which clocks a process of their own
