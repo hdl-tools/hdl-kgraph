@@ -1073,6 +1073,19 @@ _FIXTURE_SETS = [
     ["node_id_column/macros.sv", "node_id_column/macros.svh"],
     ["node_id_column/spliced.sv", "node_id_column/spliced.svh"],
     ["node_id_column/plain.sv"],
+    # #497: a header in like-named modules of two files: which module's `N`
+    # sizes its instance array must not depend on the builder.
+    [
+        "update_shared_header/arr_a.sv",
+        "update_shared_header/arr_b.sv",
+        "update_shared_header/arr.svh",
+        "update_shared_header/arr.sdc",
+    ],
+    [
+        "update_shared_header/a.sv",
+        "update_shared_header/c.sv",
+        "update_shared_header/cap.svh",
+    ],
 ]
 
 
