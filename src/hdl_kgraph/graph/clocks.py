@@ -1635,7 +1635,7 @@ class AliasView:
     choices: frozenset[str] = frozenset()
     #: Alias-root -> the formal ports on it that the instances of a module connect
     #: to different nets, or some of them to none (:class:`JoiningFormals`, #428).
-    joining: Callable[[str], list[str]] = lambda _root: []
+    joining: JoiningFormals | None = None
     #: Whether the compile analysed has a connection, ``(instance, port, net,
     #: expression)`` (:meth:`Compile.has`, #639).
     has: Callable[[str, str, str, str], bool] = lambda *_connection: True
@@ -2058,6 +2058,22 @@ class JoiningFormals:
         if single := sorted({own_id(f) for f, nets in here.items() if len(nets) == 1}):
             self._add(self._unbound(single))
         return sorted(formal for formal, nets in here.items() if len(nets) > 1)
+
+    def connected(self, net: str, apart: Container[str]) -> set[str]:
+        """The nets that are one with *net* over other ports than *apart*."""
+        near: dict[str, set[str]] = defaultdict(set)
+        for formal, nets in (self._actuals or {}).get(self._uf.find(net), {}).items():
+            if formal not in apart:
+                whole = {actual for actual in nets if not actual.startswith(_LINK_MARK)}
+                near[formal] |= whole
+                for actual in whole:
+                    near[actual].add(formal)
+        found, todo = {net}, [net]
+        while todo:
+            fresh = near.get(todo.pop(), set()) - found
+            found |= fresh
+            todo.extend(fresh)
+        return found
 
     def _add(self, bindings: Iterable[Binding]) -> None:
         assert self._actuals is not None
@@ -12181,10 +12197,10 @@ def cdc_analysis(
             drivers[find(sig)].add(x.id)
     expressions = {x.id: x.facts for x in view.expressions}
     # What the tied selects no longer pick (#236): only the tied runs drop it.
-    values, derived = carry_ties(
+    values, behind, derived = carry_ties(
         view, tied, static_values, read_facts, drive_facts, readers, drivers, facts
     )
-    drops = tied_drops(read_facts, readers, values, facts, expressions, tied.reads, clocked_procs)
+    drops = tied_drops(read_facts, readers, values, facts, expressions, behind, clocked_procs)
     tied_reads = {
         **reads_of_proc,
         **{
@@ -12780,9 +12796,7 @@ def shape_static(
     instance path like ``cdc_suspect_count``, so that the two add up to the
     count without the ties (unlike :func:`capped_count`); and
     ``static_suppressed``, the qualified names of the nets those crossings
-    are on, most crossings first, then by name; ``static_derived_count`` and
-    ``static_derived``, the nets that plain copies and inversions hand a tied
-    net's value on to (:attr:`CdcIndex.static_derived`, #428). Lists are capped at
+    are on, most crossings first, then by name. Lists are capped at
     :data:`MAX_STATIC_NAMES`. Shared by both builders."""
     out: dict[str, Any] = {}
     nets = sorted({qualified_label(n, qual_of, name_of) for n in index.static_nets})
@@ -12796,10 +12810,6 @@ def shape_static(
         out["static_suppressed_count"] = len(index.static)
         ranked = sorted(per_net.items(), key=lambda kv: (-kv[1], kv[0]))
         out["static_suppressed"] = [name for name, _n in ranked[:MAX_STATIC_NAMES]]
-    if index.static_derived:
-        derived = sorted({qualified_label(n, qual_of, name_of) for n in index.static_derived})
-        out["static_derived_count"] = len(derived)
-        out["static_derived"] = derived[:MAX_STATIC_NAMES]
     return out
 
 

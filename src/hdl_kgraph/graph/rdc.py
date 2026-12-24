@@ -385,7 +385,7 @@ def rdc_crossings(
     by_reset = per_reset(groups)
     held = ties.held(view, static_nets)
     tied = held.roots
-    values, _nets = carry_ties(
+    values, reads, _nets = carry_ties(
         view, held, static_nets, index.reads, index.drives, index.readers, index.drivers, facts
     )
     drops = clocks.tied_drops(
@@ -394,7 +394,7 @@ def rdc_crossings(
         values,
         facts,
         index.expressions,
-        held.reads,
+        reads,
         index.proc_domain.keys() | index.ambiguous,
     )
     # The flops on a tied pin (#657), which the reset does not reach.
