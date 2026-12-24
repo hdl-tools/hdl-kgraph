@@ -2613,6 +2613,8 @@ class _Walker(_WalkerBase[_Scope]):
         hierarchical_identifier nodes, so they are excluded structurally. What
         a method is called on is read, also where the grammar only takes a
         member for a method: ``(s.a)``, ``v[s.a]``, ``s.next`` (#620).
+        A run-time index the grammar takes for a constant is a
+        ``constant_primary`` node of its name (:meth:`_collect_index_idents`).
         *skip* prunes whole subtrees (e.g. a body walk skipping its event
         controls, which the clock/reset extraction handles).
         """
@@ -2620,6 +2622,15 @@ class _Walker(_WalkerBase[_Scope]):
             return
         if node.type == "hierarchical_identifier":
             out.append(node)
+            for child in self._children(node, "constant_bit_select"):
+                self._collect_index_idents(child, out)
+            return
+        if node.type == "net_lvalue":
+            for child in node.children:
+                if child.type == "constant_select":
+                    self._collect_index_idents(child, out)
+                else:
+                    self._collect_signal_idents(child, out, skip)
             return
         if node.type == "tf_call":
             skip_callee = True
@@ -2627,7 +2638,8 @@ class _Walker(_WalkerBase[_Scope]):
                 if skip_callee and child.type == "hierarchical_identifier":
                     skip_callee = False
                     if child.named_child_count > 1 and self._hier_root(child) in self._unit_names:
-                        out.append(child)  # ``h.get(x)``: *h*, unless it is an instance
+                        # ``h.get(x)``: *h*, unless it is an instance
+                        self._collect_signal_idents(child, out)
                     continue
                 self._collect_signal_idents(child, out, skip)
             return
@@ -2639,6 +2651,41 @@ class _Walker(_WalkerBase[_Scope]):
             return
         for child in node.children:
             self._collect_signal_idents(child, out, skip)
+
+    def _collect_index_idents(self, node: TSNode, out: list[TSNode]) -> None:
+        """The names in the select *node* of an ``assign`` target (``w[i]``) or
+        before a member (``s[i].a``), which the grammar parses as constant
+        expressions (#623). A range (``[3:K]``) and the width of an indexed one
+        are constants, and so are the names :meth:`_is_constant_name` knows."""
+        if node.type == "constant_range":
+            return
+        if node.type in ("hierarchical_identifier", "tf_call", "method_call"):
+            self._collect_signal_idents(node, out)
+            return
+        for child in node.children:
+            if child.type in ("+:", "-:"):
+                return
+            if node.type == "constant_primary" and child.type in _IDENTIFIER_TYPES:
+                if not self._is_constant_name(node, self._text(child)):
+                    out.append(node)
+            else:
+                self._collect_index_idents(child, out)
+
+    def _is_constant_name(self, node: TSNode, name: str) -> bool:
+        """Whether *name* at *node* is the variable of a generate loop, or comes
+        from an imported package: the unit declares no such signal, and its
+        text parses. A parameter of the unit is left to pass 2."""
+        if name in self._loop_genvars(node):
+            return True
+        if name in self._unit_names:
+            return False
+        explicit, wildcard = self._imports
+        if not wildcard and name not in explicit:
+            return False
+        unit: TSNode | None = node
+        while unit is not None and unit.type not in _UNIT_DECL_TYPES:
+            unit = unit.parent
+        return unit is not None and not unit.has_error
 
     def _member_object(self, node: TSNode) -> TSNode | None:
         """What the member *node* selects belongs to (``s`` of ``(s.a)``), when
@@ -3137,7 +3184,10 @@ class _Walker(_WalkerBase[_Scope]):
     def _copy_rhs(self, node: TSNode, data: set[str], index: set[str]) -> bool:
         """Collect *node*'s roots; True when it is a plain bit copy (#190)."""
         if node.type == "hierarchical_identifier":
+            named: list[TSNode] = []
+            self._collect_signal_idents(node, named)
             data.add(self._hier_root(node))
+            index.update(self._hier_root(n) for n in named[1:])  # ``s[i].a``
             return True
         if node.type == "select":
             idents: list[TSNode] = []

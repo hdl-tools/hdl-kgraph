@@ -144,7 +144,7 @@ def test_a_clock_in_parentheses(tmp_path: Path, fixtures_dir: Path) -> None:
     ("statement", "reads"),
     [
         ("n = (s.a);", {"s"}),
-        ("n = s.a & (sa[i].b);", {"s", "sa"}),
+        ("n = s.a & (sa[i].b);", {"s", "sa", "i"}),
         ("n = h.get(x);", {"h", "x"}),
         ("n = h.get().a;", {"h"}),
         ("n = h.sub.get(x);", {"h", "x"}),

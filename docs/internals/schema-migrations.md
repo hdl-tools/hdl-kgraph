@@ -1324,6 +1324,13 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Indexes of a target need no bump (#623)
+
+#623 adds READS edges, and index names in the `assigns` and `expr_facts` attrs, for the
+run-time index of an `assign` target or gate output (`w[i]`) and in front of a member
+(`sa[i].a`). No new attr, table, column or metadata key; `update` rebuilds a database another
+version of the tool wrote (#526).
+
 ### Reset bits need no bump (#622)
 
 A process with `negedge r_q[0]` gets a RESETS edge at 1.0 to `r_q`, where it had a CLOCKED_BY

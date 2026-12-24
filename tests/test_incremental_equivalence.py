@@ -12903,6 +12903,15 @@ _HIDDEN_CASES = {
         "cdc_reset_bit/top.sv", (_RESET_FF + _RESET_PORTS, _RESET_PORT),
         ".rst_n(n)", ".rst_n(r_q[0])", set(), {"no_synchronizer"},
     ),
+    # #623: the index of an `assign` target, a constant or a register.
+    "index_target": (
+        "cdc_index_target/top.sv", None, "assign w[i]", "assign w[K]",
+        {"logic_before_sync"}, set(),
+    ),
+    "index_member": (
+        "cdc_index_target/top.sv", ("assign w[i] = e;", "assign n = sa[K].a;"),
+        "sa[K].a", "sa[i].a", set(), {"logic_before_sync"},
+    ),
 }  # fmt: skip
 
 

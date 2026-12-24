@@ -122,6 +122,15 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **The run-time index of an `assign` target no longer hides its crossing (#623).** In
+  `assign w[i] = e;` the register behind `i` decides which bit changes, but it was not
+  read, so its crossing was missing with no warning; the same statement in an
+  `always_comb` listed it. It is now read as logic, also in `w[i+:1]`, in a
+  concatenation and at the output of a gate primitive, and so is an index in front of
+  a member (`sa[i].a`), on either side and on a port. Constants, parameters, genvars
+  and names from an imported package are not read there. More crossings can be listed;
+  on the validation SoC nothing changes. No schema or IR version change.
+
 - **A bit of a register used as a reset no longer hides its crossing (#622).**
   `always_ff @(posedge cb or negedge r_q[0]) if (!r_q[0]) ...`, with `r_q` clocked by
   `ca`, looked like a process with two clocks and was skipped (`cdc_analysis: "partial"`),

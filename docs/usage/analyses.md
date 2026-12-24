@@ -1281,6 +1281,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   net. Everything that needs the polarity reads an inverted net as before: reset
   synchronizers and the RDC view, clock gates, `set_case_analysis`, and clock and
   net aliases. In a VHDL port map (`d => not a_q`) the verdict stays `unknown`.
+- <a id="cdc-target-index"></a>**A run-time index is read on either side of an assignment
+  (#623).** `assign w[i] = e;` lists `w` as launched by the register behind `i`, with
+  `logic_before_sync`, like `w[i] = e;` in an `always_comb` and like `assign n = v[i];`. So do
+  `w[i+:1]`, `{w[i], p}`, `sa[i].a` and a gate output `and g (w[i], ...)`. A constant, a
+  parameter and a genvar are not read. In front of a member (`sa[K].a`) and in the target of an
+  `assign`, a name the module does not declare counts as a constant when a package is imported.
+  Elsewhere (`v[K]` on the right, `v[K] <= ...`) such an imported `K` still counts as a run-time
+  index.
 - <a id="cdc-members"></a>**A struct member is read wherever it stands (#620).** `q <= (s.a);`
   lists what `q <= s.a;` lists, with the same verdict. The parser takes a member for a
   method call at the start of parentheses (`(s.a & d)`), of an index (`v[s.a]`) and of an
