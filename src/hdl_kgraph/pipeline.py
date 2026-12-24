@@ -2516,7 +2516,8 @@ def _changed_includes(
                     removed.add(target)
                 if found is not None and found not in read and found not in current:
                     added.add(found)
-    changes.changed = sorted(changed)
+    # A filelist can name a header that is gone: it is removed, not changed too.
+    changes.changed = sorted(changed - removed)
     changes.added = sorted(added)
     changes.removed = sorted(removed)
     return stale

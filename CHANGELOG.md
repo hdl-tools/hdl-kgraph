@@ -122,6 +122,12 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`detect-changes` lists a removed header once (#534).** A header that a filelist
+  names and a file includes was listed as changed (`M`) and as removed (`D`) when
+  it was gone; now it is `D` only. The missed crossing of #534, when such a header
+  is created after the build, is fixed by #543 below: the files that include it are
+  re-parsed (`include 'body.svh' now resolvable`).
+
 - **A query says when the last `update` did not finish (#524).** `update` commits
   the new graph, then recomputes the summaries. Cut off in between (out of memory,
   Ctrl-C), it leaves the clock, CDC and RDC summaries of the older design, and

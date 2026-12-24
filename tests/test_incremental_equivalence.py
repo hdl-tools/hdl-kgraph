@@ -11793,6 +11793,52 @@ _UH_CASES = {
         0,
         1,
     ),
+    # #534: the filelist names the header, so the database has a record of it
+    # (with no content) also while it is missing.
+    "listed-first-created": _Uh(
+        {"list.f": "list_first.f", "top.sv": "top_svh.sv"},
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(changed=["inc/body.svh"]),
+        {"inc/body.svh": "changed", "top.sv": "include 'body.svh' now resolvable"},
+        0,
+        1,
+    ),
+    "listed-last-created": _Uh(
+        {"list.f": "list_last.f", "top.sv": "top_svh.sv"},
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(changed=["inc/body.svh"]),
+        {"inc/body.svh": "changed", "top.sv": "include 'body.svh' now resolvable"},
+        0,
+        1,
+    ),
+    "listed-nested-created": _Uh(
+        {"list.f": "list_nested.f", "top.sv": "top_outer_svh.sv", "inc/outer.svh": "outer.svh"},
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(changed=["inc/body.svh"]),
+        {
+            "inc/body.svh": "changed",
+            "inc/outer.svh": "include 'body.svh' now resolvable",
+            "top.sv": "include 'body.svh' now resolvable",
+        },
+        0,
+        1,
+    ),
+    "listed-first-edited": _Uh(
+        {"list.f": "list_first.f", "top.sv": "top_svh.sv", "inc/body.svh": "sync.inc"},
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(changed=["inc/body.svh"]),
+        {"inc/body.svh": "changed", "top.sv": "includes inc/body.svh"},
+        0,
+        1,
+    ),
+    "listed-first-removed": _Uh(
+        {"list.f": "list_first.f", "top.sv": "top_svh.sv", "inc/body.svh": "flop.inc"},
+        {"inc/body.svh": None},
+        ChangeSet(removed=["inc/body.svh"]),
+        {"inc/body.svh": "removed", "top.sv": "includes inc/body.svh"},
+        1,
+        0,
+    ),
 }
 
 
@@ -11825,6 +11871,24 @@ def test_incremental_matches_full_after_an_edit_of_an_unlisted_header(
     assert run_update(tmp_path, options=options()).up_to_date
     run_build(tmp_path, options=options())
     assert updated == _tables(tmp_path)
+
+
+def test_a_listed_header_that_is_removed_and_comes_back(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#534: after the ``update`` in between, the header is one never read."""
+    header = "inc/body.svh"
+    files = {"list.f": "list_first.f", "top.sv": "top_svh.sv", header: "flop.inc"}
+    _uh_write(tmp_path, fixtures_dir, dict(files))
+    options = BuildOptions(filelists=[tmp_path / "list.f"], bounded_link=_BOUNDED_LINK)
+    run_build(tmp_path, options=options)
+    built = _tables(tmp_path)
+    _uh_write(tmp_path, fixtures_dir, {header: None})
+    run_update(tmp_path, options=options)
+    assert _unsynchronized(tmp_path) == set()
+    _uh_write(tmp_path, fixtures_dir, {header: "flop.inc"})
+    report = run_update(tmp_path, options=options)
+    assert report.reparsed == {header: "changed", "top.sv": "include 'body.svh' now resolvable"}
+    assert len(_unsynchronized(tmp_path)) == 1
+    assert _tables(tmp_path) == built
 
 
 def test_update_of_a_header_outside_the_root(tmp_path: Path, fixtures_dir: Path) -> None:
