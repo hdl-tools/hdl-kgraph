@@ -178,7 +178,6 @@ def test_generate_copy_edge(tmp_path: Path, fixtures_dir: Path) -> None:
         ("nested.sv", "-to [get_pins g_h_u/q_reg/D]", ("top.g.h.u", "top.u")),
         ("nested.sv", "-to [get_cells g.h.u]", ("top.g.h.u", "top.u")),
         ("sub.sv", "-to [get_pins m/g.u/q_reg/D]", ("mid.g.u", "mid.u")),
-        ("sub.sv", "-to [get_pins g.u/q_reg/D]", ("mid.g.u", "mid.u")),
         ("sub.sv", "-to [get_pins m_g_u/q_reg/D]", ("mid.g.u", "mid.u")),
         ("sub.sv", "-to [get_cells m/g/u]", ("mid.g.u", "mid.u")),
         ("blocks.sv", "-to [get_pins g1.u/q_reg/D]", ("top.g1.u", "top.g2.u")),

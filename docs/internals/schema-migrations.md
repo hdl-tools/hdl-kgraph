@@ -1358,6 +1358,17 @@ with an older one, if an instance has such a name, parses the SDC files that hav
 a `/` again, once, so that they are linked. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+#647 names nothing for a path that starts further down than the top level, when the
+summaries are computed, and only what is at the top level for one that starts at
+both. A pin of a black-box cell has no CONSTRAINS edge to carry
+`hierarchical: true`, so the CLOCK or TIMING_CONSTRAINT node lists the paths asked
+with `-hierarchical` as `hierarchical_objects` (`[role, pattern]` pairs, present
+only then). `cdc_reading` gets the value `paths-from-top`: an `update` of a database
+with an older one parses the SDC files with such a query again, once, and otherwise
+computes the summaries again if some object of a clock, a `set_false_path` or a
+`set_case_analysis` has an instance path. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put.
+
 ### The tool that wrote the database needs no bump (#526)
 
 #526 adds one `meta` key, `tool_fingerprint`: the SHA-256 over the version and
@@ -1399,6 +1410,12 @@ another version of the tool wrote (#526).
 #641 changes what the CDC view computes from the RESETS edges: no node, edge, attr, table or
 metadata key changes. `update` rebuilds a database another version of the tool wrote (#526),
 and its stored summaries with it.
+
+### A module on a reset and on data needs no bump (#651)
+
+#651 changes which modules the clock and reset-domain views analyse per instance: no node, edge,
+attr, table or metadata key changes. `clock_domains` can list more modules in
+`instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
 ### Classic VHDL clock edges need no bump (#646)
 
