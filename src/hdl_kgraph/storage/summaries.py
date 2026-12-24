@@ -167,15 +167,10 @@ def clock_summary_sql(
             views.expressions,
             views.copies,
             views.gates,
-            dict(
-                conn.execute(
-                    "SELECT id, COALESCE(json_extract(attrs,'$.direction'), '') FROM nodes "
-                    "WHERE kind=?",
-                    (NodeKind.PORT.value,),
-                )
-            ),
+            views.directions,
             _SqlHierarchy(conn),
         )
+    analyses = [view.bits]
     for taken in compiles.others:
         other_view = views.clock_view(inactive, taken)
         if other_view.contexts is not None:
@@ -183,7 +178,9 @@ def clock_summary_sql(
         rows, other = _cdc_suspects(
             conn, other_view, names, tops, list(static), groups, async_groups, inactive
         )
-        other_rows.append((taken.label, Sources(other_view.uf, flow), rows))
+        nets = Sources(other_view.uf, flow)
+        analyses.append(other_view.bits)
+        other_rows.append((taken, nets, rows, clocks.row_launchers(other)))
         collapsed = collapsed or bool(other_view.collapses)
         found: list[tuple[clocks.AliasView, list[rdc.RdcCrossing]]] = []
         undecided: set[str] = set()
@@ -234,7 +231,7 @@ def clock_summary_sql(
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
     clocks.note_fed_through(index, rdc_fed)  # #518
-    clocks.join_compiles(index, other_indexes)  # #639
+    clocks.join_compiles(index, other_indexes, compiles.others)  # #639
     names.prefetch(
         {clocks.base_id(n) for p, roots in index.ambiguous_roots.items() for n in (p, *roots)}
     )
@@ -254,7 +251,7 @@ def clock_summary_sql(
             index, groups, names.name, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
         ),
         clocks.shape_unmatched(index),
-        {**shape_compiles(compiles, names.qual), **shape_undecided(view.bits, names.qual)},
+        {**shape_compiles(compiles, names.qual), **shape_undecided(analyses, names.qual)},
     )
 
 
@@ -1320,11 +1317,12 @@ class SharedViews:
             """
             WITH derived AS (
               SELECT src, dst, json_extract(attrs,'$.via_port') via,
-                     json_extract(attrs,'$.branches') branches
+                     json_extract(attrs,'$.branches') branches,
+                     json_extract(attrs,'$.expr_text') expr
               FROM edges
               WHERE kind IN (?, ?) AND json_extract(attrs,'$.derived')='connects'
             )
-            SELECT e.src, p.id, e.dst, e.branches
+            SELECT e.src, p.id, e.dst, e.branches, e.expr
             FROM derived e
             JOIN edges i ON i.src=e.src AND i.kind=?
             JOIN edges d ON d.src=i.dst AND d.kind=?
@@ -1340,7 +1338,7 @@ class SharedViews:
             ),
         ).fetchall()
         return branch_compiles(
-            [(i, f, a, json.loads(held) if held else None) for i, f, a, held in rows],
+            [(i, f, a, json.loads(held) if held else None, text) for i, f, a, held, text in rows],
             lambda formals: clocks.on_clock(
                 formals,
                 self.bindings,
@@ -1351,6 +1349,26 @@ class SharedViews:
                 [(p, n) for p, n, _c in _process_edges(conn, EdgeKind.READS)],
                 [(p, n) for p, n, _c in _process_edges(conn, EdgeKind.DRIVES)],
             ),
+            lambda: clocks.process_flows(
+                self.bindings,
+                self.selects,
+                self.expressions,
+                self.directions,
+                _edge_pairs(conn, EdgeKind.CLOCKED_BY),
+                [(p, n) for p, n, _c in _process_edges(conn, EdgeKind.READS)],
+                [(p, n) for p, n, _c in _process_edges(conn, EdgeKind.DRIVES)],
+            ),
+        )
+
+    @functools.cached_property
+    def directions(self) -> dict[str, str]:
+        """SQL twin of :func:`hdl_kgraph.graph.clocks.graph_port_directions`."""
+        return dict(
+            self._conn.execute(
+                "SELECT id, COALESCE(json_extract(attrs,'$.direction'), '') FROM nodes "
+                "WHERE kind=?",
+                (NodeKind.PORT.value,),
+            )
         )
 
     def sdc_paths(self, inactive: clocks.SdcInactive) -> clocks.SdcPaths | None:
@@ -1370,7 +1388,7 @@ class SharedViews:
         taken = taken or self.compiles.default
         key = (inactive.nodes, inactive.edges, taken)
         if key not in self._clock_views:
-            self._clock_views[key] = clocks.alias_view(
+            view = self._clock_views[key] = clocks.alias_view(
                 taken.bindings(self.bindings),
                 _edge_pairs(conn, EdgeKind.CLOCKED_BY),
                 lambda: _SqlHierarchy(conn),
@@ -1383,6 +1401,7 @@ class SharedViews:
                 reads=lambda: _net_reads(conn),
                 bits=self.clock_bits(taken),
             )
+            view.join(taken.joined)
         return self._clock_views[key]
 
     def clock_bits(self, taken: Compile) -> ClockBits | None:
@@ -1398,7 +1417,7 @@ class SharedViews:
                     *((e.formal, net) for e in self.expressions for net, _c in e.nets),
                 ],
                 lambda: [net for _p, net, _c in _process_edges(conn, EdgeKind.DRIVES)],
-                lambda row: taken.has(row[0], row[1], row[2]),
+                lambda row: taken.has(row.inst, row.formal, row.net, row.expr),
             )
         return self._clock_bits[taken]
 

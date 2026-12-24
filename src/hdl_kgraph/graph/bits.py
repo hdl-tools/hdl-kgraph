@@ -241,7 +241,7 @@ def clock_bits(
     pairs: Iterable[tuple[str, str]],
     parts: Iterable[tuple[str, str]],
     drives: Callable[[], Iterable[str]],
-    has: Callable[[Sequence[Any]], bool] = lambda row: True,
+    has: Callable[[PortRow], bool] = lambda row: True,
 ) -> ClockBits | None:
     """The bits that are clocks (see the module), or ``None`` when every clock
     pin of the design takes a whole net.
@@ -290,7 +290,7 @@ class _Walk:
         pairs: list[tuple[str, str]],
         pinned: dict[str, dict[str, Any]],
         drives: Callable[[], Iterable[str]],
-        has: Callable[[Sequence[Any]], bool],
+        has: Callable[[PortRow], bool],
     ) -> None:
         self._facts = facts
         self._clocked = clocked
@@ -324,10 +324,10 @@ class _Walk:
             self._names.update(self._facts.names([net]))
         return self._names.get(net, net)
 
-    def _read_ports(self, has: Callable[[Sequence[Any]], bool]) -> None:
+    def _read_ports(self, has: Callable[[PortRow], bool]) -> None:
         found: dict[tuple[str, str, bool, str], dict[str, tuple[str, float]]] = defaultdict(dict)
         for row in self._facts.ports():
-            if has((row.inst, row.formal, row.net)):
+            if has(row):
                 self._names[row.net] = row.name
                 found[row.inst, row.formal, row.outward, row.expr][row.name] = (row.net, row.conf)
         for (inst, formal, outward, text), nets in sorted(found.items()):
@@ -1254,13 +1254,17 @@ class _Walk:
         out.bindings.append((use.inst, key, formal, actual, source.conf))
 
 
-def shape_undecided(bits: ClockBits | None, qual_of: Callable[[str], str]) -> dict[str, Any]:
+def shape_undecided(
+    analyses: Iterable[ClockBits | None], qual_of: Callable[[str], str]
+) -> dict[str, Any]:
     """The payload key for the clock pins that may be on several bits of a net
-    (:attr:`ClockBits.undecided`): ``undecided_clock_bits``, with their number and
-    the first :data:`MAX_UNDECIDED`. Shared by both builders."""
-    if bits is None or not bits.undecided:
+    (:attr:`ClockBits.undecided`) in some of the *analyses* (one per compile, #639):
+    ``undecided_clock_bits``, with their number and the first :data:`MAX_UNDECIDED`.
+    Shared by both builders."""
+    found = {each for bits in analyses if bits is not None for each in bits.undecided}
+    if not found:
         return {}
-    shown = sorted(f"{qual_of(node)} ({net}{text})" for node, net, text in bits.undecided)
+    shown = sorted(f"{qual_of(node)} ({net}{text})" for node, net, text in found)
     return {"undecided_clock_bits": {"count": len(shown), "pins": shown[:MAX_UNDECIDED]}}
 
 

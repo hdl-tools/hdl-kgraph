@@ -13810,16 +13810,16 @@ def test_incremental_matches_full_positional_branches(
     assert listed[1 if back else 0]  # the fixture as it is
 
 
-# -- #639: `ifdef branches that connect another clock or reset -----------------
+# -- #639: `ifdef branches that connect another clock, reset or signal (#640) --
 
 
 @pytest.mark.parametrize("back", [False, True], ids=["added", "removed"])
-@pytest.mark.parametrize("port", ["c", "r"])
+@pytest.mark.parametrize("port", ["c", "r", "d"])
 @pytest.mark.parametrize("named", [True, False], ids=["name", "position"])
 def test_incremental_matches_full_branch_clocks(
     tmp_path: Path, port: str, named: bool, back: bool
 ) -> None:
-    """An edit puts the clock, or the reset, of an instance into two branches."""
+    """An edit puts the clock, the reset or the data of an instance into two branches."""
     (tmp_path / "cap.sv").write_text(
         "module cap (input logic c, r, d, output logic q);\n"
         "  always_ff @(posedge c or negedge r) if (!r) q <= 0; else q <= d;\nendmodule\n"
@@ -13833,7 +13833,8 @@ def test_incremental_matches_full_branch_clocks(
             chosen = f"\n`ifdef X\n{lines[0]}\n`else\n{lines[1]}\n`endif\n"
             parts.append(chosen if branches and name == port else lines[1])
         return (
-            "module top (input logic ca, cb, d, output logic q);\n  logic b_q, ra, rb;\n"
+            "module top (input logic ca, cb, d, output logic q);\n  logic a_q, b_q, ra, rb;\n"
+            "  always_ff @(posedge ca) a_q <= d;\n"
             "  always_ff @(posedge cb) b_q <= d;\n  always_ff @(posedge ca) ra <= d;\n"
             f"  always_ff @(posedge cb) rb <= d;\n  cap u ({', '.join(parts)});\nendmodule\n"
         )
@@ -13852,6 +13853,44 @@ def test_incremental_matches_full_branch_clocks(
     updated = _tables(tmp_path)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize("counts", [(0, 1, 9, 3, 0), (9, 0, 9)], ids=["more", "past-the-limit"])
+def test_incremental_matches_full_branches_that_come_and_go(
+    tmp_path: Path, counts: tuple[int, ...]
+) -> None:
+    """Edits put the data of more and fewer instances into branches (#640), also more
+    than are analysed one by one, beside a false path on one of the signals."""
+    (tmp_path / "cap.sv").write_text(
+        "module cap (input logic c, d, output logic q);\n"
+        "  always_ff @(posedge c) q <= d;\nendmodule\n"
+    )
+    (tmp_path / "top.sdc").write_text("set_false_path -to [get_ports b_o]\n")
+
+    def top(count: int) -> str:
+        text = (
+            "module top (input logic ca, cb, d, output logic a_q, b_o, output logic [8:0] q);\n"
+            "  always_ff @(posedge ca) a_q <= d;\n  always_ff @(posedge ca) b_o <= d;\n"
+        )
+        for n in range(9):
+            branch = f"\n`ifdef M{n}\n  .d(a_q),\n`else\n  .d(b_o),\n`endif\n"
+            text += f"  cap u{n} (.c(cb), {branch if n < count else '.d(b_o), '}.q(q[{n}]));\n"
+        return text + "endmodule\n"
+
+    for step, count in enumerate(counts):
+        (tmp_path / "top.sv").write_text(top(count))
+        if step:
+            _update(tmp_path)
+            updated = _tables(tmp_path)
+            run_build(tmp_path)
+            assert updated == _tables(tmp_path)
+        else:
+            run_build(tmp_path)
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert bool(payload["cdc_suspects"]) == bool(count)
+        labels = payload.get("ifdef_compiles", [])
+        assert len(labels) == {0: 0, 1: 1, 3: 7, 9: 9}[count]
+        assert any("a choice of" in label for label in labels) == (count == 9)
 
 
 # -- #526: another version of the tool wrote the database ----------------------
