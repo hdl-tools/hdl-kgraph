@@ -163,6 +163,33 @@ def test_one_path_does_not_join_the_clocks_of_the_rest(
     assert not {("r", where) for where in waived} & set(listed)
 
 
+def test_the_clocks_of_the_rest_in_vhdl(tmp_path: Path, fixtures_dir: Path) -> None:
+    text = (fixtures_dir / "expand_below" / "top.vhd").read_text()
+    leaf = "  w : entity work.leaf port map (ca => ca, cb => cb, d => d);\n"
+    text = text.replace(leaf, leaf.replace("ca => ca", "ca => cb").replace("w :", "a :") + leaf)
+    payload = _built(tmp_path, "top.vhd", text, _NETS[0])
+    assert _rows(payload, "cdc_suppressed") == [("r", "top.p.h.w")]
+    # `top` stands for the architecture of `wrap` in the row of ``u``.
+    assert _rows(payload, "cdc_suspects") == [("r", "top.p2.h.w"), ("r", "top.w")]
+
+
+@pytest.mark.parametrize("other_top", [False, True])
+def test_the_clocks_of_the_rest_further_down(tmp_path: Path, verilog: str, other_top: bool) -> None:
+    """Two levels between `mid` and the `leaf` whose clocks are tied together."""
+    text = verilog.replace(f"  leaf w {_ON}", f"  low x {_ON}")
+    text += (
+        "module low (input logic ca, cb, d);\n"
+        f"  leaf a (.ca(cb), .cb(cb), .d(d));\n  leaf b {_ON}\nendmodule\n"
+    )
+    if other_top:
+        text = text.replace(f"  wrap u {_ON}\n", "")
+        text += f"module other (input logic ca, cb, d);\n  wrap u {_ON}\nendmodule\n"
+    payload = _built(tmp_path, "top.sv", text, _NETS[0].replace("h/w", "h/x/b"))
+    assert _rows(payload, "cdc_suppressed") == [("r", "top.p.h.x.b")]
+    rest = "other.u.x.b" if other_top else "low.b"
+    assert _rows(payload, "cdc_suspects") == [("r", rest), ("r", "top.p2.h.x.b")]
+
+
 def test_update_equals_build(tmp_path: Path, verilog: str) -> None:
     one, two = tmp_path / "one", tmp_path / "two"
     assert _rows(_built(one, "top.sv", verilog), "cdc_suspects") == [_SHARED]
