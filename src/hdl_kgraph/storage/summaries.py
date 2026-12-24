@@ -2900,6 +2900,9 @@ def _cdc_suspects(
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)
     clocks.note_fed_through(index, clocks.fed_nets(safe.paths, listed, names.name))
+    cells = shared_cells.launch_names(
+        [row[0] for row in rows], index, view, _SqlHierarchy(conn), names.qual, instance
+    )
     suspects: list[dict[str, Any]] = [
         {
             "signal_id": base(sig),
@@ -2929,14 +2932,16 @@ def _cdc_suspects(
                 for reg in waived.get((sig, root, proc, reader_root), ())
                 if not verdict[0]
             ),
-            "cell": (
-                clocks.launcher_label(net, names.qual, instance)
-                if (net := shared_cells.launch_net(index, view, sig, proc)) is not None
-                else None
-            ),
+            "cell": cell,
             "roots": (root, reader_root, sig),
         }
-        for (sig, driver, root, proc, reader_root, conf), sync, unsync, branch, verdict in rows
+        for (
+            (sig, driver, root, proc, reader_root, conf),
+            sync,
+            unsync,
+            branch,
+            verdict,
+        ), cell in zip(rows, cells, strict=True)
     ]
     suspects.sort(
         key=lambda s: clocks.suspect_sort_key(

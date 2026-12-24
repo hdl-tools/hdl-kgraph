@@ -13737,6 +13737,11 @@ _HIDDEN_CASES = {
         "cdc_shared_synchronizer/top.sv", ("b_q & e", "b_q"), "assign y2 = w2;",
         "sync2 u3(.ck(cb), .d(a_q | b_q), .q(y2));", {"n_flop"}, {"n_flop", "logic_before_sync"},
     ),
+    "shared_synchronizer_in_block": (
+        "cdc_shared_synchronizer/blocks.sv", ("a_q & e", "a_q"),
+        "always_ff @(posedge cb) a_q <= d;", "assign a_q = r | e;",
+        {"n_flop", "logic_before_sync"}, {"n_flop", "logic_before_sync"},
+    ),
     # #646: a VHDL clock edge without an edge function, and a test of data.
     "vhdl_event": (
         "vhdl_classic_edge/top.vhd", None, "if cb'event and cb = '1' then", "if cb = '1' then",

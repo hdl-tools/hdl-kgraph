@@ -13907,7 +13907,10 @@ def cdc_report(
     index.sdc_top_ports = top
     suspects: list[CdcSuspect] = []
     listed: list[FeedKey] = []  # #518
-    for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):
+    cells = shared_cells.launch_names(crossings, index, view, GraphHierarchy(g), qual_of, instance)
+    for crossing, sync, unsync, branch, cell in zip(
+        crossings, syncs, unsyncs, branches, cells, strict=True
+    ):
         sig, driver, root, proc, reader_root, conf = crossing
         node = g.nodes[base_id(sig)]
         # ``root`` is the driver (launch) domain, ``reader_root`` the reader
@@ -13964,11 +13967,7 @@ def cdc_report(
                     for reg in waived.get((sig, root, proc, reader_root), ())
                     if not declared_safe
                 ),
-                cell=(
-                    launcher_label(net, qual_of, instance)
-                    if (net := shared_cells.launch_net(index, view, sig, proc)) is not None
-                    else None
-                ),
+                cell=cell,
                 roots=(root, reader_root, sig),
             )
         )

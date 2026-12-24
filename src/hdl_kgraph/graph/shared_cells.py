@@ -241,8 +241,34 @@ def settle(
         view = rebuild(sorted(apart))
 
 
-def launch_net(index: clocks.CdcIndex, view: clocks.AliasView, sig: str, reader: str) -> str | None:
-    """:attr:`~hdl_kgraph.graph.clocks.CdcSuspect.cell`: the net the crossing
+def launch_names(
+    crossings: Iterable[clocks.Crossing],
+    index: clocks.CdcIndex,
+    view: clocks.AliasView,
+    h: clocks.Hierarchy,
+    qual_of: Callable[[str], str],
+    instance: Callable[[str], str | None],
+) -> list[str | None]:
+    """The :attr:`~hdl_kgraph.graph.clocks.CdcSuspect.cell` of each of *crossings*:
+    the qualified name of its :func:`_launch_net` with its generate blocks
+    (``top.gg.a_q``, #476), which nets of two blocks can share, and with its
+    instance path when it is a per-instance copy. Shared by both builders."""
+    nets = [_launch_net(index, view, sig, proc) for sig, _d, _r, proc, _rr, _c in crossings]
+    infos = h.step_infos({clocks.base_id(net) for net in nets if net is not None})
+
+    def named(net_id: str) -> str:
+        qual, info = qual_of(net_id), infos.get(net_id)
+        if info is None or not info[4] or not qual.endswith(f".{info[0]}"):
+            return qual
+        return ".".join([qual[: -len(info[0]) - 1], *info[4], info[0]])
+
+    return [None if n is None else clocks.launcher_label(n, named, instance) for n in nets]
+
+
+def _launch_net(
+    index: clocks.CdcIndex, view: clocks.AliasView, sig: str, reader: str
+) -> str | None:
+    """The net the crossing
     *sig* is launched on, as its driver names it, where *reader* is in a module
     of :attr:`~hdl_kgraph.graph.clocks.CdcIndex.cells`. The bus of a bit select
     (``.d(q[0])``) is that net, not the port."""

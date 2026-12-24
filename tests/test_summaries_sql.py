@@ -317,6 +317,7 @@ _FIXTURE_SETS = [
     # #656: one synchronizer cell, right in one place and wrong in another.
     ["cdc_shared_synchronizer/top.sv"],
     ["cdc_shared_synchronizer/top.vhd"],
+    ["cdc_shared_synchronizer/blocks.sv"],
     # #579: connections of `ifdef branches that stand for each other.
     ["positional_branches/top.sv"],
     ["positional_branches/commas.sv"],

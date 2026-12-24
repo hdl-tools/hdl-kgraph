@@ -474,3 +474,50 @@ def test_a_net_that_one_branch_has_in_logic(tmp_path: Path) -> None:
         two = f"{data} own u1(.ck(cb), .d(a), .q(b)); {_BRANCHES.format(*branches)}"
         cells = _SYNC.replace("module sync", "module own") + _SYNC
         assert _crossing(tmp_path / f"{len(branches[0])}", two, cells) == [("n_flop", [])]
+
+
+# -- in generate blocks whose nets and instances have the same names (#476) ------- #
+
+
+def test_like_named_uses_in_blocks(tmp_path: Path, fixtures_dir: Path) -> None:
+    payload = _build(tmp_path, _text(fixtures_dir, name="blocks.sv"))
+    rows = {(_verdict(e), e.get("only_with"), *e["instances"]) for e in payload["cdc_suspects"]}
+    assert rows == {
+        (_BEFORE, None, "blocks.hh.u"),
+        ("n_flop", None, "blocks.gg.u", "blocks.lp[*].u", "blocks.mm.u"),
+        # The net `a_q` that the branch declares hides the one outside.
+        (_BEFORE, "X", "blocks.mm.u"),
+    }
+    (right,) = [e for e in payload["cdc_suspects"] if _verdict(e) == "n_flop"]
+    # Three nets, each with its block.
+    assert right["sources"] == ["blocks.a_q", "blocks.gg.a_q", "blocks.lp[*].a_q"]
+
+
+@pytest.mark.parametrize("wrong", ["gg", "hh"])
+def test_like_named_vectors_and_clocks_in_blocks(tmp_path: Path, wrong: str) -> None:
+    """Bit 0 crosses in `gg`, bit 1 in `hh`; both on bit 1 of the block's own `k`."""
+    body = ""
+    for block, clocks_ in (("gg", ("ca", "cb")), ("hh", ("cb", "ca"))):
+        logic = " & e" if block == wrong else ""
+        writes = " ".join(
+            f"always_ff @(posedge {ck}) v[{bit}] <= d;" for bit, ck in enumerate(clocks_)
+        )
+        uses = " ".join(
+            f"sync u{bit}(.ck(k[1]), .d(v[{bit}]{logic}), .q(o[{bit}]));" for bit in (0, 1)
+        )
+        body += (
+            f"for (genvar i = 0; i < 1; i++) begin : {block}\n"
+            f"  logic [1:0] v, o, k; assign k = {{cb, ca}}; {writes} {uses}\nend\n"
+        )
+    rows = _crossing(tmp_path, body)
+    assert {path for _v, paths in rows for path in paths} == {"top.gg[*].u0", "top.hh[*].u1"}
+    assert (_BEFORE, [f"top.{wrong}[*].u{int(wrong == 'hh')}"]) in rows
+
+
+def test_blocks_past_the_limit(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The uses are not told apart, so none reads as safe."""
+    monkeypatch.setattr(clocks, "MAX_CONTEXTS", 2)
+    payload = _build(tmp_path, _text(fixtures_dir, name="blocks.sv"))
+    assert {_verdict(e) for e in payload["cdc_suspects"]} == {_BEFORE}

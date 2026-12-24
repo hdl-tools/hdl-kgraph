@@ -2915,7 +2915,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     - **one entry for the equal safe uses**: same process, clocks, kind and
       stages. `instances` names the uses, `sources` the nets they cross on
       (`["top.a_q", "top.c_q"]`, at most 4; `source_count` when there are more;
-      a bus of which each use takes a bit is named once), and `signal_id` /
+      a bus of which each use takes a bit is named once, a net in a generate
+      block with its block, `top.gg.a_q`), and `signal_id` /
       `driver_id` are those of one of them. A hundred right uses are one entry,
       with `occurrence_count: 100`; `cdc_suspect_count` counts each. A module that is
       analysed per instance for its clocks keeps an entry per crossing net;
