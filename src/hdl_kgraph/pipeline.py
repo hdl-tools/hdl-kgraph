@@ -338,6 +338,11 @@ PORT_DECLS_READING = "named-types"
 #: case (#436). Absent from databases built before.
 VHDL_NAMES_META = "vhdl_extended_names"
 
+#: ``meta`` key: a concurrent VHDL assignment that waits for a clock edge is
+#: stored as a register (#519). Absent from databases built before: ``update``
+#: parses the units again that hold a concurrent VHDL assignment.
+VHDL_REGISTERS_META = "vhdl_registers"
+
 #: ``meta`` key: how positional connections and overrides are bound. Absent
 #: from databases built before those of skipped branches were kept apart (#487),
 #: ``"per-branch"`` before a blank connection took its place in the list (#508):
@@ -1942,6 +1947,8 @@ def _execute(
     store.set_meta(PORT_DECLS_META, PORT_DECLS_READING)
     # And #436's extended identifiers, likewise.
     store.set_meta(VHDL_NAMES_META, "as written")
+    # And #519's registers.
+    store.set_meta(VHDL_REGISTERS_META, "concurrent")
     # And #487's and #508's positional bindings.
     store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.
@@ -2247,6 +2254,10 @@ def run_update(
     # And those with an include from before #543: what it read is not known.
     for path in store.load_units_without_include_records():
         unknown.setdefault(path, "included files not recorded")
+    # And those that may hold a register stored as combinational before #519.
+    if VHDL_REGISTERS_META not in meta:
+        for path in store.load_units_with_vhdl_assignments():
+            unknown.setdefault(path, "clock of a concurrent assignment not recorded")
     for path, why in stale.items():
         unknown.setdefault(path, why)
     if not changes and not cdc_changed and not outdated and not unknown:

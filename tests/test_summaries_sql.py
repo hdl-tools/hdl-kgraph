@@ -266,6 +266,11 @@ _FIXTURE_SETS = [
     # array element (undecided), a generate loop (gen_blk[*].u_sync), a path
     # to an instance with no flop and one that matches nothing.
     ["sdc_cell_paths/paths.sv", "sdc_cell_paths/paths.sdc"],
+    # #519: registers written as concurrent assignments.
+    ["vhdl_register/forms.vhd"],
+    ["vhdl_register/reset.vhd"],
+    ["vhdl_register/comb.vhd"],
+    ["vhdl_register/clear.vhd"],
     # #352: get_cells paths through VHDL generate statements (for, if,
     # nested) under a parent instance: waived, an iteration undecided, a
     # block that is not there matches no net.

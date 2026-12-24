@@ -52,7 +52,7 @@ before the second stage, is used in logic or in a condition — the
 Hints (evidence ``attribute`` / ``name``, confidence capped at
 :data:`SYNC_HINT_CAP`, ``stages`` ``None``): only when the structure is
 *inconclusive*, not when it disqualifies — a first-stage register that fans out
-to several flops, or a process with no register-transfer facts (VHDL; the
+to several flops, or a process with no register-transfer facts (VHDL, but for #519; the
 SystemVerilog facts are always recorded, so an SV process without them is a
 stale pre-#190 IR and gets no hint, which keeps a stale summary conservative).
 An ``ASYNC_REG``-style attribute (``(* ASYNC_REG = "TRUE" *)``, any
@@ -210,7 +210,7 @@ class Unsynchronized:
       from the classifier, its qualified name (``timer.assign@230``) once
       :meth:`labelled` for the payload.
     * ``unknown`` — the walk reached a process without register-transfer
-      facts (an IR built before #190, or VHDL, which records none), so no
+      facts (an IR built before #190, or a VHDL process, which has none), so no
       verdict can be given.
     * ``no_synchronizer`` — none of the above: no second register stage
       follows the capture (a single flop, or the net is not registered at all).

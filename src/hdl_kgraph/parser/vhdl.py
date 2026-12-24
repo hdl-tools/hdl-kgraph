@@ -49,6 +49,10 @@ Implementation notes:
   DRIVES/READS treatment. Process variables (``:=``) are local and carry no
   graph dataflow (documented limitation). These refs resolve in pass 2
   against the enclosing unit's PORT/SIGNAL children.
+* A concurrent assignment that waits for a clock edge, ``q <= '0' when rst =
+  '1' else d when rising_edge(clk);``, is a register (#519): CLOCKED_BY its
+  clock, which it does not read, RESETS from the constants loaded before the
+  edge, and register-transfer facts (:mod:`hdl_kgraph.parser.vhdl_register`).
 """
 
 from __future__ import annotations
@@ -75,6 +79,7 @@ from hdl_kgraph.parser.base import (
     loop_nets,
     validate_grammar,
 )
+from hdl_kgraph.parser.vhdl_register import ClockedAssignment, read_register
 from hdl_kgraph.schema import (
     CONFIDENCE_HEURISTIC,
     CONFIDENCE_RESOLVED,
@@ -590,19 +595,75 @@ class _Walker(_WalkerBase[_Scope]):
                 assign_op is None or child.end_byte <= assign_op.start_byte
             ):
                 target = child  # last name before the <= is the target
+        driven = ""
         if target is not None:
             root = next((c for c in target.children if c.is_named), None)
             if root is not None and root.type == "identifier":
-                self._ref(EdgeKind.DRIVES, proc.id, vhdl_name(self._text(root)), target, role="lhs")
+                driven = vhdl_name(self._text(root))
+                self._ref(EdgeKind.DRIVES, proc.id, driven, target, role="lhs")
         names: list[tuple[str, TSNode]] = []
         self._collect_names(node, names)
+        guard = self._guard(node)
+        register = read_register(self._branches(node), guard, driven)
+        if register is not None and guard is not None:
+            self._collect_names(guard, names)
         seen: set[str] = set()
         for name, site in names:
             if target is not None and site.id == target.id:
                 continue
+            if register is not None and site.id in register.clock_sites:
+                continue
             if name not in seen:
                 seen.add(name)
                 self._ref(EdgeKind.READS, proc.id, name, site, role="rhs")
+        if register is not None:
+            self._register_refs(proc, register, seen, node)
+
+    def _guard(self, node: TSNode) -> TSNode | None:
+        """The condition a ``guarded`` assignment waits for: that of the
+        innermost block that has one."""
+        block = node.parent if self._child(node, "guarded") is not None else None
+        while block is not None:
+            guard = self._child(block, "guard_condition")
+            if guard is not None:
+                return guard
+            block = block.parent
+        return None
+
+    def _branches(self, node: TSNode) -> list[tuple[TSNode, TSNode | None]]:
+        """``(value, condition)`` of each waveform of an assignment, in order;
+        the condition of the last one may be missing."""
+        branches: list[tuple[TSNode, TSNode | None]] = []
+        for child in (self._child(node, "conditional_waveforms") or node).children:
+            if child.type == "when_expression" and branches:
+                branches[-1] = (branches[-1][0], child)
+            value = self._child(child, "waveform") if child.type == "else_waveform" else child
+            if value is not None and value.type == "waveform":
+                branches.append((value, None))
+        return branches
+
+    def _register_refs(
+        self, proc: Node, register: ClockedAssignment, reads: set[str], node: TSNode
+    ) -> None:
+        """The facts and the CLOCKED_BY / RESETS refs of a clocked assignment (#519)."""
+        if register.assigns is not None:
+            proc.attrs["assigns"] = register.assigns
+            proc.attrs["cond_reads"] = register.cond_reads
+        for name, edge in register.clocks.items():
+            self._ref(EdgeKind.CLOCKED_BY, proc.id, name, node, evidence="edge_function", edge=edge)
+        for name in register.resets:
+            self._ref(EdgeKind.RESETS, proc.id, name, node, evidence="reset_test", is_async=True)
+        for name in sorted(reads - set(register.resets) - register.clocks.keys()):
+            if RESET_NAME_RE.search(name):
+                self._ref(
+                    EdgeKind.RESETS,
+                    proc.id,
+                    name,
+                    node,
+                    confidence=CONFIDENCE_HEURISTIC,
+                    evidence="name",
+                    is_async=name in register.async_tests,
+                )
 
     def _on_subprogram(self, node: TSNode) -> None:
         spec = self._child(node, "function_specification", "procedure_specification")

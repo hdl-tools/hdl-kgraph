@@ -1276,3 +1276,14 @@ before. `cdc_reading` gets the value `fed-through-pins`; an `update` of a
 database with an older one computes the summaries again, once, if some
 `set_false_path` names a port with `get_pins`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### Concurrent VHDL registers need no bump, but one re-parse (#519)
+
+#519 gives the PROCESS of a concurrent VHDL assignment that waits for a clock
+edge the CLOCKED_BY and RESETS edges and the attrs `assigns` and `cond_reads`
+that a clocked process has, all of existing kinds, and leaves out the READS edge
+to its clock. Builds and updates write a new meta key, `vhdl_registers`. An
+`update`, with or without a file change, of a database without it parses the
+VHDL units again that hold a concurrent assignment that reads a net: no stored
+row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put.

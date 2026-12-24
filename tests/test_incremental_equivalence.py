@@ -4736,6 +4736,70 @@ def test_incremental_matches_full_vhdl_generate_cells(
     assert [r["name"] for r in payload.get("unmatched_names", [])] == said
 
 
+# -- #519: registers written as concurrent VHDL assignments -----------------
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "before", "after"),
+    [
+        (
+            "q <= '0' when rst_a_n = '0' else d when rising_edge(clk_b);",
+            "q <= d;",
+            (1, 1),
+            (0, None),
+        ),
+        (
+            "q <= '0' when rst_a_n = '0' else d when rising_edge(clk_b);",
+            "q <= '0' when rst_a_n = '0' else d when rising_edge(clk_a);",
+            (1, 1),
+            (0, None),
+        ),
+        (
+            "rst_a_n <= rst_n when rising_edge(clk_a);",
+            "rst_a_n <= rst_n when clk_a = '1';",
+            (1, 1),
+            (0, None),
+        ),
+        (
+            "q <= '0' when rst_a_n = '0' else d when rising_edge(clk_b);",
+            "q <= d and rst_a_n when rising_edge(clk_b);",
+            (1, 1),
+            (1, None),
+        ),
+    ],
+    ids=["no_register", "same_clock", "launch_no_register", "synchronous_reset"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_vhdl_registers(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    old: str,
+    new: str,
+    before: tuple[int, int | None],
+    after: tuple[int, int | None],
+    back: bool,
+) -> None:
+    """#519: update == build when an edit makes a register of an assignment, or
+    the reverse, or moves it to another clock."""
+
+    def counts() -> tuple[int, int | None]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return payload["cdc_suspect_count"], payload.get("rdc_count")
+
+    shutil.copy(fixtures_dir / "vhdl_register" / "reset.vhd", tmp_path)
+    if back:
+        _replace(tmp_path, "reset.vhd", old, new)
+        old, new, before, after = new, old, after, before
+    run_build(tmp_path)
+    assert counts() == before
+    _replace(tmp_path, "reset.vhd", old, new)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert counts() == after
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #350: register names under an indexed / generate-scoped path ------------
 
 

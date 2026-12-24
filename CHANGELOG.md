@@ -122,6 +122,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A VHDL register written as a concurrent assignment is clocked (#519); hidden
+  crossings are listed.** `q <= a_q when rising_edge(clk_b);` was stored as
+  combinational logic, so no crossing from or into `q` was found and its clock
+  could be missing from the domains, with no warning. It is now a register on
+  that clock, as are the forms with `clk_b'event and clk_b = '1'`, with an
+  asynchronous reset in front (`'0' when rst = '1' else ...`, also in the RDC
+  view) and `guarded` in a block with a clock edge. Two in a row are recognized
+  as a synchronizer; logic, loads without the edge and a register that
+  holds its value are not. An `update` of an older database parses the VHDL files
+  with a concurrent assignment again, once (`clock of a concurrent assignment
+  not recorded`). No schema or IR version change.
+
 - **`update` follows an included header that is no source file (#543); it no
   longer hides a crossing.** A header with another suffix (`` `include
   "body.inc" ``), one in a `+incdir+` directory that no filelist names, and one
