@@ -1138,7 +1138,8 @@ guard is #509's meta key, `cdc_reading`, with a new value:
 | absent | before #509 | as given for #509, or as below |
 | `unpacked-dims` | from #509 to #515 | some `set_false_path` object names a port by `get_pins` |
 | `through-pins` | from #515 to #517 | as given for #517 |
-| `every-launcher` | from #517 to #548 | as given for #548 |
+| `every-launcher` | from #517 to #516 | as given for #516 |
+| `merged-instances` | from #516 to #548 | as given for #548 |
 | `elements` | since #548 | |
 
 An `update` that finds an older value computes the summaries again from the
@@ -1155,6 +1156,15 @@ the value `every-launcher`; an `update` of a database with an older one computes
 the summaries again, once, if some `set_false_path` names an object other than a
 clock. A design in which no such path starts at a register is a false alarm that
 costs one recomputation. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### False paths on merged nets need no bump, but new summaries (#516)
+
+#516 analyses the modules that merge a net named by a `set_false_path` object
+per instance path. The `clock_domains` payload keeps its keys; rows may split
+into one per instance, with their `instances` and `instance_contexts`.
+`cdc_reading` gets the value `merged-instances`; an `update` of a database with
+an older one computes the summaries again under the condition of #517.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
 ### One element of a net needs no bump, but one rebuild (#548)
 

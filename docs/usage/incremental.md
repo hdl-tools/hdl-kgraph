@@ -158,8 +158,9 @@ too.
 A database from before a false path on a pin kept to that pin (#515) is not
 rebuilt: if some `set_false_path` names a port with `get_pins`, the next `update`
 computes the summaries again from the stored graph, once.
-So it does for one from before a crossing needed every launching register waived (#517),
-if some `set_false_path` names anything but clocks.
+So it does for one from before a crossing needed every launching register waived
+(#517) or a false path kept to the instance it names (#516), if some
+`set_false_path` names anything but clocks.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

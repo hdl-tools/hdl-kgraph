@@ -130,6 +130,11 @@ def test_past_cap_undecided(
     not "names an instance with no flop"."""
     monkeypatch.setattr(clocks, "MAX_SDC_CHAINS", 1)
     payload, warnings = _built(tmp_path, *_fixture(fixtures_dir, line))
+    if name == "u_a/u_c" and "-through" in line:
+        # u_c's output net is merged with u_b's, so mid is analysed per
+        # instance (#516) and no chain is left to count.
+        assert (_waived(payload), _listed(payload), warnings) == (waived, listed, [])
+        return
     assert _waived(payload) == []
     assert _listed(payload) == [_ONCE]
     assert warnings == [_undecided()]

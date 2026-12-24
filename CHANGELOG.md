@@ -141,6 +141,19 @@ the major version, and schema changes ship with a migration.
   `update` of a database that has a process reading a multi-bit net rebuilds it
   once (`cdc_reading` is now `elements`). No schema or IR version change.
 
+- **A false path on one instance's net no longer waives the crossing of another
+  instance of the same module (#516); hidden crossings are listed.** Two
+  instances on the same clocks (`dst u (.d(x))`, `dst v (.d(y))`) were analysed
+  once, and their ports merged `x` and `y`. `-through [get_nets x]`, `-from
+  [get_cells x_q_reg]`, `-from [get_pins s1/q]` or `-through [get_pins u/d]`
+  waived both crossings, with no warning. The modules that merge the named net
+  are now analysed per instance path (#180), so exactly the named instance's
+  crossing is waived; `-from [get_cells s2]`, which did nothing, waives its own.
+  Past the expansion limit the false path is undecided and both stay listed.
+  `get_ports` objects keep their reading. An `update` of an older database with
+  a false path on an object computes the summaries again, once. No schema or IR
+  version change.
+
 - **A false path from one of several launching registers no longer waives the
   whole crossing (#517); hidden crossings are listed.** Registers of one clock
   that reach a capturing process through common logic (`assign m = a1_q ^

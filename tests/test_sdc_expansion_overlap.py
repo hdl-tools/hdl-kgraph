@@ -105,11 +105,12 @@ def _waived(payload: dict[str, Any]) -> list[str]:
             ["sync@top.u_m.u_sync"],
             [],
         ),
-        # A path into other (already expanded by #180): no warning, mid stays unexpanded.
+        # A path into other (already expanded by #180): no warning. The flop's net
+        # is merged with sync's other outputs, so mid is told apart (#516).
         (
             "set_false_path -to [get_cells u_o0/u_os/q_reg]\n",
             [],
-            ["sync@mid.u_sync"],
+            ["sync@top.u_m.u_sync", "sync@top.u_top.u_sync"],
             [],
         ),
         # A missing parent path still matches no net and warns.
