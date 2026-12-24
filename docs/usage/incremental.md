@@ -11,7 +11,9 @@ the synthetic 2000-file benchmark corpus updates in about 1.5 s (budget
 < 1.8 s). That corpus has no clocks. On a real SoC the time goes to the
 clock, CDC and RDC summaries, which cover the whole design: with 435 files,
 about 7 to 8 s for an edit that changes logic, and about 1 s for one that
-changes only comments. See
+changes only comments. SDC names with wildcards that may be flattened
+netlist names (`get_cells *a_b_reg*`) add to that, with the size of the
+hierarchy. See
 [where the update time goes](../scale/benchmarks.md#where-the-update-time-goes).
 
 The database write is scoped to the change too: when the pass-2 link is
@@ -179,6 +181,19 @@ and rewrite the database. To get the fast path back, put the database on a
 local disk (`--db`); the first update there may rebuild once more.
 `update` also rebuilds when the database is removed or replaced while it runs.
 
+A database that was built where WAL works, and then copied to or mounted from such
+a file system, cannot be read there at all (#525). `update` rebuilds it, whether a
+file changed or not:
+
+```text
+full rebuild: the database cannot be read here: unable to open database file (it is in SQLite's WAL mode, which needs shared memory and a writable directory)
+```
+
+Every command that only reads (`query`, `lint`, `status`, ...) and the MCP tools end
+with the same text as an error, and name the two ways out: `hdl-kgraph build` there,
+or a copy in a local directory. A database that is only locked by another program, or
+that is damaged, is not rebuilt.
+
 Versions up to 2.6.0 stored that part as the whole database, without a
 warning. The next `update` that finds a change repairs such a database, and
 the files it lost count as added. Only if every lost file has been deleted
@@ -208,6 +223,12 @@ or removed like any other. When it compiles the same files in another order, all
 files are linked again, because the first or the last of several files can decide
 who owns a header or which macro is read; only the files that then read another
 macro are parsed again. A comment in a filelist links nothing.
+
+A net on an instance array (`leaf #(.W(K)) u [3:0] (.d(a_q));`) is split over the
+elements or goes whole to each, by widths that can depend on a parameter of the
+module around it. When an edit changes what the instances of that module set the
+parameter to, in any file and over any number of levels, `update` resolves the
+connections of the array again (#540); it does not parse its file again.
 
 A change to the effective build inputs (defines, incdirs, the set of filelists,
 library map) falls back to a full rebuild automatically, as does a database
@@ -420,7 +441,7 @@ hdl-kgraph detect-changes --git    # ...or vs git HEAD (any ref works)
 hdl-kgraph detect-changes --svn    # ...or vs the svn base (any revision works)
 hdl-kgraph detect-changes --p4     # ...or the Perforce workspace's local changes
 hdl-kgraph detect-changes --vcs    # ...or auto-detect which VCS the tree uses
-hdl-kgraph detect-changes --closure  # include files dirtied via include/macro deps
+hdl-kgraph detect-changes --closure  # ...and the unchanged files `update` parses again
 ```
 
 `--git`, `--svn`, and `--p4` each take an optional ref/revision
@@ -438,6 +459,35 @@ set as structured data. After an upgrade of the tool a
 Without a VCS option the list has every included file, too, whatever its suffix
 and also if no filelist names it (#543). The VCS options list files with an HDL,
 script or filelist suffix only.
+
+### `--closure` (#536)
+
+`--closure` adds a `~` line for each unchanged file that the next `update` parses
+again, with the reason `update` prints:
+
+```text
+M a.sv
+A new.svh
+~ b.sv (`G no longer defined)
+~ d.sv (include 'new.svh' now resolvable)
+```
+
+It runs the steps of the `update` up to the link and writes nothing, so it finds
+also what only the changed text tells: a macro that is no longer defined, a
+package task with another body, a second module of one name that includes the
+same header. It therefore preprocesses the design and parses the changed files.
+A header in between that is no source file is listed as well.
+
+If the next `update` would rebuild the database, a note on stderr gives the reason
+(`build options changed (...)`, `the previous update did not finish`), and `--json`
+has it as `rebuild`. The `~` lines are then the stored dependents of the changed
+files, though a rebuild parses every file. The exit code still says only whether a
+file changed: 0 with that note alone. A failure inside these steps is an error (2).
+
+With a VCS option the changes are not those since the last build, so the list has
+the stored dependents only: who includes a changed file, uses a macro it defines,
+or includes a file that was added. A file that only tests a macro (`` `ifdef G ``)
+may be missing from it, and a note on stderr says so.
 
 ## `impact`
 

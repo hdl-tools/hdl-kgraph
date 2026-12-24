@@ -11859,6 +11859,139 @@ def test_update_lists_the_order_of_a_reordered_filelist(tmp_path: Path) -> None:
     assert order == {"file:b.sv": 0, "file:a.sv": 1}
 
 
+# -- #540: an instance array whose widths another file's override decides ---------
+
+
+def _pa_project(root: Path, fixtures_dir: Path, top: str) -> None:
+    # `wrap` instantiates `mid` too, and its parameter would count.
+    for name in ("sync.sv", "mid.sv", *(["wrap.sv"] if top == "top_wrap" else [])):
+        shutil.copy(fixtures_dir / "update_param_array" / name, root / name)
+    shutil.copy(fixtures_dir / "update_param_array" / f"{top}.sv", root / "top.sv")
+
+
+def _pa_selects(root: Path) -> list[str | None]:
+    """The `select` of what `mid`'s array reads and drives."""
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        rows = conn.execute(
+            "SELECT json_extract(attrs, '$.select') FROM edges "
+            "WHERE src = 'mid.sv::instance:mid.u' AND kind IN ('reads', 'drives') "
+            "AND dst IN ('mid.sv::signal:mid.a_q', 'mid.sv::port:mid.q')"
+        )
+        return [select for (select,) in rows]
+
+
+def _pa_edit(root: Path, name: str, old: str, new: str, selects: list[str | None]) -> Any:
+    """An edit after which the update equals a build and reads the array so."""
+    _replace(root, name, old, new)
+    report = _update_report(root)
+    _assert_took_incremental_link(report)
+    assert report.reparsed == {name: "changed"}
+    assert _pa_selects(root) == selects
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)
+    return report
+
+
+_SPLIT: list[str | None] = ["static", "static"]
+_WHOLE: list[str | None] = [None, None]
+
+
+@pytest.mark.parametrize("one", ["mid #(.K(1)) m", "mid #(1) m", "mid m"])
+@pytest.mark.parametrize("two", ["mid #(.K(2)) m", "mid #(2) m"])
+def test_update_follows_an_override_into_an_instance_array(
+    tmp_path: Path, fixtures_dir: Path, one: str, two: str
+) -> None:
+    """#540: there and back. The array is in a file that does not change."""
+    _pa_project(tmp_path, fixtures_dir, "top")
+    _replace(tmp_path, "top.sv", "mid #(.K(1)) m", one)
+    run_build(tmp_path)
+    assert _pa_selects(tmp_path) == _WHOLE
+    _pa_edit(tmp_path, "top.sv", one, two, _SPLIT)
+    assert _crossings(tmp_path) == ["sync.sv::port:sync.d"]
+    _pa_edit(tmp_path, "top.sv", two, one, _WHOLE)
+    assert _crossings(tmp_path) == ["mid.sv::signal:mid.a_q"]
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new"),
+    [
+        ("top.sv", "#(.N(1)) w", "#(.N(2)) w"),
+        ("top.sv", "#(.N(1)) w", "#(.N(1 + 1)) w"),
+        ("wrap.sv", "#(.K(N)) m", "#(.K(N * 2)) m"),
+        ("wrap.sv", "#(.K(N)) m", "#(.K(2)) m"),
+    ],
+)
+def test_update_follows_an_override_over_two_levels(
+    tmp_path: Path, fixtures_dir: Path, name: str, old: str, new: str
+) -> None:
+    """#540: `wrap` hands its parameter on to `mid`."""
+    _pa_project(tmp_path, fixtures_dir, "top_wrap")
+    run_build(tmp_path)
+    _pa_edit(tmp_path, name, old, new, _SPLIT)
+    _pa_edit(tmp_path, name, new, old, _WHOLE)
+
+
+def test_update_follows_a_default_into_an_instance_array(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#540: the default of the parameter `wrap` hands on, which nothing sets."""
+    _pa_project(tmp_path, fixtures_dir, "top_wrap")
+    _replace(tmp_path, "top.sv", "#(.N(1)) ", "")
+    run_build(tmp_path)
+    _pa_edit(tmp_path, "wrap.sv", "parameter N = 1", "parameter N = 2", _SPLIT)
+    _pa_edit(tmp_path, "wrap.sv", "parameter N = 2", "localparam N = 1", _WHOLE)
+
+
+def test_update_follows_an_instance_that_comes_or_goes(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#540: the parameter counts only if all instances of the module agree."""
+    _pa_project(tmp_path, fixtures_dir, "top_wrap")
+    _replace(tmp_path, "top.sv", "#(.N(1)) w", "#(.N(2)) w")
+    run_build(tmp_path)
+    assert _pa_selects(tmp_path) == _SPLIT
+    other = "  mid m2 (.ca(ca), .cb(cb), .d(d), .q());\nendmodule"
+    _pa_edit(tmp_path, "top.sv", "endmodule", other, _WHOLE)
+    _pa_edit(tmp_path, "top.sv", other, "endmodule", _SPLIT)
+
+
+def test_update_counts_an_instance_of_a_header_by_itself(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#540: no file includes the header, so its instance is in no module."""
+    _pa_project(tmp_path, fixtures_dir, "top")
+    _replace(tmp_path, "top.sv", "#(.K(1)) m", "#(.K(2)) m")
+    (tmp_path / "body.svh").write_text("  sync s ();\n")
+    run_build(tmp_path)
+    assert _pa_selects(tmp_path) == _SPLIT
+    _pa_edit(tmp_path, "body.svh", "  sync s ();", "  mid #(.K(4)) m ();", _WHOLE)
+    _pa_edit(tmp_path, "body.svh", "  mid #(.K(4)) m ();", "", _SPLIT)
+
+
+def test_update_resolves_no_array_again_without_such_an_override(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#540: the array's references are resolved again for a changed override of
+    the module it stands in only."""
+    _pa_project(tmp_path, fixtures_dir, "top")
+    (tmp_path / "top.sv").write_text(
+        (tmp_path / "top.sv").read_text() + "module aside;\n  sync #(1) s ();\nendmodule\n"
+    )
+    run_build(tmp_path)
+
+    def references(old: str, new: str) -> int:
+        return int(
+            _pa_edit(tmp_path, "top.sv", old, new, _pa_selects(tmp_path)).build.refs_reresolved
+        )
+
+    same = references("module aside;", "module aside;  // c")
+    assert references("sync #(1) s", "sync #(2) s") == same
+    assert references("  sync #(2) s ();", "  logic n;\n  sync #(2) s ();") == same
+    _replace(tmp_path, "top.sv", "#(.K(1)) m", "#(.K(2)) m")
+    report = _update_report(tmp_path)
+    # The array's INSTANTIATES, PARAMETERIZES and three CONNECTS.
+    assert report.build.refs_reresolved == same + 5
+
+
 # -- #496: how an update rates a reference to an undeclared net ------------------
 # The net is a stub that the module of the instance declares. When only the
 # instantiated module's file changes, the stub is in the graph already.
@@ -12537,3 +12670,34 @@ def test_update_after_an_upgrade_matches_full(
     assert _update_report(tmp_path).up_to_date  # once
     run_build(tmp_path)
     assert updated == (_signature(_graph(tmp_path)), _summaries(tmp_path))
+
+
+def test_flattened_globs_are_matched_anew_by_each_link(tmp_path: Path) -> None:
+    """#600: the flattened names kept during a link are not kept for the next:
+    an edit of a loop bound changes what ``g_[23]__u_s`` names."""
+    rtl = (
+        "module sync(input logic clk, input logic d, output logic q);\n"
+        "  always_ff @(posedge clk) q <= d;\n"
+        "endmodule\n"
+        "module top(input logic ca, input logic cb, input logic d, output logic [3:0] q);\n"
+        "  logic a;\n"
+        "  always_ff @(posedge ca) a <= d;\n"
+        "  for (genvar i = 0; i < 2; i++) begin : g\n"
+        "    sync u_s(.clk(cb), .d(a), .q(q[i]));\n"
+        "  end\n"
+        "endmodule\n"
+    )
+    top = tmp_path / "top.sv"
+    top.write_text(rtl)
+    (tmp_path / "c.sdc").write_text(
+        "set_false_path -to [get_cells {g_[23]__u_s}]\n"
+        "set_false_path -from [get_clocks x] -to [get_cells {g_[23]__u_s}]\n"
+        "set_false_path -to [get_cells g_*__u_nope]\n"
+    )
+    run_build(tmp_path)
+    before = _summaries(tmp_path)
+    top.write_text(rtl.replace("i < 2", "i < 4"))
+    _assert_incremental_matches_full(tmp_path, "a loop bound edit")
+    assert _summaries(tmp_path) != before
+    top.write_text(rtl.replace("i < 2", "i < 4") + "// a comment\n")
+    _assert_incremental_matches_full(tmp_path, "a comment edit")
