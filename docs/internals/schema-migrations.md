@@ -952,6 +952,14 @@ or older and rebuilds once for v11 (same release). A v11 database built from
 an unreleased commit before #435 needs one `build`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### Macro names in strings need no bump (#485)
+
+#485 makes the preprocessor copy string literals as they are, which changes what a
+file with a macro name in one parses to, its `USES_MACRO` edges and its stored
+`macro_deps`, not how anything is stored. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put: the first `update` of a database that another version of the tool wrote
+reads every file again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+
 ### Positional bindings per branch need no bump, but one rebuild (#487)
 
 #487 makes pass 2 bind positional connections and parameter overrides with

@@ -1146,6 +1146,9 @@ _FIXTURE_SETS = [
     # design, comments that open and close around directives, a header that
     # leaves its comment open.
     ["preproc_comments/cdc.sv"],
+    # #485: a macro named in a string literal; the crossing stands behind it.
+    ["preproc_strings/cdc.sv"],
+    ["preproc_strings/tokens.sv"],
     ["preproc_comments/branches.sv"],
     ["preproc_comments/tail.sv"],
     ["preproc_comments/header.sv", "preproc_comments/open.svh"],

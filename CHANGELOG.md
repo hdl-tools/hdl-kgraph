@@ -166,6 +166,15 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A macro name in a string literal is no use of the macro (#485); code behind the
+  string is no longer lost.** `` $display("see `URL"); q <= a_q; `` was expanded inside
+  the string. With `` `define URL "http://..." `` the quote ended the string and the
+  `//` made a comment of the assignment: a parse error, and the crossing to `q` was not
+  listed. The string now stays as written (IEEE 1800 §22.5.1), without a `USES_MACRO`
+  edge, and `update` does not read the file again when that macro changes. Strings in
+  macro quotes (`` `" ``) and `` `include `` paths are expanded as before. The first
+  `update` by this version rebuilds the database (#526). No schema or IR version change.
+
 - **A module whose clock or asynchronous reset depends on an `` `ifdef `` branch is
   analysed on each of them (#639); hidden crossings are listed.** With
   `` `ifdef X .c(ca), `else .c(cb), `endif ``, only the crossings on `cb` were listed,

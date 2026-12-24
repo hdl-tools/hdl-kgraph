@@ -8068,6 +8068,48 @@ def test_macro_named_in_a_comment_is_no_dependency(tmp_path: Path) -> None:
     _assert_incremental_matches_full(tmp_path, "macro named in a comment")
 
 
+# -- #485: a macro named in a string literal ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("", '`define URL "http://example.com"\n'),
+        ('`define URL "http://example.com"\n', ""),
+        ("`define URL a\n", '`define URL "http://example.com"\n'),
+    ],
+    ids=["defined", "removed", "changed"],
+)
+def test_macro_named_in_a_string_is_no_dependency(
+    tmp_path: Path, fixtures_dir: Path, before: str, after: str
+) -> None:
+    """update == build when the macro changes, and the file is not parsed again."""
+    design = (fixtures_dir / "preproc_strings" / "cdc.sv").read_text().splitlines(True)
+    (tmp_path / "b.sv").write_text("".join(line for line in design if "`define" not in line))
+    (tmp_path / "a.sv").write_text(f"{before}module a;\nendmodule\n")
+    run_build(tmp_path)
+    (tmp_path / "a.sv").write_text(f"{after}module a;\nendmodule\n")
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert report.reparsed == {"a.sv": "changed"}
+    _assert_incremental_matches_full(tmp_path, "macro named in a string")
+    suspects = json.loads(dict(_summaries(tmp_path))["clock_domains"])["cdc_suspects"]
+    assert [s["signal_name"] for s in suspects] == ["a_q"]
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["quoted", "back"])
+def test_incremental_matches_full_macro_use_moves_into_a_string(tmp_path: Path, back: bool) -> None:
+    """An edit puts a macro use into quotes, or takes the quotes away."""
+    texts = [
+        "module b;\n  initial $display(`MSG);\nendmodule\n",
+        'module b;\n  initial $display("`MSG");\nendmodule\n',
+    ]
+    (tmp_path / "a.sv").write_text('`define MSG "hello"\nmodule a;\nendmodule\n')
+    (tmp_path / "b.sv").write_text(texts[back])
+    run_build(tmp_path)
+    (tmp_path / "b.sv").write_text(texts[not back])
+    _assert_incremental_matches_full(tmp_path, "macro use in quotes")
+
+
 # -- #432: `define / `undef / `include behind code on a line ------------------------
 
 _MID_CFG = "module cfg(input logic a);\nendmodule\n"
