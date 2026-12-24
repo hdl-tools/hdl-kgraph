@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from hdl_kgraph.graph.synchronizers import ProcFacts, proc_facts_from
@@ -43,7 +43,9 @@ ExpressionRow = tuple[str, str, str, str, str, float, bool, str]
 @dataclass(frozen=True)
 class PortExpression:
     """One expression on one port, *nets* as ``(id, confidence)``: the ones it
-    reads or, when *outward*, drives; *index* are those it only selects with."""
+    reads or, when *outward*, drives; *index* are those it only selects with.
+    *meanings* are the nets of each name in it that means several, by the compile
+    (#476)."""
 
     inst: str
     formal: str
@@ -52,6 +54,20 @@ class PortExpression:
     nets: tuple[tuple[str, float], ...]
     index: tuple[tuple[str, float], ...]
     facts: ProcFacts | None
+    meanings: tuple[frozenset[str], ...] = ()
+
+    def only(self, has: Callable[[str], bool]) -> PortExpression | None:
+        """It with the nets for which *has* holds; None where a name has none left,
+        as the compile connects something else then."""
+        gone = {net for net, _conf in (*self.nets, *self.index) if not has(net)}
+        if not gone:
+            return self
+        if any(held <= gone for held in self.meanings) or not gone <= frozenset().union(
+            *self.meanings
+        ):
+            return None
+        nets = tuple(n for n in self.nets if n[0] not in gone)
+        return replace(self, nets=nets, index=tuple(n for n in self.index if n[0] not in gone))
 
 
 @dataclass(frozen=True)
@@ -104,6 +120,9 @@ def port_expressions(
             data = {n for n, (name, _c) in nets.items() if name in facts["data"]}
             index = {n for n, (name, _c) in nets.items() if name in facts["index"]}
         if data or (index and not outward):
+            by_name: dict[str, set[str]] = defaultdict(set)
+            for net in data | index:
+                by_name[nets[net][0]].add(net)
             out.append(
                 PortExpression(
                     inst,
@@ -113,6 +132,7 @@ def port_expressions(
                     tuple(sorted((n, nets[n][1]) for n in data)),
                     tuple(sorted((n, nets[n][1]) for n in index - data)),
                     None if facts is None else _process_facts(facts, ports[formal], outward),
+                    tuple(frozenset(held) for held in by_name.values() if len(held) > 1),
                 )
             )
     return out

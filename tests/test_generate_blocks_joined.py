@@ -300,6 +300,55 @@ def test_a_flop_outside_the_branch_may_mean_either(tmp_path: Path) -> None:
     assert payload["ambiguous_process_count"] == 1
 
 
+def _outside(user: str, inner: str) -> str:
+    """*user* stands in the block, outside the branch that declares *inner*."""
+    return _branch("", inner).replace("`endif\n  end\n", f"`endif\n    {user}\n  end\n")
+
+
+def _marks(payload: dict[str, Any]) -> set[tuple[str | None, float]]:
+    return {(row.get("only_with"), row["confidence"]) for row in payload.get("cdc_suspects", ())}
+
+
+@pytest.mark.parametrize(
+    ("inner", "marks"),
+    [
+        ("wire ck; assign ck = cb;", {("M", 0.6)}),
+        ("`ifdef K\nwire ck; assign ck = cb;\n`endif\n", {("K, M", 0.6)}),
+        ("`else\nwire ck; assign ck = cb;\n", {(None, 1.0)}),
+    ],
+    ids=["with", "nested", "without"],
+)
+def test_an_instance_outside_the_branch_has_the_clock_of_each_compile(
+    tmp_path: Path, inner: str, marks: set[tuple[str | None, float]]
+) -> None:
+    """Its ``ck`` is the inner net in some compiles, the outer one in the others.
+    With both on the port the clocks were one, and the crossing was not listed."""
+    text = _outside(_INST, inner)
+    payload, _w = _build(tmp_path, text)
+    leaf = _line(text, "always_ff @(posedge c) y")
+    assert _rows(tmp_path, payload) == {(_line(text, "// launch"), leaf)}
+    assert _marks(payload) == marks
+    assert payload["cdc_analysis"] == "complete"
+
+
+@pytest.mark.parametrize("actual", ["a_q", "^a_q", "a_q & d"])
+def test_a_signal_outside_the_branch_is_the_net_of_each_compile(
+    tmp_path: Path, actual: str
+) -> None:
+    """Also in an expression: it does not go because one meaning of a name does."""
+    text = _outside(
+        f"leaf u(.c(cb), .x({actual}), .y(s));",
+        "logic a_q; always_ff @(posedge ca) a_q <= d; // inner",
+    )
+    payload, _w = _build(tmp_path, text)
+    leaf = _line(text, "always_ff @(posedge c) y")
+    assert _rows(tmp_path, payload) == {
+        (_line(text, "// launch"), leaf),
+        (_line(text, "// inner"), leaf),
+    }
+    assert ("M", 0.6) in _marks(payload)
+
+
 # -- all of it, and `update` ------------------------------------------------------ #
 
 

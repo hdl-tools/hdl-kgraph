@@ -46,7 +46,8 @@ the major version, and schema changes ship with a migration.
   also tied the `a_en` of `begin : gg`, which could hide its crossings, and
   `if {[llength [get_nets -quiet a_en]] > 0}` held for it. Now such a name is the net outside blocks
   alone, and `gg.a_en`, `u/gg/a_en` or `lp[*].l_en` that of the block. A name that only a block has
-  ties nothing, or fails the condition, and the build says what to write.
+  ties nothing, or fails the condition, and the build says what to write. A condition on a
+  name with an index (`{lp[0].l_en}`) is not read, as before; the build warning now names it.
 
 - **An SDC path starts at the top level (#647). Waivers, clocks and ties of a
   block's own SDC file can stop working, and some that did nothing take effect.**
@@ -252,7 +253,9 @@ the major version, and schema changes ship with a migration.
   Clock nets of one name in two blocks were one clock, which hid each crossing between
   them. A net that an `` `ifdef `` branch of the block declares hides the outer one for
   the code of that branch, and does not count for the code of the other. For a reference
-  outside the branches, or one before the declaration, both count, at 0.6. The bits of a
+  outside the branches, or one before the declaration, both count, at 0.6. An instance
+  there is analysed with the net of each compile, as if the branches connected them (#639).
+  Two clocks were one on its port, which hid the crossings between them. The bits of a
   vector are told apart (#632, #661) for each of several with one name. A function or
   task reads and drives what it sees where it is declared, not where it is called. In
   a module with a syntax error, and for a name no block around the reference declares,

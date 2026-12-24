@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import cache, cached_property
+from functools import cache, cached_property, partial
 from itertools import product
 from typing import TYPE_CHECKING, Any
 
@@ -77,14 +77,12 @@ class Compile:
         return [r for r in rows if (r[0], r[1], r[2]) not in self.without]
 
     def expressions(self, rows: Sequence[PortExpression]) -> list[PortExpression]:
-        """Those of *rows* that it has: every net of one is connected where it is."""
+        """Those of *rows* that it has: every net of one is connected where it is, but
+        for a name that means another net in other compiles (#476)."""
         if not self.without:
             return list(rows)
-        return [
-            e
-            for e in rows
-            if all(self.has(e.inst, e.formal, net) for net, _c in (*e.nets, *e.index))
-        ]
+        left = (e.only(partial(self.has, e.inst, e.formal)) for e in rows)
+        return [e for e in left if e is not None]
 
 
 @dataclass(frozen=True)

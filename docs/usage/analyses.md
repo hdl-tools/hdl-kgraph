@@ -2115,11 +2115,17 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `s1`. Two nets count, both at 0.6, where the inner one is in an `` `ifdef ``
   branch and the reader's own branches do not say whether it is there, or is
   declared after the reference. A reader in the same branch means the inner
-  one, a reader in its `` `else `` the outer one. When one process says a name
-  for two nets (its own, and one a function it calls reads), neither gets a
-  synchronizer from it. All nets of the name count in a module with a syntax
-  error, and for a name that no block around it declares. A hierarchical name
-  (`gg.a_q`) is not followed.
+  one, a reader in its `` `else `` the outer one. For a connection of an
+  instance that is a [choice of nets](build-inputs.md#ifdef-clocks): each
+  compile is analysed with its own. A process has one clock for all compiles,
+  so one whose clock name means two nets is in `ambiguous_processes`, and the
+  analysis is `partial`: build with the define, and once without it. An
+  instance port that uses a clock name before the block declares it joins both
+  clocks, and the crossings between the two are **not** listed there: declare
+  it first. When one process says a name for two nets (its own, and one a
+  function it calls reads), neither gets a synchronizer from it. All nets of
+  the name count in a module with a syntax error, and for a name that no block
+  around it declares. A hierarchical name (`gg.a_q`) is not followed.
 - **A synchronizer in a package task of another file (#284).** The same
   inlining covers a package task called as `pkg::t()` or by the name an
   `import pkg::*` / `import pkg::t` (in the module or at file scope)

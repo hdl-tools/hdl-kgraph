@@ -138,7 +138,14 @@ from hdl_kgraph.names import (
     vhdl_name,
 )
 from hdl_kgraph.parser.base import SCOPED_KINDS, FileIR, UnresolvedRef, within_root
-from hdl_kgraph.parser.positional import bind_positional, declared_copies, is_skipped, read_branches
+from hdl_kgraph.parser.positional import (
+    Branches,
+    bind_positional,
+    declared_copies,
+    is_skipped,
+    read_branches,
+    stored_branches,
+)
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_RESOLVED,
@@ -431,6 +438,8 @@ def _implicit_name(implicit: list[Any], at: int) -> str:
 #: past it, the rest are left out (the object waives less, never more).
 #: It also caps the flattened readings of one name (#351).
 MAX_CELL_PATHS = 256
+#: Cap on the choices of `ifdef branches in which a name means one net (#476).
+_MAX_WAYS = 16
 #: A loop index or array element in a flattened netlist name (#351): Design
 #: Compiler writes ``gen_blk[0].u_sync`` as ``gen_blk_0__u_sync`` and
 #: ``u_arr[1]`` as ``u_arr_1_``. Other tools keep the brackets (#530):
@@ -821,6 +830,26 @@ def _lex_identifiers(expr_text: str, vhdl: bool = False) -> list[str]:
     return out
 
 
+def _with_branches(some: Iterable[Branches], others: Iterable[Branches]) -> set[Branches]:
+    """The `` `ifdef `` branches of the compiles that read one of *some* and one of
+    *others*; none that need a condition both ways."""
+    out: set[Branches] = set()
+    for one, other in product(set(some), set(others)):
+        tests = {t.condition or t: t for t in one}
+        for test in other:
+            held = tests.setdefault(test.condition or test, test)
+            if held.holds != test.holds:
+                break
+        else:
+            out.add(tuple(tests.values()))
+    return out
+
+
+def _none_of(branches: Branches) -> list[Branches]:
+    """The compiles that do not read *branches*: the first test of each that fails."""
+    return [(*branches[:n], test._replace(holds=not test.holds)) for n, test in enumerate(branches)]
+
+
 def _add_node(g: nx.MultiDiGraph, node: Node, unit: str = "") -> None:
     """Add (or overwrite) *node*; *unit* is its producing unit (#446), kept
     as the ``unit`` data key only when set."""
@@ -997,6 +1026,9 @@ class _Linker:
         self._last_match: (
             tuple[UnresolvedRef, str, dict[int, str | None], dict[int, list[Any]]] | None
         ) = None
+        # Net -> the `ifdef branches in which the last names looked up mean it, any of
+        # them, for names that mean different nets by the compile (_seen_from, #476).
+        self._meant_in: dict[str, set[Branches]] = {}
         # One record per pass-2 ref, keyed by owning unit, for the ref_index.
         self.ref_records: list[RefRecord] = []
         #: VHDL unit -> ``(package, library, symbol)`` of its ``use`` clauses.
@@ -1408,7 +1440,9 @@ class _Linker:
         The innermost declaration hides the others, unless a compile has the
         reference without it: one of an `` `ifdef `` branch that *src_id* is not in,
         or one that only follows the reference. Then the next one out counts as well.
-        One of a branch that no compile with *src_id* has does not count. Each scope's
+        One of a branch that no compile with *src_id* has does not count, nor do those
+        further out where each compile has one. :attr:`_meant_in` gets the branches that
+        go with each net, if they alone decide. Each scope's
         does where the blocks are not known: of a kind of node that does not say
         them, in a unit with a syntax error, and if no declaration is visible
         (a hierarchical name)."""
@@ -1436,12 +1470,25 @@ class _Linker:
             held = read_branches(node.attrs.get("branch_only"))
             return [here[t.condition] == t.holds if t.condition in here else None for t in held]
 
+        def certain(node: Node) -> bool:
+            """Whether only the branches *node* depends on can take it away."""
+            return not node.attrs.get("conditional") or bool(here or node.attrs.get("branch_only"))
+
+        def follows(node: Node) -> bool:
+            return bool(
+                line and node.file == src.file and node.line_span and node.line_span[0] > line
+            )
+
         if visible and here:
             there = {s: [n for n in scopes[s] if False not in tests(n)] for s in visible}
             if any(there.values()):
                 scopes.update(there)
                 visible = [s for s in visible if there[s]]
         found: list[list[Node]] = []
+        # The compiles that have none of the declarations met so far, and those in
+        # which the name means each of them; None: not only the branches decide.
+        without: set[Branches] = {()}
+        meant: dict[str, set[Branches]] | None = {}
         for scope in sorted(visible, key=len, reverse=True) or sorted(scopes):
             sure = [
                 n
@@ -1449,13 +1496,27 @@ class _Linker:
                 if not n.attrs.get("conditional") or (visible and here and all(tests(n)))
             ]
             found.append(sure or scopes[scope])
-            if visible and any(
-                all(tests(n))
-                and not (line and n.file == src.file and n.line_span and n.line_span[0] > line)
-                for n in sure
-            ):
+            if not visible:
+                continue
+            left = without
+            for node in scopes[scope]:
+                held = read_branches(node.attrs.get("branch_only"))
+                told = zip(held, tests(node), strict=True)
+                open_ = tuple(test for test, holds in told if holds is None)
+                if follows(node) or not certain(node) or len(left) > _MAX_WAYS:
+                    meant = None
+                    continue
+                if meant is not None:
+                    meant[node.id] = _with_branches(without, {open_})
+                left = _with_branches(left, _none_of(open_))
+            without = left
+            if not without:
                 break
-        return [n for nodes in found for n in nodes], len(found) > 1
+        several = len(found) > 1
+        if several and visible and meant is not None:
+            for net, ways in meant.items():
+                self._meant_in.setdefault(net, set()).update(ways)
+        return [n for nodes in found for n in nodes], several
 
     def _scoped_signal_target(
         self, unit_id: str, name: str, ref: UnresolvedRef, blocks: list[int] | None = None
@@ -4089,6 +4150,7 @@ class _Linker:
             base = min(base, CONFIDENCE_AMBIGUOUS)
         # Where a function called in it reads a name in other blocks (#476).
         called: dict[str, list[list[int] | None]] = ref.attrs.get("call_blocks") or {}
+        self._meant_in = {}
         resolved = [
             (
                 name,
@@ -4099,6 +4161,7 @@ class _Linker:
             for name in identifiers
             for blocks in called.get(name, [None])
         ]
+        meant_in = self._meant_in
         static_base = None if vhdl else self._static_select_base(ref, actual_text, resolved)
         array_sliced = (
             None
@@ -4119,7 +4182,12 @@ class _Linker:
                 }
                 if name == static_base or target == array_sliced:
                     attrs["select"] = "static"
-                if branches:
+                # ... with those in which the name means this net (#476).
+                here = {read_branches(b) for b in branches} or {()}
+                if target in meant_in:
+                    here = _with_branches(here, meant_in[target])
+                    attrs["branches"] = [stored_branches(b) for b in sorted(here)]
+                elif branches:
                     attrs["branches"] = branches
                 for kind in flows:
                     if name in implied and kind is EdgeKind.DRIVES and name not in facts["data"]:

@@ -4085,6 +4085,16 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **Generate blocks, bits, `` `ifdef `` declarations and package tasks together (#476).** Base
+  d80e832 (with #575, #576 and #632): the same 14 false crossings of `tb_mbist_tap.sv` are gone in
+  each of the four runs as in the entry for references below (1256 to 1242, 802 to 788, 500 to 486
+  and 314 to 300 suspects); domains, waived rows and `cdc_analysis` do not change. The builds take
+  17 to 22 s of CPU time instead of 18 to 21.5 s. In 687 small random SV designs (nets, vectors and
+  clock vectors of the same names in nested blocks, `` `ifdef `` declarations, functions, module and
+  package tasks, instances; 407 have macros) none of the 5035 crossings is missing without a word:
+  115 are at a process whose clock depends on the define, which `ambiguous_process_count` tells.
+  Without macros, a design has as many false rows as the same one with a name of its own for each net.
+
   **`[cdc]` names and SDC conditions with the generate block (#476).** Base cb9c86f (the entry
   below): the clock summary is byte-identical in the four runs, as the SoC names no net in a block,
   and the builds take the same CPU time (16 to 18 s).
