@@ -270,6 +270,28 @@ def test_a_guard_names_no_loop(tmp_path: Path) -> None:
     assert "write" not in warning
 
 
+@pytest.mark.parametrize("name", ["lp.l_q", "lp_0__l_q"])
+def test_a_guard_on_a_loop_without_an_index_says_what_works(tmp_path: Path, name: str) -> None:
+    _payload_, (warning,) = _build(tmp_path, _guarded("nets", name))
+    assert "top.lp[*].l_q is declared in a generate loop" in warning
+    assert "a condition cannot name all of them: write the command outside it" in warning
+
+
+@pytest.mark.parametrize("name", ["lp[0].l_q", "lp[*].l_q", "lp[0].w/o_q"])
+@pytest.mark.parametrize("test", ["> 0", "== 0"])
+def test_a_guard_on_one_iteration_is_named_in_the_warning(
+    tmp_path: Path, name: str, test: str
+) -> None:
+    """It is not read, whatever it says: the file's warning names the reason."""
+    (tmp_path / "top.sv").write_text(_SV)
+    (tmp_path / "c.sdc").write_text(_guarded("nets", name, test))
+    report = run_build(tmp_path)
+    assert _payload(tmp_path, BuildOptions()).get("cdc_suppressed_count", 0) == 0
+    (warning,) = report.preproc_warnings
+    assert f"a condition on a name with an index ('{name}' in line " in warning
+    assert warning.endswith("loop iterations apart there: write the command outside it")
+
+
 # -- VHDL and update ---------------------------------------------------------
 
 

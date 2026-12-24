@@ -996,8 +996,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     (`lp[*].w/gg.a_q`). A net outside blocks, below an instance in a block, still
     cannot be named with a path in `[cdc]`, and a guard reads that instance by its own
     name.
-  - In a guard the path starts at the top level. A guard on a glob is not read,
-    so not one on `{lp[*].l_q}` either, and the hint offers no such name.
+  - In a guard the path starts at the top level. A guard on a glob or on a name
+    with an index is not read, so no guard can name a net in a loop: neither
+    `{lp[0].l_q}` nor `{lp[*].l_q}`. The commands under it are not read, and the
+    build warning names the condition: `...; a condition on a name with an index
+    ('lp[0].l_q' in line 1) is not read, ...: write the command outside it`.
 
   A name with the block names the net or register in it, in each form a path
   to an instance has: `u/gg.a_q`, `u/gg/a_q`, `u:gg:a_q`, `u_gg_a_q`,
@@ -2433,6 +2436,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   build prints one warning per file, with the preprocessor warnings
   (`build -v`, `status --errors`): `c.sdc: 1 SDC constraint command(s)
   inside Tcl control flow not evaluated (line 8); they constrain nothing`.
+  Where the file tests a name with an index (`{u/lp[0].en}`, `{bus[3]}`), which
+  is not read, the warning names it (#476).
   A variable such a body sets is forgotten, so a later use of it is not
   guessed either. Before #264, a one-line body was skipped silently and
   the lines of a multi-line body were read as top-level commands, with

@@ -36,7 +36,7 @@ from __future__ import annotations
 import itertools
 import posixpath
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -648,6 +648,8 @@ MAX_SDC_EVAL_COMMANDS = 20000
 
 #: Cap on the lines the control-flow warning names (#264).
 MAX_SKIPPED_LINES = 5
+#: Cap on the conditions with an index it names (#476).
+MAX_INDEXED = 3
 
 _COND_TOKEN_RE = re.compile(
     r"\s*(?:(?P<op>&&|\|\||==|!=|<=|>=|<|>|!)|(?P<str>\"[^\"]*\"|\{[^{}]*\})"
@@ -1020,6 +1022,9 @@ class _SdcScript:
         self.group_guards: dict[int, _Guard] = {}
         #: The line of the ``if`` whose condition is being read (#283).
         self._cond_line = 0
+        #: The names with an index (``u/lp[0].en``) that a condition tests, which
+        #: is not read then, with their first line (#476).
+        self.indexed: dict[str, int] = {}
         #: Active hierarchy separator set by ``set_hierarchy_separator`` in
         #: this SDC file (#373); ``None`` when never set in this file.
         self.hierarchy_separator: str | None = None
@@ -1537,7 +1542,11 @@ class _SdcScript:
         if len(words) != 2:
             return None
         name = _strip_word(words[1])
-        if not name or is_glob(name) or any(c.isspace() or c in "{}$" for c in name):
+        if not name or any(c.isspace() or c in "{}$" for c in name):
+            return None
+        if is_glob(name):
+            if "[" in name and words[0] in _GUARD_QUERIES:
+                self.indexed.setdefault(name, self._cond_line)
             return None
         guard: _Guard | None = None
         if words[0] in _GUARD_QUERIES:
@@ -1864,6 +1873,20 @@ def _lines(lines: set[int]) -> str:
     return shown
 
 
+def _indexed_hint(names: Mapping[str, int]) -> str:
+    """What a warning says of the conditions on *names*, each with its line, that
+    have an index: ``""`` for none."""
+    if not names:
+        return ""
+    listed = sorted(names.items(), key=lambda item: (item[1], item[0]))
+    shown = ", ".join(f"{name!r} in line {line}" for name, line in listed[:MAX_INDEXED])
+    more = f", +{len(listed) - MAX_INDEXED} more" if len(listed) > MAX_INDEXED else ""
+    return (
+        f"; a condition on a name with an index ({shown}{more}) is not read, as the graph does "
+        "not tell bits, elements or loop iterations apart there: write the command outside it"
+    )
+
+
 def _split_tokens(tokens: list[str], op: str) -> list[list[str]]:
     """*tokens* split at each *op* token."""
     out: list[list[str]] = [[]]
@@ -2037,7 +2060,7 @@ class SdcParser(_TclConstraintParser):
             ir.warnings.append(
                 f"{relpath}: {len(script.skipped)} SDC constraint command(s) inside Tcl "
                 f"control flow not evaluated (line {_lines(script.skipped)}); they "
-                "constrain nothing"
+                f"constrain nothing{_indexed_hint(script.indexed)}"
             )
         if script.unevaluated:
             ir.warnings.append(

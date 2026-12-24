@@ -10656,6 +10656,8 @@ def block_hint(row: Mapping[str, Any]) -> str:
     if any(set(loop.split("_")) <= steps for loop in loops):
         where = "is" if len(found) == 1 else "are"
         every = f"{write} for all of them" if names else ""
+        if not names and row["source"] == "sdc_guard":
+            every = ", and a condition cannot name all of them: write the command outside it"
         return (
             f"; {nets} {where} declared in a generate loop, whose iterations are not told apart, "
             f"so a name of one, or without an index, reaches none{every}"
