@@ -11010,16 +11010,31 @@ def test_update_with_a_vhdl_file_drops_an_undeclared_net(
 def test_update_adds_the_edge_an_earlier_update_left_out(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
-    """#495: a database whose last update added the port lacks the net's edge;
-    the next update with a change writes it, whatever that change is."""
+    """#495: a database whose last update added the port lacks the net's edge.
+    The next update parses the file again, once; and any later one with a change
+    settles every such edge, whatever the change is."""
     _un_project(
         tmp_path, fixtures_dir, {"leaf.sv": "leaf.sv", "top.sv": "top.sv", "z.sv": "leaf_b.sv"}
     )
     run_build(tmp_path)
     nets = _un_nets(tmp_path)
-    with contextlib.closing(sqlite3.connect(default_db_path(tmp_path))) as conn, conn:
-        conn.execute("DELETE FROM edges WHERE dst LIKE 'unresolved:signal:%' AND kind = 'declares'")
-    assert _un_nets(tmp_path) == []
+    built = _tables(tmp_path)
+
+    def lose_edge() -> None:
+        with contextlib.closing(sqlite3.connect(default_db_path(tmp_path))) as conn, conn:
+            conn.execute(
+                "DELETE FROM edges WHERE dst LIKE 'unresolved:signal:%' AND kind = 'declares'"
+            )
+        assert _un_nets(tmp_path) == []
+
+    lose_edge()
+    SqliteStore(default_db_path(tmp_path)).set_meta(UNDECLARED_NETS_META, "ambiguous")
+    report = _update_report(tmp_path)
+    assert report.reparsed == {"top.sv": "module of an undeclared net not recorded"}
+    assert report.full_rebuild_reason is None
+    assert _tables(tmp_path) == built
+    assert _update_report(tmp_path).up_to_date
+    lose_edge()
     (tmp_path / "z.sv").write_text((tmp_path / "z.sv").read_text() + "// c\n")
     _un_check(tmp_path, nets)
 

@@ -1042,6 +1042,23 @@ class SqliteStore:
                 )
             ]
 
+    def load_units_with_undeclared_orphans(self) -> list[str]:
+        """The units that refer to an undeclared net no module declares (#495)."""
+        net = stub_node_id(NodeKind.SIGNAL, "")
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.unit FROM edges e JOIN nodes n ON n.id = e.src "
+                    "JOIN file_irs f ON f.path = n.unit WHERE e.dst IN "
+                    "(SELECT id FROM nodes WHERE id >= ? AND id < ? AND NOT EXISTS "
+                    "(SELECT 1 FROM edges d WHERE d.dst = nodes.id AND d.kind = ?)) "
+                    "ORDER BY n.unit",
+                    (net, net[:-1] + ";", EdgeKind.DECLARES.value),
+                )
+            ]
+
     def load_units_for(self, paths: set[str]) -> dict[str, StoredUnit]:
         """Full stored units (incl. the ``ir`` blob) for just *paths* — the
         dirty/affected units the bounded re-link actually decodes (#119)."""
