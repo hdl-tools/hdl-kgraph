@@ -30,8 +30,7 @@ from dataclasses import dataclass, field
 from itertools import product
 from typing import Any, NamedTuple, Protocol
 
-from hdl_kgraph.graph.const_expr import eval_const_int, eval_loop_range, split_array_dims
-from hdl_kgraph.graph.elements import Decl, Declarations, Design
+from hdl_kgraph.graph.elements import Design
 from hdl_kgraph.graph.selects import (
     UNKNOWN,
     NetExpr,
@@ -43,6 +42,7 @@ from hdl_kgraph.graph.selects import (
     vhdl_select,
     width_of,
 )
+from hdl_kgraph.graph.shapes import WORD_RE, Env, Shapes, instance_loops
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 
@@ -56,24 +56,17 @@ BIT_SEP = "\x1b"
 #: ``clocks.gates_of``, #661).
 COPY_ATTRS = ("net_aliases", "gate_terms", "part_copies")
 
-#: Iterations or elements past which a loop is not expanded.
-MAX_ITERATIONS = 64
 #: Bits of one ``assign`` looked at.
 _MAX_BITS = 1024
 _MAX_STEPS = 256
 #: Cap on the clock pins ``undecided_clock_bits`` names.
 MAX_UNDECIDED = 5
-_WORD_RE = re.compile(r"(?<![\w.$'])[A-Za-z_]\w*")
 _VHDL_PART_RE = re.compile(r"\s*([A-Za-z]\w*)\s*([(.].*)", re.DOTALL)
-
-#: The VHDL types of one bit.
-_VHDL_BITS = frozenset({"std_logic", "std_ulogic", "bit"})
 
 #: Which bit of a net: the iterations of the loops that declare it (``g=0``), then
 #: the select as text with numbers (``[1]``, ``.a``), ``""`` for a net without one.
 Key = tuple[tuple[str, ...], str]
 WHOLE: Key = ((), "")
-Env = Mapping[str, int]
 #: A bit: ``(net id, key)``.
 Bit = tuple[str, Key]
 
@@ -284,7 +277,7 @@ def _groups(pairs: Iterable[tuple[str, str]]) -> Callable[[str], str]:
     return find
 
 
-class _Walk:
+class _Walk(Shapes):
     def __init__(
         self,
         facts: BitFacts,
@@ -294,14 +287,11 @@ class _Walk:
         drives: Callable[[], Iterable[str]],
         has: Callable[[PortRow], bool],
     ) -> None:
+        super().__init__(facts.design, facts.names)
         self._facts = facts
         self._clocked = clocked
         self._pinned = pinned
-        self._names: dict[str, str] = {}
-        self._decls = Declarations(facts.design, self._name)
         self._find = _groups(pairs)
-        self._decl: dict[str, Decl | None] = {}
-        self._dims: dict[str, list[tuple[int | None, int | None]] | None] = {}
         self._drives = drives
         self._driven: set[str] | None = None
         self._uses: dict[str, list[_Use]] = defaultdict(list)  # of a port
@@ -334,11 +324,6 @@ class _Walk:
             return False
         return self._dimensions(net) == []
 
-    def _name(self, net: str) -> str:
-        if net not in self._names:
-            self._names.update(self._facts.names([net]))
-        return self._names.get(net, net)
-
     def _read_ports(self, has: Callable[[PortRow], bool]) -> None:
         found: dict[tuple[str, str, bool, str], dict[str, tuple[str, float]]] = defaultdict(dict)
         for row in self._facts.ports():
@@ -346,7 +331,7 @@ class _Walk:
                 self._names[row.net] = row.name
                 found[row.inst, row.formal, row.outward, row.expr][row.name] = (row.net, row.conf)
         for (inst, formal, outward, text), nets in sorted(found.items()):
-            use = _Use(inst, outward, _port_expr(text, nets), text, nets)
+            use = _Use(inst, outward, port_expr(text, nets), text, nets)
             if not outward:
                 self._uses[formal].append(use)
             else:
@@ -397,71 +382,11 @@ class _Walk:
                     if held := made.drives.get(name):
                         self._assigns[held[0]].append(made)
 
-    def _declared(self, net: str) -> Decl | None:
-        if net not in self._decl:
-            decls = [d for d in self._decls.lookup(self._name(net)) if d.id == net]
-            self._decl[net] = decls[0] if len(decls) == 1 else None
-        return self._decl[net]
-
     def _is_input(self, net: str) -> bool:
         decl = self._declared(net)
         return decl is not None and decl.kind is NodeKind.PORT
 
-    def _value(self, net: str, text: str, env: Env) -> int | None:
-        """The value of an index of *net*, an expression of its unit, when it is
-        the same in every instance."""
-        found = self._values(net, text, env)
-        return next(iter(found)) if found is not None and len(found) == 1 else None
-
-    def _values(self, net: str, text: str, env: Env) -> frozenset[int] | None:
-        """The values *text* has in the instances of the unit of *net*."""
-
-        def number(word: re.Match[str]) -> str:
-            return f"({env[word[0]]})" if word[0] in env else word[0]
-
-        decl = self._declared(net)
-        vhdl = decl is not None and decl.language is Language.VHDL
-        text = _WORD_RE.sub(number, vhdl_name(text) if vhdl else text)
-        if not _WORD_RE.search(text):
-            value = eval_const_int(text)
-            return None if value is None else frozenset({value})
-        if decl is None:
-            return None
-        found = self._decls.values(decl.scope, text)
-        if found is None and vhdl:  # of an architecture: a generic of its entity
-            for unit in self._decls.lookup(decl.scope):
-                if unit.kind is NodeKind.ARCHITECTURE and unit.file == decl.file:
-                    held = self._decls.values(str(unit.attrs.get("of_entity")), text)
-                    found = held if found is None else held and found | held
-        return found
-
     # -- the bits of a net --------------------------------------------------- #
-    def _dimensions(self, net: str) -> list[tuple[int | None, int | None]] | None:
-        """``(left, right)`` of each dimension of *net*, one that differs per
-        instance as ``None``; ``None`` for a type that is no array of bits."""
-        if net not in self._dims:
-            shape = self._decls.shape(net, False)
-            dims: list[tuple[int | None, int | None]] | None = None
-            decl = self._declared(net)
-            if decl is not None and str(decl.attrs.get("type_text")).lower() in _VHDL_BITS:
-                shape = "", []
-            if shape is not None:
-                dims = []
-                for text in shape[1]:
-                    left, _op, right = range_bounds(f"[{text}]")
-                    if right:
-                        dims.append((self._value(net, left, {}), self._value(net, right, {})))
-                    else:  # ``[4]`` is ``[0:3]``
-                        size = self._value(net, left, {})
-                        dims.append((0, None if size is None else size - 1))
-            self._dims[net] = dims
-        return self._dims[net]
-
-    @staticmethod
-    def _size(dim: tuple[int | None, int | None]) -> int | None:
-        left, right = dim
-        return None if left is None or right is None else abs(left - right) + 1
-
     def _part(
         self, net: str, select: str, env: Env
     ) -> tuple[list[int], list[tuple[int | None, int | None]]] | None:
@@ -564,58 +489,6 @@ class _Walk:
         return tuple(f"{var}={env[var]}" for var in (loops or {}).get("vars", ())[:depth])
 
     # -- loops --------------------------------------------------------------- #
-    def _iterations(
-        self, net: str, loops: Mapping[str, Any] | None, array: list[tuple[int, int]] | None = None
-    ) -> list[dict[str, int]] | None:
-        """The iterations of *loops* (and the elements of an instance *array*, as
-        ``#0``, ``#1``), names resolved in the unit of *net*; ``None`` when they are
-        not known or too many. One whose conditions are not known is there."""
-        spec = loops or {}
-        names = [str(v) for v in spec.get("vars", ())]
-        ranges: list[tuple[int, int]] = []
-        if len(set(names)) != len(names) or "" in names:
-            return None
-        literal, exprs = spec.get("ranges") or (), spec.get("exprs") or ()
-        for n in range(len(names)):
-            bounds = tuple(literal[n]) if n < len(literal) and literal[n] else None
-            if bounds is None and n < len(exprs) and exprs[n]:
-                bounds = self._range(net, exprs[n])
-            if bounds is None:
-                return None
-            ranges.append((int(bounds[0]), int(bounds[1])))
-        for n, bounds in enumerate(array or ()):
-            names.append(f"#{n}")
-            ranges.append(bounds)
-        total = 1
-        for low, high in ranges:
-            total *= high - low + 1
-        if total > MAX_ITERATIONS:
-            return None
-        out: list[dict[str, int]] = []
-        for values in product(*(range(low, high + 1) for low, high in ranges)):
-            env = dict(zip(names, values, strict=True))
-            if False not in [self._holds(net, str(c), env) for c in spec.get("conds") or ()]:
-                out.append(env)
-        return out
-
-    def _range(self, net: str, spec: Sequence[Any]) -> tuple[int, int] | None:
-        """The least and the greatest index of a loop with the bounds *spec*
-        (``eval_loop_range``) in any instance of the unit of *net*."""
-        starts, ends = self._values(net, str(spec[0]), {}), self._values(net, str(spec[2]), {})
-        found = [
-            eval_loop_range([str(a), spec[1], str(b), spec[3]])
-            for a in starts or ()
-            for b in ends or ()
-        ]
-        known = [bounds for bounds in found if bounds is not None]
-        if not known:
-            return None
-        return min(low for low, _high in known), max(high for _low, high in known)
-
-    def _holds(self, net: str, cond: str, env: Env) -> bool | None:
-        value = self._value(net, cond, env)
-        return None if value is None else value != 0
-
     def _is_sure(self, made: _Assign, net: str, env: Env) -> bool:
         """Whether *made* is in the design for sure in the iteration *env*."""
         if not made.maybe:
@@ -642,56 +515,33 @@ class _Walk:
         values = {int(n) for n in re.findall(r"\d+", "".join(key[0]) + key[1])}
         return [dict(zip(names, each, strict=True)) for each in product(values, repeat=len(names))]
 
-    def _use_loops(self, use: _Use) -> dict[str, Any] | None:
-        attrs = self._inst_loops.get(use.inst, {})
-        names = attrs.get("loop_vars")
-        if not names:
-            return None
-        scopes = [str(scope) for scope in attrs.get("generate") or ()]
-        return {
-            "vars": names,
-            "ranges": attrs.get("loop_ranges"),
-            "exprs": attrs.get("loop_exprs"),
-            "conds": attrs.get("loop_conds"),
-            "nets": {
-                net: sum(scope.endswith("[]") for scope in scopes[:depth])
-                for net, depth in (attrs.get("loop_nets") or {}).items()
-            },
-        }
+    def _attrs(self, use: _Use) -> dict[str, Any]:
+        return self._inst_loops.get(use.inst, {})
 
-    def _array(self, use: _Use) -> list[tuple[int, int]] | None:
-        """The index ranges of the instance array *use* is on; empty for none."""
-        dims = split_array_dims(self._inst_loops.get(use.inst, {}).get("array"))
-        out: list[tuple[int, int]] = []
-        net = next(iter(use.nets.values()), ("", 0.0))[0]
-        for text in dims or ():
-            left, _op, right = range_bounds(f"[{text}]")
-            a = self._value(net, left, {})
-            b = self._value(net, right, {}) if right else None
-            if a is None or (right and b is None):
-                return None
-            low, high = (0, a - 1) if b is None else (a, b)
-            out.append((low, high))
-        return out
+    @staticmethod
+    def _net_of(use: _Use) -> str:
+        return next(iter(use.nets.values()), ("", 0.0))[0]
+
+    def _array(self, use: _Use) -> list[tuple[int, int]]:
+        return self._array_ranges(self._attrs(use), self._net_of(use)) or []
+
+    def _loops(self, use: _Use) -> dict[str, Any] | None:
+        return instance_loops(self._attrs(use))
 
     def _use_envs(self, use: _Use) -> list[dict[str, int]] | None:
         """The iterations and elements of the instance of *use*, ``None`` when
         they are not known."""
         at = ("use", use.inst)
         if at not in self._envs:
-            array = self._array(use)
-            net = next(iter(use.nets.values()), ("", 0.0))[0]
-            self._envs[at] = (
-                None
-                if array is None
-                else self._iterations(net, self._use_loops(use), [(min(a), max(a)) for a in array])
-            )
+            self._envs[at] = self._elements(self._attrs(use), self._net_of(use))
         return self._envs[at]
 
     def _element_place(self, use: _Use, env: Env) -> int:
         """How many elements of the instance array stand right of that of *env*."""
         at = 0
-        for n, (left, right) in enumerate(self._array(use) or ()):
+        for n, (left, right) in enumerate(
+            self._array_ranges(self._attrs(use), self._net_of(use)) or ()
+        ):
             at = at * (abs(left - right) + 1) + abs(env.get(f"#{n}", right) - right)
         return at
 
@@ -832,7 +682,7 @@ class _Walk:
                         yield found._replace(kind=kind, conf=min(conf, found.conf))
         for formal, use in self._ports.get(net, ()):
             for env in self._use_envs(use) or ():
-                loops = self._use_loops(use)
+                loops = self._loops(use)
                 conf = min(c for n, c in use.nets.values() if n == net)
                 places = self._places(use.expr, use.nets, loops, env, bit)
                 if not places and self._is_all(use, loops, env, key):
@@ -850,8 +700,8 @@ class _Walk:
 
     def _is_scalar_use(self, use: _Use) -> bool:
         """Whether every element of the instance is connected to the same nets."""
-        attrs = self._inst_loops.get(use.inst, {})
-        words = set(_WORD_RE.findall(use.text))
+        attrs = self._attrs(use)
+        words = set(WORD_RE.findall(use.text))
         varies = {*(attrs.get("loop_vars") or ()), *(attrs.get("loop_nets") or ())}
         return self._bare(use) and not attrs.get("array") and words.isdisjoint(varies)
 
@@ -871,7 +721,7 @@ class _Walk:
         whole = width_of(use.expr, self._widths(use.nets, env), self._counts(use.nets, env))
         each = self._width(formal, "", {})
         size = 1
-        for left, right in self._array(use) or ():
+        for left, right in self._array(use):
             size *= abs(left - right) + 1
         if whole is None or each is None or whole != size * each:
             return 0
@@ -894,10 +744,10 @@ class _Walk:
             to = self._alias(formal, net, key)
             if to is None:
                 return None
-            loops = self._loop_key(use.expr[1], self._use_loops(use), env)
+            loops = self._loop_key(use.expr[1], self._loops(use), env)
             return _Source("port", use.inst, tuple(env.items()), ((net, (loops, to[1])),), conf)
         at += self._slice(use, formal, env)
-        found = self._through("port", use.inst, use.expr, at, use.nets, self._use_loops(use), env)
+        found = self._through("port", use.inst, use.expr, at, use.nets, self._loops(use), env)
         return found if found is not None and found.kind == "port" else None
 
     # -- which bits are clocks --------------------------------------------------- #
@@ -913,7 +763,7 @@ class _Walk:
         for text in texts:
             if envs is None:
                 here = name in (loops.get("nets") or {})
-                known = not here and set(_WORD_RE.findall(text)).isdisjoint(loops["vars"])
+                known = not here and set(WORD_RE.findall(text)).isdisjoint(loops["vars"])
                 select = self._key(net, text, 0, {}) if known else None
                 out.append((None if select is None else ((), select), text, {}))
                 continue
@@ -1340,7 +1190,7 @@ def _inside(dim: tuple[int | None, int | None], index: int) -> bool:
     return len(known) < 2 or min(known) <= index <= max(known)
 
 
-def _port_expr(text: str, nets: Mapping[str, Any]) -> NetExpr:
+def port_expr(text: str, nets: Mapping[str, Any]) -> NetExpr:
     """The expression of a port connection; VHDL writes ``ck(1)`` for ``ck[1]``."""
     expr = read_net_expr(text)
     if expr != UNKNOWN:

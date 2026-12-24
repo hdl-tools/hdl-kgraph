@@ -121,6 +121,7 @@ def port_expressions(
 def _process_facts(facts: dict[str, Any], port: str, outward: bool) -> ProcFacts:
     """What the assign that stands for the connection would record."""
     op, data, index = facts["op"], facts["data"], facts["index"]
+    parts = facts.get("parts")
     assigns = [[name, op, [port], index] for name in data] if outward else [[port, op, data, index]]
     return proc_facts_from(
         "systemverilog",
@@ -128,6 +129,7 @@ def _process_facts(facts: dict[str, Any], port: str, outward: bool) -> ProcFacts
             "assigns": assigns,
             "elements": {} if outward else facts.get("elements"),
             "select_drops": () if outward else facts.get("select_drops"),
+            "parts": {"w": parts["r"]} if outward and parts else parts,
         },
     )
 

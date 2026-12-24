@@ -232,6 +232,20 @@ the major version, and schema changes ship with a migration.
   inputs](docs/usage/build-inputs.md). More crossings can be listed. The first `update` by
   this version rebuilds the database (#526). No schema or IR version change.
 
+- **A crossing counts the bits that its reader takes (#632); false crossings are gone.**
+  With `v[0]` written on `ca` and `v[1]` on `cb`, each reader of one bit was listed as a
+  crossing from the other clock, in the CDC and in the RDC view. The bits are now followed
+  through constant and `parameter` indexes, ranges, struct members, ports, instance arrays
+  and generate loops around an instance. A row goes only if no register of its launching
+  clock writes a bit that is read: a run-time index, a union, or a bit whose writer the graph
+  does not know keeps it. The row that stays names a register that writes the bit. Not
+  covered yet: VHDL, bit by bit through `assign v = {b, a};`, and a process in a generate
+  loop (#664). See [analyses](docs/usage/analyses.md#vector-bits). The first `update` by this
+  version rebuilds the database (#526). No schema or IR version change.
+
+- **The remainder of a negative constant has the sign of the first operand** (`-3 % 2` is -1),
+  as in SystemVerilog, where a parameter or a loop bound is evaluated.
+
 - **The bits of a clock vector are clocks of their own (#661); hidden crossings are
   listed.** `ck[0]` and `ck[1]` on clock pins were one domain, so a crossing between them
   was missing, with no warning. Each bit is now followed to its source, through ports, part

@@ -40,6 +40,7 @@ from typing import Any
 import networkx as nx
 
 from hdl_kgraph.graph import clocks, rdc, summary, synchronizers, uvm
+from hdl_kgraph.graph.bit_reach import BitReach
 from hdl_kgraph.graph.bits import (
     COPY_ATTRS,
     ClockBits,
@@ -1188,6 +1189,7 @@ def _rdc_keys(
         lambda: _net_reads(conn),
         views.clock_bits(taken),
     )
+    view.has = taken.has
     index = rdc.rdc_index(
         view,
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
@@ -1235,6 +1237,7 @@ def _rdc_keys(
         found,
         others,
         flow,
+        _SqlBitFacts(conn),
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -1422,6 +1425,7 @@ class SharedViews:
                 ],
             )
             view.join(taken.joined)
+            view.has = taken.has
         return self._clock_views[key]
 
     def clock_bits(self, taken: Compile) -> ClockBits | None:
@@ -2560,8 +2564,9 @@ def _cdc_suspects(
         facts,
     )
     facts.seed(index, raw + index.static)
-    raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id)
-    clocks.refine_static(index, facts)
+    bits = BitReach(_SqlBitFacts(conn), index, view, facts)
+    raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id, bits)
+    clocks.refine_static(index, facts, bits)
     # The joint false paths (#314) read each crossing's ends; those they
     # cannot match are noted.
     joint = bool(safe.paths.joint)
