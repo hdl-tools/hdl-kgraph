@@ -3829,13 +3829,21 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **A false path on a pin waives only the paths that pass the pin (#515).** Base
+  ce22bf2 (with #509), same exclusions. The SoC's SDC has no `-through` and no
+  pin object, so all four `clock_domains` payloads (no SDC and sky130 SDC; no
+  defines and `-D SYNTHESIS`) are byte-identical to the base's: 1 199 / 324 ·
+  771 / 216 suspects / unsynchronized without the SDC, 475 / 300 · 299 / 200
+  with it, `cdc_suppressed_count` 724 · 472, and `rdc_count` 15 (34 suppressed)
+  in both.
+
   **A signal declared by a type name keeps its type (#514).** Base: the #509
   commit, same exclusions. 65 signals (64 with `-D SYNTHESIS`), such as
   `state_t current_state`, change `is_net: true` to their `type_text`. No
   crossing starts or ends at one, so `edges`, `files` and `summaries` are
   byte-identical in all four runs, and so is the clock-domains row.
 
-  **One constant element crosses as one bit (#548).** Base: the #514 commit, same
+  **One constant element crosses as one bit (#548).** Base: the #515 merge, same
   exclusions. 335 processes (330 with `-D SYNTHESIS`) record which element of a
   net they read; no edge changes. One signal's crossings change, the false alarm
   of #509: `soc_top.pmu_cpu_iso_en`, under four tops, goes back from
@@ -3857,6 +3865,12 @@ Per task, median of 4 repetitions:
   edges), and the first `update` of a base database parses nothing again. A
   comment and a logic edit of `rtl/soc/axi4_crossbar.sv` re-parse one file and
   give the build's rows, as before.
+
+  **`update` rates references to undeclared nets as `build` does (#496).** Base
+  56381e3 (with #514), measured the same way: every row of every table is
+  byte-identical to the base's, no stored reference is rated too high, so the
+  first `update` of a base database parses nothing again, and the comment and the
+  logic edit give the build's rows.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%

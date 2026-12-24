@@ -40,6 +40,9 @@ names are resolved in one of those modules: the last in compile order, by
 `build` and by `update` (#497). A database from before may hold another choice,
 which can hide a crossing, so the next `update` parses the files that share
 such a header again, once, and reports `shared header's module not recorded`.
+Likewise, an `update` could rate a reference to an undeclared net at 0.8 instead
+of 0.6 (#496); the next one parses the files with such a reference again, once:
+`confidence of an undeclared net too high`.
 
 `update` also records the macros each file tests (`` `ifdef ``, `` `ifndef ``,
 `` `elsif ``; every name of an [expression](build-inputs.md#conditions-a-name-or-an-expression))
@@ -151,9 +154,13 @@ kept its type (#514), if it holds one.
 So does one from before the arguments of a skipped `` `ifdef `` branch took no
 place in a task or function call (#510), if it was built without defines, holds a
 SystemVerilog/Verilog task or function and tests any macro.
-So does one from before unpacked dimensions counted for a net's width (#509), or
-from before a process said which one element of a net it reads (`q[1]`, #548), if
-a SystemVerilog/Verilog process reads a net of more than one bit.
+So does one from before a process said which one element of a net it reads (`q[1]`,
+#548), if a SystemVerilog/Verilog process reads a net of more than one bit; so
+one from before unpacked dimensions counted for a net's width (#509) is rebuilt
+too.
+A database from before a false path on a pin kept to that pin (#515) is not
+rebuilt: if some `set_false_path` names a port with `get_pins`, the next `update`
+computes the summaries again from the stored graph, once.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

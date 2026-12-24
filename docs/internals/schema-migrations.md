@@ -1087,6 +1087,16 @@ one. No stored attr tells whether the test is in an argument list, so a
 subroutine beside any test is a false alarm that costs one rebuild.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
+### The confidence of undeclared nets needs no bump (#496)
+
+A reference to a net that no declaration names goes to a stub, at 0.6 at most.
+An `update` before #496 could find the stored stub as if it were declared and
+store 0.8 or 1.0. Builds and updates write a new meta key, `undeclared_nets`
+(`"ambiguous"`). An `update`, with or without a file change, of a database with
+another value or none parses the units again that hold a dataflow, clock or
+reset edge above 0.6 to an unresolved SIGNAL, but for a clock edge raised by an
+SDC `create_clock`. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Blank positional connections need no bump, but one rebuild (#508)
 
 #508 makes pass 1 record a blank in a positional connection list as a `CONNECTS`
@@ -1121,11 +1131,44 @@ SystemVerilog/Verilog SIGNAL has neither `type_text` nor `net_type`. No other
 declaration gives such a SIGNAL, so there is no needless rebuild. The rows above
 in that table apply as well. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
-### The width of unpacked arrays and of one element need no bump, but one rebuild (#509, #548)
+### The width of unpacked arrays needs no bump, but new summaries (#509)
 
 #509 makes the synchronizer check count a net's `unpacked_dims`, an attr that
-every v11 database has (#369). #548 judges a crossing by one bit when only one
-constant element of the net crosses. For that pass 1 records new optional attrs:
+every v11 database has (#369). No attr, table, column or IR encoding changes,
+and the stored graph is right. The stored `clock_domains` summary may not be: it
+can call an array's crossing `n_flop`, synchronized. An `update` that finds a
+change computes it again, as the tool is not the one that wrote it (#454), but
+one without a change left it alone. So every build and update writes a new meta
+key, `cdc_reading` (`"unpacked-dims"`). An `update` of a database without it
+computes the summaries again from the stored rows, once, if some PORT or SIGNAL
+has more than one unpacked element and a `type_text` of one bit; nothing is
+parsed or linked. A later change to how a crossing is judged adds a value.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and read-only commands show an
+older database's summary as stored.
+
+### A false path on a pin needs no bump, but new summaries (#515)
+
+#515 reads a pin of a hierarchical instance (`get_pins u/d`) in a
+`set_false_path` as the paths that pass it, not as its net. No attr, table,
+column or IR encoding changes, and the stored graph is right, but the stored
+`clock_domains` summary may waive crossings that the pin does not name. The
+guard is #509's meta key, `cdc_reading`, with a new value:
+
+| Value | Written by builds | The stored summary may be wrong when |
+|---|---|---|
+| absent | before #509 | as given for #509, or as below |
+| `unpacked-dims` | from #509 to #515 | some `set_false_path` object names a port by `get_pins` |
+| `through-pins` | from #515 to #548 | as given for #548 |
+| `elements` | since #548 | |
+
+An `update` that finds an older value computes the summaries again from the
+stored rows, once, if the graph holds what the later readings judge otherwise;
+nothing is parsed or linked, unless #548 asks for a rebuild.
+
+### One element of a net needs no bump, but one rebuild (#548)
+
+#548 judges a crossing by one bit when only one constant element of the net
+crosses. For that pass 1 records new optional attrs:
 
 - PROCESS `elements`: `{"q": ["1"]}`, the index texts of the one element the
   process reads of a net, if that is all it reads of it.
@@ -1138,20 +1181,10 @@ constant element of the net crosses. For that pass 1 records new optional attrs:
 It also records the unpacked dimensions `[]`, `[$]` and `[string]` of ports and
 signals, which had been left out, so a queue counted as one element.
 
-Without these attrs a crossing counts as wide, the safe side. But a stored
-`clock_domains` summary from before #509 can call an array's crossing `n_flop`,
-and one from before #548 shows an alarm that `build` does not. The meta key
-`cdc_reading` tells them apart:
-
-| Value | Written by builds | The stored result may differ when |
-|---|---|---|
-| absent | before #509 | a process reads an array, or one element of a net |
-| `unpacked-dims` | from #509 to #548 | a process reads one element of a net, or a queue |
-| `elements` | since #548 | |
-
-Neither older database says which element is read, so an `update` that finds
-another value than its own does a full rebuild once if a SystemVerilog/Verilog
-process reads a port or signal of more than one bit, with or without a file
-change. A later change to how a crossing is judged adds a value.
-`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and read-only commands show an
-older database's summary as stored.
+Without these attrs a crossing counts as wide, the safe side, but `update` would
+then not give what `build` gives, and a queue would keep passing as one bit. The
+guard is `cdc_reading` once more, with the new value `elements` (see the table
+above). An `update` that finds an older value, or none, does a full rebuild once
+if a SystemVerilog/Verilog process reads a port or signal of more than one bit,
+with or without a file change. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put,
+and read-only commands show an older database's summary as stored.
