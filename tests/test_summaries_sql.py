@@ -912,6 +912,8 @@ _FIXTURE_SETS = [
     + ["sdc_vhdl_configuration/paths.sdc"],
     # #481: names of set_case_analysis in braces, quotes and lists.
     ["sdc_case_spellings/top.sv", "sdc_case_spellings/ties.sdc"],
+    # #431: get_pins globs that match pins of an instance and nets in it.
+    ["sdc_pin_globs/base.sv", "sdc_pin_globs/globs.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],

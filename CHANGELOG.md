@@ -11,6 +11,15 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **Each match of a `get_pins` glob in a false path has its own reading (#431). More crossings
+  can be waived, and some are listed again.** Where `u/q` is a port of the instance `u` and `s` a net in it, `set_false_path
+  -from [get_clocks a] -to [get_pins {u/[qs]}]` waived nothing, while the list `{u/s u/q}` waived
+  the crossing into the flop `s`: every match of the glob was read as a pin on the path. For the
+  same reason `-to [get_pins {u/[qm]}]` waived the crossing that the flop `m` launches, which the
+  list keeps. Now the glob waives what the list does, also in `-from`. The note on the pin (`sdc_pin_direction`) names
+  the pins it is about when the glob matches something else as well: a new last key `pins`, plus
+  `pin_count` when there are more than three. No schema or IR version change.
+
 - **SDC names reach a VHDL instance that a configuration binds (#480). More crossings can be
   waived, and more nets tied.** With `for all : leaf_c use entity work.leaf_e`, `u/a_q`
   named the net in `u`, but `{u:a_q}`, `{u:a_q_reg}`, `u_a_q` and `u_a_q_reg` matched no net, and

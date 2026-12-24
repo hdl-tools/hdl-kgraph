@@ -4085,6 +4085,13 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **`get_pins` globs that match pins and nets (#431).** The clock summary is byte-identical in the
+  four runs, as the SDC has no such glob. In 1466 small random designs with 4690 crossings and a
+  random false path each (733 with a glob that matches a pin of an instance and a net in it), the
+  command waives the crossings that the documented reading of each single match gives, and no
+  other; without the change 7 of the first 291 designs differ, 2 of them with a crossing waived
+  that no match names.
+
   **SDC names through VHDL configurations (#480).** The clock summary is byte-identical in the
   four runs, as the design has no configuration; the builds take the same CPU time (16 to 21 s). In
   1482 small random VHDL designs (3281 instances bound by a configuration, half of the designs with
