@@ -106,6 +106,30 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An instance connected by position binds as in the compile when a port or
+  a connection is in an `` `ifdef `` (#487); hidden crossings are listed.**
+  With no defines, a port that only a skipped branch declares took a place in
+  the list. With `` `ifdef SCAN input logic scan_en, `endif `` in front of
+  `clk, d, q`, `cap u_cap(clk_b, a_q, q);` bound `scan_en`=`clk_b`,
+  `clk`=`a_q` and `d`=`q`, all at 1.0. The crossing into the instance was
+  **missing from the CDC view**, with nothing said, and lint reported `q` as
+  undriven and unconnected. A conditional in the connection list
+  (`` `ifdef SIM clk_a, `else clk_b, `endif ``) shifted the others the same
+  way. Now the n-th unconditional connection binds to the n-th unconditional
+  port. A conditional connection binds, at 0.6, to a conditional port at the
+  same place between the unconditional ones, or to none (an edge to the
+  module, as for a connection too many). An instance with more connections
+  than a compile without defines has ports keeps the conditional ports it
+  needs. Positional parameters (`#(8)`) follow the same rules, and a
+  conditional one is now a 0.6 edge. The rules, and the cases that stay a
+  guess, are in
+  [build-inputs](docs/usage/build-inputs.md#both-branches-mode). The stored
+  `index` of a port is unchanged, as are connections by name, `.*`, builds
+  with defines, VHDL, and lists without conditionals. No schema or IR version
+  change. A database built from an unreleased commit before this one is rebuilt
+  once by `update` if it may hold such a binding; the SoC's graph is identical
+  (it connects nothing by position).
+
 - **An ANSI port continues no port of another `` `ifdef `` branch (#488);
   this can list crossings an earlier build missed.** With no defines every
   branch is parsed, and a port without a direction took that of the port

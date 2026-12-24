@@ -919,6 +919,23 @@ or older and rebuilds once for v11 (same release). A v11 database built from
 an unreleased commit before #435 needs one `build`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### Positional bindings per branch need no bump, but one rebuild (#487)
+
+#487 makes pass 2 bind positional connections and parameter overrides with
+those of skipped `` `ifdef `` branches apart. The stored `index` and `position`
+values are unchanged. Pass 1 marks a positional override of a skipped branch
+with a third element in the INSTANCE attr `param_overrides`
+(`[null, "16", true]`; the others keep two), and gives its ref confidence 0.6.
+No table, column or IR encoding changes. But an `update` does not link a clean
+instance again, so it would keep its edges to the wrong ports, and an older IR
+blob lacks the mark. Every build and update writes a new meta key,
+`positional_bindings` (`"per-branch"`). An `update`, with or without a file
+change, of a database without it does a full rebuild once when the build has no
+defines and the graph holds a `conditional` PORT or PARAMETER, a positional
+`CONNECTS` edge at 0.6 or less, or a positional `PARAMETERIZES` edge (which did
+not say whether it was conditional). Other databases update incrementally as
+before. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Types of continued ANSI ports need no bump, but one rebuild (#482)
 
 #482 makes pass 1 give an ANSI port without direction and type (`q` in
@@ -958,3 +975,4 @@ costs one rebuild. Between #482 and #488, which no release has, a continued
 port looks like one that is spelled out, so a database with any
 SystemVerilog/Verilog port is rebuilt. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
+

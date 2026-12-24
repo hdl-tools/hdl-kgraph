@@ -8025,6 +8025,103 @@ def test_incremental_matches_full_nonansi_port_branches(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #487: positional bindings depend on the branches of the child's lists ------
+
+
+def _pp_plain(p: Path) -> None:
+    """Every compile has scan_en and EXTRA."""
+    _replace(
+        p, "cap.sv", "`ifdef SCAN\n  input logic scan_en,\n`endif\n", "  input logic scan_en,\n"
+    )
+    _replace(
+        p,
+        "leaf.sv",
+        "`ifdef BIG\n  parameter int EXTRA = 1,\n`endif\n",
+        "  parameter int EXTRA = 1,\n",
+    )
+
+
+def _pp_conditional(p: Path) -> None:
+    _replace(
+        p, "cap.sv", "  input logic scan_en,\n", "`ifdef SCAN\n  input logic scan_en,\n`endif\n"
+    )
+    _replace(
+        p,
+        "leaf.sv",
+        "  parameter int EXTRA = 1,\n",
+        "`ifdef BIG\n  parameter int EXTRA = 1,\n`endif\n",
+    )
+
+
+def _pp_drop(p: Path) -> None:
+    _replace(p, "cap.sv", "`ifdef SCAN\n  input logic scan_en,\n`endif\n", "")
+    _replace(p, "leaf.sv", "`ifdef BIG\n  parameter int EXTRA = 1,\n`endif\n", "")
+
+
+def _pp_connection(p: Path) -> None:
+    _replace(p, "top.sv", "u_cap(clk_b,", "u_cap(\n`ifdef SIM\n clk_a,\n`else\n clk_b,\n`endif\n")
+    _replace(p, "leaf_top.sv", "#(8)", "#(\n`ifdef SIM\n 4,\n`endif\n 8)")
+
+
+def _pp_view(root: Path) -> tuple[list[tuple[str, str, float]], int, str | None]:
+    """What u_cap and u_leaf (in clean files) bind, the number of crossings,
+    and the select mark of u_leaf's sliced actual (#369: W is 8)."""
+    graph = _graph(root)
+    bound = sorted(
+        (
+            graph.nodes[v]["name"],
+            d["attrs"].get("expr_text", d["attrs"].get("value_text")),
+            d["confidence"],
+        )
+        for u, v, d in graph.edges(data=True)
+        if d["kind"] in (EdgeKind.CONNECTS, EdgeKind.PARAMETERIZES) and v.split(":")[-1] != "leaf.a"
+    )
+    (select,) = (
+        d["attrs"].get("select")
+        for u, _, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.READS and graph.nodes[u]["name"] == "u_leaf"
+    )
+    return bound, len(json.loads(_clock_summary(root))["cdc_suspects"]), select
+
+
+_PP_RIGHT = [("W", "8", 0.8), ("clk", "clk_b", 0.8), ("d", "a_q", 0.8), ("q", "q", 0.8)]
+_PP_SHIFTED = [("EXTRA", "8", 0.8), ("clk", "a_q", 0.8), ("d", "q", 0.8), ("scan_en", "clk_b", 0.8)]
+_PP_ALTERNATIVE = [("EXTRA", "4", 0.6), ("scan_en", "clk_a", 0.6)]
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "view"),
+    [
+        (None, _pp_plain, (_PP_SHIFTED, 0, None)),
+        (_pp_plain, _pp_conditional, (_PP_RIGHT, 1, "static")),
+        (None, _pp_drop, (_PP_RIGHT, 1, "static")),
+        (None, _pp_connection, (sorted(_PP_RIGHT + _PP_ALTERNATIVE), 1, "static")),
+    ],
+    ids=["child-loses", "child-gains", "child-drops-port", "connection-gains"],
+)
+def test_incremental_matches_full_positional_bindings(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    view: tuple[list[tuple[str, str, float]], int, str | None],
+) -> None:
+    """#487: update == build (graph, clock summary) when a port or parameter
+    of the child, or a connection, gains or loses its `ifdef: the clean caller
+    is linked again."""
+    for f in (fixtures_dir / "positional_ports" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    assert _pp_view(tmp_path) == view
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #435: ids of same-named declarations on one line come from the source -----
 
 

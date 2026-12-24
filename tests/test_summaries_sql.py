@@ -811,6 +811,29 @@ _FIXTURE_SETS = [
     ["ansi_port_branches/lint.sv"],
     ["ansi_port_branches/crossing.sv"],
     ["ansi_port_branches/forms.sv", "ansi_port_branches/debug_ports.svh"],
+    # #487: positional connections and parameters, and `ifdef branches in the
+    # port list, the connection list or both.
+    *(
+        [f"positional_ports/{name}"]
+        for name in (
+            "first.sv",
+            "nonansi.v",
+            "middle.sv",
+            "two.sv",
+            "nonansi_two.v",
+            "last.sv",
+            "named.sv",
+            "both.sv",
+            "connection.sv",
+            "branches.sv",
+            "repeated.sv",
+            "missing_define.sv",
+            "skipped_instance.sv",
+            "skipped_unit.sv",
+            "params.sv",
+        )
+    ),
+    [f"positional_ports/hier/{n}.sv" for n in ("cap", "top", "leaf", "leaf_top")],
     # #443: headers that sort before their includer, spliced into it (a
     # guarded body, a port list, a stub branch's endmodule), and a late twin.
     ["include_order/leaf.sv", "include_order/guarded.sv", "include_order/body.svh"],

@@ -57,7 +57,7 @@ import networkx as nx
 from hdl_kgraph import __version__
 from hdl_kgraph.enrich.base import Discrepancy
 from hdl_kgraph.graph.builder import RefRecord
-from hdl_kgraph.schema import Edge, EdgeKind, Language, NodeKind
+from hdl_kgraph.schema import CONFIDENCE_AMBIGUOUS, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.ir_codec import IR_CODEC_VERSION
 
 # v9: clock summary carries cdc_analysis/alias_collapses (#176).
@@ -916,6 +916,31 @@ class SqliteStore:
                     Language.VERILOG.value,
                     Language.SYSTEMVERILOG.value,
                     NodeKind.PORT.value,
+                ),
+            ).fetchone()
+            return row is not None
+
+    def has_conditional_positional_bindings(self) -> bool:
+        """Whether a both-branches database built before #487 may bind a
+        positional connection or parameter override as no build does now: it
+        holds a port or parameter of a skipped branch, a positional connection
+        of one, or a positional override (which did not say; a false alarm
+        that costs one rebuild)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind IN (?, ?) "
+                "AND json_extract(attrs, '$.conditional') "
+                "UNION ALL SELECT 1 FROM edges WHERE kind = ? AND confidence <= ? "
+                "AND json_extract(attrs, '$.position') IS NOT NULL "
+                "UNION ALL SELECT 1 FROM edges WHERE kind = ? "
+                "AND json_extract(attrs, '$.position') IS NOT NULL LIMIT 1",
+                (
+                    NodeKind.PORT.value,
+                    NodeKind.PARAMETER.value,
+                    EdgeKind.CONNECTS.value,
+                    CONFIDENCE_AMBIGUOUS,
+                    EdgeKind.PARAMETERIZES.value,
                 ),
             ).fetchone()
             return row is not None
