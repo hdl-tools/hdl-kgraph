@@ -101,7 +101,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -181,6 +181,35 @@ _UNPACKED_DIMS = (
 #: numbers, names, ``$clog2`` and operators (#548).
 _SELECTED_RE = re.compile(r"(?<![\w$.`])([A-Za-z_]\w*)\s*\[")
 _CONSTANT_INDEX_RE = re.compile(r"(?:\$clog2\b|[\w'+\-*/%()<>])+")
+
+#: What may hold a dot that is none of the code: a comment or a string. And an
+#: escaped identifier, which may hold any of the three (#548).
+_OPAQUE_RE = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\])*"|\\\S+""", re.DOTALL)
+#: A name behind the dot of a hierarchical reference or a member (``u.q``,
+#: ``g[0].q``), not one of a named connection (``.q(w)``).
+_MEMBER_RE = re.compile(r"(?<=[\w$\]])\s*\.\s*(\\?[A-Za-z_][\w$]*|\\[\w$]+)")
+
+_ESCAPE = "\\"
+#: The label of a block, in front of it or behind its ``begin``.
+_BLOCK_RE = re.compile(
+    r"(?<![\w$\\])(?:(\\?[A-Za-z_][\w$]*|\\[\w$]+)\s*:\s*(?:begin|fork)(?![\w$])"
+    r"|(?:begin|fork)\s*:\s*(\\?[A-Za-z_][\w$]*|\\[\w$]+))"
+)
+
+#: What reads nets of its design unit without a process, connection or
+#: assignment that says so in the graph (#548): each name in it counts.
+_UNSEEN_TYPES = frozenset(
+    {
+        "ERROR",
+        "checker_instantiation",
+        "class_declaration",
+        "clocking_declaration",
+        "let_declaration",
+        "net_alias",
+        "procedural_continuous_assignment",
+        "udp_instantiation",
+    }
+)
 
 #: The name :func:`_fill_leading_blanks` puts in a leading blank of a
 #: positional connection list, ``cap u(, clk, d)`` (#508).
@@ -537,6 +566,41 @@ def _merged_type(port: str, body: str) -> str:
     return " ".join(part for part in parts if part)
 
 
+def _plain_code(text: str) -> str:
+    """The SystemVerilog *text* without comments and strings, characters of an
+    escaped identifier that no plain one has as ``_``."""
+
+    def plain(match: re.Match[str]) -> str:
+        held = match[0]
+        return _ESCAPE + re.sub(r"[^\w$]", "_", held[1:]) if held[0] == _ESCAPE else " "
+
+    return _OPAQUE_RE.sub(plain, text)
+
+
+def _member_names(code: str) -> set[str]:
+    """The names behind a dot in *code* (:func:`_plain_code`), each with the one
+    before the dot (``u.q`` of ``top.u[0].q[2]``, ``.q`` if it is no plain name):
+    every net a hierarchical reference in it can end at is among them (#548)."""
+    return {
+        f"{_name_before(code, match.start())}.{match[1].lstrip(_ESCAPE)}"
+        for match in _MEMBER_RE.finditer(code)
+    }
+
+
+def _name_before(code: str, end: int) -> str:
+    """The name that ends at *end* in *code*, but for its selects (``u`` of
+    ``u[0]``); ``""`` for anything else."""
+    depth = 0
+    while end and (depth or code[end - 1] in "] \t\r\n"):
+        end -= 1
+        depth += {"]": 1, "[": -1}.get(code[end], 0)
+    start = end
+    while start and (code[start - 1].isalnum() or code[start - 1] in "_$"):
+        start -= 1
+    name = code[start:end]
+    return "" if name[:1].isdigit() or code[:start].endswith("`") else name
+
+
 def _by_origin(decls: list[_PortDecl]) -> tuple[_PortDecl, _PortDecl, _PortDecl]:
     """The first header, port and body declaration of one port's *decls*."""
     first: dict[str, _PortDecl] = {}
@@ -815,10 +879,102 @@ class _Walker(_WalkerBase[_Scope]):
         self._subs = {**self._file_subroutines(node), **self._unit_subroutines(node)}
         self._unit_names = self._unit_signal_names(node)
         self._imports = self._unit_imports(node)
+        self._record_unseen(unit, node)
         try:
             self._visit_in_scope(node, unit)
         finally:
             self._subs, self._unit_names, self._imports = saved
+
+    def _record_unseen(self, unit: Node, node: TSNode) -> None:
+        """Record on the design unit *unit* what its text reads that no edge
+        shows (#548):
+
+        * ``member_names``: the ends of its hierarchical references (``u.q``),
+          whichever module they are of;
+        * ``block_names``: the labels of its blocks, each of which may stand
+          before the name of a net of the unit;
+        * ``unseen_reads``: ``{by: [names]}``, the nets of the unit read in a
+          construct that is no process, assignment or connection of the graph.
+          *by* is ``""``, or the name (a function, a named block, a modport
+          port) that has to be among some ``member_names`` for a reader outside.
+        """
+        code = _plain_code(self._text(node))
+        for key, held in (
+            ("member_names", _member_names(code)),
+            ("block_names", {(a or b).lstrip(_ESCAPE) for a, b in _BLOCK_RE.findall(code)}),
+        ):
+            if held:
+                unit.attrs[key] = sorted(held)
+        found: dict[str, set[str]] = {}
+
+        def names(region: TSNode) -> set[str]:
+            idents: list[TSNode] = []
+            self._find_all(region, frozenset(_IDENTIFIER_TYPES), idents)
+            return {self._text(ident) for ident in idents}
+
+        def note(by: str, read: Iterable[str]) -> None:
+            found.setdefault(by, set()).update(self._unit_names.intersection(read))
+
+        def walk(at: TSNode) -> None:
+            for child in at.children:
+                kind = child.type
+                if kind in _UNIT_DECL_TYPES or kind == "package_declaration":
+                    continue
+                if kind in _UNSEEN_TYPES:
+                    note("", names(child))
+                    continue
+                if kind in ("initial_construct", "final_construct"):
+                    note("", self._procedural_reads(child))
+                elif kind == "modport_simple_port":
+                    note(self._identifier(child), names(child))
+                elif kind in ("seq_block", "par_block") and self._child(
+                    child, "block_item_declaration"
+                ):
+                    holder = child.parent.parent if child.parent is not None else None
+                    label = self._identifier(child) or (
+                        self._identifier(holder) if holder is not None else ""
+                    )
+                    if label:
+                        note(label, names(child))
+                walk(child)
+
+        walk(node)
+        for sub in self._subs.values():
+            if sub.decl is not None:
+                note(sub.name, self._sub_effects(sub)[0])
+        unseen = {by: sorted(read) for by, read in sorted(found.items()) if read}
+        if unseen:
+            unit.attrs["unseen_reads"] = unseen
+
+    def _procedural_reads(self, region: TSNode) -> set[str]:
+        """The names *region* reads, not those it only assigns."""
+        assigned: list[TSNode] = []
+        assignments: list[TSNode] = []
+        self._find_all(region, _ASSIGNMENT_TYPES, assignments)
+        for assignment in assignments:
+            lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+            if lvalue is not None:
+                self._lvalue_roots(lvalue, assigned)
+        idents: list[TSNode] = []
+        self._collect_signal_idents(region, idents)
+        written = {n.id for n in assigned}
+        return {self._hier_root(n) for n in idents if n.id not in written}
+
+    def record_file_members(self, root: TSNode) -> None:
+        """``member_names`` of what the file holds outside its modules,
+        interfaces and programs (packages, classes, tasks, code that did not
+        parse), on the first declaration of the file itself. Its FILE node, if
+        there is none: a header's may come from the file that includes it."""
+        members: set[str] = set()
+        for child in root.children:
+            if child.type not in _UNIT_DECL_TYPES:
+                members |= _member_names(_plain_code(self._text(child)))
+        if members:
+            own = [n for n in self.ir.nodes if n.file == self.relpath]
+            holder = next((n for n in own if n.kind is not NodeKind.FILE), own[0])
+            holder.attrs["member_names"] = sorted(
+                members.union(holder.attrs.get("member_names", ()))
+            )
 
     def _on_package(self, node: TSNode) -> None:
         name = self._identifier(node)
@@ -4011,6 +4167,7 @@ class SystemVerilogParser:
             walker = _Walker(ir, relpath, language, source, line_map, extern_tasks, text)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
+            walker.record_file_members(tree.root_node)
             # #170: recognise protocol port groups from the unit's own ports.
             protocols.annotate_ir(ir)
         except Exception as exc:  # defensive: a walker bug must not abort the build

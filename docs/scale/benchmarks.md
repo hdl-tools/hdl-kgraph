@@ -3829,6 +3829,23 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **A false path keeps to the instance it names (#516).** Base and fix give the
+  same four clock payloads, byte for byte: the SoC's SDC names ports and clocks
+  only, which split nothing. Build time is the same within the noise (CPU,
+  before → after: 11.9 → 11.5 s and 10.4 → 11.0 s without the SDC, 12.1 → 12.7 s
+  and 11.3 → 11.2 s with it). With the three wildcard lines of #517 it is 14.2 →
+  14.6 s.
+
+  **A crossing is waived only when every launching register is (#517).** Base
+  and fix give the same four clock payloads, byte for byte (no SDC and the
+  sky130 SDC, no defines and `-D SYNTHESIS`): 475 / 300 suspects and 724 / 472
+  waived with the SDC. About a quarter of the crossings have several launchers
+  (316 of 1 319, 250 of 847), but no line of the SDC names a register or a net
+  inside one. With three wildcard lines added that do (`-through [get_nets
+  *req_q*]` and the like) the build takes about 1.3 s more CPU time (13.2 →
+  14.5 s): each launcher of each crossing is matched. A design without such
+  lines pays nothing.
+
   **A false path on a pin waives only the paths that pass the pin (#515).** Base
   ce22bf2 (with #509), same exclusions. The SoC's SDC has no `-through` and no
   pin object, so all four `clock_domains` payloads (no SDC and sky130 SDC; no
@@ -3843,11 +3860,14 @@ Per task, median of 4 repetitions:
   crossing starts or ends at one, so `edges`, `files` and `summaries` are
   byte-identical in all four runs, and so is the clock-domains row.
 
-  **One constant element crosses as one bit (#548).** Base: the #515 merge, same
+  **One constant element crosses as one bit (#548).** Base: 7490c44 (#516), same
   exclusions. 335 processes (330 with `-D SYNTHESIS`) record which element of a
-  net they read; no edge changes. One signal's crossings change, the false alarm
-  of #509: `soc_top.pmu_cpu_iso_en`, under four tops, goes back from
-  `multi_bit_n_flop` to `n_flop`. Its register `iso_en_q [N_DOM]` has another
+  net they read, and 83 units the hierarchical references, block labels and
+  reads without an edge in their text (22, 63 and 8 of them); no edge changes.
+  The references are testbenches looking into the design (`u_wr_ptr_to_rd.d_i`)
+  and struct members, and leave no crossing wide. One signal's crossings change,
+  the false alarm of #509: `soc_top.pmu_cpu_iso_en`, under four tops, goes back
+  from `multi_bit_n_flop` to `n_flop`. Its register `iso_en_q [N_DOM]` has another
   element that leaves the block, but none that reaches the capture clock. Every
   crossing of all four runs is the one from before #509, and so are the counts
   and the clock-domains row (19 607 · 18 741 graph tokens without the SDC,

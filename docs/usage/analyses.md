@@ -364,6 +364,23 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   now covers the crossings past it too, as every path out of `a_q` passes
   `a_q`. In the RDC view the crossing net is the reset at the flops, so a
   `-through` on a reset tree's combinational nets is read the same way.
+  A crossing is one entry however many registers of its launch clock reach
+  it, and `driver_id` names the nearest. A false path that starts at, or
+  passes, only some of them (`-from [get_cells a1_q_reg]`, `-through
+  [get_nets a1_q]`, `-from [get_cells u1]`, with `assign m = a1_q ^ a2_q;`)
+  leaves the others timed, so the crossing stays listed (#517): `driver_id`
+  is then the nearest register that is timed, `confidence` and the
+  synchronizer are read from it, and the entry ends with
+  `waived_launchers`, the processes of the waived registers (`top.always@4`,
+  or `src.always@3 (top.u1)` for a per-instance copy; at most 5, with
+  `waived_launcher_count` when there are more). `query cdc` adds a line `SDC
+  waives only the paths launched by top.always@4, not by top.always@5`. Once
+  every register is waived, by one command or several, the crossing is. The
+  registers are those that the crossing report itself follows: not one that
+  reaches the net only past a reset, a tied net or a process of another
+  clock, nor one that the assignments rule out. Before #517 the named
+  register decided for all of them. `rdc_crossings` has always kept the
+  launchers apart.
   When the graph cannot tell whether a crossing matches (its capturing
   register process drives several nets and `-to` names only some of
   them; likewise a `-from` net of a launching process; a `-through` net
@@ -1083,7 +1100,20 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   unexpanded parent still triggers #279 expansion along that parent (#367),
   so both expansions run together. If the expansion exceeds the
   #180 budget, the module stays analysed once and the object declares
-  nothing, as before. Since #296:
+  nothing, as before.
+  A `set_false_path` object on the *other* side of a port expands, too
+  (#516). With `dst u (.d(x))` and `dst v (.d(y))` on the same clocks, one
+  analysis of `dst` makes `x` and `y` one net, so `-through [get_nets x]`,
+  `-from [get_cells x_q_reg]` or `-from [get_cells s1]` (the instance
+  driving `x`) used to waive the crossing into `v` as well. Every module
+  whose ports merge the named net with another net of the same elaboration
+  is now analysed per instance path: nets, pins, registers, black-box pins
+  and the outputs of `-from` / `-through` instances count. `get_ports`
+  objects do not (splitting for the reset and scan ports of a SoC costs many
+  modules), nor does a plain name of the shared module's own net
+  (`[get_nets d]`), which names it in every instance. Past the #180 budget
+  the false path is undecided: both crossings stay listed, with a
+  `sdc_undecided_false_path` entry. Since #296:
   - an object under an SDC guard that fails (#283) is not read, so it
     expands nothing either: the payload is the one without it, plus the
     `sdc_guard` entry;
@@ -1149,6 +1179,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   lead to one plain packed vector or one-bit type, a parameter that instances
   give different values, that is overridden by position or anywhere by
   `defparam`, a VHDL process as a reader, a black box or `bind` on the net.
+  A hierarchical reference has no edge in the graph and is no crossing of its
+  own (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL external name), but it
+  counts here: every net it can mean by its name, wherever the reference stands
+  (a skipped branch, a function nobody calls), is taken to be read in any clock.
+  The name before the dot is used only where a module is analysed per instance
+  (`u_a.d` leaves the net `d` of `u_b` alone), so a struct or class member of the
+  register's name can keep it wide for nothing. An `initial` or `final` block, a
+  `force`, a `let`, a clocking block, a modport expression or a checker instance
+  that reads the register keeps it wide, too; an assertion or a covergroup is no
+  reader.
   Indices are compared as written: the same bit read as `q[1]` here and `q[K]`
   there stays wide, and so does one read in two modules unless both use the
   same number and the net has the same numeric range in both.
@@ -2393,7 +2433,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `shared_clock` / `shared_reset` (the same parent net, classified as a clock
   or reset by its alias root in the clock / reset report's resolved aliasing,
   #201 — per instance, copies followed; a clock wins), and `shared_protocol` (both
-  units speak the same protocol family). `weight` is the number of shared nets
+  units speak the same protocol family). An instance in a header that several
+  files include in a module of the same name is a subsystem of each of them
+  (#557). `weight` is the number of shared nets
   or families; each piece of evidence takes the **min** confidence of the edges
   it comes from (a named binding 1.0, a `.*` binding capped at 0.8, protocols
   0.4/0.6/0.8) and the relation reports the **strongest** evidence. A net

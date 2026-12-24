@@ -725,6 +725,23 @@ _FIXTURE_SETS = [
     ["sdc_pin_through/twins.sv", "sdc_pin_through/through.sdc"],
     ["sdc_pin_through/wire.sv", "sdc_pin_through/out_through.sdc"],
     ["sdc_pin_through/reset.sv", "sdc_pin_through/reset.sdc"],
+    # #517: a false path from some of the registers that launch a crossing: one,
+    # all, by instance, on a reset, the nearest of several depths, past the cap.
+    ["sdc_waive_launchers/base.sv", "sdc_waive_launchers/one.sdc"],
+    ["sdc_waive_launchers/base.sv", "sdc_waive_launchers/both.sdc"],
+    ["sdc_waive_launchers/instances.sv", "sdc_waive_launchers/cell.sdc"],
+    ["sdc_waive_launchers/reset.sv", "sdc_waive_launchers/reset.sdc"],
+    ["sdc_waive_launchers/depths.sv", "sdc_waive_launchers/depths.sdc"],
+    ["sdc_waive_launchers/many.sv", "sdc_waive_launchers/many.sdc"],
+    # #516: two instances analysed once, one named by a false path: by net, by
+    # instance, by pin, by register, on a reset, by a black-box pin, in two tops.
+    ["sdc_merged_instances/base.sv", "sdc_merged_instances/net.sdc"],
+    ["sdc_merged_instances/base.sv", "sdc_merged_instances/cell.sdc"],
+    ["sdc_merged_instances/base.sv", "sdc_merged_instances/pin.sdc"],
+    ["sdc_merged_instances/regs.sv", "sdc_merged_instances/reg.sdc"],
+    ["sdc_merged_instances/reset.sv", "sdc_merged_instances/reg.sdc"],
+    ["sdc_merged_instances/black_box.sv", "sdc_merged_instances/box.sdc"],
+    ["sdc_merged_instances/tops.sv", "sdc_merged_instances/reg.sdc"],
     # #422: one-line conditionals: three alternatives of an instance on the
     # module header line (both-branches mode), with and without a false path.
     ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],
@@ -883,6 +900,7 @@ _FIXTURE_SETS = [
     ],
     ["constant_element/mixed/launch.vhd", "constant_element/mixed/pick.sv"],
     ["constant_element/vhdl.vhd"],
+    ["constant_element/unseen/refs.sv", "constant_element/unseen/external.vhd"],
     # #514: signals declared by a type name.
     ["typedef_width/types.sv", "typedef_width/named.sv"],
     ["typedef_width/types.sv", "typedef_width/same.sv"],

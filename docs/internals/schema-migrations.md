@@ -1182,12 +1182,34 @@ guard is #509's meta key, `cdc_reading`, with a new value:
 |---|---|---|
 | absent | before #509 | as given for #509, or as below |
 | `unpacked-dims` | from #509 to #515 | some `set_false_path` object names a port by `get_pins` |
-| `through-pins` | from #515 to #548 | as given for #548 |
+| `through-pins` | from #515 to #517 | as given for #517 |
+| `every-launcher` | from #517 to #516 | as given for #516 |
+| `merged-instances` | from #516 to #548 | as given for #548 |
 | `elements` | since #548 | |
 
 An `update` that finds an older value computes the summaries again from the
 stored rows, once, if the graph holds what the later readings judge otherwise;
 nothing is parsed or linked, unless #548 asks for a rebuild.
+
+### A crossing with several launchers needs no bump, but new summaries (#517)
+
+#517 waives a crossing only when a `set_false_path` waives every register that
+launches it, and adds `waived_launchers` (and `waived_launcher_count`) to the
+entries of `cdc_suspects` in the `clock_domains` payload, last and only when
+there is one. No attr, table, column or IR encoding changes. `cdc_reading` gets
+the value `every-launcher`; an `update` of a database with an older one computes
+the summaries again, once, if some `set_false_path` names an object other than a
+clock. A design in which no such path starts at a register is a false alarm that
+costs one recomputation. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### False paths on merged nets need no bump, but new summaries (#516)
+
+#516 analyses the modules that merge a net named by a `set_false_path` object
+per instance path. The `clock_domains` payload keeps its keys; rows may split
+into one per instance, with their `instances` and `instance_contexts`.
+`cdc_reading` gets the value `merged-instances`; an `update` of a database with
+an older one computes the summaries again under the condition of #517.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
 ### One element of a net needs no bump, but one rebuild (#548)
 
@@ -1200,7 +1222,13 @@ crosses. For that pass 1 records new optional attrs:
 - PORT `other_type`: a skipped `` `ifdef `` branch declares the port with another
   type.
 - design units: `defparam` and `type_parameters`, which make a parameter's value
-  or a type's name uncertain.
+  or a type's name uncertain; `member_names`, the ends of the hierarchical
+  references in the unit's text (`["u.q"]` for `top.u[0].q[2]`); `unseen_reads`,
+  `{by: [nets]}`, the unit's nets read in a construct without edges, where `by`
+  is `""` or the function, named block or modport port that a reference has to
+  name; `block_names`, the labels of its blocks. What a file holds outside its
+  units puts its `member_names` on the file's first declaration, as does a VHDL
+  file with external names.
 
 It also records the unpacked dimensions `[]`, `[$]` and `[string]` of ports and
 signals, which had been left out, so a queue counted as one element.
