@@ -62,8 +62,8 @@ Everything here is name-level and evidence-scored — no elaboration:
   to a fixpoint (#213): a signal driven by one inherits the domains of the
   signals it reads, however many such processes are chained, so the depth of
   the logic never decides whether a crossing is seen. Clocked processes
-  (ambiguous ones included) and reset nets pass no domain on; a reset net,
-  and a net of the clock network (one carrying a clock to a clock pin
+  (ambiguous ones included) pass no domain on, and a reset net none into
+  another (#641); a reset net, and a net of the clock network (one carrying a clock to a clock pin
   through logic: a gate's clock term, a mux's inputs, a PLL pass-through,
   :func:`clock_network`), takes one through one combinational process at
   most, as before. A clock gate's enable and an AND-OR clock mux's select
@@ -9053,11 +9053,12 @@ class CdcIndex:
     #: process -> the net roots it no longer reads under the ties: those only
     #: a tied select's unpicked operands read (:func:`tied_drops`, #236).
     static_drops: dict[str, set[str]] = field(default_factory=dict)
-    #: The net roots that hand no domain on (resets and tied nets) and those a
-    #: domain reaches through one combinational process at most (resets and the
-    #: clock network), as :func:`_bridge_combinational` read them (#517,
-    #: :func:`bridged_launchers`).
+    #: The net roots that hand no domain on (tied nets), those that hand none on
+    #: into each other (resets, #641) and those a domain reaches through one
+    #: combinational process at most (resets and the clock network), as
+    #: :func:`_bridge_combinational` read them (#517, :func:`bridged_launchers`).
     held_nets: set[str] = field(default_factory=set)
+    reset_nets: set[str] = field(default_factory=set)
     one_step_nets: set[str] = field(default_factory=set)
     #: The nets each ``[cdc] same_clock`` group resolves to (#248), with their
     #: pattern's instance path, one sorted list per canonical group
@@ -9199,8 +9200,8 @@ def cdc_analysis(
 
     *static_nets* are the nets an SDC ``set_case_analysis`` ties
     (:func:`case_analysis_targets`, #222), real ids. A tied net is
-    quasi-static: it hands no domain on through combinational logic (like a
-    reset net, :func:`_bridge_combinational`), so nothing it feeds is a
+    quasi-static: it hands no domain on through combinational logic
+    (:func:`_bridge_combinational`), so nothing it feeds is a
     crossing because of it. A clocked process reading the tied net itself is
     still a crossing, reported as before. The crossings the ties hide are kept
     in :attr:`CdcIndex.static`, found by rerunning the bridge without them
@@ -9393,7 +9394,8 @@ def cdc_analysis(
         expressions=expressions,
         static_values=static_values,
         static_drops=drops,
-        held_nets=set(reset_nets) | static_roots,
+        held_nets=static_roots,
+        reset_nets=reset_nets,
         one_step_nets=set(reset_nets) | set(network.carrying),
     )
     return crossings, index
@@ -9530,6 +9532,12 @@ def clock_network(
     return ClockNetwork(network, side["enable"] - network, side["select"] - network)
 
 
+#: How a domain gets to a net in :func:`_bridge_combinational`: the bottleneck
+#: confidence, the processes that are no link (at most two counted), and whether
+#: a reset net is on the way (#641).
+_Level = tuple[float, int, bool]
+
+
 def _bridge_combinational(
     launched: Iterable[tuple[str, str, float, str]],
     clocked: Container[str],
@@ -9547,14 +9555,14 @@ def _bridge_combinational(
     net it drives, however many such processes are chained: ``assign masked =
     src_q & mask; assign irq = |masked;`` launches ``irq`` from ``src_q``'s
     domain exactly as ``assign irq = |(src_q & mask);`` does. A worklist
-    revisits a process only when a net it reads gained evidence. Two kinds of
-    net do not pass a domain on:
+    revisits a process only when a net it reads gained evidence. Two things
+    limit it:
 
-    * a process with a clock — one clocked by several domains (ambiguous,
+    * a process with a clock passes nothing on — one clocked by several domains (ambiguous,
       skipped by the crossing check) included: a register's output is launched
       by its own clock, not combinationally from its inputs;
-    * a reset net (*reset_nets*, the RESETS targets). Nor does the fixpoint
-      carry a domain *into* one beyond what the pre-#213 one-step bridge
+    * the fixpoint does not carry a domain *into* a reset net (*reset_nets*,
+      the RESETS targets) beyond what the pre-#213 one-step bridge
       did: a register driving it directly, or through a single
       combinational process (a reset synchronizer's DFT output mux), so a
       reset deasserting in another domain is reported exactly as before.
@@ -9564,15 +9572,17 @@ def _bridge_combinational(
       gates: on the validation SoC some 1 800 extra suspects, all on reset
       networks. Reset-domain crossings have their own analysis
       (:mod:`hdl_kgraph.graph.rdc`, #225); this one leaves them where they
-      were.
+      were. What a reset net did take it passes on into logic (#641): a
+      soft-reset or enable register is read as data, too. Only no path leads
+      from one reset net into another.
 
     The same depth cap applies to the clock network (*clock_nets*, the
     clock-carrying nets of :func:`clock_network`): a net carrying a clock to
     a clock pin through combinational logic takes a domain through one
     process at most, so a synchronized clock-switch enable does not ride the
     gated clock, the clock mux and a PLL's pass-through output to a PLL
-    model that reads its own output clock. Unlike a reset, such a net passes
-    on what it took — a ``?:`` clock mux's select (``dft_scan_mode``) is on
+    model that reads its own output clock. Such a net passes
+    on what it took, too — a ``?:`` clock mux's select (``dft_scan_mode``) is on
     the network and read as data too, and its one-step crossings are kept.
     A gate's enable or AND-OR select is not on it (#227): it takes domains
     at any depth, and only the gated clock it drives is capped.
@@ -9583,7 +9593,7 @@ def _bridge_combinational(
     one-bit net. The paths are kept apart by how many processes they count.
 
     A net an SDC ``set_case_analysis`` ties (*static_nets*, #222) hands
-    nothing on, like a reset: it is constant in mission mode, so the logic it
+    nothing on: it is constant in mission mode, so the logic it
     feeds takes no domain from it. It keeps the domains it takes itself.
 
     The result must not depend on edge order (the NetworkX and SQL paths feed
@@ -9605,47 +9615,45 @@ def _bridge_combinational(
     best entry; on a net only registers drive, that is the strongest drive,
     ties to the smaller id.
     """
-    # net root -> domain root -> (bottleneck confidence, processes that are no
-    # link, at most two counted) -> (depth, launching driver)
-    levels: dict[str, dict[str, dict[tuple[float, int], tuple[int, str]]]] = {}
+    # net root -> domain root -> level -> (depth, launching driver)
+    levels: dict[str, dict[str, dict[_Level, tuple[int, str]]]] = {}
     for sig, root, conf, driver in launched:
-        _keep_nearest(levels.setdefault(sig, {}).setdefault(root, {}), (conf, 0), 0, driver)
+        _keep_nearest(levels.setdefault(sig, {}).setdefault(root, {}), (conf, 0, False), 0, driver)
     comb = sorted(p for p in drives_of_proc if p not in clocked)
     is_comb = set(comb)
     pending = [
         p
         for p in comb
-        if any(
-            s in levels and s not in reset_nets and s not in static_nets
-            for s, _c in reads_of_proc.get(p, [])
-        )
+        if any(s in levels and s not in static_nets for s, _c in reads_of_proc.get(p, []))
     ]
     queued = set(pending)
     pending.reverse()  # pop() takes the smallest id first; order only affects cost
     while pending:
         proc = pending.pop()
         queued.discard(proc)
-        inherited: dict[str, dict[tuple[float, int], tuple[int, str]]] = {}
+        inherited: dict[str, dict[_Level, tuple[int, str]]] = {}
         step = 0 if proc in links else 1
         for read_sig, rconf in reads_of_proc.get(proc, []):
-            if read_sig in reset_nets or read_sig in static_nets:
-                continue  # a reset or a tied net gating logic does not launch data
+            if read_sig in static_nets:
+                continue  # a tied net gating logic does not launch data
+            is_reset = read_sig in reset_nets
             for root, by_conf in levels.get(read_sig, {}).items():
                 into = inherited.setdefault(root, {})
-                for (conf, steps), (depth, driver) in by_conf.items():
-                    level = min(conf, rconf), min(steps + step, 2)
+                for (conf, steps, reset), (depth, driver) in by_conf.items():
+                    level = min(conf, rconf), min(steps + step, 2), reset or is_reset
                     _keep_nearest(into, level, depth + 1, driver)
         for sig, dconf in drives_of_proc[proc]:
             # A reset or clock-network net takes a domain through one process
             # at most, as before #213.
-            cap = 1 if sig in reset_nets or sig in clock_nets else None
+            into_reset = sig in reset_nets
+            cap = 1 if into_reset or sig in clock_nets else None
             changed = False
             sig_levels = levels.setdefault(sig, {})
             for root, by_conf in inherited.items():
                 into = sig_levels.setdefault(root, {})
-                for (conf, steps), (depth, driver) in by_conf.items():
-                    if cap is None or steps <= cap:
-                        level = min(conf, dconf), steps
+                for (conf, steps, reset), (depth, driver) in by_conf.items():
+                    if (cap is None or steps <= cap) and not (reset and into_reset):
+                        level = min(conf, dconf), steps, reset
                         changed |= _keep_nearest(into, level, depth, driver)
             if changed:
                 for reader in readers.get(sig, ()):
@@ -9657,15 +9665,15 @@ def _bridge_combinational(
         domains = sig_domain.setdefault(sig, {})
         for root, by_conf in by_root.items():
             if by_conf:  # empty when a capped reset net took nothing
-                best = max(conf for conf, _steps in by_conf)
-                nearest = min(held for (conf, _steps), held in by_conf.items() if conf == best)
+                best = max(level[0] for level in by_conf)
+                nearest = min(held for level, held in by_conf.items() if level[0] == best)
                 domains[root] = (best, nearest[1])
     return sig_domain
 
 
 def _keep_nearest(
-    levels: dict[tuple[float, int], tuple[int, str]],
-    level: tuple[float, int],
+    levels: dict[_Level, tuple[int, str]],
+    level: _Level,
     depth: int,
     driver: str,
 ) -> bool:
@@ -9682,16 +9690,18 @@ def bridged_launchers(index: CdcIndex, net: str) -> dict[str, dict[str, tuple[fl
     carries to *net* -> the ``(bottleneck confidence, combinational
     processes)`` of its best path (#517). The bridge keeps the best register
     only; this is the same reduction walked back from one net: no net of
-    :attr:`CdcIndex.held_nets` is passed, and at most one process lies before
-    one of :attr:`CdcIndex.one_step_nets`."""
+    :attr:`CdcIndex.held_nets` is passed, at most one process lies before one
+    of :attr:`CdcIndex.one_step_nets`, and no way leads from one of
+    :attr:`CdcIndex.reset_nets` into another (#641)."""
     found: dict[str, dict[str, tuple[float, int]]] = {}
-    start = (net, 1 if net in index.one_step_nets else None)
-    # (net, processes still allowed before it) -> confidence -> fewest processes
-    levels: dict[tuple[str, int | None], dict[float, int]] = {start: {1.0: 0}}
+    start = (net, 1 if net in index.one_step_nets else None, net in index.reset_nets)
+    # (net, processes still allowed before it, whether it or a net after it is a
+    # reset) -> confidence -> fewest processes
+    levels: dict[tuple[str, int | None, bool], dict[float, int]] = {start: {1.0: 0}}
     todo = [(start, 1.0, 0)]
     while todo:
-        (at, left), conf, depth = todo.pop()
-        if levels[at, left].get(conf) != depth:
+        (at, left, reset), conf, depth = todo.pop()
+        if levels[at, left, reset].get(conf) != depth:
             continue  # a shorter way there was found since
         for proc in index.drivers.get(at, ()):
             driven = min(conf, max(c for r, c, _s in index.drives[proc] if r == at))
@@ -9708,17 +9718,19 @@ def bridged_launchers(index: CdcIndex, net: str) -> dict[str, dict[str, tuple[fl
                 continue
             gone = index.static_drops.get(proc, ())
             for read, rconf, _sig in index.reads.get(proc, ()):
-                if read in index.held_nets or read in gone:
+                is_reset = read in index.reset_nets
+                if read in index.held_nets or read in gone or (reset and is_reset):
                     continue
                 allowed = None if left is None else left - step
                 if read in index.one_step_nets:
                     allowed = 1 if allowed is None else min(allowed, 1)
-                into = levels.setdefault((read, allowed), {})
+                state = read, allowed, reset or is_reset
+                into = levels.setdefault(state, {})
                 level = min(driven, rconf)
                 if any(c >= level and d <= depth + 1 for c, d in into.items()):
                     continue
                 into[level] = depth + 1
-                todo.append(((read, allowed), level, depth + 1))
+                todo.append((state, level, depth + 1))
     return found
 
 

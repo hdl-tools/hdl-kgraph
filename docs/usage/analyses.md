@@ -1361,21 +1361,27 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   driving `irq`), and a combinational loop terminates. `driver_id` is the
   launching register: the strongest path's (confidence is the minimum along
   it), then the shallowest, then the smaller id, so the result never depends
-  on edge order. Two things pass no domain on. A clocked process: a register
+  on edge order. A clocked process passes no domain on: a register
   launches on its own clock, and one clocked by several domains is skipped,
-  not treated as logic. A reset net (a RESETS target): it hands no domain to
-  the logic it gates, and it takes one as it did before #213 — from a register
+  not treated as logic. A reset net (a RESETS target) takes a domain only
+  as it did before #213 — from a register
   driving it directly or through one combinational process (a reset
   synchronizer's DFT output mux), so a reset deasserting in another domain is
   reported exactly as before. Followed deeper, a reset tree would carry its
   launchers' domains (a PLL lock, a JTAG-driven scan mux) to every flop it
   resets and every datapath it gates — about 1 800 more suspects on the
   validation SoC, all on reset networks; reset-domain crossings are
-  analysed separately (#225, below). The clock network — every net carrying a clock to a
+  analysed separately (#225, below). <a id="cdc-reset-data"></a>What a reset net did take it
+  hands on into logic (#641): a soft-reset or enable register is read as data, too, so with
+  `assign c = rst_q & e;` its crossing in `c` is listed like that of any register. Only into
+  another reset net it hands nothing. So the data view leaves out, without a count: a
+  register that gets to a reset net only through two or more processes, one that is a reset
+  itself and drives another reset net through logic, and in both cases the data logic behind
+  that net. The reset-domain view has the reset's own path. The clock network — every net carrying a clock to a
   clock pin through logic: a gated clock, a clock mux's inputs, a PLL model's
   pass-through output — takes a domain through one process at most too, so
   a synchronized clock-switch enable does not ride the clock path to a PLL
-  model that reads its own output clock; unlike a reset, such a net passes on
+  model that reads its own output clock; such a net, too, passes on
   what it took. A clock gate's **enable** is not on that network (#227): of
   a gate (`clk & en`, an ICG's `clk_i & en_latch`, the #216 `gate_terms`
   facts) only the clock term carries the clock — a clock, a net gated from
@@ -1401,7 +1407,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   the control never toggles in mission mode. An SDC
   `set_case_analysis 0|1 <objects>` (also `zero`/`one`; `rise`/`fall` only
   restrict transitions and tie nothing) ties the nets it names: a tied net
-  hands no domain on through combinational logic, like a reset net, so the
+  hands no domain on through combinational logic, so the
   logic it gates is not a crossing because of it. A flop that reads the tied
   net itself is still a crossing and stays listed — the control is still
   launched in one domain and sampled in another, and it changes when the

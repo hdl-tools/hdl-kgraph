@@ -3936,6 +3936,10 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **Reset registers read as data (#641).** Every row, count, domain and RDC entry is the same
+  in the four runs. So the rows that #213 saves here all come from the limit on what a reset
+  net takes in, which stays.
+
   **Classic VHDL clock edges (#646).** The SoC has no VHDL: every row, count, domain and RDC
   entry is the same.
 

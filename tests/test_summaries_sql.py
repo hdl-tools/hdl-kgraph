@@ -309,6 +309,8 @@ _FIXTURE_SETS = [
     ["cdc_async_control/top.sv"],
     ["cdc_element_clock/top.sv"],
     ["vhdl_classic_edge/top.vhd"],
+    ["cdc_reset_data/top.sv"],
+    ["cdc_reset_data/top.vhd"],
     # #352: get_cells paths through VHDL generate statements (for, if,
     # nested) under a parent instance: waived, an iteration undecided, a
     # block that is not there matches no net.

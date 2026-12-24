@@ -1,8 +1,8 @@
 """Reset-domain crossings (#225).
 
 The CDC bridge (:func:`hdl_kgraph.graph.clocks._bridge_combinational`) lets a
-reset net take a launch domain through one combinational process at most and
-pass none on: followed fully, reset networks (a PLL lock ANDed in, a scan
+reset net take a launch domain through one combinational process at most, and
+none from another reset net (#641): followed fully, reset networks (a PLL lock ANDed in, a scan
 reset mux, synchronized resets ANDed together) carried their launchers'
 domains to every flop and datapath they touch, some 1 800 extra suspects on
 the validation SoC. This module looks at those networks separately, per

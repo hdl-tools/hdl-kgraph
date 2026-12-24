@@ -1324,6 +1324,12 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Reset registers read as data need no bump (#641)
+
+#641 changes what the CDC view computes from the RESETS edges: no node, edge, attr, table or
+metadata key changes. `update` rebuilds a database another version of the tool wrote (#526),
+and its stored summaries with it.
+
 ### Classic VHDL clock edges need no bump (#646)
 
 #646 adds CLOCKED_BY edges for `clk'event` and `wait until` in VHDL processes, in the shape of

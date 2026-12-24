@@ -122,6 +122,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A register that is also an asynchronous reset launches data, too (#641).** Once any flop
+  used `rst_q` as its asynchronous reset, a crossing of `rst_q` behind an `assign` or
+  `always_comb` (`assign c = rst_q & e;`) was missing. A reset net now hands the domains it has
+  on into logic, but not into another reset net. Half of the rule of #213 changes with that; the
+  limit on what a reset net takes in stays, so reset trees stay out of the report. A
+  `set_false_path -from` another register behind the same logic no longer waives such a
+  crossing. More crossings can be listed. No schema or IR version change.
+
 - **A VHDL process with a classic clock edge has a clock (#646).** `if clk'event and clk = '1'
   then`, `not clk'stable`, `wait until clk'event and clk = '1'` and `wait until clk = '1'` clock
   a process like `rising_edge(clk)`, with the code that reads the edge of a concurrent
