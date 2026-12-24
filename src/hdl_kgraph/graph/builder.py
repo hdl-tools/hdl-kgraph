@@ -2526,7 +2526,11 @@ class _Linker:
             selects = ""  # a name that holds the index (``\\u1[0]``), as written (#474)
         if selects and not _indexes_array(dims, selects):
             return []
-        if not selects and unindexed_array_step(_name, bool(dims)):
+        if not selects and (
+            unindexed_array_step(_name, bool(dims))
+            # The brackets are the array's own name's (``\\m/u1[0] [1:0]``, #529).
+            or (dims and "/" in _name and _name == node.name)
+        ):
             return []  # an array's elements are named with an index (#427)
         unit_id = self._enclosing_unit_id(inst_id)
         unit, vhdl = self._unit_name(inst_id)

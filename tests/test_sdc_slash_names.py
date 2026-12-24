@@ -158,6 +158,28 @@ def test_no_other_name_matches(tmp_path: Path, fixtures_dir: Path, design: str, 
     assert "c.sdc:3" in warnings[0]
 
 
+def test_an_array_whose_name_has_an_index_needs_one_too(tmp_path: Path) -> None:
+    """``{m/u1[0]/q_reg}`` is in the instance ``\\m/u1[0]`` of the top, and in no
+    element of an array of that name."""
+    leaf = (
+        (Path(__file__).parent / "fixtures" / _DIR / "both.sv").read_text().split("module mid(")[0]
+    )
+    (tmp_path / "d.sv").write_text(
+        f"""{leaf}
+module mid(input logic ca, cb, d, output logic q);
+  leaf \\m/u1[0] [1:0] (.ca(ca), .cb(cb), .d(d), .q());
+endmodule
+module top(input logic ca, cb, d, output logic q);
+  mid x (.ca(ca), .cb(cb), .d(d), .q());
+  leaf \\m/u1[0] (.ca(ca), .cb(cb), .d(d), .q(q));
+endmodule
+"""
+    )
+    (tmp_path / "c.sdc").write_text(f"{_CLOCKS}set_false_path -to [get_cells {{m/u1[0]/q_reg}}]\n")
+    run_build(tmp_path)
+    assert _waived(_payload(tmp_path)) == [r"top.\m/u1[0]"]
+
+
 @pytest.mark.parametrize(
     ("obj", "tail"),
     [("get_cells a/b/c", ""), ("get_cells a/b/c/q_reg", "/q_reg"), ("get_nets a/b/c/a_q", "/a_q")],
