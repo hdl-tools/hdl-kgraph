@@ -967,6 +967,20 @@ _FIXTURE_SETS = [
     ["sdc_register_names/rdc.sv", "sdc_register_pin_case/reset.sdc"],
     ["sdc_register_output_pins/case.sv", "sdc_register_pin_case/case.sdc"],
     ["sdc_register_output_pins/clock.sv", "sdc_register_pin_case/clock.sdc"],
+    # #474: an index in a path step is no glob class: an array that is not
+    # there, its element beside u10, one level down, a loop beside a block g0,
+    # escaped names that hold an index, real classes, a register's bit beside
+    # an instance s_reg0, and a black-box cell.
+    ["sdc_indexed_step/base.sv", "sdc_indexed_step/base.sdc"],
+    ["sdc_indexed_step/base.vhd", "sdc_indexed_step/base.sdc"],
+    ["sdc_indexed_step/array.sv", "sdc_indexed_step/array.sdc"],
+    ["sdc_indexed_step/mid.sv", "sdc_indexed_step/mid.sdc"],
+    ["sdc_indexed_step/loop.sv", "sdc_indexed_step/loop.sdc"],
+    ["sdc_indexed_step/loop.vhd", "sdc_indexed_step/loop.sdc"],
+    ["sdc_indexed_step/escaped.sv", "sdc_indexed_step/escaped.sdc"],
+    ["sdc_indexed_step/classes.sv", "sdc_indexed_step/classes.sdc"],
+    ["sdc_indexed_step/registers.sv", "sdc_indexed_step/registers.sdc"],
+    ["sdc_indexed_step/cells.sv", "sdc_indexed_step/cells.sdc"],
     # #433: directives in the text of a macro: a conditional that picks the
     # unsynchronized reader of a crossing, one behind another macro, one the
     # source closes, and an `include of an instance.

@@ -8907,6 +8907,56 @@ def test_incremental_matches_full_quartus_entity(
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #474: an index in a path step is no glob class ------------------------------------------
+
+_INDEXED_U10 = "  leaf u10 (.ca(ca), .cb(cb), .d(d), .s(s), .q());\n"
+
+
+@pytest.mark.parametrize("obj", ["cells {u1[0]}", "cells {u1[0]/q_reg}", "nets {u1[0]/a_q}"])
+@pytest.mark.parametrize(
+    ("new", "waived"),
+    [
+        ("", []),
+        (_INDEXED_U10 + _INDEXED_U10.replace("u10", "u1 [1:0]"), ["top.u1[0]"]),
+        (_INDEXED_U10 + _INDEXED_U10.replace("u10", "u1"), []),
+        (_INDEXED_U10 + _INDEXED_U10.replace("u10", "\\u1[0] "), ["top.\\u1[0]"]),
+    ],
+    ids=["u10-gone", "array", "scalar", "escaped"],
+)
+def test_incremental_matches_full_indexed_step(
+    tmp_path: Path, fixtures_dir: Path, obj: str, new: str, waived: list[str]
+) -> None:
+    """#474: update == build when an HDL edit adds the array ``u1`` (or a name
+    that holds the index) beside ``u10``, or takes ``u10`` away, and back:
+    ``u1[0]`` of a clean SDC file never names ``u10``. The register and net
+    are in another file than the edit."""
+    src = fixtures_dir / "sdc_indexed_step"
+    leaf, top = (src / "base.sv").read_text().split("module top")
+    top = "module top" + top
+    (tmp_path / "leaf.sv").write_text(leaf)
+    (tmp_path / "top.sv").write_text(top)
+    option = "-through" if obj.startswith("nets") else "-to"
+    line = f"set_false_path {option} [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(copies: list[str]) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        done = [i for e in payload.get("cdc_suppressed", []) for i in e.get("instances", ["?"])]
+        assert done == copies
+        assert ("unmatched_names" in payload) is not bool(copies)
+
+    run_build(tmp_path)
+    check([])
+    assert top.count(_INDEXED_U10) == 1
+    for source, copies in ((top.replace(_INDEXED_U10, new), waived), (top, [])):
+        (tmp_path / "top.sv").write_text(source)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(copies)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #437: a register pin in any case ----------------------------------------------------
 
 
