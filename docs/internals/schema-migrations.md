@@ -1170,3 +1170,12 @@ computed; the CONSTRAINS edges are as before. `cdc_reading` gets the value
 `module-paths`; an `update` of a database with an older one computes the
 summaries again, once, under the condition of #517 or if a clock object or
 `-source` has a path. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### The note for a pin that a path only passes needs no bump (#518)
+
+#518 adds the `unmatched_names` source `sdc_pin_feed_through` to the clock
+payload, present only when some crossing calls for it; nodes and edges are as
+before. `cdc_reading` gets the value `fed-through-pins`; an `update` of a
+database with an older one computes the summaries again, once, if some
+`set_false_path` names a port with `get_pins`. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.

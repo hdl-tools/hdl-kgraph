@@ -122,6 +122,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A false path to or from a pin that a path only passes is said (#518).**
+  `set_false_path -to [get_pins u/d]` waives nothing on a path that enters `u`
+  at `d`, leaves it again and ends in a flop of the parent, and neither does
+  `-from [get_pins u/q]` where no flop of `u` launches the path. That is as
+  intended and stays, but nothing said so. Such a line is now a
+  `sdc_pin_feed_through` entry of `unmatched_names` (`file`, `line`, `role`,
+  and `listed`, the nets of the crossings that stay listed), a build warning
+  and a `query cdc` / `query rdc` note; `-through` the pin waives such a
+  crossing. No crossing is newly waived or listed. An `update` of an older
+  database with a `get_pins` false path computes the summaries again, once.
+  No schema or IR version change.
+
 - **An SDC path that fits instances of two different modules names nothing
   (#521); hidden crossings are listed.** With `leaf p` in `top` and `other p`
   in `top.w`, `set_false_path -to [get_cells {p/q_reg}]` waived the crossings

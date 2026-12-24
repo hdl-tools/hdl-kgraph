@@ -159,7 +159,9 @@ So is one from before a false path on a pin kept to that pin (#515), if some
 needed every launching register waived (#517) or a false path kept to the
 instance it names (#516), if some `set_false_path` names anything but clocks.
 So is one from before a path that fits instances of two modules named nothing
-(#521), under the same condition or if a clock is defined on a path.
+(#521), under the same condition or if a clock is defined on a path, and one
+from before a pin that a path only passes was said (#518), if some
+`set_false_path` names a port with `get_pins`.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save
@@ -283,6 +285,10 @@ you edited:
   `q_reg` into an assign, renaming the flop or the port, or adding and
   removing the SDC line updates the entry and the warning on the next
   `update`, as a build would.
+- **Pins a path only passes (#518).** Whether the path past a `-to` / `-from`
+  pin ends in a flop of the instance is read from the current HDL: adding a
+  flop inside `u` removes the `sdc_pin_feed_through` entry and the warning on
+  the next `update`, and removing it brings them back.
 - **The half false path warning is said after linking (#307).** A
   `set_false_path` with only `-setup` / `-hold`, `-rise` / `-fall` or a
   one-edge object is checked against the false paths of every SDC file of

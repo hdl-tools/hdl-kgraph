@@ -7127,6 +7127,58 @@ def test_incremental_matches_full_ambiguous_modules(tmp_path: Path, fixtures_dir
         assert json.loads(incremental or "{}").get("cdc_suppressed_count", 0) == waived
 
 
+# -- #518: a false path to a pin that a path only passes ---------------------
+
+
+def _edit_flop_in_pass(p: Path) -> None:
+    _replace(
+        p,
+        "mixed.sv",
+        "  assign o = ~d;\n",
+        "  logic o_q;\n  always_ff @(posedge cb) o_q <= t;\n  assign o = o_q;\n",
+    )
+
+
+def _edit_no_flop_in_pass(p: Path) -> None:
+    _replace(
+        p,
+        "mixed.sv",
+        "  logic o_q;\n  always_ff @(posedge cb) o_q <= t;\n  assign o = o_q;\n",
+        "  assign o = ~d;\n",
+    )
+
+
+def _edit_through_pin(p: Path) -> None:
+    _replace(p, "c.sdc", "-to [get_pins u/d]", "-through [get_pins u/d]")
+
+
+def test_incremental_matches_full_pin_feed_through(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#518: update == build as a flop inside ``u`` ends the path past the pin
+    and goes again, and as the SDC says ``-through``."""
+    src = fixtures_dir / "sdc_pin_feed_through"
+    shutil.copy(src / "mixed.sv", tmp_path / "mixed.sv")
+    shutil.copy(src / "to.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _fed_nets(tmp_path) == [["w"]]
+    for edit, fed in (
+        (_edit_flop_in_pass, []),
+        (_edit_no_flop_in_pass, [["w"]]),
+        (_edit_through_pin, []),
+        (_edit_unrelated, []),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        assert _fed_nets(tmp_path) == fed
+
+
+def _fed_nets(root: Path) -> list[list[str]]:
+    rows = json.loads(_clock_summary(root) or "{}").get("unmatched_names", [])
+    return [r["listed"] for r in rows if r["source"] == "sdc_pin_feed_through"]
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (
