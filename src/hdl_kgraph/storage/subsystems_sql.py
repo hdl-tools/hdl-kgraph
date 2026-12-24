@@ -19,6 +19,7 @@ layer stays one self-contained unit.
 from __future__ import annotations
 
 import sqlite3
+from collections import defaultdict
 from typing import Any
 
 from hdl_kgraph.graph import subsystems
@@ -75,7 +76,8 @@ def subsystem_summary_sql(
         ):
             holder_top[arch] = tid
 
-    inst_top: dict[str, str] = {}
+    # Several tops, if it is written in a header that tops of one name include.
+    inst_tops: dict[str, set[str]] = defaultdict(set)
     for chunk in _chunks(set(holder_top)):
         placeholders = ", ".join("?" for _ in chunk)
         for holder, inst_id in conn.execute(
@@ -83,11 +85,11 @@ def subsystem_summary_sql(
             f"WHERE d.kind = ? AND n.kind = ? AND d.src IN ({placeholders})",
             (EdgeKind.DECLARES.value, NodeKind.INSTANCE.value, *chunk),
         ):
-            inst_top[inst_id] = holder_top[holder]
+            inst_tops[inst_id].add(holder_top[holder])
 
     raw: list[tuple[str, str, str, float, str]] = []
     wildcard_ports: set[tuple[str, str]] = set()
-    for chunk in _chunks(set(inst_top)):
+    for chunk in _chunks(set(inst_tops)):
         placeholders = ", ".join("?" for _ in chunk)
         rows = conn.execute(
             "SELECT i.src, inst.name, i.dst, i.confidence, t.name, t.kind, t.file, t.line_start, "
@@ -97,7 +99,8 @@ def subsystem_summary_sql(
             (EdgeKind.INSTANTIATES.value, *chunk),
         )
         for inst_id, inst_name, target, conf, t_name, t_kind, t_file, t_line, t_stub in rows:
-            facts.children.append((inst_top[inst_id], inst_id, inst_name, target, float(conf)))
+            for tid in inst_tops[inst_id]:
+                facts.children.append((tid, inst_id, inst_name, target, float(conf)))
             facts.units[target] = (t_name, t_kind, t_file, int(t_line), bool(t_stub))
         for inst_id, net, net_name, conf, kind, derived, wildcard, port in conn.execute(
             "SELECT e.src, e.dst, n.name, e.confidence, e.kind, "
