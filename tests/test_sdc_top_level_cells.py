@@ -179,21 +179,45 @@ def test_each_of_two_tops_has_its_own(tmp_path: Path, fixtures_dir: Path) -> Non
     assert (_modules(payload, "cdc_suppressed"), warnings) == (_BOTH, [])
 
 
-@pytest.mark.parametrize(("design", "waived"), [("base.sv", []), ("no_top.sv", ["other"])])
-def test_a_configured_top_below_another(
-    tmp_path: Path, fixtures_dir: Path, design: str, waived: list[str]
-) -> None:
-    """``[build].top = wrap``, which ``top`` instantiates: the file may be for
-    either. With a ``p`` in both the name does not say which."""
+@pytest.mark.parametrize("design", ["base.sv", "no_top.sv", "same_module.sv"])
+def test_a_configured_top_below_another(tmp_path: Path, fixtures_dir: Path, design: str) -> None:
+    """``[build].top = wrap``, which ``top`` instantiates: the way out for a
+    block's SDC file. The ``p`` of ``wrap`` goes before that of ``top``."""
     payload, warnings = _built(tmp_path, fixtures_dir, design, "-to [get_cells p]", ("wrap",))
-    assert _modules(payload, "cdc_suppressed") == waived
-    if waived:
-        assert warnings == []
-        return
+    if design == "same_module.sv":
+        assert [e["instances"] for e in payload["cdc_suppressed"]] == [["wrap.p"]]
+    else:
+        assert _modules(payload, "cdc_suppressed") == ["other"]
+    assert warnings == []
+
+
+def test_a_name_only_in_the_unit_around_the_configured_top(tmp_path: Path) -> None:
+    """The file may belong to the unit around the configured top (#269)."""
+    ports = "(input logic ca, cb, d, output logic q);\n"
+    (tmp_path / "d.sv").write_text(
+        f"module leaf{ports}  logic a_q;\n  always_ff @(posedge ca) a_q <= d;\n"
+        f"  always_ff @(posedge cb) q <= a_q;\nendmodule\nmodule soc{ports}"
+        "  assign q = d;\nendmodule\n"
+        f"module board{ports}  logic m;\n  leaf p (.ca(ca), .cb(cb), .d(d), .q(m));\n"
+        "  soc u (.ca(ca), .cb(cb), .d(m), .q(q));\nendmodule\n"
+    )
+    (tmp_path / "c.sdc").write_text(
+        "create_clock -name a -period 5 [get_ports ca]\n"
+        "create_clock -name b -period 7 [get_ports cb]\nset_false_path -to [get_cells p]\n"
+    )
+    assert run_build(tmp_path, options=BuildOptions(top=["soc"])).warnings == []
+    assert _modules(_payload(tmp_path, ("soc",)), "cdc_suppressed") == ["leaf"]
+
+
+def test_two_configured_tops_one_in_the_other(tmp_path: Path, fixtures_dir: Path) -> None:
+    payload, warnings = _built(
+        tmp_path, fixtures_dir, "base.sv", "-to [get_cells p]", ("top", "wrap")
+    )
+    assert _modules(payload, "cdc_suppressed") == []
     assert warnings == [
-        "SDC set_false_path object 'p' (c.sdc:3) matches no net; it waives nothing; top and wrap "
-        "may each be the top level and have an instance of that name: write its path, or set "
-        "[build].top to the unit the file is for"
+        "SDC set_false_path object 'p' (c.sdc:3) matches no net; it waives nothing; [build].top "
+        "names top and wrap, one inside the other, and each has an instance of that name: set it "
+        "to the unit the file is for"
     ]
     assert payload["unmatched_names"][0]["top_units"] == ["top", "wrap"]
 

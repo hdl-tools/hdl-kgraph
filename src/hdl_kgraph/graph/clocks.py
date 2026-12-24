@@ -4612,9 +4612,10 @@ def low_cells(
     design only, so it names an instance that a top-level unit declares
     (:func:`_is_top_unit`, as for ``get_ports``), and none below. Each of
     several top-level units is a design of its own, and the object names the
-    instance of each. But if a configured top is itself instantiated by
-    another unit that has an instance of the name too, the file may be for
-    either, so the object names neither. Shared by both builders."""
+    instance of each. A configured top goes before a unit around it that has
+    an instance of the name too: the user said which one the files are for.
+    If one configured top is inside another and both have one, it names
+    neither. Shared by both builders."""
     bare: dict[CellKey, set[str]] = defaultdict(set)
     every: dict[CellKey, set[str]] = defaultdict(set)
     for key, inst, is_bare in edges:
@@ -4623,13 +4624,17 @@ def low_cells(
         return {}
     h = hierarchy()
     found = _Tops(h)
+    tops = frozenset(tops)
     is_top = functools.cache(_is_top_unit(h, name_of, tops))
     out: dict[CellKey, LowCells] = {}
     for key, insts in sorted(bare.items()):
         insts -= every.get(key, set())
         units = {inst: found.unit_of_instance(inst) for inst in insts}
         high = sorted({unit for unit in units.values() if is_top(unit)})
-        clash = any(found.of_unit(a) & found.of_unit(b) for a, b in combinations(high, 2))
+        chosen = [unit for unit in high if name_of(unit) in tops]
+        held = frozenset().union(*map(found.of_unit, chosen))
+        high = [unit for unit in high if unit in chosen or not found.of_unit(unit) & held]
+        clash = any(found.of_unit(a) & found.of_unit(b) for a, b in combinations(chosen, 2))
         dropped = frozenset(i for i, unit in units.items() if clash or unit not in high)
         if not dropped:
             continue
@@ -8544,8 +8549,8 @@ def low_cell_hint(row: Mapping[str, Any]) -> str:
     without."""
     if row.get("top_units"):
         return (
-            f"{' and '.join(row['top_units'])} may each be the top level and have an instance of "
-            "that name: write its path, or set [build].top to the unit the file is for"
+            f"[build].top names {' and '.join(row['top_units'])}, one inside the other, and each "
+            "has an instance of that name: set it to the unit the file is for"
         )
     if not row.get("below"):
         return ""
