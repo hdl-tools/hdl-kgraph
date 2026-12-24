@@ -962,22 +962,22 @@ class SqliteStore:
     def load_package_task_facts(
         self,
     ) -> tuple[list[tuple[str, str, str, PackageTask]], list[tuple[str, str, list[str]]]]:
-        """The stored package-task inlining facts (#284): ``(tasks, callers)``.
+        """The stored facts of package calls (#284, #576): ``(tasks, callers)``.
 
         *tasks* are ``(id, file, qualified name, declaration)`` of the TASK
-        nodes pass 1 kept a body for; *callers* ``(id, file, task_calls)`` of
-        the PROCESS nodes that looked up another file's package task."""
+        and FUNCTION nodes of packages; *callers* ``(id, file, task_calls)`` of
+        the PROCESS nodes that looked up another file's package subroutine."""
         tasks: list[tuple[str, str, str, PackageTask]] = []
         callers: list[tuple[str, str, list[str]]] = []
         with self._connect() as conn:
             self._check_version(conn)
             for node_id, file, qualified, attrs in conn.execute(
                 "SELECT id, file, qualified_name, attrs FROM nodes "
-                "WHERE kind = ? AND attrs LIKE '%\"inline_source\"%'",
-                (NodeKind.TASK.value,),
+                "WHERE kind IN (?, ?) AND attrs LIKE '%\"arguments\"%'",
+                (NodeKind.TASK.value, NodeKind.FUNCTION.value),
             ):
                 held = json.loads(attrs)
-                if isinstance(held.get("inline_source"), str):
+                if "arguments" in held:
                     tasks.append((node_id, file, qualified, PackageTask.of(held)))
             for node_id, file, attrs in conn.execute(
                 "SELECT id, file, attrs FROM nodes "

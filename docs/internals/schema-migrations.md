@@ -1437,6 +1437,18 @@ attr `branches`, the tests of the branches it is in as `[condition, holds, defau
 if there are some. `update` compares it with the text to find the callers to parse again. It
 rebuilds a database another version of the tool wrote (#526).
 
+### Arguments of package subroutines need no bump (#576)
+
+#576 adds node attrs in pass 1, and no table, column or IR encoding. Every `TASK` and
+`FUNCTION` of a package has `arguments`, a list of `[name, direction]`, with the
+`conditional` flag and the branches after them for an argument of an `` `ifdef `` branch,
+and `branches` (#575). A `TASK` whose `inline_source` lacks code of skipped branches has
+`skipped_code`, the names that each such statement writes and reads. `task_calls`
+([#284](#package-tasks-of-another-file-need-no-bump-284)) is on each `PROCESS` that looks up
+a task or function of another file's package, no longer on clocked ones only. Callers get
+the DRIVES and READS edges of the arguments. `update` rebuilds a database that another
+version of the tool wrote (#526).
+
 ### Increments and streaming targets need no bump (#660)
 
 #660 adds DRIVES and READS edges, and rows of the `assigns` and `blocking` attrs, for `s++`,

@@ -643,8 +643,8 @@ them:
 - Whether a crossing is synchronized is judged on the code of all declarations, as for
   `` `ifdef `` branches inside a process: a stage that only one of them has counts, and
   logic that only one of them has can disqualify the synchronizer of the other.
-- Two declarations that no `` `ifdef `` tells apart are as before: of two in a module the
-  first counts, of two in the file or in packages none.
+- Of two declarations in a module that no `` `ifdef `` tells apart the first counts. Of two
+  in the file, or in packages that are both imported with `*`, each counts at 0.6 (#576).
 
 ## `hdl-kgraph.toml`
 

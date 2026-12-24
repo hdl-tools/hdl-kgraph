@@ -357,11 +357,12 @@ you edited:
   or instantiating the module elsewhere, changes which copies are
   constrained and which stay listed. An object under a failed guard expands
   nothing.
-- **Package tasks (#284).** A synchronizer written as a package task in
-  another file is inlined into its callers in pass 1. When `update` sees
-  that a package task's body (`inline_source`), or the `` `ifdef `` branch it
-  is in (`branches`, #575), changed, it re-parses the
-  clean files whose clocked processes call it too (reported as `calls
+- **Package tasks and functions (#284, #576).** What a call in another file
+  drives, and a synchronizer written as a package task, is found in pass 1 of
+  the caller. When `update` sees that the arguments of a package's task or
+  function (`arguments`), its body (`inline_source`), or the `` `ifdef `` branch
+  it is in (`branches`, #575) changed, it re-parses the
+  clean files whose processes call it too (reported as `calls
   package task <pkg.task>`). If that adds nothing to re-parse, it falls
   back to a full rebuild.
 - **Generated-clock chains across SDC files (#311).** The clocks

@@ -205,6 +205,19 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A call of a package's task or function in another file drives its `output` arguments
+  (#576).** It did only if a clocked process could inline the task. With a `return`, a call
+  or a `#1;` in the body, also in a skipped `` `ifdef `` branch, with an expression as
+  argument, from `always_comb`, or for a `function void`, the driven net had no launching
+  register, and its crossings were missing, with no warning. Every call by an imported name
+  or as `pkg::t(...)` now drives and reads what it would with the package in the same file.
+  A name that several packages imported with `*`, or two tasks at file scope, declare is
+  each of them, at 0.6. Code of a skipped `` `ifdef `` branch no longer keeps a task from
+  being inlined, so a synchronizer in a task with a `return` or `$display` under
+  `` `ifdef DBG `` is `n_flop/2`. See [analyses](docs/usage/analyses.md). More crossings
+  can be listed. The first `update` by this version rebuilds the database (#526). No schema
+  or IR version change.
+
 - **A task or function that both branches of an `` `ifdef `` declare hides no crossing
   (#575).** Without defines, a call meant the first declaration in the text, also when it
   was that of the skipped branch, and at file scope or in another file's package none at

@@ -1061,7 +1061,7 @@ class _HeaderUnitsChanged(Exception):
         self.files = files
 
 
-#: ``pkg.task`` -> the distinct declarations of it.
+#: ``pkg.name`` -> the distinct declarations of that package task or function.
 _TaskIndex = dict[str, frozenset[PackageTask]]
 
 
@@ -1073,16 +1073,16 @@ def _task_index(entries: Iterable[tuple[str, PackageTask]]) -> _TaskIndex:
 
 
 def _ir_tasks(ir: FileIR) -> list[tuple[str, str, PackageTask]]:
-    """``(id, pkg.task, declaration)`` of the package tasks *ir* keeps a body for."""
+    """``(id, pkg.name, declaration)`` of the package tasks and functions of *ir*."""
     return [
         (n.id, n.qualified_name, PackageTask.of(n.attrs))
         for n in ir.nodes
-        if n.kind is NodeKind.TASK and isinstance(n.attrs.get("inline_source"), str)
+        if n.kind in (NodeKind.TASK, NodeKind.FUNCTION) and "arguments" in n.attrs
     ]
 
 
 def _ir_task_calls(ir: FileIR) -> set[str]:
-    """The other files' package tasks *ir*'s clocked processes looked up."""
+    """The other files' package tasks and functions *ir*'s processes looked up."""
     return {
         str(key)
         for n in ir.nodes
@@ -1107,19 +1107,18 @@ def _resolve_package_tasks(
     store: SqliteStore | None,
     dirty_files: set[str] | None,
 ) -> None:
-    """Re-parse the units whose clocked processes call a package task of
-    another file, with those tasks' bodies (#284).
+    """Re-parse the units whose processes call a package task or function of
+    another file, with its arguments (#576) and body (#284).
 
     Pass 1 parses each unit alone, so such a call is first left unresolved,
-    and the process records the ``pkg.task`` names it looked up
-    (``task_calls``). Once every unit is parsed, the index of package task
-    bodies (``inline_source``) is known: a caller whose names it holds is
-    parsed again with them. A name that two declarations with different text
-    claim in one compile is not resolved: the parser asks which of the
-    `` `ifdef `` branches they are in (#575).
+    and the process records the ``pkg.name`` names it looked up
+    (``task_calls``). Once every unit is parsed, the index of the packages'
+    declarations is known: a caller is parsed again with those of its names, if
+    one of them does more than to read its arguments. The parser asks which of
+    the `` `ifdef `` branches they are in (#575).
 
     On ``update`` (*store* given) the index also holds the clean units'
-    tasks, read from the database. If a task a clean unit looked up changed,
+    declarations, read from the database. If one a clean unit looked up changed,
     that unit's facts are stale: :class:`_CalleesChanged` names it so
     ``run_update`` re-parses it too, which keeps ``update`` equal to ``build``.
     """
@@ -1154,7 +1153,7 @@ def _resolve_package_tasks(
     for position, relpath, pp in callers:
         ir = irs[position]
         extern = {key: sorted(index[key]) for key in sorted(_ir_task_calls(ir)) if key in index}
-        if not extern:
+        if not any(task.moves for tasks in extern.values() for task in tasks):
             continue
         parser = parser or SystemVerilogParser()
         fresh = parser.parse(Path(relpath), pp.text, line_map=pp.line_map, extern_tasks=extern)

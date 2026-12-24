@@ -1922,10 +1922,20 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   its own calls too — is read (or written) by the calling process; a read
   inside a condition (`if (f())`) is a condition read. So `find-signal-drivers`,
   `--readers`, the CDC and RDC views and the reset tree see them. Not
-  followed: a subroutine declared in another file (a package task in a
-  separate file: its arguments stay reads, as before, unless a clocked
-  process inlines it, #284), a `pkg::f()` or `obj.f()` call (likewise), and
-  pull gates (`pullup`/`pulldown` drive a constant).
+  followed: a subroutine declared in another file outside a package, an
+  `obj.f()` call (the arguments of both stay reads), what a package's
+  subroutine moves through the package's own variables, and pull gates
+  (`pullup`/`pulldown` drive a constant).
+- **Tasks and functions of a package in another file (#576).** Their calls,
+  as `pkg::t()` or by an imported name, drive and read their arguments as
+  those of a subroutine in the same file do, in clocked and in combinational
+  processes and also in an expression. Pass 1 keeps the arguments of every
+  package task and function (`attrs["arguments"]` of the `TASK` or `FUNCTION`
+  node), and the build parses a file again if a call in it has an `output`,
+  `inout` or `ref` argument there. A name that several packages imported with
+  `*` declare may be each of them, so what each does is at 0.6. The call of a
+  name that no file of the build declares drives nothing: add the package's
+  file to the build.
 - **A clock or reset that depends on an `` `ifdef `` (#639).** Without defines, an
   instance whose branches connect different clocks, resets or signals (#640) is
   analysed once per choice. A crossing that the compile without defines does not have carries
@@ -1990,18 +2000,19 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   another one. Pass 1 parses each file alone, so for the second case it
   keeps the text of every package task whose body could be inlined
   anywhere (no timing control or call, only its formals touched, at most
-  4 KiB) on the `TASK` node (`attrs["inline_source"]`), and a clocked
-  process that looks up another file's package task records the
-  `pkg.task` names it looked up (`attrs["task_calls"]`). Once every file
+  4 KiB) on the `TASK` node (`attrs["inline_source"]`), and a
+  process that looks up another file's package task or function records the
+  `pkg.name` names it looked up (`attrs["task_calls"]`). Once every file
   is parsed, the build parses such a caller again with those tasks, so
   `sync_pkg::sync2(a_q, s1, s2);` with `sync2` in `sync_pkg.sv` is
-  `n_flop/2` like the same task written in the module. A name two
-  wildcard-imported packages declare in one compile is ambiguous and not followed; a
-  package task called this way that does not inline keeps the
-  unknown-call facts it had (its arguments are condition reads, not
-  driven). `update` re-parses the callers of a package task whose text
-  changed (`update` lists them as `calls package task <pkg.task>`), so it
-  gives what `build` gives.
+  `n_flop/2` like the same task written in the module. A call that
+  does not inline still drives its arguments (#576), as logic. Code of a skipped
+  `` `ifdef `` branch does not keep a task from being inlined, in the same file
+  neither (#576): with a `return` or a `$display` under `` `ifdef DBG ``, `sync2`
+  is `n_flop/2` without `DBG`. If that code writes an argument, the write counts
+  as logic. `update` re-parses the callers of a package task whose text or
+  arguments changed (`update` lists them as `calls package task <pkg.task>`), so
+  it gives what `build` gives.
 - **A clock gated from one source clock is in that clock's domain (#216).**
   Logic between a gated clock and its own source runs on the same clock edge,
   so it is not a crossing. The evidence is structural, never a name: a clock

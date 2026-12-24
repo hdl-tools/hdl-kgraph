@@ -265,12 +265,12 @@ def test_a_declaration_of_the_file_where_the_module_has_none() -> None:
 
 
 def test_two_that_no_branch_tells_apart() -> None:
-    """In a module the first one counts, at file scope none, as before."""
+    """In a module the first one counts, at file scope each at 0.6 (#576)."""
     twice = _task("x <= a;") + "\n" + _task("y <= b;") + "\n"
     assert _edges(_module(twice, "t();"))["drives"] == {"x": 1.0}
     formals = "output logic o, input logic i"
     twice = f"{_task('o = i;', formals)}\n{_task('o = ~i;', formals)}\n"
-    assert _edges(twice + _module("", "t(x, a);"))["drives"] == {}
+    assert _edges(twice + _module("", "t(x, a);"))["drives"] == {"x": 0.6}
     # With X there is one only.
     twice = _branches(("X", _task("o = i;", formals)), ("", twice))
     assert _edges(twice + _module("", "t(x, a);"))["drives"] == {"x": 0.6}
@@ -384,4 +384,4 @@ def test_two_packages_of_one_name_stay_ambiguous(tmp_path: Path) -> None:
     assert _crossings(_build(tmp_path)) == {"top.m": (_NO_SYNC, 1.0)}
     (tmp_path / "b.sv").write_text(f"package pk;\n{_task('o = ~i;', formals)}\nendpackage\n")
     run_update(tmp_path)
-    assert _crossings(_payload(tmp_path)) == {}
+    assert _crossings(_payload(tmp_path)) == {"top.m": (_NO_SYNC, 0.6)}
