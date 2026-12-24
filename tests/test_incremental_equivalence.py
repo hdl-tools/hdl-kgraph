@@ -12617,6 +12617,51 @@ def test_incremental_matches_full_bit_select_instance(
     assert updated == _tables(tmp_path)
 
 
+# -- #577: attributes in a positional connection list --------------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("new", "listed"),
+    [
+        ("cap u (cb, a_q, q);", True),
+        ("cap u (cb, (* k *) , q);", False),
+        ("cap u (cb, a_q, (* k *) );", True),
+        ("blank u ((* k *) , cb, a_q, q);", True),
+        ("cap u (cb,\n`ifdef X\n (* k *) d,\n`else\n (* k *) a_q,\n`endif\n q);", True),
+    ],
+    ids=["none", "open", "last", "first", "ifdef"],
+)
+def test_incremental_matches_full_connection_attributes(
+    tmp_path: Path, fixtures_dir: Path, new: str, listed: bool, back: bool
+) -> None:
+    cells, top = (fixtures_dir / "connection_attribute" / "top.sv").read_text().split("module top")
+    (tmp_path / "cells.sv").write_text(cells)
+    old = "cap u (cb, (* k *) a_q, q);"
+    assert top.count(old) == 1
+    texts = ["module top" + top, "module top" + top.replace(old, new)]
+    expected = [True, listed]
+    if back:
+        texts.reverse()
+        expected.reverse()
+
+    def crossing() -> bool:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return [(e["signal_name"], e["confidence"]) for e in payload["cdc_suspects"]] == [
+            ("d", 1.0)
+        ]
+
+    (tmp_path / "top.sv").write_text(texts[0])
+    run_build(tmp_path)
+    assert crossing() is expected[0]
+    (tmp_path / "top.sv").write_text(texts[1])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert crossing() is expected[1]
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #526: another version of the tool wrote the database ----------------------
 
 

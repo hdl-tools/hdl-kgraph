@@ -504,6 +504,10 @@ unconditional, whatever a skipped branch has in its place. A comma too many at
 the end of the list (`cap u_cap(clk_b, a_q, q, );`) leaves a blank with no port,
 which binds to none and moves no other connection.
 
+**Attributes (#577).** `(* keep *)` in front of a connection is no part of its
+expression, and one with nothing behind it (`cap u_cap(clk_b, (* keep *) , q);`)
+stands at a blank. The attributes of connections are not in the graph.
+
 Positional parameters (`#(8, 4)`) follow the same rules, but cannot be blank. Connections by name and
 `.*`, and builds with defines, do not depend on any of this.
 

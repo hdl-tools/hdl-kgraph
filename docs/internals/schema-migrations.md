@@ -1324,6 +1324,12 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Attributes in connection lists need no bump (#577)
+
+#577 leaves attributes out of `expr_text` and `expr_facts` of the CONNECTS refs.
+The keys and their meaning are the same, and `update` rebuilds a database another
+version of the tool wrote (#526).
+
 ### Instances that read as primitives need no bump (#569)
 
 #569 gives an instance whose first positional connection is a bit select its

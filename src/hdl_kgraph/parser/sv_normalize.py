@@ -16,9 +16,31 @@ The rewrite is semantically identical and only ever inserts ``(`` / ``)``
 *within* a line, never adding or removing newlines. That keeps the
 preprocessor's line map (which is line-level only) valid: every output line
 still maps to the same original source line.
+
+The grammar also has no attribute without a connection behind it, as in
+``cap u (clk, (* keep *), q);`` (IEEE 1800 §23.3.2.1: an ordered port connection
+is ``{ attribute_instance } [ expression ]``). :func:`blank_open_attributes`
+writes blanks for one, so the list parses like ``cap u (clk, , q);`` (#577).
 """
 
 from __future__ import annotations
+
+import re
+
+_BLANKS = r"(?:\s|//[^\n]*(?:\n|\Z)|/\*(?:(?!\*/).)*\*/)*"
+_STRING = r'"(?:\\.|[^"\\])*"'
+#: ``(* ... *)``, but not the ``(*)`` of an event control.
+_ATTRIBUTE = rf"\(\*(?!\s*\))(?:{_STRING}|(?!\*\)).)*\*\)"
+_ATTRIBUTE_RE = re.compile(_ATTRIBUTE, re.DOTALL)
+#: Matches in every text that has an attribute with nothing behind it.
+_OPEN_ATTRIBUTE_HINT_RE = re.compile(rf"\*\){_BLANKS}[,)]", re.DOTALL)
+#: One token as :func:`blank_open_attributes` needs them: blanks and comments, the
+#: attributes, or anything else; a string and an escaped name are one token.
+_TOKEN_RE = re.compile(
+    rf"(?P<blank>\s+|//[^\n]*|/\*.*?(?:\*/|\Z))|(?P<attribute>{_ATTRIBUTE})"
+    rf"|{_STRING}|\\\S+|[\w$]+|.",
+    re.DOTALL,
+)
 
 _IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
 
@@ -43,6 +65,41 @@ def original_column(original: str, before: str) -> int:
         if original[column : column + 1] == char:
             column += 1
     return column
+
+
+def without_attributes(text: str) -> str:
+    """*text* with blanks for its attributes; every line keeps its length."""
+    return _ATTRIBUTE_RE.sub(_blanked, text)
+
+
+def _blanked(match: re.Match[str]) -> str:
+    return re.sub(r"[^\n]", " ", match[0])
+
+
+def blank_open_attributes(text: str) -> str:
+    """*text* with blanks for each attribute that stands alone in a list, between
+    a ``(`` or ``,`` and a ``,`` or ``)`` (#577). Only a connection may be left
+    out behind one. Lines and columns are unchanged."""
+    if _OPEN_ATTRIBUTE_HINT_RE.search(text) is None:
+        return text
+    out: list[str] = []
+    kept = 0  # *text* is copied up to here
+    held: list[re.Match[str]] = []  # the attributes since *opened* was set
+    opened = False  # the last token is a `(` or `,`
+    for token in _TOKEN_RE.finditer(text):
+        if token["blank"]:
+            continue
+        if token["attribute"]:
+            if opened:
+                held.append(token)
+            continue
+        if token[0] in (",", ")"):
+            for attribute in held:
+                out += (text[kept : attribute.start()], _blanked(attribute))
+                kept = attribute.end()
+        held = []
+        opened = token[0] in ("(", ",")
+    return "".join(out) + text[kept:]
 
 
 def normalize_sv_source(text: str) -> str:

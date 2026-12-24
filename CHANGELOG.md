@@ -122,6 +122,16 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An attribute in a positional connection list is no part of the connection
+  (#577); hidden crossings are listed.** `cap u (clk_b, (* keep *) a_q, q);` bound
+  the port to `(* keep *) a_q`, which also read a net `keep`: the crossing was
+  `unknown` at 0.6, and not listed if the attribute alone stood in a skipped
+  `` `ifdef `` branch. With nothing behind the attribute (`cap u ((* keep *) ,
+  clk_b, a_q, q);`) the list was a syntax error, the connections behind it moved,
+  and the crossing was not listed. The list is now read as without the
+  attributes, with a blank where nothing is left. The first `update` by this
+  version rebuilds the database (#526). No schema or IR version change.
+
 - **An instance whose first positional connection is a bit select is an instance
   (#569); hidden crossings are listed.** `cap u (q[2], clk);` made no instance
   when it stood behind a declaration, an `always` or an `assign`: the grammar

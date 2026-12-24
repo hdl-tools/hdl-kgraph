@@ -130,7 +130,12 @@ from hdl_kgraph.parser.base import (
     validate_grammar,
 )
 from hdl_kgraph.parser.preprocessor import BranchTest, LineOrigin, same_compile
-from hdl_kgraph.parser.sv_normalize import normalize_sv_source, original_column
+from hdl_kgraph.parser.sv_normalize import (
+    blank_open_attributes,
+    normalize_sv_source,
+    original_column,
+    without_attributes,
+)
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_HEURISTIC,
@@ -2308,7 +2313,8 @@ class _Walker(_WalkerBase[_Scope]):
             if parent.type == "generate_block" and not _chain_block(parent):
                 declared.append(self._genblk_scope_of(parent)[1])
             parent = parent.parent
-        connections = self._text(inst).partition("(")[2]  # not the instance's own name
+        # Not the instance's own name, nor what an attribute names (#577).
+        connections = without_attributes(self._text(inst)).partition("(")[2]
         return loop_nets(generate, declared[::-1], connections)
 
     def _genblk_scope_of(self, scope: TSNode) -> tuple[list[int], frozenset[str]]:
@@ -2501,7 +2507,8 @@ class _Walker(_WalkerBase[_Scope]):
                     "wildcard": False,
                     "expr_text": expr_text,
                 }
-            self._connection_ref(child, inst, target, attrs, self._ref_confidence(child), genvars)
+            confidence = self._ref_confidence(self._behind_attributes(child))
+            self._connection_ref(child, inst, target, attrs, confidence, genvars)
 
     def _ordered_slots(
         self,
@@ -2527,10 +2534,10 @@ class _Walker(_WalkerBase[_Scope]):
         selected_comma = False
         broken = False  # what fills the place is a syntax error
         last: TSNode | None = None
-        for child in children:
-            if child.type in _COMMENT_TYPES:
+        for item in children:
+            if item.type in _COMMENT_TYPES:
                 continue
-            last = child
+            last = child = self._behind_attributes(item)
             selected = not conditional(child)
             if child.type == ",":
                 if selected and not selected_filled:
@@ -2541,7 +2548,7 @@ class _Walker(_WalkerBase[_Scope]):
                 if selected:
                     selected_filled, selected_comma = False, True
                 continue
-            ordered = child.type in kinds
+            ordered = item.type in kinds
             if ordered and broken:
                 slots.pop()
             if ordered or not filled:
@@ -2556,6 +2563,14 @@ class _Walker(_WalkerBase[_Scope]):
             elif not filled:
                 slots.append((last, "", True))
         return slots
+
+    def _behind_attributes(self, node: TSNode) -> TSNode:
+        """What the attributes of the connection *node* stand in front of (#577):
+        its expression, or the dot of a named one. They are no part of it, nor
+        is the `` `ifdef `` branch they are in. *node* itself if it has none."""
+        if self._child(node, "attribute_instance") is None:
+            return node
+        return self._child(node, "expression", ".", ".*") or node
 
     def _connection_facts(self, node: TSNode, genvars: frozenset[str]) -> dict[str, Any]:
         """The ``expr_facts`` of a port connection whose actual is an expression
@@ -4341,6 +4356,7 @@ class SystemVerilogParser:
         ir.nodes.append(file_node)
         # Work around tree-sitter grammar gaps (e.g. function-call size casts)
         # before parsing; line-count-preserving, so *line_map* stays valid.
+        text = blank_open_attributes(text)
         source = normalize_sv_source(text).encode()
         try:
             source, tree = _fill_leading_blanks(self._parser, source)

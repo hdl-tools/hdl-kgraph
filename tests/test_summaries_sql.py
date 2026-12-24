@@ -280,6 +280,8 @@ _FIXTURE_SETS = [
     # #606: inverters in front of and inside synchronizers.
     ["cdc_inverter/top.sv"],
     ["cdc_inverter/top.vhd"],
+    # #577: attributes in positional connection lists.
+    ["connection_attribute/top.sv"],
     # #569: an instance whose first positional connection is a bit select.
     ["bit_select_instance/top.sv"],
     # #538: `undefineall, also of a macro an earlier file defines.

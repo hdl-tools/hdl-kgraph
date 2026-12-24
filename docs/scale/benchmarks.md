@@ -3919,6 +3919,10 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **Attributes in positional connection lists (#577).** Base 30282f3 (with #569),
+  the four runs of #520: the SoC has no such list, and every node, edge, crossing
+  and summary is the same.
+
   **A bit select as the first positional connection (#569).** Base af9b93a (with
   #538), the four runs of #520: no instance of the SoC is written so, and every
   node, edge, crossing and summary is the same.
