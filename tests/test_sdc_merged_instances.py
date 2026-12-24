@@ -165,8 +165,8 @@ def test_a_black_box_pin(tmp_path: Path, fixtures_dir: Path) -> None:
         ("regs.sv", "-from [get_clocks a] -to [get_clocks b]", []),
         # A capturing instance only itself, and here its driver's module is not.
         ("base.sv", "-to [get_cells u]", ["dst"]),
-        # No design holds both x_q and y_q.
-        ("tops.sv", "-from [get_cells x_q_reg]", []),
+        # No design holds both x_q and y_q, but both are analysed (#584).
+        ("tops.sv", "-from [get_cells x_q_reg]", ["dst"]),
     ],
 )
 def test_expanded_modules(

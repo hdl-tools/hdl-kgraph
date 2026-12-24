@@ -1487,7 +1487,7 @@ def _declared_safe_crossings(
                 clocks.drop_port_nets(found, lost),
                 registers,
                 ports,
-                clocks.instance_objects(objects, cells, tc_id, inactive),
+                clocks.instance_objects(objects, cells),
                 wrong,
                 elements,
                 applied_wrong,

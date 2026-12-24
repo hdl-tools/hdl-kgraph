@@ -1879,6 +1879,8 @@ def sdc_expansion_roots(
             # instantiates: those are told apart.
             for unit in hierarchy.targets([target]).get(target, []):
                 found |= chains.expansion_roots(target, path, unit, apart=apart)
+                if apart and chains.used_elsewhere(path, unit):
+                    found.add(unit)
         else:
             found |= chains.expansion_roots(target, path, apart=apart)
         if ctx is not None and target in ctx.owner:
@@ -1893,6 +1895,8 @@ def sdc_expansion_roots(
         if query == INSTANCE_QUERY:
             for unit in hierarchy.targets([target]).get(target, []):
                 found |= chains.expansion_roots(target, list(ids), unit, by_id=True, apart=apart)
+                if apart and chains.used_elsewhere(list(ids), unit, by_id=True):
+                    found.add(unit)
         else:
             found |= chains.expansion_roots(target, list(ids), by_id=True, apart=apart)
         if ctx is not None and target in ctx.owner:
@@ -3512,6 +3516,7 @@ class _SdcChains:
         self._scoped: dict[str, bool] = {}
         self._arrayed: dict[str, bool] = {}
         self._vhdl: dict[str, bool] = {}
+        self._contents: dict[str, tuple[list[str], list[str]]] = {}
 
     def _lookup(self) -> tuple[Hierarchy, _Tops]:
         if not self._cached:
@@ -3665,6 +3670,55 @@ class _SdcChains:
                     break
         targets = h.targets(sorted(starts))
         return {module for inst in starts for module in targets.get(inst, [])}
+
+    def _unit_contents(self, unit: str) -> tuple[list[str], list[str]]:
+        """The processes and instances *unit* (with its architectures)
+        declares, through its generate blocks; memoised."""
+        if unit not in self._contents:
+            h, _tops = self._lookup()
+            scopes = [unit, *h.implementers([unit]).get(unit, [])]
+            visited = set(scopes)
+            procs: list[str] = []
+            insts: list[str] = []
+            level = scopes
+            while level:
+                kids = h.children(sorted(level))
+                fresh = sorted({k for scope in level for k in kids.get(scope, [])} - visited)
+                visited.update(fresh)
+                kinds = h.kinds(fresh)
+                level = []
+                for kid in fresh:
+                    kind = kinds.get(kid)
+                    if kind == NodeKind.PROCESS.value:
+                        procs.append(kid)
+                    elif kind == NodeKind.INSTANCE.value:
+                        insts.append(kid)
+                    elif kind not in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
+                        level.append(kid)  # a generate block, ...
+            self._contents[unit] = (procs, insts)
+        return self._contents[unit]
+
+    def used_elsewhere(self, path: list[str], unit: str, by_id: bool = False) -> bool:
+        """Whether a module under the instances of *unit* that *path* names (as
+        in :meth:`expansion_roots`) is also one of a top-level unit that has
+        none of those: analysed once, its crossings there would be those the
+        path names (#584)."""
+        h, tops = self._lookup()
+        chains = self._chains([(inst,) for inst in h.instances_of([unit]).get(unit, [])], path)
+        named = [c for c in chains or () if self._ends(c, path, by_id)]
+        if not named:
+            return False
+        held = frozenset().union(*(self._tops_of(chain, unit) for chain in named))
+        seen, todo = {unit}, [unit]
+        while todo:
+            _procs, insts = self._unit_contents(todo.pop())
+            for found in h.targets(insts).values():
+                fresh = [below for below in found if below not in seen]
+                if any(tops.of_unit(below) - held for below in fresh):
+                    return True
+                seen.update(fresh)
+                todo.extend(fresh)
+        return False
 
 
 #: A ``set_false_path`` instance object (#329, #343): ``(instance id, via,
@@ -3896,10 +3950,7 @@ class SdcObjects(_SdcChains):
         #: :meth:`_object_places` by object, then by module.
         self._places: dict[tuple[str, str], dict[str, dict[_Spelling, frozenset[str]]]] = {}
         self._spelt: dict[tuple[str, ...], _Spelling] = {}  # by chain
-        self._contents: dict[str, tuple[list[str], list[str]]] = {}
-        self._processes: dict[
-            tuple[frozenset[CellObject], bool], tuple[frozenset[str], frozenset[str]]
-        ] = {}
+        self._processes: dict[frozenset[CellObject], tuple[frozenset[str], frozenset[str]]] = {}
         #: The view's select links by the module copies (an instance path, or
         #: the unit of a module analysed once) of their two nets, and one net
         #: of each copy; read once (:meth:`_links_inside`).
@@ -3909,26 +3960,25 @@ class SdcObjects(_SdcChains):
         self._place_net: dict[str | InstancePath, str] = {}
 
     def processes(
-        self, instances: Iterable[str | CellObject], strict: bool = False
+        self, instances: Iterable[str | CellObject]
     ) -> tuple[frozenset[str], frozenset[str]]:
         """The processes under the INSTANCE nodes *instances* (#329), as the
         analyses name them (a per-instance copy where the module is
         expanded, #180): ``(under, maybe)``. A process declared in the
         modules they instantiate, transitively, is *under* them when every
-        instance chain it stands for in an elaboration passes through one of
-        them; *maybe* when only some do (a module analysed once for an
-        instance named and one not, past the #279 expansion), or the chains
+        instance chain it stands for passes through one of them; *maybe* when
+        only some do (a module analysed once for an instance named and one
+        not, past the #279 expansion; the other may be under another top-level
+        unit, #521, #584), or the chains
         are past :data:`MAX_SDC_CHAINS`. An instance named by a path
         (:data:`CellObject`, #343) is passed only on the chains that reach
         it through its ``via`` instances; one named as an element of an
         array or loop is passed only through that element's step where the
         analysis splits it (#349, :meth:`decided`), and makes its processes
-        *maybe* at best where it does not. With *strict* (#521) a chain
-        under another top-level unit that passes through none of them makes
-        a process *maybe*, too. Memoised; shared by both builders."""
+        *maybe* at best where it does not. Memoised; shared by both builders."""
         insts = frozenset(i if isinstance(i, tuple) else (i, (), False) for i in instances)
-        if (insts, strict) in self._processes:
-            return self._processes[(insts, strict)]
+        if insts in self._processes:
+            return self._processes[insts]
         h, tops = self._lookup()
         found: set[str] = set()
         seen: set[str] = set()
@@ -3950,51 +4000,24 @@ class SdcObjects(_SdcChains):
             for pid in ctx.copies(proc) if ctx is not None else [proc]:
                 place = ctx_path(pid) or tops.unit_of_instance(pid)
                 if place not in states:
-                    states[place] = self._inside(pid, insts, strict)
+                    states[place] = self._inside(pid, insts)
                 state = states[place]
                 if state == MATCH:
                     under.add(pid)
                 elif state == UNDECIDED:
                     maybe.add(pid)
         out = (frozenset(under), frozenset(maybe))
-        self._processes[(insts, strict)] = out
+        self._processes[insts] = out
         return out
 
-    def _unit_contents(self, unit: str) -> tuple[list[str], list[str]]:
-        """The processes and instances *unit* (with its architectures)
-        declares, through its generate blocks; memoised."""
-        if unit not in self._contents:
-            h, _tops = self._lookup()
-            scopes = [unit, *h.implementers([unit]).get(unit, [])]
-            visited = set(scopes)
-            procs: list[str] = []
-            insts: list[str] = []
-            level = scopes
-            while level:
-                kids = h.children(sorted(level))
-                fresh = sorted({k for scope in level for k in kids.get(scope, [])} - visited)
-                visited.update(fresh)
-                kinds = h.kinds(fresh)
-                level = []
-                for kid in fresh:
-                    kind = kinds.get(kid)
-                    if kind == NodeKind.PROCESS.value:
-                        procs.append(kid)
-                    elif kind == NodeKind.INSTANCE.value:
-                        insts.append(kid)
-                    elif kind not in (NodeKind.PORT.value, NodeKind.SIGNAL.value):
-                        level.append(kid)  # a generate block, ...
-            self._contents[unit] = (procs, insts)
-        return self._contents[unit]
-
-    def _inside(self, pid: str, objs: frozenset[CellObject], strict: bool = False) -> int:
+    def _inside(self, pid: str, objs: frozenset[CellObject]) -> int:
         """Whether the process *pid* is under one of the instance objects
         *objs* (#329): :data:`MATCH` when every chain it stands for passes
-        through one, :data:`UNDECIDED` when, in one elaboration, only some
+        through one, :data:`UNDECIDED` when only some
         do or it is under an element object (#343), :data:`NO_MATCH` when
         none does."""
         exact = [(inst, via) for inst, via, part in objs if not part or self.decided(inst, *via)]
-        state = self._inside_of(pid, exact, strict) if exact else NO_MATCH
+        state = self._inside_of(pid, exact) if exact else NO_MATCH
         part = [
             (step_id(inst), tuple(map(step_id, via)))
             for inst, via, part in objs
@@ -4013,9 +4036,7 @@ class SdcObjects(_SdcChains):
         ctx = self._view.contexts
         return bool(keyed) and ctx is not None and all(map(ctx.has_element, keyed))
 
-    def _inside_of(
-        self, pid: str, objs: list[tuple[str, tuple[str, ...]]], strict: bool = False
-    ) -> int:
+    def _inside_of(self, pid: str, objs: list[tuple[str, tuple[str, ...]]]) -> int:
         """:meth:`_inside` for ``(instance, via)`` objects, as one set."""
         h, tops = self._lookup()
         ctx = self._view.contexts
@@ -4040,16 +4061,10 @@ class SdcObjects(_SdcChains):
             self._up(start, MAX_CONTEXT_DEPTH, chains)
             if len(chains) > MAX_SDC_CHAINS:
                 return UNDECIDED
-        hit: frozenset[str] = frozenset()
-        miss: frozenset[str] = frozenset()
-        for insts_up in chains:
-            if passes(insts_up):
-                hit |= tops.of_instance(insts_up[0])
-            else:
-                miss |= tops.of_instance(insts_up[0])
-        if not hit:
+        named = [passes(chain) for chain in chains]
+        if not any(named):
             return NO_MATCH
-        return UNDECIDED if hit & miss or (strict and miss) else MATCH
+        return MATCH if all(named) else UNDECIDED
 
     def roots(
         self,
@@ -7372,7 +7387,7 @@ def _declared_safe_crossings(
                 drop_port_nets(found, lost),
                 registers,
                 ports,
-                instance_objects(objects, cells, tc_id, inactive),
+                instance_objects(objects, cells),
                 wrong,
                 elements,
                 applied_wrong,
@@ -7383,21 +7398,12 @@ def _declared_safe_crossings(
 
 
 def instance_objects(
-    objects: SdcObjects,
-    cells: Mapping[tuple[str, str], Iterable[CellObject]],
-    tc_id: str,
-    inactive: SdcInactive,
+    objects: SdcObjects, cells: Mapping[tuple[str, str], Iterable[CellObject]]
 ) -> dict[tuple[str, str], tuple[frozenset[str], frozenset[str]]]:
     """The ``(under, maybe)`` processes of each ``(role, pattern)`` instance
     object of a false path, from the :data:`CellObject` in *cells* (#329,
-    #343, :meth:`SdcObjects.processes`). An object of *tc_id* that leaves out
-    an instance of its name (:func:`low_objects`) is read *strict*: it may name
-    one instance under a top-level unit of its own, and none under another that
-    shares the module (#521). Shared by both builders."""
-    return {
-        (role, pattern): objects.processes(insts, strict=True)
-        for (role, pattern), insts in sorted(cells.items())
-    }
+    #343, :meth:`SdcObjects.processes`). Shared by both builders."""
+    return {key: objects.processes(insts) for key, insts in sorted(cells.items())}
 
 
 def _graph_generated(

@@ -7203,6 +7203,55 @@ def test_incremental_matches_full_port_copies(tmp_path: Path, fixtures_dir: Path
         assert [e["signal_name"] for e in payload["cdc_suspects"]] == listed
 
 
+# -- #584: a module that two top-level units share ---------------------------
+
+
+def _edit_no_second_top(p: Path) -> None:
+    (p / "top2.sv").unlink()
+
+
+def _edit_second_top(p: Path) -> None:
+    (p / "top2.sv").write_text(
+        "module top2(input logic ca, cb, d, output logic q);\n  logic y_q;\n"
+        "  always_ff @(posedge ca) y_q <= d;\n  dst v (.cb(cb), .d(y_q), .q(q));\nendmodule\n"
+    )
+
+
+def _edit_no_cell_path(p: Path) -> None:
+    _replace(p, "c.sdc", "set_false_path -to [get_cells u]\n", "")
+
+
+def _edit_cell_path(p: Path) -> None:
+    with (p / "c.sdc").open("a") as sdc:
+        sdc.write("set_false_path -to [get_cells u]\n")
+
+
+def test_incremental_matches_full_two_tops(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#584: update == build as the second top and the SDC line go and come
+    back. Without the line both rows bear one name of the shared net."""
+    src = fixtures_dir / "sdc_tops_apart"
+    text = (src / "two.sv").read_text()
+    (tmp_path / "two.sv").write_text(text[: text.index("\nmodule top2")])
+    _edit_second_top(tmp_path)
+    shutil.copy(src / "cell.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, waived, listed in (
+        (_edit_no_second_top, ["d"], []),
+        (_edit_second_top, ["x_q"], ["y_q"]),
+        (_edit_no_cell_path, [], ["y_q", "y_q"]),
+        (_edit_cell_path, ["x_q"], ["y_q"]),
+        (_edit_unrelated, ["x_q"], ["y_q"]),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        assert [e["signal_name"] for e in payload.get("cdc_suppressed", [])] == waived
+        assert [e["signal_name"] for e in payload["cdc_suspects"]] == listed
+
+
 # -- #521: an SDC path that fits instances of two modules --------------------
 
 
