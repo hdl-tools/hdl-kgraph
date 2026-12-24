@@ -1167,6 +1167,22 @@ class SqliteStore:
                 )
             ]
 
+    def load_units_with_port_expressions(self) -> list[str]:
+        """The units with an instance connection that is more than one name:
+        before #520 its facts were not recorded."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.unit FROM edges e JOIN nodes n ON n.id = e.src "
+                    "JOIN file_irs f ON f.path = n.unit WHERE e.kind = ? "
+                    "AND trim(json_extract(e.attrs, '$.expr_text')) GLOB '*[^A-Za-z0-9_$]*' "
+                    "ORDER BY n.unit",
+                    (EdgeKind.CONNECTS.value,),
+                )
+            ]
+
     def load_units_for(self, paths: set[str]) -> dict[str, StoredUnit]:
         """Full stored units (incl. the ``ir`` blob) for just *paths* — the
         dirty/affected units the bounded re-link actually decodes (#119)."""

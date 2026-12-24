@@ -122,6 +122,40 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An inverter in front of or inside a synchronizer no longer counts as glitch
+  logic (#606).** `assign n = ~a_q;` in front of two flops was
+  `logic_before_sync`, and `m <= ~a_q;` in the first one `logic_in_chain`. An
+  inverter has one input and cannot glitch, so both are now what they are without
+  it: `n_flop` for one bit, `multi_bit_n_flop` for a bus, `no_synchronizer`
+  where there is none. This holds for `~x`, `!x` of one bit, `not` primitives,
+  modules that only invert, `.d(~a_q)`, and `not a_q` in concurrent VHDL
+  registers. `~a_q & b_q`, `~|v` and `!v` of a bus stay logic. Reset
+  synchronizers, handshakes, gray codes, clock gates and aliases read an
+  inverted net as before, so no row is added or gone. The first `update` by this
+  version rebuilds the database (#526). No schema or IR version change.
+
+- **A synchronizer behind a VHDL `d => q(1)` is recognized (#574).** With #520 the
+  crossing through such a port map is listed, but always as `unknown`. The linker
+  now records that a static part of a declared net is copied, so two flops behind
+  `d => q(1)` are `n_flop`. Different bits through a synchronizer each, a slice
+  (`q(2 downto 1)`) and `q(i)` in a `for ... generate` are `multi_bit_n_flop`.
+  A run-time index or a `constant` as index stays `unknown`. The first `update` by
+  this version rebuilds the database (#526). No schema or IR version change.
+
+- **An expression on a port no longer ends the path (#520); hidden crossings
+  are listed.** `cap u (.d(~a_q));` carried nothing from `a_q` into the instance,
+  so the crossing was missing from `query cdc`, and with `.rn(!r_q)` the reset
+  crossing from `query rdc` too, with no warning. Any expression is now followed
+  like the same expression in an `assign` in front of the instance, and judged
+  the same: `{a_q}` can be synchronized inside the instance, `a_q & en`
+  is `logic_before_sync`. It holds for inputs, outputs (`.q({x, y})`), positional
+  connections, struct and record members, run-time selects (`.d(v[i])`, until now
+  documented as not followed) and VHDL port maps (`d => not a_q`, `unknown`).
+  Expressions on a clock port still join no domains. More crossings are listed: on the
+  validation SoC 463 -> 502 with the SDC and 1199 -> 1246 without. An `update` of an
+  older database parses the files with such a connection again, once (`expression
+  on a port not recorded`). No schema or IR version change.
+
 - **`build` and `update` match wildcard `get_cells` names faster (#600).** A
   name such as `*ex1a_ex1b_reg_q*` may be a flattened netlist name, so the
   linker compares it with the flattened name of every instance chain of the

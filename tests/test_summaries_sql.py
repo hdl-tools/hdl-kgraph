@@ -291,6 +291,15 @@ _FIXTURE_SETS = [
     ["vhdl_register/reset.vhd"],
     ["vhdl_register/comb.vhd"],
     ["vhdl_register/clear.vhd"],
+    # #520: expressions on ports.
+    ["port_expression/cells.sv", "port_expression/forms.sv"],
+    ["port_expression/cells.sv", "port_expression/top.sv"],
+    ["port_expression/top.vhd"],
+    # #574: selects in VHDL port maps.
+    ["port_expression/selects.vhd"],
+    # #606: inverters in front of and inside synchronizers.
+    ["cdc_inverter/top.sv"],
+    ["cdc_inverter/top.vhd"],
     # #352: get_cells paths through VHDL generate statements (for, if,
     # nested) under a parent instance: waived, an iteration undecided, a
     # block that is not there matches no net.

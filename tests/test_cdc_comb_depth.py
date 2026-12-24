@@ -89,9 +89,7 @@ def test_three_deep_and_a_loop_are_reported(fixtures_dir: Path) -> None:
         "sel_n": (
             "clk_a",
             "clk_b",
-            Unsynchronized(
-                "logic_before_sync", f"cd_clkmux.assign@{_line_of(text, '  assign sel_n =')}"
-            ),
+            Unsynchronized("no_synchronizer"),  # one inverter, no logic (#606)
         ),
     }
 

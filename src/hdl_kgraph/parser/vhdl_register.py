@@ -183,16 +183,17 @@ def _decides(cond: TSNode, edges: list[_Edge]) -> bool:
     )
 
 
-def _copied(value: TSNode) -> list[str] | None:
+def _copied(value: TSNode, inverted: bool = False) -> list[str] | None:
     """The nets *value* passes on unchanged (none for a literal), whole, by
-    constant elements or concatenated; ``None`` if there is logic."""
+    constant elements or concatenated; ``None`` if there is logic. *inverted*:
+    a ``not``, which keeps the bits apart, is none (#606)."""
     if next(_names(value), None) is None:
         return []
     if value.type in ("waveform", "waveform_element"):
         parts = _named(value)
         if value.type == "waveform" and len(parts) != 1:
             return None
-        return _copied(parts[0])
+        return _copied(parts[0], inverted)
     value = _bare(value)
     if value.type == "name":
         selects = _named(value)[1:]
@@ -200,8 +201,10 @@ def _copied(value: TSNode) -> list[str] | None:
         return [_root(value)] if plain else None
     parts = _named(value)
     if value.type == "simple_expression" and len(parts) == 3 and _text(parts[1]) == "&":
-        left, right = _copied(parts[0]), _copied(parts[2])
+        left, right = _copied(parts[0], inverted), _copied(parts[2], inverted)
         return None if left is None or right is None else [*left, *right]
+    if inverted and len(parts) == 2 and _text(parts[0]).strip().lower() == "not":
+        return _copied(parts[1], inverted)
     return None
 
 
@@ -253,8 +256,13 @@ def read_register(
         shifts = shifts or (copied is not None and target in copied)
         names = {_root(n) for n in _names(value)}
         sources |= names
-        plain = copied is not None and (i >= first or not names)
-        assigns.append([target, "copy" if plain else "logic", sorted(names), []])
+        op = "logic"
+        if i >= first or not names:
+            if copied is not None:
+                op = "copy"
+            elif _copied(value, inverted=True) is not None:
+                op = "invert"
+        assigns.append([target, op, sorted(names), []])
     if gate:
         tested |= {_root(n) for n in _names(guard) if n.id not in out.clock_sites}
     out.resets = sorted(set(out.resets) - out.clocks.keys())

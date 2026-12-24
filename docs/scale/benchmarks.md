@@ -3936,6 +3936,38 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **An inverter is no glitch logic (#606).** Base e79d38a (with #520 and #574),
+  the four runs of #520: no row is added or gone, and every count, the domains
+  and the RDC entries are the same. 13 rows change in each run. Four, behind
+  `.d_i(~pmu_cpu_clk_en)`, go from `logic_before_sync` to `multi_bit_n_flop`,
+  which they also are without the `~`: a second bit of that register drives a
+  clock gate, and the width rule (#548) counts it. Nine behind `.d_i(~en_b_q)`
+  stay `logic_before_sync` and now name the latch and the logic in front of the
+  inverter. The clock-domains payload grows by 11 to 12 tokens; the CDC report
+  takes 2.8 s instead of 2.7 s of CPU time (median of 5).
+
+  **Expressions on ports are followed (#520).** Base 8c954bf (with #519), four
+  runs, without and with the sky130 SDC:
+
+  | Run | suspects | unsynchronized | groups | clock-domains tokens |
+  |---|---|---|---|---|
+  | no SDC | 1199 -> 1246 | 312 -> 351 | 255 -> 263 | 19,607 -> 19,741 |
+  | no SDC, `-D SYNTHESIS` | 771 -> 792 | 212 -> 225 | 193 -> 197 | 18,741 -> 18,776 |
+  | SDC | 463 -> 502 | 288 -> 327 | 133 -> 139 | 30,710 -> 30,750 |
+  | SDC, `-D SYNTHESIS` | 295 -> 308 | 196 -> 209 | 97 -> 99 | 29,607 -> 29,676 |
+
+  No crossing is gone; the domains and the RDC entries are the same. The 47 new
+  rows (21 with `-D SYNTHESIS`) come from three places: the data of an async FIFO
+  behind a select with a package constant (`async_fifo`, 8 rows), and two
+  synchronizers fed by `~x` (`logic_before_sync`). All of them are also found by
+  the base when these connections are written as assigns. Two rows change their
+  reason from `logic_before_sync` to `logic_in_chain`. The first `update` of a base
+  database gives the build's rows. Four builds and reports take 44.1 s -> 46.0 s
+  (median of 3; the runs of each spread over 3 s and 7 s).
+
+  **VHDL selects in port maps are copies (#574).** The SoC has no VHDL file, so
+  nothing changes.
+
   **`update` follows parameter overrides into instance arrays (#540).** Same base
   and exclusions as for #512. None of the 306 instances of the SoC is an array, so
   this costs an `update` one query; every row, the 3 572 references resolved again

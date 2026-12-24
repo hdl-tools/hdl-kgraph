@@ -1324,6 +1324,39 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Inverters in the assignment facts need no bump (#606)
+
+#606 gives the `assigns` facts of a PROCESS and the `expr_facts` of a CONNECTS
+two more ops beside `copy`, `gray` and `logic`: `invert` (`~x`, also inside a
+concatenation) and `not` (`!x`, which is an inverter only for one bit, and the
+parser does not know the width). Both were `logic` before. A PROCESS also gets
+`shifts`, the names a part of which it loads from another part (`s[1] <= s[0]`),
+only where there are any. Every reader but the CDC verdict takes the two ops as
+`logic`. No table, column or metadata key changes; `update` rebuilds a database
+another version of the tool wrote (#526), and until then the old facts read as
+logic, the strict side.
+
+### VHDL selects in port maps need no bump (#574)
+
+#574 gives the CONNECTS edge of a VHDL connection to a static part of a net
+(`d => q(1)`) the attr `expr_facts` of #520, from the linker, and the ref and the
+edge of a connection in a `for ... generate` the attr `genvars`, the loop
+parameters its text names. A database of an older version has neither; the first
+`update` by this version is a full rebuild (#526), so there is no key for it.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Expressions on ports need no bump, but one re-parse (#520)
+
+#520 gives the CONNECTS ref and edge of a SystemVerilog connection that is an
+expression the attr `expr_facts` (`op`, `data`, `index`, and `elements` and
+`select_drops` when there are any), what a continuous assign of it would
+record. The derived READS and DRIVES edges get one for a net the text does not
+show (an escaped name, a net a called function reads). Builds and updates write
+a new meta key, `port_expressions`. An `update`, with or without a file change,
+of a database without it parses the units again that hold a connection of more
+than one name; a VHDL one has no such facts, but its summary has to be computed
+again. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Ids of a header in like-named modules need no bump (#512)
 
 When modules of one name in several files include one header, pass 2 now appends

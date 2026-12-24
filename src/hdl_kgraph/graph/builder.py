@@ -723,6 +723,28 @@ def _select_shape(expr_text: str) -> tuple[str, str] | None:
     return head.group(1), rest
 
 
+_VHDL_SELECT_RE = re.compile(rf"({EXTENDED_ID}|[A-Za-z]\w*)\s*\(")
+#: One index: no range, no list, no attribute, nothing nested.
+_VHDL_ELEMENT_RE = re.compile(
+    r"\(((?:(?!\b(?:downto|to|range)\b)[^(),'])+)\)", re.IGNORECASE | re.DOTALL
+)
+
+
+def _vhdl_select(expr_text: str) -> tuple[str, str] | None:
+    """``(base, index text)`` when the VHDL *expr_text* is ``base(...)...``: one
+    name followed only by parentheses (#574), else ``None``. A call and a type
+    conversion look the same."""
+    head = _VHDL_SELECT_RE.match(expr_text)
+    if head is None:
+        return None
+    rest, depth = _LITERAL_RE.sub("0", expr_text[head.end() - 1 :]).rstrip(), 0
+    for ch in rest:
+        depth += (ch == "(") - (ch == ")")
+        if depth < 0 or (depth == 0 and ch != ")" and not ch.isspace()):
+            return None  # ``q(1) and y``, ``m(1).f``: not a plain select
+    return (head.group(1), rest) if depth == 0 else None
+
+
 def _lex_identifiers(expr_text: str, vhdl: bool = False) -> list[str]:
     """Identifier-shaped tokens of an actual expression, in order, deduped. A
     VHDL extended identifier is one token (#436)."""
@@ -3755,7 +3777,12 @@ class _Linker:
         if flows is None or not actual_text or actual_text == ".*":
             return
         vhdl = self._src_language(ref) is Language.VHDL
-        identifiers = _lex_identifiers(actual_text, vhdl)
+        lexed = _lex_identifiers(actual_text, vhdl)
+        # What the text does not name as such: an escaped name, a net that a
+        # function called in it reads (#520).
+        facts = ref.attrs.get("expr_facts") or {}
+        implied = {*facts.get("data", ()), *facts.get("index", ())}.difference(lexed)
+        identifiers = [*lexed, *sorted(implied)]
         if not identifiers:
             return  # a constant actual: no dataflow
         unit_id = self._enclosing_unit_id(ref.src_id)
@@ -3785,6 +3812,8 @@ class _Linker:
                 if name == static_base or target == array_sliced:
                     attrs["select"] = "static"
                 for kind in flows:
+                    if name in implied and kind is EdgeKind.DRIVES and name not in facts["data"]:
+                        continue
                     self._emit_edge(
                         ref.src_id, target, kind, min(base, cap, ref.confidence), dict(attrs)
                     )
@@ -3854,6 +3883,39 @@ class _Linker:
             if name not in genvars and signals.get(name, []):
                 return None  # a signal (or an undeclared name) in the index
         return base_name if signals.get(base_name) else None
+
+    def _vhdl_select_facts(self, ref: UnresolvedRef) -> dict[str, Any] | None:
+        """The ``expr_facts`` (#520) of a VHDL connection to a static part of a
+        net (#574): ``q(1)``, ``q(K)``, ``q(i)`` in a ``for ... generate``,
+        ``q(2 downto 1)``. It copies ``q``; the parser cannot tell, as ``f(x)``
+        looks the same.
+
+        *q* has to be declared in the unit, and no name of the index may be a net
+        or undeclared: ``None`` then, as for any other expression. One index
+        without a loop parameter is the ``elements`` entry of ``q`` (#548)."""
+        if ref.edge_kind is not EdgeKind.CONNECTS or self._src_language(ref) is not Language.VHDL:
+            return None
+        shape = _vhdl_select(str(ref.attrs.get("expr_text") or "").strip())
+        unit_id = self._enclosing_unit_id(ref.src_id)
+        if shape is None or unit_id is None:
+            return None
+        base, index = vhdl_name(shape[0]), shape[1]
+        declared = self._scope_index_for(unit_id)
+
+        def nets(name: str) -> list[Node]:
+            return [n for n in declared.get(name, []) if n.kind in _SIGNAL_KINDS]
+
+        if not nets(base) or any(n.attrs.get("unresolved") for n in nets(base)):
+            return None
+        genvars = set(ref.attrs.get("genvars") or ())
+        names = [vhdl_name(name) for name in _lex_identifiers(index, vhdl=True)]
+        if any(n not in genvars and (nets(n) or not declared.get(n)) for n in names):
+            return None
+        facts: dict[str, Any] = {"op": "copy", "data": [base], "index": []}
+        one = _VHDL_ELEMENT_RE.fullmatch(index)
+        if one is not None and genvars.isdisjoint(names):
+            facts["elements"] = {base: [one.group(1).strip().lower()]}
+        return facts
 
     def _emit_edge(
         self, src: str, dst: str, kind: EdgeKind, confidence: float, attrs: dict[str, Any]
@@ -3954,6 +4016,8 @@ class _Linker:
             # mismatch stays visible in the graph.
             self._emit(ref, target, min(confidence, CONFIDENCE_AMBIGUOUS), extra=extra)
         else:
+            if facts := self._vhdl_select_facts(ref):
+                extra = {**(extra or {}), "expr_facts": facts}
             self._emit(ref, dst, confidence, extra=extra)
             port = self.node_obj.get(dst)
             if (

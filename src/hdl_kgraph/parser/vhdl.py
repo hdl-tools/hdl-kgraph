@@ -856,6 +856,20 @@ class _Walker(_WalkerBase[_Scope]):
             parts.append(f"(({sel_text}) = ({self._text(ch).strip()}))")
         return " or ".join(parts) if parts else None
 
+    def _loop_vars(self, node: TSNode) -> set[str]:
+        """The parameters of the ``for ... generate`` loops around *node* (#574)."""
+        out: set[str] = set()
+        parent = node.parent
+        while parent is not None and parent.type not in _SCOPE_STOP:
+            if parent.type == _LOOP_GENERATE:
+                loop = self._child(parent, "for_loop")
+                spec = self._child(loop, "parameter_specification") if loop else None
+                name = self._child(spec, "identifier") if spec else None
+                if name is not None:
+                    out.add(self._norm(name).strip())
+            parent = parent.parent
+        return out
+
     def _loop_conds(self, node: TSNode) -> tuple[list[str] | None, list[str] | None]:
         """Loop variables and enclosing ``if``/``case``-generate condition
         expressions for a VHDL instantiation inside at least one ``for``-generate
@@ -962,6 +976,7 @@ class _Walker(_WalkerBase[_Scope]):
         name_key = "port_name" if kind is EdgeKind.CONNECTS else "param_name"
         value_key = "expr_text" if kind is EdgeKind.CONNECTS else "value_text"
         position = 0
+        genvars = self._loop_vars(node) if kind is EdgeKind.CONNECTS else set()
         for element in self._children(assoc_list, "association_element"):
             # Named ``formal => actual`` has a direct ``name`` child for the
             # formal; a positional actual's expression is the only child.
@@ -977,6 +992,9 @@ class _Walker(_WalkerBase[_Scope]):
                 position += 1
             if kind is EdgeKind.CONNECTS:
                 attrs["wildcard"] = False
+                used = genvars.intersection(map(vhdl_name, vhdl_identifiers(attrs["expr_text"])))
+                if used:
+                    attrs["genvars"] = sorted(used)
             self._ref(kind, inst.id, target, element, **attrs)
 
     # -- configurations ------------------------------------------------------------

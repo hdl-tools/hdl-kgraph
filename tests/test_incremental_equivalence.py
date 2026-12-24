@@ -1321,16 +1321,17 @@ def _edit_param_to_signal(p: Path) -> None:
 @pytest.mark.parametrize(
     ("edit", "any_c"),
     [
-        (_edit_select_dynamic, False),
-        (_edit_select_constant, True),
-        (_edit_rename_sync_port, False),
-        (_edit_param_to_signal, True),
-        (_edit_unrelated, True),
+        # Followed as an expression (#520): the index is read too.
+        (_edit_select_dynamic, {"clk_a", "clk_i"}),
+        (_edit_select_constant, {"clk_i"}),
+        (_edit_rename_sync_port, set()),
+        (_edit_param_to_signal, {"clk_i"}),
+        (_edit_unrelated, {"clk_i"}),
     ],
     ids=["dynamic", "constant", "rename-port", "param-to-signal", "unrelated"],
 )
 def test_incremental_matches_full_bit_select_links(
-    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], any_c: bool
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], any_c: set[str]
 ) -> None:
     _split_bitsel(fixtures_dir, tmp_path)
     run_build(tmp_path)
@@ -1340,8 +1341,9 @@ def test_incremental_matches_full_bit_select_links(
     run_build(tmp_path)
     assert incremental == _clock_summary(tmp_path)
     entries = json.loads(incremental or "{}")["cdc_suspects"]
-    # x_any (logic of x read in clk_c) crosses only while x[s] is linked.
-    assert any(e["signal_name"] == "x_any" for e in entries) is any_c
+    # x_any (logic of x read in clk_c) crosses only while the port drives x:
+    # from clk_b, which the summary names by the port `clk_i` of bs_sync.
+    assert {e["driver_domain"] for e in entries if e["signal_name"] == "x_any"} == any_c
 
 
 # -- #223: SDC create_clock evidence resolved per instance path -----------------
@@ -12631,6 +12633,237 @@ def test_update_with_a_macro_named_fallback(tmp_path: Path) -> None:
     (tmp_path / "b.sv").write_text("module b;\nendmodule\n")
     assert _update_report(tmp_path).reparsed == {"b.sv": "added"}
     updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+# -- #520: port connections that are expressions ----------------------------
+
+_PORT_SV = "cap u (.cb(cb), .d(a_q), .q(q));"
+_PORT_VHDL = "u : entity work.cap port map (cb => cb, d => a_q, q => q);"
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new", "before", "after"),
+    [
+        ("top.sv", _PORT_SV, "cap u (.cb(cb), .d(~a_q), .q(q));", (1, 0), (1, 0)),
+        ("top.sv", _PORT_SV, "sync u (cb, {v[1]}, q);", (1, 0), (1, 0)),
+        ("top.sv", _PORT_SV, "sync u (cb, en & d, q);", (1, 0), (0, 0)),
+        ("top.sv", _PORT_SV, "rcap u (cb, !r_q, 1'b1, q);", (1, 0), (1, 1)),
+        (
+            "top.sv",
+            _PORT_SV,
+            "src u (ca, d, {x, y}); always_ff @(posedge cb) q <= x;",
+            (1, 0),
+            (1, 0),
+        ),
+        ("top.vhd", _PORT_VHDL, _PORT_VHDL.replace("a_q", "not a_q"), (1, 0), (1, 0)),
+        ("top.vhd", _PORT_VHDL, _PORT_VHDL.replace("a_q", "s.a"), (1, 0), (1, 0)),
+        ("top.vhd", _PORT_VHDL, _PORT_VHDL.replace("a_q", "not en"), (1, 0), (0, 0)),
+    ],
+    ids=["inverted", "bit", "no_register", "reset", "output", "vhdl", "vhdl_record", "vhdl_none"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_port_expressions(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    name: str,
+    old: str,
+    new: str,
+    before: tuple[int, int],
+    after: tuple[int, int],
+    back: bool,
+) -> None:
+    """#520: update == build when a connection becomes an expression, or a name
+    again, whose module is in a file the edit does not touch."""
+
+    def counts() -> tuple[int, int]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return payload["cdc_suspect_count"], payload.get("rdc_count", 0)
+
+    for source in {"cells.sv", name}:
+        shutil.copy(fixtures_dir / "port_expression" / source, tmp_path)
+    if back:
+        _replace(tmp_path, name, old, new)
+        old, new, before, after = new, old, after, before
+    run_build(tmp_path)
+    assert counts() == before
+    _replace(tmp_path, name, old, new)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert counts() == after
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_package_constant_select(
+    tmp_path: Path, fixtures_dir: Path, back: bool
+) -> None:
+    """#520: `v[sel_pkg::BIT]` is wiring, for an update as for a build."""
+
+    def verdicts() -> list[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return [(e["synchronizer"] or {"kind": e["why"]})["kind"] for e in payload["cdc_suspects"]]
+
+    for source in ("cells.sv", "top.sv"):
+        shutil.copy(fixtures_dir / "port_expression" / source, tmp_path)
+    edits = [_PORT_SV, "sync u (cb, v[sel_pkg::BIT], q);"]
+    expected = [["no_synchronizer"], ["multi_bit_n_flop"]]
+    if back:
+        _replace(tmp_path, "top.sv", *edits)
+        edits.reverse()
+        expected.reverse()
+    run_build(tmp_path)
+    assert verdicts() == expected[0]
+    _replace(tmp_path, "top.sv", *edits)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert verdicts() == expected[1]
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_incremental_matches_full_port_expression_cells(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#520: a port becomes an output, or goes away, in the file of the module;
+    the expression on it is in one the edit does not touch."""
+    for source in ("cells.sv", "forms.sv"):
+        shutil.copy(fixtures_dir / "port_expression" / source, tmp_path)
+    run_build(tmp_path)
+    for old, new in (
+        ("input logic ca, d, output logic [1:0] q);", "input logic ca, d, inout logic [1:0] q);"),
+        ("input logic cb, input logic [1:0] d,", "input logic cb, input logic [1:0] e, d,"),
+        ("module sync (input logic cb, d,", "module sync (input logic cb, output logic d,"),
+        ("module rcap (", "module rcap_old ("),
+    ):
+        _replace(tmp_path, "cells.sv", old, new)
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), new
+
+
+# -- #574: selects in VHDL port maps ---------------------------------------
+
+_SELECT_MAP = "u : entity work.sync port map (c => cb, d => q(1), q => r);"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "before", "after"),
+    [
+        (_SELECT_MAP, _SELECT_MAP.replace("q(1)", "w"), "n_flop", None),
+        (_SELECT_MAP, _SELECT_MAP.replace("q(1)", "q(idx)"), "n_flop", "unknown"),
+        (_SELECT_MAP, _SELECT_MAP.replace("q(1)", "f(1)"), "n_flop", None),
+        (
+            _SELECT_MAP,
+            f"g : for i in 0 to 3 generate {_SELECT_MAP.replace('q(1)', 'q(i)')} end generate;",
+            "n_flop",
+            "multi_bit_n_flop",
+        ),
+        # Only the declaration changes: the name is another thing.
+        ("signal q, o, v, rst :", "signal o, v, rst :", "n_flop", "unknown"),
+        ("idx : in integer;", "\\idx\\ : in integer;", "n_flop", "n_flop"),
+    ],
+    ids=["name", "run_time", "function", "loop", "undeclared", "index"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_vhdl_port_selects(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    old: str,
+    new: str,
+    before: str | None,
+    after: str | None,
+    back: bool,
+) -> None:
+    """#574: update == build when a VHDL select on a port comes or goes."""
+
+    def verdict() -> str | None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        kinds = {
+            (e["synchronizer"] or {"kind": e.get("why")})["kind"]
+            for e in payload["cdc_suspects"]
+            if e["signal_name"] == "d"
+        }
+        assert len(kinds) <= 1
+        return next(iter(kinds), None)
+
+    shutil.copy(fixtures_dir / "port_expression" / "selects.vhd", tmp_path)
+    if back:
+        _replace(tmp_path, "selects.vhd", old, new)
+        old, new, before, after = new, old, after, before
+    run_build(tmp_path)
+    assert verdict() == before
+    _replace(tmp_path, "selects.vhd", old, new)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert verdict() == after
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+# -- #606: an inverter in front of a synchronizer -----------------------------
+
+_INV_SV = "sync u (.c(cb), .d(~a_q), .q(q));"
+_INV_ASSIGN = "assign n = ~a_q; sync u (.c(cb), .d(n), .q(q));"
+_INV_STAGE = "logic m; always_ff @(posedge cb) begin m <= ~a_q; q <= ~m; end"
+_INV_CELL = "INVX1 g (a_q, n); sync u (.c(cb), .d(n), .q(q));"
+
+
+@pytest.mark.parametrize(
+    ("body", "old", "new", "verdict"),
+    [
+        (_INV_SV, "~a_q", "~a_q & b_q", "logic_before_sync"),
+        (_INV_ASSIGN, "n = ~a_q", "n = ~a_q & b_q", "logic_before_sync"),
+        (_INV_STAGE, "m <= ~a_q", "m <= ~a_q & b_q", "logic_in_chain"),
+        (_INV_STAGE, "q <= ~m", "q <= ~m & e", "logic_in_chain"),
+        (_INV_CELL, "assign Y = ~A;", 'assign Y = ~A & $test$plusargs("x");', "logic_before_sync"),
+        (_INV_SV, "~a_q", "a_q", "n_flop"),
+        (_INV_SV, "~a_q", "!v[1]", "n_flop"),
+        ("sync u (.c(cb), .d(!v), .q(q));", "[3:0] v, g_q", "v; logic [3:0] g_q", None),
+        (None, "not a", "not a and b", "logic_in_chain"),
+    ],
+    ids=["port", "assign", "first", "second", "cell", "copy", "bit", "width", "vhdl"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_inverter(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    body: str | None,
+    old: str,
+    new: str,
+    verdict: str | None,
+    back: bool,
+) -> None:
+    """#606: update == build when logic joins an inverter, or leaves it."""
+
+    def verdicts() -> set[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return {
+            (e["synchronizer"] or {"kind": e.get("why")})["kind"] for e in payload["cdc_suspects"]
+        }
+
+    name = "top.vhd" if body is None else "top.sv"
+    shutil.copy(fixtures_dir / "cdc_inverter" / name, tmp_path)
+    if body is not None:
+        # The cells in a file of their own, so that an edit leaves one alone.
+        cells, top = (tmp_path / name).read_text().split("module top (")
+        (tmp_path / "cells.sv").write_text(cells)
+        (tmp_path / name).write_text("module top (" + top.replace(_INV_SV, body))
+        if old in cells:
+            name = "cells.sv"
+    # `!v` of a bus is logic; of one bit it is an inverter.
+    expected = [{"n_flop"}, {verdict}] if verdict else [{"logic_before_sync"}, {"n_flop"}]
+    if back:
+        _replace(tmp_path, name, old, new)
+        old, new = new, old
+        expected.reverse()
+    run_build(tmp_path)
+    assert verdicts() == expected[0]
+    _replace(tmp_path, name, old, new)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert verdicts() == expected[1]
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
 
