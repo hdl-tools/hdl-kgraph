@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef
@@ -163,6 +163,7 @@ class _Actual:
     index: tuple[str, ...] = ()
     elements: Mapping[str, list[str]] | None = None
     drops: tuple[list[Any], ...] = ()
+    parts: Mapping[str, list[str]] = field(default_factory=dict)
     bare: bool = False  # a plain name
 
 
@@ -178,6 +179,7 @@ def _actual(port: int, ref: UnresolvedRef) -> _Actual:
             tuple(facts["index"]),
             facts.get("elements"),
             tuple(facts.get("select_drops") or ()),
+            (facts.get("parts") or {}).get("r") or {},
         )
     if _NAME_RE.fullmatch(text):
         return _Actual(port, ref, names=(text,), bare=True)
@@ -324,6 +326,7 @@ class _Maker:
         conds = [*clocks, *(a for a, _edge_ in resets)] if does.kind == LATCH else []
         attrs["cond_reads"] = sorted({n for a in conds for n in a.names})
         self._selects()
+        self._parts()
         if does.kind == COMBINATIONAL and moves:
             self._whole_nets(does.op)
 
@@ -341,6 +344,21 @@ class _Maker:
         self.process.attrs["net_aliases"] = [[net, source] for net in nets]
         if self._cond_generate:
             self.process.attrs["cond_generate"] = True
+
+    def _parts(self) -> None:
+        """The ``parts`` of the nets that all connections name in parts (#632)."""
+        clocks = self.clocks if self.behaviour.kind == FLOP else []
+        read = [(a, n) for a in [*self.ins, *self.outs] for n in a.index]
+        read += [(a, n) for a in self.ins for n in a.names if a not in clocks or n != _first(a)]
+        parts: dict[str, Any] = {}
+        for key, named in (("r", read), ("w", [(a, n) for a in self.outs for n in a.names])):
+            found: dict[str, set[str]] = {}
+            for a, name in named:
+                found.setdefault(name, set()).update(a.parts.get(name, [""]))
+            if held := {n: sorted(found[n]) for n in sorted(found) if "" not in found[n]}:
+                parts[key] = held
+        if parts:
+            self.process.attrs["parts"] = parts
 
     def _selects(self) -> None:
         """``elements`` and ``select_drops`` of all inputs together: what holds of

@@ -112,7 +112,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -442,6 +442,15 @@ _LOOP_HEAD_RE = re.compile(
     r"\s*(?:(?P=v)\s*(?P<p1>\+\+|--)|(?P<p2>\+\+|--)\s*(?P=v)"
     r"|(?P=v)\s*(?P<p3>[+-])=\s*1|(?P=v)\s*=\s*(?P=v)\s*(?P<p4>[+-])\s*1)\s*\)\s*$"
 )
+
+
+#: Net name -> the selects it is named with, ``""`` for all of the net (#632).
+_Parts = dict[str, set[str]]
+
+
+def _known_parts(parts: _Parts) -> dict[str, list[str]]:
+    """The nets of *parts* that are never named whole, with their selects."""
+    return {name: sorted(texts) for name, texts in sorted(parts.items()) if "" not in texts}
 
 
 def _loop_range(head: str) -> list[int] | None:
@@ -1488,11 +1497,13 @@ class _Walker(_WalkerBase[_Scope]):
             return
         data_type = self._child(node, "data_type")
         kind = NodeKind.TYPEDEF
+        fields = None
         if data_type is not None:
             if self._child(data_type, "enum") is not None:
                 kind = NodeKind.ENUM
-            elif self._child(data_type, "struct_union") is not None:
+            elif (keyword := self._child(data_type, "struct_union")) is not None:
                 kind = NodeKind.STRUCT
+                fields = "struct" if self._text(keyword).strip() == "struct" else None
         # What it names, for the width of one element of a variable (#548).
         typed = data_type if kind is NodeKind.TYPEDEF else None
         dims = "".join(self._text(d) for d in self._children(node, *_UNPACKED_DIMS))
@@ -1502,6 +1513,8 @@ class _Walker(_WalkerBase[_Scope]):
             node,
             type_text=self._text(typed) if typed is not None else None,
             unpacked_dims=(dims or None) if typed is not None else None,
+            # Its members are apart, unlike those of a union (#632).
+            fields=fields,
         )
         if kind is NodeKind.ENUM and data_type is not None:
             self.scopes.append(_Scope(node_id=type_node.id, path=type_node.qualified_name))
@@ -2770,7 +2783,7 @@ class _Walker(_WalkerBase[_Scope]):
         """The ``expr_facts`` of a port connection whose actual is an expression
         (#520), what a continuous assign of it to the port would record:
         ``op`` (as in ``attrs["assigns"]``), the ``data`` and ``index``
-        names, and its ``elements`` and ``select_drops`` when it has any.
+        names, and its ``elements``, ``select_drops`` and ``parts`` when it has any.
         Empty for a plain name, an open port and an expression without names."""
         expr = node if node.type == "expression" else self._child(node, "expression")
         if node.type == "output_terminal":
@@ -2792,6 +2805,13 @@ class _Walker(_WalkerBase[_Scope]):
         self._pick_points(expr, picks)
         if drops := self._select_drops(picks, idents, set(), called | genvars):
             facts["select_drops"] = drops
+        parts: _Parts = {}
+        for ident in idents:
+            self._add_part(parts, self._hier_root(ident), ident, genvars)
+        for name in called:
+            self._add_part(parts, name, None)
+        if held := _known_parts(parts):
+            facts["parts"] = {"r": held}
         return facts
 
     def _as_expression(self, node: TSNode) -> TSNode | None:
@@ -3141,6 +3161,9 @@ class _Walker(_WalkerBase[_Scope]):
             emitted.add((kind, name))
             self._dataflow_ref(kind, proc.id, name, site, role=role)
 
+        variable = self._not_constant(proc, body, locals_)
+        written: _Parts = {}
+        read: _Parts = {}
         for node in drive_nodes:
             name = (
                 self._hier_root(node)
@@ -3148,11 +3171,17 @@ class _Walker(_WalkerBase[_Scope]):
                 else (self._text(node))
             )
             emit(EdgeKind.DRIVES, name, node, "lhs")
+            self._add_part(written, name, node, variable)
         for node in idents:
             if node.id in drive_ids:
                 continue
             emit(EdgeKind.READS, self._hier_root(node), node, "rhs")
+            self._add_part(read, self._hier_root(node), node, variable)
         for call, _driven, _data, _index, c_reads, c_writes in calls:
+            for name in c_writes:
+                self._add_part(written, name, None)
+            for name in c_reads:
+                self._add_part(read, name, None)
             for name in sorted(c_writes):
                 emit(EdgeKind.DRIVES, name, call, "call", callee=True)
             for name in sorted(c_reads):
@@ -3231,6 +3260,19 @@ class _Walker(_WalkerBase[_Scope]):
             if call.id not in call_ids and not self._inside(call, assignments):
                 cond |= self._sub_effects(sub)[0]
         proc.attrs["cond_reads"] = sorted(cond - {""})
+        parts: dict[str, Any] = {"r": _known_parts(read), "w": _known_parts(written)}
+        if not clocked and any(parts.values()) and len(facts) > 1:
+            entries = [e for a in assignments for e in self._part_entries(a, locals_, variable)]
+            for _call, driven, data, index, c_reads, c_writes in calls:
+                names = {
+                    self._hier_root(n) if n.type == "hierarchical_identifier" else self._text(n)
+                    for n in driven
+                } | c_writes
+                sources = {n: [""] for n in sorted((data | index) - locals_ | c_reads)}
+                entries += [[name, [""], sources] for name in sorted(names - locals_ - {""})]
+            parts["a"] = entries
+        if any(parts.values()):
+            proc.attrs.setdefault("parts", {}).update({k: p for k, p in parts.items() if p})
         picks: dict[tuple[str, str], list[TSNode]] = {}
         self._pick_points(body, picks)
         keep = set(locals_)
@@ -3240,6 +3282,101 @@ class _Walker(_WalkerBase[_Scope]):
         called = {name for c in calls for name in c[4]}
         self._record_elements(proc, body, reads - called, locals_)
         return reads
+
+    # -- the parts of nets a process names (#632) ---------------------------
+
+    def _not_constant(self, proc: Node, body: TSNode, locals_: set[str]) -> set[str]:
+        """The names that may be no constant of the unit in an index in *body*: its
+        locals, own parameters, loop variables, and the genvars around it, unless the
+        ``loops`` of *proc* say what they are."""
+        shadows: list[TSNode] = []
+        self._find_all(
+            body, frozenset({"param_assignment", "loop_variables", "loop_variables1"}), shadows
+        )
+        known = (proc.attrs.get("loops") or {}).get("vars") or ()
+        return {
+            *locals_,
+            *self._loop_genvars(body).difference(known),
+            *(word for node in shadows for word in _WORD_RE.findall(self._text(node))),
+        }
+
+    def _part_of(self, node: TSNode) -> str:
+        """The select behind the net reference *node* (``[0]``, ``[3:0]``, ``.a``);
+        ``""`` for the whole net and for what is not understood."""
+        at = node
+        if at.type in _IDENTIFIER_TYPES:
+            if at.parent is not None and at.parent.type == "hierarchical_identifier":
+                at = at.parent
+        elif at.type != "hierarchical_identifier":
+            return ""
+        whole = at.parent
+        if whole is None or whole.type not in ("primary", "variable_lvalue", "net_lvalue"):
+            return ""
+        if whole.children[0].id != at.id or whole.has_error:
+            return ""
+        name = self._hier_root(at) if at.type == "hierarchical_identifier" else self._text(at)
+        text = "".join(without_comments(self._text(whole)).split())
+        return text[len(name) :] if text.startswith(name) else ""
+
+    def _add_part(
+        self, parts: _Parts, name: str, node: TSNode | None, variable: Container[str] = ()
+    ) -> None:
+        """Note in *parts* the part of the net *name* that *node* names, all of it for
+        no node and where one of *variable* is in the select."""
+        part = "" if node is None else self._part_of(node)
+        if any(word in variable for word in _WORD_RE.findall(part)):
+            part = ""
+        parts.setdefault(name, set()).add(part)
+
+    def _part_entries(
+        self, assignment: TSNode, locals_: set[str], variable: Container[str]
+    ) -> list[list[Any]]:
+        """``[name, [selects], {name: [selects]}]`` of each net that *assignment*
+        writes: the parts it writes, and those of the nets it reads."""
+        roots: list[TSNode] = []
+        lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+        if lvalue is not None:
+            self._lvalue_roots(lvalue, roots)
+        to: _Parts = {}
+        for node in roots:
+            name = (
+                self._hier_root(node)
+                if node.type == "hierarchical_identifier"
+                else self._text(node)
+            )
+            self._add_part(to, name, node, variable)
+        inner: list[TSNode] = []
+        self._collect_signal_idents(assignment, inner)
+        sources: _Parts = {}
+        for node in inner:
+            if node.id not in {n.id for n in roots}:
+                self._add_part(sources, self._hier_root(node), node, variable)
+        return [
+            [
+                name,
+                sorted(to.get(name, {""})),
+                {n: sorted(sources.get(n, {""})) for n in sorted({*data, *index})},
+            ]
+            for name, _op, data, index in self._assign_facts(assignment, locals_)
+        ]
+
+    def _edge_parts(self, proc: Node, site: TSNode, entries: Iterable[dict[str, object]]) -> None:
+        """Record in ``attrs["parts"]["e"]`` the parts of nets of the edge terms
+        *entries*, for the nets whose parts read (``r``) are all known."""
+        parts = proc.attrs.get("parts") or {}
+        known = (proc.attrs.get("loops") or {}).get("vars") or ()
+        variable = self._loop_genvars(site).difference(known)
+        found: _Parts = {}
+        for entry in entries:
+            name = str(entry["name"])
+            if entry["edge"] and name in parts.get("r", {}):
+                text = "".join(without_comments(str(entry["term"])).split())
+                part = text[len(name) :] if text.startswith(name) else ""
+                if not variable.isdisjoint(_WORD_RE.findall(part)):
+                    part = ""
+                found.setdefault(name, set()).add(part)
+        if found:
+            parts["e"] = {name: sorted(texts) for name, texts in sorted(found.items())}
 
     def _record_elements(
         self, proc: Node, region: TSNode, reads: set[str], locals_: set[str]
@@ -3750,6 +3887,13 @@ class _Walker(_WalkerBase[_Scope]):
         self._pick_points(expr, picks)
         self._record_select_drops(proc, picks, idents, set(), self._call_reads(expr))
         self._record_elements(proc, expr, seen - self._call_reads(expr), set())
+        parts: _Parts = {}
+        for ident in idents:
+            self._add_part(parts, self._hier_root(ident), ident, self._loop_genvars(decl))
+        for root in self._call_reads(expr):
+            self._add_part(parts, root, None)
+        if held := _known_parts(parts):
+            proc.attrs["parts"] = {"r": held}
         pair = self._alias_pair(name, expr)
         self._alias_facts(proc, decl, [pair] if pair is not None else [])
         if pair is None and (gate := self._gate_fact(name, expr)) is not None:
@@ -3965,6 +4109,22 @@ class _Walker(_WalkerBase[_Scope]):
         self._record_select_drops(proc, picks, in_idents, set(), keep)
         gate_reads = {name for kind, name in emitted if kind is EdgeKind.READS}
         self._record_elements(proc, inst, gate_reads, set())
+        parts: dict[str, _Parts] = {"r": {}, "w": {}}
+        for ident in in_idents:
+            self._add_part(parts["r"], self._hier_root(ident), ident, genvars)
+        for name in out_index:
+            self._add_part(parts["r"], name, None)
+        for lvalue in [*outs, *sides]:
+            targets: list[TSNode] = []
+            self._lvalue_roots(lvalue, targets)
+            for at in targets:
+                name = (
+                    self._hier_root(at) if at.type == "hierarchical_identifier" else self._text(at)
+                )
+                for key in ("w", "r") if lvalue in sides else ("w",):
+                    self._add_part(parts[key], name, at, genvars)
+        if known := {key: held for key, found in parts.items() if (held := _known_parts(found))}:
+            proc.attrs["parts"] = known
         # Bare-name forms are the #198 / #216 facts of the equivalent assign.
         bare_outs = [self._bare_lvalue(lv) for lv in outs]
         bare_ins = [self._bare_name(expr) for expr in inputs]
@@ -4526,6 +4686,7 @@ class _Walker(_WalkerBase[_Scope]):
             )
         edged = any(entry["edge"] for entry in entries or ())
         reads = self._statement_dataflow(proc, node, clocked=edged)
+        self._edge_parts(proc, node, entries or ())
         # Conditions on an async/sync reset are not data the block depends on,
         # those on another part of its net are (#622).
         other_parts = self._other_parts(node, entries or [], async_resets)

@@ -14290,3 +14290,46 @@ def test_the_source_of_a_clock_bit_edited(tmp_path: Path, monkeypatch: pytest.Mo
     SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
     assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
     assert _listed_pairs(tmp_path) == ["cb -> ca"]
+
+
+def test_the_writer_of_a_bit_edited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#632: which clock writes ``v[1]`` in one file, and which bit another reads,
+    decide the rows. A database from before has no parts and is built again."""
+    make = (
+        "module make(input logic ca, input logic cb, input logic d, output logic [1:0] o);\n"
+        "  always_ff @(posedge ca) o[0] <= d;\n"
+        "  always_ff @(posedge cb) o[1] <= d;\n"
+        "endmodule\n"
+    )
+    top = (
+        "module top(input logic ca, input logic cb, input logic d, output logic y, z);\n"
+        "  logic [1:0] v;\n"
+        "  make u_make(.ca(ca), .cb(cb), .d(d), .o(v));\n"
+        "  always_ff @(posedge ca) y <= v[0];\n"
+        "  always_ff @(posedge cb) z <= v[1];\n"
+        "endmodule\n"
+    )
+    maker, reader = tmp_path / "make.sv", tmp_path / "top.sv"
+    maker.write_text(make)
+    reader.write_text(top)
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    for file, text, listed in (
+        (maker, make.replace("o[1]", "o[2]").replace("o[0]", "o[1]"), ["ca -> cb", "cb -> ca"]),
+        (maker, make.replace("cb) o[1]", "ca) o[1]"), ["ca -> cb"]),
+        (maker, make, []),
+        (reader, top.replace("z <= v[1]", "z <= v[0]"), ["ca -> cb"]),
+        (reader, top.replace("z <= v[1]", "z <= v[d]"), ["ca -> cb"]),
+        (reader, top.replace("  logic [1:0] v", "  localparam K = 1;\n  logic [K:0] v"), []),
+        (reader, top, []),
+    ):
+        file.write_text(text)
+        _assert_incremental_matches_full(tmp_path, text)
+        assert _listed_pairs(tmp_path) == listed
+    with monkeypatch.context() as old:
+        old.setattr(systemverilog, "_known_parts", lambda _parts: {})
+        run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == ["ca -> cb", "cb -> ca"]
+    SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
+    assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
+    assert _listed_pairs(tmp_path) == []

@@ -94,7 +94,8 @@ from functools import cache
 from typing import Any
 
 from hdl_kgraph.graph import clocks, synchronizers
-from hdl_kgraph.graph.bits import ClockBits
+from hdl_kgraph.graph.bit_reach import BitReach
+from hdl_kgraph.graph.bits import BitFacts, ClockBits
 from hdl_kgraph.graph.branch_compiles import Compile, NetFlow, same_sources
 from hdl_kgraph.graph.port_expressions import PortExpression
 
@@ -328,6 +329,7 @@ def rdc_crossings(
     tops_of: Callable[[str], frozenset[str]] | None = None,
     static_nets: Iterable[str] | Mapping[str, str] = (),
     sync_resets: Iterable[tuple[str, str, float]] = (),
+    bits: BitReach | None = None,
 ) -> list[RdcCrossing]:
     """Every reset-domain crossing (see the module docstring), one per
     (reset, launching register, reset domain), sorted by ids.
@@ -350,7 +352,8 @@ def rdc_crossings(
     A process clocked by several domains (:attr:`clocks.CdcIndex.ambiguous`,
     #212) counts in each of them; a launcher and a flop clocked by exactly
     the same domains are not paired, and a crossing involving either is
-    marked ``ambiguous`` (#238)."""
+    marked ``ambiguous`` (#238). With *bits* a launcher and a flop are paired only if
+    it may write a bit of the reset that the flop reads (#632)."""
     base = clocks.base_id
 
     def roots(proc: str) -> tuple[str, ...]:
@@ -454,6 +457,10 @@ def rdc_crossings(
         odd = len(roots(reg)) > 1 or any(len(roots(p)) > 1 for p in hit)
         return RdcCrossing(reset, src, dst, hit, reg, depth, via or None, why, odd)
 
+    def reaches(reg: str, proc: str, reset: str) -> bool:
+        held = None if bits is None else bits.reached(proc, reset)
+        return held is None or any(reg in registers for registers in held.values())
+
     out: list[RdcCrossing] = []
     for reset, launch in sorted(candidates.items()):
         by_domain = launchers_by_domain(reset)
@@ -465,11 +472,18 @@ def rdc_crossings(
                     # (#193): pair a launcher only with flops of its own top.
                     # A launcher and a flop on the same clocks never cross.
                     hit = tuple(
-                        p for p in raw if together(reg, p) and set(roots(p)) != set(roots(reg))
+                        p
+                        for p in raw
+                        if together(reg, p)
+                        and set(roots(p)) != set(roots(reg))
+                        and reaches(reg, p, reset)
                     )
                     if not hit:
                         continue
-                    if any(is_sync(r) and together(reg, r) for r in by_domain.get(domain, ())):
+                    if any(
+                        is_sync(r) and together(reg, r) and any(reaches(r, p, reset) for p in hit)
+                        for r in by_domain.get(domain, ())
+                    ):
                         why = "logic_after_sync"
                     elif is_sync(reg):
                         why = "sync_in_other_domain"
@@ -498,6 +512,7 @@ def rdc_crossings(
                         if together(reg, p)
                         and set(roots(p)) != set(roots(reg))
                         and not (p in index.proc_domain and src_domain in listed)
+                        and reaches(reg, p, reset)
                     )
                     if hit:
                         out.append(crossing(reset, src_domain, domain, hit, reg, SYNC_RESET_REASON))
@@ -863,6 +878,7 @@ def graph_rdc_keys(
         lambda: [*process_edges(EdgeKind.READS), *process_edges(EdgeKind.RESETS)],
         clocks.graph_clock_bits(g, taken),
     )
+    view.has = taken.has
     index = rdc_index(
         view,
         process_edges(EdgeKind.CLOCKED_BY),
@@ -909,6 +925,7 @@ def graph_rdc_keys(
         found_in=found,
         others=others,
         flow=flow,
+        design=clocks.GraphBitFacts(g),
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -935,6 +952,7 @@ def finish_rdc(
     found_in: list[tuple[clocks.AliasView, list[RdcCrossing]]] | None = None,
     others: Sequence[Found] = (),
     flow: NetFlow | None = None,
+    design: BitFacts | None = None,
 ) -> dict[str, Any]:
     """The RDC payload keys from the analysed facts; shared by both builders.
     *undecided* collects the false paths the graph cannot match to a
@@ -951,14 +969,18 @@ def finish_rdc(
     matched in *view*'s own roots, an SDC object's by *sdc_objects*, #413) is dropped and counted in
     ``rdc_same_clock_suppressed_count`` (by real ids, as
     :func:`static_hidden`), present only when non-zero; the caller moves
-    that key among the other ``same_clock`` keys."""
+    that key among the other ``same_clock`` keys. *design* tells the bits of a reset
+    vector apart (:class:`~hdl_kgraph.graph.bit_reach.BitReach`, #632)."""
+    bits = None if design is None else BitReach(design, index, view, facts)
     async_resets = [(p, n, c) for p, n, c, flag in resets if flag]
     sync_resets = [(p, n, c) for p, n, c, flag in resets if not flag]
     if not isinstance(static_nets, Mapping):
         static_nets = list(static_nets)
 
     def run(ties: Iterable[str] | Mapping[str, str]) -> list[RdcCrossing]:
-        return rdc_crossings(index, async_resets, view, facts, prefetch, tops_of, ties, sync_resets)
+        return rdc_crossings(
+            index, async_resets, view, facts, prefetch, tops_of, ties, sync_resets, bits
+        )
 
     found, suppressed = declared_safe(run(static_nets), safe, async_groups, index, undecided)
     hidden = 0

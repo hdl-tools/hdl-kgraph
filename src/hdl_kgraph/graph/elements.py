@@ -49,7 +49,7 @@ from itertools import product
 from types import MappingProxyType
 from typing import Any, Protocol
 
-from hdl_kgraph.graph.const_expr import eval_const_int, split_array_dims
+from hdl_kgraph.graph.const_expr import eval_const_int, may_wrap, split_array_dims
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import Language, NodeKind
 
@@ -295,6 +295,9 @@ class Declarations:
         self._uncertain: tuple[bool, bool] | None = None
         self._named: dict[str, list[Decl]] = {}
         self._values: dict[tuple[str, str], frozenset[int] | None] = {}
+        #: The parameters of :attr:`_values` that may have a value narrower than 32
+        #: bits, from a literal with a size.
+        self._sized: set[tuple[str, str]] = set()
 
     def lookup(self, name: str) -> list[Decl]:
         if name not in self._named:
@@ -379,6 +382,10 @@ class Declarations:
             return decl
         return decl if self._in_package(decl) else None
 
+    def is_package(self, scope: str) -> bool:
+        """Whether a package of the design has the name *scope*."""
+        return any(d.kind is NodeKind.PACKAGE for d in self.lookup(scope))
+
     def _in_package(self, decl: Decl) -> bool:
         """Whether *decl* is of a package, and no package is missing that may
         hold another declaration of the name."""
@@ -411,6 +418,8 @@ class Declarations:
             total *= len(held)
         if total > _MAX_CHOICES:
             return None
+        if may_wrap(text, any((scope, name) in self._sized for name in names)):
+            return None
         found = {
             eval_const_int(text, dict(zip(names, each, strict=True))) for each in product(*choices)
         }
@@ -426,6 +435,7 @@ class Declarations:
         return self._values[key]
 
     def _parameter_value(self, scope: str, name: str, depth: int) -> frozenset[int] | None:
+        key = (scope, name)
         here = self._in_scope(name, scope)
         if not here:
             # A package's, when only one of the design has the name.
@@ -433,13 +443,12 @@ class Declarations:
             packaged = [d for d in decls if d.kind is NodeKind.PARAMETER and self._in_package(d)]
             if len(packaged) != 1 or any(not d.scope for d in self.lookup(name)):
                 return None
-            decl = packaged[0]
-            return self._default(decl, depth)
+            return self._default(packaged[0], depth, key)
         if len(here) != 1 or here[0].kind is not NodeKind.PARAMETER:
             return None
         decl = here[0]
         if decl.attrs.get("is_localparam") or self._in_package(decl):
-            return self._default(decl, depth)
+            return self._default(decl, depth, key)
         if self._doubts()[0]:
             return None
         values: set[int] = set()
@@ -450,15 +459,24 @@ class Declarations:
             given = [str(e[1]) for e in entries if e[0] == name]
             if len(given) > 1 or (given and _NAME_RE.search(given[0])):
                 return None
-            held = self.values("", given[0]) if given else self._default(decl, depth)
+            if given and "'" in given[0]:
+                self._sized.add(key)
+            held = self.values("", given[0]) if given else self._default(decl, depth, key)
             if held is None:
                 return None
             values |= held
-        return frozenset(values) if instances else self._default(decl, depth)
+        return frozenset(values) if instances else self._default(decl, depth, key)
 
-    def _default(self, decl: Decl, depth: int) -> frozenset[int] | None:
+    def _default(self, decl: Decl, depth: int, key: tuple[str, str]) -> frozenset[int] | None:
+        """The values of the default of *decl*, the parameter *key* reads."""
         default = decl.attrs.get("default")
-        return None if default is None else self.values(decl.scope, str(default), depth + 1)
+        if default is None:
+            return None
+        found = self.values(decl.scope, str(default), depth + 1)
+        names = _NAME_RE.findall(str(default))
+        if "'" in str(default) or any((decl.scope, name) in self._sized for name in names):
+            self._sized.add(key)
+        return found
 
 
 class ElementReads(Declarations):

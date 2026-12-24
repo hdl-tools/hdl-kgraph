@@ -4007,6 +4007,17 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **The bits that a reader takes (#632).** Base: with #661. No defines and `-D SYNTHESIS`, each
+  with and without the SoC's SDC file: every crossing and summary is the same (1472 and
+  974 crossings, 500 and 314 with the SDC file, 15 reset crossings). The database grows by
+  0.7 % (34.77 to 35.02 MB) for the parts, and the clock summary takes about 1 s more CPU (9 to
+  10 s). In 710 random designs with vectors, whose crossings are known (2 647 in the CDC view,
+  488 in the RDC view), the false rows go from 1 658 to 146 and from 351 to 33, and no row of a
+  real crossing is lost, also with half of the register bits written as `v[k]++` in 250 of them.
+  330 designs with clock vectors and data vectors in loops list what the same designs with one
+  scalar per bit list. The false rows left come from assignments of several bits at once,
+  concatenations on a port (#664) and run-time indexes.
+
   **The bits of a clock vector (#661).** Base f862b52, no defines and `-D SYNTHESIS`, each
   with and without the SoC's SDC file: no clock pin of the SoC is on a bit of a vector, and
   every node, edge, crossing and summary is the same (1472 and 974 crossings, 500 and 314

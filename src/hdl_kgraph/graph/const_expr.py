@@ -213,8 +213,10 @@ class _Parser:
                 return None
             elif op == "/":
                 val = int(val / rhs)
-            else:
+            elif self._ci:
                 val %= rhs
+            else:  # with the sign of the first operand
+                val -= rhs * int(val / rhs)
         return val
 
     def _pow(self) -> int | None:
@@ -286,6 +288,27 @@ def eval_const_int(
     if not tokens:
         return None
     return _Parser(tokens, dict(env or {}), ci).parse()
+
+
+def may_wrap(expr: str, sized: bool) -> bool:
+    """Whether *expr* may have another value than :func:`eval_const_int` gives, which
+    counts in integers of any width: a literal that does not fit its size, or a sum,
+    difference, product, shift or inversion of operands that are all narrower than 32
+    bits (``1'b1 + 1'b1`` is 0). *sized*: some name in it may be such an operand."""
+    found = _tokenize(expr, False) or []
+    for kind, text in found:
+        if kind == "based" and text[0] != "'":
+            sized = True
+            value = eval_const_int(text)
+            if value is not None and value >> min(
+                int(text.split("'")[0].replace("_", "")), 1 << 16
+            ):
+                return True
+    ops = {text for kind, text in found if kind == "op"}
+    if not sized or ops.isdisjoint({"+", "-", "*", "**", "<<", "~"}):
+        return False
+    wide = any(kind == "int" for kind, _text in found)
+    return not wide or not ops.isdisjoint({"<", "<=", ">", ">=", "==", "!=", "<<", ">>", "?"})
 
 
 def eval_loop_range(
