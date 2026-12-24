@@ -7088,6 +7088,48 @@ def test_incremental_matches_full_merged_instances(tmp_path: Path, fixtures_dir:
         assert [e["signal_name"] for e in payload["cdc_suspects"]] == listed
 
 
+# -- #521: an SDC path that fits instances of two modules --------------------
+
+
+def _edit_second_p(p: Path) -> None:
+    _replace(p, "no_top.sv", "  wrap w ", "  leaf p (.ca(ca), .cb(cb), .d(d), .q(q));\n  wrap w ")
+
+
+def _edit_full_path(p: Path) -> None:
+    _replace(p, "c.sdc", "{p/q_reg}", "{w/p/q_reg}")
+
+
+def _edit_module_of_p(p: Path) -> None:
+    _replace(p, "no_top.sv", "  other p ", "  leaf p ")
+
+
+def _edit_short_path(p: Path) -> None:
+    _replace(p, "c.sdc", "{w/p/q_reg}", "{p/q_reg}")
+
+
+def test_incremental_matches_full_ambiguous_modules(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#521: update == build as the design gets a second ``p``, the SDC says
+    which one, and the second becomes one of the same module."""
+    src = fixtures_dir / "sdc_ambiguous_modules"
+    shutil.copy(src / "no_top.sv", tmp_path / "no_top.sv")
+    shutil.copy(src / "regs.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suppressed_count"] == 1
+    for edit, waived in (
+        (_edit_second_p, 0),
+        (_edit_full_path, 1),
+        (_edit_module_of_p, 1),
+        (_edit_short_path, 0),
+        (_edit_unrelated, 0),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        assert json.loads(incremental or "{}").get("cdc_suppressed_count", 0) == waived
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (
