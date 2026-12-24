@@ -253,7 +253,7 @@ def _older(root: Path, *, flag: bool) -> None:
         ("-to [get_cells p]", {}, ["leaf"]),
         (
             "-to [get_cells -hierarchical p]",
-            {"c.sdc": "get_cells -hierarchical not recorded"},
+            {"c.sdc": "-hierarchical not recorded"},
             _BOTH,
         ),
         ("-hold -to [get_cells p]", {}, []),
@@ -269,7 +269,7 @@ def test_update_does_not_keep_an_older_verdict(
 ) -> None:
     _write(tmp_path, fixtures_dir, "base.sv", line)
     with monkeypatch.context() as patched:
-        patched.setattr(clocks, "low_cells", lambda *_a: {})
+        patched.setattr(clocks, "low_objects", lambda *_a: ({}, frozenset()))
         run_build(tmp_path)
     _older(tmp_path, flag=False)
     messages: list[str] = []

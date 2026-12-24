@@ -24,7 +24,7 @@ from hdl_kgraph.graph.clocks import (
     FED_RESET,
     GENERATED_REASONS,
     listed_nets,
-    low_cell_hint,
+    low_object_hint,
     pin_flop_option,
 )
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
@@ -232,7 +232,7 @@ def _indexed_hint(row: dict) -> str:
 def _low_hint(row: dict) -> str:
     """Where the instances are whose name an object without a path has (#521),
     ``""`` for any other row."""
-    hint = low_cell_hint(row)
+    hint = low_object_hint(row)
     return f"; {hint}" if hint else ""
 
 

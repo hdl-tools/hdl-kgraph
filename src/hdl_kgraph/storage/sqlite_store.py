@@ -1055,17 +1055,19 @@ class SqliteStore:
                 )
             ]
 
-    def load_units_with_false_paths(self) -> list[str]:
-        """The SDC files with a ``set_false_path`` (#521)."""
+    def load_units_with_sdc_objects(self) -> list[str]:
+        """The SDC files with a clock, a ``set_false_path`` or a
+        ``set_case_analysis`` (#521, #582)."""
         with self._connect() as conn:
             self._check_version(conn)
             return [
                 unit
                 for (unit,) in conn.execute(
                     "SELECT DISTINCT n.file FROM nodes n JOIN file_irs f ON f.path = n.file "
-                    "WHERE n.kind = ? AND json_extract(n.attrs, '$.set_type') = 'false_path' "
+                    "WHERE n.kind = ? OR (n.kind = ? AND "
+                    "json_extract(n.attrs, '$.set_type') IN ('false_path', 'case_analysis')) "
                     "ORDER BY n.file",
-                    (NodeKind.TIMING_CONSTRAINT.value,),
+                    (NodeKind.CLOCK.value, NodeKind.TIMING_CONSTRAINT.value),
                 )
             ]
 
@@ -1343,6 +1345,28 @@ class SqliteStore:
                     "OR json_extract(c.attrs, '$.' || role.value) LIKE '%:%') LIMIT 1",
                     (NodeKind.TIMING_CONSTRAINT.value,),
                 ).fetchone()
+            return row is not None
+
+    def has_bare_net_objects(self) -> bool:
+        """Whether some object of an SDC clock, ``set_false_path`` or
+        ``set_case_analysis`` other than a ``get_ports`` one names a net without
+        an instance chain (#582)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM edges e JOIN nodes c ON c.id = e.src JOIN nodes o ON o.id = e.dst "
+                "WHERE e.kind = ? AND o.kind IN (?, ?) "
+                "AND json_extract(e.attrs, '$.query') != 'ports' "
+                "AND COALESCE(json_array_length(e.attrs, '$.via'), 0) = 0 AND (c.kind = ? "
+                "OR json_extract(c.attrs, '$.set_type') IN ('false_path', 'case_analysis')) "
+                "LIMIT 1",
+                (
+                    EdgeKind.CONSTRAINS.value,
+                    NodeKind.PORT.value,
+                    NodeKind.SIGNAL.value,
+                    NodeKind.CLOCK.value,
+                ),
+            ).fetchone()
             return row is not None
 
     def has_clock_paths(self) -> bool:

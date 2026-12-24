@@ -235,9 +235,9 @@ def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
 #: ``get_*`` query flags that take no value and that the analysis may drop
 #: (#309): ``-quiet`` / ``-verbose`` only change the messages a tool prints;
 #: ``-hierarchical`` (Vivado's ``-hier``) searches every level, as pass 2
-#: already matches a name or path from the leaf up; for a false path's
-#: ``get_cells`` it is recorded, as a name without a path is the top level's
-#: without it (:func:`_hierarchical_cells`, #521); ``-nocase`` can only add
+#: already matches a path from the leaf up; it is recorded, as a name without a
+#: path is one of the top level without it (:func:`_hierarchical_objects`, #521,
+#: #582); ``-nocase`` can only add
 #: objects whose names differ from the pattern by letter case, so reading
 #: the pattern case-sensitively reads a subset of them. Vivado's
 #: ``get_clocks -include_generated_clocks`` adds the clocks generated from
@@ -374,21 +374,29 @@ def _generated_patterns(word: str) -> list[str]:
     return []
 
 
-def _hierarchical_cells(word: str) -> set[str]:
-    """The patterns of the ``get_cells -hierarchical`` queries in an object
-    word (#521), a brace list's elements included: they name instances at
-    every level, and one without a path those of the top level only."""
+def _hierarchical_objects(word: str) -> set[tuple[str, str]]:
+    """The ``(query kind, pattern)`` of the ``get_cells`` / ``get_pins`` /
+    ``get_nets`` queries with ``-hierarchical`` in an object word (#521, #582), a
+    brace list's elements included: they name objects at every level, and one
+    without a path those of the top level only."""
     word = word.strip()
     if _is_query(word):
         inner = _split_words(word[1:-1].strip())
-        if inner[0] == "get_cells" and any(
-            _canonical_flag("get_cells", a) in _HIERARCHICAL for a in inner[1:]
+        if _GET_QUERY.get(inner[0]) in ("cells", "pins", "nets") and any(
+            _canonical_flag(inner[0], a) in _HIERARCHICAL for a in inner[1:]
         ):
-            return {pat for _kind, pat in _object_patterns(word, "cells")}
+            return set(_object_patterns(word, "cells"))
         return set()
     if word.startswith("{") and word.endswith("}") and "[" in word:
-        return {p for element in _split_words(word[1:-1]) for p in _hierarchical_cells(element)}
+        return {o for element in _split_words(word[1:-1]) for o in _hierarchical_objects(element)}
     return set()
+
+
+def _every_level(word: str) -> Callable[[str, str], dict[str, object]]:
+    """The ref attrs ``(query kind, pattern)`` of an object in *word* gets for
+    ``-hierarchical``: present only with it."""
+    found = _hierarchical_objects(word)
+    return lambda kind, pattern: {"hierarchical": True} if (kind, pattern) in found else {}
 
 
 def _is_query(word: str) -> bool:
@@ -1967,6 +1975,7 @@ class SdcParser(_TclConstraintParser):
             or None,
         }
         sources: list[tuple[str, str]] = []
+        source = ""
         if generated:
             # What reads a generated clock as its source's own clock (#250):
             # the ``-source`` objects, and the options that change its
@@ -1990,10 +1999,14 @@ class SdcParser(_TclConstraintParser):
                 if master:
                     attrs["master_clock"] = master[0][1]
         node = self._new_node(ir, relpath, file_id, used_ids, NodeKind.CLOCK, name, line, attrs)
-        for query_kind, pattern in _object_patterns(target, "ports"):
-            self._constrains(ir, node.id, query_kind, pattern, line, role="clock_source")
-        for query_kind, pattern in sources:
-            self._constrains(ir, node.id, query_kind, pattern, line, role="master_source")
+        for objects, word, role in (
+            (_object_patterns(target, "ports"), target, "clock_source"),
+            (sources, source, "master_source"),
+        ):
+            level = _every_level(word)
+            for query_kind, pattern in objects:
+                extra = level(query_kind, pattern)
+                self._constrains(ir, node.id, query_kind, pattern, line, role=role, **extra)
 
     def _constraint(
         self,
@@ -2042,10 +2055,9 @@ class SdcParser(_TclConstraintParser):
             if word in _ENDPOINT_OPTIONS:
                 role, edge = _ENDPOINT_OPTIONS[word]  # -rise_from -> ("from", "rise")
                 if i + 1 < len(words):
-                    every_level: set[str] = set()
                     if command == "set_false_path":
                         generated.update((role, p) for p in _generated_patterns(words[i + 1]))
-                        every_level = _hierarchical_cells(words[i + 1])
+                    level = _every_level(words[i + 1])
                     if role == "through":
                         through_groups.append([])
                     for query_kind, pattern in _object_patterns(words[i + 1], "ports"):
@@ -2057,10 +2069,8 @@ class SdcParser(_TclConstraintParser):
                         if edge:
                             # The one-edge objects, also listed under the role (#297).
                             endpoints.setdefault(f"{edge}_{role}", []).append(pattern)
-                        extra: dict[str, object] = {"role": role}
-                        if query_kind == "cells" and pattern in every_level:
-                            extra["hierarchical"] = True  # present only then (#521)
-                        self._constrains(ir, node.id, query_kind, pattern, line, **extra)
+                        extra = level(query_kind, pattern)
+                        self._constrains(ir, node.id, query_kind, pattern, line, role=role, **extra)
                     i += 2
                     continue
             elif word == "-clock" and i + 1 < len(words):
@@ -2069,9 +2079,11 @@ class SdcParser(_TclConstraintParser):
                 continue
             elif word.startswith("[") or word.startswith("{"):
                 # A trailing/standalone object query (e.g. set_input_delay's port list).
+                level = _every_level(word)
                 for query_kind, pattern in _object_patterns(word, "ports"):
                     endpoints.setdefault("to", []).append(pattern)
-                    self._constrains(ir, node.id, query_kind, pattern, line, role="to")
+                    extra = level(query_kind, pattern)
+                    self._constrains(ir, node.id, query_kind, pattern, line, role="to", **extra)
             elif command == "set_case_analysis" and i > 1 and not word.startswith("-"):
                 # A bare object name (``set_case_analysis 0 scan_mode``): a pin
                 # or port, resolved like ``get_pins`` (#222).
