@@ -230,8 +230,7 @@ def test_one_bit_beside_an_inverted_bus(tmp_path: Path) -> None:
         _top(f"{_W} always_ff @(posedge cb) case (q[2]) 1: o[0] <= d[0]; endcase"),
         _top(f"{_W} always_ff @(posedge cb) o[0] <= d[q[2]];"),
         _top(f"{_W} always_ff @(posedge cb) o[q[2]] <= 1;"),
-        _top(f"{_REG} logic s, t; always_ff @(posedge cb)"
-             " begin s <= q[1]; t <= s; o[0] <= q.or(); end"),
+        _top(f"{_W} always_ff @(posedge cb) o[0] <= q.or();"),
         _top(f"{_W} always_ff @(posedge cb or negedge q[2])"
              " if (!q[2]) o[0] <= 0; else o[0] <= d[0];"),
         _top(f"{_W} wire rn = q[2] & d[0];"

@@ -12480,6 +12480,57 @@ def test_incremental_matches_full_inverter(
     assert updated == _tables(tmp_path)
 
 
+# -- reads that hid a crossing --------------------------------------------------
+
+_MEMBER = "always_ff @(posedge cb) q <= (s.a);"
+
+#: ``(fixture, body or None, old, new, verdicts before, after)``: the line of the
+#: fixture the tests edit replaced by the body, then the edit *old* -> *new*.
+_HIDDEN_CASES = {
+    # #620: a member the grammar takes for a method.
+    "member": ("cdc_member/top.sv", None, "(s.a)", "(d)", {"no_synchronizer"}, set()),
+    "member_logic": (
+        "cdc_member/top.sv", None, "(s.a)", "(s.a & d)", {"no_synchronizer"}, {"logic_in_chain"},
+    ),
+    "member_port": (
+        "cdc_member/top.sv", (_MEMBER, "sync u (.cb(cb), .d(d), .q(q));"), ".d(d)", ".d((s.a))",
+        set(), {"multi_bit_n_flop"},
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", _HIDDEN_CASES)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_hidden_crossing(
+    tmp_path: Path, fixtures_dir: Path, case: str, back: bool
+) -> None:
+    """update == build when an edit makes such a crossing or takes it away."""
+    fixture, body, old, new, before, after = _HIDDEN_CASES[case]
+
+    def verdicts() -> set[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return {
+            (e["synchronizer"] or {"kind": e.get("why")})["kind"]
+            for e in payload.get("cdc_suspects", [])
+        }
+
+    name = Path(fixture).name
+    shutil.copy(fixtures_dir / fixture, tmp_path)
+    if body is not None:
+        _replace(tmp_path, name, *body)
+    if back:
+        _replace(tmp_path, name, old, new)
+        old, new, before, after = new, old, after, before
+    run_build(tmp_path)
+    assert verdicts() == before
+    _replace(tmp_path, name, old, new)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert verdicts() == after
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #526: another version of the tool wrote the database ----------------------
 
 

@@ -1943,7 +1943,7 @@ class _Walker(_WalkerBase[_Scope]):
             return None
         blocked: list[TSNode] = []
         self._find_all(body, _NO_INLINE_TYPES, blocked)
-        if blocked:
+        if any(self._member_object(call) is None for call in blocked):
             return None
         assignments: list[TSNode] = []
         self._find_all(body, _ASSIGNMENT_TYPES, assignments)
@@ -2507,25 +2507,12 @@ class _Walker(_WalkerBase[_Scope]):
         if expr is None or _WORD_RE.fullmatch(self._text(expr).strip()):
             return {}
         op, data, index = self._rhs_facts(expr)
-        # ``(s.a)`` parses as the call of a method ``a``: a read of ``s``. So does
-        # ``p::K``, but a package is no net.
-        objects: list[TSNode] = []
-        self._find_all(expr, frozenset({"method_call"}), objects)
-        called_on = {
-            self._hier_root(name)
-            for call in objects
-            if self._child(call, ".") is not None
-            for primary in self._children(call, "primary")
-            for name in self._children(primary, "hierarchical_identifier")
-        } - {""}
-        if not called_on <= {*data, *index}:
-            op, data = "logic", tuple({*data, *called_on})
         reads = set(data) - genvars
         used = set(index) - genvars
         if not reads and not used:
             return {}
         facts: dict[str, Any] = {"op": op, "data": sorted(reads), "index": sorted(used)}
-        called = self._call_reads(expr) | called_on
+        called = self._call_reads(expr)
         if elements := self._element_reads(expr, reads - called, set(genvars)):
             facts["elements"] = elements
         idents: list[TSNode] = []
@@ -2620,9 +2607,11 @@ class _Walker(_WalkerBase[_Scope]):
     ) -> None:
         """hierarchical_identifier nodes under *node* that name signals.
 
-        Skips subroutine callee names and ``pkg::``/object prefixes of method
-        calls; system-task names and macro usages never produce
-        hierarchical_identifier nodes, so they are excluded structurally.
+        Skips subroutine callee names and the ``pkg::`` of a package item;
+        system-task names and macro usages never produce
+        hierarchical_identifier nodes, so they are excluded structurally. What
+        a method is called on is read, also where the grammar only takes a
+        member for a method: ``(s.a)``, ``v[s.a]``, ``s.next`` (#620).
         *skip* prunes whole subtrees (e.g. a body walk skipping its event
         controls, which the clock/reset extraction handles).
         """
@@ -2636,16 +2625,40 @@ class _Walker(_WalkerBase[_Scope]):
             for child in node.children:
                 if skip_callee and child.type == "hierarchical_identifier":
                     skip_callee = False
+                    if child.named_child_count > 1 and self._hier_root(child) in self._unit_names:
+                        out.append(child)  # ``h.get(x)``: *h*, unless it is an instance
                     continue
                 self._collect_signal_idents(child, out, skip)
             return
         if node.type == "method_call":
-            body = self._child(node, "method_call_body")
-            if body is not None:
-                self._collect_signal_idents(body, out, skip)
+            on_object = self._child(node, ".") is not None  # else ``pkg::``
+            for child in node.children:
+                if child.type == "method_call_body" or (on_object and child.type == "primary"):
+                    self._collect_signal_idents(child, out, skip)
             return
         for child in node.children:
             self._collect_signal_idents(child, out, skip)
+
+    def _member_object(self, node: TSNode) -> TSNode | None:
+        """What the member *node* selects belongs to (``s`` of ``(s.a)``), when
+        the grammar reads it as the call of a method ``a`` (#620); else None.
+
+        A call has an argument list, or the name of a built-in method, which is
+        logic (``v.or``, ``state.next``): a member of such a name is taken for one.
+        """
+        while (
+            node.type in ("function_subroutine_call", "subroutine_call")
+            and node.named_child_count == 1
+        ):
+            node = node.named_children[0]
+        body = self._child(node, "method_call_body") if node.type == "method_call" else None
+        if (
+            body is None
+            or self._child(node, ".") is None
+            or any(child.type not in _IDENTIFIER_TYPES for child in body.children)
+        ):
+            return None
+        return self._child(node, "primary")
 
     def _lvalue_roots(self, lvalue: TSNode, out: list[TSNode]) -> None:
         """Driven root-identifier nodes of an lvalue (concats recurse;
@@ -3132,6 +3145,9 @@ class _Walker(_WalkerBase[_Scope]):
             return True
         if node.type == "primary_literal":
             return True
+        held = self._member_object(node)
+        if held is not None:
+            return self._copy_rhs(held, data, index)
         if node.type not in _COPY_RHS_TYPES:
             return False
         ok = True
@@ -3151,6 +3167,9 @@ class _Walker(_WalkerBase[_Scope]):
             if not text or not set(text) <= {"~", "!"}:
                 return None
             return "not" if "!" in text else "invert"
+        held = self._member_object(node)
+        if held is not None:
+            return self._inversion(held)
         if node.type not in _COPY_RHS_TYPES:
             return None
         worst = "copy"

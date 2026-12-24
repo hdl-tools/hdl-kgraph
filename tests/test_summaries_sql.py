@@ -280,6 +280,8 @@ _FIXTURE_SETS = [
     # #606: inverters in front of and inside synchronizers.
     ["cdc_inverter/top.sv"],
     ["cdc_inverter/top.vhd"],
+    # #620: struct members the grammar takes for method calls.
+    ["cdc_member/top.sv"],
     # #352: get_cells paths through VHDL generate statements (for, if,
     # nested) under a parent instance: waived, an iteration undecided, a
     # block that is not there matches no net.
