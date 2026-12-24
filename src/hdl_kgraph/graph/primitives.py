@@ -220,11 +220,14 @@ class _Maker:
         for key, value in (
             ("instance", inst.name if named else None),
             ("conditional", inst.attrs.get("conditional")),
+            ("generate", inst.attrs.get("generate")),
+            ("implicit_blocks", inst.attrs.get("implicit_blocks")),
+            ("blocks", inst.attrs.get("blocks")),
         ):
             if value is not None:
                 self.process.attrs[key] = value
         self.refs: list[UnresolvedRef] = []
-        self._emitted: dict[tuple[EdgeKind, str], UnresolvedRef] = {}
+        self._emitted: dict[tuple[EdgeKind, str, str], UnresolvedRef] = {}
         # A module may be meant as well.
         self._cap = 1.0 if all(d.table for d in of) else CONFIDENCE_AMBIGUOUS
         self._cond_generate = inst.attrs.get("cond_generate")
@@ -383,20 +386,23 @@ class _Maker:
 
     def _ref(self, kind: EdgeKind, name: str, a: _Actual, **attrs: Any) -> None:
         confidence = min(a.ref.confidence, self._cap)
-        known = self._emitted.get((kind, name))
-        if known is not None:
-            known.confidence = max(known.confidence, confidence)
-            return
-        ref = UnresolvedRef(
-            edge_kind=kind,
-            src_id=self.process.id,
-            target_name=name,
-            line_span=a.ref.line_span,
-            attrs=attrs,
-            confidence=confidence,
-        )
-        self._emitted[kind, name] = ref
-        self.refs.append(ref)
+        # Where a function called in the connection reads the name (#476).
+        lookups = (a.ref.attrs.get("call_blocks") or {}).get(name, [None])
+        for blocks in lookups:
+            known = self._emitted.get((kind, name, str(blocks)))
+            if known is not None:
+                known.confidence = max(known.confidence, confidence)
+                continue
+            ref = UnresolvedRef(
+                edge_kind=kind,
+                src_id=self.process.id,
+                target_name=name,
+                line_span=a.ref.line_span,
+                attrs=attrs if blocks is None else {**attrs, "blocks": blocks},
+                confidence=confidence,
+            )
+            self._emitted[kind, name, str(blocks)] = ref
+            self.refs.append(ref)
 
 
 def _first(a: _Actual) -> str:

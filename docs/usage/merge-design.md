@@ -64,6 +64,10 @@
   its filename suggests; `merge` reproduces that reading.
 - **Merged DB does not support `update`:** the merged `options_hash` is a
   `merged:` sentinel, and `update` detects it and falls back to a full rebuild.
+- **Generate blocks of nets (#476):** a source from a version that did not record
+  in which generate block a net is keeps its reading: an SDC name without the block
+  still names the net. `merge` prints a `warning:` with the source when the design
+  has SDC constraints; `build` it again to get the present reading.
 - The implementation lives in `src/hdl_kgraph/merge.py` (`run_merge`) and
   `src/hdl_kgraph/cli/merge.py`; the equivalence gate is
   `tests/test_merge_equivalence.py`.

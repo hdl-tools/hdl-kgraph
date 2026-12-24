@@ -48,7 +48,12 @@ from hdl_kgraph.graph.clocks import same_clock_groups
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.parser.python import cocotb_duts, retarget_duts
-from hdl_kgraph.pipeline import header_copy_warnings, unclear_clock_warnings, unmatched_warnings
+from hdl_kgraph.pipeline import (
+    NET_SCOPES_META,
+    header_copy_warnings,
+    unclear_clock_warnings,
+    unmatched_warnings,
+)
 from hdl_kgraph.schema import Edge, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
 from hdl_kgraph.storage.ir_codec import IR_CODEC_VERSION
@@ -378,6 +383,29 @@ def _retarget_cocotb(kept: dict[str, _Kept], tops: list[str]) -> None:
         rec.unit = replace(rec.unit, ir=ir_codec.ir_to_json(ir))
 
 
+def _unscoped_warnings(kept: dict[str, _Kept], unscoped: list[Path]) -> list[str]:
+    """One line per source of *unscoped* whose nets do not say in which generate
+    block they are (#476), when the merged design has SDC constraints: a name
+    without the block still reaches such a net."""
+    if not unscoped or not any(
+        node.kind in (NodeKind.CLOCK, NodeKind.TIMING_CONSTRAINT)
+        for rec in kept.values()
+        for node in rec.ir.nodes
+    ):
+        return []
+    holding = {
+        rec.source
+        for rec in kept.values()
+        if any(node.kind is NodeKind.SIGNAL for node in rec.ir.nodes)
+    }
+    return [
+        f"{src} does not say in which generate block its nets are, so an SDC name without "
+        "the block still names a net in one; re-run `hdl-kgraph build` on the source"
+        for src in unscoped
+        if src in holding
+    ]
+
+
 def run_merge(
     sources: list[Path],
     db_path: Path,
@@ -406,6 +434,7 @@ def run_merge(
     merged_root: str | None = None
     warnings: list[str] = []
     per_source_cdc: list[tuple[Path, CdcSettings]] = []
+    unscoped: list[Path] = []  # built before a net said in which block it is (#476)
 
     for src in sources:
         emit(f"opening {src}")
@@ -420,6 +449,8 @@ def run_merge(
                 "Merge requires all sources to share the same --root (Mode A)."
             )
         source_option_hashes.append(meta.get("options_hash", ""))
+        if NET_SCOPES_META not in meta:
+            unscoped.append(src)
         if cdc is None:
             per_source_cdc.append((src, source_cdc_settings(meta, src, warnings)))
 
@@ -469,6 +500,8 @@ def run_merge(
 
     if not kept:
         raise MergeError("no compilation units found in the source databases")
+
+    warnings.extend(_unscoped_warnings(kept, unscoped))
 
     # The settings first: the link needs their tops (#331). Their warnings
     # still follow the linker's in the report.

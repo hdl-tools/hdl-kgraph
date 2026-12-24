@@ -3458,6 +3458,22 @@ def _literal_indexes(pattern: str) -> str:
 #: the net ``a_q`` of ``u0``.
 REGISTER_QUERY = "registers"
 
+#: The queries of an object that names a net, or a register, in a generate block
+#: of the unit its path starts in (#476): ``gg.a_q``, ``gg/a_q_reg/D``. The steps
+#: are blocks, so :func:`object_path` gives no instance path. One that starts with
+#: an instance (``u/gg.a_q``) has that query it would have without the block, and
+#: the instances in ``via``.
+BLOCK_NET_QUERY = "block_nets"
+BLOCK_REGISTER_QUERY = "block_registers"
+
+#: The queries of an object that names a register.
+REGISTER_QUERIES = frozenset({REGISTER_QUERY, BLOCK_REGISTER_QUERY})
+#: Those of an object that is not to be looked up again by its last step.
+_BOUND_QUERIES = REGISTER_QUERIES | {BLOCK_NET_QUERY}
+#: The same for a ``[cdc] static`` or ``same_clock`` name (:func:`config_case_refs`),
+#: which may start at any level.
+CONFIG_BLOCK_QUERY = "config_block_nets"
+
 #: The query kind of a ``set_false_path`` object that names a hierarchical
 #: instance (#329; pass 2 binds ``get_cells u_sync`` to the INSTANCE node):
 #: it stands for the flops under that instance (:meth:`SdcObjects.processes`).
@@ -3667,6 +3683,15 @@ REGISTER_OUTPUT_ROLES: dict[str, frozenset[str]] = {
 #: drives, as every register object; the analyses read it as the net that clocks
 #: the register (:meth:`SdcObjects.roots`).
 REGISTER_CLOCK_QUERY = "register_clocks"
+#: The same for a register that a :data:`BLOCK_REGISTER_QUERY` names (#476).
+BLOCK_REGISTER_CLOCK_QUERY = "block_register_clocks"
+
+#: How pass 2 bound an object read as the net that clocks its register.
+_REGISTER_OF = {
+    REGISTER_CLOCK_QUERY: REGISTER_QUERY,
+    BLOCK_REGISTER_CLOCK_QUERY: BLOCK_REGISTER_QUERY,
+}
+_CLOCK_OF = {register: clock for clock, register in _REGISTER_OF.items()}
 
 
 def register_role(kind: NodeKind, attrs: Mapping[str, Any], role: str) -> str | None:
@@ -4529,7 +4554,7 @@ def bit_select(query: str, pattern: str) -> str:
     """The bit of a vector (``[1]``) that the SDC object ``query pattern`` names,
     ``""`` when it names no single one (#661)."""
     found = _ONE_BIT_RE.search(pattern)
-    if found is None or (found["pin"] and query != REGISTER_QUERY):
+    if found is None or (found["pin"] and query not in REGISTER_QUERIES):
         return ""  # ``u_arr[1]/ck``: an element of an instance array
     return found[1]
 
@@ -4732,8 +4757,8 @@ class SdcObjects(_SdcChains):
         register, in the same copies (#533): nothing when the processes that
         drive it have several clock candidates."""
         view = self._view
-        if query == REGISTER_CLOCK_QUERY:
-            copies = self._named_copies(target, REGISTER_QUERY, pattern, via, strict)
+        if register := _REGISTER_OF.get(query):
+            copies = self._named_copies(target, register, pattern, via, strict)
             return {view.find(clock) for copy in copies for clock in self._clock_copy(target, copy)}
         named = self._named_copies(target, query, pattern, via, strict)
         select = bit_select(query, pattern)
@@ -4796,7 +4821,7 @@ class SdcObjects(_SdcChains):
         """Whether the register pin *pattern* may name several registers of one
         elaboration: it has a glob or ``-hierarchical`` (#533)."""
         several = "*" in pattern or names_several(pattern)
-        return several or self._every_level(REGISTER_QUERY, pattern)
+        return several or any(self._every_level(query, pattern) for query in REGISTER_QUERIES)
 
     def _every_level(self, query: str, pattern: str) -> bool:
         """Whether the object has ``-hierarchical``: without a path it then names
@@ -5102,7 +5127,7 @@ class SdcObjects(_SdcChains):
             return ""
         if not self.decided(*obj.via) and any(ELEM_SEP in inst for inst in obj.via):
             return ""  # elements the analysis does not split
-        query = REGISTER_QUERY if obj.query == REGISTER_CLOCK_QUERY else obj.query
+        query = _REGISTER_OF.get(obj.query, obj.query)
         path = list(obj.via) or object_path(query, obj.pattern)
         if not self._kept(obj.net, path, bool(obj.via)):
             return ""
@@ -5156,8 +5181,17 @@ class SdcObjects(_SdcChains):
         those elements' copies are tied; where the analysis does not split
         them (:meth:`decided`), or keeps no copy, it ties nothing rather
         than every element's net. So does a path that also fits further down,
-        where the analysis does not tell those copies apart (#647)."""
+        where the analysis does not tell those copies apart (#647).
+
+        A ``[cdc] static`` name of a net in a generate block
+        (:data:`CONFIG_BLOCK_QUERY`, #476) ties the copies that stand for an
+        instance it names, also with others: never every copy, as #222 does."""
         ctx = self._view.contexts
+        if query == CONFIG_BLOCK_QUERY and via and ctx is not None and target in ctx.owner:
+            chains = self._kept_chains(target, list(via), True, shared=True) or []
+            return sorted(copy for copy, _held, _by in chains)
+        if query == CONFIG_BLOCK_QUERY:
+            return [target]
         if via:
             keyed = any(ELEM_SEP in inst for inst in via)
             if keyed and not self.decided(*via):
@@ -5191,9 +5225,15 @@ class SdcObjects(_SdcChains):
         return None if found is None else [(copy, held) for copy, held, _chains in found]
 
     def _kept_chains(
-        self, target: str, path: list[str], ids: bool = False, apart: bool = False
+        self,
+        target: str,
+        path: list[str],
+        ids: bool = False,
+        apart: bool = False,
+        shared: bool = False,
     ) -> list[tuple[str, frozenset[str], list[InstancePath]]] | None:
-        """:meth:`_kept`, each copy with the instance chains *path* names."""
+        """:meth:`_kept`, each copy with the instance chains *path* names; with
+        *shared* also a copy that stands for an instance it does not name."""
         ctx = self._view.contexts
         expanded = ctx is not None and target in ctx.owner
         copies = self._copies(target)
@@ -5222,7 +5262,7 @@ class SdcObjects(_SdcChains):
                     hit |= self._tops_of(insts, unit)
                 else:
                     miss |= self._tops_of(insts, unit)
-            if hit and not (miss if apart else hit & miss):
+            if hit and (shared or not (miss if apart else hit & miss)):
                 kept.append((copy, hit, by))
         return kept
 
@@ -6025,6 +6065,9 @@ def _low_paths(
     a unit around it as for a name. Between two such units, or two readings of a
     path in one, the rules of :class:`SdcObjects` decide."""
     boxes: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    # A path may start with a generate block of one unit and an instance of another.
+    named_so = (BLOCK_NET_QUERY, BLOCK_REGISTER_QUERY)
+    blocks = {(src, role, pattern) for src, role, q, pattern in paths if q in named_so}
     starts: dict[EdgeRef, frozenset[str]] = {}
     chain_starts = functools.cache(functools.partial(_chain_starts, h, found, name_of))
     for (src, role, query, pattern), rows in paths.items():
@@ -6035,17 +6078,18 @@ def _low_paths(
             else:
                 units = chain_starts(found.unit_of_instance(target), start.names)
             starts[ref] = units
-            if query == BLACK_BOX_QUERY:
+            if query == BLACK_BOX_QUERY or (src, role, pattern) in blocks:
                 boxes[(src, role, pattern)] |= units
     dropped_edges: set[EdgeRef] = set()
     chains: dict[EdgeRef, tuple[InstancePath, ...]] = {}
     begins: dict[tuple[str, str, str], tuple[set[str], set[str]]] = {}
     for key, rows in sorted(paths.items(), key=lambda item: item[0]):
         read = rows
-        if key[2] == REGISTER_QUERY and any(is_top(u) for _t, _s, r in rows for u in starts[r]):
+        if key[2] in REGISTER_QUERIES and any(is_top(u) for _t, _s, r in rows for u in starts[r]):
             # A net of the name that no flop drives is no register.
             read = [r for r in rows if starts[r[2]] and h.clocks_of(r[0])] or rows
-        # An object is one path, whether its pin is a register's or a black box's.
+        # An object is one path, whether its pin is a register's or a black box's
+        # and whether its first step is an instance or a generate block (#476).
         here = frozenset().union(*(starts[ref] for _t, _s, ref in read))
         every = here | boxes.get((key[0], key[1], key[3]), set())
         high = {unit for unit in every if is_top(unit)}
@@ -6311,6 +6355,7 @@ def sdc_inactive(
     hierarchy: Callable[[], Hierarchy],
     name_of: Callable[[str], str],
     tops: Iterable[str] = (),
+    blocks: Callable[[], BlockNets] | None = None,
 ) -> SdcInactive:
     """Decide the guards of the SDC nodes *guarded*, ``(id, attrs, file)``
     (#283). A ``ports`` object exists when a port of that name is a
@@ -6325,7 +6370,9 @@ def sdc_inactive(
     ``(kind, name)`` gives the parsed PORT (``"ports"``), INSTANCE
     (``"cells"``) or PORT / SIGNAL (``"nets"``) nodes of that name, and
     for ``"black_box"`` and ``CELL/PORT`` the instances named CELL bound
-    to a port PORT of an unparsed module. Shared by both builders."""
+    to a port PORT of an unparsed module. A net in a generate block is none of
+    *named*: *blocks* finds it by a name with its blocks (``u/gg.a_q``, #476).
+    Shared by both builders."""
     items = [(n, a, f) for n, a, f in guarded if is_guarded(a)]
     if not items:
         return NO_INACTIVE
@@ -6380,6 +6427,8 @@ def sdc_inactive(
                         from_top(unit_of(inst), path[:-2])
                         for inst in named("black_box", "/".join(path[-2:]))
                     )
+                if not ok and blocks is not None and has_object_path(static_pattern(name)):
+                    ok = bool(blocks().at(static_pattern(name), is_top))
             held[(query, name)] = ok
         return held[(query, name)]
 
@@ -6439,8 +6488,8 @@ def active_groups(
 def graph_named(g: nx.MultiDiGraph) -> Callable[[str, str], list[str]]:
     """The *named* lookup of :func:`sdc_inactive` over *g*: parsed PORT nodes
     (``"ports"``, as :func:`graph_nets_named` keeps them), INSTANCE nodes
-    (``"cells"``) and parsed PORT / SIGNAL nodes (``"nets"``, #295) by
-    name, and the instances bound to a black-box port (``"black_box"``,
+    (``"cells"``) and parsed PORT / SIGNAL nodes outside any generate block
+    (``"nets"``, #295, #476) by name, and the instances bound to a black-box port (``"black_box"``,
     ``CELL/PORT``, #295). A VHDL node matches its name in any case (#423)."""
     by_name: dict[tuple[str, str], list[str]] = defaultdict(list)
     vhdl: set[str] = set()
@@ -6452,6 +6501,8 @@ def graph_named(g: nx.MultiDiGraph) -> Callable[[str, str], list[str]]:
                 continue
             if kind is NodeKind.PORT:
                 by_name[("ports", str(data["name"]))].append(node_id)
+            if attrs.get("generate"):
+                continue
             by_name[("nets", str(data["name"]))].append(node_id)
         elif kind is NodeKind.INSTANCE:
             by_name[("cells", str(data["name"]))].append(node_id)
@@ -6521,6 +6572,8 @@ def object_start(attrs: Mapping[str, Any]) -> ObjectStart | None:
         return None
     if via := attrs.get("via"):
         return None if starts_with_glob(pattern) else ObjectStart(via=str(via[0]))
+    if query in (BLOCK_NET_QUERY, BLOCK_REGISTER_QUERY):
+        return ObjectStart()  # its blocks are those of a top-level unit, with a glob too
     parts = split_sdc_path(pattern)
     if query == REGISTER_QUERY and register_cell(parts[-1]) is None:
         parts = parts[:-1]  # the register's pin
@@ -6593,6 +6646,7 @@ def _graph_guarded_off(g: nx.MultiDiGraph, tops: Iterable[str]) -> SdcInactive:
         lambda: GraphHierarchy(g),
         lambda n: str(g.nodes[n]["name"]),
         tops,
+        lambda: graph_block_nets(g, lambda n: str(g.nodes[n]["name"]), tops),
     )
 
 
@@ -8440,7 +8494,7 @@ def _declared_safe_crossings(
                         pin_paths.extend((role, pattern, p) for p in found_paths)  # #429
                         roots = frozenset()  # the pin, not its net (#515)
                     found.append(((role, pattern, roots, False), query == "ports"))
-                    if query == REGISTER_QUERY:
+                    if query in REGISTER_QUERIES:
                         registers.add((role, pattern))  # #316
                     elif query == "ports":
                         ports.add((role, pattern))  # #324
@@ -8905,7 +8959,7 @@ def chained_clock_objects(
     out: set[tuple[str, str]] = set()
     for clock, target, query, pattern, via in refs:
         if (
-            (via or query == REGISTER_QUERY)
+            (via or query in _BOUND_QUERIES)
             and (clock, pattern) not in out
             and objects.roots(target, query, pattern, via, strict=True)
         ):
@@ -9470,7 +9524,7 @@ def false_path_misses(
     for tc_id, query, pattern, target, kind, via in edges:
         if kind in (NodeKind.PORT, NodeKind.SIGNAL):
             roots = objects.roots(target, query, pattern, via)
-            if query == REGISTER_QUERY:
+            if query in REGISTER_QUERIES:
                 roots = {r for r in roots if r in flops}
             if roots:
                 named.add((tc_id, pattern))
@@ -10304,6 +10358,316 @@ def note_array_steps(rows: list[dict[str, Any]], names: Callable[[], IndexedName
             row["indexed"] = form
 
 
+class BlockNet(NamedTuple):
+    """A net or register declared in a generate block (#476)."""
+
+    name: str
+    vhdl: bool
+    #: The unit declaring it: its node and its name.
+    unit_id: str
+    unit: str
+    #: The blocks, outermost first; a loop's with ``[*]``.
+    blocks: tuple[str, ...]
+    #: Its node.
+    id: str = ""
+
+
+def _block_step(label: str, step: str, vhdl: bool) -> bool:
+    """Whether the step *step* of a path names the generate block *label* (a
+    loop's with ``[*]``): every iteration of a loop, as the graph holds their nets
+    as one. A glob without an index stands for no block."""
+    every = re.sub(r"(?:\[\*\]|\(\*\))$", "", step)
+    name = label.removesuffix("[*]")
+    if (every != step) != (name != label) or any(ch in every for ch in "*?["):
+        return False
+    return sdc_step_matches(name, every, vhdl)
+
+
+@dataclass
+class BlockNets:
+    """The nets and registers declared in generate blocks (#476), and how to name
+    one from the top level. Built by :func:`block_nets` in both builders."""
+
+    nets: list[BlockNet] = field(default_factory=list)
+    #: The units the instances of each name instantiate.
+    units: dict[str, set[str]] = field(default_factory=dict)
+    #: The instance paths down to a unit from the top level, ``""`` for one there.
+    paths_to: Callable[[str], set[str]] = lambda _unit: set()
+    #: The instances of a unit that the end of a path names, with the steps before.
+    instances: Callable[[str, tuple[str, ...]], list[tuple[str, str, tuple[str, ...]]]] = (
+        lambda _unit, _path: []
+    )
+
+    def at(
+        self, pattern: str, is_top: Callable[[str], bool] | None = None
+    ) -> dict[str, set[InstancePath]]:
+        """The nets that *pattern* (``u/gg/a_q``), a name of a ``[cdc]`` list or of
+        an SDC guard, names with their generate blocks, each with the chains of
+        instances its other steps name (ids, outermost first; one empty chain
+        without such a step). The first may be in any unit, or, with *is_top*, in
+        those it says alone."""
+        *above, _last = steps = tuple(pattern.split("/"))
+        leaf, _glob = static_leaf(steps[-1])
+        out: dict[str, set[InstancePath]] = {}
+        for net in self.nets:
+            n = len(net.blocks)
+            if n > len(above) or not sdc_step_matches(net.name, leaf, net.vhdl):
+                continue
+            inside = above[len(above) - n :]
+            if all(_block_step(b, s, net.vhdl) for b, s in zip(net.blocks, inside, strict=True)):
+                path = tuple(above[: len(above) - n])
+                if chains := self._chains(net.unit_id, path, is_top):
+                    out[net.id] = chains
+        return out
+
+    def _chains(
+        self, unit: str, path: tuple[str, ...], is_top: Callable[[str], bool] | None, depth: int = 0
+    ) -> set[InstancePath]:
+        if not path:
+            return {()} if is_top is None or is_top(unit) else set()
+        if depth > MAX_CONTEXT_DEPTH:
+            return set()
+        return {
+            (*chain, inst)
+            for inst, parent, rest in self.instances(unit, path)
+            for chain in self._chains(parent, rest, is_top, depth + 1)
+        }
+
+    def _holds(self, step: str, net: BlockNet) -> bool:
+        """Whether the path step *step* names an instance of the unit of *net*, by
+        its name, a glob, or the end of its flattened name."""
+        unit, low_unit = net.unit, vhdl_name(net.unit)
+        for name, targets in self.units.items():
+            if unit in targets or (net.vhdl and low_unit in set(map(vhdl_name, targets))):
+                low = vhdl_name(name)
+                if fnmatch.fnmatchcase(name, step) or fnmatch.fnmatchcase(low, vhdl_name(step)):
+                    return True
+                if step.endswith((f"_{name}", f"_{low}")):
+                    return True
+        return False
+
+    def _above(self, net: BlockNet, leaf: str, above: list[str]) -> bool:
+        """Whether the last step *leaf* (no register's suffix or pin) of an object
+        and the steps *above* it, all without their indexes, name *net* but for
+        blocks they leave out, or for the index of a loop."""
+        if not sdc_step_matches(net.name, leaf, net.vhdl):
+            low = vhdl_name(leaf) if net.vhdl else leaf
+            if not low.endswith(f"_{net.name}"):
+                return False
+            above = [*above, leaf[: -len(net.name) - 1]]  # flattened
+        labels = [re.sub(r"\[\*\]$", "", block) for block in net.blocks]
+        while labels and above:
+            step, label = above[-1], labels.pop()
+            if sdc_step_matches(label, step, net.vhdl):
+                above = above[:-1]
+            elif (vhdl_name(step) if net.vhdl else step).endswith(f"_{label}"):
+                above = [*above[:-1], step[: -len(label) - 1]]
+        return not above or self._holds(above[-1], net)
+
+    def named(self, pattern: str, registers: bool = True) -> tuple[list[str], list[str]]:
+        """The nets the SDC object *pattern* would name with their generate blocks,
+        as ``unit.block.name``, and how to write each from the top level. Without
+        *registers* it is a net's name, no register's (``a_q_reg``)."""
+        sep = object_separator(pattern)
+        parts = split_sdc_path(pattern, sep)
+        steps = [step for part in parts for step in re.split(r"\.(?![^\[]*\])", part)]
+        at = len(steps) - 1
+        cell = register_cell(steps[at]) if registers else None
+        pin = registers and register_pin_name(steps[at]) in _ALL_REGISTER_PINS
+        if cell is None and len(steps) > 1 and pin:
+            cell = register_cell(steps[at - 1])
+            at -= cell is not None
+        leaf = cell["stem"] if cell else drop_bit_select(steps[at])
+        rest = steps[at][len(leaf) :] + "".join(f"{sep}{step}" for step in steps[at + 1 :])
+        above = [_FLAT_INDEX_RE.sub("", _step_name(step)) for step in steps[:at]]
+        above = [step for step in above if step not in ("", "*") and not step.isdigit()]
+        found: set[str] = set()
+        names: set[str] = set()
+        near: set[str] = set()  # those of an instance *pattern* names
+        ends = "_".join(above)
+        head = "_".join([*above, _FLAT_INDEX_RE.sub("", leaf)])
+        for net in self.nets:
+            flat = [leaf, _FLAT_INDEX_RE.sub("", leaf)]
+            if any(self._above(net, name, above) for name in flat):
+                inside = ".".join((*net.blocks, net.name))
+                found.add(f"{net.unit}.{inside}")
+                for path in self.paths_to(net.unit_id):
+                    name = f"{path}/{inside}".lstrip("/").replace("/", sep) + rest
+                    names.add(name)
+                    low = re.sub(r"[/.]", "_", without_indexes(path))
+                    if low and (head.startswith(f"{low}_") or fnmatch.fnmatchcase(low, ends)):
+                        near.add(name)
+        if pattern in names:
+            return [], []  # it does; something else has the name too
+        return sorted(found), sorted(near or names)
+
+
+#: The index of a loop or an array in a flattened name (``lp_0__a_q``).
+_FLAT_INDEX_RE = re.compile(r"_\d+_(?=_|$)")
+
+
+def block_nets(
+    nets: Iterable[tuple[str, str]],
+    instances: Iterable[tuple[str, str]],
+    h: Hierarchy,
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+) -> BlockNets:
+    """The :class:`BlockNets` of a design: *nets*, the ``(id, name)`` of each
+    SIGNAL in a generate block, and *instances*, the ``(name, target)`` of each
+    INSTANCE. Shared by both builders."""
+    out = BlockNets()
+    held = dict(nets)
+    unit_of = {net: units[0] for net, units in h.declarers(held).items()}
+    entity_of = {arch: found[0] for arch, found in h.implemented(set(unit_of.values())).items()}
+    infos, vhdl = h.step_infos(held), h.vhdl(held)
+    for net, name in sorted(held.items()):
+        unit = unit_of.get(net)
+        if unit is not None and net in infos:
+            unit = entity_of.get(unit, unit)
+            blocks = tuple(infos[net][4])
+            out.nets.append(BlockNet(name, net in vhdl, unit, name_of(unit), blocks, net))
+    if out.nets:
+        for name, target in instances:
+            out.units.setdefault(name, set()).add(target)
+    is_top, found_tops = _is_top_unit(h, name_of, tops), _Tops(h)
+
+    @functools.cache
+    def paths_to(unit: str) -> set[str]:
+        return _paths_down_to(unit, h, found_tops, is_top) | ({""} if is_top(unit) else set())
+
+    def named_instances(unit: str, path: tuple[str, ...]) -> list[tuple[str, str, tuple[str, ...]]]:
+        insts = h.instances_of([unit]).get(unit, [])
+        steps, low, arrayed = h.step_infos(insts), h.vhdl(insts), h.arrayed(insts)
+        found: list[tuple[str, str, tuple[str, ...]]] = []
+        for inst, info in sorted(steps.items()):
+            at = len(path) - 1 - len(info[4])
+            if (
+                at >= 0
+                and _instance_step(info[0], path[-1], inst in low, arrayed.get(inst, 0))
+                and all(
+                    _block_step(b, s, inst in low)
+                    for b, s in zip(info[4], path[at:-1], strict=True)
+                )
+            ):
+                found.append((inst, found_tops.unit_of_instance(inst), path[:at]))
+        return found
+
+    out.paths_to, out.instances = paths_to, named_instances
+    return out
+
+
+def _instance_step(name: str, step: str, vhdl: bool, arrayed: int) -> bool:
+    """Whether the step *step* of a path names the instance *name*, an array of
+    *arrayed* dimensions (0: none) by all of its elements (``u[*]``)."""
+    if arrayed:
+        every = re.sub(r"(?:\[\*\]|\(\*\))+$", "", step)
+        return every != step and sdc_step_matches(name, every, vhdl)
+    return sdc_step_matches(name, step, vhdl)
+
+
+def graph_block_nets(
+    g: nx.MultiDiGraph, name_of: Callable[[str], str], tops: Iterable[str] = ()
+) -> BlockNets:
+    """:func:`block_nets` of *g* (#476)."""
+    nodes = [(str(n), data) for n, data in g.nodes(data=True)]
+    return block_nets(
+        [
+            (n, str(data["name"]))
+            for n, data in nodes
+            if data["kind"] is NodeKind.SIGNAL and data["attrs"].get("generate")
+        ],
+        [
+            (str(data["name"]), str(data["attrs"].get("target") or ""))
+            for _n, data in nodes
+            if data["kind"] is NodeKind.INSTANCE
+        ],
+        GraphHierarchy(g),
+        name_of,
+        tops,
+    )
+
+
+def _in_block_keys(found: tuple[list[str], list[str]]) -> dict[str, Any]:
+    """The ``in_block`` keys of an ``unmatched_names`` entry (#476), of what
+    :meth:`BlockNets.named` *found*."""
+    nets, names = found
+    if not nets:
+        return {}
+    out: dict[str, Any] = {"in_block": nets[:MAX_DECLARED_IN]}
+    if len(nets) > MAX_DECLARED_IN:
+        out["in_block_count"] = len(nets)
+    if names:
+        out["in_block_names"] = names[:MAX_FLAT_LISTED]
+        if len(names) > MAX_FLAT_LISTED:
+            out["in_block_name_count"] = len(names)
+    return out
+
+
+def note_block_nets(rows: list[dict[str, Any]], nets: Callable[[], BlockNets]) -> None:
+    """Say of each entry of *rows* whose object matches no net because it leaves
+    out the generate block of the net, or the ``[*]`` of a loop, last (#476):
+    ``in_block``, where that net is, as ``unit.block.net`` (at most
+    :data:`MAX_DECLARED_IN`, plus ``in_block_count`` past that), and
+    ``in_block_names``, how to write it from the top level (at most
+    :data:`MAX_FLAT_LISTED`, plus ``in_block_name_count``). An entry that says
+    where the name is outside a block has none. Shared by both builders."""
+    known: BlockNets | None = None
+    for row in rows:
+        config = row["source"] in ("static", "same_clock")
+        guard = row["source"] == "sdc_guard" and row.get("query") in ("nets", "pins")
+        if not (guard or config or (row["source"] in _LOW_SOURCES and "query" not in row)):
+            continue
+        if any(row.get(key) for key in ("declared_in", "top_units", "copies", "below", "negate")):
+            continue
+        known = known or nets()
+        where, names = known.named(str(row["name"]), not (guard or config))
+        if guard:  # a condition on a glob, so on ``[*]``, is not read
+            names = [name for name in names if "*" not in name]
+        if found := _in_block_keys((where, names)):
+            row.update(found)
+            if row.get("reason") == CLOCK_NO_PORT:
+                del row["reason"]  # the net's own name would not reach it either
+
+
+def block_hint(row: Mapping[str, Any]) -> str:
+    """The build-warning hint of an ``unmatched_names`` entry with ``in_block``
+    (#476), ``""`` without one."""
+    found = list(row.get("in_block") or ())
+    if not found:
+        return ""
+
+    def listed(key: str, count: str, brace: Callable[[str], str]) -> str:
+        shown = list(row.get(key) or ())
+        more = int(row.get(count, len(shown))) - len(shown)
+        return ", ".join(map(brace, shown)) + (f", +{more} more" if more > 0 else "")
+
+    nets = listed("in_block", "in_block_count", str)
+    names = listed("in_block_names", "in_block_name_count", _brace)
+    write = f": write {names}" if names else ""
+    name = _FLAT_INDEX_RE.sub("", str(row.get("object") or row["name"]))
+    steps = {vhdl_name(step) for step in re.split(r"[/:.|_\[\]()]+", name)}
+    loops = {
+        vhdl_name(step[:-3])
+        for net in found
+        for step in net.split(".")[1:-1]
+        if step.endswith("[*]")
+    }
+    if any(set(loop.split("_")) <= steps for loop in loops):
+        where = "is" if len(found) == 1 else "are"
+        every = f"{write} for all of them" if names else ""
+        if not names and row["source"] == "sdc_guard":
+            every = ", and a condition cannot name all of them: write the command outside it"
+        return (
+            f"; {nets} {where} declared in a generate loop, whose iterations are not told apart, "
+            f"so a name of one, or without an index, reaches none{every}"
+        )
+    where = (
+        "is declared in a generate block" if len(found) == 1 else "are declared in generate blocks"
+    )
+    return f"; {nets} {where}, which a name without the block does not reach{write}"
+
+
 def note_low_objects(
     rows: list[dict[str, Any]],
     inactive: SdcInactive,
@@ -10581,15 +10945,18 @@ def note_source_objects(
     generated: Iterable[GeneratedMiss],
     readings: Mapping[tuple[str, str, int], FlatReadings],
     names: Callable[[], IndexedNames],
+    nets: Callable[[], BlockNets],
 ) -> None:
     """Add to each ``sdc_generated_clock`` entry of *rows* the first of its
     ``-source`` objects that names no net (*generated*) and that a hint
-    says how to name (#413): ``object``, then ``flattened`` (*readings*) and
-    ``indexed`` as for a clock's own object. Shared by both builders."""
+    says how to name (#413): ``object``, then ``flattened`` (*readings*),
+    ``indexed`` and ``in_block`` (*nets*, #476) as for a clock's own object. Shared
+    by both builders."""
     objects = {(n, f, line): patterns for n, f, line, _reason, patterns in generated if patterns}
     if not objects:
         return
     known: IndexedNames | None = None
+    known_nets: BlockNets | None = None
     for row in rows:
         if row["source"] != "sdc_generated_clock":
             continue
@@ -10600,6 +10967,8 @@ def note_source_objects(
             known = known or names()
             if form := indexed_form(pattern, known):
                 hint["indexed"] = form
+            known_nets = known_nets or nets()
+            hint.update(_in_block_keys(known_nets.named(pattern)))
             if hint or register_object_hint("sdc_generated_clock", pattern):
                 row.update({"object": pattern, **hint})
                 break
@@ -10802,6 +11171,7 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         if source != "sdc_generated_clock":  # its name is the clock's
             hint = hint or register_object_hint(source, name)  # #403
             hint = hint or _array_hint(row)  # #427
+            hint += block_hint(row)  # #476
             if low:
                 hint = f"; {low}"  # #521, #582
         if source == "static":
@@ -10849,7 +11219,9 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
                     f"{head} matches a {needed}; the SDC commands that need it absent are not read"
                 )
             else:
-                lines.append(f"{head} matches no {needed}; the SDC commands under it are not read")
+                lines.append(
+                    f"{head} matches no {needed}; the SDC commands under it are not read{hint}"
+                )
         elif source == "sdc_port_waiver":
             where = f"{row.get('file')}:{row.get('line')}"
             count = int(row.get("waived_count", 0))
@@ -10873,6 +11245,7 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             if row.get("object"):  # a -source object with a hint (#413)
                 obj = str(row["object"])
                 why = register_object_hint(source, obj) or _array_hint(row)
+                why += block_hint(row)
                 text += f"; -source object {obj!r} matches no net{why}"
             lines.append(text)
         elif source == "sdc_other_top":
@@ -12221,6 +12594,7 @@ def config_case_refs(
     nets_named: Callable[[str, bool], Iterable[str]],
     tc_format: str = CONFIG_STATIC_ID,
     black_box: BlackBoxLookup | None = None,
+    blocks: Callable[[], BlockNets] | None = None,
 ) -> list[CaseRef]:
     """The :data:`CaseRef` of the ``[cdc] static`` config list (#237).
 
@@ -12231,7 +12605,8 @@ def config_case_refs(
     then applies the same path / bare-name / top rules to both. A pattern
     with an instance path also names the nets *black_box* (:class:`BlackBoxNets`,
     #271) binds to a black-box cell's pin, under :data:`BLACK_BOX_QUERY` or
-    :data:`BLACK_BOX_CELL_QUERY`.
+    :data:`BLACK_BOX_CELL_QUERY`, and a net in a generate block that it names with
+    the blocks (``u/gg.a_q``, *blocks*, #476), under :data:`CONFIG_BLOCK_QUERY`.
     Shared by the NetworkX and SQL paths.
     """
     refs: list[CaseRef] = []
@@ -12250,6 +12625,12 @@ def config_case_refs(
                 for box in black_box(pattern)
                 if not box.part
             )
+        if blocks is not None and has_object_path(pattern):
+            refs.extend(
+                (tc_id, CONFIG_BLOCK_QUERY, pattern, net, "0", via)
+                for net, chains in sorted(blocks().at(pattern).items())
+                for via in sorted(chains)
+            )
     return refs
 
 
@@ -12258,8 +12639,9 @@ def graph_nets_named(g: nx.MultiDiGraph, any_case: bool = True) -> Callable[[str
     PORT/SIGNAL nodes pass 2 can resolve an SDC object to (parsed nodes —
     not resolution stubs nor nodes added by enrichment, which runs after).
     With *any_case*, a VHDL net matches in any case, as an SDC path's leaf
-    names it (:func:`sdc_step_matches`, #423); a black-box binding's
-    expression (#271) is looked up as written (``any_case=False``)."""
+    names it (:func:`sdc_step_matches`, #423), and none in a generate block does
+    (#476); a black-box binding's expression (#271) is looked up as written, in
+    blocks too (``any_case=False``)."""
     by_name: dict[str, list[str]] = defaultdict(list)
     by_low: dict[str, list[str]] = defaultdict(list)  # VHDL nets (#423)
     vhdl: set[str] = set()
@@ -12268,6 +12650,8 @@ def graph_nets_named(g: nx.MultiDiGraph, any_case: bool = True) -> Callable[[str
             continue
         attrs = data.get("attrs") or {}
         if attrs.get("unresolved") or attrs.get("source") == "elaborated":
+            continue
+        if any_case and attrs.get("generate"):
             continue
         name = str(data["name"])
         by_name[name].append(node_id)
@@ -12453,6 +12837,7 @@ def same_clock_nets(
     black_box: BlackBoxLookup | None = None,
     ambiguous: dict[tuple[int, str], list[str]] | None = None,
     roots: bool = False,
+    blocks: Callable[[], BlockNets] | None = None,
 ) -> list[list[SameClockNet]]:
     """The nets each ``[cdc] same_clock`` group resolves to (#248), one sorted
     list per group of *groups* (:func:`same_clock_groups`), each net with the
@@ -12482,10 +12867,10 @@ def same_clock_nets(
         for j, text in enumerate(group):
             pattern = static_pattern(text)
             tc_id = CONFIG_SAME_CLOCK_ID.format(i, j)
-            refs = config_case_refs([pattern], nets_named, tc_id, black_box)
+            refs = config_case_refs([pattern], nets_named, tc_id, black_box, blocks)
             held: dict[tuple[str, str], list[str]] = {}
             found = 0
-            for query in ("nets", BLACK_BOX_QUERY, BLACK_BOX_CELL_QUERY):
+            for query in ("nets", BLACK_BOX_QUERY, BLACK_BOX_CELL_QUERY, CONFIG_BLOCK_QUERY):
                 path = tuple(object_path(query, pattern))
                 here = [r for r in refs if r[1] == query]
                 hits = case_analysis_ties(
@@ -12639,8 +13024,8 @@ def generated_objects(
         if not source:
             out.own.setdefault(clock, set()).add(obj.pattern)
         clock_pin = register_pin(obj.pattern) in REGISTER_SOURCE_PINS
-        if source and clock_pin and obj.query == REGISTER_QUERY:  # #533
-            obj = obj._replace(query=REGISTER_CLOCK_QUERY)
+        if source and clock_pin:  # #533
+            obj = obj._replace(query=_CLOCK_OF.get(obj.query, obj.query))
         if is_net:
             out.nets.setdefault((clock, source, obj.pattern), set()).add(obj)
     for key in ("objects", "sources"):
@@ -12672,7 +13057,7 @@ def placed_objects(
         [
             (
                 "",
-                REGISTER_QUERY if o.query == REGISTER_CLOCK_QUERY else o.query,
+                _REGISTER_OF.get(o.query, o.query),
                 o.pattern,
                 o.net,
                 "",
@@ -12698,10 +13083,10 @@ def object_roots(found: Iterable[ClockObject], objects: SdcObjects) -> dict[Cloc
     out = {obj: objects.roots(*obj, strict=True) for obj in found}
     clocks: dict[str, set[str]] = defaultdict(set)
     for obj, roots in out.items():
-        if obj.query == REGISTER_CLOCK_QUERY and objects.names_registers(obj.pattern):
+        if obj.query in _REGISTER_OF and objects.names_registers(obj.pattern):
             clocks[obj.pattern] |= roots
     for obj in out:
-        if obj.query == REGISTER_CLOCK_QUERY and len(clocks.get(obj.pattern, ())) > 1:
+        if obj.query in _REGISTER_OF and len(clocks.get(obj.pattern, ())) > 1:
             out[obj] = set()
     return out
 
@@ -13294,6 +13679,7 @@ def cdc_report(
     matched: set[tuple[str, str]] = set()
     case_ambiguous: dict[tuple[str, str], list[str]] = {}
     objects = SdcObjects(view, lambda: GraphHierarchy(sdc), name_of, black_box)
+    in_blocks = functools.cache(lambda: graph_block_nets(g, name_of, tops))
     crossings, index = cdc_analysis(
         view,
         process_edges(EdgeKind.CLOCKED_BY),
@@ -13303,7 +13689,9 @@ def cdc_report(
         case_analysis_ties(
             graph_case_analysis_refs(sdc, black_box)
             + (
-                config_case_refs(static, graph_nets_named(g), black_box=black_box) if static else []
+                config_case_refs(static, graph_nets_named(g), black_box=black_box, blocks=in_blocks)
+                if static
+                else []
             ),
             lambda: GraphHierarchy(g),
             name_of,
@@ -13353,6 +13741,7 @@ def cdc_report(
             misses,
             black_box,
             group_ambiguous,
+            blocks=in_blocks,
         )
         if groups
         else []
@@ -13539,8 +13928,9 @@ def cdc_report(
     )
     note_other_tops(index.unmatched, inactive, sdc_place, constraints, tops)
     note_clock_objects(index.unmatched, clock_notes, lambda: graph_instance_arrays(g))
+    note_block_nets(index.unmatched, in_blocks)
     note_source_objects(
-        index.unmatched, generated_miss, readings, lambda: graph_instance_arrays(g)
+        index.unmatched, generated_miss, readings, lambda: graph_instance_arrays(g), in_blocks
     )  # #413
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)

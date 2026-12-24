@@ -47,6 +47,11 @@ M3 — VHDL and mixed-language linking:
 * CONNECTS/PARAMETERIZES port and generic names match case-insensitively
   when either side is VHDL.
 
+* CONSTRAINS refs (SDC object names) reach no INSTANCE (#401) and no SIGNAL
+  (#476) declared in a generate block by a name that leaves the block out
+  (``_unscoped``): pass 1 records the blocks in the ``generate`` attr. A net
+  or register is named with its blocks (:mod:`hdl_kgraph.graph.block_paths`).
+
 M5 — dataflow, clocks, and verification refs:
 
 * DRIVES/READS/CLOCKED_BY/RESETS/ASSERTS_ON/COVERS refs are **scoped**: the
@@ -86,7 +91,7 @@ from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from itertools import product, repeat
 from pathlib import Path
-from typing import Any, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import networkx as nx
 
@@ -132,8 +137,15 @@ from hdl_kgraph.names import (
     vhdl_identifiers,
     vhdl_name,
 )
-from hdl_kgraph.parser.base import FileIR, UnresolvedRef, within_root
-from hdl_kgraph.parser.positional import bind_positional, declared_copies, is_skipped, read_branches
+from hdl_kgraph.parser.base import SCOPED_KINDS, FileIR, UnresolvedRef, within_root
+from hdl_kgraph.parser.positional import (
+    Branches,
+    bind_positional,
+    declared_copies,
+    is_skipped,
+    read_branches,
+    stored_branches,
+)
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_RESOLVED,
@@ -144,6 +156,9 @@ from hdl_kgraph.schema import (
     Node,
     NodeKind,
 )
+
+if TYPE_CHECKING:
+    from hdl_kgraph.graph.block_paths import BlockPaths
 
 # Node kinds an INSTANTIATES target name may resolve to, per language family.
 _SV_CONNECTABLE = (NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM)
@@ -196,6 +211,11 @@ _SCOPED_REF_KINDS = frozenset(
         EdgeKind.COVERS,
     }
 )
+
+#: What a ref tells the link alone, and no edge: what a positional one binds to
+#: (#579; the edges that derive from it have the branches, #639), and the
+#: generate blocks that a called subroutine's names are looked up from (#476).
+_LINK_ONLY = frozenset({"branches", "compile", "blocks", "call_blocks"})
 
 #: Unit kinds that own the port/signal namespace scoped refs resolve in.
 _SCOPED_UNIT_KINDS = frozenset(
@@ -418,6 +438,8 @@ def _implicit_name(implicit: list[Any], at: int) -> str:
 #: past it, the rest are left out (the object waives less, never more).
 #: It also caps the flattened readings of one name (#351).
 MAX_CELL_PATHS = 256
+#: Cap on the choices of `ifdef branches in which a name means one net (#476).
+_MAX_WAYS = 16
 #: A loop index or array element in a flattened netlist name (#351): Design
 #: Compiler writes ``gen_blk[0].u_sync`` as ``gen_blk_0__u_sync`` and
 #: ``u_arr[1]`` as ``u_arr_1_``. Other tools keep the brackets (#530):
@@ -808,6 +830,26 @@ def _lex_identifiers(expr_text: str, vhdl: bool = False) -> list[str]:
     return out
 
 
+def _with_branches(some: Iterable[Branches], others: Iterable[Branches]) -> set[Branches]:
+    """The `` `ifdef `` branches of the compiles that read one of *some* and one of
+    *others*; none that need a condition both ways."""
+    out: set[Branches] = set()
+    for one, other in product(set(some), set(others)):
+        tests = {t.condition or t: t for t in one}
+        for test in other:
+            held = tests.setdefault(test.condition or test, test)
+            if held.holds != test.holds:
+                break
+        else:
+            out.add(tuple(tests.values()))
+    return out
+
+
+def _none_of(branches: Branches) -> list[Branches]:
+    """The compiles that do not read *branches*: the first test of each that fails."""
+    return [(*branches[:n], test._replace(holds=not test.holds)) for n, test in enumerate(branches)]
+
+
 def _add_node(g: nx.MultiDiGraph, node: Node, unit: str = "") -> None:
     """Add (or overwrite) *node*; *unit* is its producing unit (#446), kept
     as the ``unit`` data key only when set."""
@@ -954,6 +996,7 @@ class _Linker:
         self._slash_names: dict[int, list[tuple[str, bool]]] | None = None
         # Memo of _block_labels (#424).
         self._labels: list[tuple[str, bool]] | None = None
+        self._blocks: BlockPaths | None = None
         # Memo of _nets_called (#417).
         self._net_units: dict[tuple[tuple[NodeKind, ...], str], _NetUnits] = {}
         # The flattened cell names already warned about as ambiguous (#351).
@@ -983,6 +1026,9 @@ class _Linker:
         self._last_match: (
             tuple[UnresolvedRef, str, dict[int, str | None], dict[int, list[Any]]] | None
         ) = None
+        # Net -> the `ifdef branches in which the last names looked up mean it, any of
+        # them, for names that mean different nets by the compile (_seen_from, #476).
+        self._meant_in: dict[str, set[Branches]] = {}
         # One record per pass-2 ref, keyed by owning unit, for the ref_index.
         self.ref_records: list[RefRecord] = []
         #: VHDL unit -> ``(package, library, symbol)`` of its ``use`` clauses.
@@ -1383,22 +1429,121 @@ class _Linker:
         self._scope_indices[unit_id] = dict(index)
         return self._scope_indices[unit_id]
 
-    def _scoped_signal_target(self, unit_id: str, name: str) -> tuple[list[str], float]:
+    def _seen_from(
+        self, unit_id: str, signals: list[Node], src_id: str, blocks: list[int] | None, line: int
+    ) -> tuple[list[Node], bool]:
+        """Those of *signals*, of one name in *unit_id*, that the name can mean
+        for the reference of *src_id* in *line* (#476), and whether that is not
+        certain. *blocks* are the generate blocks it is looked up from, if not
+        those of *src_id*.
+
+        The innermost declaration hides the others, unless a compile has the
+        reference without it: one of an `` `ifdef `` branch that *src_id* is not in,
+        or one that only follows the reference. Then the next one out counts as well.
+        One of a branch that no compile with *src_id* has does not count, nor do those
+        further out where each compile has one. :attr:`_meant_in` gets the branches that
+        go with each net, if they alone decide. Each scope's
+        does where the blocks are not known: of a kind of node that does not say
+        them, in a unit with a syntax error, and if no declaration is visible
+        (a hierarchical name)."""
+        if not any("blocks" in n.attrs for n in signals):
+            return signals, False
+        src = self.node_obj[src_id]
+        known = not self.node_obj[unit_id].attrs.get("blocks_unsure")
+        if blocks is not None:
+            line = 0  # that of the call, not of what the subroutine says
+        elif src.kind in SCOPED_KINDS:
+            blocks = list(src.attrs.get("blocks") or ())
+        else:
+            known, blocks = False, []
+        scopes: dict[tuple[int, ...], list[Node]] = defaultdict(list)
+        for node in signals:
+            scopes[tuple(node.attrs.get("blocks") or ())].append(node)
+        visible = [s for s in scopes if list(s) == blocks[: len(s)]] if known else []
+        # The conditions of the `ifdef branches around the reference; one that a
+        # `define has decided is not written there, and says nothing.
+        here = {t.condition: t.holds for t in read_branches(src.attrs.get("in_branches"))}
+        here.pop("", None)
+
+        def tests(node: Node) -> list[bool | None]:
+            """Of each branch *node* depends on: whether it is there, if known."""
+            held = read_branches(node.attrs.get("branch_only"))
+            return [here[t.condition] == t.holds if t.condition in here else None for t in held]
+
+        def certain(node: Node) -> bool:
+            """Whether only the branches *node* depends on can take it away."""
+            return not node.attrs.get("conditional") or bool(here or node.attrs.get("branch_only"))
+
+        def follows(node: Node) -> bool:
+            return bool(
+                line and node.file == src.file and node.line_span and node.line_span[0] > line
+            )
+
+        if visible and here:
+            there = {s: [n for n in scopes[s] if False not in tests(n)] for s in visible}
+            if any(there.values()):
+                scopes.update(there)
+                visible = [s for s in visible if there[s]]
+        found: list[list[Node]] = []
+        # The compiles that have none of the declarations met so far, and those in
+        # which the name means each of them; None: not only the branches decide.
+        without: set[Branches] = {()}
+        meant: dict[str, set[Branches]] | None = {}
+        for scope in sorted(visible, key=len, reverse=True) or sorted(scopes):
+            sure = [
+                n
+                for n in scopes[scope]
+                if not n.attrs.get("conditional") or (visible and here and all(tests(n)))
+            ]
+            found.append(sure or scopes[scope])
+            if not visible:
+                continue
+            left = without
+            for node in scopes[scope]:
+                held = read_branches(node.attrs.get("branch_only"))
+                told = zip(held, tests(node), strict=True)
+                open_ = tuple(test for test, holds in told if holds is None)
+                if follows(node) or not certain(node) or len(left) > _MAX_WAYS:
+                    meant = None
+                    continue
+                if meant is not None:
+                    meant[node.id] = _with_branches(without, {open_})
+                left = _with_branches(left, _none_of(open_))
+            without = left
+            if not without:
+                break
+        several = len(found) > 1
+        if several and visible and meant is not None:
+            for net, ways in meant.items():
+                self._meant_in.setdefault(net, set()).update(ways)
+        return [n for nodes in found for n in nodes], several
+
+    def _scoped_signal_target(
+        self, unit_id: str, name: str, ref: UnresolvedRef, blocks: list[int] | None = None
+    ) -> tuple[list[str], float]:
         """(target ids, confidence) for *name* in *unit_id*'s namespace.
 
         ([], 0) means the name is a constant or some other non-signal
         declaration — not dataflow. An undeclared name gets a SIGNAL stub
-        child (implicit nets / typos) at ≤ 0.6. Multiple matches follow the
-        same confidence contract as global resolution: the declaration the
+        child (implicit nets / typos) at ≤ 0.6. A name declared more than once
+        is that of the innermost generate block around *ref* that declares it
+        (:meth:`_seen_from`; *blocks* where a called subroutine says it). Of
+        several matches left, the same confidence contract holds as for global
+        resolution: the declaration the
         preprocessor did not stamp ``conditional`` (the `ifdef arm normal
         evaluation selects) wins at 1.0, a PORT wins over SIGNALs of its name
-        (a generate-block local, or a non-ANSI redeclaration ``output y; wire
+        in the same scope (a non-ANSI redeclaration ``output y; wire
         y;`` stored before pass 1 merged them, #450) and a genuine tie emits
         every candidate at 0.6.
         """
         matches = self._scope_index_for(unit_id).get(name, [])
         signals = [n for n in matches if n.kind in _SIGNAL_KINDS]
         if signals:
+            if len(signals) > 1:
+                line = ref.line_span[0] if ref.line_span else 0
+                signals, several = self._seen_from(unit_id, signals, ref.src_id, blocks, line)
+                if several:
+                    return [n.id for n in signals], CONFIDENCE_AMBIGUOUS
             selected = [n for n in signals if not n.attrs.get("conditional")] or signals
             if len(selected) == 1:
                 return [selected[0].id], CONFIDENCE_RESOLVED
@@ -1424,7 +1569,9 @@ class _Linker:
             if not self._declares_net(unit_id, ref.target_name):
                 return
             ref = replace(ref, attrs={k: v for k, v in ref.attrs.items() if k != "library_name"})
-        targets, confidence = self._scoped_signal_target(unit_id, ref.target_name)
+        targets, confidence = self._scoped_signal_target(
+            unit_id, ref.target_name, ref, ref.attrs.get("blocks")
+        )
         for target in targets:
             self._emit(ref, target, confidence)
 
@@ -2606,67 +2753,11 @@ class _Linker:
             return []  # an array's elements are named with an index (#427)
         unit_id = self._enclosing_unit_id(inst_id)
         unit, vhdl = self._unit_name(inst_id)
-        # VHDL (#352): labels match as every VHDL name (sdc_step_matches),
-        # and a loop index may be written gen_blk(0).
-        loop_select = _VHDL_LOOP_SELECT_RE if vhdl else _LOOP_SELECT_RE
-        blocks: list[str] = []  # the blocks' labels, innermost first (#349)
-        loops: list[str] = []  # the loop indexes named, innermost first
-        lit_bounds = list(node.attrs.get("loop_ranges") or ())  # outermost first
-        loop_part = False
-        j = k - 1
-        scopes = list(node.attrs.get("generate") or ())
-        # The §27.6 names of the unnamed blocks (#393): a path names an
-        # unnamed block by that name only, as a named one by its label (#419).
-        implicit = list(node.attrs.get("implicit_blocks") or ())
-        for at_scope in range(len(scopes) - 1, -1, -1):
-            scope = scopes[at_scope]
-            if j < 0:
-                return []  # the path starts inside a generate block
-            label = str(scope).removesuffix("[]")
-            block, block_selects = steps[j]
-            shown = label or _implicit_name(implicit, at_scope)
-            if not shown:
-                # An unnamed block whose §27.6 name the IR does not hold (a
-                # blob from before #393): no step is known to name it, so it
-                # matches none, and a genblk<n> step says why (#419).
-                if _UNNAMED_BLOCK_RE.fullmatch(block):
-                    self._warn_unnamed_unknown(node, block)
-                return []
-            if not sdc_step_matches(shown, block, vhdl):
-                return []
-            if str(scope).endswith("[]"):
-                index = loop_select.fullmatch(block_selects) if block_selects else None
-                if block_selects and index is None:
-                    return []
-                if not block_selects and unindexed_array_step(block, True):
-                    return []  # a loop's iterations are named with an index too (#427)
-                at = (index.group(1) or index.group(index.lastindex or 1)) if index else "*"
-                bound = lit_bounds[-1 - len(loops)] if len(lit_bounds) > len(loops) else None
-                if bound and at != "*" and not int(bound[0]) <= int(at) <= int(bound[1]):
-                    return []  # past the loop's literal bounds (#349)
-                loop_part = loop_part or at != "*"
-                loops.append(at)
-                blocks.append(f"{shown}[{at}]")
-            else:
-                if block_selects:
-                    return []
-                blocks.append(shown)
-            j -= 1
-        candidates: list[tuple[tuple[str, ...], _Selects]] = []
-        if j < 0:
-            candidates.append(((), ()))
-        else:
-            for parent in self._instances_at(steps[j]):
-                target = str(self.node_obj[parent].attrs.get("target", ""))
-                same = target == unit or (vhdl and vhdl_name(target) == vhdl_name(unit))
-                if not unit or not same:
-                    continue
-                for via, above in self._cell_chains(parent, steps, j):
-                    candidates.append(((*via, parent), above))
-                    if len(candidates) >= MAX_CELL_PATHS:
-                        break
-                if len(candidates) >= MAX_CELL_PATHS:
-                    break
+        inside = self._match_blocks(node, steps, k - 1, vhdl)
+        if inside is None:
+            return []
+        j, blocks, loops, loop_part = inside
+        candidates = self._parent_chains(unit, vhdl, steps, j)
         out: list[tuple[tuple[str, ...], _Selects]] = []
         for via, above in candidates:
             env = self._chain_env(unit_id, via)
@@ -2713,9 +2804,84 @@ class _Linker:
                 return out
         return out
 
+    def _match_blocks(
+        self, node: Node, steps: list[tuple[str, str]], j: int, vhdl: bool
+    ) -> tuple[int, list[str], list[str], bool] | None:
+        """How the steps ending with ``steps[j]`` name the generate blocks around
+        *node* in its unit (its ``generate`` attr): the step before them (-1 for
+        none), the blocks' labels with their index, innermost first (#349), the
+        loop indexes named, innermost first, and whether they are only some
+        iterations of a loop; ``None`` when they do not."""
+        # VHDL (#352): labels match as every VHDL name (sdc_step_matches),
+        # and a loop index may be written gen_blk(0).
+        loop_select = _VHDL_LOOP_SELECT_RE if vhdl else _LOOP_SELECT_RE
+        blocks: list[str] = []
+        loops: list[str] = []
+        lit_bounds = list(node.attrs.get("loop_ranges") or ())  # outermost first
+        loop_part = False
+        scopes = list(node.attrs.get("generate") or ())
+        # The §27.6 names of the unnamed blocks (#393): a path names an
+        # unnamed block by that name only, as a named one by its label (#419).
+        implicit = list(node.attrs.get("implicit_blocks") or ())
+        for at_scope in range(len(scopes) - 1, -1, -1):
+            scope = scopes[at_scope]
+            if j < 0:
+                return None  # the path starts inside a generate block
+            label = str(scope).removesuffix("[]")
+            block, block_selects = steps[j]
+            shown = label or _implicit_name(implicit, at_scope)
+            if not shown:
+                # An unnamed block whose §27.6 name the IR does not hold (a
+                # blob from before #393): no step is known to name it, so it
+                # matches none, and a genblk<n> step says why (#419).
+                if _UNNAMED_BLOCK_RE.fullmatch(block):
+                    self._warn_unnamed_unknown(node, block)
+                return None
+            if not sdc_step_matches(shown, block, vhdl):
+                return None
+            if str(scope).endswith("[]"):
+                index = loop_select.fullmatch(block_selects) if block_selects else None
+                if block_selects and index is None:
+                    return None
+                if not block_selects and unindexed_array_step(block, True):
+                    return None  # a loop's iterations are named with an index too (#427)
+                at = (index.group(1) or index.group(index.lastindex or 1)) if index else "*"
+                bound = lit_bounds[-1 - len(loops)] if len(lit_bounds) > len(loops) else None
+                if bound and at != "*" and not int(bound[0]) <= int(at) <= int(bound[1]):
+                    return None  # past the loop's literal bounds (#349)
+                loop_part = loop_part or at != "*"
+                loops.append(at)
+                blocks.append(f"{shown}[{at}]")
+            else:
+                if block_selects:
+                    return None
+                blocks.append(shown)
+            j -= 1
+        return j, blocks, loops, loop_part
+
+    def _parent_chains(
+        self, unit: str, vhdl: bool, steps: list[tuple[str, str]], j: int
+    ) -> list[tuple[tuple[str, ...], _Selects]]:
+        """The instance chains down to the design unit *unit* that the steps up
+        to ``steps[j]`` name, each with the elements it selects
+        (:meth:`_cell_chains`); one empty chain without a step (*j* -1)."""
+        if j < 0:
+            return [((), ())]
+        found: list[tuple[tuple[str, ...], _Selects]] = []
+        for parent in self._instances_at(steps[j]):
+            target = str(self.node_obj[parent].attrs.get("target", ""))
+            same = target == unit or (vhdl and vhdl_name(target) == vhdl_name(unit))
+            if not unit or not same:
+                continue
+            for via, above in self._cell_chains(parent, steps, j):
+                found.append(((*via, parent), above))
+                if len(found) >= MAX_CELL_PATHS:
+                    return found
+        return found
+
     def _warn_unnamed_unknown(self, node: Node, step: str) -> None:
         """Warn, once per file and step, that the SDC path step *step*
-        (``genblk<n>``) reached the unnamed generate block around INSTANCE
+        (``genblk<n>``) reached the unnamed generate block around
         *node*, whose IEEE 1800 §27.6 name its IR does not hold (#419): the
         step matches no block there, so the object waives (or ties) nothing
         through it, rather than every unnamed block as before."""
@@ -2855,7 +3021,9 @@ class _Linker:
             self._step_names = frozenset(others), frozenset(map(vhdl_name, vhdl))
         return self._step_names
 
-    def _flat_steps(self, token: str) -> list[list[tuple[str, str]]]:
+    def _flat_steps(
+        self, token: str, names: tuple[frozenset[str], frozenset[str]] | None = None
+    ) -> list[list[tuple[str, str]]]:
         """The ways the flattened name *token* splits into cell path steps
         (#351): each step an instance name or generate label of the design
         (or an unnamed ``genblk<n>``), followed by any loop indices
@@ -2866,8 +3034,9 @@ class _Linker:
         A piece names a VHDL instance or label in any case and any other
         exactly (:func:`sdc_step_matches`, #423, #479), and a step keeps the
         case *token* writes it in, for :meth:`_path_chains` to match: ``m_u``
-        does not name ``M/U`` of an SV design."""
-        known, known_vhdl = self._known_steps()
+        does not name ``M/U`` of an SV design. *names* are those a step may have,
+        if not :meth:`_known_steps`."""
+        known, known_vhdl = names or self._known_steps()
         lowered = vhdl_name(token)
         out: list[list[tuple[str, str]]] = []
         dead: set[int] = set()  # where no split of the rest starts (#417)
@@ -3774,10 +3943,11 @@ class _Linker:
 
     def _leaf_signals(self, kinds: tuple[NodeKind, ...], leaf: str) -> list[str]:
         """The nodes of *kinds* named *leaf* (a glob matches), anywhere, a
-        VHDL one in any case (:func:`sdc_step_matches`, #423)."""
-        if _is_glob_name(leaf):
-            return self._glob_targets(kinds, leaf)
-        return self._defined(kinds, leaf)
+        VHDL one in any case (:func:`sdc_step_matches`, #423); not a net in a
+        generate block, which is named with its scope (:meth:`_unscoped`, #476)."""
+        find = self._glob_targets if _is_glob_name(leaf) else self._defined
+        found = find(kinds, leaf)
+        return found if NodeKind.INSTANCE in kinds else self._unscoped(found)
 
     def _emit_net_pairs(
         self,
@@ -3818,6 +3988,23 @@ class _Linker:
             extra.update(_leaf_glob(ref, pair in every))
             self._emit(ref, sig, confidence, extra=extra)
 
+    def _block_signals(self) -> list[str]:
+        """The SIGNAL nodes in generate blocks, sorted."""
+        if isinstance(self.definitions, dict):
+            found = _definition_items(self.definitions, {NodeKind.SIGNAL})
+            ids = {i for _key, nets in found for i in nets}
+        else:
+            ids = self.definitions.in_blocks()
+        return sorted(i for i in ids if self.node_obj[i].attrs.get("blocks"))
+
+    def _block_paths(self) -> BlockPaths:
+        """The nets in generate blocks, as an SDC path names them (#476)."""
+        if self._blocks is None:
+            from hdl_kgraph.graph.block_paths import BlockPaths
+
+            self._blocks = BlockPaths(self)
+        return self._blocks
+
     def _resolve_constrains(self, ref: UnresolvedRef) -> None:
         """Resolve a CONSTRAINS ref (an SDC object query) to design nodes.
 
@@ -3830,6 +4017,8 @@ class _Linker:
         sep = self._ref_sep(ref)
         if self._reads_as_entity(ref, query, sep):
             return  # Quartus's name of another instance (#513)
+        if self._block_paths().resolve(ref, query, sep):
+            return  # a net or register in a generate block (#476)
         if self._resolve_register(ref, query):
             return
         kinds = _CONSTRAINS_QUERY_KINDS.get(query, _CONSTRAINS_DEFAULT_KINDS)
@@ -3874,17 +4063,18 @@ class _Linker:
             self._emit(ref, target, confidence)
 
     def _unscoped(self, ids: list[str]) -> list[str]:
-        """*ids* less the instances declared in a generate block of their
-        unit (#401): a plain name ``u`` names the instance ``u`` of the
-        unit's own scope, as a timing tool reads it; one in a generate block
-        is named with its scope (``g.u``, ``g/u``, ``g[0].u``,
-        :meth:`_resolve_cell_path`, #343, #394)."""
+        """*ids* less the instances (#401), nets and registers (#476) declared
+        in a generate block of their unit: a plain name ``u`` names the
+        instance ``u`` of the unit's own scope, as a timing tool reads it; one
+        in a generate block is named with its scope (``g.u``, ``g/u``,
+        ``g[0].u``, :meth:`_resolve_cell_path`, #343, #394). A database from
+        before #476 records no scope for a net."""
         return [
             i
             for i in ids
             if not (
                 (node := self.node_obj.get(i)) is not None
-                and node.kind is NodeKind.INSTANCE
+                and node.kind in (NodeKind.INSTANCE, NodeKind.SIGNAL)
                 and node.attrs.get("generate")
             )
         ]
@@ -3958,10 +4148,20 @@ class _Linker:
         base = confidence if len(identifiers) == 1 else min(confidence, CONFIDENCE_AMBIGUOUS)
         if len(flows) > 1:  # inout: direction is a guess either way
             base = min(base, CONFIDENCE_AMBIGUOUS)
+        # Where a function called in it reads a name in other blocks (#476).
+        called: dict[str, list[list[int] | None]] = ref.attrs.get("call_blocks") or {}
+        self._meant_in = {}
         resolved = [
-            (name, *self._scoped_signal_target(unit_id, vhdl_name(name) if vhdl else name))
+            (
+                name,
+                *self._scoped_signal_target(
+                    unit_id, vhdl_name(name) if vhdl else name, ref, blocks
+                ),
+            )
             for name in identifiers
+            for blocks in called.get(name, [None])
         ]
+        meant_in = self._meant_in
         static_base = None if vhdl else self._static_select_base(ref, actual_text, resolved)
         array_sliced = (
             None
@@ -3982,7 +4182,12 @@ class _Linker:
                 }
                 if name == static_base or target == array_sliced:
                     attrs["select"] = "static"
-                if branches:
+                # ... with those in which the name means this net (#476).
+                here = {read_branches(b) for b in branches} or {()}
+                if target in meant_in:
+                    here = _with_branches(here, meant_in[target])
+                    attrs["branches"] = [stored_branches(b) for b in sorted(here)]
+                elif branches:
                     attrs["branches"] = branches
                 for kind in flows:
                     if name in implied and kind is EdgeKind.DRIVES and name not in facts["data"]:
@@ -4076,7 +4281,8 @@ class _Linker:
         declared = self._scope_index_for(unit_id)
 
         def nets(name: str) -> list[Node]:
-            return [n for n in declared.get(name, []) if n.kind in _SIGNAL_KINDS]
+            found = [n for n in declared.get(name, []) if n.kind in _SIGNAL_KINDS]
+            return self._seen_from(unit_id, found, ref.src_id, None, 0)[0]
 
         if not nets(base) or any(n.attrs.get("unresolved") for n in nets(base)):
             return None
@@ -4244,11 +4450,7 @@ class _Linker:
         extra: dict[str, Any] | None = None,
     ) -> None:
         attrs: dict[str, object] = {
-            k: v
-            for k, v in ref.attrs.items()
-            # These tell what a positional ref binds to (#579); the edges that
-            # derive from it have the branches (#639).
-            if v is not None and k not in ("branches", "compile")
+            k: v for k, v in ref.attrs.items() if v is not None and k not in _LINK_ONLY
         }
         if extra:
             attrs.update(extra)

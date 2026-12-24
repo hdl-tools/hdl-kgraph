@@ -4085,6 +4085,41 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **Generate blocks, bits, `` `ifdef `` declarations and package tasks together (#476).** Base
+  d80e832 (with #575, #576 and #632): the same 14 false crossings of `tb_mbist_tap.sv` are gone in
+  each of the four runs as in the entry for references below (1256 to 1242, 802 to 788, 500 to 486
+  and 314 to 300 suspects); domains, waived rows and `cdc_analysis` do not change. The builds take
+  17 to 22 s of CPU time instead of 18 to 21.5 s. In 687 small random SV designs (nets, vectors and
+  clock vectors of the same names in nested blocks, `` `ifdef `` declarations, functions, module and
+  package tasks, instances; 407 have macros) none of the 5035 crossings is missing without a word:
+  115 are at a process whose clock depends on the define, which `ambiguous_process_count` tells.
+  Without macros, a design has as many false rows as the same one with a name of its own for each net.
+
+  **`[cdc]` names and SDC conditions with the generate block (#476).** Base cb9c86f (the entry
+  below): the clock summary is byte-identical in the four runs, as the SoC names no net in a block,
+  and the builds take the same CPU time (16 to 18 s).
+
+  **SDC names with the generate block (#476).** Base be3e873 (the entry below): the clock summary
+  is byte-identical in the four runs, as the SDC names no net in a block, and the builds take the
+  same CPU time (14 to 18 s). In small random designs (504 SV and 498 VHDL objects on the final
+  code: nets of the same names in nested, unnamed and loop blocks, below instances in blocks), an
+  object waives the crossings of the nets that its path names in the design, and no others.
+
+  **References and generate blocks (#476).** Base 99b321c (the entry below): 14 false crossings
+  are gone in each of the four runs (1256 to 1242, 802 to 788, 500 to 486 and 314 to 300 suspects),
+  and no other row changes. All are in one testbench, `tb_mbist_tap.sv`, whose loops `g_core` and
+  `g_cpu` declare seven nets of the same names each, on two clocks; the `min_confidence` of these
+  clocks rises from 0.6 to 0.8. The builds take the same CPU time (14 to 18 s). In 982 small random
+  designs (SV and VHDL, 277 of them with `` `ifdef `` declarations) no crossing is missing and none is false but for
+  those `` `ifdef `` makes possible, and each row is that of the same design with a name of its own
+  for every net; before, 246 of 310 were wrong and 131 of them missed a crossing.
+
+  **SDC names and generate blocks (#476).** Base f49de5a (with #662): the clock summary is
+  byte-identical in the four runs, as the SDC names no net in a block, and the builds take the
+  same CPU time (14 to 18 s). 164 signals are in generate blocks. In 800 small random designs
+  with registers of the same names in and outside blocks, 240 had a crossing waived that the SDC
+  does not name; now none has.
+
   **The copies below an instance (#662).** Base 6a6f9bc (with #647): the clock summary is
   byte-identical in the four runs, also with four made-up false paths into the hierarchy, and the
   builds take the same CPU time (12 to 15 s). In small random designs in which one instance of a
