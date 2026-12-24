@@ -3829,6 +3829,12 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **A signal declared by a type name keeps its type (#514).** Base: the #509
+  commit, same exclusions. 65 signals (64 with `-D SYNTHESIS`), such as
+  `state_t current_state`, change `is_net: true` to their `type_text`. No
+  crossing starts or ends at one, so `edges`, `files` and `summaries` are
+  byte-identical in all four runs, and so is the clock-domains row.
+
   **`update` resolves a shared header as `build` does (#497).** Base ce22bf2
   (with #509), the whole repository, no defines and `-D SYNTHESIS`. No like-named
   modules of the SoC share a header, so every row of every table is
