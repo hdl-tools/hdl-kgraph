@@ -11,6 +11,7 @@ from hdl_kgraph.parser.preprocessor import (
     PreprocEmitter,
     PreprocessedFile,
     Preprocessor,
+    header_hash,
 )
 from hdl_kgraph.schema import CONFIDENCE_AMBIGUOUS, EdgeKind, NodeKind
 
@@ -420,6 +421,9 @@ def test_macro_deps_record_tests_and_foreign_expansions(tmp_path: Path) -> None:
     assert json.loads(pp.macro_deps_json()) == {
         "expanded": pp.macro_expands,
         "tested": {"EXT": False, "G_SVH": False},
+        # #543: what each include resolved to, and the content read.
+        "includes": {"unit.sv": {"g.svh": "g.svh"}},
+        "headers": {"g.svh": header_hash((tmp_path / "g.svh").read_bytes())},
     }
 
 
