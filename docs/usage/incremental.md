@@ -76,7 +76,8 @@ content hash of each header it read. `update` looks each include up again and
 compares the hashes, so it also sees a header that was missing and now exists,
 one that is gone, and one that now stands before another in the search order
 (`` include 'body.svh' now reads first/body.svh ``). That holds as well for a
-header a filelist names before it exists (#534). In a database written
+header a filelist names before it exists (#534), and for an `` `include `` that
+names its file by a macro (`` `include `HDR ``, #535). In a database written
 before that, the files with an `` `include `` are re-parsed once, reported as
 `included files not recorded`.
 
