@@ -123,9 +123,9 @@ tool, which is every one from before this change, is rebuilt once too.
 
 - In a **checkout of hdl-kgraph** the sources change with every pull and every
   edit of a `.py` file. The next `update` then rebuilds (`the installed sources
-  of the tool changed (2.6.0)`), about 30 s instead of 1 to 8 s on a 435-file
-  SoC. To work with a changing checkout and a large design, install the tool
-  apart from it.
+  of the tool changed (2.6.0)`), which takes as long as a `build`: about 30 s on
+  a 435-file SoC. To work with a changing checkout and a large design, install
+  the tool apart from it.
 - **`watch`** does this when it starts. A running `watch` keeps the code it
   started with, so restart it after an upgrade: otherwise it and the new version
   rebuild the database in turns.
