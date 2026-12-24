@@ -488,7 +488,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     range, or an integer type) or, since #589, has unpacked dimensions
     (`logic a_q [4]`) or a named type (`word_t a_q`, whose width is not
     looked up): a one-bit `b_q` has no `b_q_reg_0_`. `get_nets a_q_3_` and
-    `get_nets mem_1__2_` name such a net's bit the same way (#589), as
+    `get_nets mem_1__2_` name such a net's bit in a false path (#589), as
     `get_nets {a_q[3]}` does, when no net has the name as written. A
     `set_case_analysis` reads neither the array, the named type nor the
     `get_nets` form: a select is taken as one bit wide, so one tied bit would

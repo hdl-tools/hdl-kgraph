@@ -109,6 +109,30 @@ def test_a_tie_is_not_read_so(name: str, tmp_path: Path, fixtures_dir: Path) -> 
     assert "it ties nothing" in warned[0]
 
 
+@pytest.mark.parametrize(
+    ("name", "found"), [("get_pins div_reg_3_/Q", True), ("get_nets div_3_", False)]
+)
+def test_a_clock_on_a_bit(name: str, found: bool, tmp_path: Path) -> None:
+    """A register's bit names its clock; a net's bit is said to match no net."""
+    (tmp_path / "t.sv").write_text(
+        """module btop(input logic ca, cb, d, output logic q);
+  logic div [4];
+  logic a_q;
+  always_ff @(posedge ca) div[3] <= ~div[3];
+  always_ff @(posedge div[3]) a_q <= d;
+  always_ff @(posedge cb) q <= a_q;
+endmodule
+"""
+    )
+    sdc = f"create_generated_clock -name g -divide_by 2 -source [get_ports ca] [{name}]"
+    (tmp_path / "bits.sdc").write_text(f"{_CLOCKS}{sdc}\n")
+    warnings = [w for w in run_build(tmp_path, options=_OPTIONS).warnings if "bits.sdc" in w]
+    assert warnings == (
+        [] if found else ["SDC clock 'g' object 'div_3_' (bits.sdc:3) matches no net"]
+    )
+    assert [e["signal_name"] for e in _payload(tmp_path)["cdc_suspects"]] == ["a_q"]
+
+
 def test_the_fixture(tmp_path: Path, fixtures_dir: Path) -> None:
     shutil.copytree(fixtures_dir / "sdc_net_bits", tmp_path / "r")
     report = run_build(tmp_path / "r", options=_OPTIONS)

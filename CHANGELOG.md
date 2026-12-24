@@ -15,7 +15,7 @@ the major version, and schema changes ship with a migration.
   More crossings can be waived.** `get_cells a_q_reg_3_` and `get_pins a_q_reg_3_/Q` named the
   register `a_q` for `logic [3:0] a_q`, but matched no net for `logic a_q [4]` and `t a_q`.
   `get_nets a_q_3_` matched no net for any type. Each now names what `{a_q_reg[3]}` and
-  `{a_q[3]}` do, in a false path or a clock. A net called `a_q_3_` still wins, and `logic a_q`
+  `{a_q[3]}` do: the register in a false path or a clock, the net in a false path. A net called `a_q_3_` still wins, and `logic a_q`
   has no such bit. `set_case_analysis` does not read these new names, as one tied bit would tie
   the whole net where it is a select. No schema or IR version change.
 

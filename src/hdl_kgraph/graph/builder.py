@@ -4021,14 +4021,14 @@ class _Linker:
 
     def _resolve_constrains(self, ref: UnresolvedRef) -> None:
         """Resolve a CONSTRAINS ref (an SDC object query) to design nodes, as
-        :meth:`_resolve_object` reads it. A ``get_nets`` name that names nothing
-        and ends in Design Compiler's bits (``a_q_3_``) is read once more as the
+        :meth:`_resolve_object` reads it. A false path's ``get_nets`` name that names
+        nothing and ends in Design Compiler's bits (``a_q_3_``) is read once more as the
         bit of a vector or an array (``a_q[3]``, #589), as ``a_q_reg_3_`` is."""
         self._object_edges = []
         self._resolve_object(ref)
         name = _net_bits(ref.target_name) if ref.attrs.get("query") == "nets" else None
-        if name is None or self._object_role(ref) in (None, CASE_ROLE):
-            return
+        if name is None or self._object_role(ref) not in ("from", "through", "to"):
+            return  # no false path
         if (ref.src_id, ref.target_name) in self._flat_warned or self._net_as_written(ref):
             return
         self._resolve_object(
