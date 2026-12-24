@@ -141,6 +141,36 @@ the major version, and schema changes ship with a migration.
   `update` of a database that has a process reading a multi-bit net rebuilds it
   once (`cdc_reading` is now `elements`). No schema or IR version change.
 
+- **A false path on a pin of an instance waives only the paths that pass that
+  pin (#515); hidden crossings are listed.** `-through [get_pins u/d]` was read
+  as the net on the pin, so it also waived the crossing into another copy `v`
+  on that net and the one through logic of the parent, with no warning; so did
+  `-to` / `-from` such a pin when the crossing is on the pin's own net. Now an
+  input pin names the paths that go on into `u`, an output pin those that come
+  out of it (not a capture inside `u` beside the pin), alone and with other
+  options, in CDC and RDC alike; a path straight through `u` passes both. A
+  crossing only some of whose paths pass the pin, or that the graph cannot
+  place (a module analysed once for an instance in `u` and one outside), stays
+  listed with the `sdc_undecided_false_path` note. A `-to` output or `-from`
+  input pin is read the same way on its net and is still noted, with new words:
+  "it is read as a point on the path, waiving only the crossings on its net
+  that pass it". To waive every load of a net, name the net: `get_nets a_q` and
+  `get_nets u/d` read as before, as do black-box and register pins. An `update`
+  of an older database with such an object computes the summaries again, once,
+  also with no file changed (new value of the meta key `cdc_reading`). No
+  schema or IR version change.
+
+- **`update` rates a reference to an undeclared net as `build` does (#496).**
+  After an edit of a module's file, even a comment, the dataflow between an
+  instance of it and an undeclared net (`ff u(.d(n));` with no `n` in the
+  parent, or `.*`) went from confidence 0.6 to 0.8, on both link paths, and so
+  did a crossing on that net and `min_confidence` of its clock domains: a
+  stored net looked like a declaration. The crossing was listed all the same.
+  Such a reference now stays ambiguous (0.6). The next `update` of an older
+  database parses the files whose references are rated too high again, once
+  (`confidence of an undeclared net too high`). `build` gives what it gave. No
+  schema or IR change; the SoC's graph is identical.
+
 - **A signal declared by a type name alone keeps its type (#514); unsafe
   crossings no longer pass as synchronized.** The grammar reads `byte_t q;` as
   a net declaration with the type's name in front, and the SIGNAL got no

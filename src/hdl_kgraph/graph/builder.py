@@ -1306,7 +1306,10 @@ class _Linker:
     def _scope_index_for(self, unit_id: str) -> dict[str, list[Node]]:
         """name -> declared children visible to scoped refs inside *unit_id*
         (an ARCHITECTURE sees its entity's ports/generics; ENUM members are
-        flattened into the unit's namespace, as in both languages)."""
+        flattened into the unit's namespace, as in both languages).
+
+        The stub of an undeclared net is no declaration, though a graph stored
+        before may hold it as a child: each reference to it is ambiguous (#496)."""
         index = self._scope_indices.get(unit_id)
         if index is not None:
             return index
@@ -1324,6 +1327,8 @@ class _Linker:
                 scopes.extend(candidates)
         for scope in scopes:
             for child in self.children.get(scope, []):
+                if child.kind is NodeKind.SIGNAL and child.attrs.get("unresolved"):
+                    continue
                 index[child.name].append(child)
                 if child.kind is NodeKind.ENUM:
                     for member in self.children.get(child.id, []):

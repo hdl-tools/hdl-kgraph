@@ -31,6 +31,7 @@ from hdl_kgraph.pipeline import (
     HEADER_SCOPE_META,
     MACRO_READING_META,
     PORT_DECLS_META,
+    UNDECLARED_NETS_META,
     default_db_path,
     run_build,
     run_update,
@@ -3623,7 +3624,7 @@ def _edit_drop_fall(p: Path) -> None:
 
 def _edit_fall_by_alias(p: Path) -> None:
     # The -fall half names the same net through u_sub/x: still completed.
-    _replace(p, "fall.sdc", "[get_nets a_q]", "[get_pins u_sub/x]")
+    _replace(p, "fall.sdc", "[get_nets a_q]", "[get_nets u_sub/x]")
 
 
 @pytest.mark.parametrize(
@@ -6964,6 +6965,50 @@ def test_incremental_matches_full_pin_past_logic(
         done = [e["signal_name"] for e in payload.get("cdc_suppressed", [])]
         left = [e["signal_name"] for e in payload["cdc_suspects"]]
         assert (done, left) == (([net], []) if waived else ([], [net]))
+
+
+# -- #515: a pin of an instance names the paths that pass it ---------------
+
+
+def _edit_pin_to_net(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_pins u/d]", "[get_nets a_q]")
+
+
+def _edit_pin_other_copy(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_pins u/d]", "[get_pins v/d]")
+
+
+def _edit_pin_rebound(p: Path) -> None:
+    # u/d leaves the net of a_q: no crossing passes it.
+    _replace(p, "direct.sv", "leaf u (.cb(cb), .d(a_q)", "leaf u (.cb(cb), .d(d)")
+
+
+@pytest.mark.parametrize("sdc", ["through.sdc", "to.sdc", "joint.sdc"])
+@pytest.mark.parametrize(
+    ("edit", "listed"),
+    [
+        (_edit_unrelated, 2),
+        (_edit_pin_to_net, 0),
+        (_edit_pin_other_copy, 2),
+        (_edit_pin_rebound, 2),
+    ],
+)
+def test_incremental_matches_full_pin_through(
+    tmp_path: Path, fixtures_dir: Path, sdc: str, edit: Callable[[Path], None], listed: int
+) -> None:
+    """#515: update == build when a pin object becomes a net or the other
+    copy's pin, and when the pin leaves the net."""
+    src = fixtures_dir / "sdc_pin_through"
+    shutil.copy(src / "direct.sv", tmp_path / "direct.sv")
+    shutil.copy(src / sdc, tmp_path / "c.sdc")
+    run_build(tmp_path)
+    edit(tmp_path)
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    payload = json.loads(incremental or "{}")
+    assert len(payload["cdc_suspects"]) == listed
 
 
 # -- #423: SDC objects naming VHDL names in any case -------------------------
@@ -10910,3 +10955,107 @@ def test_update_of_an_older_database_without_a_shared_header_reparses_nothing(
     (tmp_path / "ff.sv").write_text((tmp_path / "ff.sv").read_text() + "// c\n")
     assert _update_report(tmp_path).reparsed == {"ff.sv": "changed"}
     assert HEADER_SCOPE_META in store.load_meta()
+
+
+# -- #496: how an update rates a reference to an undeclared net ------------------
+# The net is a stub that the module of the instance declares. When only the
+# instantiated module's file changes, the stub is in the graph already.
+
+
+def _un_project(root: Path, fixtures_dir: Path, files: dict[str, str]) -> None:
+    """*files*: name in the project -> fixture."""
+    for name, fixture in files.items():
+        shutil.copy(fixtures_dir / "update_undeclared_net" / fixture, root / name)
+
+
+def _un_rates(root: Path) -> list[tuple[str, str, float]]:
+    """``(kind, net, confidence)`` of the references to undeclared nets."""
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        return sorted(
+            conn.execute(
+                "SELECT kind, substr(dst, 19), confidence FROM edges "
+                "WHERE dst LIKE 'unresolved:signal:%' AND kind != 'declares'"
+            )
+        )
+
+
+def _un_crossings(root: Path) -> list[tuple[str, float]]:
+    clocks = json.loads(SqliteStore(default_db_path(root)).load_summary("clock_domains") or "{}")
+    return [(row["reader_id"], row["confidence"]) for row in clocks["cdc_suspects"]]
+
+
+_UN_RATED = {
+    "top": [("reads", "top.n", 0.6)],
+    "top_out": [("drives", "top.n", 0.6)],
+    "top_wild": [("reads", "top.a", 0.6)],
+    "top_two": [("reads", "top.n", 0.6)] * 2,
+    "two_flops": [("drives", "top.n", 0.6), ("reads", "top.n", 0.6)],
+    "process": [("clocked_by", "top.ck", 0.6), ("reads", "top.n", 0.6)],
+    "decl": [],
+}
+
+
+@pytest.mark.parametrize("top", list(_UN_RATED))
+def test_incremental_matches_full_when_an_undeclared_net_is_rated_again(
+    tmp_path: Path, fixtures_dir: Path, top: str
+) -> None:
+    """#496: after a comment in the module of the instance, a second one, and
+    one in each other file, the references stay ambiguous. (`decl`: control.)"""
+    files = {"flop.sv": "flop.sv", "leaf.sv": "leaf.sv", "leaf_b.sv": "leaf_b.sv"}
+    _un_project(tmp_path, fixtures_dir, files | {"a_pkg.sv": "pkg.sv", "top.sv": f"{top}.sv"})
+    run_build(tmp_path)
+    assert _un_rates(tmp_path) == _UN_RATED[top]
+    for name in ("leaf.sv", "leaf.sv", "flop.sv", "leaf_b.sv", "a_pkg.sv", "top.sv"):
+        path = tmp_path / name
+        path.write_text(path.read_text() + "// c\n")
+        report = _update_report(tmp_path)
+        _assert_took_incremental_link(report)
+        assert (_un_rates(tmp_path), name) == (_UN_RATED[top], name)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_incremental_lists_the_crossing_on_an_undeclared_net_as_ambiguous(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#496: it was listed at 0.8 after a comment in `ff.sv`."""
+    _un_project(tmp_path, fixtures_dir, {"ff.sv": "flop.sv", "top.sv": "two_flops.sv"})
+    run_build(tmp_path)
+    before = _un_crossings(tmp_path)
+    assert [confidence for _, confidence in before] == [0.6]
+    for _ in range(2):
+        (tmp_path / "ff.sv").write_text((tmp_path / "ff.sv").read_text() + "// c\n")
+        _assert_took_incremental_link(_update_report(tmp_path))
+        assert _un_crossings(tmp_path) == before
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path)
+
+
+def test_update_rates_the_undeclared_nets_of_an_older_database_again(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#496: an update before may have stored 0.8. The next one, with no change,
+    parses the files with such a reference again, once."""
+    _un_project(
+        tmp_path,
+        fixtures_dir,
+        {"ff.sv": "flop.sv", "leaf.sv": "leaf.sv", "top.sv": "two_flops.sv"},
+    )
+    run_build(tmp_path)
+    built = _tables(tmp_path)
+    db = default_db_path(tmp_path)
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("DELETE FROM meta WHERE key = ?", (UNDECLARED_NETS_META,))
+    assert _update_report(tmp_path).up_to_date  # nothing is rated too high
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "UPDATE edges SET confidence = 0.8 "
+            "WHERE dst LIKE 'unresolved:signal:%' AND kind != 'declares'"
+        )
+    report = _update_report(tmp_path)
+    assert report.reparsed == {"top.sv": "confidence of an undeclared net too high"}
+    assert report.full_rebuild_reason is None
+    assert _tables(tmp_path) == built
+    assert _update_report(tmp_path).up_to_date
