@@ -213,6 +213,28 @@ class SchemaVersionError(RuntimeError):
     """The database was written by an incompatible hdl-kgraph version."""
 
 
+class DatabaseUnreadableError(SchemaVersionError):
+    """SQLite cannot read the database where it is now (#525): it is in WAL mode,
+    as a build leaves it, on a file system that cannot do WAL. To write it anew
+    helps, as for another version's; *reason* says what is wrong without that."""
+
+    def __init__(self, db_path: Path, reason: str) -> None:
+        super().__init__(
+            f"{db_path}: {reason}; run `hdl-kgraph build` to write it anew here, or "
+            "copy it to a local directory"
+        )
+        self.reason = reason
+
+
+def _marked_wal(db_path: Path) -> bool:
+    """Whether the header of the file says WAL mode, read without SQLite."""
+    try:
+        with db_path.open("rb") as file:
+            return file.read(20)[18:20] == b"\x02\x02"
+    except OSError:
+        return False
+
+
 # --- Schema migration ladder (issue #74) ----------------------------------
 #
 # A ``SCHEMA_VERSION`` bump used to force a full re-parse of the whole design
@@ -806,9 +828,21 @@ class SqliteStore:
             # problems (e.g. 'database is locked'), but remap a missing meta
             # table ('no such table') or a non-SQLite/foreign file ('file is
             # not a database') to the schema error so callers fall back to a
-            # full rebuild.
+            # full rebuild; likewise a WAL database where SQLite has no
+            # shared memory ('unable to open database file', #525).
             message = str(exc).lower()
             if "no such table" not in message and "not a database" not in message:
+                # A damaged file is no OperationalError: a copy would not help it.
+                if (
+                    isinstance(exc, sqlite3.OperationalError)
+                    and "locked" not in message
+                    and _marked_wal(self.db_path)
+                ):
+                    raise DatabaseUnreadableError(
+                        self.db_path,
+                        f"the database cannot be read here: {exc} (it is in SQLite's WAL "
+                        "mode, which needs shared memory and a writable directory)",
+                    ) from exc
                 raise
             raise SchemaVersionError(f"{self.db_path} is not an hdl-kgraph database") from exc
         version = meta.get("schema_version")
