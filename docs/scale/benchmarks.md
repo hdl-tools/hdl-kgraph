@@ -3750,6 +3750,17 @@ Per task, median of 4 repetitions:
   `ext_irq`, `timer_irq`, `soft_rst_q`, `sw_rst_n` and `dft_scan_mode`
   are listed as on main.
 
+  **`update` keeps the macros a package task's caller read (#483).**
+  Base d337c8b (with #454 and #493), run again here, `pnr/`, `micro_p/`,
+  `sim/` and `slpp_all/` excluded, no SDC. No SoC file calls a package task
+  of another file, so all rows of `nodes`, `edges`, `files`, `file_irs`,
+  `ref_index` and `summaries` are byte-identical to the base's, with no
+  defines (12 100 / 31 574 nodes / edges, 1 199 / 312 suspects /
+  unsynchronized) and with `-D SYNTHESIS` (11 905 / 30 316, 771 / 212). A
+  comment and a logic edit of `rtl/soc/axi4_crossbar.sv` re-parse that one
+  file, as before, and give the build's rows; an `update` without a change
+  is still up to date.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier

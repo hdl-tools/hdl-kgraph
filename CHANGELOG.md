@@ -122,6 +122,19 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` follows the macros of a file that calls another file's package
+  task (#483).** A file whose clocked process calls such a task (#284) is
+  parsed a second time, with the task's body, and was then stored without the
+  macros it tests and expands. When an earlier file started or stopped
+  defining one, or changed it, `update` did not parse the caller again and the
+  next one said up to date: a crossing in an `` `ifdef `` branch that
+  `` `define BYPASS `` turned on stayed **missing from the CDC view**. `build`
+  was right. The record is now kept, so `update` parses the caller again
+  (`` `BYPASS now defined ``) and equals a build. Files that an older version
+  stored without it are parsed again by the next `update`, once, even when no
+  file changed (`macro state not recorded`). No schema or IR change; the SoC's
+  graph is identical.
+
 - **An index in an SDC path step is no longer read as a glob character
   class (#474); such a false path or tie stops hiding unrelated
   crossings.** `[get_cells {u1[0]}]` also matched the text `u10`, so for an
@@ -174,6 +187,7 @@ the major version, and schema changes ship with a migration.
   parses a file again when a macro it tests moves between a skipped branch and
   selected code; a database built without defines before this change is rebuilt
   once.
+
 - **An instance connected by position binds as in the compile when a port or
   a connection is in an `` `ifdef `` (#487); hidden crossings are listed.**
   With no defines, a port that only a skipped branch declares took a place in
