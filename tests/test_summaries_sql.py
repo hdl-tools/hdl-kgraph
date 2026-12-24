@@ -742,6 +742,17 @@ _FIXTURE_SETS = [
     ["sdc_merged_instances/reset.sv", "sdc_merged_instances/reg.sdc"],
     ["sdc_merged_instances/black_box.sv", "sdc_merged_instances/box.sdc"],
     ["sdc_merged_instances/tops.sv", "sdc_merged_instances/reg.sdc"],
+    # #521: an instance path that fits a p of two modules: a register, a net, by
+    # Quartus's chain, a black-box pin; the full path; VHDL; two tops.
+    ["sdc_ambiguous_modules/base.sv", "sdc_ambiguous_modules/regs.sdc"],
+    ["sdc_ambiguous_modules/same_clocks.sv", "sdc_ambiguous_modules/nets.sdc"],
+    ["sdc_ambiguous_modules/base.sv", "sdc_ambiguous_modules/chain.sdc"],
+    ["sdc_ambiguous_modules/base.sv", "sdc_ambiguous_modules/one.sdc"],
+    ["sdc_ambiguous_modules/cells.sv", "sdc_ambiguous_modules/box.sdc"],
+    ["sdc_ambiguous_modules/base.vhd", "sdc_ambiguous_modules/nets.sdc"],
+    ["sdc_ambiguous_modules/no_top.sv", "sdc_ambiguous_modules/regs.sdc"],
+    ["sdc_ambiguous_modules/same_module.sv", "sdc_ambiguous_modules/regs.sdc"],
+    ["sdc_ambiguous_modules/tops.sv", "sdc_ambiguous_modules/chain.sdc"],
     # #422: one-line conditionals: three alternatives of an instance on the
     # module header line (both-branches mode), with and without a false path.
     ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],
@@ -1136,6 +1147,13 @@ _FIXTURE_SETS = [
     ],
     # #496: a crossing on an undeclared net.
     ["update_undeclared_net/flop.sv", "update_undeclared_net/two_flops.sv"],
+    # #495: like-named modules share one undeclared net.
+    [
+        "update_undeclared_net/leaf.sv",
+        "update_undeclared_net/leaf_b.sv",
+        "update_undeclared_net/like_a.sv",
+        "update_undeclared_net/like_b.sv",
+    ],
 ]
 
 

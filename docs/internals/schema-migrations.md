@@ -1076,6 +1076,12 @@ another value or none parses the units again that hold a dataflow, clock or
 reset edge above 0.6 to an unresolved SIGNAL, but for a clock edge raised by an
 SDC `create_clock`. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
+An `update` before #495 could also store such a net without the DECLARES edge
+from its module. The value is now `"ambiguous, declared"`, and an `update` that
+finds another one parses the units that refer to a net without that edge too. An
+edge to a node that is not stored needs no guard: that update failed, so
+`update_pending` makes the next one rebuild.
+
 ### Blank positional connections need no bump, but one rebuild (#508)
 
 #508 makes pass 1 record a blank in a positional connection list as a `CONNECTS`
@@ -1165,6 +1171,14 @@ into one per instance, with their `instances` and `instance_contexts`.
 `cdc_reading` gets the value `merged-instances`; an `update` of a database with
 an older one computes the summaries again under the condition of #517.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### SDC paths that fit two modules need no bump, but new summaries (#521)
+
+#521 compares the nets one SDC object is bound to when the summaries are
+computed; the CONSTRAINS edges are as before. `cdc_reading` gets the value
+`module-paths`; an `update` of a database with an older one computes the
+summaries again, once, under the condition of #517 or if a clock object or
+`-source` has a path. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
 ### One element of a net needs no bump, but one rebuild (#548)
 

@@ -50,7 +50,7 @@ import sqlite3
 import time
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -186,6 +186,14 @@ class PartialGraphError(RuntimeError):
     """A write would have replaced the database with a :data:`PARTIAL_GRAPH`
     (#494). Nothing was written; the message says why the graph could not be
     applied in place. The caller must rebuild."""
+
+
+class DanglingEdgeError(RuntimeError):
+    """An incremental write would have left an edge to a node that is not stored
+    (#495). It was rolled back. The caller must rebuild."""
+
+    def __init__(self, src: str, dst: str, kind: str) -> None:
+        super().__init__(f"the update would leave a {kind} edge from {src} to the missing {dst}")
 
 
 class SchemaVersionError(RuntimeError):
@@ -1034,6 +1042,23 @@ class SqliteStore:
                 )
             ]
 
+    def load_units_with_undeclared_orphans(self) -> list[str]:
+        """The units that refer to an undeclared net no module declares (#495)."""
+        net = stub_node_id(NodeKind.SIGNAL, "")
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.unit FROM edges e JOIN nodes n ON n.id = e.src "
+                    "JOIN file_irs f ON f.path = n.unit WHERE e.dst IN "
+                    "(SELECT id FROM nodes WHERE id >= ? AND id < ? AND NOT EXISTS "
+                    "(SELECT 1 FROM edges d WHERE d.dst = nodes.id AND d.kind = ?)) "
+                    "ORDER BY n.unit",
+                    (net, net[:-1] + ";", EdgeKind.DECLARES.value),
+                )
+            ]
+
     def load_units_for(self, paths: set[str]) -> dict[str, StoredUnit]:
         """Full stored units (incl. the ``ir`` blob) for just *paths* — the
         dirty/affected units the bounded re-link actually decodes (#119)."""
@@ -1264,6 +1289,25 @@ class SqliteStore:
                     "OR json_extract(c.attrs, '$.' || role.value) LIKE '%:%') LIMIT 1",
                     (NodeKind.TIMING_CONSTRAINT.value,),
                 ).fetchone()
+            return row is not None
+
+    def has_clock_paths(self) -> bool:
+        """Whether some SDC clock's object, or its ``-source``, may be a
+        hierarchical name: one with a path, or bound through instances
+        (``u_a_q``) (#521)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind = ? AND ("
+                "json_extract(attrs, '$.objects') LIKE '%/%' "
+                "OR json_extract(attrs, '$.objects') LIKE '%:%' "
+                "OR json_extract(attrs, '$.sources') LIKE '%/%' "
+                "OR json_extract(attrs, '$.sources') LIKE '%:%') "
+                "UNION ALL SELECT 1 FROM edges e JOIN nodes c ON c.id = e.src "
+                "WHERE e.kind = ? AND c.kind = ? "
+                "AND json_extract(e.attrs, '$.via') IS NOT NULL LIMIT 1",
+                (NodeKind.CLOCK.value, EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
+            ).fetchone()
             return row is not None
 
     def has_false_path_pins(self) -> bool:
@@ -1686,12 +1730,18 @@ def _apply_delta_scoped(
         if src in candidate_srcs:
             new_edges[src][_edge_row(src, dst, data)] += 1
     changed_srcs = [src for src in candidate_srcs if stored_edges.get(src) != new_edges.get(src)]
+    # An undeclared net's stub comes and goes with the port it is connected to,
+    # but the module that declares it may be clean (#495). Such an edge is
+    # settled by its target: *graph* need not hold the module's other edges.
+    stale_stub_edges, new_stub_edges = _diff_stub_edges(conn, graph, stored_nodes, candidate_srcs)
 
     # #454: every difference is known before the first write, so an edit that
     # changes no row can leave the rows, and all that is computed from them.
     derived_kept = (
         not node_upserts
         and not node_deletes
+        and not stale_stub_edges
+        and not new_stub_edges
         and all(
             _same_but_derived(stored_edges.get(src, Counter()), new_edges.get(src, Counter()))
             for src in changed_srcs
@@ -1709,6 +1759,12 @@ def _apply_delta_scoped(
         conn.execute("DELETE FROM edges WHERE src = ?", (src,))
         rows = [row for row, count in new_edges.get(src, Counter()).items() for _ in range(count)]
         conn.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?)", rows)
+    conn.executemany(
+        "DELETE FROM edges WHERE src = ? AND dst = ? AND kind = ? AND unit = ''",
+        [row[:3] for row in stale_stub_edges],
+    )
+    conn.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?)", new_stub_edges)
+    _check_endpoints(conn, {node_id for (node_id,) in node_deletes}, changed_srcs)
 
     # -- files / file_irs (PK path): scope = the touched/removed paths ---------
     _upsert_by_path_scoped(
@@ -1748,13 +1804,65 @@ def _apply_delta_scoped(
     return {
         "nodes_upserted": len(node_upserts),
         "nodes_deleted": len(node_deletes),
-        "edge_srcs_rewritten": len(changed_srcs),
+        "edge_srcs_rewritten": len(changed_srcs)
+        + len({row[0] for row in (*stale_stub_edges, *new_stub_edges)}),
         "derived_kept": int(derived_kept),
         # Read volume: stored rows the scoped diff had to read. Bounded by the
         # dirty closure, not the design — scripts/bench_incremental.py asserts it.
         "nodes_scanned": len(stored_nodes),
         "edge_srcs_scanned": len(candidate_srcs),
     }
+
+
+def _diff_stub_edges(
+    conn: sqlite3.Connection,
+    graph: nx.MultiDiGraph,
+    stored_nodes: Mapping[str, tuple[Any, ...]],
+    candidate_srcs: set[str],
+) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:
+    """``(stale, new)`` rows of the DECLARES edges pass 2 makes from a scope to
+    the stub of an undeclared net, for the srcs the scoped write does not
+    rewrite (#495). Both link paths hand over every stub and its edges."""
+
+    def is_net(kind: str, attrs: Any) -> bool:
+        return kind == NodeKind.SIGNAL.value and bool(attrs.get("unresolved"))
+
+    stored_nets = {
+        node_id
+        for node_id, row in stored_nodes.items()
+        if row[4] == "" and is_net(row[1], json.loads(row[8]))
+    }
+    stored = {
+        row
+        for row in _select_declares_by_dst(conn, stored_nets)
+        if row[0] not in candidate_srcs and row[5] == ""
+    }
+    new = {
+        _edge_row(src, dst, edge)
+        for node_id, data in graph.nodes(data=True)
+        if data["file"] == "" and is_net(data["kind"].value, data["attrs"])
+        for src, dst, edge in graph.in_edges(node_id, data=True)
+        if edge["kind"] is EdgeKind.DECLARES and not edge.get("unit") and src not in candidate_srcs
+    }
+    return sorted(stored - new), sorted(new - stored)
+
+
+def _check_endpoints(
+    conn: sqlite3.Connection, deleted: set[str], changed_srcs: Iterable[str]
+) -> None:
+    """Raise :class:`DanglingEdgeError`, so the transaction rolls back, if an edge
+    points at a node that is not stored (#495): at one the write deleted, or
+    from a src whose edges it wrote."""
+    for column, ids in (("dst", deleted), ("src", set(changed_srcs))):
+        for chunk in _chunked(ids):
+            placeholders = ", ".join("?" for _ in chunk)
+            row = conn.execute(
+                f"SELECT src, dst, kind FROM edges WHERE {column} IN ({placeholders}) "
+                "AND NOT EXISTS (SELECT 1 FROM nodes WHERE id = edges.dst) LIMIT 1",
+                tuple(chunk),
+            ).fetchone()
+            if row is not None:
+                raise DanglingEdgeError(*row)
 
 
 def _put_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
@@ -1847,6 +1955,17 @@ def _select_edges_by_src(conn: sqlite3.Connection, srcs: set[str]) -> Iterator[t
             f"SELECT src, dst, kind, confidence, attrs, unit FROM edges "
             f"WHERE src IN ({placeholders})",
             tuple(chunk),
+        )
+
+
+def _select_declares_by_dst(conn: sqlite3.Connection, dsts: set[str]) -> Iterator[tuple[Any, ...]]:
+    """Stored DECLARES rows whose ``dst`` is in *dsts* (uses ``idx_edges_dst``)."""
+    for chunk in _chunked(dsts):
+        placeholders = ", ".join("?" for _ in chunk)
+        yield from conn.execute(
+            f"SELECT src, dst, kind, confidence, attrs, unit FROM edges "
+            f"WHERE dst IN ({placeholders}) AND kind = ?",
+            (*chunk, EdgeKind.DECLARES.value),
         )
 
 
