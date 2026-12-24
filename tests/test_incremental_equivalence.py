@@ -14,6 +14,7 @@ import contextlib
 import dataclasses
 import json
 import random
+import re
 import shutil
 import sqlite3
 import sys
@@ -2291,6 +2292,120 @@ def test_incremental_matches_full_package_task_synchronizers(
     assert incremental_graph == _signature(_graph(tmp_path))
     if edit is not _edit_package_split:
         assert incremental != before
+
+
+def _swap_branches(p: Path) -> None:
+    _replace(p, "pkg.sv", "`ifdef FPGA", "`ifndef FPGA")
+
+
+def _drop_a_branch(p: Path) -> None:
+    text = (p / "pkg.sv").read_text()
+    (p / "pkg.sv").write_text(re.sub(r"`else.*?`endif", "`endif", text, flags=re.DOTALL))
+
+
+def _drop_the_directives(p: Path) -> None:
+    # Both declarations are there in every compile now: either may be meant (#576).
+    text = (p / "pkg.sv").read_text()
+    (p / "pkg.sv").write_text(re.sub(r"^`(ifdef.*|else|endif)$", "", text, flags=re.MULTILINE))
+
+
+def _define_it(p: Path) -> None:
+    _replace(p, "pkg.sv", "`ifdef FPGA", "`define FPGA\n`ifdef FPGA")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed"),
+    [
+        (_swap_branches, {"far_import": 0.6, "far_scope": 0.6, "far_bodies": 1.0}),
+        (_drop_a_branch, {"far_bodies": 1.0}),
+        (_drop_the_directives, {"far_import": 0.6, "far_scope": 0.6, "far_bodies": 0.6}),
+        (_define_it, {"far_bodies": 1.0}),
+    ],
+)
+def test_incremental_matches_full_package_task_branches(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], listed: dict[str, float]
+) -> None:
+    """#575: which declaration of a package task the callers in other files mean
+    follows the `ifdef branches of the package, with the same task texts, too."""
+    for name in ("pkg.sv", "tops.sv"):
+        shutil.copy(fixtures_dir / "subroutine_branches" / "hier" / name, tmp_path / name)
+    run_build(tmp_path)
+
+    def loads() -> dict[str, float]:
+        rows = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+        found = {r["signal_id"].split(":")[-1].split(".")[0]: r["confidence"] for r in rows}
+        return {k: v for k, v in found.items() if k in ("far_import", "far_scope", "far_bodies")}
+
+    before = {"far_import": 1.0, "far_scope": 1.0, "far_bodies": 1.0}
+    assert loads() == before
+    original = (tmp_path / "pkg.sv").read_text()
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, "branches")
+    assert loads() == listed
+    (tmp_path / "pkg.sv").write_text(original)
+    _assert_incremental_matches_full(tmp_path, "back")
+    assert loads() == before
+
+
+def _turn_an_output(p: Path) -> None:
+    _replace(p, "pkg.sv", "returns(output logic o, input logic i)", "returns(input logic o, i)")
+
+
+def _turn_a_function(p: Path) -> None:
+    _replace(p, "pkg.sv", "put(output logic o, input logic i)", "put(input logic o, i)")
+
+
+def _leave_the_second_package(p: Path) -> None:
+    _replace(p, "pkg.sv", "package pj;\n  task automatic plain", "package pj;\n  task automatic pl")
+
+
+def _compile_the_return(p: Path) -> None:
+    _replace(p, "pkg.sv", "`ifdef DBG\n    if (i) return;\n`endif", "    if (i) return;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "changed"),
+    [
+        (
+            _turn_an_output,
+            dict.fromkeys(["by_return.m", "by_name.m", "in_a_task.m", "rst_by_return.m"]),
+        ),
+        (
+            _turn_a_function,
+            dict.fromkeys(["by_function.m", "by_function_comb.m", "rst_by_comb.m"]),
+        ),
+        (_leave_the_second_package, {"two_imports.m": ("no_synchronizer", 1.0)}),
+        (_compile_the_return, {"with_return.a_q": ("logic_in_chain", 1.0)}),
+    ],
+)
+def test_incremental_matches_full_package_task_arguments(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    changed: dict[str, tuple[str, float] | None],
+) -> None:
+    """#576: what a call in another file drives follows the arguments of the
+    package's tasks and functions, those that are not inlined, too."""
+    for name in ("pkg.sv", "tops.sv", "resets.sv"):
+        shutil.copy(fixtures_dir / "package_task_writes" / name, tmp_path / name)
+    run_build(tmp_path)
+
+    def listed() -> dict[str, tuple[str, float]]:
+        rows = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+        return {
+            r["signal_id"].split(":")[-1]: (r.get("why", "synchronizer"), r["confidence"])
+            for r in rows
+        }
+
+    before = listed()
+    original = (tmp_path / "pkg.sv").read_text()
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, "arguments")
+    after = listed()
+    assert {n: after.get(n) for n in before | after if after.get(n) != before.get(n)} == changed
+    (tmp_path / "pkg.sv").write_text(original)
+    _assert_incremental_matches_full(tmp_path, "back")
+    assert listed() == before
 
 
 # -- #483: the macros a caller of another file's package task read ---------------

@@ -205,6 +205,33 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A call of a package's task or function in another file drives its `output` arguments
+  (#576).** It did only if a clocked process could inline the task. With a `return`, a call
+  or a `#1;` in the body, also in a skipped `` `ifdef `` branch, with an expression as
+  argument, from `always_comb`, or for a `function void`, the driven net had no launching
+  register, and its crossings were missing, with no warning. Every call by an imported name
+  or as `pkg::t(...)` now drives and reads what it would with the package in the same file.
+  A name that several packages imported with `*`, or two tasks at file scope, declare is
+  each of them, at 0.6. Code of a skipped `` `ifdef `` branch no longer keeps a task from
+  being inlined, so a synchronizer in a task with a `return` or `$display` under
+  `` `ifdef DBG `` is `n_flop/2`. See [analyses](docs/usage/analyses.md). More crossings
+  can be listed. The first `update` by this version rebuilds the database (#526). No schema
+  or IR version change.
+
+- **A task or function that both branches of an `` `ifdef `` declare hides no crossing
+  (#575).** Without defines, a call meant the first declaration in the text, also when it
+  was that of the skipped branch, and at file scope or in another file's package none at
+  all, so what the call drives and reads was missing, with no warning. A call now means the
+  declaration that a compile without defines has, and those of the other branches as well,
+  whose reads and writes are at 0.6 like other code of a skipped branch. The order of the
+  branches in the text makes no difference. The same holds for a package that is imported
+  or declared in a branch, and for a name that the module declares in one branch and a
+  package in the other. A crossing that only the skipped declaration has was listed at 1.0
+  if that one stood first, and is at 0.6 now. A net that a task passes on to an `inout`
+  argument of another task counts as read by the caller. See [build
+  inputs](docs/usage/build-inputs.md). More crossings can be listed. The first `update` by
+  this version rebuilds the database (#526). No schema or IR version change.
+
 - **A crossing counts the bits that its reader takes (#632); false crossings are gone.**
   With `v[0]` written on `ca` and `v[1]` on `cb`, each reader of one bit was listed as a
   crossing from the other clock, in the CDC and in the RDC view. The bits are now followed

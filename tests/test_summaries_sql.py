@@ -1116,6 +1116,15 @@ _FIXTURE_SETS = [
     ["subroutine_args/same.sv"],
     ["subroutine_args/same_file.sv"],
     ["subroutine_args/hier/pkg.sv", "subroutine_args/hier/tops.sv"],
+    # #575: tasks and functions that both branches of an `ifdef declare.
+    ["subroutine_branches/same.sv"],
+    ["subroutine_branches/skipped.sv"],
+    ["subroutine_branches/unit.sv"],
+    ["subroutine_branches/resets.sv"],
+    ["subroutine_branches/hier/pkg.sv", "subroutine_branches/hier/tops.sv"],
+    # #576: calls of a package's tasks and functions that are not inlined.
+    ["package_task_writes/pkg.sv", "package_task_writes/tops.sv"],
+    ["package_task_writes/pkg.sv", "package_task_writes/resets.sv"],
     # #493: a macro that only a skipped `ifdef branch defines, tested in the
     # same file (either side, a file guard, an expression, an `elsif chain, the
     # text of a macro), in a later file and from a header; the control.
