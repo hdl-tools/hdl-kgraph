@@ -73,7 +73,8 @@ _FLOP = (["a_q"], ["d"])
         ("mid.sv", "-to [get_cells s_reg_0_]", _M0),
         ("dims.sv", "-to [get_cells s_reg_1__0_]", None),
         ("bounds.sv", "-to [get_cells s_reg_1_]", _E1),
-        ("launch.sv", "-from [get_cells s_reg_0_]", (["top.s_reg[0]"], ["s"])),
+        # One crossing of both elements: s_reg[1]'s path is still timed (#517).
+        ("launch.sv", "-from [get_cells s_reg_0_]", ([], ["s", "top.s_reg[1]"])),
         ("units.sv", "-to [get_cells u2/s_reg_0_]", None),
         # As before #475.
         ("base.sv", "-to [get_cells {s_reg[0]}]", _E0),
