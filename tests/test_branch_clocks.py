@@ -180,11 +180,11 @@ def test_the_fixture(tmp_path: Path, text: str) -> None:
         assert "ifdef_compiles" not in real
 
 
-def test_a_data_port_has_no_compiles(tmp_path: Path, text: str) -> None:
+def test_a_data_port_keeps_its_own_register(tmp_path: Path, text: str) -> None:
     body = "cap u (cb,\n`ifdef X\n ra,\n`else\n b_q,\n`endif\n q[0]);"
     payload = _payload(tmp_path, _with(text, body))
-    assert "ifdef_compiles" not in payload
-    assert [s.get("only_with") for s in payload["cdc_suspects"]] == [None]
+    assert payload["ifdef_compiles"] == ["X"]  # #640
+    assert _rows(payload) == {("ca", "cb", 0.6, "X")}
 
 
 def test_the_compiles_past_the_limit_are_named(tmp_path: Path, text: str) -> None:
@@ -224,7 +224,7 @@ def test_branch_compiles_combines_conditions() -> None:
     found = branch_compiles(rows, lambda formals: formals)
     assert [c.label for c in found.others] == ["X", "Y", "X, Y"]
     assert found.default.without == {("u", "c", "a"), ("v", "c", "a")}
-    assert not branch_compiles(rows, lambda _formals: set()).others
+    assert not branch_compiles(rows[:1], lambda formals: formals).others
 
 
 def test_each_compile_has_a_name_of_its_own() -> None:
