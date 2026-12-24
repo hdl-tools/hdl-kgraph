@@ -895,12 +895,15 @@ class Preprocessor:
         could set (#446)."""
         if name in self._settled or any(name in frame.macros for frame in self._cond):
             return
-        state, macro = self._touched.get(name, (None, self.macros.get(name)))
-        self._pp.macro_expands.setdefault(name, None if macro is None else macro_signature(macro))
+        macro = self.macros.get(name)
         if name in self._touched:
             # Only this unit's skipped branches set it: their text is found
             # here unless a compile without defines has one from before (#511).
+            state, macro = self._touched[name]
             self._pp.macro_tests.setdefault(name, state)
+            if state is False:
+                return
+        self._pp.macro_expands.setdefault(name, None if macro is None else macro_signature(macro))
 
     def _note_change(self, name: str, macro: MacroDef | None) -> bool:
         """Record that this unit sets the macro *name* to *macro* now, what it

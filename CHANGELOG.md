@@ -122,6 +122,21 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A `` `define `` in a skipped `` `ifdef `` branch no longer changes the macro for
+  later code (#511); hidden crossings are listed.** Without defines, the last
+  `` `define `` or `` `undef `` read gave a macro its text, whichever branch it was
+  in. After `` `ifdef FPGA `define CAP_CLK clk_a `endif `` every flop on
+  `` `CAP_CLK `` was read on `clk_a` instead of `clk_b`, at full confidence, and
+  **its crossing was not listed**, with no warning. A use now has the text a
+  compile without defines gives it, which is what a build with an unrelated `-D`
+  reads. Inside the skipped branch its own text holds, and a macro that only
+  skipped branches define keeps its text. A problem in shared code that only the
+  `FPGA` build has now takes `-D FPGA` to be seen. A skipped branch that gives a
+  macro a text that does not parse no longer causes a fallback and its warning.
+  The SoC's graph is identical. An `update` of an older database built without
+  defines rebuilds it once if a skipped branch sets a macro (`macro_reading` is
+  now `plain-text`). No schema or IR version change.
+
 - **Arguments of a skipped `` `ifdef `` branch no longer shift a task or function
   call (#510); hidden crossings are listed.** Without defines, `input logic dbg`
   in such a branch took a place in the argument list. `load(d, v, a_q)` then gave

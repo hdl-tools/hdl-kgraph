@@ -1026,6 +1026,30 @@ reads one branch, so its database is right as it is and gets the key with its
 next update. `SCHEMA_VERSION` and `IR_CODEC_VERSION` (which covers the `ir`
 blobs) stay put, so read-only commands still open an older database.
 
+### The text of a macro use needs no bump, but one rebuild (#511)
+
+#511 makes a use of a macro stand for the text a compile without defines has,
+where a skipped `` `ifdef `` branch had replaced it for all later code. No table,
+column or IR encoding changes: the stored `macro_events` already say which are of
+a skipped branch (#493), and a replay gives both texts. The `expanded` part of
+`macro_deps` now holds the signature of the text a use has. A name that only the
+unit's own skipped branches set is recorded too: in `tested`, and in `expanded`
+if an earlier unit gave it a text.
+
+A stored unit of an older database may hold code read with the other text, for
+one a flop on the wrong clock, and nothing in it tells. The guard is #493's meta
+key, `macro_reading`, with a new value:
+
+| Value | Written by builds | A stored unit may be read wrong when, without defines |
+|---|---|---|
+| absent | before #493 | any unit defines or undefines a macro |
+| `per-branch` | from #493 to #511 | a `macro_events` entry has `"skipped": true` |
+| `plain-text` | since #511 | |
+
+An `update` of such a database does a full rebuild once, with or without a file
+change. Other databases go on and get the new value with their next change.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Lost macro state needs no bump (#483)
 
 #483 keeps `file_irs.macro_deps` of a file that calls another file's package
