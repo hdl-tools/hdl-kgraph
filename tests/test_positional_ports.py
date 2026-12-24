@@ -106,8 +106,8 @@ def test_unconditional_connections_bind_as_in_the_compile(
     ("name", "conditional"),
     [
         ("first.sv", []),
-        # No conditional port: the edge to the module keeps the mismatch visible.
-        ("connection.sv", [("cap", "clk_a", 0.6)]),
+        # It stands in the place of `clk_b` (#579).
+        ("connection.sv", [("clk", "clk_a", 0.6)]),
         ("both.sv", [("scan_en", "scan", 0.6)]),
         # `clk_b` is the other copy of `clk`, not the scan clock.
         ("repeated.sv", [("cap", "clk_b", 0.6), ("scan_clk", "s_clk", 0.6)]),
@@ -181,7 +181,7 @@ def test_positional_parameters(tmp_path: Path, fixtures_dir: Path) -> None:
     overrides = [_bindings(graph, inst, EdgeKind.PARAMETERIZES) for inst in ("u_port", "u_over")]
     assert overrides == [
         [("W", "8", 1.0)],
-        [("plain", "16", 0.6), ("W", "8", 1.0), ("D", "4", 1.0)],
+        [("W", "16", 0.6), ("W", "8", 1.0), ("D", "4", 1.0)],  # 16 with BIG (#579)
     ]
     compiled = _build(tmp_path, fixtures_dir, "params.sv", _SELECT)
     # W is 8, so each element of the array takes 8 of the 16 bits (#369).

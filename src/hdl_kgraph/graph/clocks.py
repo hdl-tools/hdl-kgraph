@@ -1833,6 +1833,7 @@ def _resolve_aliases(
     clock_nets: Container[str] = (),
 ) -> AliasView:
     clocked = list(clocked)
+    bindings = one_clock_per_port(bindings, clocked)
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
     cached: list[Hierarchy] = []
 
@@ -2436,6 +2437,30 @@ class _ConditionalUnits:
         if not stack:
             self._memo[unit] = result
         return result
+
+
+def one_clock_per_port(
+    bindings: list[Binding], clocked: Iterable[tuple[str, str]]
+) -> list[Binding]:
+    """*bindings* without those of a skipped `` `ifdef `` branch that put another
+    net on a clock port than the one a compile without defines has there (#579).
+
+    ``cap u (`ifdef X ca, `else cb, `endif ...)`` has one clock in each compile.
+    With both bindings the two nets are one, and no crossing between their
+    domains is listed, in ``cap`` or anywhere else. *clocked* is as for
+    :func:`alias_view`, which has resets there for the RDC view. Such a binding
+    is told by its confidence: it is below that of another one of the same port
+    of the same instance.
+    """
+    best: dict[tuple[str, str], float] = {}
+    for inst, formal, _actual, conf in bindings:
+        best[inst, formal] = max(conf, best.get((inst, formal), conf))
+    weaker = {b for b in bindings if b[3] < best[b[0], b[1]]}
+    if not weaker:
+        return bindings
+    uf = alias_uf((formal, actual) for _inst, formal, actual, _conf in bindings)
+    roots = {uf.find(dst) for _src, dst in clocked}
+    return [b for b in bindings if b not in weaker or uf.find(b[1]) not in roots]
 
 
 def coexisting_collapses(

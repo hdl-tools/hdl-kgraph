@@ -129,11 +129,14 @@ from hdl_kgraph.parser.base import (
     reset_test_term,
     validate_grammar,
 )
+from hdl_kgraph.parser.positional import Branches, is_skipped, own_branches, stored_branches
 from hdl_kgraph.parser.preprocessor import BranchTest, LineOrigin, same_compile
 from hdl_kgraph.parser.sv_normalize import (
+    BRANCH_COMMA,
     blank_open_attributes,
     normalize_sv_source,
     original_column,
+    separate_branches,
     without_attributes,
 )
 from hdl_kgraph.schema import (
@@ -652,11 +655,22 @@ class _PortHeader(NamedTuple):
 
 
 @dataclass
+class _PortCopy:
+    """One place of a port list that declares *port* (#579)."""
+
+    port: Node
+    branches: list[list[Any]]  # of the unit's own `ifdefs
+    kept: bool  # *port* is made from it
+
+
+@dataclass
 class _Scope:
     """One level of the declaration-scope stack."""
 
     node_id: str
     path: str  # dotted qualified-name prefix ("" for file scope)
+    # what the `ifdef branches it starts in depend on
+    branches: tuple[BranchTest, ...] = ()
     kind: NodeKind | None = None
     port_index: int = 0
     param_index: int = 0
@@ -666,6 +680,8 @@ class _Scope:
     ports: dict[str, Node] = field(default_factory=dict)
     # every PORT node, a name's repeated copies included (#444)
     port_nodes: list[Node] = field(default_factory=list)
+    # every copy of a port that the port list holds, in source order (#579)
+    port_copies: list[_PortCopy] = field(default_factory=list)
     # names of ports the header does not list, made by a body declaration
     body_ports: set[str] = field(default_factory=set)
     # name -> every declaration of that port so far (#450)
@@ -761,6 +777,11 @@ class _Walker(_WalkerBase[_Scope]):
         if origin.columns is None:
             return origin.branches
         return origin.branches_at(self._output_column(node))
+
+    def _own_branches(self, node: TSNode, outer: Sequence[BranchTest]) -> list[list[Any]]:
+        """:meth:`_branches` of *node* inside code of the branches *outer*, as
+        an attr holds them (#579)."""
+        return stored_branches(own_branches(outer, self._branches(node)))
 
     def _output_column(self, node: TSNode) -> int:
         """The column of the preprocessor's output *node* starts at."""
@@ -871,10 +892,16 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _visit_in_scope(self, node: TSNode, scope_node: Node) -> None:
         self.scopes.append(
-            _Scope(node_id=scope_node.id, path=scope_node.qualified_name, kind=scope_node.kind)
+            _Scope(
+                node_id=scope_node.id,
+                path=scope_node.qualified_name,
+                branches=self._branches(node),
+                kind=scope_node.kind,
+            )
         )
         try:
             self._visit_children(node)
+            self._note_copies()
         finally:
             self.scopes.pop()
 
@@ -1089,6 +1116,7 @@ class _Walker(_WalkerBase[_Scope]):
                 skipped = decls
             elif conditional and not prior.attrs.get("conditional"):
                 decls.append(declared)  # the skipped copy gives way
+                self._add_copy(prior, node, kept=False)
                 self._mark_other_type(prior, decls)
                 return
         port = self._new_port(
@@ -1153,10 +1181,36 @@ class _Walker(_WalkerBase[_Scope]):
     def _new_port(self, name: str, node: TSNode, **attrs: object) -> Node:
         """The PORT *name* at the next index of the current scope."""
         port = self._new_node(NodeKind.PORT, name, node, **attrs, index=self.scope.port_index)
+        for copy in self.scope.port_copies:
+            if copy.port.name == name and copy.port not in self.scope.port_nodes:
+                copy.port = port  # it was taken back for this one
+        self._add_copy(port, node, kept=True)
         self.scope.port_index += 1
         self.scope.ports[name] = port
         self.scope.port_nodes.append(port)
         return port
+
+    def _add_copy(self, port: Node, node: TSNode, kept: bool) -> None:
+        here = self._own_branches(node, self.scope.branches)
+        self.scope.port_copies.append(_PortCopy(port, here, kept))
+
+    def _note_copies(self) -> None:
+        """Record on each port of the scope the `` `ifdef `` branches that declare
+        it (``branches``, #579), one ``[tests, place]`` per copy; not if every
+        compile has it. The place of the copy the node is made from is its ``index``;
+        that of another one is ``[index, n]``, the n-th in front of that index."""
+        copies: dict[str, list[list[Any]]] = {}
+        index = self.scope.port_index
+        for n, copy in reversed(list(enumerate(self.scope.port_copies))):
+            if copy.kept:
+                index = copy.port.attrs["index"]
+            copies.setdefault(copy.port.id, []).insert(
+                0, [copy.branches, index if copy.kept else [index, n]]
+            )
+        for port in self.scope.port_nodes:
+            found = copies[port.id]
+            if all(tests for tests, _place in found):
+                port.attrs["branches"] = found
 
     def _replaces_port(self, name: str, node: TSNode) -> bool:
         """Whether the copy of port *name* at *node* replaces the ones before
@@ -1170,6 +1224,8 @@ class _Walker(_WalkerBase[_Scope]):
         copies = [port for port in self.scope.port_nodes if port.name == name]
         if self._origin(node).ambiguous or not all(p.attrs.get("conditional") for p in copies):
             return False
+        for held in self.scope.port_copies:
+            held.kept = held.kept and held.port not in copies
         for copy in copies:
             self._drop_node(copy)
             self.scope.port_nodes.remove(copy)
@@ -1183,7 +1239,10 @@ class _Walker(_WalkerBase[_Scope]):
         # `port` inside a non-ANSI header's list_of_ports: name + index now;
         # direction and type are back-filled by the body's declarations.
         name = self._identifier(node) or self._text(node).strip()
-        if not name or (name in self.scope.ports and not self._replaces_port(name, node)):
+        if not name:
+            return
+        if name in self.scope.ports and not self._replaces_port(name, node):
+            self._add_copy(self.scope.ports[name], node, kept=False)
             return
         self._new_port(name, node)
 
@@ -1293,6 +1352,7 @@ class _Walker(_WalkerBase[_Scope]):
                 continue
             default = self._child(assignment, "constant_param_expression")
             index = None
+            here = self._own_branches(assignment, self.scope.branches)
             if not is_localparam:
                 index = self.scope.param_index
                 self.scope.param_index += 1
@@ -1303,6 +1363,7 @@ class _Walker(_WalkerBase[_Scope]):
                 is_localparam=is_localparam,
                 default=self._text(default) if default is not None else None,
                 index=index,
+                branches=[[here, index]] if index is not None and here else None,
             )
 
     # -- typedefs ------------------------------------------------------------------
@@ -2128,9 +2189,13 @@ class _Walker(_WalkerBase[_Scope]):
         loop_exprs = self._loop_exprs(node) if generate else None
         loop_vars, loop_conds = self._loop_conds(node) if generate else (None, None)
         inst_params = [
-            # Marked when a compile without defines skips it (#487).
-            [attrs["param_name"], str(attrs["value_text"]), *([True] if skipped else [])]
-            for attrs, skipped in param_overrides
+            # A positional one also has its `ifdef branches (#487, #579).
+            [
+                attrs["param_name"],
+                str(attrs["value_text"]),
+                *([attrs["branches"]] if "branches" in attrs else []),
+            ]
+            for attrs, _skipped in param_overrides
         ] or None
         for hier in self._children(node, *_INSTANCE_TYPES):
             name_node = self._child(hier, "name_of_instance")
@@ -2187,17 +2252,23 @@ class _Walker(_WalkerBase[_Scope]):
     def _collect_param_overrides(self, node: TSNode) -> list[tuple[dict[str, object], bool]]:
         """The attrs of each parameter override of an instantiation, and whether
         it is a positional one in a skipped `` `ifdef `` branch (#487)."""
+        outer = self._branches(node)
+
+        def ordered(position: int, value: TSNode) -> tuple[dict[str, object], bool]:
+            attrs: dict[str, object] = {
+                "param_name": None,
+                "position": position,
+                "value_text": self._text(value),
+            }
+            here = own_branches(outer, self._branches(value))
+            if here:
+                attrs["branches"] = stored_branches(here)
+            return attrs, is_skipped(here)
+
         delay = self._child(node, "delay2")  # `cap #(4) u (q[2], clk);` (#569)
         if delay is not None:
-            return [
-                (
-                    {"param_name": None, "position": position, "value_text": self._text(value)},
-                    self._origin(value).ambiguous,
-                )
-                for position, value in enumerate(
-                    self._children(delay, "mintypmax_expression", "delay_value")
-                )
-            ]
+            values = self._children(delay, "mintypmax_expression", "delay_value")
+            return [ordered(position, value) for position, value in enumerate(values)]
         pva = self._child(node, "parameter_value_assignment")
         assignments = (
             self._child(pva, "list_of_parameter_value_assignments") if pva is not None else None
@@ -2216,12 +2287,7 @@ class _Walker(_WalkerBase[_Scope]):
                 }
                 overrides.append((named, False))
             elif child.type == "ordered_parameter_assignment":
-                ordered: dict[str, object] = {
-                    "param_name": None,
-                    "position": position,
-                    "value_text": self._text(child),
-                }
-                overrides.append((ordered, self._origin(child).ambiguous))
+                overrides.append(ordered(position, child))
                 position += 1
         return overrides
 
@@ -2469,19 +2535,29 @@ class _Walker(_WalkerBase[_Scope]):
             return
         attrs: dict[str, object]
         if connections is None or self._child(connections, "named_port_connection") is None:
+            outer = self._branches(hier)
             slots = self._ordered_slots(
                 listed,
                 _CONNECTION_TYPES,
-                lambda child: self._origin(child).ambiguous,
+                lambda child: is_skipped(own_branches(outer, self._branches(child))),
             )
+            compiles: list[Branches] = []
             for position, (node, text, conditional) in enumerate(slots):
-                confidence = CONFIDENCE_AMBIGUOUS if conditional else CONFIDENCE_RESOLVED
+                confidence = CONFIDENCE_AMBIGUOUS if conditional else self._ref_confidence(hier)
                 attrs = {
                     "port_name": None,
                     "position": position,
                     "wildcard": False,
                     "expr_text": text,
                 }
+                if conditional:
+                    here = own_branches(outer, self._branches(node))
+                    if not is_skipped(here):  # a blank before a selected comma
+                        here = (BranchTest("", True, False),)
+                    attrs["branches"] = stored_branches(here)
+                    if text and here not in compiles:  # once for all in that branch
+                        compiles.append(here)
+                        attrs["compile"] = self._places(listed, slots, outer, here)
                 self._connection_ref(node, inst, target, attrs, confidence, genvars)
             return
         for child in self._children(connections, "named_port_connection"):
@@ -2537,6 +2613,9 @@ class _Walker(_WalkerBase[_Scope]):
         for item in children:
             if item.type in _COMMENT_TYPES:
                 continue
+            if item.type == "," and self._stands_between_branches(item):
+                filled = broken = False  # no compile reads it
+                continue
             last = child = self._behind_attributes(item)
             selected = not conditional(child)
             if child.type == ",":
@@ -2563,6 +2642,34 @@ class _Walker(_WalkerBase[_Scope]):
             elif not filled:
                 slots.append((last, "", True))
         return slots
+
+    def _places(
+        self,
+        children: Sequence[TSNode],
+        slots: Sequence[tuple[TSNode, str, bool]],
+        outer: Sequence[BranchTest],
+        here: Branches,
+    ) -> list[int | None]:
+        """The connections that the compile that reads the branch *here* has in
+        the list of *children*, each as its position in *slots*; None for a blank
+        (#579)."""
+        position = {node.id: at for at, (node, text, _) in enumerate(slots) if text}
+        places: list[int | None] = [None]
+        for item in children:
+            child = self._behind_attributes(item)
+            branches = own_branches(outer, self._branches(child))
+            if branches != here and not same_compile(here, branches):
+                continue
+            if child.type != ",":
+                places[-1] = position.get(child.id, places[-1])
+            elif not self._stands_between_branches(child):
+                places.append(None)
+        return places
+
+    def _stands_between_branches(self, comma: TSNode) -> bool:
+        """Whether *comma* is a :data:`BRANCH_COMMA` (#579)."""
+        start = comma.start_byte
+        return self.source.startswith(BRANCH_COMMA.encode(), start)
 
     def _behind_attributes(self, node: TSNode) -> TSNode:
         """What the attributes of the connection *node* stand in front of (#577):
@@ -4360,6 +4467,8 @@ class SystemVerilogParser:
         source = normalize_sv_source(text).encode()
         try:
             source, tree = _fill_leading_blanks(self._parser, source)
+            if tree.root_node.has_error and line_map is not None:
+                source, tree = _separate_branches(self._parser, text, line_map, source, tree)
             walker = _Walker(ir, relpath, language, source, line_map, extern_tasks, text)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
@@ -4398,6 +4507,42 @@ def _fill_leading_blanks(parser: TSParser, source: bytes) -> tuple[bytes, TSTree
         source = _OPEN_CONNECTION.encode().join(parts)
         tree = parser.parse(source)
     return source, tree
+
+
+def _separate_branches(
+    parser: TSParser, text: str, line_map: Sequence[LineOrigin], source: bytes, tree: TSTree
+) -> tuple[bytes, TSTree]:
+    """*source* and its *tree*, or those of *text* with the connections of
+    different `` `ifdef `` branches separated (:func:`separate_branches`, #579) if
+    that has fewer syntax errors. The line map holds, and the commas are not in
+    *text*, so :func:`original_column` tells them from it."""
+    if not any(o.branches or o.columns for o in line_map):
+        return source, tree
+
+    def branches(place: tuple[int, int]) -> tuple[BranchTest, ...]:
+        line, column = place
+        return line_map[line].branches_at(column) if line < len(line_map) else ()
+
+    separated = separate_branches(
+        text, lambda one, other: not same_compile(branches(one), branches(other))
+    )
+    if separated == text:
+        return source, tree
+    parsed = _fill_leading_blanks(
+        parser, normalize_sv_source(blank_open_attributes(separated)).encode()
+    )
+    fewer = _count_errors(parsed[1].root_node) < _count_errors(tree.root_node)
+    return parsed if fewer else (source, tree)
+
+
+def _count_errors(root: TSNode) -> int:
+    count, pending = 0, [root]
+    while pending:
+        node = pending.pop()
+        if node.has_error:
+            count += node.is_error or node.is_missing
+            pending.extend(node.children)
+    return count
 
 
 def _opens_connections(root: TSNode, paren: int) -> bool:

@@ -300,6 +300,9 @@ _FIXTURE_SETS = [
     # #606: inverters in front of and inside synchronizers.
     ["cdc_inverter/top.sv"],
     ["cdc_inverter/top.vhd"],
+    # #579: connections of `ifdef branches that stand for each other.
+    ["positional_branches/top.sv"],
+    ["positional_branches/commas.sv"],
     # #577: attributes in positional connection lists.
     ["connection_attribute/top.sv"],
     # #569: an instance whose first positional connection is a bit select.

@@ -94,7 +94,7 @@ def test_a_bit_select_as_first_connection(
 def test_blanks_and_skipped_connections_keep_their_place(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
-    """#508, #487: as in any other list."""
+    """#508, #487, #579: as in any other list."""
 
     def connections(line: str) -> list[tuple[str, str | None, float]]:
         graph, _payload, errors = _build(tmp_path, fixtures_dir, line)
@@ -110,9 +110,9 @@ def test_blanks_and_skipped_connections_keep_their_place(
     assert connections("cap u (q[2], , cb);") == [("cb", "r", 1.0), ("q[2]", "d", 1.0)]
     assert connections("cap u (, q[2], cb);") == [("cb", "r", 1.0), ("q[2]", "c", 1.0)]
     skipped = "cap u (q[2],\n`ifdef X\n a_q,\n`endif\n cb);"
-    assert connections(skipped) == [("cb", "c", 1.0), ("q[2]", "d", 1.0)]
+    assert connections(skipped) == [("a_q", "c", 0.6), ("cb", "c", 1.0), ("q[2]", "d", 1.0)]
     first = "cap u (\n`ifdef X\n q[1],\n`else\n q[2],\n`endif\n cb);"
-    assert connections(first) == [("cb", "c", 1.0), ("q[2]", "d", 1.0)]
+    assert connections(first) == [("cb", "c", 1.0), ("q[1]", "d", 0.6), ("q[2]", "d", 1.0)]
 
 
 def test_the_instance_is_seen_by_the_other_views(tmp_path: Path, fixtures_dir: Path) -> None:

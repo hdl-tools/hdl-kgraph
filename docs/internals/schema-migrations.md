@@ -1324,6 +1324,25 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### The branches of ports and connections need no bump (#579)
+
+#579 binds a positional connection of a skipped `` `ifdef `` branch to its port in
+the compile that reads the branch. New attrs, absent where there is no
+conditional:
+
+- PORT and PARAMETER `branches`: `[[tests, place], ...]`, one entry per declaration
+  in the port list, `tests` a list of `[condition, holds, default]`. `place` is
+  the `index`, or `[index, n]` for a copy that has no node, the n-th in front of
+  that index.
+- The third element of a positional entry in INSTANCE `param_overrides` is `tests`,
+  no longer `true`. An override that a compile without defines reads may have it too.
+- CONNECTS refs of a skipped branch have `branches` (`tests`) and, on the first of
+  each branch, `compile`: the list as that compile has it, by `position`, `null` for a
+  blank. They are not on the edges.
+
+`update` rebuilds a database another version of the tool wrote (#526), so there is no
+new value of `positional_bindings`.
+
 ### Attributes in connection lists need no bump (#577)
 
 #577 leaves attributes out of `expr_text` and `expr_facts` of the CONNECTS refs.

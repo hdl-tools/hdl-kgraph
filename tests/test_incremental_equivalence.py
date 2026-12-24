@@ -8978,7 +8978,8 @@ def _pp_view(root: Path) -> tuple[list[tuple[str, str, float]], int, str | None]
 
 _PP_RIGHT = [("W", "8", 0.8), ("clk", "clk_b", 0.8), ("d", "a_q", 0.8), ("q", "q", 0.8)]
 _PP_SHIFTED = [("EXTRA", "8", 0.8), ("clk", "a_q", 0.8), ("d", "q", 0.8), ("scan_en", "clk_b", 0.8)]
-_PP_ALTERNATIVE = [("EXTRA", "4", 0.6), ("scan_en", "clk_a", 0.6)]
+# `clk_a` stands in the place of `clk_b`, whatever ports SCAN adds (#579).
+_PP_ALTERNATIVE = [("EXTRA", "4", 0.6), ("clk", "clk_a", 0.6)]
 
 
 @pytest.mark.parametrize(
@@ -13048,6 +13049,58 @@ def test_incremental_matches_full_connection_attributes(
     assert crossing() is expected[1]
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+# -- #579: positional connections of `ifdef branches ---------------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new"),
+    [
+        # The branch goes, or gets another connection.
+        ("top.sv", "`ifdef X\n         a_q,\n`else\n         b_q,\n`endif", "b_q,"),
+        ("top.sv", "`ifdef X\n         a_q,", "`ifdef X\n         b_q,"),
+        # Ports in front of `d`: another one with X, or one for every compile.
+        ("cap.sv", "input logic c, d,", "input logic c,\n`ifdef X\n input logic t,\n`endif\n d,"),
+        ("cap.sv", "input logic c, d,", "input logic c, t, d,"),
+        # Only the branches of a port change, not its index.
+        (
+            "cap.sv",
+            "output logic q",
+            "\n`ifdef X\n output logic q\n`else\n output logic q\n`endif\n",
+        ),
+    ],
+    ids=["branch", "net", "conditional-port", "port", "copies"],
+)
+def test_incremental_matches_full_positional_branches(
+    tmp_path: Path, fixtures_dir: Path, file: str, old: str, new: str, back: bool
+) -> None:
+    cap, top = (fixtures_dir / "positional_branches" / "top.sv").read_text().split("module top")
+    texts = {"cap.sv": cap, "top.sv": "module top" + top}
+    for name, text in texts.items():
+        (tmp_path / name).write_text(text)
+    assert texts[file].count(old) == 1
+    versions = [texts[file], texts[file].replace(old, new)]
+    if back:
+        versions.reverse()
+
+    def crossing() -> bool:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return "d" in {e["signal_name"] for e in payload["cdc_suspects"]}
+
+    listed = []
+    for text in versions:
+        (tmp_path / file).write_text(text)
+        if not listed:
+            run_build(tmp_path)
+        else:
+            _update(tmp_path)
+        listed.append(crossing())
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+    assert listed[1 if back else 0]  # the fixture as it is
 
 
 # -- #526: another version of the tool wrote the database ----------------------

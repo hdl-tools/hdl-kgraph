@@ -82,11 +82,12 @@ def test_an_attribute_is_no_part_of_the_connection(
     assert _build(tmp_path, fixtures_dir, line) == (_LISTED, 0)
 
 
-@pytest.mark.parametrize(("defines", "rows"), [([], []), (["X"], _LISTED), (["Y"], [])])
+@pytest.mark.parametrize(("defines", "rows"), [([], _LISTED), (["X"], _LISTED), (["Y"], [])])
 def test_attributes_with_a_define(
     tmp_path: Path, fixtures_dir: Path, defines: list[str], rows: list[Any]
 ) -> None:
-    """Also behind an `` `elsif `` and with a blank in one branch only."""
+    """Also behind an `` `elsif `` and with a blank in one branch only. Without
+    defines the crossing of the skipped branch is listed (#579)."""
     line = (
         "cap u (cb,\n`ifdef X\n (* k *) a_q,\n`elsif Y\n (* k *) ,\n"
         "`else\n (* j *) d,\n`endif\n q);"

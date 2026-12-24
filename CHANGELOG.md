@@ -122,6 +122,21 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A positional connection that stands for one of another `` `ifdef `` branch binds to
+  the same port (#579); hidden crossings are listed.** In `` cap u (cb, `ifdef X a_q,
+  `else b_q, `endif q); `` without defines, `a_q` was bound to no port, and its
+  crossing was not listed, with no warning. It now binds to its port in the compile
+  that reads its branch, at 0.6, as it does by name; also in the place of a blank,
+  for parameter overrides, for an instance or module that is in a skipped branch
+  itself, and when the branches share the comma behind the `` `endif ``. That last form
+  was a syntax error, so the skipped branch was dropped. See
+  [build inputs](docs/usage/build-inputs.md).
+- **Two clocks on one port of an instance, one per `` `ifdef `` branch, are no longer one
+  clock (#579).** `` `ifdef X .c(ca), `else .c(cb), `endif `` made `ca` and `cb` one
+  domain, which hid every crossing between them. The clock of a compile without
+  defines counts now. Resets in `rdc` likewise. The first `update` by this version
+  rebuilds the database (#526). No schema or IR version change.
+
 - **An attribute in a positional connection list is no part of the connection
   (#577); hidden crossings are listed.** `cap u (clk_b, (* keep *) a_q, q);` bound
   the port to `(* keep *) a_q`, which also read a net `keep`: the crossing was
