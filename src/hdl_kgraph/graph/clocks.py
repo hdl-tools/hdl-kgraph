@@ -10124,6 +10124,17 @@ class GraphDesign:
             and decl_scope(d["qualified_name"], d["name"]) == scope
         ]
 
+    def all_nets(self) -> Iterator[tuple[str, str, str]]:
+        for n, d in self._g.nodes(data=True):
+            if d["kind"] in (NodeKind.SIGNAL, NodeKind.PORT):
+                yield n, str(d["qualified_name"]), str(d["name"])
+
+    def unseen(self) -> Iterator[tuple[str, Any, Any]]:
+        for _n, d in self._g.nodes(data=True):
+            members, reads = d["attrs"].get("member_names"), d["attrs"].get("unseen_reads")
+            if members or reads:
+                yield str(d["qualified_name"]), members, reads
+
     def uncertain(self) -> tuple[bool, bool]:
         nodes = [d for _n, d in self._g.nodes(data=True)]
         return (

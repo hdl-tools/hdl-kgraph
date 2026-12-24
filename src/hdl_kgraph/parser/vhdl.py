@@ -145,6 +145,23 @@ class _Scope:
         return f"{self.path}.{name}" if self.path else name
 
 
+#: The path of an external name, ``<<signal .tb.u.q : std_logic>>`` (§8.7).
+_EXTERNAL_NAME_RE = re.compile(r"<<\s*(?:signal|constant|variable)\b([^:>]*)", re.IGNORECASE)
+
+
+def _record_external_names(ir: FileIR, text: str) -> None:
+    """Record the names in the external names of *text* as ``member_names`` of
+    the file's first declaration (its FILE node, if it has none): the graph has
+    no edge for them (#548)."""
+    names = {
+        vhdl_name(name)
+        for path in _EXTERNAL_NAME_RE.findall(text)
+        for name in vhdl_identifiers(path)
+    }
+    if names:
+        ir.nodes[min(1, len(ir.nodes) - 1)].attrs["member_names"] = sorted(names)
+
+
 @dataclass
 class _UseClause:
     """A pending ``use`` clause awaiting its design unit."""
@@ -1038,6 +1055,7 @@ class VhdlParser:
             walker = _Walker(ir, relpath, source, library)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
+            _record_external_names(ir, text)
             # #170: recognise protocol port groups from the unit's own ports.
             protocols.annotate_ir(ir)
         except Exception as exc:  # defensive: a walker bug must not abort the build

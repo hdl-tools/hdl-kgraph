@@ -8804,6 +8804,41 @@ def _ce_box(p: Path) -> None:
     _replace(p, "top.sv", "  mid u_mid", "  other u_other (.clk(cb), .r(bus), .o());\n  mid u_mid")
 
 
+def _ce_other(text: str) -> Callable[[Path], None]:
+    """other.sv holds *text*: a file that nothing of the crossing is in."""
+
+    def edit(p: Path) -> None:
+        (p / "other.sv").write_text(text)
+
+    return edit
+
+
+_ce_reference = _ce_other(
+    "module other(input logic clk, output logic o);\n"
+    "  always_ff @(posedge clk) o <= top.u_launch.a_q[2];\nendmodule\n"
+)
+#: Of the port the register comes to; no node or edge but the module says so.
+_ce_function = _ce_other(
+    "module other;\n  function logic f();\n    return top.u_mid.r[2];\n  endfunction\nendmodule\n"
+)
+_ce_package = _ce_other(
+    "package other;\n  function logic f();\n    return top.bus[2];\n  endfunction\nendpackage\n"
+)
+_ce_emptied = _ce_other("package other;\nendpackage\n")
+
+
+def _ce_external(p: Path) -> None:
+    (p / "watch.vhd").write_text(
+        "entity watch is port (o : out bit); end entity;\n"
+        "architecture a of watch is begin\n"
+        "  o <= <<signal .top.BUS : bit_vector(7 downto 0)>>(2);\nend architecture;\n"
+    )
+
+
+def _ce_no_external(p: Path) -> None:
+    (p / "watch.vhd").unlink()
+
+
 @pytest.mark.parametrize(
     ("start", "edit", "one_bit"),
     [
@@ -8821,6 +8856,15 @@ def _ce_box(p: Path) -> None:
         ((_ce_box,), _ce_whole_reader, False),
         ((_ce_whole_reader,), _ce_box, False),
         ((_ce_box, _ce_whole_reader), _ce_undefparam, False),
+        # A hierarchical reference in a file of its own.
+        ((), _ce_reference, False),
+        ((_ce_reference,), _ce_undefparam, True),
+        ((_ce_undefparam,), _ce_function, False),
+        ((_ce_function,), _ce_undefparam, True),
+        ((_ce_emptied,), _ce_package, False),
+        ((_ce_package,), _ce_emptied, True),
+        ((), _ce_external, False),
+        ((_ce_external,), _ce_no_external, True),
     ],
     ids=[
         "second_added",
@@ -8834,6 +8878,14 @@ def _ce_box(p: Path) -> None:
         "box_defined",
         "whole_reader_added",
         "whole_reader_loses_its_ports",
+        "reference_added",
+        "reference_removed",
+        "reference_in_a_function_added",
+        "reference_in_a_function_removed",
+        "reference_in_a_package_added",
+        "reference_in_a_package_removed",
+        "external_name_added",
+        "external_name_removed",
     ],
 )
 def test_incremental_matches_full_constant_element(

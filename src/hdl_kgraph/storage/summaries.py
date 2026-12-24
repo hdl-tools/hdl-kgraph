@@ -2303,6 +2303,23 @@ class _SqlDesign:
         )
         return [nid for nid, held, name in rows.fetchall() if decl_scope(held, name) == scope]
 
+    def all_nets(self) -> Iterator[tuple[str, str, str]]:
+        yield from self._conn.execute(
+            "SELECT id, qualified_name, name FROM nodes WHERE kind IN (?, ?)",
+            (NodeKind.SIGNAL.value, NodeKind.PORT.value),
+        ).fetchall()
+
+    def unseen(self) -> Iterator[tuple[str, Any, Any]]:
+        rows = self._conn.execute(
+            "SELECT qualified_name, attrs FROM nodes "
+            "WHERE attrs LIKE '%\"member_names\"%' OR attrs LIKE '%\"unseen_reads\"%'"
+        )
+        for qualified, raw in rows.fetchall():
+            attrs = json.loads(raw)
+            members, reads = attrs.get("member_names"), attrs.get("unseen_reads")
+            if members or reads:
+                yield qualified, members, reads
+
     def uncertain(self) -> tuple[bool, bool]:
         def some(where: str, *args: str) -> bool:
             row = self._conn.execute(f"SELECT 1 FROM nodes WHERE {where} LIMIT 1", args)

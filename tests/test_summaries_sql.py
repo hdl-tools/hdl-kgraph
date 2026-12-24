@@ -891,6 +891,7 @@ _FIXTURE_SETS = [
     ],
     ["constant_element/mixed/launch.vhd", "constant_element/mixed/pick.sv"],
     ["constant_element/vhdl.vhd"],
+    ["constant_element/unseen/refs.sv", "constant_element/unseen/external.vhd"],
     # #514: signals declared by a type name.
     ["typedef_width/types.sv", "typedef_width/named.sv"],
     ["typedef_width/types.sv", "typedef_width/same.sv"],

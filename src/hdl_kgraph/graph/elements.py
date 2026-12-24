@@ -20,7 +20,14 @@ logic and ports:
 * the register is not connected where the graph loses sight of it: to a
   black box, by a ``bind``, to an instance array whose elements may share it
   out. An expression on a port (``.d(~q[2])``) is followed like any read of
-  the whole register.
+  the whole register;
+* nothing reads the register, or a net its value gets to, in a way the graph has
+  no edge for. Above all a hierarchical reference (``u.q[2]``, ``bus.q[2]``,
+  ``$root.top.q[2]``, a VHDL external name): any net of a name that some
+  design unit has behind a dot (``attrs["member_names"]``) counts as read by
+  it, wherever it is declared. And a few constructs of its own unit
+  (``attrs["unseen_reads"]``): an ``initial`` block, a ``let``, a clocking
+  block, a modport expression.
 
 Anything else stays as wide as the register. Shared by the NetworkX and SQL
 paths, which differ only in how they look the design up (:class:`Design`).
@@ -112,6 +119,13 @@ class Design(Protocol):
     def nets(self, scope: str) -> list[str]:
         """The ids of the ports and signals declared in *scope*."""
 
+    def all_nets(self) -> Iterable[tuple[str, str, str]]:
+        """``(id, qualified name, name)`` of every port and signal."""
+
+    def unseen(self) -> Iterable[tuple[str, Any, Any]]:
+        """``(qualified name, member_names, unseen_reads)`` of each node that
+        has one of the two attrs."""
+
     def uncertain(self) -> tuple[bool, bool]:
         """Whether some unit has a ``defparam``, and whether some imported
         package is not in the design."""
@@ -149,6 +163,31 @@ def odd_connection(
         return None
     text = str(expr or "")
     return scope, str(port_name or ALL_NETS) if text == ALL_NETS else text
+
+
+def _folded(name: str) -> str:
+    """*name* as a VHDL and a SystemVerilog spelling of it have in common, plain
+    or escaped. Two names may share one: then both count."""
+    return re.sub(r"[^\w$]", "_", name.strip("\\")).lower()
+
+
+def unseen_nets(design: Design) -> set[str]:
+    """The ids of the nets that something may read without an edge that says
+    so (``member_names`` and ``unseen_reads`` of the design)."""
+    rows = sorted(design.unseen(), key=lambda row: row[0])
+    members = {_folded(name) for _scope, names, _reads in rows for name in names or ()}
+    local: dict[str, set[str]] = defaultdict(set)
+    for scope, _names, reads in rows:
+        for by, names in (reads or {}).items():
+            if not by or _folded(by) in members:
+                local[scope].update(names)
+    if not members and not local:
+        return set()
+    return {
+        net
+        for net, qualified, name in design.all_nets()
+        if _folded(name) in members or name in local.get(decl_scope(qualified, name), ())
+    }
 
 
 def bit_dimensions(type_text: str, unpacked: str) -> tuple[list[str], str] | None:
@@ -306,12 +345,13 @@ class ElementReads:
     def _follow_ports(self) -> None:
         """Sort the port connections that are neither a net's other name nor a
         select link: an expression is followed into its port; a black box, a
-        connection to no port and a ``bind`` (which any net of the name may be
-        the one of) are where the graph loses sight."""
+        connection to no port, a ``bind`` (which any net of the name may be
+        the one of) and a hierarchical reference are where the graph loses
+        sight."""
         if self._read_ports:
             return
         self._read_ports = True
-        nets: set[str] = set()
+        nets = unseen_nets(self._design)
         for read in self._design.port_reads():
             if read.net.startswith("unresolved:"):  # a `bind` in another unit
                 nets.update(self._nets_named(read.net_name))
