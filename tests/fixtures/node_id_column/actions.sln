@@ -1,0 +1,4 @@
+// #489
+/* größe */	action a { >x; } action a { >y; } action a { >z; } action a { >w; }
+action b { >x; } action b { >y; } action b { >z; }
+action x {} action y {} action z {} action w {}

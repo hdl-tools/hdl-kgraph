@@ -11,13 +11,16 @@ rebuild. Paths are POSIX-style and relative to the build root.
   ``rtl/fifo.sv::module:fifo``, ``rtl/fifo.sv::port:fifo.clk``,
   ``rtl/top.v::instance:top.u_counter``
 * Duplicate names within one file are disambiguated with ``@{start_line}``.
-  Where that is taken too (SystemVerilog/Verilog: three or more on one source
-  line, or a header spliced more than twice), the source column follows:
-  ``@{start_line}:{start_column}``, 1-based and in characters. Text a macro
-  stands for is at the column of the (outermost) use in the file, so several
-  declarations may share it: each after the first then appends ``#2``, ``#3``,
-  … in the order they stand. All of it comes from the source, never from the
-  preprocessed text, so an edit to an included header leaves it alone (#435).
+  Where that is taken too (three or more on one source line, or a header
+  spliced more than twice), the source column follows:
+  ``@{start_line}:{start_column}``, 1-based and in characters
+  (:func:`unique_node_id`; #435, #489).
+  Text a macro stands for is at the column of the (outermost) use in the file, so
+  several declarations may share it: each after the first then appends ``#2``,
+  ``#3``, … in the order they stand. All of it comes from the source, never from
+  the preprocessed text, so an edit to an included header leaves it alone. Tcl,
+  SDC and UPF have no column, as a loop runs one command several times (#264):
+  ``@{start_line}#2``.
 * Several files may define a module of one name and include the same header in
   it. What the header declares is then a node of its own in each of them, and
   the linker appends the file of the module: ``@in:{relpath}``, e.g.
@@ -36,6 +39,8 @@ rebuild. Paths are POSIX-style and relative to the build root.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from hdl_kgraph.schema import NodeKind
 
@@ -61,6 +66,27 @@ def library_node_id(name: str) -> str:
 def decl_node_id(relpath: str, kind: NodeKind, scope_path: str) -> str:
     """Id of a declaration at dotted *scope_path* (e.g. ``top.u_counter``)."""
     return f"{relpath}::{kind.value}:{scope_path}"
+
+
+def unique_node_id(
+    node_id: str, used: set[str], line: int, column: Callable[[], int] | None = None
+) -> str:
+    """*node_id*, or where *used* has it, the first free one with the declaration's
+    *line*, its *column*, if there is one, and a counter (see above); adds the result
+    to *used*.
+
+    Every declaration of a file gets an id of its own: with a shared one only one
+    node is left, with the edges of all of them (#435, #489)."""
+    if node_id in used:
+        node_id = f"{node_id}@{line}"
+        if column is not None and node_id in used:
+            node_id = f"{node_id}:{column()}"
+        base, again = node_id, 1
+        while node_id in used:
+            again += 1
+            node_id = f"{base}#{again}"
+    used.add(node_id)
+    return node_id
 
 
 def header_copy_id(node_id: str, home: str) -> str:

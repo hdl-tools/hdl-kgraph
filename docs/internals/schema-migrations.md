@@ -960,6 +960,15 @@ file with a macro name in one parses to, its `USES_MACRO` edges and its stored
 stay put: the first `update` of a database that another version of the tool wrote
 reads every file again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
 
+### Column suffixes in the other languages need no bump (#489)
+
+#489 gives the third and later same-named VHDL, C/C++ and SLN declarations on one
+line ids of their own, `@<line>:<column>[#<n>]`. They had the id of the second one,
+so one node was stored for all of them. No other id, and no table, column or IR
+encoding changes; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put. The first `update`
+of a database that another version of the tool wrote reads every file again
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+
 ### Positional bindings per branch need no bump, but one rebuild (#487)
 
 #487 makes pass 2 bind positional connections and parameter overrides with

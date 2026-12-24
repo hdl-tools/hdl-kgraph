@@ -1305,6 +1305,9 @@ _FIXTURE_SETS = [
     ["node_id_column/macros.sv", "node_id_column/macros.svh"],
     ["node_id_column/spliced.sv", "node_id_column/spliced.svh"],
     ["node_id_column/plain.sv"],
+    # #489: the same in VHDL, with a crossing into the fourth process of a line.
+    ["node_id_column/processes.vhd"],
+    ["node_id_column/assigns.vhd"],
     # #497: a header in like-named modules of two files: which module's `N`
     # sizes its instance array must not depend on the builder.
     [

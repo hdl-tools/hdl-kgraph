@@ -69,7 +69,7 @@ from tree_sitter import Node as TSNode
 from tree_sitter import Parser as TSParser
 
 from hdl_kgraph.graph import protocols
-from hdl_kgraph.ids import decl_node_id, file_node_id
+from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import EXTENDED_ID, vhdl_identifiers, vhdl_name
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
@@ -235,10 +235,12 @@ class _Walker(_WalkerBase[_Scope]):
         if stored != name:
             attrs["original_name"] = name
         qualified = self.scope.child_path(stored)
-        node_id = decl_node_id(self.relpath, kind, qualified)
-        if node_id in self._used_ids:
-            node_id = f"{node_id}@{ts_node.start_point[0] + 1}"
-        self._used_ids.add(node_id)
+        node_id = unique_node_id(
+            decl_node_id(self.relpath, kind, qualified),
+            self._used_ids,
+            ts_node.start_point[0] + 1,
+            lambda: self._column(ts_node),
+        )
         if kind in (NodeKind.SIGNAL, NodeKind.PORT):
             self._nets.add(stored)
         node = Node(

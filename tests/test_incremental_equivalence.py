@@ -9919,6 +9919,38 @@ def test_incremental_matches_full_source_column_ids(
     assert json.loads(incremental[1] or "{}")["cdc_suspects"]
 
 
+# -- #489: the same in the other languages ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "end"),
+    [
+        ("processes.vhd", "end process; "),
+        ("assigns.vhd", "; "),
+        ("overloads.c", "); "),
+        ("overloads.cpp", "){} "),
+        ("actions.sln", "; } "),
+    ],
+)
+@pytest.mark.parametrize("joined", [False, True], ids=["split", "joined"])
+def test_incremental_matches_full_declarations_of_one_line(
+    tmp_path: Path, fixtures_dir: Path, name: str, end: str, joined: bool
+) -> None:
+    """update == build when the line of several same-named declarations is split,
+    and when the lines are joined."""
+    line = (fixtures_dir / "node_id_column" / name).read_text()
+    split = line.replace(end, f"{end.rstrip()}\n")
+    assert split.count("\n") >= line.count("\n") + 3
+    before, after = (split, line) if joined else (line, split)
+    (tmp_path / name).write_text(before)
+    run_build(tmp_path)
+    (tmp_path / name).write_text(after)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #443: in discovery order, a header is parsed in its includer ---------------
 
 
