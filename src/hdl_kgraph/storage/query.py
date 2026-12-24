@@ -89,6 +89,11 @@ class GraphQuery:
         self.db_path = db_path
         self._store = SqliteStore(db_path)
 
+    def unfinished_update_warning(self) -> str | None:
+        """What to say with every answer when an ``update`` of the database did
+        not finish or is running, else None (#524)."""
+        return self._store.unfinished_update_warning()
+
     # -- low-level row fetching ------------------------------------------------
 
     def _nodes_by_ids(self, conn: Any, ids: Iterable[str]) -> Iterator[tuple[object, ...]]:

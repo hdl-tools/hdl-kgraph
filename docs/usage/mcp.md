@@ -147,6 +147,12 @@ keeps running:
 - **incompatible schema**: the call reports the schema-version message (rebuild
   or run `hdl-kgraph update`).
 
+If an `update` was cut off after it wrote the graph, or is writing right now, the
+summaries can be of an older design. The answer is then given with one more key,
+its last, `database_warning` (#524), and `mental_model` lists the text first in
+`trust.warnings`. No answer from a good database has the key. See
+[incremental updates](incremental.md#update).
+
 With no `--db` and no `.hdl-kgraph/graph.db` above the working directory there is
 nothing to serve, and `serve` still exits with an error. The server writes only
 JSON-RPC to stdout (diagnostics go to stderr), and turns off fastmcp's startup
