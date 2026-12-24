@@ -3902,7 +3902,8 @@ Per task, median of 4 repetitions:
   listed again; suspects / unsynchronized / waived stay 1 246 / 351 / 0 · 792 /
   225 / 0 without the sky130 SDC and 502 / 327 / 744 · 308 / 209 / 484 with it, and
   `rdc_count` is 15 (34 suppressed). The `get_ports` false paths of the SDC and of the
-  FPGA board's XDC split about 30 modules more, `IBUF`, `OBUF` and `IOBUF` among them.
+  FPGA board's XDC split three modules more (`IBUF`, `OBUF`, `IOBUF`), with the
+  sky130 SDC `dft_rst_mux` as well: 49 → 52 / 53 and 40 → 43 / 44 modules.
   With each pad's `OBUF` on its own, two crossings into the pad registers of the
   board (`pwm_o`, `spi_sclk_o`) name the logic before those registers
   (`logic_before_sync`, `via` the assign) instead of `logic_in_chain`. The
