@@ -2039,6 +2039,7 @@ def _sql_sdc_paths(
     chains: list[tuple[str, str, tuple[str, ...]]] = []
     merging: set[tuple[str, bool]] = set()  # #516
     ports: set[tuple[str, bool]] = set()  # #583
+    waiving: list[tuple[str, str, str | tuple[str, ...]]] = []  # #584
     names = _Names(conn)
     included = functools.cache(lambda: _includes_generated(conn, inactive))
     for ref, src, kind, src_attrs, dst, role, query, pattern, via, selects, way in conn.execute(
@@ -2060,6 +2061,7 @@ def _sql_sdc_paths(
         if src in skip or ref in inactive.edges:
             continue
         attrs = json.loads(src_attrs) if src_attrs else {}
+        known = len(objects), len(chains)
         if clocks.expands_for(NodeKind(kind), attrs, role, included):
             edge = {"query": query, "via": _json(via), "selects": _json(selects)}
             elements += clocks.via_elements(edge)  # #349, #387
@@ -2074,11 +2076,13 @@ def _sql_sdc_paths(
                 )
                 if clocks.port_merges(role, attrs, str(query or ""), way):
                     ports.add((str(dst), clocks.idle_port(role, way)))
+                waiving += [*objects[known[0] :], *chains[known[1] :]]
     # The instance objects of the false paths (#329), by name path (#343).
     for ref, src, dst, edge in _cell_edges(conn):
         if src in skip or ref in inactive.edges:  # #521
             continue
         elements += clocks.select_elements(clocks.cell_chain(dst, edge), edge)  # #349
+        known = len(objects), len(chains)
         obj = clocks.cell_object(dst, edge)
         pattern = str(edge.get("pattern") or "")
         if clocks.object_key(src, edge) in inactive.low_objects:
@@ -2087,6 +2091,7 @@ def _sql_sdc_paths(
             path = clocks.cell_object_path(pattern, obj, names.name)
             objects.append((dst, clocks.INSTANCE_QUERY, path))
             chains += clocks.cell_id_chain(pattern, path, obj)  # #394
+        waiving += [*objects[known[0] :], *chains[known[1] :]]
         if edge.get("role") != "to":
             merging |= {(port, False) for port in _output_ports(conn, dst)}
     black_box = _sql_black_box_nets(conn)
@@ -2107,8 +2112,23 @@ def _sql_sdc_paths(
             *boxes,
         ]
     )
+    set_types = dict(
+        conn.execute(
+            "SELECT id, json_extract(attrs, '$.set_type') FROM nodes WHERE kind = ?",
+            (NodeKind.TIMING_CONSTRAINT.value,),
+        )
+        if boxes
+        else ()
+    )
+    waiving += clocks.waiving_boxes(boxes, lambda n: {"set_type": set_types.get(n)})
     return clocks.sdc_paths(
-        [*objects, *named], names.name, [*elements, *parts], [*chains, *ids], merging, ports
+        [*objects, *named],
+        names.name,
+        [*elements, *parts],
+        [*chains, *ids],
+        merging,
+        ports,
+        waiving,
     )
 
 
