@@ -122,6 +122,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An SDC path that fits instances of two different modules names nothing
+  (#521); hidden crossings are listed.** With `leaf p` in `top` and `other p`
+  in `top.w`, `set_false_path -to [get_cells {p/q_reg}]` waived the crossings
+  of both, with no warning; with both `p` of one module it matched no net, as
+  documented. It now matches no net in both cases, with the warning, for
+  registers, pins, nets and black-box pins, in the `/`, `:` and flattened forms,
+  and for a clock defined on such an object. A path that only one instance fits
+  (`w/p/q_reg`), a glob in an instance step (`{*/p/q_reg}`), `[get_cells p]`
+  and `set_case_analysis` read as before. An `update` of an older database with
+  such objects computes the summaries again, once. No schema or IR version
+  change.
+
 - **A false path on one instance's net no longer waives the crossing of another
   instance of the same module (#516); hidden crossings are listed.** Two
   instances on the same clocks (`dst u (.d(x))`, `dst v (.d(y))`) were analysed

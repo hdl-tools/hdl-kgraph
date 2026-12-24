@@ -1,13 +1,13 @@
 -- #521: base.sv in VHDL.
 library ieee; use ieee.std_logic_1164.all;
 entity leaf is port (ca, cb, d : in std_logic; q : out std_logic); end;
-architecture rtl of leaf is signal a_q : std_logic; begin
+architecture leaf of leaf is signal a_q : std_logic; begin
   process(ca) begin if rising_edge(ca) then a_q <= d; end if; end process;
   process(cb) begin if rising_edge(cb) then q <= a_q; end if; end process;
 end;
 library ieee; use ieee.std_logic_1164.all;
 entity other is port (ca, cb, d : in std_logic; q : out std_logic); end;
-architecture rtl of other is signal a_q : std_logic; begin
+architecture other of other is signal a_q : std_logic; begin
   process(ca) begin if rising_edge(ca) then a_q <= d; end if; end process;
   process(cb) begin if rising_edge(cb) then q <= a_q; end if; end process;
 end;

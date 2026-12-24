@@ -365,12 +365,19 @@ UNDECLARED_NETS = "ambiguous"
 #: ``through-pins`` a false path on a pin of an instance waived every crossing on
 #: the pin's net (#515); before ``every-launcher`` one from a register waived a
 #: crossing that others launch, too (#517); before ``merged-instances`` one on
-#: a net waived the crossings of other instances that share a module (#516). The
-#: graph is right as it is, so ``update`` recomputes the summaries of a database
+#: a net waived the crossings of other instances that share a module (#516); before
+#: ``module-paths`` an SDC path that fits instances of two modules named both
+#: (#521). The graph is right as it is, so ``update`` recomputes the summaries of a database
 #: with an older reading once, if it holds what the later ones read otherwise
 #: (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
-CDC_READINGS = ("unpacked-dims", "through-pins", "every-launcher", "merged-instances")
+CDC_READINGS = (
+    "unpacked-dims",
+    "through-pins",
+    "every-launcher",
+    "merged-instances",
+    "module-paths",
+)
 CDC_READING = CDC_READINGS[-1]
 
 
@@ -392,6 +399,8 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "false paths judged for every launching register"
     if "merged-instances" in later and store.has_false_path_objects():
         return "false paths that keep to the instance they name"
+    if "module-paths" in later and (store.has_false_path_objects() or store.has_clock_paths()):
+        return "SDC paths that fit two modules naming nothing"
     return ""
 
 

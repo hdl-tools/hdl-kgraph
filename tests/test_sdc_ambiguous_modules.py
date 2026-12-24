@@ -112,13 +112,29 @@ def test_a_pin_of_a_black_box_cell(tmp_path: Path, fixtures_dir: Path) -> None:
     "command",
     ["create_clock -name z -period 3", "create_generated_clock -name z -source [get_ports ca]"],
 )
-@pytest.mark.parametrize("obj", ["[get_nets p/a_q]", "[get_nets {p:a_q}]"])
-def test_a_clock_on_such_an_object(
-    tmp_path: Path, fixtures_dir: Path, command: str, obj: str
+def test_a_clock_on_such_an_object_is_said(
+    tmp_path: Path, fixtures_dir: Path, command: str
 ) -> None:
-    payload, warnings = _built(tmp_path, fixtures_dir, "base.sv", f"{command} {obj}")
-    assert warnings == [f"SDC clock 'z' object {_name(obj)!r} (c.sdc:5) matches no net"]
-    assert [r["name"] for r in payload["unmatched_names"]] == [_name(obj)]
+    payload, warnings = _built(tmp_path, fixtures_dir, "base.sv", f"{command} [get_nets {{p:a_q}}]")
+    assert warnings == ["SDC clock 'z' object 'p:a_q' (c.sdc:5) matches no net"]
+    assert [r["name"] for r in payload["unmatched_names"]] == ["p:a_q"]
+
+
+@pytest.mark.parametrize(
+    ("pin", "waived"),
+    [("p/ca", []), ("p:ca", []), ("w/p/ca", ["other"]), ("{*/p/ca}", ["other"])],
+)
+def test_a_clock_on_such_an_object_is_on_no_net(
+    tmp_path: Path, fixtures_dir: Path, pin: str, waived: list[str]
+) -> None:
+    """The false path from z waives a crossing only where z is its launch
+    clock: on ``p/ca`` it was that of both p."""
+    line = (
+        f"create_clock -name z -period 3 -add [get_pins {pin}]\n"
+        "set_false_path -from [get_clocks z] -through [get_nets {w/p/a_q}]"
+    )
+    payload, _warnings = _built(tmp_path, fixtures_dir, "base.sv", line)
+    assert _modules(payload, "cdc_suppressed") == waived
 
 
 @pytest.mark.parametrize(
@@ -187,3 +203,23 @@ def test_update_does_not_keep_an_older_verdict(
     assert _modules(_payload(tmp_path), "cdc_suspects") == ["leaf", "other"]
     assert store.load_meta()[CDC_READING_META] == CDC_READING
     assert run_update(tmp_path).up_to_date
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        ("create_clock -name z -period 3 [get_pins p/ca]", True),
+        ("create_clock -name z -period 3 [get_nets {p:a_q}]", True),
+        ("create_clock -name z -period 3 [get_nets p_a_q]", True),
+        ("create_generated_clock -name z -source [get_pins p/ca] [get_ports q]", True),
+        ("create_clock -name z -period 3 [get_ports d]", False),
+        ("set_false_path -from [get_clocks a] -to [get_clocks b]", False),
+    ],
+)
+def test_clock_paths_in_the_store(
+    tmp_path: Path, fixtures_dir: Path, line: str, found: bool
+) -> None:
+    """What makes ``update`` compute the summaries of an older database again."""
+    _write(tmp_path, fixtures_dir, "no_top.sv", line)
+    run_build(tmp_path)
+    assert SqliteStore(default_db_path(tmp_path)).has_clock_paths() is found
