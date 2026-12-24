@@ -79,7 +79,12 @@ from hdl_kgraph.parser.base import (
     loop_nets,
     validate_grammar,
 )
-from hdl_kgraph.parser.vhdl_register import ClockedAssignment, read_register
+from hdl_kgraph.parser.vhdl_register import (
+    ClockedAssignment,
+    edge_function,
+    is_library_name,
+    read_register,
+)
 from hdl_kgraph.schema import (
     CONFIDENCE_HEURISTIC,
     CONFIDENCE_RESOLVED,
@@ -117,6 +122,14 @@ _SCOPE_STATEMENTS = frozenset(
 )
 #: Where the upward climb for those statements stops.
 _SCOPE_STOP = frozenset({"architecture_definition", "design_unit"})
+#: The signal assignments of a process; a ``force`` belongs to a testbench.
+_SEQUENTIAL_ASSIGNMENTS = frozenset(
+    {
+        "simple_waveform_assignment",
+        "conditional_signal_assignment",
+        "selected_waveform_assignment",
+    }
+)
 #: A label or loop parameter, basic or extended.
 _ID = rf"(?:[A-Za-z]\w*|{EXTENDED_ID})"
 #: A ``for ... generate`` header with literal bounds (#349):
@@ -198,6 +211,9 @@ class _Walker(_WalkerBase[_Scope]):
         # Libraries made visible by ``library`` clauses, to tell ``use
         # lib.pkg`` apart from ``use pkg.symbol``.
         self._known_libraries: set[str] = {DEFAULT_LIBRARY, "std", "ieee", library}
+        #: The signals and ports of the file, for the facts of a register whose
+        #: net has the name of a library's object (#624).
+        self._nets: set[str] = set()
 
     # -- small helpers -------------------------------------------------------
 
@@ -226,6 +242,8 @@ class _Walker(_WalkerBase[_Scope]):
         if node_id in self._used_ids:
             node_id = f"{node_id}@{ts_node.start_point[0] + 1}"
         self._used_ids.add(node_id)
+        if kind in (NodeKind.SIGNAL, NodeKind.PORT):
+            self._nets.add(stored)
         node = Node(
             id=node_id,
             kind=kind,
@@ -466,8 +484,22 @@ class _Walker(_WalkerBase[_Scope]):
         proc = self._new_node(NodeKind.PROCESS, name, node, sensitivity=sensitivity)
         body = self._child(node, "sequential_block")
         if body is not None:
-            self._process_dataflow(proc, body, sensitivity or [])
+            self._process_dataflow(proc, body, sensitivity or [], self._variables(node))
         self._visit_in_scope(node, proc)
+
+    def _variables(self, process: TSNode) -> set[str]:
+        """What the declarative part of *process* declares: its variables."""
+        out: set[str] = set()
+
+        def walk(node: TSNode) -> None:
+            for child in node.children:
+                if child.type == "identifier_list":
+                    out.update(map(vhdl_name, self._named_texts(child)))
+                elif child.type != "sequential_block":
+                    walk(child)
+
+        walk(process)
+        return out
 
     # -- dataflow (M5) ------------------------------------------------------------
 
@@ -475,12 +507,19 @@ class _Walker(_WalkerBase[_Scope]):
         """(root name, name node) pairs for every signal-shaped reference.
 
         A ``name`` whose first named child is an ``identifier`` is a
-        reference; ``library_function``/``library_constant_*`` heads (e.g.
-        ``rising_edge``, ``'0'``) are not, but their argument lists still are.
+        reference. So may be one with the word of a standard library (``error``,
+        ``read``): the design may declare a signal of that name, which only the
+        linked design tells (#624, :meth:`_dataflow_ref`). A literal (``'0'``)
+        is none; argument lists always are. An edge function is no reference,
+        with or without its library before it.
         """
         if node.type == "name":
             first = next((c for c in node.children if c.is_named), None)
-            if first is not None and first.type == "identifier":
+            if (
+                first is not None
+                and (first.type == "identifier" or is_library_name(first))
+                and edge_function(node) is None
+            ):
                 out.append((vhdl_name(self._text(first)), node))
             for child in node.children:
                 if child.is_named and child is not first:
@@ -494,30 +533,83 @@ class _Walker(_WalkerBase[_Scope]):
         clocks: list[tuple[str, str, TSNode]] = []
 
         def walk(n: TSNode) -> None:
-            if n.type == "name":
-                first = next((c for c in n.children if c.is_named), None)
-                if first is not None and first.type == "library_function":
-                    fn = self._text(first).lower()
-                    if fn in ("rising_edge", "falling_edge"):
-                        args: list[tuple[str, TSNode]] = []
-                        self._collect_names(n, args)
-                        if args:
-                            edge = "posedge" if fn == "rising_edge" else "negedge"
-                            clocks.append((args[0][0], edge, n))
+            edge = edge_function(n) if n.type == "name" else None
+            if edge is not None:
+                args: list[tuple[str, TSNode]] = []
+                self._collect_names(n, args)
+                # ``rising_edge(to_x01(clk))``: the function is no clock.
+                args.sort(key=lambda arg: self._of_library(arg[1]))
+                if args:
+                    clocks.append((args[0][0], edge, n))
             for child in n.children:
                 walk(child)
 
         walk(body)
         return clocks
 
-    def _process_dataflow(self, proc: Node, body: TSNode, sensitivity: list[str]) -> None:
+    def _of_library(self, name: TSNode) -> bool:
+        """Whether the ``name`` node *name* starts with a library's word."""
+        first = next((c for c in name.children if c.is_named), None)
+        return first is not None and is_library_name(first)
+
+    def _dataflow_ref(
+        self,
+        kind: EdgeKind,
+        proc: Node,
+        name: str,
+        site: TSNode,
+        confidence: float = CONFIDENCE_RESOLVED,
+        **attrs: object,
+    ) -> None:
+        """A dataflow ref; one to a library's word counts only where the design
+        declares a net of the name (``attrs["library_name"]``, #624)."""
+        if site.type == "name" and self._of_library(site) and edge_function(site) is None:
+            attrs["library_name"] = True
+        self._ref(kind, proc.id, name, site, confidence, **attrs)
+
+    def _targets(self, node: TSNode) -> list[TSNode]:
+        """The ``name`` nodes the signal assignment *node* drives: the one
+        before the ``<=``, in a selected assignment that after ``with ...
+        select`` (#624), or those an aggregate lists."""
+        holder = self._child(node, "select_target") or node
+        operator = self._child(node, "signal_assignment")
+        if operator is None:
+            return []
+        before = [c for c in holder.children if c.end_byte <= operator.start_byte]
+        for child in reversed(before):
+            if child.type == "name":
+                return [child]
+            if child.type == "aggregate":
+                return self._aggregate_targets(child)
+        return []
+
+    def _target_root(self, target: TSNode) -> str:
+        """The net the ``name`` node *target* is, or is a part of."""
+        root = next((c for c in target.children if c.is_named), None)
+        if root is None or not (root.type == "identifier" or is_library_name(root)):
+            return ""
+        return vhdl_name(self._text(root))
+
+    def _aggregate_targets(self, aggregate: TSNode) -> list[TSNode]:
+        out: list[TSNode] = []
+        for element in self._children(aggregate, "element_association"):
+            # ``(0 => m, 1 => n)``: the target is the last child.
+            value = next((c for c in reversed(element.children) if c.is_named), None)
+            while value is not None and value.type not in ("name", "aggregate"):
+                inner = [c for c in value.children if c.is_named]
+                value = inner[0] if len(inner) == 1 else None
+            if value is not None:
+                out.extend([value] if value.type == "name" else self._aggregate_targets(value))
+        return out
+
+    def _process_dataflow(
+        self, proc: Node, body: TSNode, sensitivity: list[str], variables: set[str]
+    ) -> None:
         targets: list[TSNode] = []
 
         def find_assignments(n: TSNode) -> None:
-            if n.type == "simple_waveform_assignment":
-                target = self._child(n, "name")
-                if target is not None:
-                    targets.append(target)
+            if n.type in _SEQUENTIAL_ASSIGNMENTS:
+                targets.extend(self._targets(n))
             for child in n.children:
                 find_assignments(child)
 
@@ -537,13 +629,14 @@ class _Walker(_WalkerBase[_Scope]):
         ) -> None:
             if not name or (kind, name) in emitted:
                 return
+            if name in variables and site.type == "name" and self._of_library(site):
+                return
             emitted.add((kind, name))
-            self._ref(kind, proc.id, name, site, confidence, **attrs)
+            self._dataflow_ref(kind, proc, name, site, confidence, **attrs)
 
         for target in targets:
-            root = next((c for c in target.children if c.is_named), None)
-            if root is not None and root.type == "identifier":
-                emit(EdgeKind.DRIVES, vhdl_name(self._text(root)), target, role="lhs")
+            if root := self._target_root(target):
+                emit(EdgeKind.DRIVES, root, target, role="lhs")
         for name, site in names:
             if site.id in target_ids:
                 continue
@@ -582,40 +675,35 @@ class _Walker(_WalkerBase[_Scope]):
                 )
 
     def _on_concurrent_assignment(self, node: TSNode) -> None:
-        assign_op = self._child(node, "signal_assignment")
         proc = self._new_node(
             NodeKind.PROCESS,
             f"assign@{node.start_point[0] + 1}",
             node,
             style="concurrent_assignment",
         )
-        target: TSNode | None = None
-        for child in node.children:
-            if child.type == "name" and (
-                assign_op is None or child.end_byte <= assign_op.start_byte
-            ):
-                target = child  # last name before the <= is the target
-        driven = ""
-        if target is not None:
-            root = next((c for c in target.children if c.is_named), None)
-            if root is not None and root.type == "identifier":
-                driven = vhdl_name(self._text(root))
-                self._ref(EdgeKind.DRIVES, proc.id, driven, target, role="lhs")
+        targets = self._targets(node)
+        target_ids = {target.id for target in targets}
+        driven = [(root, target) for target in targets if (root := self._target_root(target))]
+        for root, target in dict(driven).items():
+            self._dataflow_ref(EdgeKind.DRIVES, proc, root, target, role="lhs")
         names: list[tuple[str, TSNode]] = []
         self._collect_names(node, names)
         guard = self._guard(node)
-        register = read_register(self._branches(node), guard, driven)
+        one = driven[0][0] if len(driven) == 1 else ""
+        register = read_register(self._branches(node), guard, one, self._nets)
+        if register is not None and self._child(node, "select_target") is not None:
+            register.assigns = None  # its values and the selector are not read (#624)
         if register is not None and guard is not None:
             self._collect_names(guard, names)
         seen: set[str] = set()
         for name, site in names:
-            if target is not None and site.id == target.id:
+            if site.id in target_ids:
                 continue
             if register is not None and site.id in register.clock_sites:
                 continue
             if name not in seen:
                 seen.add(name)
-                self._ref(EdgeKind.READS, proc.id, name, site, role="rhs")
+                self._dataflow_ref(EdgeKind.READS, proc, name, site, role="rhs")
         if register is not None:
             self._register_refs(proc, register, seen, node)
 
@@ -1093,7 +1181,8 @@ def _validate_vhdl_grammar() -> None:
     validate_grammar(
         VHDL_LANGUAGE,
         set(_Walker._DISPATCH)
-        | {"identifier", "label", "label_declaration"}
+        | {"identifier", "label", "label_declaration", "select_target", "aggregate"}
+        | _SEQUENTIAL_ASSIGNMENTS
         | _SCOPE_STATEMENTS
         | _SCOPE_STOP,
         grammar="tree-sitter-vhdl grammar",

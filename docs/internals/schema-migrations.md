@@ -1324,6 +1324,15 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### VHDL library words need no bump (#624)
+
+#624 records a reference to a word of a standard library (`error`, `read(...)`) in the file IR,
+with the attr `library_name`; the link makes an edge of it, without that attr, only where the
+unit, its entity or a package they use declares a net of the name. A selected assignment, one to
+an aggregate and a conditional one in a process get their DRIVES edges, and an edge function
+written with its library no longer makes a net called `ieee`. No table, column or metadata key
+changes; `update` rebuilds a database another version of the tool wrote (#526).
+
 ### Registers that hold need no bump (#621)
 
 #621 gives a clocked PROCESS the attr `holds`, only where there are any: `[register, source]`

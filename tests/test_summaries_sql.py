@@ -305,6 +305,7 @@ _FIXTURE_SETS = [
     ["cdc_reset_bit/top.sv"],
     ["cdc_index_target/top.sv"],
     ["cdc_hold/top.sv"],
+    ["vhdl_library_names/top.vhd"],
     # #352: get_cells paths through VHDL generate statements (for, if,
     # nested) under a parent instance: waived, an iteration undecided, a
     # block that is not there matches no net.

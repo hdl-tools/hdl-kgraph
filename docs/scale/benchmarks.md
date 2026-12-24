@@ -3936,6 +3936,9 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **VHDL library words, edge functions and targets (#624).** The SoC has no VHDL: every
+  row, count, domain and RDC entry is the same.
+
   **A hold is no stage (#621).** Base #623, the four runs of #520: every row, stage
   count, domain and RDC entry is the same.
 

@@ -12903,6 +12903,19 @@ _HIDDEN_CASES = {
         "cdc_reset_bit/top.sv", (_RESET_FF + _RESET_PORTS, _RESET_PORT),
         ".rst_n(n)", ".rst_n(r_q[0])", set(), {"no_synchronizer"},
     ),
+    # #624: a VHDL signal named like a library's object, a selected assignment.
+    "vhdl_name": (
+        "vhdl_library_names/top.vhd", None, "m <= error;", "m <= en;", {"unknown"}, set(),
+    ),
+    "vhdl_declared": (
+        "vhdl_library_names/top.vhd", ("m <= error;", "m <= en;"),
+        "error : std_logic;", "read : std_logic;", set(), set(),
+    ),
+    "vhdl_select": (
+        "vhdl_library_names/top.vhd",
+        ("m <= error;", "with en select m <= d when '1', '0' when others;"),
+        "m <= d when", "m <= error when", set(), {"unknown"},
+    ),
     # #621: a bus that holds a bit or shifts it, directly and through a net.
     "hold": (
         "cdc_hold/top.sv", ("if (en) q <= a_q; else q <= q;", "s <= {s[1], a_q};"),

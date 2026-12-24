@@ -122,6 +122,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **Three VHDL forms no longer hide their crossings (#624).** A signal or port with a name
+  the standard libraries use (`error`, `read`, `write`, `line`, `input`, `output`, `note`) is
+  read and driven like any other, where the design declares it; a use of the library's own
+  object still makes no net. `ieee.std_logic_1164.rising_edge(clk)` is a clock edge in a
+  process. The target of `with sel select m <= ...` is driven, and so are those of an
+  aggregate (`(a, b) <= ...`) and of a selected or conditional assignment inside a process.
+  More crossings can be listed. No schema or IR version change.
+
 - **A register that writes its hold out is no longer a two-stage synchronizer (#621).**
   `if (en) q <= a_q; else q <= q;` was listed as `n_flop` with 2 stages: a single flop
   passed as synchronized. The hold now reads as if it were not written, also at the top of

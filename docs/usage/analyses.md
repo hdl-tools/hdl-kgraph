@@ -1320,9 +1320,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   copies, so two of them in a row are an `n_flop`. Only the synthesis form
   counts as a copy: a value or condition of any other kind (`rising_edge(clk) or
   en = '1'`, another value after the edge) is logic, and a shift register `s <=
-  s(0) & d` is `unknown` or judged by its name, as in a process. Not
-  followed: a selected assignment (`with ... select`), and an aggregate as the
-  target (`(a, b) <= ...`).
+  s(0) & d` is `unknown` or judged by its name, as in a process.
+- <a id="vhdl-names-and-targets"></a>**VHDL names and targets (#624).** A signal or port may have
+  the name of an object of a standard library (`error`, `read`, `write`, `line`, `input`, `note`):
+  it counts as a net where the architecture, its entity or a package they use declares it, and not
+  in a process with a variable of that name. The library's own objects (`severity error`,
+  `write(l, s)`) are no nets. An edge function may stand with its library
+  (`ieee.std_logic_1164.rising_edge(clk)`). `with sel select m <= a when '1', b when others;` drives
+  `m` from `sel`, the values and the choices, and `(a, b) <= ...` drives both. Such assignments
+  record no facts, so a crossing through them is `unknown`, as through a process.
 - **A crossing is found whatever the depth of the logic in front of it
   (#213).** A net driven by combinational processes (no clock) takes the
   domains of every register reaching it through them, to a fixpoint: `assign

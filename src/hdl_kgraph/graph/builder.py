@@ -83,7 +83,7 @@ import os
 import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
@@ -935,6 +935,8 @@ class _Linker:
         self._last_match: tuple[UnresolvedRef, str, dict[int, str | None]] | None = None
         # One record per pass-2 ref, keyed by owning unit, for the ref_index.
         self.ref_records: list[RefRecord] = []
+        #: VHDL unit -> ``(package, library, symbol)`` of its ``use`` clauses.
+        self._used_packages: defaultdict[str, list[tuple[str, str | None, str]]] = defaultdict(list)
 
         seen_local: set[tuple[str, str, EdgeKind]] = set()
         for ir in file_irs:
@@ -1008,6 +1010,14 @@ class _Linker:
         deferred: list[UnresolvedRef] = []
         for ir in file_irs:
             for ref in ir.unresolved_refs:
+                if ref.edge_kind is EdgeKind.USES_PACKAGE:
+                    self._used_packages[ref.src_id].append(
+                        (
+                            ref.target_name,
+                            ref.attrs.get("library"),
+                            str(ref.attrs.get("symbol") or ""),
+                        )
+                    )
                 self.ref_records.append(
                     RefRecord(
                         file=ir.path,
@@ -1360,9 +1370,36 @@ class _Linker:
             if assertables:
                 self._emit(ref, assertables[0].id, CONFIDENCE_RESOLVED)
                 return
+        if ref.attrs.get("library_name"):
+            if not self._declares_net(unit_id, ref.target_name):
+                return
+            ref = replace(ref, attrs={k: v for k, v in ref.attrs.items() if k != "library_name"})
         targets, confidence = self._scoped_signal_target(unit_id, ref.target_name)
         for target in targets:
             self._emit(ref, target, confidence)
+
+    def _declares_net(self, unit_id: str, name: str) -> bool:
+        """Whether the VHDL unit *unit_id* sees a declared net called *name*,
+        which is a word of a standard library as well (#624): one of its own,
+        of its entity, or of a package either uses."""
+        matches = self._scope_index_for(unit_id).get(name)
+        if matches:
+            return any(n.kind in _SIGNAL_KINDS for n in matches)
+        units = [unit_id]
+        unit = self.node_obj[unit_id]
+        if unit.kind is NodeKind.ARCHITECTURE:
+            entities = self.definitions.get((NodeKind.ENTITY, str(unit.attrs.get("of_entity"))), ())
+            units += self._filter_library(list(entities), unit.attrs.get("library"), unit_id)
+        return any(
+            child.kind is NodeKind.SIGNAL and child.name == name
+            for used in units
+            for package, library, symbol in self._used_packages.get(used, ())
+            if symbol in ("all", name)
+            for found in self._filter_library(
+                list(self.definitions.get((NodeKind.VHDL_PACKAGE, package), ())), library, used
+            )
+            for child in self.children.get(found, [])
+        )
 
     # -- cocotb (M8): resolve against the heuristically-chosen DUT module ---------
 

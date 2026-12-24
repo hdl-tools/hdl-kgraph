@@ -11,7 +11,7 @@ recorded as logic, which no synchronizer has.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 
 from tree_sitter import Node as TSNode
@@ -28,6 +28,7 @@ _LEVEL_RE = re.compile(
     r"|(?:'[01]'|true|false)\s*/?=\s*(?P<b>\w+|\\[^\\]+\\)",
     re.IGNORECASE,
 )
+_WORD_RE = re.compile(r"(?!(?:true|false)$)[a-z]\w*", re.IGNORECASE)
 _LITERAL_LEVEL = {"'1'": "posedge", "'0'": "negedge"}
 
 
@@ -66,18 +67,27 @@ def _named(node: TSNode) -> list[TSNode]:
     return [c for c in node.children if c.is_named]
 
 
-def _names(node: TSNode | None) -> Iterator[TSNode]:
-    """The ``name`` nodes under *node* that start with an identifier."""
+def is_library_name(node: TSNode) -> bool:
+    """Whether the grammar takes the word *node* for one of the standard
+    libraries' (``error``, ``read``, ``rising_edge``). A design may declare a
+    signal of that name (#624); a literal (``'0'``) is no such word."""
+    return node.type.startswith("library_") and bool(_WORD_RE.fullmatch(_text(node)))
+
+
+def _names(node: TSNode | None, objects: Collection[str]) -> Iterator[TSNode]:
+    """The ``name`` nodes under *node* that start with an identifier, or with a
+    library's word that is one of the design's *objects*, or stands alone: that
+    is a net, or a constant without a driver (``now``), not a function's call."""
     if node is None:
         return
-    if (
-        node.type == "name"
-        and node.named_children[:1]
-        and node.named_children[0].type == ("identifier")
-    ):
-        yield node
+    if node.type == "name" and node.named_children[:1]:
+        head = node.named_children[0]
+        if head.type == "identifier" or (
+            is_library_name(head) and (len(node.named_children) == 1 or _root(node) in objects)
+        ):
+            yield node
     for child in node.children:
-        yield from _names(child)
+        yield from _names(child, objects)
 
 
 def _root(name: TSNode) -> str:
@@ -115,7 +125,7 @@ def _bare(node: TSNode) -> TSNode:
         node = inner[0]
 
 
-def _edge_function(name: TSNode) -> str | None:
+def edge_function(name: TSNode) -> str | None:
     """The edge function a ``name`` node calls, with or without its package."""
     head = [c for c in _named(name) if c.type != "parenthesis_group"]
     if not head or head[-1].type not in ("library_function", "selection"):
@@ -123,7 +133,7 @@ def _edge_function(name: TSNode) -> str | None:
     return EDGE_FUNCTIONS.get(_text(head[-1]).strip(". \t\r\n").lower())
 
 
-def _edges(cond: TSNode | None) -> list[_Edge]:
+def _edges(cond: TSNode | None, objects: Collection[str]) -> list[_Edge]:
     """The clock edges *cond* tests: ``rising_edge(clk)``, and ``clk'event``
     or ``not clk'stable`` beside a comparison of ``clk``."""
     if cond is None:
@@ -133,8 +143,9 @@ def _edges(cond: TSNode | None) -> list[_Edge]:
 
     def walk(node: TSNode) -> None:
         if node.type == "name":
-            edge = _edge_function(node)
-            args = [n for c in _named(node) if c.type == "parenthesis_group" for n in _names(c)]
+            edge = edge_function(node)
+            groups = [c for c in _named(node) if c.type == "parenthesis_group"]
+            args = [n for c in groups for n in _names(c, objects)]
             if edge is not None and args:
                 found.append(_Edge(_root(args[0]), edge, [args[0]], [node]))
         elif node.type == "relational_expression":
@@ -146,7 +157,7 @@ def _edges(cond: TSNode | None) -> list[_Edge]:
             walk(child)
 
     walk(cond)
-    names = list(_names(cond))
+    names = list(_names(cond, objects))
     for name in names:
         attribute = _attribute(name)
         if attribute not in ("event", "stable"):
@@ -183,28 +194,28 @@ def _decides(cond: TSNode, edges: list[_Edge]) -> bool:
     )
 
 
-def _copied(value: TSNode, inverted: bool = False) -> list[str] | None:
+def _copied(value: TSNode, objects: Collection[str], inverted: bool = False) -> list[str] | None:
     """The nets *value* passes on unchanged (none for a literal), whole, by
     constant elements or concatenated; ``None`` if there is logic. *inverted*:
     a ``not``, which keeps the bits apart, is none (#606)."""
-    if next(_names(value), None) is None:
+    if next(_names(value, objects), None) is None:
         return []
     if value.type in ("waveform", "waveform_element"):
         parts = _named(value)
         if value.type == "waveform" and len(parts) != 1:
             return None
-        return _copied(parts[0], inverted)
+        return _copied(parts[0], objects, inverted)
     value = _bare(value)
     if value.type == "name":
         selects = _named(value)[1:]
-        plain = all(s.type == "parenthesis_group" and not list(_names(s)) for s in selects)
+        plain = all(s.type == "parenthesis_group" and not list(_names(s, objects)) for s in selects)
         return [_root(value)] if plain else None
     parts = _named(value)
     if value.type == "simple_expression" and len(parts) == 3 and _text(parts[1]) == "&":
-        left, right = _copied(parts[0], inverted), _copied(parts[2], inverted)
+        left, right = (_copied(part, objects, inverted) for part in (parts[0], parts[2]))
         return None if left is None or right is None else [*left, *right]
     if inverted and len(parts) == 2 and _text(parts[0]).strip().lower() == "not":
-        return _copied(parts[1], inverted)
+        return _copied(parts[1], objects, inverted)
     return None
 
 
@@ -215,13 +226,17 @@ def _level_test(cond: TSNode) -> str | None:
 
 
 def read_register(
-    branches: list[tuple[TSNode, TSNode | None]], guard: TSNode | None, target: str
+    branches: list[tuple[TSNode, TSNode | None]],
+    guard: TSNode | None,
+    target: str,
+    objects: Collection[str] = (),
 ) -> ClockedAssignment | None:
     """The register an assignment to *target* makes, or ``None`` if it waits
     for no clock edge. *branches* are its values with their conditions, in
-    order; *guard* is the condition of the block it is ``guarded`` by."""
-    tests = [_edges(cond) for _value, cond in branches]
-    gate = _edges(guard)
+    order; *guard* is the condition of the block it is ``guarded`` by. *objects*:
+    the nets named like a library's own (#624)."""
+    tests = [_edges(cond, objects) for _value, cond in branches]
+    gate = _edges(guard, objects)
     if not gate and not any(tests):
         return None
     out = ClockedAssignment()
@@ -236,8 +251,8 @@ def read_register(
     tested: set[str] = set()
     shifts = False
     for i, ((value, cond), edges) in enumerate(zip(branches, tests, strict=True)):
-        reads = {_root(n) for n in _names(cond) if n.id not in out.clock_sites}
-        copied = _copied(value)
+        reads = {_root(n) for n in _names(cond, objects) if n.id not in out.clock_sites}
+        copied = _copied(value, objects)
         if i >= first or cond is None:
             tested |= reads
         else:
@@ -254,17 +269,17 @@ def read_register(
         if i >= first and not gate and not edges:
             template = False  # loaded whenever there is no edge
         shifts = shifts or (copied is not None and target in copied)
-        names = {_root(n) for n in _names(value)}
+        names = {_root(n) for n in _names(value, objects)}
         sources |= names
         op = "logic"
         if i >= first or not names:
             if copied is not None:
                 op = "copy"
-            elif _copied(value, inverted=True) is not None:
+            elif _copied(value, objects, inverted=True) is not None:
                 op = "invert"
         assigns.append([target, op, sorted(names), []])
     if gate:
-        tested |= {_root(n) for n in _names(guard) if n.id not in out.clock_sites}
+        tested |= {_root(n) for n in _names(guard, objects) if n.id not in out.clock_sites}
     out.resets = sorted(set(out.resets) - out.clocks.keys())
     if not template:
         assigns = [[target, "logic", sorted(sources), []]]
