@@ -4044,10 +4044,10 @@ Per task, median of 4 repetitions:
 
   **References and generate blocks (#476).** Base 99b321c (the entry below): 14 false crossings
   are gone in each of the four runs (1256 to 1242, 802 to 788, 500 to 486 and 314 to 300 suspects),
-  and no other row or count of the clock summary changes. All are in one testbench,
-  `tb_mbist_tap.sv`, whose loops `g_core` and `g_cpu` declare seven nets of the same names each,
-  on two clocks. The builds take the same CPU time (14 to 18 s). In 1273 small random designs (SV and
-  VHDL, 360 of them with `` `ifdef `` declarations) no crossing is missing and none is false but for
+  and no other row changes. All are in one testbench, `tb_mbist_tap.sv`, whose loops `g_core` and
+  `g_cpu` declare seven nets of the same names each, on two clocks; the `min_confidence` of these
+  clocks rises from 0.6 to 0.8. The builds take the same CPU time (14 to 18 s). In 982 small random
+  designs (SV and VHDL, 277 of them with `` `ifdef `` declarations) no crossing is missing and none is false but for
   those `` `ifdef `` makes possible, and each row is that of the same design with a name of its own
   for every net; before, 246 of 310 were wrong and 131 of them missed a crossing.
 
