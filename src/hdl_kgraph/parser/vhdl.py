@@ -59,6 +59,7 @@ Implementation notes:
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,6 +76,7 @@ from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import EXTENDED_ID, vhdl_identifiers, vhdl_name
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
+    SCOPED_KINDS,
     FileIR,
     UnresolvedRef,
     _WalkerBase,
@@ -121,6 +123,8 @@ _LOOP_GENERATE = "for_generate_statement"
 _SCOPE_STATEMENTS = frozenset(
     {_LOOP_GENERATE, "if_generate_statement", "case_generate_statement", "block_statement"}
 )
+#: What holds the declarations and statements of one arm of a generate.
+_GENERATE_BODIES = frozenset({"generate_body", "case_generate_body"})
 #: Where the upward climb for those statements stops.
 _SCOPE_STOP = frozenset({"architecture_definition", "design_unit"})
 #: The signal assignments of a process; a ``force`` belongs to a testbench.
@@ -215,6 +219,9 @@ class _Walker(_WalkerBase[_Scope]):
         #: The signals and ports of the file, for the facts of a register whose
         #: net has the name of a library's object (#624).
         self._nets: set[str] = set()
+        #: The number of each generate arm and block met so far in the
+        #: architecture that starts at a byte (:meth:`_add_scope`, #476).
+        self._block_numbers: dict[int, dict[tuple[int, int], int]] = defaultdict(dict)
 
     # -- small helpers -------------------------------------------------------
 
@@ -247,6 +254,8 @@ class _Walker(_WalkerBase[_Scope]):
         )
         if kind in (NodeKind.SIGNAL, NodeKind.PORT):
             self._nets.add(stored)
+        if kind in SCOPED_KINDS:
+            self._add_scope(ts_node, attrs)
         node = Node(
             id=node_id,
             kind=kind,
@@ -378,7 +387,10 @@ class _Walker(_WalkerBase[_Scope]):
         self._flush_uses(arch, node)
         if of_entity:
             self._ref(EdgeKind.IMPLEMENTS, arch.id, of_entity, node, library=self.library)
+        first = len(self.ir.nodes)
         self._visit_in_scope(node, arch)
+        if node.has_error and any("blocks" in n.attrs for n in self.ir.nodes[first:]):
+            arch.attrs["blocks_unsure"] = True  # as the SV parser does (#476)
 
     def _on_package(self, node: TSNode) -> None:
         # ``package_declaration`` is a package header; the *body* is the
@@ -914,6 +926,28 @@ class _Walker(_WalkerBase[_Scope]):
             fname = self._norm(formal).strip() if formal is not None else None
             out.append([fname, self._text(expr).strip()])
         return out or None
+
+    def _add_scope(self, node: TSNode, attrs: dict[str, object]) -> None:
+        """Say in *attrs* in which generate statements and blocks of its
+        architecture *node* is (#476), as the SV parser does: ``generate``, and
+        ``blocks``, a number each. The arms of an ``if`` or ``case`` generate
+        share its label, and each has its own number."""
+        blocks: list[tuple[int, int]] = []
+        arm: TSNode | None = None
+        parent = node.parent
+        while parent is not None and parent.type not in _SCOPE_STOP:
+            if parent.type in _GENERATE_BODIES:
+                arm = arm or parent
+            elif parent.type in _SCOPE_STATEMENTS:
+                block = arm or parent
+                blocks.append((block.start_byte, block.end_byte))
+                arm = None
+            parent = parent.parent
+        if not blocks:
+            return
+        numbers = self._block_numbers[parent.start_byte if parent is not None else -1]
+        attrs.setdefault("generate", self._generate_scopes(node))
+        attrs["blocks"] = [numbers.setdefault(b, len(numbers) + 1) for b in reversed(blocks)]
 
     def _generate_scopes(self, node: TSNode) -> list[str] | None:
         """The labelled statements enclosing the instantiation *node* in its

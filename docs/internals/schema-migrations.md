@@ -1494,6 +1494,43 @@ attr, table or metadata key changes. `clock_domains` can list more modules in
 entry stands for several uses of such a module. No node, edge, attr, table or metadata key
 changes. `update` rebuilds a database another version of the tool wrote (#526).
 
+### SDC names with a generate block need no bump (#476)
+
+An SDC object that names a net or register with its generate block now has a CONSTRAINS
+edge to it. Below an instance the edge has the attributes it has without the block
+(`via`, ...). For a net of a top-level unit `query` is `block_nets` or `block_registers`,
+values no edge had before: the steps of `pattern` are blocks, not instances. No table,
+column or IR encoding changes; `update` rebuilds a database another version of the tool
+wrote (#526).
+
+### References by generate block need no bump (#476)
+
+A reference to a name that a unit declares more than once now has edges to the nets it
+can mean only, so READS, DRIVES, CLOCKED_BY and RESETS edges go away or have another
+confidence. Pass 1 adds three optional attributes: `branch_only` on a SIGNAL that an
+`` `ifdef `` branch of its generate block declares (the branches, as in `branches`),
+`in_branches` on any other node of a block that is in one, and `blocks_unsure` on a
+design unit with generate blocks and a syntax error. A reference that a called subroutine makes may
+have `blocks`, and a CONNECTS reference `call_blocks` (name -> blocks): from where the
+link looks the name up. No edge has these. The edges of a connection whose name means
+another net in each compile have `branches`, as those that branches connect (#639). `holds` (#621) no longer mixes nets of one
+name. No table, column or IR encoding changes; `update` rebuilds a database another
+version of the tool wrote (#526).
+
+### The generate block of a net needs no bump (#476)
+
+#476 adds attributes to nodes in a generate block: `generate` and
+`implicit_blocks`, which an INSTANCE has already, to SIGNAL, PROCESS, ASSERTION and
+COVERPOINT, and `blocks` to all five. They are absent outside any block, and free-form
+JSON in the `nodes` table and in the IR blobs, so `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put. No id changes. The `unmatched_names` entries of the
+`clock_domains` payload get `in_block` / `in_block_count` and `in_block_names` /
+`in_block_name_count`, last. An older database
+says nothing about the block of a net, so an SDC or `[cdc]` name without the block still
+reaches it; the first `update` rebuilds the database since the tool changed
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `merge` does not: it
+keeps that reading and warns, by the new `meta` key `net_scopes`.
+
 ### The copies below an instance need no bump (#662)
 
 #662 keeps the shared copy of more modules where others are analysed per instance path: no node,

@@ -208,9 +208,30 @@ flow, Perl, SLN) is now complete.
 
 Interface **modports**, **checkers**, and **generate
 blocks** are defined in the graph schema but have no extraction support yet
-— code inside generate blocks is still walked (instances in a generate
-block are attributed to the enclosing module), but the blocks themselves do
-not appear as scopes. If one of these matters to you, an issue with the
+— code inside generate blocks is still walked (what a generate block
+declares is attributed to the enclosing module), but the blocks themselves do
+not appear as nodes. A SIGNAL, INSTANCE, PROCESS, ASSERTION or COVERPOINT in one
+says so in its attributes (#476), outermost block first: `generate`, the labels
+(`""` without one, `[]` appended for a loop), `implicit_blocks`, the `genblk<n>`
+names of unnamed SV blocks, and `blocks`, a number per block that tells the
+blocks of the unit apart, as both arms of an `if` may have one label. VHDL
+`block` statements count as well. Node ids and qualified names do not contain the
+block.
+
+A reference in a block means the innermost SIGNAL or PORT of its name around it. The
+next one out counts too, all at 0.6, where a compile exists that has the reference
+without the inner one: the inner one is in an `` `ifdef `` branch of its block (attribute
+`branch_only`, the branches), or only follows the reference. The branches that the
+referring node is in (attribute `in_branches`) can say that the inner one is there, or
+that it is not; two conditions are the same if they are written the same. What a function or task
+says is looked up from the block that declares it. All nets of the name count where no
+declaration is around the reference, and in a unit with a syntax error (attribute
+`blocks_unsure`), as code behind the error may be in another block than it seems.
+
+An SDC object names a SIGNAL in a block by its blocks (`gg.a_q`, `u/gg/a_q`), which
+`graph/block_paths.py` reads before the other readers look for nets outside any block.
+
+If one of these matters to you, an issue with the
 smallest HDL file that needs it is the most useful contribution.
 
 ### User-defined primitives

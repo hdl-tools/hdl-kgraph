@@ -126,7 +126,9 @@ class BitReach(Shapes):
         return tuple(out)
 
     def _one_net(self, net: str) -> Decl | None:
-        """The declaration of *net* when its unit has one net of the name."""
+        """The declaration of *net* when its generate block, or its unit, has one
+        net of the name. A process that reads the nets of two blocks holds the parts
+        of both under the one name, so each of them has all of these."""
         decl = self._declared(net)
         if decl is None or decl.attrs.get("other_type") or decl.language is Language.VHDL:
             return None
@@ -134,7 +136,7 @@ class BitReach(Shapes):
         same = [
             d
             for d in self._decls.lookup(name)
-            if d.scope == decl.scope and d.kind in (NodeKind.PORT, NodeKind.SIGNAL)
+            if d.beside(decl) and d.kind in (NodeKind.PORT, NodeKind.SIGNAL)
         ]
         return decl if len(same) == 1 else None
 

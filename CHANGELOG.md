@@ -11,6 +11,44 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **An SDC name without a generate block names no net or register declared in one
+  (#476). Waivers, clocks and ties can stop working.** With `begin : gg logic a_q; ...
+  end` in `leaf`, `set_false_path -through [get_nets u/a_q]` waived the crossings of
+  `gg.a_q` in `u`, also where `leaf` has an `a_q` of its own, and the build said
+  nothing. That holds for each form of a name (`u/a_q`, `u:a_q`, `u_a_q`,
+  `u/a_q_reg/Q`, `u/*`, `-hierarchical a_q`), in SV and VHDL, and for
+  `set_case_analysis`, `create_clock` and `create_generated_clock` (with `-source`),
+  too. A timing tool names such a net with its block. Instances already read this way
+  (#401). Now such a name is the unit's own net only, and one that only a block has
+  names nothing: its crossings are listed again, and the build warns (`... matches no
+  net; it waives nothing; leaf.gg.a_q is declared in a generate block, which a name
+  without the block does not reach: write u/gg.a_q`). The `unmatched_names` entry has
+  `in_block` and `in_block_names`, last.
+  The graph records the block of each net, process and instance (attributes
+  `generate`, `implicit_blocks` and `blocks`); no node id changes. `merge` of a database
+  from an older version keeps the old reading for its nets, and says so. No schema or IR
+  version change; the first `update` by this version rebuilds the database (#526).
+
+- **An SDC name with the generate block names the net or register in it (#476).**
+  `[get_nets u/gg.a_q]` matched nothing. It now names the `a_q` of `begin : gg` in `u`, and
+  `gt.t_q` that of a block of the top level, in each form a path to an instance has:
+  `u/gg/a_q`, `u:gg:a_q`, `u_gg_a_q`, `u/gg.a_q_reg/Q`, `genblk1.x_q` for an unnamed block,
+  VHDL in any case. It holds for `set_false_path`, `set_case_analysis`, `create_clock` and
+  `create_generated_clock` (with `-source`). `{lp[*].l_q}` names every iteration of a loop.
+  One iteration (`{lp[0].l_q}`), or the loop without an index, names nothing, as the graph
+  holds the net of all iterations as one, and the build says what to write. The iteration
+  of an instance above is told apart (`{lp[0].u/gg.a_q}`). A flattened name that reads more
+  than one way names nothing (#351), nor does `gg.a_q` in a module that also has the escaped
+  net `\gg.a_q `. No schema or IR version change.
+
+- **`[cdc] static`, `[cdc] same_clock` and the conditions of an SDC file name a net in a
+  generate block with the block, too (#476). Ties can stop working.** `static = ["a_en"]`
+  also tied the `a_en` of `begin : gg`, which could hide its crossings, and
+  `if {[llength [get_nets -quiet a_en]] > 0}` held for it. Now such a name is the net outside blocks
+  alone, and `gg.a_en`, `u/gg/a_en` or `lp[*].l_en` that of the block. A name that only a block has
+  ties nothing, or fails the condition, and the build says what to write. A condition on a
+  name with an index (`{lp[0].l_en}`) is not read, as before; the build warning now names it.
+
 - **An SDC path starts at the top level (#647). Waivers, clocks and ties of a
   block's own SDC file can stop working, and some that did nothing take effect.**
   `set_false_path -through [get_nets p/r]` waived the crossings of `x/p/r` and
@@ -204,6 +242,25 @@ the major version, and schema changes ship with a migration.
   see [benchmarks](docs/scale/benchmarks.md)).
 
 ### Fixed
+
+- **A name in a generate block means the innermost net of that name around it (#476);
+  false crossings are gone and hidden ones are listed.** A reference stood for every
+  net of its name in the module. With `logic a_q;` in the module and in `begin : gg`,
+  each flop that reads one was a reader of both, at 0.6; two flops `s1`, `s2` in one
+  block were no synchronizer when another block had an `s1`. Now each reader has its
+  own net at 1.0. A block's net with the name of a port (`gg.d` beside `d`) was read
+  as the port: its crossings were listed for `d`, and a false path on `d` waived them.
+  Clock nets of one name in two blocks were one clock, which hid each crossing between
+  them. A net that an `` `ifdef `` branch of the block declares hides the outer one for
+  the code of that branch, and does not count for the code of the other. For a reference
+  outside the branches, or one before the declaration, both count, at 0.6. An instance
+  there is analysed with the net of each compile, as if the branches connected them (#639).
+  Two clocks were one on its port, which hid the crossings between them. The bits of a
+  vector are told apart (#632, #661) for each of several with one name. A function or
+  task reads and drives what it sees where it is declared, not where it is called. In
+  a module with a syntax error, and for a name no block around the reference declares,
+  all nets of the name count, as before. SV and VHDL. The first `update` by this
+  version rebuilds the database (#526). No schema or IR version change.
 
 - **A call of a package's task or function in another file drives its `output` arguments
   (#576).** It did only if a clocked process could inline the task. With a `return`, a call

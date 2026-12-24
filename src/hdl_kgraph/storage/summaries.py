@@ -765,6 +765,26 @@ def _sql_instance_arrays(conn: sqlite3.Connection) -> clocks.IndexedNames:
     return out
 
 
+def _sql_block_nets(
+    conn: sqlite3.Connection, name_of: Callable[[str], str], tops: Iterable[str]
+) -> clocks.BlockNets:
+    """:func:`hdl_kgraph.graph.clocks.graph_block_nets` over SQLite (#476)."""
+    return clocks.block_nets(
+        conn.execute(
+            "SELECT id, name FROM nodes WHERE kind = ? "
+            "AND json_array_length(attrs, '$.generate') > 0",
+            (NodeKind.SIGNAL.value,),
+        ),
+        conn.execute(
+            "SELECT name, COALESCE(json_extract(attrs, '$.target'), '') FROM nodes WHERE kind = ?",
+            (NodeKind.INSTANCE.value,),
+        ),
+        _SqlHierarchy(conn),
+        name_of,
+        tops,
+    )
+
+
 class _SqlHierarchy:
     """:class:`hdl_kgraph.graph.clocks.Hierarchy` over SQLite, chunked lookups.
 
@@ -1746,7 +1766,7 @@ def _declared_safe_crossings(
                         pin_paths.extend((*obj, p) for p in found_paths)  # #429
                         obj_roots = frozenset()  # the pin, not its net (#515)
                     found.append(((*obj, obj_roots, False), query == "ports"))
-                    if query == clocks.REGISTER_QUERY:
+                    if query in clocks.REGISTER_QUERIES:
                         registers.add(obj)  # #316
                     elif query == "ports":
                         ports.add(obj)  # #324
@@ -1940,6 +1960,10 @@ def _sql_generated_misses(
     )
 
 
+#: A node that no generate block declares (#476).
+_OUTSIDE_BLOCKS = "COALESCE(json_array_length(attrs, '$.generate'), 0) = 0"
+
+
 def _sql_named(conn: sqlite3.Connection) -> Callable[[str, str], list[str]]:
     """The *named* lookup of :func:`hdl_kgraph.graph.clocks.sdc_inactive`
     (#283, #295), mirroring :func:`hdl_kgraph.graph.clocks.graph_named`."""
@@ -1953,7 +1977,10 @@ def _sql_named(conn: sqlite3.Connection) -> Callable[[str, str], list[str]]:
             sql = f"SELECT id FROM nodes WHERE kind = ? AND name = ? AND {parsed}"
             args: tuple[str, ...] = (NodeKind.PORT.value, name)
         elif query == "nets":
-            sql = f"SELECT id FROM nodes WHERE kind IN (?, ?) AND name = ? AND {parsed}"
+            sql = (
+                f"SELECT id FROM nodes WHERE kind IN (?, ?) AND name = ? AND {parsed} "
+                f"AND {_OUTSIDE_BLOCKS}"
+            )
             args = (NodeKind.PORT.value, NodeKind.SIGNAL.value, name)
         elif query == "black_box":
             cell, _sep, port = name.partition("/")
@@ -2068,7 +2095,12 @@ def _sql_guarded_off(conn: sqlite3.Connection, tops: Iterable[str]) -> clocks.Sd
         return clocks.NO_INACTIVE
     names = _Names(conn)
     return clocks.sdc_inactive(
-        guarded, _sql_named(conn), lambda: _SqlHierarchy(conn), names.name, tops
+        guarded,
+        _sql_named(conn),
+        lambda: _SqlHierarchy(conn),
+        names.name,
+        tops,
+        lambda: _sql_block_nets(conn, names.name, tops),
     )
 
 
@@ -2242,7 +2274,7 @@ def _sql_nets_named(
     parsed = (
         "COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
         "AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'"
-    )
+    ) + (f" AND {_OUTSIDE_BLOCKS}" if any_case else "")
     vhdl = Language.VHDL.value
 
     def nets_named(leaf: str, glob: bool) -> list[str]:
@@ -2562,12 +2594,15 @@ def _cdc_suspects(
     )
     facts = _SqlSyncFacts(conn)
     black_box = _sql_black_box_nets(conn, inactive)
+    in_blocks = functools.cache(lambda: _sql_block_nets(conn, names.name, tops))
     clocked = list(_process_edges(conn, EdgeKind.CLOCKED_BY))
     reads = list(_process_edges(conn, EdgeKind.READS))
     drives = list(_process_edges(conn, EdgeKind.DRIVES))
     resets_whole = list(_process_edges(conn, EdgeKind.RESETS, whole=True))
     case_refs = _case_analysis_refs(conn, black_box, inactive) + (
-        clocks.config_case_refs(static, _sql_nets_named(conn), black_box=black_box)
+        clocks.config_case_refs(
+            static, _sql_nets_named(conn), black_box=black_box, blocks=in_blocks
+        )
         if static
         else []
     )
@@ -2682,6 +2717,7 @@ def _cdc_suspects(
             misses,
             black_box,
             group_ambiguous,
+            blocks=in_blocks,
         )
         if groups
         else []
@@ -2857,8 +2893,9 @@ def _cdc_suspects(
     )
     clocks.note_other_tops(index.unmatched, inactive, sdc_place, constraints, tops)
     clocks.note_clock_objects(index.unmatched, clock_notes, lambda: _sql_instance_arrays(conn))
+    clocks.note_block_nets(index.unmatched, in_blocks)
     clocks.note_source_objects(
-        index.unmatched, generated_miss, readings, lambda: _sql_instance_arrays(conn)
+        index.unmatched, generated_miss, readings, lambda: _sql_instance_arrays(conn), in_blocks
     )  # #413
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)

@@ -98,7 +98,7 @@ class Shapes:
         """``(left, right)`` of each dimension of *net*, one that differs per
         instance as ``None``; ``None`` for a type that is no array of bits."""
         if net not in self._dims:
-            shape = self._decls.shape(net, False)
+            shape = self._decls.shape(net, False, by_block=True)
             dims: list[tuple[int | None, int | None]] | None = None
             decl = self._declared(net)
             if decl is not None and str(decl.attrs.get("type_text")).lower() in _VHDL_BITS:

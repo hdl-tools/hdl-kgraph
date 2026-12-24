@@ -554,6 +554,11 @@ nothing of the others: such a row can stay listed although its own path is decla
 safe. What is listed without a mark is of the compile without defines only, however
 many branches there are.
 
+A name in a connection can mean another net in each compile, too: with
+`` `ifdef X wire ck; ... `endif `` in a generate block, `.c(ck)` in that block is the inner
+`ck` with X, and the outer one without. That is one more choice of nets, as if the branches
+connected two nets (#476).
+
 This is for the connections of an instance, by position or by name. Branches around an
 `assign` need no other analysis: both drive the net, the skipped one at 0.6. A clock that
 branches change in another way is **not** followed, and there is no warning: an
@@ -664,7 +669,8 @@ top       = ["soc_top"]  # intended tops; lint's dead-module exempts them
 work = "src/vhdl"        # or: hdl-kgraph build --lib work=./src/vhdl
 
 [cdc]                    # quasi-static nets, tied like SDC set_case_analysis
-static = ["u_dft_ctrl/scan_mode_o"]   # get_nets patterns (see analyses.md)
+static = ["u_dft_ctrl/scan_mode_o"]   # get_nets patterns (see analyses.md);
+# a net in a generate block is named with it: "u/gg.a_en", "lp[*].en" (#476)
 # clock nets that are one domain in this build (a PLL stub, a tied clock mux);
 # groups of the same patterns (see analyses.md); an SDC divide-by-1 or
 # -combinational create_generated_clock adds its own group (#250). This one
