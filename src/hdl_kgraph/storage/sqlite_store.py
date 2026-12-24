@@ -60,7 +60,7 @@ import networkx as nx
 
 from hdl_kgraph import __version__
 from hdl_kgraph.enrich.base import Discrepancy
-from hdl_kgraph.graph.builder import RefRecord
+from hdl_kgraph.graph.builder import _SCOPED_REF_KINDS, RefRecord
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE
 from hdl_kgraph.graph.summary import BUILDERS
 from hdl_kgraph.ids import file_node_id, stub_node_id
@@ -1004,6 +1004,33 @@ class SqliteStore:
                     "WHERE kind = ? AND unit != '' GROUP BY dst HAVING COUNT(DISTINCT src) > 1) "
                     "ORDER BY e.unit",
                     (EdgeKind.DECLARES.value, EdgeKind.DECLARES.value),
+                )
+            ]
+
+    def load_units_overrating_undeclared_nets(self) -> list[str]:
+        """The units with a dataflow edge to an undeclared net that is rated as
+        one to a declared net (#496). A clock edge an SDC ``create_clock`` backs
+        is rated by that."""
+        net = stub_node_id(NodeKind.SIGNAL, "")
+        kinds = sorted(kind.value for kind in _SCOPED_REF_KINDS)
+        placeholders = ", ".join("?" for _ in kinds)
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.unit FROM edges e JOIN nodes n ON n.id = e.src "
+                    "JOIN file_irs f ON f.path = n.unit "
+                    f"WHERE e.dst >= ? AND e.dst < ? AND e.kind IN ({placeholders}) "
+                    "AND e.confidence > ? "
+                    "AND COALESCE(json_extract(e.attrs, '$.evidence'), '') != ? ORDER BY n.unit",
+                    (
+                        net,
+                        net[:-1] + ";",
+                        *kinds,
+                        CONFIDENCE_AMBIGUOUS,
+                        SDC_CLOCK_EVIDENCE,
+                    ),
                 )
             ]
 

@@ -122,6 +122,17 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` rates a reference to an undeclared net as `build` does (#496).**
+  After an edit of a module's file, even a comment, the dataflow between an
+  instance of it and an undeclared net (`ff u(.d(n));` with no `n` in the
+  parent, or `.*`) went from confidence 0.6 to 0.8, on both link paths, and so
+  did a crossing on that net and `min_confidence` of its clock domains: a
+  stored net looked like a declaration. The crossing was listed all the same.
+  Such a reference now stays ambiguous (0.6). The next `update` of an older
+  database parses the files whose references are rated too high again, once
+  (`confidence of an undeclared net too high`). `build` gives what it gave. No
+  schema or IR change; the SoC's graph is identical.
+
 - **`update` resolves a header that like-named modules share in the module
   `build` does (#497).** When two files define a module of the same name and
   both include a header in it, the header's processes and instances are stored

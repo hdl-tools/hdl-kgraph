@@ -1065,6 +1065,16 @@ The compile order itself is not stored. Readers of a linked database that need
 the module of such a node (the SDC pins of black-box cells) go by the units'
 paths, which is the compile order unless a filelist gives another.
 
+### The confidence of undeclared nets needs no bump (#496)
+
+A reference to a net that no declaration names goes to a stub, at 0.6 at most.
+An `update` before #496 could find the stored stub as if it were declared and
+store 0.8 or 1.0. Builds and updates write a new meta key, `undeclared_nets`
+(`"ambiguous"`). An `update`, with or without a file change, of a database with
+another value or none parses the units again that hold a dataflow, clock or
+reset edge above 0.6 to an unresolved SIGNAL, but for a clock edge raised by an
+SDC `create_clock`. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Blank positional connections need no bump, but one rebuild (#508)
 
 #508 makes pass 1 record a blank in a positional connection list as a `CONNECTS`
