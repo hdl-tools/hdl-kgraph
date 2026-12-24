@@ -1789,7 +1789,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     that the graph does not record: a black box, a hierarchical name, an `initial` block. A
     constant (`assign v[1] = 1'b0;`) looks the same and keeps them, too.
   - Not told apart yet (#664): VHDL, `assign v = {b, a};` and `assign v[1:0] = x[1:0];` (each
-    target bit takes all of the source), a process in a generate loop that is on one
+    target bit takes all of the source), a concatenation on a port, a process in a generate loop that is on one
     clock, and the members of a `struct` behind a port. Their false rows stay.
 - <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the
   instance (#520).** `sync u (.d(~a_q), ...);` lists what `assign t = ~a_q;`
