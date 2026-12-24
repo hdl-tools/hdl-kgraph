@@ -2430,7 +2430,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `shared_clock` / `shared_reset` (the same parent net, classified as a clock
   or reset by its alias root in the clock / reset report's resolved aliasing,
   #201 — per instance, copies followed; a clock wins), and `shared_protocol` (both
-  units speak the same protocol family). `weight` is the number of shared nets
+  units speak the same protocol family). An instance in a header that several
+  files include in a module of the same name is a subsystem of each of them
+  (#557). `weight` is the number of shared nets
   or families; each piece of evidence takes the **min** confidence of the edges
   it comes from (a named binding 1.0, a `.*` binding capped at 0.8, protocols
   0.4/0.6/0.8) and the relation reports the **strongest** evidence. A net
