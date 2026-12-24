@@ -882,6 +882,15 @@ _FIXTURE_SETS = [
     ["sdc_generated_source/rdc.sv", "sdc_generated_source/scope.sdc"],
     ["sdc_generated_source/chain_gen.sv", "sdc_generated_source/chain_gen.sdc"],
     ["sdc_generated_source/chain_gen.sv", "sdc_generated_source/unindexed.sdc"],
+    # #484: a header that only the text used instead of the both-branches one
+    # includes: its process is a crossing's reader.
+    [
+        "preproc_fallback_includes/top.sv",
+        "preproc_fallback_includes/body.svh",
+        "preproc_fallback_includes/fast.svh",
+    ],
+    # #483: callers of another file's package task that test and expand macros.
+    [f"package_task_macros/{n}" for n in ("a_cfg.sv", "sync_pkg.sv", "tested.sv", "expanded.sv")],
     # #434: directives inside /* */ comments: a commented-out stub in a CDC
     # design, comments that open and close around directives, a header that
     # leaves its comment open.

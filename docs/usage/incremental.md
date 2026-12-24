@@ -41,7 +41,19 @@ or stops defining one, such as the include guard of a header both include,
 every later file that read it is re-parsed too, and `update` reports it with
 the reason (`` `ZBODY_SVH now defined ``, `` no longer defined ``,
 `` changed ``). An edit that changes no such macro re-parses only the edited
-file.
+file. A file whose record of these macros is missing is re-parsed once, even
+when no file changed, and reported as `macro state not recorded`. Databases
+written before #483 have such files: those with a clocked process that calls a
+package task of another file.
+
+A file whose both-branches text does not parse is read again with some
+conditionals [resolved](build-inputs.md). `update` follows the headers that any
+of those texts includes, whether it was used or rejected (#484). In a database
+written before that, such files are re-parsed once, reported as `fallback
+includes not recorded`. When a header that a file splices starts or stops being
+a unit of its own (another file's `` `include `` of it came or went), the file
+is re-parsed too (`includes body.svh`), and so is every file that splices a
+header whose own `` `include `` now resolves.
 
 `update` writes the new file hashes in the same transaction as the graph, and
 marks the database (meta `update_pending`) until the summaries refreshed
