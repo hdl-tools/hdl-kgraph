@@ -8688,6 +8688,44 @@ def test_incremental_matches_full_unpacked_width(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #514: a signal declared by a type name counts as wide ---------------------
+
+
+_TW_NAMED, _TW_BIT = "pair_t a_q, s1, s2;", "logic a_q, s1, s2;"
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "kind"),
+    [(_TW_BIT, _TW_NAMED, "multi_bit_n_flop"), (_TW_NAMED, _TW_BIT, "n_flop")],
+    ids=["named", "scalar"],
+)
+def test_incremental_matches_full_typedef_width(
+    tmp_path: Path, fixtures_dir: Path, start: str, edit: str, kind: str
+) -> None:
+    """#514: update == build when a declaration gains or loses its type name,
+    and when only the package changes what the name stands for."""
+    for name in ("types.sv", "named.sv"):
+        shutil.copy(fixtures_dir / "typedef_width" / name, tmp_path / name)
+    if start != _TW_NAMED:
+        _replace(tmp_path, "named.sv", _TW_NAMED, start)
+    run_build(tmp_path)
+    _replace(tmp_path, "named.sv", start, edit)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    kinds = {
+        entry["signal_id"].rpartition(":")[2]: entry["synchronizer"]["kind"]
+        for entry in json.loads(incremental[1])["cdc_suspects"]
+    }
+    assert kinds["packed_struct.a_q"] == kind
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    _replace(tmp_path, "types.sv", "logic valid; logic [2:0] tag;", "logic valid;")
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #435: ids of same-named declarations on one line come from the source -----
 
 

@@ -857,6 +857,10 @@ _FIXTURE_SETS = [
     ["unpacked_width/same.sv"],
     ["unpacked_width/element.sv"],
     ["unpacked_width/hier/sync.sv", "unpacked_width/hier/top.sv"],
+    # #514: signals declared by a type name.
+    ["typedef_width/types.sv", "typedef_width/named.sv"],
+    ["typedef_width/types.sv", "typedef_width/same.sv"],
+    ["typedef_width/types.sv", "typedef_width/one_bit.sv"],
     # #493: a macro that only a skipped `ifdef branch defines, tested in the
     # same file (either side, a file guard, an expression, an `elsif chain, the
     # text of a macro), in a later file and from a header; the control.
