@@ -1320,16 +1320,17 @@ def _edit_param_to_signal(p: Path) -> None:
 @pytest.mark.parametrize(
     ("edit", "any_c"),
     [
-        (_edit_select_dynamic, False),
-        (_edit_select_constant, True),
-        (_edit_rename_sync_port, False),
-        (_edit_param_to_signal, True),
-        (_edit_unrelated, True),
+        # Followed as an expression (#520): the index is read too.
+        (_edit_select_dynamic, {"clk_a", "clk_b"}),
+        (_edit_select_constant, {"clk_b"}),
+        (_edit_rename_sync_port, set()),
+        (_edit_param_to_signal, {"clk_b"}),
+        (_edit_unrelated, {"clk_b"}),
     ],
     ids=["dynamic", "constant", "rename-port", "param-to-signal", "unrelated"],
 )
 def test_incremental_matches_full_bit_select_links(
-    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], any_c: bool
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], any_c: set[str]
 ) -> None:
     _split_bitsel(fixtures_dir, tmp_path)
     run_build(tmp_path)
@@ -1339,8 +1340,8 @@ def test_incremental_matches_full_bit_select_links(
     run_build(tmp_path)
     assert incremental == _clock_summary(tmp_path)
     entries = json.loads(incremental or "{}")["cdc_suspects"]
-    # x_any (logic of x read in clk_c) crosses only while x[s] is linked.
-    assert any(e["signal_name"] == "x_any" for e in entries) is any_c
+    # x_any (logic of x read in clk_c) crosses only while the port drives x.
+    assert {e["driver_domain"] for e in entries if e["signal_name"] == "x_any"} == any_c
 
 
 # -- #223: SDC create_clock evidence resolved per instance path -----------------
