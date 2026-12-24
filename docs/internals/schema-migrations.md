@@ -801,6 +801,16 @@ hides nothing. The black-box lookup itself reads stored nodes and edges.
 No table, column, edge attr or IR encoding changes; `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### Globs in the last name of an SDC path need no bump (#477)
+
+#477 makes pass 2 add one optional attr on a `CONSTRAINS` edge with a `via`:
+`leaf_glob: true`, present only when the object has a glob in its net,
+register or pin and none (nor a `[*]`) in its instance path. The analyses
+then read the object as naming one instance. Pass 2 re-links SDC refs on
+every `update` that finds a change, so an older database gains it then; until
+that, it keeps the summary it has. No table, column or IR encoding changes;
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Unindexed instance-array steps need no bump (#427)
 
 #427 makes pass 2 and the analyses read the existing `INSTANCE` `array`

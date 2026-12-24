@@ -953,6 +953,22 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   to a sub-module's port by name), declares nothing. A glob path
   (`u*/src_q`) covers every copy it matches; a net with a single copy (a
   top-level port, a module instantiated once) keeps its verdict.
+
+  <a id="sdc-ambiguous-path"></a>Only a glob, a `[*]` or a `:*` in the
+  *instance path* makes an object name every copy. One in the net, register
+  or pin after it does not say which instance is meant (#477): with a `u`
+  under both `x` and `y`, `{u/a_*}`, `{u:a_*}`, `{u_a_*}`, `{u_a_*_reg}` and
+  `{u:u_bb:*}` (a black-box cell) match no net, as `u/a_q` does, while
+  `{x:u:a_*}` names `x`'s copy and `{*:u:a_*}` both. The same holds where the
+  two `u` are in different modules (`x` an `m1`, `y` an `m2`), for an exact
+  name too (`{u:a_q}`, `u_a_q_reg`). Before, the `:` and flattened forms
+  waived both, with no warning. Copies that no one elaboration holds together
+  are not ambiguous: a `u` under each of two top-level modules, or in each
+  arm of an `if`-generate. Not covered: `set_case_analysis` ties every
+  copy an ambiguous path fits, in each form, and an instance object
+  (`[get_cells u]`) names every instance it matches. With both `u` on the
+  same clocks and in different modules, `{u:a_q}` matches no net, while
+  `u/a_q` still waives the crossing they share.
 - <a id="sdc-vhdl-case"></a>**VHDL names in an SDC object match in any case (#423), extended identifiers as written (#436).** Basic VHDL
   identifiers are case-insensitive (IEEE 1076 §15.4) and the VHDL parser
   lowercases them, so each step of an SDC object's path that is looked up
@@ -972,6 +988,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   languages: under an SV top `U_X/n` does not name the instance `u_x`, and
   under a VHDL top `U_X/nq` does not name the SV net `Nq`. Black-box pins
   (#271) follow the same rules (#416).
+
+  A flattened name (#351, #373, #417) follows the same rule since #479, piece
+  by piece: `M_U/A_Q`, `M_U_A_Q_reg` and `[get_cells M_U]` name the VHDL
+  `m/u`, while under SV instances `M` and `U` only `M_U/a_q`,
+  `M_U_a_q_reg` and `[get_cells M_U]` do. There `m_u/a_q` names nothing, and
+  nor does `m/u/a_q`. A generate label counts as the unit it is in
+  (`GEN_0__u/a_q`), and in a path that crosses languages each piece is read by
+  its own (`M_U_L` for an SV `M` over a VHDL `u` over an SV `L`), in a glob
+  too. Before, SV pieces matched in any case, which waived or tied an instance
+  the object does not name, and an upper-case VHDL name matched no net.
 
   An extended identifier (`\N\`) is case-sensitive (IEEE 1076 §15.4.3).
   Pass 1 stores it as written, backslashes included, as every name it can
