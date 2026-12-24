@@ -72,6 +72,8 @@ class CellPaths:
         *leaf* its pin: a flattened *path* (#351) that also reads as a parsed
         unit's *leaf*, or as several of *cells*, names none (#397)."""
         linker = self._linker
+        if linker._has_entity_step(path):
+            return []  # Quartus's name of another instance (#513)
         steps = _cell_steps(path) or [(path, "")]
         last = len(steps) - 1
         # Only `/` steps above the cell, none indexed: read by name.

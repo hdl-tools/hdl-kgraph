@@ -990,6 +990,14 @@ _FIXTURE_SETS = [
     ["sdc_indexed_step/classes.sv", "sdc_indexed_step/classes.sdc"],
     ["sdc_indexed_step/registers.sv", "sdc_indexed_step/registers.sdc"],
     ["sdc_indexed_step/cells.sv", "sdc_indexed_step/cells.sdc"],
+    # #513: Quartus's entity:instance in front of the last step of a path.
+    ["sdc_quartus_entity_mid/base.sv", "sdc_quartus_entity_mid/objects.sdc"],
+    ["sdc_quartus_entity_mid/base.vhd", "sdc_quartus_entity_mid/objects.sdc"],
+    ["sdc_quartus_entity_mid/mid.sv", "sdc_quartus_entity_mid/objects.sdc"],
+    ["sdc_quartus_entity_mid/mid.sv", "sdc_quartus_entity_mid/separator.sdc"],
+    ["sdc_quartus_entity_mid/elsewhere.sv", "sdc_quartus_entity_mid/objects.sdc"],
+    ["sdc_quartus_entity_mid/tie.sv", "sdc_quartus_entity_mid/tie.sdc"],
+    ["sdc_quartus_entity_mid/cells.sv", "sdc_quartus_entity_mid/cells.sdc"],
     # #475: a Design Compiler bit that is an instance array element's name too.
     ["sdc_dc_bit_instance/base.sv", "sdc_dc_bit_instance/cells.sdc"],
     ["sdc_dc_bit_instance/mid.sv", "sdc_dc_bit_instance/cells.sdc"],

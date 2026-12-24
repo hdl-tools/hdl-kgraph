@@ -1678,6 +1678,36 @@ class _Linker:
             self._declared_under(inst, steps) for inst in called for steps in readings
         )
 
+    def _has_entity_step(self, path: str, sep: str = "/") -> bool:
+        """Whether some step of the instance path *path* is Quartus's
+        ``entity:instance`` name of an instance (#513: ``leaf:p`` in
+        ``leaf:p:q_reg`` for ``leaf p (...)``), as
+        :meth:`_names_entity_instance` finds for the last one. Only a ``:``
+        joins such a pair; an index after one (``u:1``) is no instance, and a
+        bare ``*`` before it (``*:p``) stands for any instance (#477)."""
+        at = -1
+        for step in split_sdc_path(path, sep):
+            left, at = path[: max(at, 0)], at + len(step) + 1
+            if not left or path[len(left)] != ":" or step.isdigit() or step in ("", "*"):
+                continue
+            above = _cell_steps(left, sep=sep) or [(left, "")]
+            if above[-1][0] != "*" and self._names_entity_instance(f"{left}:{step}", step, sep):
+                return True
+        return False
+
+    def _reads_as_entity(self, ref: UnresolvedRef, query: str, sep: str) -> bool:
+        """Whether the object *ref* has an ``entity:instance`` step in its
+        instance path (:meth:`_has_entity_step`), and so another reading than
+        that of its steps as instances: it then names nothing (#513). A glob
+        register cell (``leaf:*_reg``) also names instances, so its own step
+        is left to :meth:`_resolve_register`."""
+        if ":" not in ref.target_name or query not in ("cells", "pins", "nets"):
+            return False
+        last = split_sdc_path(ref.target_name, sep)[-1]
+        whole = query == "cells" and not (_is_glob(last) and register_cell(last))
+        path = ref.target_name if whole else ref.target_name[: -len(last) - 1]
+        return self._has_entity_step(path, sep)
+
     def _instantiates(self, inst: str, entity: str) -> bool:
         """Whether the SDC step *entity* matches the unit of INSTANCE *inst*."""
         return sdc_step_matches(self._bound_unit(self.node_obj[inst]), entity, self._is_vhdl(inst))
@@ -3610,10 +3640,12 @@ class _Linker:
         this RTL slice does not contain, and inventing a node would mislead.
         """
         query = str(ref.attrs.get("query", ""))
+        sep = self._ref_sep(ref)
+        if self._reads_as_entity(ref, query, sep):
+            return  # Quartus's name of another instance (#513)
         if self._resolve_register(ref, query):
             return
         kinds = _CONSTRAINS_QUERY_KINDS.get(query, _CONSTRAINS_DEFAULT_KINDS)
-        sep = self._ref_sep(ref)
         if query in ("pins", "nets"):
             if (sep != "/" and sep in ref.target_name) or ":" in ref.target_name:
                 if self._resolve_sep_pin_path(ref, kinds, sep):

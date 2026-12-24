@@ -9424,6 +9424,46 @@ def test_incremental_matches_full_indexed_step(
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #513: Quartus's entity:instance in front of the last step -------------------------------
+
+
+@pytest.mark.parametrize(
+    "obj", ["cells {leaf:p:q_reg}", "nets {leaf:p:a_q}", "cells {leaf:p}", "cells {m:leaf:p}"]
+)
+def test_incremental_matches_full_entity_step(tmp_path: Path, fixtures_dir: Path, obj: str) -> None:
+    """#513: update == build when HDL edits change the unit of the instance
+    ``p`` and rename the instance ``leaf``: the object of a clean SDC file has
+    two readings and names nothing, one and names it, or none."""
+    src = fixtures_dir / "sdc_quartus_entity_mid"
+    leaf, other, wrap, mid, top = (src / "mid.sv").read_text().rsplit("\nmodule ", 4)
+    for name, module in (("leaf", leaf), ("other", other), ("wrap", wrap), ("mid", mid)):
+        (tmp_path / f"{name}.sv").write_text(module if name == "leaf" else f"module {module}\n")
+    (tmp_path / "top.sv").write_text(f"module {top}")
+    option = "-through" if obj.startswith("nets") else "-to"
+    line = f"set_false_path {option} [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(named: bool) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert bool(payload.get("cdc_suppressed")) is named
+        assert ("unmatched_names" in payload) is not named
+
+    run_build(tmp_path)
+    check(False)
+    for old, new, named in (
+        ("leaf p ", "other p ", True),
+        ("wrap leaf ", "wrap w ", False),
+        ("wrap w ", "wrap leaf ", True),
+        ("other p ", "leaf p ", False),
+    ):
+        _replace(tmp_path, "mid.sv", old, new)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(named)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #475: a Design Compiler bit beside an instance array -----------------------------------
 
 
