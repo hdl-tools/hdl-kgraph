@@ -1125,6 +1125,15 @@ _FIXTURE_SETS = [
     ["subroutine_args/same.sv"],
     ["subroutine_args/same_file.sv"],
     ["subroutine_args/hier/pkg.sv", "subroutine_args/hier/tops.sv"],
+    # #575: tasks and functions that both branches of an `ifdef declare.
+    ["subroutine_branches/same.sv"],
+    ["subroutine_branches/skipped.sv"],
+    ["subroutine_branches/unit.sv"],
+    ["subroutine_branches/resets.sv"],
+    ["subroutine_branches/hier/pkg.sv", "subroutine_branches/hier/tops.sv"],
+    # #576: calls of a package's tasks and functions that are not inlined.
+    ["package_task_writes/pkg.sv", "package_task_writes/tops.sv"],
+    ["package_task_writes/pkg.sv", "package_task_writes/resets.sv"],
     # #493: a macro that only a skipped `ifdef branch defines, tested in the
     # same file (either side, a file guard, an expression, an `elsif chain, the
     # text of a macro), in a later file and from a header; the control.
@@ -1186,6 +1195,9 @@ _FIXTURE_SETS = [
     # design, comments that open and close around directives, a header that
     # leaves its comment open.
     ["preproc_comments/cdc.sv"],
+    # #485: a macro named in a string literal; the crossing stands behind it.
+    ["preproc_strings/cdc.sv"],
+    ["preproc_strings/tokens.sv"],
     ["preproc_comments/branches.sv"],
     ["preproc_comments/tail.sv"],
     ["preproc_comments/header.sv", "preproc_comments/open.svh"],
@@ -1341,6 +1353,9 @@ _FIXTURE_SETS = [
     ["node_id_column/macros.sv", "node_id_column/macros.svh"],
     ["node_id_column/spliced.sv", "node_id_column/spliced.svh"],
     ["node_id_column/plain.sv"],
+    # #489: the same in VHDL, with a crossing into the fourth process of a line.
+    ["node_id_column/processes.vhd"],
+    ["node_id_column/assigns.vhd"],
     # #497: a header in like-named modules of two files: which module's `N`
     # sizes its instance array must not depend on the builder.
     [
@@ -1363,6 +1378,18 @@ _FIXTURE_SETS = [
         "update_undeclared_net/like_a.sv",
         "update_undeclared_net/like_b.sv",
     ],
+    # #660: `s++`, `s--` and streaming targets are writes; loop variables are not.
+    ["increment_writes/writes.sv", "increment_writes/loops.sv"],
+    # #661: clock pins on bits of vectors, through ports, loops, gates and branches.
+    ["clock_vector_bits/bits.sv"],
+    ["clock_vector_bits/gated.sv", "clock_vector_bits/unknown.sv"],
+    ["clock_vector_bits/ports.sv"],
+    ["clock_vector_bits/branches.sv"],
+    ["clock_vector_bits/bits.vhd"],
+    # #632: the bits of a net that a reader takes, in the CDC and the RDC view.
+    ["vector_bits/apart.sv"],
+    ["vector_bits/whole.sv"],
+    ["vector_bits/unrecorded.sv"],
 ]
 
 

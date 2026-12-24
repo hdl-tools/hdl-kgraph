@@ -246,6 +246,12 @@ def within_root(path: Path, root: Path) -> bool:
         return False
 
 
+def source_column(source: bytes, node: TSNode) -> int:
+    """The column (1-based, in characters) *node* starts at in *source*."""
+    start = node.start_byte
+    return len(source[start - node.start_point[1] : start].decode(errors="replace")) + 1
+
+
 def error_snippet(text: str, limit: int = 50) -> str:
     """First line of *text*, trimmed to *limit* chars, for error messages."""
     first, _, rest = text.strip().partition("\n")
@@ -467,6 +473,10 @@ class _WalkerBase(Generic[ScopeT]):
 
     def _text(self, node: TSNode) -> str:
         return self.source[node.start_byte : node.end_byte].decode(errors="replace")
+
+    def _column(self, node: TSNode) -> int:
+        """The column (1-based, in characters) *node* starts at in the source."""
+        return source_column(self.source, node)
 
     @staticmethod
     def _child(node: TSNode, *types: str) -> TSNode | None:

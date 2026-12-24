@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -70,7 +71,8 @@ from tree_sitter import Node as TSNode
 from tree_sitter import Parser as TSParser
 
 from hdl_kgraph.graph import protocols
-from hdl_kgraph.ids import decl_node_id, file_node_id
+from hdl_kgraph.graph.selects import nets_in, read_net_expr, vhdl_net_text, vhdl_select
+from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import EXTENDED_ID, vhdl_identifiers, vhdl_name
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
@@ -87,6 +89,7 @@ from hdl_kgraph.parser.vhdl_register import (
     ClockedAssignment,
     edge_function,
     is_library_name,
+    net_text,
     process_clocks,
     read_register,
 )
@@ -107,6 +110,7 @@ VHDL_LANGUAGE = TSLanguage(tree_sitter_vhdl.language())
 DEFAULT_LIBRARY = "work"
 
 
+_AFTER_RE = re.compile(r"\bafter\b.*", re.IGNORECASE | re.DOTALL)
 #: A selected name ``lib.unit``, split at its last dot outside an extended
 #: identifier.
 _SELECTED_RE = re.compile(rf"(.+)\.({EXTENDED_ID}|[^.\\]*)", re.DOTALL)
@@ -242,10 +246,12 @@ class _Walker(_WalkerBase[_Scope]):
         if stored != name:
             attrs["original_name"] = name
         qualified = self.scope.child_path(stored)
-        node_id = decl_node_id(self.relpath, kind, qualified)
-        if node_id in self._used_ids:
-            node_id = f"{node_id}@{ts_node.start_point[0] + 1}"
-        self._used_ids.add(node_id)
+        node_id = unique_node_id(
+            decl_node_id(self.relpath, kind, qualified),
+            self._used_ids,
+            ts_node.start_point[0] + 1,
+            lambda: self._column(ts_node),
+        )
         if kind in (NodeKind.SIGNAL, NodeKind.PORT):
             self._nets.add(stored)
         if kind in SCOPED_KINDS:
@@ -659,6 +665,7 @@ class _Walker(_WalkerBase[_Scope]):
         tested, unclear = process_clocks(body, targets, self._nets - variables)
         clocks += tested
         clock_names = set()
+        self._clock_parts(proc, body, ((name, self._clock_text(site)) for name, _e, site in clocks))
         for name, edge, site in clocks:
             if name not in clock_names:
                 clock_names.add(name)
@@ -686,6 +693,57 @@ class _Walker(_WalkerBase[_Scope]):
                     confidence=CONFIDENCE_HEURISTIC,
                     evidence="name",
                 )
+
+    def _clock_text(self, site: TSNode) -> str:
+        """The net on whose edge the clock *site* waits, as it is written: ``ck(0)``
+        of ``rising_edge(ck(0))`` and of ``ck(0)'event`` (#661)."""
+        if edge_function(site) is not None:
+            args: list[tuple[str, TSNode]] = []
+            self._collect_names(site, args)
+            args.sort(key=lambda arg: self._of_library(arg[1]))
+            site = args[0][1]
+        return net_text(site)
+
+    def _clock_parts(self, proc: Node, site: TSNode, terms: Iterable[tuple[str, str]]) -> None:
+        """``attrs["parts"]["c"]`` and ``attrs["loops"]`` of the process *proc*, as the
+        SystemVerilog parser records them (#661). *terms*: the clocks and how each
+        is written; an index reads ``[0]``."""
+        found: dict[str, set[str]] = {}
+        for name, text in terms:
+            found.setdefault(name, set()).add(vhdl_select(text[len(name) :]))
+        loops = self._loop_facts(site, found)
+        if not loops and not any(any(texts) for texts in found.values()):
+            return
+        proc.attrs["parts"] = {"c": {name: sorted(held) for name, held in sorted(found.items())}}
+        if loops:
+            proc.attrs["loops"] = loops
+
+    def _loop_facts(self, site: TSNode, nets: Mapping[str, Iterable[str]]) -> dict[str, Any] | None:
+        """The ``for ... generate`` loops around *site*, as the SystemVerilog parser's
+        ``_loop_facts``, when a select of *nets* names the parameter of one, or one
+        declares a net of them."""
+        names, conds = self._loop_conds(site)
+        generate = self._generate_scopes(site)
+        if not names or not generate:
+            return None
+        inside = {
+            net: sum(scope.endswith("[]") for scope in generate[:depth])
+            for net, depth in (self._loop_nets(site, generate) or {}).items()
+            if net in nets
+        }
+        words = {word for texts in nets.values() for t in texts for word in vhdl_identifiers(t)}
+        if not inside and words.isdisjoint(names):
+            return None
+        out: dict[str, Any] = {
+            "vars": names,
+            "ranges": self._loop_ranges(site),
+            "exprs": self._loop_exprs(site),
+        }
+        if conds:
+            out["conds"] = conds
+        if inside:
+            out["nets"] = inside
+        return out
 
     def _on_concurrent_assignment(self, node: TSNode) -> None:
         proc = self._new_node(
@@ -719,6 +777,40 @@ class _Walker(_WalkerBase[_Scope]):
                 self._dataflow_ref(EdgeKind.READS, proc, name, site, role="rhs")
         if register is not None:
             self._register_refs(proc, register, seen, node)
+        elif len(targets) == 1 and guard is None:
+            self._part_copy(proc, node, targets[0])
+
+    def _part_copy(self, proc: Node, node: TSNode, target: TSNode) -> None:
+        """``attrs["part_copies"]`` of a concurrent assignment that copies or gates
+        nets or parts of them, as the SystemVerilog parser records them (#661);
+        whole nets, too. Only the clocks of a design that uses bits of vectors as
+        clocks read it (:mod:`hdl_kgraph.graph.bits`)."""
+        branches = self._branches(node)
+        if len(branches) != 1 or branches[0][1] is not None:
+            return
+        value = _AFTER_RE.sub("", self._text(branches[0][0]))
+        left, right = vhdl_net_text(self._text(target)), vhdl_net_text(value)
+        if left is None or right is None:
+            return
+        found: dict[str, list[str]] = {}
+        for text in (left, right):
+            for name, select in nets_in(read_net_expr(text)):
+                found.setdefault(name, []).append(select)
+        if read_net_expr(left)[0] != "net" or not nets_in(read_net_expr(right)):
+            return
+        proc.attrs["part_copies"] = [[left, right]]
+        if self._in_conditional_generate(node):
+            proc.attrs["cond_generate"] = True
+        if loops := self._loop_facts(node, found):
+            proc.attrs["loops"] = loops
+
+    def _in_conditional_generate(self, node: TSNode) -> bool:
+        parent = node.parent
+        while parent is not None and parent.type not in _SCOPE_STOP:
+            if parent.type in ("if_generate", "case_generate_statement"):
+                return True
+            parent = parent.parent
+        return False
 
     def _guard(self, node: TSNode) -> TSNode | None:
         """The condition a ``guarded`` assignment waits for: that of the
@@ -747,6 +839,8 @@ class _Walker(_WalkerBase[_Scope]):
         self, proc: Node, register: ClockedAssignment, reads: set[str], node: TSNode
     ) -> None:
         """The facts and the CLOCKED_BY / RESETS refs of a clocked assignment (#519)."""
+        texts = [(name, text) for name in register.clocks for text in register.terms[name]]
+        self._clock_parts(proc, node, texts)
         if register.assigns is not None:
             proc.attrs["assigns"] = register.assigns
             proc.attrs["cond_reads"] = register.cond_reads
@@ -996,8 +1090,8 @@ class _Walker(_WalkerBase[_Scope]):
     def _loop_conds(self, node: TSNode) -> tuple[list[str] | None, list[str] | None]:
         """Loop variables and enclosing ``if``/``case``-generate condition
         expressions for a VHDL instantiation inside at least one ``for``-generate
-        loop (#371), outermost first. Both are ``None`` unless the instance is
-        inside both a ``for``-generate and a conditional generate."""
+        loop (#371), outermost first. Both are ``None`` outside a loop, the
+        conditions outside a conditional generate, too."""
         loop_vars: list[str] = []
         conds: list[str] = []
         child = node
@@ -1055,9 +1149,7 @@ class _Walker(_WalkerBase[_Scope]):
                                 conds.append(f"not ({' or '.join(other_parts)})")
             child = parent
             parent = parent.parent
-        if not loop_vars or not conds:
-            return None, None
-        return loop_vars[::-1], conds[::-1]
+        return loop_vars[::-1] or None, conds[::-1] if loop_vars and conds else None
 
     def _instantiated_unit(self, node: TSNode) -> tuple[str, str, str | None, str | None]:
         """Classify an instantiation: (style, target, library, architecture)."""

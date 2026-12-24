@@ -952,6 +952,23 @@ or older and rebuilds once for v11 (same release). A v11 database built from
 an unreleased commit before #435 needs one `build`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### Macro names in strings need no bump (#485)
+
+#485 makes the preprocessor copy string literals as they are, which changes what a
+file with a macro name in one parses to, its `USES_MACRO` edges and its stored
+`macro_deps`, not how anything is stored. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put: the first `update` of a database that another version of the tool wrote
+reads every file again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+
+### Column suffixes in the other languages need no bump (#489)
+
+#489 gives the third and later same-named VHDL, C/C++ and SLN declarations on one
+line ids of their own, `@<line>:<column>[#<n>]`. They had the id of the second one,
+so one node was stored for all of them. No other id, and no table, column or IR
+encoding changes; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put. The first `update`
+of a database that another version of the tool wrote reads every file again
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+
 ### Positional bindings per branch need no bump, but one rebuild (#487)
 
 #487 makes pass 2 bind positional connections and parameter overrides with
@@ -1394,6 +1411,32 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### The bits that a process reads and writes need no bump (#632)
+
+New keys of the attr `parts` of a PROCESS node (#661), each absent where there is nothing to
+say: `r` and `w` (`{net: [select, ...]}`), the parts it reads and writes of each net that it
+never names whole; `e`, those of its edge terms; `a` (`[[net, [select, ...], {net: [select,
+...]}], ...]`), one entry per assignment and written net of a process without a clock that has
+several. A connection's `expr_facts` have `parts` (`{"r": ...}`), and a STRUCT node of a
+`typedef struct` has `fields: "struct"`, which one of a union has not. Without them a net
+counts as read and written whole, so an old database keeps its rows until `update`, which
+rebuilds a database another version of the tool wrote (#526). No table, column, metadata key,
+payload key or IR encoding changes.
+
+### The bits of a clock vector need no bump (#661)
+
+New attrs, each absent where there is nothing to say. On a PROCESS or assertion node
+whose clock is a part of a net or a net of a generate loop: `parts` (`{"c": {net:
+[select, ...]}}`, `""` for the whole net). On an `assign` process that copies or gates
+parts of nets, and on every VHDL concurrent assignment that copies or gates nets:
+`part_copies` (`[[lhs, rhs], ...]`, VHDL written as `ck[0]`, `a&~b`). On both, where the
+variable or a net of a generate loop is in it: `loops` (`vars`, `ranges`, `exprs`,
+`conds`, `others`, `nets`). `loop_vars` (#371) is now on every INSTANCE in a loop, not
+only where a condition is; `loop_conds` stays as it was. The clock summary has
+`undecided_clock_bits`, absent where every clock pin is known. An old database has none
+of them and keeps its results until `update`, which rebuilds a database another
+version of the tool wrote (#526). No table, column, metadata key or IR encoding changes.
+
 ### The branches of a connection need no bump (#639)
 
 The derived READS and DRIVES edges of a connection in an `` `ifdef `` branch have a
@@ -1410,6 +1453,33 @@ another version of the tool wrote (#526).
 #641 changes what the CDC view computes from the RESETS edges: no node, edge, attr, table or
 metadata key changes. `update` rebuilds a database another version of the tool wrote (#526),
 and its stored summaries with it.
+
+### Subroutines per branch need no bump (#575)
+
+#575 adds DRIVES and READS edges, and rows of the `assigns` and `blocking` attrs, for what
+each `` `ifdef `` branch's declaration of a called task or function does. A package `TASK`
+with an `inline_source` ([#284](#package-tasks-of-another-file-need-no-bump-284)) has the
+attr `branches`, the tests of the branches it is in as `[condition, holds, default]`, only
+if there are some. `update` compares it with the text to find the callers to parse again. It
+rebuilds a database another version of the tool wrote (#526).
+
+### Arguments of package subroutines need no bump (#576)
+
+#576 adds node attrs in pass 1, and no table, column or IR encoding. Every `TASK` and
+`FUNCTION` of a package has `arguments`, a list of `[name, direction]`, with the
+`conditional` flag and the branches after them for an argument of an `` `ifdef `` branch,
+and `branches` (#575). A `TASK` whose `inline_source` lacks code of skipped branches has
+`skipped_code`, the names that each such statement writes and reads. `task_calls`
+([#284](#package-tasks-of-another-file-need-no-bump-284)) is on each `PROCESS` that looks up
+a task or function of another file's package, no longer on clocked ones only. Callers get
+the DRIVES and READS edges of the arguments. `update` rebuilds a database that another
+version of the tool wrote (#526).
+
+### Increments and streaming targets need no bump (#660)
+
+#660 adds DRIVES and READS edges, and rows of the `assigns` and `blocking` attrs, for `s++`,
+`s--` and streaming targets, in the shape of those of any other assignment. `update` rebuilds a
+database another version of the tool wrote (#526); until then such a register has no driver.
 
 ### A module on a reset and on data needs no bump (#651)
 

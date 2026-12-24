@@ -4007,6 +4007,29 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **The bits that a reader takes (#632).** Base: with #661. No defines and `-D SYNTHESIS`, each
+  with and without the SoC's SDC file: every crossing and summary is the same (1472 and
+  974 crossings, 500 and 314 with the SDC file, 15 reset crossings). The database grows by
+  0.7 % (34.77 to 35.02 MB) for the parts, and the clock summary takes about 1 s more CPU (9 to
+  10 s). In 710 random designs with vectors, whose crossings are known (2 647 in the CDC view,
+  488 in the RDC view), the false rows go from 1 658 to 146 and from 351 to 33, and no row of a
+  real crossing is lost, also with half of the register bits written as `v[k]++` in 250 of them.
+  330 designs with clock vectors and data vectors in loops list what the same designs with one
+  scalar per bit list. The false rows left come from assignments of several bits at once,
+  concatenations on a port (#664) and run-time indexes.
+
+  **The bits of a clock vector (#661).** Base f862b52, no defines and `-D SYNTHESIS`, each
+  with and without the SoC's SDC file: no clock pin of the SoC is on a bit of a vector, and
+  every node, edge, crossing and summary is the same (1472 and 974 crossings, 500 and 314
+  with the SDC file). The database grows by 0.2 % (34.69 to 34.77 MB) for the new facts, and
+  the build takes the same time (CPU, 23 s). 160 random designs with clock vectors in loops,
+  instance arrays, concatenations and gates list the same 526 crossings as the same designs
+  with one scalar per bit; of the 239 in the first 60 of them the base lists none.
+
+  **Macro names in strings (#485).** Base b9a748d (with #639), the four runs of #520: no
+  source there names a macro in a string literal, and every node, edge, crossing and
+  summary is the same.
+
   **A signal that depends on an `` `ifdef `` (#640).** Base d74ce84 (with #639), the
   four runs of #520: no instance of the SoC has such a connection either, so every
   node, edge, crossing and summary is the same (1256 and 802 crossings), no other
@@ -4018,6 +4041,26 @@ Per task, median of 4 repetitions:
   106 s (17 more analyses), and 56 s before. In random small designs with such branches,
   117 of 1176 were listed with a crossing that no compile has; now none of 3743 is, and
   none is missing. Designs past the limit can have some, marked as `a choice of`.
+
+  **Tasks and functions that several branches declare (#575).** Base cfd406f, the four runs of
+  #520: the SoC declares none in more than one `` `ifdef `` branch, and every node, edge,
+  crossing and summary is the same (1256 and 802 crossings). In random small modules with such
+  tasks and functions, 491 of 973 lacked an edge that a compile with some of the defines has;
+  now none of 3285 does.
+
+  **Calls of a package's tasks and functions in another file (#576).** Base: the branch of
+  #575, the same four runs: every edge and crossing is the same (1256 and 802), and 20 nodes
+  have a new attr (`arguments` of the package's functions, `task_calls` of the processes that
+  call them). The seven files that call one are not parsed a second time, as its functions
+  have inputs only. With the second parse they take 0.13 s of 7 s CPU for `rtl/`.
+
+  **Declarations of one line in the other languages (#489).** Base b9a748d (with #639),
+  the four runs of #520: no VHDL, C/C++ or SLN file there has three same-named
+  declarations on one line, and every node, edge, crossing and summary is the same.
+
+  **`++`, `--` and streaming targets as writes (#660).** Base b9a748d. The SoC steps only loop
+  variables and has no streaming target: every node, edge, row and summary is the same, with no
+  defines and with `-D SYNTHESIS`.
 
   **A clock or reset that depends on an `` `ifdef `` (#639).** Base 9848e98 (with
   #629), the four runs of #520: no instance of the SoC has such a connection, and

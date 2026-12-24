@@ -24,7 +24,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from hdl_kgraph.ids import decl_node_id, file_node_id
+from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef
 from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
 
@@ -92,7 +92,8 @@ class SlnParser:
         units: set[str] = set()
         used_ids: set[str] = set()
         depth = 0
-        pending_action: tuple[str, int] | None = None  # (name, line) awaiting its '{'
+        # (name, line, column) awaiting its '{'
+        pending_action: tuple[str, int, int] | None = None
         # Stack of (action node, brace depth at which its body opened).
         stack: list[tuple[Node, int]] = []
         spans: list[tuple[Node, int, int]] = []  # (node, open_pos, close_pos) for constraints
@@ -104,7 +105,10 @@ class SlnParser:
             tok = match.group(0)
             if tok.isidentifier():
                 if expect == "action":
-                    pending_action = (tok, stripped.count("\n", 0, match.start()) + 1)
+                    at = match.start()
+                    line = stripped.count("\n", 0, at) + 1
+                    # Comments are blanked in place, so this is the source's column.
+                    pending_action = (tok, line, at - stripped.rfind("\n", 0, at))
                     expect = None
                 elif expect == "extend":
                     units.add(tok)
@@ -129,8 +133,7 @@ class SlnParser:
             elif tok == "{":
                 depth += 1
                 if pending_action is not None:
-                    name, line = pending_action
-                    node = self._new_action(ir, relpath, file_id, used_ids, name, line)
+                    node = self._new_action(ir, relpath, file_id, used_ids, *pending_action)
                     stack.append((node, depth))
                     open_pos[id(node)] = match.start()
                     pending_action = None
@@ -144,13 +147,20 @@ class SlnParser:
         return units
 
     def _new_action(
-        self, ir: FileIR, relpath: str, file_id: str, used_ids: set[str], name: str, line: int
+        self,
+        ir: FileIR,
+        relpath: str,
+        file_id: str,
+        used_ids: set[str],
+        name: str,
+        line: int,
+        column: int,
     ) -> Node:
-        """Build an ACTION node (id deduped by line) and the file's DECLARES edge."""
-        node_id = decl_node_id(relpath, NodeKind.ACTION, name)
-        if node_id in used_ids:
-            node_id = f"{node_id}@{line}"
-        used_ids.add(node_id)
+        """Build an ACTION node (its id tells like-named ones apart by the *line* and
+        *column* of the name) and the file's DECLARES edge."""
+        node_id = unique_node_id(
+            decl_node_id(relpath, NodeKind.ACTION, name), used_ids, line, lambda: column
+        )
         node = Node(
             id=node_id,
             kind=NodeKind.ACTION,

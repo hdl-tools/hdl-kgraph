@@ -232,6 +232,16 @@ behind `//`, in a string literal or in an escaped identifier opens nothing.
   that opened it, in a header or in a source file:
   `open.svh:2: unterminated /* comment at end of file`.
 
+## Macro names in strings
+
+`` `NAME `` in a string literal is text, not a use of the macro (IEEE 1800
+§22.5.1, #485): `` $display("see `URL") `` stays as written, whatever `URL` is,
+also in the text of another macro and in a string that a `\` continues on the
+next line. In macro quotes (`` `"x is `N`" `` in a macro's text) arguments and
+macros are substituted. The path of an `` `include `` is the exception:
+`` `include "`DIR/defs.svh" `` is expanded, though the standard does not ask for
+it, as the header would be missing otherwise.
+
 ## Both-branches mode
 
 When no defines are given at all, conditionals on undefined names emit
@@ -605,6 +615,36 @@ stands for an unconditional one: `load(` `` `ifdef DBG 1'b0, `else d, `endif ``
 `valid, a_q)` gives `x` twice. What either drives counts as driven. An argument
 given by name goes to the one its branch declares. This holds for subroutines of
 the module, the file and packages, also of another file (#284).
+
+<a id="ifdef-subroutines"></a>
+**Tasks and functions that several branches declare (#575).** A call means each of
+them:
+
+```systemverilog
+`ifdef FPGA
+  task load(input logic i, output logic o);  o = i;  endtask
+`else
+  task load(output logic o, input logic i);  o = i;  endtask
+`endif
+  always_ff @(posedge ca) load(m, d);        // drives m, reads d;
+                                             // at 0.6: drives d, reads m
+```
+
+- What the declaration of a compile without defines reads and writes counts in full,
+  wherever it stands in the text. A call inside an `` `ifdef `` means the one that the
+  same compile has.
+- What only the others do is at 0.6, as other code of a skipped branch. So is a crossing
+  that needs it; it does not say which define. A declaration that the branch of the call
+  rules out does not count.
+- If the only declaration is in a skipped branch, the code needs its define, and the
+  declaration counts in full.
+- The branch may also be around the package, its `import`, or a declaration in the module
+  that hides that of a package.
+- Whether a crossing is synchronized is judged on the code of all declarations, as for
+  `` `ifdef `` branches inside a process: a stage that only one of them has counts, and
+  logic that only one of them has can disqualify the synchronizer of the other.
+- Of two declarations in a module that no `` `ifdef `` tells apart the first counts. Of two
+  in the file, or in packages that are both imported with `*`, each counts at 0.6 (#576).
 
 ## `hdl-kgraph.toml`
 

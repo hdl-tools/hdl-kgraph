@@ -153,11 +153,22 @@ import networkx as nx
 
 from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
+from hdl_kgraph.graph.bits import (
+    COPY_ATTRS,
+    ClockBits,
+    PortRow,
+    Refs,
+    bit_id,
+    clock_bits,
+    split_bit_id,
+    whole_net,
+)
 from hdl_kgraph.graph.branch_compiles import (
     Compile,
     Compiles,
     Flows,
     NetFlow,
+    Sources,
     branch_compiles,
     moving_nets,
     upstream,
@@ -479,6 +490,7 @@ def select_links(
     selects: Iterable[SelectBinding],
     guarded: Iterable[tuple[str, str]],
     unlinked: set[str] | None = None,
+    clock_nets: Iterable[str] = (),
 ) -> list[Link]:
     """The select bindings as directed links, per instance context (#224).
 
@@ -490,10 +502,11 @@ def select_links(
     dropped, as is one inside a single component. Sorted, deduplicated (a
     binding through two candidate definitions, or both halves of an inout,
     can repeat), keeping the highest confidence. The sources of the dropped
-    ones are added to *unlinked*.
+    ones are added to *unlinked*. *clock_nets* are more alias-roots a link must not
+    touch.
     """
     ctx = view.contexts
-    hot = _target_roots(view, guarded)
+    hot = _target_roots(view, guarded).union(clock_nets)
     best: dict[tuple[str, str], float] = {}
     for inst, formal, actual, conf, outward in selects:
         pairs = [(formal, actual)] if ctx is None else ctx.pairs([(inst, formal, actual, conf)])
@@ -962,9 +975,28 @@ def base_id(node_id: str) -> str:
     process of an expression on one of its ports (#520)."""
     if EXPR_SEP in node_id:
         return node_id.split(EXPR_SEP, 1)[0]
-    if node_id.startswith(CTX_MARK):
-        return node_id.split(CTX_SEP, 1)[1]
-    return node_id
+    return whole_net(own_id(node_id))
+
+
+def own_id(node_id: str) -> str:
+    """*node_id* without the instance path of a copy: a node or a bit of one."""
+    return node_id.split(CTX_SEP, 1)[1] if node_id.startswith(CTX_MARK) else node_id
+
+
+def bit_label(node_id: str) -> str:
+    """How the bit reads that a (possibly copied) id stands for (``[1]``, #661);
+    ``""`` for a whole net."""
+    return split_bit_id(own_id(node_id))[1]
+
+
+def bit_name(name: str | None, node_id: str) -> str | None:
+    """The *name* of a net for the bit of it that *node_id* stands for, if it is one."""
+    return name and name + bit_label(node_id)
+
+
+def net_name(node_id: str, name_of: Callable[[str], str]) -> str:
+    """The name of the net or of the bit (``ck[1]``) *node_id* is or is a copy of."""
+    return name_of(base_id(node_id)) + bit_label(node_id)
 
 
 def ctx_path(node_id: str) -> InstancePath | None:
@@ -1018,8 +1050,8 @@ def display_name(node_id: str, name_of: Callable[[str], str]) -> str:
     """A node's name, prefixed by its instance path for a copy (``u_fwd.wr_clk_i``)."""
     path = ctx_path(node_id)
     if path is None:
-        return name_of(node_id)
-    return ".".join([*(step_name(i, name_of) for i in path), name_of(base_id(node_id))])
+        return net_name(node_id, name_of)
+    return ".".join([*(step_name(i, name_of) for i in path), net_name(node_id, name_of)])
 
 
 def qualified_label(
@@ -1028,8 +1060,8 @@ def qualified_label(
     """A node's qualified name; a copy reads ``async_axi_fifo.u_fwd.wr_clk_i``."""
     path = ctx_path(node_id)
     if path is None:
-        return qual_of(node_id)
-    return f"{context_label(path, qual_of, name_of)}.{name_of(base_id(node_id))}"
+        return qual_of(base_id(node_id)) + bit_label(node_id)
+    return f"{context_label(path, qual_of, name_of)}.{net_name(node_id, name_of)}"
 
 
 #: The instance chains (:func:`register_via`) the SDC objects that name one net
@@ -1081,7 +1113,7 @@ class Hierarchy(Protocol):
 
     def every_level(self) -> frozenset[tuple[str, str]]: ...
 
-    def clocks_of(self, net: str) -> list[str]: ...
+    def clocks_of(self, net: str) -> list[tuple[str, str]]: ...
 
 
 class GraphHierarchy:
@@ -1196,14 +1228,14 @@ class GraphHierarchy:
             if d["kind"] is EdgeKind.CONSTRAINS and d["attrs"].get("hierarchical")
         )
 
-    def clocks_of(self, net: str) -> list[str]:
-        """The nets that clock the processes driving *net* (#533)."""
+    def clocks_of(self, net: str) -> list[tuple[str, str]]:
+        """The processes driving *net*, each with the nets that clock it (#533)."""
         drivers = {
             u for u, _v, d in self._g.in_edges(net, data=True) if d["kind"] is EdgeKind.DRIVES
         }
         return sorted(
             {
-                clock
+                (proc, clock)
                 for proc in drivers
                 for _u, clock, d in self._g.out_edges(proc, data=True)
                 if d["kind"] is EdgeKind.CLOCKED_BY
@@ -1245,8 +1277,10 @@ class InstanceContexts:
 
     def steps(self, inst: str) -> list[str]:
         """The steps the instance *inst* takes in an instance path: itself,
-        or one per element where it is split (#349)."""
-        return self.elements.get(inst, [inst])
+        or one per element where it is split (#349); those of one element for
+        a :func:`keyed_id` (#661)."""
+        steps = self.elements.get(step_id(inst), [step_id(inst)])
+        return [step for step in steps if step_is(step, inst)] or steps
 
     def has_element(self, keyed: str) -> bool:
         """Whether the keyed element *keyed* (:func:`keyed_id`) has its own
@@ -1254,12 +1288,16 @@ class InstanceContexts:
         inst = step_id(keyed)
         return any(step_is(step, keyed) for step in self.elements.get(inst, ()) if step != inst)
 
+    def module_of(self, node_id: str) -> str | None:
+        """The expanded module that declares *node_id*, or the net it is a bit of."""
+        return self.owner.get(whole_net(node_id))
+
     def _local(self, node_id: str, module: str, path: InstancePath) -> str:
-        return ctx_id(node_id, path) if self.owner.get(node_id) == module else node_id
+        return ctx_id(node_id, path) if self.module_of(node_id) == module else node_id
 
     def expand(self, src: str, dst: str) -> list[tuple[str, str, InstancePath | None]]:
         """An edge of a declared-in-module *src*, once per context (+ the real one)."""
-        module = self.owner.get(src)
+        module = self.module_of(src)
         if module is None:
             return [(src, dst, None)]
         out: list[tuple[str, str, InstancePath | None]] = []
@@ -1280,7 +1318,7 @@ class InstanceContexts:
 
     def copies(self, node_id: str) -> list[str]:
         """Every id standing for *node_id* in the expanded analysis."""
-        module = self.owner.get(node_id)
+        module = self.module_of(node_id)
         if module is None:
             return [node_id]
         real = [node_id] if module in self.real else []
@@ -1294,14 +1332,15 @@ class InstanceContexts:
         """*bindings* re-keyed as in :meth:`pairs`, each with its instance."""
         out: list[Binding] = []
         for inst, formal, actual, conf in bindings:
+            steps = self.steps(inst)
+            inst = step_id(inst)
             parent = self.owner.get(inst)
-            child = self.owner.get(formal)
+            child = self.module_of(formal)
             parent_paths: list[InstancePath | None] = []
             if parent is None or parent in self.real:
                 parent_paths.append(None)
             if parent is not None:
                 parent_paths.extend(self.paths.get(parent, ()))
-            steps = self.steps(inst)
             for pp in parent_paths:
                 a = actual if pp is None or parent is None else self._local(actual, parent, pp)
                 if child is None:
@@ -1401,7 +1440,7 @@ def instance_contexts(
     out and its collapse stays reported; the other roots are still resolved.
     Returns ``None`` when no root can be expanded.
     """
-    formals = sorted({site.formal_id for sites in collapses.values() for site in sites})
+    formals = sorted({whole_net(site.formal_id) for sites in collapses.values() for site in sites})
     declarers = hierarchy.declarers(formals)
     roots = sorted({m for f in formals for m in declarers.get(f, [])} | set(extra))
     while roots:
@@ -1575,6 +1614,8 @@ class AliasView:
     #: The formal ports that still merge a net some ``set_false_path`` object
     #: names with another instance's (:func:`still_merged`, #516).
     merged: frozenset[str] = frozenset()
+    #: The bits of vectors that are clocks of their own (#661), if any.
+    bits: ClockBits | None = None
     #: The formal ports that still merge a reset net of one instance with data
     #: of another (:func:`reset_data_formals`, #651): their module could not be
     #: analysed per instance. No net of theirs counts as a reset net.
@@ -1582,6 +1623,43 @@ class AliasView:
     #: The formal ports that have several `` `ifdef `` branches at once in this
     #: analysis (:attr:`Compile.joined`, #640), per instance copy.
     choices: frozenset[str] = frozenset()
+    #: Whether the compile analysed has a connection, ``(instance, port, net,
+    #: expression)`` (:meth:`Compile.has`, #639).
+    has: Callable[[str, str, str, str], bool] = lambda *_connection: True
+
+    def sources(self, flow: NetFlow) -> Sources:
+        """The nets at the start of each net, to compare it with another analysis."""
+        return Sources(self.uf, flow, () if self.bits is None else self.bits.fed)
+
+    def bit_nets(self) -> set[str]:
+        """The alias-roots of the nets a bit of which clocks a process of their own
+        unit (#661): as a net that data is read from, each is a clock. Not one whose
+        bits are clocks behind a port only, for its other bits may be data."""
+        if self.bits is None:
+            return set()
+        nets = {net for _node, net in self.bits.clocked}
+        ctx = self.contexts
+        return {self.find(c) for n in nets for c in ([n] if ctx is None else ctx.copies(n))}
+
+    def bits_of(self, net: str, select: str, whole: bool = False) -> list[str]:
+        """The ids of the bits *select* (``[1]``, ``""`` for all) of *net*, a real id
+        or a per-instance copy (#661): *net* itself where its bits are one clock.
+        With *whole*, all of them are the net itself, too."""
+        if self.bits is None or base_id(net) not in self.bits.nets:
+            return [net]
+        found = self.bits.of(base_id(net), select)
+        if whole and not select:
+            found = [*found, base_id(net)]
+        path = ctx_path(net)
+        return found if path is None else [ctx_id(bit, path) for bit in found]
+
+    def process_copies(self, proc: str) -> list[str]:
+        """Every id standing for the process *proc*: per clock of its loop's
+        iterations (#661) and per instance path (#180)."""
+        split = [proc] if self.bits is None else self.bits.copies.get(proc, [proc])
+        if self.contexts is None:
+            return split
+        return [copy for each in split for copy in self.contexts.copies(each)]
 
     def find(self, node_id: str) -> str:
         return self.uf.find(node_id)
@@ -1617,6 +1695,9 @@ class AliasView:
         With *cap* (CLOCKED_BY), a copy's confidence is capped by its path's
         bindings: the domain it lands in rests on those CONNECTS edges.
         """
+        if self.bits is not None:
+            bits = self.bits
+            edges = [(s, d, c) for src, dst, c in edges for s, d in bits.edge(src, dst, cap)]
         if self.contexts is None:
             yield from edges
             return
@@ -1871,15 +1952,15 @@ def merging_formals(
     found = port_merging_formals(ports, sites, nets, uf, h, used)
     sites = {root: sites[root] for root in sites if root in named}
     formals = {site.formal_id for joined in sites.values() for site in joined}
-    declarers = h.declarers(sorted(formals | found))
+    declarers = h.declarers(sorted(map(whole_net, formals | found)))
     tops = _Tops(h)
     for root, joined in sites.items():
         units = [(net, tops.unit_of_instance(net) if plain else "") for net, plain in named[root]]
         for site in joined:
-            modules = declarers.get(site.formal_id, [])
+            modules = declarers.get(whole_net(site.formal_id), [])
             if any(unit not in modules or nets.others(site.formal_id, net) for net, unit in units):
                 found.add(site.formal_id)
-    return {formal: declarers.get(formal, []) for formal in sorted(found)}
+    return {formal: declarers.get(whole_net(formal), []) for formal in sorted(found)}
 
 
 def port_merging_formals(
@@ -2006,13 +2087,13 @@ def unbound_formals(
         if not formals:
             return []
         h = hierarchy()
-        modules = h.declarers(formals)
+        modules = h.declarers(sorted(set(map(whole_net, formals))))
         users = h.instances_of(sorted({m for found in modules.values() for m in found}))
-        bound = {(inst, formal) for inst, formal, _actual, _conf in bindings}
+        bound = {(step_id(inst), formal) for inst, formal, _actual, _conf in bindings}
         return [
             (inst, formal, f"{_LINK_MARK}{inst}{_LINK_MARK}{formal}", 1.0)
             for formal in formals
-            for module in modules.get(formal, ())
+            for module in modules.get(whole_net(formal), ())
             for inst in users.get(module, ())
             if (inst, formal) not in bound
         ]
@@ -2072,13 +2153,13 @@ def still_reset_data(
         if formal in mixed:
             actuals[inst, formal].add(actual)
     if not any(
-        len(nets) > 1 or ctx.owner.get(formal) is None or ctx.owner[formal] in ctx.real
+        len(nets) > 1 or (module := ctx.module_of(formal)) is None or module in ctx.real
         for (_inst, formal), nets in actuals.items()
     ):
         return frozenset()
     nets = (dst for src, net in resets for _s, dst, _p in ctx.expand(src, net))
     left, _opened = reset_data_formals(ctx.bindings(bindings), copies, nets)
-    return frozenset(formal for formal in left if base_id(formal) in mixed)
+    return frozenset(f for f in left if f.rsplit(CTX_SEP, 1)[-1] in mixed)
 
 
 def sdc_expansion_roots(
@@ -2258,6 +2339,7 @@ def alias_view(
     expressions: Iterable[PortExpression] = (),
     clock_edges: Iterable[tuple[str, str]] | None = None,
     reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
+    bits: ClockBits | None = None,
     resets: Iterable[tuple[str, str]] = (),
 ) -> AliasView:
     """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
@@ -2287,15 +2369,25 @@ def alias_view(
     instance where expressions or selects feed them (:func:`expression_collapses`).
     *reads* (the PROCESS READS and RESETS edges) is only called when a
     ``get_ports`` object of *sdc* is on a net a module merges with another
-    (:func:`port_merging_formals`, #583), as is *drives*. *resets* (the clock
-    and RDC views) are the RESETS edges of whole nets: a module with a port
-    that is a reset net in one instance and data in another is analysed per
-    instance, too (:func:`reset_data_formals`, #651).
+    (:func:`port_merging_formals`, #583), as is *drives*. *bits* (the clock and
+    RDC views, :func:`~hdl_kgraph.graph.bits.clock_bits`) make each bit of a vector
+    that is a clock of its own a net, connected, copied and gated as they say (#661).
+    *resets* (the clock and RDC views) are the RESETS edges of whole nets: a module
+    with a port that is a reset net in one instance and data in another is analysed
+    per instance, too (:func:`reset_data_formals`, #651).
     """
     clocked = list(clocked)
     expressions = list(expressions)
     selects = list(selects)
     clock_edges = None if clock_edges is None else list(clock_edges)
+    if bits is not None:
+        clocked = [e for src, dst in clocked for e in bits.edge(src, dst, True)]
+        if clock_edges is not None:
+            clock_edges = [e for src, dst in clock_edges for e in bits.edge(src, dst, True)]
+        bindings = [b for b in bindings if (b[0], b[1], b[2]) not in bits.replaced]
+        bindings += [(keyed_id(i, key), f, a, c) for i, key, f, a, c in bits.bindings]
+        copies = [*(c for c in copies if (c[0], c[1], c[2]) not in bits.replaced), *bits.assigns]
+        gates = [*gates, *bits.gates]
     view = _resolve_aliases(
         bindings,
         clocked,
@@ -2308,15 +2400,26 @@ def alias_view(
         [*selects, *expression_operands(expressions)],
         drives,
         reads,
+        bits,
         resets,
     )
     gate_sources(view, gates, drives)
+    clock_nets = view.bit_nets()  # behind the gates: none of them is a clock pin's
+    if bits is not None:
+        view.target_roots |= clock_nets
+        whole = bits.net_gates
+        view.gates += whole if view.contexts is None else view.contexts.gate_instances(whole)
     if selects:
         view.links = select_links(
-            view, selects, clocked if clock_edges is None else clock_edges, view.unlinked
+            view,
+            selects,
+            clocked if clock_edges is None else clock_edges,
+            view.unlinked,
+            clock_nets,
         )
     if expressions:
         clock_roots = _target_roots(view, clocked if clock_edges is None else clock_edges)
+        clock_roots |= clock_nets
         view.expressions = expression_links(
             expressions, view.placed, lambda net: view.find(net) in clock_roots
         )
@@ -2335,6 +2438,7 @@ def _resolve_aliases(
     links: Sequence[SelectBinding] = (),
     drives: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
     reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
+    bits: ClockBits | None = None,
     resets: Iterable[tuple[str, str]] = (),
 ) -> AliasView:
     clocked = list(clocked)
@@ -2360,7 +2464,8 @@ def _resolve_aliases(
         # Only nets that can coexist in one elaboration are a harmful merge.
         collapses = coexisting_collapses(collapses, bindings, h, taken)
         if collapses:
-            ctx = instance_contexts(collapses, bindings, h)
+            split = bit_splits(bits, h)
+            ctx = instance_contexts(collapses, bindings, h, split=split)
     every = with_links(bindings, links) if sdc is not None or resets else bindings
     merging = merging_formals(  # #516
         sdc,
@@ -2390,9 +2495,9 @@ def _resolve_aliases(
         extra = sdc_expansion_roots(sdc, hierarchy_once(), ctx) if sdc is not None else []
         extra = sorted({*extra, *(m for modules in merging.values() for m in modules)})
         if apart := [*shared, *mixed]:
-            declarers = hierarchy_once().declarers(apart)
-            modules = {m for f in shared for m in declarers.get(f, [])}
-            for m in (m for f in mixed for m in declarers.get(f, [])):
+            declarers = hierarchy_once().declarers(sorted(set(map(whole_net, apart))))
+            modules = {m for f in shared for m in declarers.get(whole_net(f), [])}
+            for m in (m for f in mixed for m in declarers.get(whole_net(f), [])):
                 if ctx is None or m not in ctx.paths or m in ctx.real:
                     modules.add(m)
             extra = sorted({*extra, *modules})
@@ -2402,6 +2507,7 @@ def _resolve_aliases(
             # a step of every path to its copies.
             targets = hierarchy_once().targets(sorted(split))
             extra = sorted({*extra, *(t for inst in split for t in targets.get(inst, []))})
+        split = {**split, **bit_splits(bits, hierarchy_once())}
         if extra:
             ctx = instance_contexts(collapses, bindings, hierarchy_once(), extra, split) or ctx
     if ctx is None:
@@ -2411,6 +2517,7 @@ def _resolve_aliases(
             copy_conf=_copy_conf(uf, local, taken),
             target_roots={uf.find(dst) for _src, dst in clocked},
             merged=still_merged(merging, every, uf),
+            bits=bits,
             reset_data=frozenset(mixed),
         )
     harmful = {site.formal_id for sites in collapses.values() for site in sites}
@@ -2432,10 +2539,27 @@ def _resolve_aliases(
         _copy_conf(uf, local, taken),
         roots,
         merged=still_merged(merging, ctx.bindings(every) if merging else (), uf),
+        bits=bits,
         reset_data=still_reset_data(set(mixed), ctx, [*every, *opened], taken, resets)
         if mixed
         else frozenset(),
     )
+
+
+def bit_splits(bits: ClockBits | None, hierarchy: Hierarchy) -> dict[str, list[str]]:
+    """The steps of each instance whose elements are on several clocks (#661), one
+    per element: as :func:`element_splits` for those an SDC object names."""
+    if bits is None or not bits.elements:
+        return {}
+    out: dict[str, list[str]] = {}
+    for inst, info in sorted(hierarchy.step_infos(sorted(bits.elements)).items()):
+        ranges, valid = bits.elements[inst]
+        name, scopes = info[0], info[4]
+        loops = sum(scope.endswith("[*]") for scope in scopes)
+        label = ".".join([*scopes, name]) + "[*]" * (len(ranges) - loops)
+        if steps := _every_step(inst, label, ranges, valid):
+            out[inst] = steps
+    return out
 
 
 def gate_sources(
@@ -2590,6 +2714,7 @@ def clock_view(
             for u, v, d in _edges(g, EdgeKind.READS, EdgeKind.RESETS)
             if g.nodes[u]["kind"] is NodeKind.PROCESS
         ],
+        bits=graph_clock_bits(g, taken),
         resets=[
             (u, v)
             for u, v, d in _edges(g, EdgeKind.RESETS)
@@ -2597,7 +2722,76 @@ def clock_view(
         ],
     )
     view.join(taken.joined)
+    view.has = taken.has
     return view
+
+
+class GraphBitFacts:
+    """:class:`~hdl_kgraph.graph.bits.BitFacts` over a materialised graph. SQL twin:
+    ``storage.summaries._SqlBitFacts``."""
+
+    def __init__(self, g: nx.MultiDiGraph) -> None:
+        self._g = g
+        self.design = GraphDesign(g)
+
+    def pinned(self) -> dict[str, dict[str, Any]]:
+        return {
+            n: d["attrs"]
+            for n, d in self._g.nodes(data=True)
+            if (d["attrs"].get("parts") or {}).get("c")
+        }
+
+    def assigns(self) -> dict[str, tuple[dict[str, Any], Refs]]:
+        g = self._g
+        return {
+            n: (
+                d["attrs"],
+                [
+                    (e["kind"], v, g.nodes[v]["name"], e["confidence"])
+                    for _, v, e in g.out_edges(n, data=True)
+                    if e["kind"] in (EdgeKind.DRIVES, EdgeKind.READS)
+                ],
+            )
+            for n, d in g.nodes(data=True)
+            if d["kind"] is NodeKind.PROCESS and any(d["attrs"].get(key) for key in COPY_ATTRS)
+        }
+
+    def ports(self) -> list[PortRow]:
+        g = self._g
+        rows: list[PortRow] = []
+        for inst, net, d in _edges(g, EdgeKind.READS, EdgeKind.DRIVES):
+            attrs = d["attrs"]
+            if attrs.get("derived") == "connects":
+                text = str(attrs.get("expr_text") or "").strip()
+                rest = (g.nodes[net]["name"], d["confidence"], d["kind"] is EdgeKind.DRIVES, text)
+                for formal in _formal_ports(g, inst, str(attrs.get("via_port", ""))):
+                    rows.append(PortRow(inst, formal, net, *rest))
+        return rows
+
+    def attrs(self, nodes: Iterable[str]) -> dict[str, dict[str, Any]]:
+        return {n: self._g.nodes[n]["attrs"] for n in nodes if n in self._g}
+
+    def names(self, nodes: Iterable[str]) -> dict[str, str]:
+        return {n: self._g.nodes[n]["name"] for n in nodes if n in self._g}
+
+
+def graph_clock_bits(g: nx.MultiDiGraph, taken: Compile) -> ClockBits | None:
+    """:func:`~hdl_kgraph.graph.bits.clock_bits` over a materialised graph, in the
+    compile *taken* (#661). SQL twin: ``storage.summaries.SharedViews.clock_bits``."""
+    selects, expressions = select_bindings(g), expression_bindings(g)
+    return clock_bits(
+        GraphBitFacts(g),
+        [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
+        [(f, a) for _i, f, a, _c in taken.bindings(alias_bindings(g))],
+        [
+            *((f, a) for _i, f, a, _c, _o in selects),
+            *((e.formal, net) for e in expressions for net, _c in e.nets),
+        ],
+        lambda: [
+            v for u, v, _d in _edges(g, EdgeKind.DRIVES) if g.nodes[u]["kind"] is NodeKind.PROCESS
+        ],
+        lambda row: taken.has(row.inst, row.formal, row.net, row.expr),
+    )
 
 
 def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
@@ -2610,7 +2804,7 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
     ]
     branched = {u for u, _v, attrs in derived if attrs.get("branches")}
     rows = [
-        (inst, formal, actual, attrs.get("branches"))
+        (inst, formal, actual, attrs.get("branches"), attrs.get("expr_text"))
         for inst, actual, attrs in derived
         if inst in branched
         for formal in _formal_ports(g, inst, str(attrs.get("via_port", "")))
@@ -2859,7 +3053,7 @@ class CrossingSites:
             found.append(root)
         if not found:
             return None
-        return min(self._name_of(base_id(n)) for n in found)
+        return min(net_name(n, self._name_of) for n in found)
 
     def _members_at(self, root: str, path: InstancePath) -> list[str]:
         self._local(root, path)  # builds the member index
@@ -2964,8 +3158,8 @@ class CrossingSites:
             "scope_id": module,
             "driver_domain": launch,
             "reader_domain": capture,
-            "driver_path": ".".join(self._name_of(i) for i in dpath[depth:]),
-            "reader_path": ".".join(self._name_of(i) for i in rpath[depth:]),
+            "driver_path": ".".join(step_name(i, self._name_of) for i in dpath[depth:]),
+            "reader_path": ".".join(step_name(i, self._name_of) for i in rpath[depth:]),
         }
 
 
@@ -3015,7 +3209,7 @@ class _Tops:
         self._tops: dict[str, frozenset[str]] = {}
 
     def unit_of_instance(self, inst: str) -> str:
-        inst = step_id(inst)  # an element step (#349)
+        inst = whole_net(step_id(inst))  # an element step (#349)
         if inst not in self._unit:
             node = inst
             for _ in range(64):  # climb DECLARES to the elaborating unit
@@ -4352,6 +4546,19 @@ def _passes(chain: InstancePath, inst: str, via: tuple[str, ...]) -> bool:
 _Spelling = tuple[str, tuple[tuple[str, tuple[str, ...]], ...]]
 
 
+#: The indexes at the end of an SDC pattern: ``ck[1]``, ``u0/ck_reg[1]/Q``.
+_ONE_BIT_RE = re.compile(r"[^\[\]/*?\s]((?:\[\d+\])+)(?P<pin>/\w+)?[\s})]*$")
+
+
+def bit_select(query: str, pattern: str) -> str:
+    """The bit of a vector (``[1]``) that the SDC object ``query pattern`` names,
+    ``""`` when it names no single one (#661)."""
+    found = _ONE_BIT_RE.search(pattern)
+    if found is None or (found["pin"] and query not in REGISTER_QUERIES):
+        return ""  # ``u_arr[1]/ck``: an element of an instance array
+    return found[1]
+
+
 class SdcObjects(_SdcChains):
     """The per-instance copies (#180) an SDC object names (#262).
 
@@ -4455,12 +4662,11 @@ class SdcObjects(_SdcChains):
                 procs, kids = self._unit_contents(unit)
                 found.update(procs)
                 todo.extend(kids)
-        ctx = self._view.contexts
         under: set[str] = set()
         maybe: set[str] = set()
         states: dict[str | InstancePath, int] = {}  # one per copy of a module (#429)
         for proc in sorted(found):
-            for pid in ctx.copies(proc) if ctx is not None else [proc]:
+            for pid in self._view.process_copies(proc):
                 place = ctx_path(pid) or tops.unit_of_instance(pid)
                 if place not in states:
                     states[place] = self._inside(pid, insts)
@@ -4550,22 +4756,27 @@ class SdcObjects(_SdcChains):
         A :data:`REGISTER_CLOCK_QUERY` object names the net that clocks the
         register, in the same copies (#533): nothing when the processes that
         drive it have several clock candidates."""
-        find = self._view.find
+        view = self._view
         if register := _REGISTER_OF.get(query):
             copies = self._named_copies(target, register, pattern, via, strict)
-            return {find(clock) for copy in copies for clock in self._clock_copy(target, copy)}
-        return {find(copy) for copy in self._named_copies(target, query, pattern, via, strict)}
+            return {view.find(clock) for copy in copies for clock in self._clock_copy(target, copy)}
+        named = self._named_copies(target, query, pattern, via, strict)
+        select = bit_select(query, pattern)
+        return {view.find(bit) for net in named for bit in view.bits_of(net, select, not strict)}
 
     def _clock_copy(self, net: str, copy: str) -> list[str]:
-        """The net that clocks the register *net*, in the module copy that
-        holds *copy* of it (#533)."""
-        clocks = self._lookup()[0].clocks_of(net)
+        """The net, or the bit of one (#661), that clocks the register *net*, in
+        the module copy that holds *copy* of it (#533)."""
+        edges = self._lookup()[0].clocks_of(net)
+        if (bits := self._view.bits) is not None:
+            edges = [each for proc, clock in edges for each in bits.edge(proc, clock, True)]
+        clocks = sorted({clock for _proc, clock in edges})
         ctx, path = self._view.contexts, ctx_path(copy)
         if len(clocks) != 1:
             return []
-        if ctx is None or clocks[0] not in ctx.owner:
+        if ctx is None or (owner := ctx.module_of(clocks[0])) is None:
             return clocks
-        if ctx.owner[clocks[0]] != ctx.owner.get(net):
+        if owner != ctx.owner.get(net):
             return []  # of another module: which copy of it?
         return clocks if path is None else [ctx_id(clocks[0], path)]
 
@@ -11225,7 +11436,7 @@ def build_domains(
         # A gated clock (#216) is listed as such, not as an alias of its source.
         nameset = names.setdefault(root, set())
         if view.gated_of(clock) is None:
-            nameset.add(name_of(base_id(clock)))
+            nameset.add(net_name(clock, name_of))
             if ctx_path(clock) is not None:
                 contextual.add(root)
         if ctx_path(root) is not None:
@@ -11255,7 +11466,7 @@ def build_domains(
             # which are aliases only in one instance; lead with the name of the
             # net they resolved to, so the header names the clock (#180). So
             # does a source that clocks nothing but its gated clocks (#216).
-            head = name_of(base_id(root))
+            head = net_name(root, name_of)
             aliases = [head, *(n for n in aliases if n != head)]
         domains.append(
             ClockDomain(
@@ -11625,6 +11836,7 @@ def cdc_analysis(
             proc_domain[proc] = (root, conf)
         elif held[0] != root:
             proc_domain[proc] = ("", 0.0)  # multi-clock process: ambiguous
+    clock_nets |= view.bit_nets()
     # Reset nets: the alias roots of RESETS targets (#213).
     # Not one still merged with data of another instance (#651).
     reset_nets = {find(net) for _proc, net, _conf in view.expand_edges(resets)}
@@ -12249,7 +12461,7 @@ def capped_count(index: CdcIndex) -> int:
     return len({tuple(base_id(n) for n in key) for key in index.capped})
 
 
-def refine_static(index: CdcIndex, facts: Any) -> None:
+def refine_static(index: CdcIndex, facts: Any, bits: Any = None) -> None:
     """Refine :attr:`CdcIndex.static` in place like the listed crossings (#224).
 
     ``synchronizers.refine_crossings`` drops a crossing whose assignment
@@ -12262,7 +12474,7 @@ def refine_static(index: CdcIndex, facts: Any) -> None:
     from hdl_kgraph.graph import synchronizers
 
     if index.static:
-        index.static = synchronizers.refine_crossings(index, index.static, facts, base_id)
+        index.static = synchronizers.refine_crossings(index, index.static, facts, base_id, bits)
 
 
 #: Cap on the tied nets and on the hidden crossings' nets the clock payload
@@ -12316,7 +12528,7 @@ def shape_ambiguous(
     """
     clocks_of: dict[str, set[str]] = defaultdict(set)
     for proc, roots in index.ambiguous_roots.items():
-        clocks_of[base_id(proc)].update(name_of(base_id(root)) for root in roots)
+        clocks_of[base_id(proc)].update(net_name(root, name_of) for root in roots)
     rows = sorted(
         ({"process": qual_of(proc), "clocks": sorted(names)} for proc, names in clocks_of.items()),
         key=lambda row: (row["process"], row["clocks"]),
@@ -12488,7 +12700,8 @@ def same_clock_groups(groups: Iterable[Iterable[str]]) -> SameClock:
 #: One net a ``[cdc] same_clock`` pattern resolves to (#248): ``(real net
 #: id, the instance names of the pattern's path)``; with a last ``True``, the
 #: path is the instance ids a black-box pin is told by (#416,
-#: :attr:`BlackBoxNet.via`).
+#: :attr:`BlackBoxNet.via`). The id is that of a bit (``bits.bit_id``) if the
+#: pattern names one (#661).
 #: One an SDC generated clock's object names (#250) is a :class:`ClockObject`,
 #: read like the clock's own objects (#413).
 SameClockNet = tuple[str, tuple[str, ...]] | tuple[str, tuple[str, ...], bool] | ClockObject
@@ -12668,14 +12881,20 @@ def same_clock_nets(
                 )
                 found += len(hits)
                 chained = {(r[3], r[5]) for r in here if len(r) > 5 and r[5] and r[3] in hits}
-                nets.update((net, via, True) for net, via in chained)  # #416
-                nets.update((net, path) for net in hits.keys() - {net for net, _via in chained})
+                bit = bit_select(query, pattern)  # #661
+                nets.update((_named_bits(net, bit), via, True) for net, via in chained)  # #416
+                plain = hits.keys() - {net for net, _via in chained}
+                nets.update((_named_bits(net, bit), path) for net in plain)
             if not found and unmatched is not None:
                 unmatched.append((i, text))
                 if ambiguous is not None and (tc_id, pattern) in held:
                     ambiguous[(i, text)] = held[(tc_id, pattern)]
         out.append(sorted(nets))
     return out
+
+
+def _named_bits(net: str, select: str) -> str:
+    return bit_id(net, select) if select else net
 
 
 def same_clock_roots(
@@ -12694,10 +12913,11 @@ def same_clock_roots(
     if isinstance(net, ClockObject):
         return objects.roots(*net, strict=True)
     node, path = net[:2]
+    node, select = split_bit_id(node)
     by_id = len(net) > 2
     part = by_id and any(ELEM_SEP in inst for inst in path)
     if view.contexts is None:
-        return set() if part else {view.find(node)}
+        return set() if part else {view.find(bit) for bit in view.bits_of(node, select)}
     out: set[str] = set()
     for copy in view.contexts.copies(node):
         ctx = ctx_path(copy)
@@ -12716,7 +12936,7 @@ def same_clock_roots(
             vhdl = [inst in view.contexts.vhdl for inst in insts]  # #423
             if not all(map(sdc_step_matches, names, path[len(path) - n :], vhdl)):
                 continue
-        out.add(view.find(copy))
+        out.update(view.find(bit) for bit in view.bits_of(copy, select))
     return out
 
 
@@ -13480,8 +13700,11 @@ def cdc_report(
         ),
         facts,
     )
-    crossings = synchronizers.refine_crossings(index, crossings, facts, base_id)
-    refine_static(index, facts)
+    from hdl_kgraph.graph.bit_reach import BitReach
+
+    bits = BitReach(GraphBitFacts(g), index, view, facts)
+    crossings = synchronizers.refine_crossings(index, crossings, facts, base_id, bits)
+    refine_static(index, facts, bits)
     # The joint false paths (#314) read each crossing's ends; those they
     # cannot match are noted.
     joint = bool(safe.paths.joint)

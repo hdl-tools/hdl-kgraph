@@ -65,6 +65,7 @@ from hdl_kgraph.graph.builder import _SCOPED_REF_KINDS, RefRecord
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE
 from hdl_kgraph.graph.summary import BUILDERS
 from hdl_kgraph.ids import file_node_id, stub_node_id
+from hdl_kgraph.parser.package_tasks import PackageTask
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_RESOLVED,
@@ -960,24 +961,24 @@ class SqliteStore:
 
     def load_package_task_facts(
         self,
-    ) -> tuple[list[tuple[str, str, str, str]], list[tuple[str, str, list[str]]]]:
-        """The stored package-task inlining facts (#284): ``(tasks, callers)``.
+    ) -> tuple[list[tuple[str, str, str, PackageTask]], list[tuple[str, str, list[str]]]]:
+        """The stored facts of package calls (#284, #576): ``(tasks, callers)``.
 
-        *tasks* are ``(id, file, qualified name, inline_source)`` of the TASK
-        nodes pass 1 kept a body for; *callers* ``(id, file, task_calls)`` of
-        the PROCESS nodes that looked up another file's package task."""
-        tasks: list[tuple[str, str, str, str]] = []
+        *tasks* are ``(id, file, qualified name, declaration)`` of the TASK
+        and FUNCTION nodes of packages; *callers* ``(id, file, task_calls)`` of
+        the PROCESS nodes that looked up another file's package subroutine."""
+        tasks: list[tuple[str, str, str, PackageTask]] = []
         callers: list[tuple[str, str, list[str]]] = []
         with self._connect() as conn:
             self._check_version(conn)
             for node_id, file, qualified, attrs in conn.execute(
                 "SELECT id, file, qualified_name, attrs FROM nodes "
-                "WHERE kind = ? AND attrs LIKE '%\"inline_source\"%'",
-                (NodeKind.TASK.value,),
+                "WHERE kind IN (?, ?) AND attrs LIKE '%\"arguments\"%'",
+                (NodeKind.TASK.value, NodeKind.FUNCTION.value),
             ):
-                text = json.loads(attrs).get("inline_source")
-                if isinstance(text, str):
-                    tasks.append((node_id, file, qualified, text))
+                held = json.loads(attrs)
+                if "arguments" in held:
+                    tasks.append((node_id, file, qualified, PackageTask.of(held)))
             for node_id, file, attrs in conn.execute(
                 "SELECT id, file, attrs FROM nodes "
                 "WHERE kind = ? AND attrs LIKE '%\"task_calls\"%'",

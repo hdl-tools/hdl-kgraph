@@ -14,6 +14,7 @@ import contextlib
 import dataclasses
 import json
 import random
+import re
 import shutil
 import sqlite3
 import sys
@@ -27,6 +28,7 @@ from hdl_kgraph import pipeline
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import bounded_link, builder
 from hdl_kgraph.incremental import ChangeSet
+from hdl_kgraph.parser import systemverilog
 from hdl_kgraph.parser.preprocessor import PreprocessedFile, Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.pipeline import (
@@ -2290,6 +2292,120 @@ def test_incremental_matches_full_package_task_synchronizers(
     assert incremental_graph == _signature(_graph(tmp_path))
     if edit is not _edit_package_split:
         assert incremental != before
+
+
+def _swap_branches(p: Path) -> None:
+    _replace(p, "pkg.sv", "`ifdef FPGA", "`ifndef FPGA")
+
+
+def _drop_a_branch(p: Path) -> None:
+    text = (p / "pkg.sv").read_text()
+    (p / "pkg.sv").write_text(re.sub(r"`else.*?`endif", "`endif", text, flags=re.DOTALL))
+
+
+def _drop_the_directives(p: Path) -> None:
+    # Both declarations are there in every compile now: either may be meant (#576).
+    text = (p / "pkg.sv").read_text()
+    (p / "pkg.sv").write_text(re.sub(r"^`(ifdef.*|else|endif)$", "", text, flags=re.MULTILINE))
+
+
+def _define_it(p: Path) -> None:
+    _replace(p, "pkg.sv", "`ifdef FPGA", "`define FPGA\n`ifdef FPGA")
+
+
+@pytest.mark.parametrize(
+    ("edit", "listed"),
+    [
+        (_swap_branches, {"far_import": 0.6, "far_scope": 0.6, "far_bodies": 1.0}),
+        (_drop_a_branch, {"far_bodies": 1.0}),
+        (_drop_the_directives, {"far_import": 0.6, "far_scope": 0.6, "far_bodies": 0.6}),
+        (_define_it, {"far_bodies": 1.0}),
+    ],
+)
+def test_incremental_matches_full_package_task_branches(
+    tmp_path: Path, fixtures_dir: Path, edit: Callable[[Path], None], listed: dict[str, float]
+) -> None:
+    """#575: which declaration of a package task the callers in other files mean
+    follows the `ifdef branches of the package, with the same task texts, too."""
+    for name in ("pkg.sv", "tops.sv"):
+        shutil.copy(fixtures_dir / "subroutine_branches" / "hier" / name, tmp_path / name)
+    run_build(tmp_path)
+
+    def loads() -> dict[str, float]:
+        rows = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+        found = {r["signal_id"].split(":")[-1].split(".")[0]: r["confidence"] for r in rows}
+        return {k: v for k, v in found.items() if k in ("far_import", "far_scope", "far_bodies")}
+
+    before = {"far_import": 1.0, "far_scope": 1.0, "far_bodies": 1.0}
+    assert loads() == before
+    original = (tmp_path / "pkg.sv").read_text()
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, "branches")
+    assert loads() == listed
+    (tmp_path / "pkg.sv").write_text(original)
+    _assert_incremental_matches_full(tmp_path, "back")
+    assert loads() == before
+
+
+def _turn_an_output(p: Path) -> None:
+    _replace(p, "pkg.sv", "returns(output logic o, input logic i)", "returns(input logic o, i)")
+
+
+def _turn_a_function(p: Path) -> None:
+    _replace(p, "pkg.sv", "put(output logic o, input logic i)", "put(input logic o, i)")
+
+
+def _leave_the_second_package(p: Path) -> None:
+    _replace(p, "pkg.sv", "package pj;\n  task automatic plain", "package pj;\n  task automatic pl")
+
+
+def _compile_the_return(p: Path) -> None:
+    _replace(p, "pkg.sv", "`ifdef DBG\n    if (i) return;\n`endif", "    if (i) return;")
+
+
+@pytest.mark.parametrize(
+    ("edit", "changed"),
+    [
+        (
+            _turn_an_output,
+            dict.fromkeys(["by_return.m", "by_name.m", "in_a_task.m", "rst_by_return.m"]),
+        ),
+        (
+            _turn_a_function,
+            dict.fromkeys(["by_function.m", "by_function_comb.m", "rst_by_comb.m"]),
+        ),
+        (_leave_the_second_package, {"two_imports.m": ("no_synchronizer", 1.0)}),
+        (_compile_the_return, {"with_return.a_q": ("logic_in_chain", 1.0)}),
+    ],
+)
+def test_incremental_matches_full_package_task_arguments(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    edit: Callable[[Path], None],
+    changed: dict[str, tuple[str, float] | None],
+) -> None:
+    """#576: what a call in another file drives follows the arguments of the
+    package's tasks and functions, those that are not inlined, too."""
+    for name in ("pkg.sv", "tops.sv", "resets.sv"):
+        shutil.copy(fixtures_dir / "package_task_writes" / name, tmp_path / name)
+    run_build(tmp_path)
+
+    def listed() -> dict[str, tuple[str, float]]:
+        rows = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+        return {
+            r["signal_id"].split(":")[-1]: (r.get("why", "synchronizer"), r["confidence"])
+            for r in rows
+        }
+
+    before = listed()
+    original = (tmp_path / "pkg.sv").read_text()
+    edit(tmp_path)
+    _assert_incremental_matches_full(tmp_path, "arguments")
+    after = listed()
+    assert {n: after.get(n) for n in before | after if after.get(n) != before.get(n)} == changed
+    (tmp_path / "pkg.sv").write_text(original)
+    _assert_incremental_matches_full(tmp_path, "back")
+    assert listed() == before
 
 
 # -- #483: the macros a caller of another file's package task read ---------------
@@ -8222,6 +8338,48 @@ def test_macro_named_in_a_comment_is_no_dependency(tmp_path: Path) -> None:
     _assert_incremental_matches_full(tmp_path, "macro named in a comment")
 
 
+# -- #485: a macro named in a string literal ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("", '`define URL "http://example.com"\n'),
+        ('`define URL "http://example.com"\n', ""),
+        ("`define URL a\n", '`define URL "http://example.com"\n'),
+    ],
+    ids=["defined", "removed", "changed"],
+)
+def test_macro_named_in_a_string_is_no_dependency(
+    tmp_path: Path, fixtures_dir: Path, before: str, after: str
+) -> None:
+    """update == build when the macro changes, and the file is not parsed again."""
+    design = (fixtures_dir / "preproc_strings" / "cdc.sv").read_text().splitlines(True)
+    (tmp_path / "b.sv").write_text("".join(line for line in design if "`define" not in line))
+    (tmp_path / "a.sv").write_text(f"{before}module a;\nendmodule\n")
+    run_build(tmp_path)
+    (tmp_path / "a.sv").write_text(f"{after}module a;\nendmodule\n")
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert report.reparsed == {"a.sv": "changed"}
+    _assert_incremental_matches_full(tmp_path, "macro named in a string")
+    suspects = json.loads(dict(_summaries(tmp_path))["clock_domains"])["cdc_suspects"]
+    assert [s["signal_name"] for s in suspects] == ["a_q"]
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["quoted", "back"])
+def test_incremental_matches_full_macro_use_moves_into_a_string(tmp_path: Path, back: bool) -> None:
+    """An edit puts a macro use into quotes, or takes the quotes away."""
+    texts = [
+        "module b;\n  initial $display(`MSG);\nendmodule\n",
+        'module b;\n  initial $display("`MSG");\nendmodule\n',
+    ]
+    (tmp_path / "a.sv").write_text('`define MSG "hello"\nmodule a;\nendmodule\n')
+    (tmp_path / "b.sv").write_text(texts[back])
+    run_build(tmp_path)
+    (tmp_path / "b.sv").write_text(texts[not back])
+    _assert_incremental_matches_full(tmp_path, "macro use in quotes")
+
+
 # -- #432: `define / `undef / `include behind code on a line ------------------------
 
 _MID_CFG = "module cfg(input logic a);\nendmodule\n"
@@ -10029,6 +10187,38 @@ def test_incremental_matches_full_source_column_ids(
     run_build(tmp_path)
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
     assert json.loads(incremental[1] or "{}")["cdc_suspects"]
+
+
+# -- #489: the same in the other languages ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "end"),
+    [
+        ("processes.vhd", "end process; "),
+        ("assigns.vhd", "; "),
+        ("overloads.c", "); "),
+        ("overloads.cpp", "){} "),
+        ("actions.sln", "; } "),
+    ],
+)
+@pytest.mark.parametrize("joined", [False, True], ids=["split", "joined"])
+def test_incremental_matches_full_declarations_of_one_line(
+    tmp_path: Path, fixtures_dir: Path, name: str, end: str, joined: bool
+) -> None:
+    """update == build when the line of several same-named declarations is split,
+    and when the lines are joined."""
+    line = (fixtures_dir / "node_id_column" / name).read_text()
+    split = line.replace(end, f"{end.rstrip()}\n")
+    assert split.count("\n") >= line.count("\n") + 3
+    before, after = (split, line) if joined else (line, split)
+    (tmp_path / name).write_text(before)
+    run_build(tmp_path)
+    (tmp_path / name).write_text(after)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
 
 
 # -- #443: in discovery order, a header is parsed in its includer ---------------
@@ -14129,3 +14319,132 @@ def test_flattened_globs_are_matched_anew_by_each_link(tmp_path: Path) -> None:
     assert _summaries(tmp_path) != before
     top.write_text(rtl.replace("i < 2", "i < 4") + "// a comment\n")
     _assert_incremental_matches_full(tmp_path, "a comment edit")
+
+
+def test_an_increment_edited_in_and_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#660: ``s++`` is the only write of the register, so the edit decides
+    whether the crossing is listed. A database from before is built again."""
+    sub = (
+        "module count(input logic ck, output logic [3:0] s);\n"
+        "  always_ff @(posedge ck) s++;\n"
+        "endmodule\n"
+    )
+    top = (
+        "module top(input logic ca, input logic cb, output logic [3:0] y);\n"
+        "  logic [3:0] s;\n"
+        "  count u(.ck(ca), .s(s));\n"
+        "  always_ff @(posedge cb) y <= s;\n"
+        "endmodule\n"
+    )
+    count = tmp_path / "count.sv"
+    count.write_text(sub.replace("s++;", ";"))
+    (tmp_path / "top.sv").write_text(top)
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    for text, listed in (
+        (sub, ["ck -> cb"]),
+        (sub.replace("s++;", "for (int i = 0; i < 4; i++) ;"), []),
+        (sub.replace("s++;", "{<<{s}} <= 4'd3;"), ["ck -> cb"]),
+    ):
+        count.write_text(text)
+        _assert_incremental_matches_full(tmp_path, text)
+        assert _listed_pairs(tmp_path) == listed
+    count.write_text(sub)
+    with monkeypatch.context() as old:
+        old.setattr(
+            systemverilog,
+            "_ASSIGNMENT_TYPES",
+            frozenset({"nonblocking_assignment", "operator_assignment", "net_assignment"}),
+        )
+        run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
+    assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
+    assert _listed_pairs(tmp_path) == ["ck -> cb"]
+
+
+def test_the_source_of_a_clock_bit_edited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#661: what drives ``ck[1]`` in one file decides whether the crossing in
+    another is listed. A database from before has no parts and is built again."""
+    make = (
+        "module make(input logic ca, input logic cb, output logic [1:0] o);\n"
+        "  assign o = {cb, ca};\n"
+        "endmodule\n"
+    )
+    top = (
+        "module leaf(input logic c, input logic d, output logic q);\n"
+        "  always_ff @(posedge c) q <= d;\n"
+        "endmodule\n"
+        "module top(input logic ca, input logic cb, input logic d, output logic y);\n"
+        "  logic [1:0] ck, s;\n"
+        "  make u_make(.ca(ca), .cb(cb), .o(ck));\n"
+        "  for (genvar i = 0; i < 2; i++) begin : g\n"
+        "    leaf u(.c(ck[i]), .d(d), .q(s[i]));\n"
+        "  end\n"
+        "  always_ff @(posedge ck[0]) y <= s[1];\n"
+        "endmodule\n"
+    )
+    maker = tmp_path / "make.sv"
+    maker.write_text(make.replace("{cb, ca}", "{ca, ca}"))
+    (tmp_path / "top.sv").write_text(top)
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    for text, listed in (
+        (make, ["cb -> ca"]),
+        (make.replace("assign o = {cb, ca};", "assign o[0] = ca; assign o[1] = ca;"), []),
+        (make.replace("assign o = {cb, ca};", "assign o[0] = ca; assign o[1] = cb;"), ["cb -> ca"]),
+    ):
+        maker.write_text(text)
+        _assert_incremental_matches_full(tmp_path, text)
+        assert _listed_pairs(tmp_path) == listed
+    with monkeypatch.context() as old:
+        old.setattr(systemverilog._Walker, "_clock_parts", lambda *_args: None)
+        old.setattr(systemverilog._Walker, "_part_copy", lambda *_args: None)
+        run_build(tmp_path)
+    assert _listed_pairs(tmp_path) != ["cb -> ca"]
+    SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
+    assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
+    assert _listed_pairs(tmp_path) == ["cb -> ca"]
+
+
+def test_the_writer_of_a_bit_edited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#632: which clock writes ``v[1]`` in one file, and which bit another reads,
+    decide the rows. A database from before has no parts and is built again."""
+    make = (
+        "module make(input logic ca, input logic cb, input logic d, output logic [1:0] o);\n"
+        "  always_ff @(posedge ca) o[0] <= d;\n"
+        "  always_ff @(posedge cb) o[1] <= d;\n"
+        "endmodule\n"
+    )
+    top = (
+        "module top(input logic ca, input logic cb, input logic d, output logic y, z);\n"
+        "  logic [1:0] v;\n"
+        "  make u_make(.ca(ca), .cb(cb), .d(d), .o(v));\n"
+        "  always_ff @(posedge ca) y <= v[0];\n"
+        "  always_ff @(posedge cb) z <= v[1];\n"
+        "endmodule\n"
+    )
+    maker, reader = tmp_path / "make.sv", tmp_path / "top.sv"
+    maker.write_text(make)
+    reader.write_text(top)
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    for file, text, listed in (
+        (maker, make.replace("o[1]", "o[2]").replace("o[0]", "o[1]"), ["ca -> cb", "cb -> ca"]),
+        (maker, make.replace("cb) o[1]", "ca) o[1]"), ["ca -> cb"]),
+        (maker, make, []),
+        (reader, top.replace("z <= v[1]", "z <= v[0]"), ["ca -> cb"]),
+        (reader, top.replace("z <= v[1]", "z <= v[d]"), ["ca -> cb"]),
+        (reader, top.replace("  logic [1:0] v", "  localparam K = 1;\n  logic [K:0] v"), []),
+        (reader, top, []),
+    ):
+        file.write_text(text)
+        _assert_incremental_matches_full(tmp_path, text)
+        assert _listed_pairs(tmp_path) == listed
+    with monkeypatch.context() as old:
+        old.setattr(systemverilog, "_known_parts", lambda _parts: {})
+        run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == ["ca -> cb", "cb -> ca"]
+    SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
+    assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
+    assert _listed_pairs(tmp_path) == []

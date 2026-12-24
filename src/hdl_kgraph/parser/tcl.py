@@ -40,7 +40,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from hdl_kgraph.ids import decl_node_id, file_node_id
+from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef
 from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
 
@@ -1957,15 +1957,8 @@ class _TclConstraintParser:
         attrs: dict[str, object],
     ) -> Node:
         """Build a node, dedup its id by line, and emit the file's DECLARES edge."""
-        node_id = decl_node_id(relpath, kind, name)
-        if node_id in used_ids:
-            node_id = f"{node_id}@{line}"
         # A command a Tcl loop runs again (#264) is on the same line.
-        base, again = node_id, 1
-        while node_id in used_ids:
-            again += 1
-            node_id = f"{base}#{again}"
-        used_ids.add(node_id)
+        node_id = unique_node_id(decl_node_id(relpath, kind, name), used_ids, line)
         node = Node(
             id=node_id,
             kind=kind,

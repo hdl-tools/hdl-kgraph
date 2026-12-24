@@ -131,12 +131,13 @@ def test_class_method_calls_stay_out(fixtures_dir: Path) -> None:
     assert "task_calls" not in attrs
 
 
-def test_combinational_process_records_nothing(fixtures_dir: Path) -> None:
+def test_combinational_process_records_its_calls(fixtures_dir: Path) -> None:
+    """A task drives a net from `always_comb`, too (#576)."""
     text = (
         "module m(input logic a); logic s1, s2;\n"
         "  always_comb sync_pkg::sync2(a, s1, s2);\nendmodule\n"
     )
-    assert "task_calls" not in _process(text)
+    assert _process(text)["task_calls"] == ["sync_pkg.sync2"]
 
 
 # -- update == build -----------------------------------------------------------
