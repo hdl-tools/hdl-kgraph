@@ -9,8 +9,8 @@ one of them, those of the other compile are missing. Two signals on one port
 would be one net as well, and a flop that reads one would get the crossings of the
 other. So the clock and reset analysis runs once for the compile without defines and
 once more for each other choice of such connections, and what only the others list
-is added (:func:`added_rows`). Signals past the limits share a few more analyses
-(:attr:`Compiles.loose`).
+is added (:func:`added_rows`). Signals whose combinations are past the limits have
+each branch analysed, not each combination (:func:`_loose_compiles`).
 
 Shared by the NetworkX and the SQL builder, which differ only in how they read
 the connections.
@@ -37,6 +37,7 @@ MAX_COMPILES = 8
 
 #: At most this many analyses for the skipped signals of the other ports (#640).
 MAX_SWAPS = 3
+
 #: How many conditions are taken in every combination. With more of them each
 #: instance's own are, the others being as without defines; and one by one, each
 #: with what its branch needs, if an instance has more.
@@ -57,6 +58,10 @@ class Compile:
     label: str = ""
     #: The connections it does not have.
     without: frozenset[Connection] = frozenset()
+    #: The connections of the ports that have several of their branches at once (#640):
+    #: such a port is one net with all its signals, so an SDC object that names one of
+    #: them says nothing of the crossings on that net (``AliasView.choices``).
+    joined: frozenset[Connection] = frozenset()
 
     def has(self, inst: str, formal: str, actual: str) -> bool:
         return (inst, formal, actual) not in self.without
@@ -86,8 +91,8 @@ class Compiles:
     left_out: tuple[str, ...] = ()
     #: The connections that make the difference, for :func:`moving_nets`.
     choices: frozenset[Connection] = frozenset()
-    #: Those of the ports past the limits: the default analysis has the compiled ones
-    #: only, others have one of each port (:func:`_swaps`) and one has all.
+    #: Those of the ports that change signals only and do not fit into the limits in
+    #: every combination (:func:`_loose_compiles`).
     loose: frozenset[Connection] = frozenset()
 
 
@@ -97,11 +102,13 @@ NO_COMPILES = Compiles()
 def branch_compiles(
     rows: Iterable[tuple[str, str, str, Iterable[Iterable[Sequence[Any]]] | None]],
     on_clock: Callable[[set[str]], set[str]],
+    flows: Callable[[], Flows] = lambda: Flows(),
 ) -> Compiles:
     """The compiles of a design, from the connections *rows* ``(instance, formal,
     actual, branches)`` (any of the *branches* makes it; none: always there) of the
     instances some of whose connections are in an `` `ifdef `` branch. *on_clock*
-    tells which of some formals are on the way of a clock or a reset."""
+    tells which of some formals are on the way of a clock or a reset, *flows* how the
+    design is connected (only called past the limits)."""
     tests: dict[Connection, set[Branches]] = defaultdict(set)
     for inst, formal, actual, stored in rows:
         tests[inst, formal, actual].update(read_branches(b) for b in stored or ((),))
@@ -115,8 +122,6 @@ def branch_compiles(
     taken_ports = {port for port in several if port[1] in clocked}
     taken_ports |= _signal_ports(tests, taken_ports, several - taken_ports)
     choices = {c for c in tests if (c[0], c[1]) in taken_ports}
-    # The signals of more ports than compiles are analysed (#640): exact without
-    # defines, and connected in every other compile, one of which is for them.
     loose = {
         c
         for c in tests
@@ -159,7 +164,9 @@ def branch_compiles(
         found.setdefault(frozenset(c for c in choices if has(c, assumed)), []).append(assumed)
     left = [] if joint else [f"other combinations of {', '.join(every)}"]
     # A macro that the source defines on the way has both values without defines.
-    defaults = {(t.condition, t.default) for c in choices for here in tests[c] for t in here}
+    defaults = {
+        (t.condition, t.default) for c in choices | loose for here in tests[c] for t in here
+    }
 
     def label(assumed: Mapping[str, bool]) -> tuple[int, str]:
         told = [c if v else f"!{c}" for c, v in sorted(assumed.items()) if (c, not v) in defaults]
@@ -173,21 +180,18 @@ def branch_compiles(
         gone = {
             c for c in tests if c not in choices and told and not any(may_have(c, w) for w in told)
         }
-        name = min(map(label, alike)) if at else (0, "")
-        compiles.append((name, Compile(name[1], (frozenset(choices) - taken) | gone)))
+        way = min(alike, key=label) if at else {}
+        gone = gone - loose | {c for c in loose if not has(c, way)}
+        compiles.append((label(way), Compile(label(way)[1], frozenset(choices - taken | gone))))
     (_name, default), *others = compiles
     ordered = [compile_ for _name, compile_ in sorted(others, key=lambda c: c[0])]
     analysed = ordered[:MAX_COMPILES]
     if skipped:
-        names = sorted({t.condition for c in loose for b in tests[c] for t in b if t.condition})
-        more = f", +{len(names) - MAX_NAMED} more" if len(names) > MAX_NAMED else ""
-        label_ = f"a choice of {', '.join(names[:MAX_NAMED])}{more}"
-        swaps = _swaps({c: tests[c] for c in loose}, skipped)
-        analysed[:0] = [
-            *(Compile(label_, default.without | gone) for gone in swaps),
-            Compile(label_, default.without),
-        ]
-        default = Compile("", default.without | skipped)
+        ports = {c: tests[c] for c in choices | loose}
+        touching = flows().touching(loose, choices)
+        analysed += _loose_compiles(
+            ports, frozenset(loose), default, analysed, label, *map(frozenset, touching)
+        )
     return Compiles(
         default,
         tuple(analysed),
@@ -205,31 +209,6 @@ def _holds(alternatives: Iterable[Branches], assumed: Mapping[str, bool]) -> boo
     )
 
 
-def _swaps(
-    loose: Mapping[Connection, set[Branches]], skipped: set[Connection]
-) -> list[frozenset[Connection]]:
-    """What is missing where each port of the connections *loose* has the next one of
-    its *skipped* branches, or the compiled one if there are no more: every branch
-    counts once with no other of its port, so that a waiver of one signal leaves the
-    others. A path through two ports may need another combination."""
-    ports: dict[tuple[str, str], dict[frozenset[Branches], set[Connection]]] = defaultdict(dict)
-    for connection in sorted(skipped):
-        kinds = ports[connection[:2]]
-        kinds.setdefault(frozenset(loose[connection]), set()).add(connection)
-    out = []
-    for turn in range(min(MAX_SWAPS, max(map(len, ports.values())))):
-        kept: set[Connection] = set()
-        swapped = set()
-        for port, kinds in ports.items():
-            if turn < len(kinds):
-                kept |= list(kinds.values())[turn]
-                swapped.add(port)
-        out.append(
-            frozenset(c for c in loose if c not in kept and (c in skipped or c[:2] in swapped))
-        )
-    return out
-
-
 def _combinations(conditions: Iterable[str]) -> list[dict[str, bool]]:
     names = sorted(conditions)
     values = product((False, True), repeat=len(names))
@@ -242,31 +221,105 @@ def _signal_ports(
     signals: set[tuple[str, str]],
 ) -> set[tuple[str, str]]:
     """Those of the ports *signals*, whose branches connect different signals, that
-    are told apart by compiles as well (#640): each that needs no more of them than
-    are analysed, beside those that the ports *clocks* need. The signals of the
-    others are one net in the other compiles, which can list a crossing too many but
-    hides none."""
+    are told apart in every combination (#640): all of them if that needs no more
+    compiles than are analysed, beside those that the ports *clocks* need; else
+    those that need none of their own. See :func:`_loose_compiles` for the others."""
     made: dict[tuple[str, str], set[frozenset[Branches]]] = defaultdict(set)
     for (inst, formal, _actual), held in tests.items():
         made[inst, formal].add(frozenset(held))
-    alike: dict[frozenset[frozenset[Branches]], list[tuple[str, str]]] = defaultdict(list)
-    for port in signals:
-        alike[frozenset(made[port])].append(port)
 
     def names(kinds: Iterable[frozenset[Branches]]) -> set[str]:
         return {t.condition for held in kinds for here in held for t in here if t.condition}
 
+    def count(kinds: set[frozenset[Branches]]) -> int:
+        """How many compiles tell the *kinds* apart."""
+        if len(names(kinds)) > MAX_CONDITIONS:
+            return MAX_COMPILES + 2
+        ways = [{}, *_combinations(names(kinds))]
+        return len({frozenset(k for k in kinds if _holds(k, way)) for way in ways})
+
+    signals = {port for port in signals if names(made[port])}
     taken = set().union(*(made[port] for port in clocks))
-    out: set[tuple[str, str]] = set()
-    for kinds, ports in sorted(alike.items(), key=lambda each: (len(names(each[0])), min(each[1]))):
-        conditions = names(taken | kinds)
-        if not names(kinds) or len(conditions) > MAX_CONDITIONS:
-            continue
-        ways = [{}, *_combinations(conditions)]
-        compiles = {frozenset(k for k in taken | kinds if _holds(k, way)) for way in ways}
-        if len(compiles) - 1 <= MAX_COMPILES:
-            taken |= kinds
-            out.update(ports)
+    if count(taken.union(*(made[port] for port in signals))) <= MAX_COMPILES + 1:
+        return signals
+    alone = count(taken)
+    free = {
+        kinds
+        for kinds in {frozenset(made[port]) for port in signals}
+        if names(kinds) <= names(taken) and count(taken | kinds) == alone
+    }
+    return {port for port in signals if frozenset(made[port]) in free}
+
+
+def _loose_compiles(
+    ports: Mapping[Connection, set[Branches]],
+    loose: frozenset[Connection],
+    default: Compile,
+    others: Sequence[Compile],
+    label: Callable[[Mapping[str, bool]], tuple[int, str]],
+    series: frozenset[Connection],
+    clocked: frozenset[Connection],
+) -> list[Compile]:
+    """The compiles for the connections *loose* of the ports whose signals do not fit
+    into the limits (#640), beside those for the clocks, *default* and *others*: each
+    skipped branch with everything else as compiled, up to :data:`MAX_COMPILES`; those
+    that are left, one of each port at once (:func:`_swaps`); and, for the paths that
+    need several of the branches, all branches at once of the ports *series* that a
+    path passes one after the other, and on each choice of the clocks of the ports
+    *clocked* next to one too (:meth:`Flows.touching`)."""
+    skipped = loose & default.without
+    seen = {frozenset(ports) - default.without}
+    ways: list[dict[str, bool]] = [
+        {t.condition: t.holds for t in branches if t.condition}
+        for connection in sorted(skipped)
+        for branches in sorted(ports[connection])
+    ]
+    out: list[Compile] = []
+    for way in sorted(ways, key=label):
+        taken = frozenset(c for c in ports if _holds(ports[c], way))
+        if taken not in seen and len(others) + len(out) < MAX_COMPILES:
+            seen.add(taken)
+            out.append(Compile(label(way)[1], frozenset(ports) - taken))
+
+    def choice(connections: Iterable[Connection]) -> str:
+        names = sorted({t.condition for c in connections for b in ports[c] for t in b} - {""})
+        more = f", +{len(names) - MAX_NAMED} more" if len(names) > MAX_NAMED else ""
+        return f"a choice of {', '.join(names[:MAX_NAMED])}{more}"
+
+    left = {c for c in skipped if not any(c in taken for taken in seen)}
+    if left:
+        for change, joined in _swaps(ports, loose, left):
+            out.append(Compile(choice(left), default.without ^ change, joined))
+    if series:
+        out.append(Compile(choice(series), default.without - series, series))
+    for each in others if clocked else ():
+        name = f"{each.label}, {choice(series | clocked)}"
+        out.append(Compile(name, each.without - series - clocked, series | clocked))
+    return out
+
+
+def _swaps(
+    ports: Mapping[Connection, set[Branches]], loose: frozenset[Connection], left: set[Connection]
+) -> list[tuple[frozenset[Connection], frozenset[Connection]]]:
+    """What changes where each port of the connections *left*, skipped ones, has the
+    next one of its branches among them instead of the compiled one, at most
+    :data:`MAX_SWAPS` times: the last time it has all that are still left, which are
+    the second of each pair (:attr:`Compile.joined`)."""
+    kinds: dict[tuple[str, str], dict[frozenset[Branches], set[Connection]]] = defaultdict(dict)
+    for connection in sorted(left):
+        kinds[connection[:2]].setdefault(frozenset(ports[connection]), set()).add(connection)
+    out = []
+    for turn in range(min(MAX_SWAPS, max(map(len, kinds.values())))):
+        change: set[Connection] = set()
+        joined: set[Connection] = set()
+        for port, branches in kinds.items():
+            now = list(branches.values())[turn : None if turn == MAX_SWAPS - 1 else turn + 1]
+            if now:
+                change = change.union(*now)
+                change |= {c for c in loose if c[:2] == port and _holds(ports[c], {})}
+            if len(now) > 1:
+                joined = joined.union(*now)
+        out.append((frozenset(change), frozenset(joined)))
     return out
 
 
@@ -296,6 +349,59 @@ def upstream(
             seen |= fresh
             pending.extend(fresh)
     return seen
+
+
+@dataclass(frozen=True)
+class Flows:
+    """The way every net takes, by ids without instance path, for :meth:`touching`."""
+
+    #: ``(connection, from, to)``.
+    connections: Sequence[tuple[Connection, str, str]] = ()
+    #: ``(process, net)`` of the edges of processes.
+    reads: Sequence[tuple[str, str]] = ()
+    drives: Sequence[tuple[str, str]] = ()
+    clocks: Sequence[tuple[str, str]] = ()
+
+    def touching(
+        self, loose: Container[Connection], choices: Container[Connection]
+    ) -> tuple[set[Connection], set[Connection]]:
+        """Those of the connections *loose* that a path may pass with another of them,
+        and those it may pass from or to a flop whose clock comes through one of
+        *choices*: only for them a choice of one branch at a time is not enough. The
+        logic of a module counts for all its instances, so some are too many."""
+        clocked = {proc for proc, _net in self.clocks}
+        read: dict[str, set[str]] = defaultdict(set)
+        for proc, net in self.reads:
+            read[proc].add(net)
+        driven: dict[str, set[str]] = defaultdict(set)
+        for proc, net in self.drives:
+            driven[proc].add(net)
+        onward: dict[str, set[str]] = defaultdict(set)
+        back: dict[str, set[str]] = defaultdict(set)
+        steps = [(src, dst) for _connection, src, dst in self.connections]
+        steps += [(r, d) for p in read.keys() - clocked for r in read[p] for d in driven[p]]
+        for src, dst in steps:
+            onward[src].add(dst)
+            back[dst].add(src)
+
+        def reach(nets: Iterable[str], along: Mapping[str, set[str]]) -> set[str]:
+            seen = set(nets)
+            pending = list(seen)
+            while pending:
+                fresh = along.get(pending.pop(), set()) - seen
+                seen |= fresh
+                pending.extend(fresh)
+            return seen
+
+        ours = [each for each in self.connections if each[0] in loose]
+        after = reach((dst for _c, _src, dst in ours), onward)
+        before = reach((src for _c, src, _dst in ours), back)
+        series = {c for c, src, dst in ours if src in after or dst in before}
+        moved = reach((dst for c, _src, dst in self.connections if c in choices), onward)
+        flops = {proc for proc, net in self.clocks if net in moved}
+        launched = reach((net for p in flops for net in driven[p]), onward)
+        captured = reach((net for p in flops for net in read[p]), back)
+        return series, {c for c, src, dst in ours if src in launched or dst in captured}
 
 
 @dataclass(frozen=True)
@@ -394,8 +500,9 @@ def _verdict(row: Mapping[str, Any]) -> tuple[Any, ...]:
     )
 
 
-#: What the analysis of another compile found: its label, its nets and the crossings.
-OtherRows = tuple[str, Sources, list[dict[str, Any]]]
+#: What the analysis of another compile found: the compile, its nets, the crossings and
+#: the processes that launch one of them (it names one, ``clocks.row_launchers``).
+OtherRows = tuple[Compile, Sources, list[dict[str, Any]], Callable[[dict[str, Any]], set[str]]]
 
 
 def added_rows(
@@ -408,38 +515,54 @@ def added_rows(
     the *others* have: each with the label as ``only_with``, a confidence
     of 0.6 at most and its clocks named as in *rows*. A crossing is the same one if
     the two processes, the clocks, the signal and what is said of it are; a safe one
-    is not added to one that is listed there."""
+    is not added to one that is listed there. Nor is one of the signals of several
+    branches at once (:attr:`Compile.joined`), where nothing waives it, if it is listed, or
+    waived there from each register that launches it."""
     from hdl_kgraph.graph.clocks import display_name
     from hdl_kgraph.graph.synchronizers import counts_unsynchronized
 
     if not others:
         return rows
     same = cache(same_sources)
+
+    def same_signal(one: frozenset[str], other: frozenset[str]) -> bool:
+        """A signal that logic makes of a choice is not known in either: the register
+        that launches it is the same one."""
+        return same(one, other) or not (one or other)
+
     held: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         nets = [default.beside(row["driver_id"], root) for root in row["roots"]]
         held[row["driver_id"], row["reader_id"]].append({**row, "same": nets})
     out = list(rows)
-    for label, sources, found in others:
+    for taken, sources, found, launchers in others:
         fresh: list[dict[str, Any]] = []
         for row in found:
             nets = [sources.beside(row["driver_id"], root) for root in row["roots"]]
             safe = row["declared_safe"] or not counts_unsynchronized(
                 row["synchronizer"], row.get("conditional")
             )
-            if any(
-                _same_place(old["driver_instance"], row["driver_instance"])
-                and _same_place(old["reader_instance"], row["reader_instance"])
-                and all(map(same, old["same"], nets))
-                and (safe or _verdict(old) == _verdict(row))
-                for old in held[row["driver_id"], row["reader_id"]]
+            alike = {
+                driver: [
+                    old
+                    for old in held[driver, row["reader_id"]]
+                    if _same_place(old["driver_instance"], row["driver_instance"])
+                    and _same_place(old["reader_instance"], row["reader_instance"])
+                    and all(map(same, old["same"][:2], nets[:2]))
+                    and same_signal(old["same"][2], nets[2])
+                    and (safe or taken.joined or _verdict(old) == _verdict(row))
+                ]
+                for driver in {row["driver_id"], *(launchers(row) if taken.joined else ())}
+            }
+            if any(not old["declared_safe"] for old in alike[row["driver_id"]]) or all(
+                alike.values()
             ):
                 continue
             fresh.append(
                 {
                     **row,
                     "confidence": min(row["confidence"], CONFIDENCE_AMBIGUOUS),
-                    "only_with": label,
+                    "only_with": taken.label,
                     "same": nets,
                     **{
                         end: display_name(root, name_of)
@@ -516,6 +639,7 @@ __all__ = [
     "NO_COMPILES",
     "Compile",
     "Compiles",
+    "Flows",
     "OtherRows",
     "NetFlow",
     "Sources",

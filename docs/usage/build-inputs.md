@@ -531,13 +531,18 @@ the build warns, and names the instances and the defines that are left out:
 not analysed; build with -D to list them
 ```
 
-Ports that carry no clock or reset count last, those that depend on the fewest
-conditions first. If they do not fit into the limit, nothing is left out: the
-remaining ports share a few analyses. One or more (at most 3) have the skipped
-connection of each of these ports, and one has all connections of all of them, for the
-paths that pass two. What only these list is marked `[ifdef: with a choice of X, Y,
-Z]`; some of it may be in no real compile. What is listed without a mark is of the
-compile without defines only, however many branches there are.
+Ports that carry no clock or reset count last. If their choices do not all fit into
+the limit, no branch is left out, but not every combination is analysed: the skipped
+branches are taken one by one, up to the limit; those still left share at most 3
+analyses, each with one branch of every port. A path that needs the branches of two
+ports, one after the other, or of a clock and a signal, gets analyses in which these
+ports have all their branches at once. What only the shared analyses list is marked
+`[ifdef: with a choice of X, Y, Z]`. Some of it may be in no real compile, and it names
+one of the registers. Where a port has several branches at once, a `set_false_path`,
+`set_case_analysis` or `[cdc] static` on one of its signals does not count, as it says
+nothing of the others: such a row can stay listed although its own path is declared
+safe. What is listed without a mark is of the compile without defines only, however
+many branches there are.
 
 This is for the connections of an instance, by position or by name. Branches around an
 `assign` need no other analysis: both drive the net, the skipped one at 0.6. A clock that

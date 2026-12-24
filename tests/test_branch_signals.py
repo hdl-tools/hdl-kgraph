@@ -14,7 +14,7 @@ import pytest
 
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import summary
-from hdl_kgraph.graph.branch_compiles import MAX_COMPILES, branch_compiles
+from hdl_kgraph.graph.branch_compiles import MAX_COMPILES, MAX_SWAPS, branch_compiles
 from hdl_kgraph.pipeline import default_db_path, run_build
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 from hdl_kgraph.storage.summaries import clock_summary_sql
@@ -172,9 +172,9 @@ def test_a_false_path_on_one_signal_keeps_the_crossing_of_the_other(
     payload = _payload(tmp_path, text + "endmodule\n", sdc=f"set_false_path {path}\n")
     listed = _rows(payload, text)
     assert {row[0] for row in listed} == {"a_q"}
-    (only_with,) = {row[3] for row in listed}
-    assert only_with is not None
-    assert only_with.startswith("M0" if count == 1 else "a choice of ")
+    # Each port's branch is analysed alone, the last one's as one of a choice.
+    labels = {s["only_with"] for s in payload["cdc_suspects"]}
+    assert labels <= {*(f"M{n}" for n in range(MAX_COMPILES)), f"a choice of M{MAX_COMPILES}"}
 
 
 def _many(count: int) -> str:
@@ -187,7 +187,7 @@ def _many(count: int) -> str:
 
 
 def test_past_the_limit_no_crossing_is_lost(tmp_path: Path, text: str) -> None:
-    """The analysis without defines is exact, and one more has all the branches."""
+    """Every branch has an analysis: the first ones their own, the others one more."""
     count = MAX_COMPILES + 1
     cap = text[text.index("module cap") : text.index("endmodule") + len("endmodule\n")]
     caps = "".join(cap.replace("module cap", f"module cap{n}") for n in range(count))
@@ -212,7 +212,8 @@ def test_past_the_limit_no_crossing_is_lost(tmp_path: Path, text: str) -> None:
 
 def test_signals_give_way_to_clocks() -> None:
     """Six conditions of a clock leave no compile for a signal of another one; the
-    signal of the same condition needs none of its own."""
+    signal of the same condition needs none of its own. Its branch is still analysed, on
+    the clock without defines."""
 
     def port(inst: str, formal: str, name: str) -> list[tuple[str, str, str, Any]]:
         return [(inst, formal, net, [[[name, net == "a", False]]]) for net in ("a", "b")]
@@ -223,8 +224,116 @@ def test_signals_give_way_to_clocks() -> None:
     assert ("u0", "d", "a") in found.choices
     assert found.loose == {("u1", "d", "a"), ("u1", "d", "b")}
     assert ("u1", "d", "a") in found.default.without
-    # The other branch of that port alone, then both of them.
-    assert [c.label for c in found.others[:2]] == ["a choice of Z"] * 2
+    assert found.others[-1].label == "Z"
     parts = [{net for net in "ab" if ("u1", "d", net) in c.without} for c in found.others]
-    assert parts == [{"b"}, set(), *[set()] * (len(parts) - 2)]
+    assert parts == [*[{"a"}] * (len(parts) - 1), {"b"}]
     assert found.left_out == ()
+
+
+def _limits(mods: int) -> tuple[str, str]:
+    """Ports that use up the limits, each of a module of its own, on nothing else."""
+    caps = "".join(
+        f"module pad{n} (input logic c, d, output logic q);\n  always_ff @(posedge c) q <= d;\n"
+        "endmodule\n"
+        for n in range(mods)
+    )
+    uses = "".join(
+        f"  pad{n} p{n} (.c(cb),\n`ifdef P{n}\n    .d(b_o),\n`else\n    .d(b_q),\n`endif\n"
+        f"    .q(q[{n}]));\n"
+        for n in range(mods)
+    )
+    return caps, uses
+
+
+TOP = (
+    "module cap (input logic c, d, output logic q);\n  always_ff @(posedge c) q <= d;\nendmodule\n"
+    "module buffer (input logic i, output logic o);\n  assign o = i;\nendmodule\n"
+    "module top (input logic ca, cb, d, output logic a_o, a_q, b_o, b_q, z,\n"
+    f"            output logic [{MAX_COMPILES}:0] q);\n  logic n;\n"
+    "  always_ff @(posedge ca) a_o <= d;\n  always_ff @(posedge ca) a_q <= d;\n"
+    "  always_ff @(posedge cb) b_o <= d;\n  always_ff @(posedge cb) b_q <= d;\n"
+)
+#: ``a_q`` reaches ``z`` past two ports, with both defines only.
+SERIES = (
+    "  buffer b (\n`ifdef W\n    .i(a_q),\n`else\n    .i(a_o),\n`endif\n    .o(n));\n"
+    "  cap u (.c(cb),\n`ifdef M\n    .d(n),\n`else\n    .d(b_q),\n`endif\n    .q(z));\n"
+)
+#: ``b_o`` reaches ``z`` on another clock, with both defines only.
+CLOCKED = (
+    "  cap u (\n`ifdef W\n    .c(ca),\n`else\n    .c(cb),\n`endif\n"
+    "`ifdef M\n    .d(b_o),\n`else\n    .d(b_q),\n`endif\n    .q(z));\n"
+)
+
+
+@pytest.mark.parametrize("pads", [0, MAX_COMPILES], ids=["every-choice", "past-the-limit"])
+@pytest.mark.parametrize(
+    ("body", "register", "safe"),
+    [(SERIES, "a_q", "a_o"), (CLOCKED, "b_o", "b_q")],
+    ids=["two-ports", "clock-and-signal"],
+)
+def test_a_crossing_that_needs_two_branches(
+    tmp_path: Path, body: str, register: str, safe: str, pads: int
+) -> None:
+    """A false path on the signal of the other branch does not waive it."""
+    caps, uses = _limits(pads)
+    source = f"{caps}{TOP}{body}{uses}endmodule\n"
+    sdc = f"set_false_path -to [get_ports {safe}]\n"
+    real = _payload(tmp_path / "both", source, "W", "M", sdc=sdc)
+
+    def crossing(payload: dict[str, Any]) -> set[tuple[str, str]]:
+        lines = source.splitlines()
+        return {
+            (lines[int(s["driver_id"].split("@")[1]) - 1].split(") ")[1], s["reader_id"])
+            for s in payload["cdc_suspects"]
+        }
+
+    ((launcher, reader),) = crossing(real)
+    assert launcher == f"{register} <= d;"
+    listed = _payload(tmp_path / "none", source, sdc=sdc)
+    assert reader in {r for _l, r in crossing(listed)}
+    assert all(s["confidence"] == 0.6 for s in listed["cdc_suspects"])
+    assert any("a choice of" in s["only_with"] for s in listed["cdc_suspects"]) == bool(pads)
+
+
+def test_past_the_limit_a_waived_crossing_stays_waived(tmp_path: Path) -> None:
+    """Each register that launches one is waived where it does."""
+    caps, uses = _limits(MAX_COMPILES)
+    source = f"{caps}{TOP}{SERIES}{uses}endmodule\n".replace(".d(b_q)", ".d(a_o)", 1)
+    sdc = "".join(f"set_false_path -from [get_cells {reg}_reg]\n" for reg in ("a_o", "a_q"))
+    payload = _payload(tmp_path, source, sdc=sdc)
+    (left,) = payload["cdc_suspects"]
+    assert left["only_with"].startswith("a choice of ")  # it needs both, with W and M
+    assert len(payload["cdc_suppressed"]) == 2
+
+
+def test_past_the_limit_every_branch_of_one_port_counts(tmp_path: Path) -> None:
+    """More branches on one port than there are analyses; two of the last ones cross."""
+    count = MAX_COMPILES + MAX_SWAPS + 2
+    text = (
+        "module top (input logic ca, cb, d, output logic a_o, a_q, q);\n"
+        f"  logic {', '.join(f'r{n}' for n in range(count))};\n"
+        "  always_ff @(posedge ca) a_o <= d;\n  always_ff @(posedge ca) a_q <= d;\n"
+    )
+    nets = [f"r{n}" for n in range(1, count - 1)] + ["a_o", "a_q"]
+    chain = "".join(
+        f"`{'elsif' if n else 'ifdef'} M{n:02}\n    .d({net}),\n" for n, net in enumerate(nets)
+    )
+    text += f"  cap u (.c(cb),\n{chain}`else\n    .d(r0),\n`endif\n    .q(q));\n"
+    text += "".join(f"  always_ff @(posedge cb) r{n} <= d;\n" for n in range(count))
+    cap = TOP[: TOP.index("module buffer")]
+    sdc = "set_false_path -to [get_ports a_o]\n"
+    payload = _payload(tmp_path, f"{cap}{text}endmodule\n", sdc=sdc)
+    (row,) = payload["cdc_suspects"]
+    assert row["confidence"] == 0.6 and row["only_with"].startswith("a choice of ")
+
+
+def test_past_the_limit_ports_that_no_path_joins_add_no_row(tmp_path: Path) -> None:
+    """Signals of different clocks meet in no port, so every row is in some compile."""
+    caps, uses = _limits(MAX_COMPILES + 1)
+    uses = uses.replace(".d(b_o)", ".d(a_q)", 1).replace(".d(b_q)", ".d(a_o)", 1)
+    source = f"{caps}{TOP}{uses}endmodule\n"
+    payload = _payload(tmp_path, source)
+    assert not any("a choice of P0" in label for label in payload["ifdef_compiles"])
+    assert {s["reader_id"].split("::")[-1].split(".")[0] for s in payload["cdc_suspects"]} == {
+        "process:pad0"
+    }

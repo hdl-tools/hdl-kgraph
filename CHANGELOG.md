@@ -172,8 +172,8 @@ the major version, and schema changes ship with a migration.
   row could name the register of the skipped branch. The branches of all ports are now
   analysed as those of clocks (#639): the compile without defines has its own signal
   only, and a crossing that needs `X` is listed at 0.6 at most with `only_with`. This
-  hides no crossing: signals past the limit of analyses share a few more, in which
-  every branch counts. A false path on one of the signals hid the crossing of the other,
+  hides no crossing: past the limit of analyses every branch is still analysed, alone
+  or with those of other ports. A false path on one of the signals hid the crossing of the other,
   too; it no longer does. See [build inputs](docs/usage/build-inputs.md). The first
   `update` by this version rebuilds the database (#526). No schema or IR version change.
 
