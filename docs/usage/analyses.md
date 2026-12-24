@@ -1100,7 +1100,20 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   unexpanded parent still triggers #279 expansion along that parent (#367),
   so both expansions run together. If the expansion exceeds the
   #180 budget, the module stays analysed once and the object declares
-  nothing, as before. Since #296:
+  nothing, as before.
+  A `set_false_path` object on the *other* side of a port expands, too
+  (#516). With `dst u (.d(x))` and `dst v (.d(y))` on the same clocks, one
+  analysis of `dst` makes `x` and `y` one net, so `-through [get_nets x]`,
+  `-from [get_cells x_q_reg]` or `-from [get_cells s1]` (the instance
+  driving `x`) used to waive the crossing into `v` as well. Every module
+  whose ports merge the named net with another net of the same elaboration
+  is now analysed per instance path: nets, pins, registers, black-box pins
+  and the outputs of `-from` / `-through` instances count. `get_ports`
+  objects do not (splitting for the reset and scan ports of a SoC costs many
+  modules), nor does a plain name of the shared module's own net
+  (`[get_nets d]`), which names it in every instance. Past the #180 budget
+  the false path is undecided: both crossings stay listed, with a
+  `sdc_undecided_false_path` entry. Since #296:
   - an object under an SDC guard that fails (#283) is not read, so it
     expands nothing either: the payload is the one without it, plus the
     `sdc_guard` entry;

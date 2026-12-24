@@ -3829,6 +3829,13 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **A false path keeps to the instance it names (#516).** Base and fix give the
+  same four clock payloads, byte for byte: the SoC's SDC names ports and clocks
+  only, which split nothing. Build time is the same within the noise (CPU,
+  before → after: 11.9 → 11.5 s and 10.4 → 11.0 s without the SDC, 12.1 → 12.7 s
+  and 11.3 → 11.2 s with it). With the three wildcard lines of #517 it is 14.2 →
+  14.6 s.
+
   **A crossing is waived only when every launching register is (#517).** Base
   and fix give the same four clock payloads, byte for byte (no SDC and the
   sky130 SDC, no defines and `-D SYNTHESIS`): 475 / 300 suspects and 724 / 472
