@@ -46,7 +46,7 @@ import re
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -70,6 +70,7 @@ from hdl_kgraph.enrich import (
     summarize_enrichment,
 )
 from hdl_kgraph.enrich.base import Discrepancy
+from hdl_kgraph.graph import primitives
 from hdl_kgraph.graph.bounded_link import (
     changed_target_names_bounded,
     link_incremental_bounded,
@@ -1023,10 +1024,11 @@ class _PendingUnit:
         return self.future.result()  # type: ignore[union-attr]
 
 
-class _PackageTasksChanged(Exception):
+class _CalleesChanged(Exception):
     """An ``update`` changed a package task that a clean unit's clocked
-    process looked up (#284): that unit must be re-parsed too. *files* are
-    the files declaring those processes."""
+    process looked up (#284), or a primitive that it has an instance of
+    (#629): that unit must be re-parsed too. *files* are the files declaring
+    those processes and instances, each with the reason."""
 
     def __init__(self, files: dict[str, str]) -> None:
         super().__init__(sorted(files))
@@ -1104,7 +1106,7 @@ def _resolve_package_tasks(
 
     On ``update`` (*store* given) the index also holds the clean units'
     tasks, read from the database. If a task a clean unit looked up changed,
-    that unit's facts are stale: :class:`_PackageTasksChanged` names it so
+    that unit's facts are stale: :class:`_CalleesChanged` names it so
     ``run_update`` re-parses it too, which keeps ``update`` equal to ``build``.
     """
     entries = [(key, text) for ir in irs for _id, key, text in _ir_tasks(ir)]
@@ -1129,7 +1131,7 @@ def _resolve_package_tasks(
             if changed & set(keys) and file not in dirty and node_id not in fresh_ids
         }
         if stale:
-            raise _PackageTasksChanged(stale)
+            raise _CalleesChanged(stale)
     else:
         index = _task_index(entries)
     if not index:
@@ -1151,6 +1153,49 @@ def _resolve_package_tasks(
         # Only the IR is new: what the unit read (`macro_deps`, #483) and set
         # is the same text's.
         units[relpath] = replace(units[relpath], ir=ir_codec.ir_to_json(fresh))
+
+
+def _resolve_primitives(
+    irs: list[FileIR],
+    store: SqliteStore | None,
+    dirty_files: set[str] | None,
+    clean_headers: Set[str] | None,
+) -> primitives.Primitives:
+    """The user-defined primitives of the design (#629), which
+    :func:`~hdl_kgraph.graph.primitives.expand` follows.
+
+    On ``update`` (*store* given) :class:`_CalleesChanged` names the clean units
+    with an instance that is of another declaration now. *clean_headers* is given
+    if *irs* lacks the clean units: the headers that these splice. Their
+    declarations then come from the database.
+    """
+    found = primitives.declared_in(irs)
+    now = primitives.primitives_of(found.values())
+    if store is None:
+        return now
+    dirty = dirty_files or set()
+    stored = store.load_primitive_facts(now)
+    if clean_headers is not None:
+        for node_id, unit, name, declared in stored:
+            spliced = declared.file != unit and declared.file in clean_headers
+            if declared.file not in dirty and (unit not in dirty or spliced):
+                found.setdefault(node_id, (name, declared))
+        now = primitives.primitives_of(found.values())
+    old = primitives.primitives_of((name, declared) for _id, _unit, name, declared in stored)
+    changed = {name for name in old.keys() | now.keys() if old.get(name) != now.get(name)}
+    if changed:
+        fresh = [ir for ir in irs if ir.path in dirty]
+        fresh_ids = {n.id for ir in fresh for n in ir.nodes}.union(*map(header_copy_ids, fresh))
+        stale = {
+            file: f"has an instance of primitive {target}"
+            for node_id, file, target in store.load_instances_of(changed)
+            if file not in dirty
+            and node_id not in fresh_ids
+            and primitives.chosen(old, target, file) != primitives.chosen(now, target, file)
+        }
+        if stale:
+            raise _CalleesChanged(stale)
+    return now
 
 
 def _link_pass2(
@@ -1384,6 +1429,7 @@ def _selective_link(
     *,
     hierarchy_separator: str = "/",
     included: Mapping[str, Iterable[str]] | None = None,
+    udps: primitives.Primitives | None = None,
     check_only: bool = False,
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Bounded re-link for the selective-decode path: decode only the *affected*
@@ -1391,7 +1437,7 @@ def _selective_link(
     dirty closure straight from SQLite. Raises :class:`_SelectiveLinkUnavailable`
     when bind/configuration directives force a full re-link (which would need
     every unit's IR). *included* lists the headers each clean unit splices,
-    for the #446 provenance plan."""
+    for the #446 provenance plan, and *udps* the design's primitives (#629)."""
     store = SqliteStore(db_path)
     prior_ref_index = store.load_ref_index()
     if any(r.edge_kind is EdgeKind.BINDS for r in prior_ref_index) or any(
@@ -1405,7 +1451,7 @@ def _selective_link(
         if stored is None:
             return None
         try:
-            return ir_codec.ir_from_json(stored.ir)
+            return primitives.expand(ir_codec.ir_from_json(stored.ir), udps or {})
         except (KeyError, TypeError, ValueError) as exc:
             raise _SelectiveLinkUnavailable from exc
 
@@ -1462,7 +1508,8 @@ def _selective_link(
                 # unit that still needs re-resolution.
                 raise _SelectiveLinkUnavailable
             try:
-                affected_irs.append(copies.rename(ir_codec.ir_from_json(stored.ir)))
+                raw = ir_codec.ir_from_json(stored.ir)
+                affected_irs.append(copies.rename(primitives.expand(raw, udps or {})))
             except (KeyError, TypeError, ValueError) as exc:
                 raise _SelectiveLinkUnavailable from exc
         unit_irs = [ir for ir in irs if ir.path in dirty_files] + affected_irs
@@ -1716,7 +1763,7 @@ def _execute(
             PreprocEmitter().emit(pp, ir)
             report.includes_resolved += sum(1 for ev in pp.includes if ev.resolved is not None)
             report.includes_unresolved += sum(1 for ev in pp.includes if ev.resolved is None)
-            file_warnings = list(pp.warnings)
+            file_warnings = [*pp.warnings, *ir.warnings]
             if _ir_task_calls(ir):
                 task_callers.append((len(irs), found.relpath, pp))
             macro_keys.update((d.file, d.name, d.line) for d in pp.macro_defs)
@@ -2000,6 +2047,17 @@ def _execute(
         SqliteStore(db_path) if incremental and db_path is not None else None,
         dirty_files,
     )
+    # #629: which instances are of a primitive. The stored IRs stay as parsed.
+    udps = _resolve_primitives(
+        irs,
+        SqliteStore(db_path) if incremental and db_path is not None else None,
+        dirty_files,
+        None
+        if macro_lite is None
+        else {h for p in clean_set if p in macro_lite for h in _spliced_headers(macro_lite[p])},
+    )
+    irs = [primitives.expand(ir, udps) for ir in irs] if udps else irs
+    report.warnings.extend(primitives.differing(udps))
     report.parse_s = time.perf_counter() - _t_parse
     report.macros_defined = len(macro_keys)
 
@@ -2043,6 +2101,7 @@ def _execute(
             root=base,
             hierarchy_separator=options.hierarchy_separator,
             included=spliced,
+            udps=udps,
             check_only=check_only,
         )
     else:
@@ -2722,20 +2781,21 @@ def _update(
         report.elapsed_s = time.perf_counter() - started
         return report
 
-    # #284: a clean unit whose clocked process inlines a package task that
-    # changed is re-parsed too (with its include dependents), then the update
-    # runs again; if that adds nothing to re-parse, rebuild instead.
+    # #284, #629: a clean unit whose clocked process inlines a package task, or
+    # which has an instance of a primitive, that changed is re-parsed too (with its
+    # include dependents), then the update runs again; if that adds nothing to
+    # re-parse, rebuild instead.
     while True:
         try:
             return attempt()
-        except _PackageTasksChanged as exc:
+        except _CalleesChanged as exc:
             grown = {
                 path: why
                 for path, why in dirty_closure(dependencies, exc.files).items()
                 if path not in dirty
             }
             if not set(grown) & discovered_relpaths:
-                return full_rebuild("a package task changed under a clean caller")
+                return full_rebuild("a package task or primitive changed under a clean caller")
             dirty.update(grown)
         except _HeaderUnitsChanged as exc:
             dirty.update(exc.files)

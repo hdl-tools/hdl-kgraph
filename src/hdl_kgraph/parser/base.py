@@ -274,10 +274,12 @@ class UnresolvedRef:
 
     Positional ``CONNECTS``/``PARAMETERIZES`` resolve against the target's
     PORT/PARAMETER children via their declaration-order ``attrs["index"]``,
-    those of skipped `` `ifdef `` branches (``conditional`` children, refs below
-    1.0) apart from the others (#487). A blank positional connection has an empty
-    ``expr_text``, as ``.port()`` has (#508). ``expr_facts`` is what an assign of
-    the expression to the port would record (#520): ``op``, ``data``, ``index``,
+    those of skipped `` `ifdef `` branches apart from the others (#487). Such a ref
+    has its ``branches`` and, once per branch, the list as the ``compile`` that reads
+    it has it (#579, :mod:`hdl_kgraph.parser.positional`). A blank positional
+    connection has an empty ``expr_text``, as ``.port()`` has (#508).
+    ``expr_facts`` is what an assign of the expression to the port would record
+    (#520): ``op``, ``data``, ``index``,
     ``elements``, ``select_drops``. For a VHDL select the linker adds it to the
     edge (#574). ``genvars`` lists the generate loop variables the text names.
     The M5 dataflow kinds (the last three rows) are **scoped**: ``target_name``

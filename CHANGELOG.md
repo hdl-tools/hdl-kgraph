@@ -353,6 +353,67 @@ the major version, and schema changes ship with a migration.
   an older database parses the files with such a name again, once. No schema or
   IR version change.
 
+- **User-defined primitives are followed (#629); hidden crossings are listed.** A
+  net driven by an instance of a `primitive` had no driver, so a crossing through a
+  mux of a cell library, or into a flop that is a primitive, was not listed, with no
+  warning. The table is now read for what it does: each instance is a gate, a
+  flop or a latch as the same code by hand would be, also where the primitive is
+  declared in another file, and in `merge`. A table with one input that copies or
+  inverts is a buffer or an inverter; every other table without a state is logic of
+  all its inputs. If the clock of a table with a state cannot be told, its output is
+  followed as logic of all its inputs, and the build warns with the name of the
+  primitive; it also warns when a primitive is not declared alike everywhere. An
+  instance without a name is an INSTANCE too, named `<primitive>@<line>`, and a
+  black box if no file declares it. See [analyses](docs/usage/analyses.md). The first
+  `update` by this version rebuilds the database (#526). No schema or IR version
+  change.
+
+- **A positional connection that stands for one of another `` `ifdef `` branch binds to
+  the same port (#579); hidden crossings are listed.** In `` cap u (cb, `ifdef X a_q,
+  `else b_q, `endif q); `` without defines, `a_q` was bound to no port, and its
+  crossing was not listed, with no warning. It now binds to its port in the compile
+  that reads its branch, at 0.6, as it does by name; also in the place of a blank,
+  for parameter overrides, for an instance or module that is in a skipped branch
+  itself, and when the branches share the comma behind the `` `endif ``. That last form
+  was a syntax error, so the skipped branch was dropped. See
+  [build inputs](docs/usage/build-inputs.md).
+- **Two clocks on one port of an instance, one per `` `ifdef `` branch, are no longer one
+  clock (#579).** `` `ifdef X .c(ca), `else .c(cb), `endif `` made `ca` and `cb` one
+  domain, which hid every crossing between them. The clock of a compile without
+  defines counts now. Resets in `rdc` likewise. The first `update` by this version
+  rebuilds the database (#526). No schema or IR version change.
+
+- **An attribute in a positional connection list is no part of the connection
+  (#577); hidden crossings are listed.** `cap u (clk_b, (* keep *) a_q, q);` bound
+  the port to `(* keep *) a_q`, which also read a net `keep`: the crossing was
+  `unknown` at 0.6, and not listed if the attribute alone stood in a skipped
+  `` `ifdef `` branch. With nothing behind the attribute (`cap u ((* keep *) ,
+  clk_b, a_q, q);`) the list was a syntax error, the connections behind it moved,
+  and the crossing was not listed. The list is now read as without the
+  attributes, with a blank where nothing is left. The first `update` by this
+  version rebuilds the database (#526). No schema or IR version change.
+
+- **An instance whose first positional connection is a bit select is an instance
+  (#569); hidden crossings are listed.** `cap u (q[2], clk);` made no instance
+  when it stood behind a declaration, an `always` or an `assign`: the grammar
+  reads it as one of a user-defined primitive. So no crossing into `cap` was
+  listed, `tree` and `query instances-of` left the instance out, and `lint` called
+  `cap` dead, with no warning. The same held for `v[i]`, `{v[1]}`, `s.b[1]`,
+  `cap #(1) u (...)`, instance arrays and lists of instances, and for an attribute
+  in front of the instance wherever it stands. An instance of a primitive that
+  the same file declares, one without a name and one with a drive strength stay
+  primitives; one of a primitive in another file is now a black box, as it is
+  with a plain net first. The first `update` by this version rebuilds the database
+  (#526). No schema or IR version change.
+
+- **`` `undefineall `` is read (#538); hidden crossings are listed.** The macros
+  stayed defined behind it, so the wrong side of a later `` `ifdef `` was read,
+  and a crossing in the other side was missing, with no warning. It now undefines
+  every macro that the sources define, in earlier files too. The macros of the
+  command line stay (`-D`, `+define+`, configuration), with their own text if
+  a source had redefined one. The first `update` by this version rebuilds the
+  database (#526). No schema or IR version change.
+
 - **An inverter in front of or inside a synchronizer no longer counts as glitch
   logic (#606).** `assign n = ~a_q;` in front of two flops was
   `logic_before_sync`, and `m <= ~a_q;` in the first one `logic_in_chain`. An

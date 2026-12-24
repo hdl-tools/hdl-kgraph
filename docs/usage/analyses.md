@@ -1831,9 +1831,34 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `--readers`, the CDC and RDC views and the reset tree see them. Not
   followed: a subroutine declared in another file (a package task in a
   separate file: its arguments stay reads, as before, unless a clocked
-  process inlines it, #284), a `pkg::f()` or `obj.f()` call (likewise),
-  pull gates (`pullup`/`pulldown` drive a constant), and
-  user-defined primitives.
+  process inlines it, #284), a `pkg::f()` or `obj.f()` call (likewise), and
+  pull gates (`pullup`/`pulldown` drive a constant).
+- **User-defined primitives are gates, flops and latches (#629).** The table of a
+  `primitive` is read for what it does at each change of an input, not for how it is
+  written, so the rows that a cell library adds against pessimism, for a notifier
+  or for a supply do not matter. An instance is then followed as this code would be:
+
+  | Table | Followed as |
+  | --- | --- |
+  | no state, one input, copies or inverts it | `buf` or `not` |
+  | no state, otherwise | a gate of all its inputs |
+  | takes its data at one edge of one input | `always @(posedge ck)`, with the asynchronous sets and resets |
+  | follows its data at one level of one input | `always_latch` |
+  | any other state (no clock, two clocks, both edges, more than 10 inputs) | a gate of all its inputs, with a warning |
+
+  The primitive may be declared in another file. An inverted clock pin (`~ck`) is
+  the other edge. A flop whose clock pin is open or a constant is followed as a
+  gate of all its inputs. A name that no file declares is a black box, as for a
+  module. If two files declare a primitive differently, an instance that may be of
+  either is a gate of all its inputs, with a warning; if a module and a primitive
+  have one name, an instance that may be of either is followed as both, at
+  confidence 0.6. Such an instance is never a stage of a synchronizer. A primitive
+  is no module: it is not in `hierarchy` tops, `query modules` or the unused modules
+  of `lint`. Not done: a constant on an input is not looked up in the table, so a
+  buffer with a supply pin, or a scan mux with its select tied off, counts as logic
+  in front of a synchronizer (`logic_before_sync`); the state of a table whose clock
+  cannot be told is not followed; the ports of a primitive are not in
+  `tools port-map`, and `lint` does not report its open terminals.
 - **A synchronizer written inside a task (#272).** In an edge-sensitive
   process, a call to a task declared in the same file (in the module, a
   package or `$unit`) is read as if the task's body were written at the

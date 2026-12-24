@@ -142,6 +142,23 @@ def test_cross_partition_resolution_confidence(tmp_path: Path) -> None:
 # -- overlap dedup + conflict policy ------------------------------------------
 
 
+def test_a_primitive_of_another_partition(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#629: the library in one block, its instances in the other."""
+    for path in (fixtures_dir / "primitives").iterdir():
+        (tmp_path / path.name).write_text(path.read_text())
+    db0, db1, mono = (tmp_path / name for name in ("p0.db", "p1.db", "mono.db"))
+    run_build(tmp_path, db_path=db0, options=BuildOptions(sources=["cells.v"]))
+    run_build(tmp_path, db_path=db1, options=BuildOptions(sources=["top.v"]))
+    run_build(tmp_path, db_path=mono)
+    for sources in ([db0, db1], [db1, db0]):
+        out = tmp_path / "out.db"
+        run_merge(sources, out)
+        assert _signature(_graph(out)) == _signature(_graph(mono))
+        assert SqliteStore(out).load_summary("clock_domains") == SqliteStore(mono).load_summary(
+            "clock_domains"
+        )
+
+
 def test_overlap_dedup_same_hash(tmp_path: Path) -> None:
     """A file present in both partitions with identical content dedups cleanly."""
     _write_design(tmp_path)

@@ -311,6 +311,17 @@ _FIXTURE_SETS = [
     ["vhdl_classic_edge/top.vhd"],
     ["cdc_reset_data/top.sv"],
     ["cdc_reset_data/top.vhd"],
+    # #579: connections of `ifdef branches that stand for each other.
+    ["positional_branches/top.sv"],
+    ["positional_branches/commas.sv"],
+    # #629: user-defined primitives, declared in another file.
+    ["primitives/cells.v", "primitives/top.v"],
+    # #577: attributes in positional connection lists.
+    ["connection_attribute/top.sv"],
+    # #569: an instance whose first positional connection is a bit select.
+    ["bit_select_instance/top.sv"],
+    # #538: `undefineall, also of a macro an earlier file defines.
+    ["undefineall/a_cfg.sv", "undefineall/top.sv"],
     # #352: get_cells paths through VHDL generate statements (for, if,
     # nested) under a parent instance: waived, an iteration undecided, a
     # block that is not there matches no net.

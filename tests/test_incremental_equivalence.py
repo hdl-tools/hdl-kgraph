@@ -9411,7 +9411,8 @@ def _pp_view(root: Path) -> tuple[list[tuple[str, str, float]], int, str | None]
 
 _PP_RIGHT = [("W", "8", 0.8), ("clk", "clk_b", 0.8), ("d", "a_q", 0.8), ("q", "q", 0.8)]
 _PP_SHIFTED = [("EXTRA", "8", 0.8), ("clk", "a_q", 0.8), ("d", "q", 0.8), ("scan_en", "clk_b", 0.8)]
-_PP_ALTERNATIVE = [("EXTRA", "4", 0.6), ("scan_en", "clk_a", 0.6)]
+# `clk_a` stands in the place of `clk_b`, whatever ports SCAN adds (#579).
+_PP_ALTERNATIVE = [("EXTRA", "4", 0.6), ("clk", "clk_a", 0.6)]
 
 
 @pytest.mark.parametrize(
@@ -13445,6 +13446,367 @@ def test_incremental_matches_full_hidden_crossing(
     assert verdicts() == after
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+# -- #538: `undefineall in an earlier file ------------------------------------
+
+_UA_FILES = {
+    "a_cfg.sv": "`define ALT\n`define W 2\n",
+    "b_mid.sv": "module mid;\nendmodule\n",
+    "c_far.sv": "module far(output logic [`W-1:0] o);\nendmodule\n",
+}
+_UA_ALL = "`undefineall\n"
+_UA_SKIPPED = "`ifdef Q\n`undefineall\n`endif\n"
+
+
+@pytest.mark.parametrize("defines", [[], ["ALT"], ["Q"]], ids=["none", "ALT", "Q"])
+@pytest.mark.parametrize(
+    ("name", "old", "new"),
+    [
+        ("b_mid.sv", "endmodule\n", "endmodule\n" + _UA_ALL),
+        ("b_mid.sv", "endmodule\n", "endmodule\n" + _UA_SKIPPED),
+        ("a_cfg.sv", "`define W 2\n", "`define W 2\n" + _UA_ALL),
+        ("a_cfg.sv", "`define ALT\n", _UA_ALL + "`define ALT\n"),
+        ("top.sv", "`undefineall\n", ""),
+    ],
+    ids=["own-file", "skipped", "behind", "before", "reader"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize("kept", [False, True], ids=["reads", "undefineall-too"])
+def test_incremental_matches_full_undefineall(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    name: str,
+    old: str,
+    new: str,
+    back: bool,
+    kept: bool,
+    defines: list[str],
+) -> None:
+    """#538: update == build when a file gains or loses `` `undefineall ``, with
+    files behind it that are not edited: one that tests a macro, one that uses
+    one, and *kept*, one that has an `` `undefineall `` itself, whose replay has
+    to act on the macros of the new table."""
+    for file, text in _UA_FILES.items():
+        (tmp_path / file).write_text(text)
+    text = (fixtures_dir / "undefineall" / "top.sv").read_text()
+    (tmp_path / "top.sv").write_text(
+        text if kept or name == "top.sv" else text.replace(_UA_ALL, "")
+    )
+    (tmp_path / "z_last.sv").write_text("`ifdef ALT\nmodule alt;\nendmodule\n`endif\n")
+    if back:
+        _replace(tmp_path, name, old, new)
+        old, new = new, old
+        if not old:  # put the line back in front of the module
+            old, new = "module top", _UA_ALL + "module top"
+    options = BuildOptions(defines=dict.fromkeys(defines), bounded_link=_BOUNDED_LINK)
+    run_build(tmp_path, options=options)
+    _replace(tmp_path, name, old, new)
+    report = run_update(tmp_path, options=options)
+    assert report.full_rebuild_reason is None
+    updated = _tables(tmp_path)
+    run_build(tmp_path, options=options)
+    assert updated == _tables(tmp_path)
+
+
+def test_update_lists_the_crossing_an_undefineall_uncovers(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    (tmp_path / "a_cfg.sv").write_text("`define ALT\n")
+    top = (fixtures_dir / "undefineall" / "top.sv").read_text().replace(_UA_ALL, "")
+    (tmp_path / "top.sv").write_text(top)
+
+    def crossings() -> list[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return [e["signal_name"] for e in payload["cdc_suspects"]]
+
+    run_build(tmp_path)
+    assert crossings() == []
+    (tmp_path / "a_cfg.sv").write_text("`define ALT\n" + _UA_ALL)
+    _update(tmp_path)
+    assert crossings() == ["a_q"]
+    (tmp_path / "a_cfg.sv").write_text("`define ALT\n")
+    _update(tmp_path)
+    assert crossings() == []
+
+
+# -- #629: user-defined primitives ----------------------------------------------
+
+_UDP_FF = """primitive cell_x(q, d, ck); output q; reg q; input d, ck;
+table 0 r:?:0; 1 r:?:1; ? f:?:-; * ?:?:-; endtable endprimitive
+"""
+_UDP_LOGIC = """primitive cell_x(q, d, ck); output q; input d, ck;
+table 0 ?:0; 1 0:0; 1 1:1; endtable endprimitive
+"""
+_UDP_MODULE = "module cell_x(output logic q, input d, ck); assign q = d; endmodule\n"
+_UDP_TOP = """module top(input logic ca, cb, d, output logic q);
+  logic a_q; wire w;
+  always_ff @(posedge ca) a_q <= d;
+  cell_x u(w, a_q, cb);
+  always_ff @(posedge cb) q <= w;
+endmodule
+module bystander(input logic a, output logic b); other v(b, a, a); endmodule
+"""
+_UDP_FILES: dict[str, dict[str, str]] = {
+    "none": {},
+    "flop": {"u.v": _UDP_FF},
+    "logic": {"u.v": _UDP_LOGIC},
+    "module": {"u.v": _UDP_MODULE},
+    "renamed": {"u.v": _UDP_FF.replace("cell_x", "other")},
+    "twice": {"u.v": _UDP_FF, "u2.v": _UDP_FF},
+    "differing": {"u.v": _UDP_FF, "u2.v": _UDP_LOGIC},
+    "both": {"u.v": _UDP_FF, "u2.v": _UDP_MODULE},
+    "header": {"u.vh": _UDP_FF, "u.v": '`include "u.vh"\n', "u2.v": '`include "u.vh"\n'},
+    "header-once": {"u.vh": _UDP_FF, "u2.v": '`include "u.vh"\n'},
+    "header-unused": {"u.vh": _UDP_FF, "u2.v": "module lone; endmodule\n"},
+    "defined": {"u.v": "`define SIM\n`ifdef SIM\n" + _UDP_FF + "`endif\n"},
+    "conditional": {"u.v": "`ifdef SIM\n" + _UDP_FF + "`endif\n"},
+}
+
+
+def _put_udp_files(root: Path, files: dict[str, str]) -> None:
+    for name in ("u.v", "u2.v", "u.vh"):
+        if name in files:
+            (root / name).write_text(files[name])
+        else:
+            (root / name).unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        *((state, other) for state in _UDP_FILES for other in ("none", "flop") if state != other),
+        ("none", "logic"),
+        ("none", "both"),
+        ("none", "header"),
+        ("flop", "module"),
+        ("flop", "logic"),
+        ("flop", "both"),
+        ("flop", "twice"),
+        ("flop", "header"),
+        ("header", "header-once"),
+        ("header-once", "header-unused"),
+        ("header-unused", "header"),
+    ],
+    ids="-to-".join,
+)
+def test_incremental_matches_full_primitives(tmp_path: Path, before: str, after: str) -> None:
+    """The file of the instance does not change: only what its name is does."""
+    (tmp_path / "top.sv").write_text(_UDP_TOP)
+    _put_udp_files(tmp_path, _UDP_FILES[before])
+    run_build(tmp_path)
+
+    def crossings() -> list[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return sorted(e["signal_name"] for e in payload["cdc_suspects"])
+
+    _put_udp_files(tmp_path, _UDP_FILES[after])
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), crossings()
+    run_build(tmp_path)
+    assert (updated, listed) == (_tables(tmp_path), crossings())
+    if after in ("flop", "logic", "header", "both"):
+        assert listed == {"flop": ["a_q"], "header": ["a_q"], "logic": ["w"]}.get(after, listed)
+        assert listed
+
+
+@pytest.mark.parametrize("state", ["flop", "both", "header"])
+def test_incremental_matches_full_an_instance_of_a_primitive(tmp_path: Path, state: str) -> None:
+    """The file of the primitive does not change: the update reads what it does."""
+    top = tmp_path / "top.sv"
+    top.write_text(_UDP_TOP)
+    _put_udp_files(tmp_path, _UDP_FILES[state])
+    run_build(tmp_path)
+    line = "cell_x u(w, a_q, cb);"
+    for new in ("cell_x u(w, a_q, ~cb);", "assign w = a_q;", "cell_x (w, a_q, ca);", line):
+        top.write_text(_UDP_TOP.replace(line, new))
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path)
+
+
+def test_only_the_instances_of_a_changed_primitive_are_parsed_again(tmp_path: Path) -> None:
+    (tmp_path / "top.sv").write_text(_UDP_TOP)
+    (tmp_path / "far.sv").write_text("module far(input a, output b); buf (b, a); endmodule\n")
+    (tmp_path / "u.v").write_text(_UDP_FF)
+    run_build(tmp_path)
+    options = BuildOptions(bounded_link=_BOUNDED_LINK)
+    (tmp_path / "u.v").write_text("// the same\n" + _UDP_FF)
+    report = run_update(tmp_path, options=options)
+    assert (sorted(report.reparsed), report.full_rebuild_reason) == (["u.v"], None)
+    (tmp_path / "u.v").write_text(_UDP_LOGIC)
+    report = run_update(tmp_path, options=options)
+    assert report.full_rebuild_reason is None
+    assert report.reparsed == {
+        "top.sv": "has an instance of primitive cell_x",
+        "u.v": "changed",
+    }
+
+
+def test_incremental_matches_full_a_primitive_in_a_header_of_the_instance(tmp_path: Path) -> None:
+    (tmp_path / "u.vh").write_text(_UDP_FF)
+    (tmp_path / "top.sv").write_text('`include "u.vh"\n' + _UDP_TOP)
+    (tmp_path / "z.sv").write_text(_UDP_TOP.replace("top", "z"))
+    run_build(tmp_path)
+    for text in (_UDP_LOGIC, _UDP_FF, ""):
+        (tmp_path / "u.vh").write_text(text)
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path)
+
+
+# -- #569: a bit select as the first positional connection ---------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "listed"),
+    [
+        ("top.sv", "cap u (q[2], cb);", "", (True, False)),
+        ("top.sv", "cap u (q[2], cb);", "cap u (q[2], ca);", (True, False)),
+        ("top.sv", "cap u (q[2], cb);", "two u (q[2], cb);", (True, False)),
+        (
+            "top.sv",
+            "cap u (q[2], cb);",
+            "cap #(2) u [1:0] (q[i], cb), v ({q[1]}, cb);",
+            (True, True),
+        ),
+        ("cap.sv", "input logic d, c,", "input logic c, d,", (True, False)),
+        ("cap.sv", "module cap ", "module other ", (True, False)),
+    ],
+    ids=["gone", "clock", "primitive", "form", "ports", "target"],
+)
+def test_incremental_matches_full_bit_select_instance(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    file: str,
+    old: str,
+    new: str,
+    listed: tuple[bool, bool],
+    back: bool,
+) -> None:
+    text = (fixtures_dir / "bit_select_instance" / "top.sv").read_text()
+    cap, rest = text.split("primitive two")
+    (tmp_path / "cap.sv").write_text(cap)
+    (tmp_path / "top.sv").write_text("primitive two" + rest)
+
+    def crossing() -> bool:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return "d" in {e["signal_name"] for e in payload["cdc_suspects"]}
+
+    before = (tmp_path / file).read_text()
+    assert before.count(old) == 1
+    after = before.replace(old, new)
+    if back:
+        before, after, listed = after, before, listed[::-1]
+        (tmp_path / file).write_text(before)
+    run_build(tmp_path)
+    assert crossing() is listed[0]
+    (tmp_path / file).write_text(after)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert crossing() is listed[1]
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+# -- #577: attributes in a positional connection list --------------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("new", "listed"),
+    [
+        ("cap u (cb, a_q, q);", True),
+        ("cap u (cb, (* k *) , q);", False),
+        ("cap u (cb, a_q, (* k *) );", True),
+        ("blank u ((* k *) , cb, a_q, q);", True),
+        ("cap u (cb,\n`ifdef X\n (* k *) d,\n`else\n (* k *) a_q,\n`endif\n q);", True),
+    ],
+    ids=["none", "open", "last", "first", "ifdef"],
+)
+def test_incremental_matches_full_connection_attributes(
+    tmp_path: Path, fixtures_dir: Path, new: str, listed: bool, back: bool
+) -> None:
+    cells, top = (fixtures_dir / "connection_attribute" / "top.sv").read_text().split("module top")
+    (tmp_path / "cells.sv").write_text(cells)
+    old = "cap u (cb, (* k *) a_q, q);"
+    assert top.count(old) == 1
+    texts = ["module top" + top, "module top" + top.replace(old, new)]
+    expected = [True, listed]
+    if back:
+        texts.reverse()
+        expected.reverse()
+
+    def crossing() -> bool:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return [(e["signal_name"], e["confidence"]) for e in payload["cdc_suspects"]] == [
+            ("d", 1.0)
+        ]
+
+    (tmp_path / "top.sv").write_text(texts[0])
+    run_build(tmp_path)
+    assert crossing() is expected[0]
+    (tmp_path / "top.sv").write_text(texts[1])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert crossing() is expected[1]
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+# -- #579: positional connections of `ifdef branches ---------------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new"),
+    [
+        # The branch goes, or gets another connection.
+        ("top.sv", "`ifdef X\n         a_q,\n`else\n         b_q,\n`endif", "b_q,"),
+        ("top.sv", "`ifdef X\n         a_q,", "`ifdef X\n         b_q,"),
+        # Ports in front of `d`: another one with X, or one for every compile.
+        ("cap.sv", "input logic c, d,", "input logic c,\n`ifdef X\n input logic t,\n`endif\n d,"),
+        ("cap.sv", "input logic c, d,", "input logic c, t, d,"),
+        # Only the branches of a port change, not its index.
+        (
+            "cap.sv",
+            "output logic q",
+            "\n`ifdef X\n output logic q\n`else\n output logic q\n`endif\n",
+        ),
+    ],
+    ids=["branch", "net", "conditional-port", "port", "copies"],
+)
+def test_incremental_matches_full_positional_branches(
+    tmp_path: Path, fixtures_dir: Path, file: str, old: str, new: str, back: bool
+) -> None:
+    cap, top = (fixtures_dir / "positional_branches" / "top.sv").read_text().split("module top")
+    texts = {"cap.sv": cap, "top.sv": "module top" + top}
+    for name, text in texts.items():
+        (tmp_path / name).write_text(text)
+    assert texts[file].count(old) == 1
+    versions = [texts[file], texts[file].replace(old, new)]
+    if back:
+        versions.reverse()
+
+    def crossing() -> bool:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return "d" in {e["signal_name"] for e in payload["cdc_suspects"]}
+
+    listed = []
+    for text in versions:
+        (tmp_path / file).write_text(text)
+        if not listed:
+            run_build(tmp_path)
+        else:
+            _update(tmp_path)
+        listed.append(crossing())
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+    assert listed[1 if back else 0]  # the fixture as it is
 
 
 # -- #526: another version of the tool wrote the database ----------------------

@@ -4030,6 +4030,28 @@ Per task, median of 4 repetitions:
   #520: every row, count, domain and RDC entry is the same, and so is every READS edge: no
   process there reads a net only in such a form.
 
+  **User-defined primitives (#629).** Base 1d951cf (with #579), the four runs of
+  #520: no source of the SoC declares a primitive, and every edge, crossing and
+  summary is the same (nodes: see #579).
+
+  **Positional connections that replace each other (#579).** Base 1d951cf, the four
+  runs of #520: the SoC connects its instances by name and has no clock port with two
+  nets of an `` `ifdef ``. Every edge, crossing and summary is the same. One node of
+  the runs without defines has the new attr `branches`: `boot_rom.MEM_INIT_FILE`, a
+  parameter in an `` `ifdef ``.
+
+  **Attributes in positional connection lists (#577).** Base 30282f3 (with #569),
+  the four runs of #520: the SoC has no such list, and every node, edge, crossing
+  and summary is the same.
+
+  **A bit select as the first positional connection (#569).** Base af9b93a (with
+  #538), the four runs of #520: no instance of the SoC is written so, and every
+  node, edge, crossing and summary is the same.
+
+  **`undefineall (#538).** Base 1d951cf (with #606), the four runs of #520: no
+  source of the SoC has the directive, and every node, edge, crossing and
+  summary is the same.
+
   **An inverter is no glitch logic (#606).** Base e79d38a (with #520 and #574),
   the four runs of #520: no row is added or gone, and every count, the domains
   and the RDC entries are the same. 13 rows change in each run. Four, behind

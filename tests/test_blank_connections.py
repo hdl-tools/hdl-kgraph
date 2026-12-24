@@ -110,10 +110,16 @@ def test_a_blank_leaves_its_port_open(
 def test_a_blank_of_the_selected_branch(
     tmp_path: Path, fixtures_dir: Path, defines: _Defines | None
 ) -> None:
-    """The skipped branch has ``1'b1`` in its place, which binds to no port."""
+    """The skipped branch has ``1'b1`` in its place, on the same port (#579)."""
     graph = _build(tmp_path, fixtures_dir / "blank_connections" / "conditional.sv", defines)
-    skipped = {"cap": "1'b1"} if defines is None else {}
-    assert _bindings(graph) == {**_RIGHT, "en": "", **skipped}
+    bound = sorted(
+        (graph.nodes[v]["name"], d["attrs"]["expr_text"], d["confidence"])
+        for _u, v, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.CONNECTS
+    )
+    skipped = [("en", "1'b1", 0.6)] if defines is None else []
+    selected = [(port, actual, 1.0) for port, actual in {**_RIGHT, "en": ""}.items()]
+    assert bound == sorted([*selected, *skipped])
     assert _crossings(graph) == [("d", "clk_a", "clk", True)]
 
 
