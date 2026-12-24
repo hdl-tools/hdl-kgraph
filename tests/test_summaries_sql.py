@@ -774,6 +774,10 @@ _FIXTURE_SETS = [
     ["sdc_inout_reset_pins/drive.sv", "sdc_inout_reset_pins/from.sdc"],
     ["sdc_inout_reset_pins/rcap.sv", "sdc_inout_reset_pins/reset.sdc"],
     ["sdc_inout_reset_pins/rsrc.sv", "sdc_inout_reset_pins/reset_from.sdc"],
+    # #523: a half -through a net, completed (or not) past logic.
+    ["sdc_half_through/half.sv", "sdc_half_through/both.sdc"],
+    ["sdc_half_through/half.sv", "sdc_half_through/setup.sdc"],
+    ["sdc_half_through/two.sv", "sdc_half_through/both.sdc"],
     # #422: one-line conditionals: three alternatives of an instance on the
     # module header line (both-branches mode), with and without a false path.
     ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],

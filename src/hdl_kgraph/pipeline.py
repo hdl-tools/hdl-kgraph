@@ -369,7 +369,9 @@ UNDECLARED_NETS = "ambiguous"
 #: ``module-paths`` an SDC path that fits instances of two modules named both
 #: (#521); before ``fed-through-pins`` a ``-to`` / ``-from`` pin that a path only
 #: passes had no note (#518); before ``inout-pins`` a ``-to`` inout pin waived no
-#: crossing past logic, and one before a reset had no note (#522).
+#: crossing past logic, and one before a reset had no note (#522); before
+#: ``half-notes`` a half false path ``-through`` a net was noted when only crossings
+#: past logic completed it (#523).
 #: The graph is right as it is, so ``update`` recomputes the summaries of a database
 #: with an older reading once, if it holds what the later ones read otherwise
 #: (:func:`_outdated_reading`).
@@ -382,6 +384,7 @@ CDC_READINGS = (
     "module-paths",
     "fed-through-pins",
     "inout-pins",
+    "half-notes",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -410,6 +413,8 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "the note for false paths on a pin that a path only passes"
     if "inout-pins" in later and store.has_false_path_pins():
         return "false paths on an inout pin, or on a pin before a reset"
+    if "half-notes" in later and store.has_false_path_objects():
+        return "the note for half false paths through a net"
     return ""
 
 

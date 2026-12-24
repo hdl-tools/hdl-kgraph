@@ -162,7 +162,8 @@ So is one from before a path that fits instances of two modules named nothing
 (#521), under the same condition or if a clock is defined on a path, and one
 from before a pin that a path only passes was said (#518), or before a `-to`
 inout pin read as an input one (#522), if some `set_false_path` names a port
-with `get_pins`.
+with `get_pins`, and one from before a half false path through a net was judged
+past logic (#523), if some `set_false_path` names anything but clocks.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save
@@ -297,7 +298,8 @@ you edited:
   the build, by any name of the same net. Removing the matching half in
   `b.sdc`, or naming it by another name, adds or clears the
   `sdc_half_false_path` entry and the build warning for a command in
-  `a.sdc`, which was not edited.
+  `a.sdc`, which was not edited. An HDL edit that adds or removes a crossing
+  past logic does so for a `-through` half (#523).
 - **Undecided joint false paths (#314).** Whether `-from` / `-through` /
   `-to` options can be matched together depends on the RTL: a crossing
   stays listed with a `sdc_undecided_false_path` entry while the `-to` (or

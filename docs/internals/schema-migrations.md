@@ -1188,3 +1188,11 @@ entry; nodes and edges are as before. `cdc_reading` gets the value
 `inout-pins`; an `update` of a database with an older one computes the
 summaries again, once, under the condition of #518. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### The note for a half false path through a net needs no bump (#523)
+
+#523 changes which `sdc_half_false_path` entries the clock payload has; nodes,
+edges and verdicts are as before. `cdc_reading` gets the value `half-notes`;
+an `update` of a database with an older one computes the summaries again, once,
+if some `set_false_path` names anything but clocks. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.

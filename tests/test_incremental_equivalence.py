@@ -7254,6 +7254,55 @@ def test_incremental_matches_full_reset_past_a_pin(tmp_path: Path, fixtures_dir:
         assert _fed_nets(tmp_path) == ([] if edit is _edit_reset_to_data else [["r"]])
 
 
+# -- #523: a half false path through a net before logic ---------------------
+
+
+def _edit_half_direct(p: Path) -> None:
+    _replace(p, "half.sv", "  assign m = ~a_q;\n", "  assign m = a_q;\n")
+
+
+def _edit_half_other_register(p: Path) -> None:
+    _replace(p, "half.sv", "q <= m;", "q2 <= m;")
+    _replace(p, "half.sv", "output logic q, y", "output logic q2, y")
+
+
+def _edit_half_register_back(p: Path) -> None:
+    _replace(p, "half.sv", "q2 <= m;", "q <= m;")
+    _replace(p, "half.sv", "output logic q2, y", "output logic q, y")
+
+
+def _edit_half_second_reader(p: Path) -> None:
+    _replace(p, "half.sv", "endmodule\n\nmodule top(", "endmodule\n\nmodule top(output logic z, ")
+    _replace(p, "half.sv", "q <= m;", "q <= m;\n  always_ff @(posedge cb) z <= ~a_q;")
+
+
+def test_incremental_matches_full_half_through(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#523: the note for a half goes and comes with the crossings past logic."""
+    src = fixtures_dir / "sdc_half_through"
+    shutil.copy(src / "half.sv", tmp_path / "half.sv")
+    shutil.copy(src / "both.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, said in (
+        (_edit_unrelated, []),
+        (_edit_half_other_register, ["a_q"]),
+        (_edit_half_register_back, []),
+        (_edit_half_direct, []),
+        (_edit_half_second_reader, ["a_q"]),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        halves = [
+            u["name"]
+            for u in payload.get("unmatched_names", [])
+            if u["source"] == "sdc_half_false_path"
+        ]
+        assert halves[-1:] == said
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (
