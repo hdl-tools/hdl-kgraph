@@ -76,6 +76,7 @@ def bind_positional(
     connections: Sequence[tuple[Branches, str]],
     declared: Sequence[Sequence[Copy]],
     compiles: Mapping[Branches, Sequence[int | None]] | None = None,
+    twins: dict[int, int] | None = None,
 ) -> list[int | None]:
     """The port each positional connection of an instance binds to, as an index
     into *declared*; None for no port. Parameters bind alike.
@@ -96,7 +97,8 @@ def bind_positional(
     3. else to that port all the same, if that compile has one for each
        connection.
 
-    One whose expression and port an unconditional connection has binds to none.
+    One whose expression and port a connection of the compile without defines has
+    binds to none; *twins* gets that port (#639).
     """
     skipped = [is_skipped(here) for here, _text in connections]
     texts = [text for _here, text in connections]
@@ -128,8 +130,11 @@ def bind_positional(
         fits = None not in own.values()
         if own.get(at) is not None and (stay or (fits and bound[at] is None)):
             out[at] = own[at]
-        if (text, out[at]) in selected:
+        port = out[at]
+        if port is not None and (text, port) in selected:
             out[at] = None
+            if twins is not None:
+                twins[at] = port
     return out
 
 

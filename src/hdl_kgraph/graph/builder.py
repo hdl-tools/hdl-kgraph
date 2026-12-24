@@ -933,9 +933,12 @@ class _Linker:
         self._insts_by_unit: dict[str, list[tuple[str, str]]] | None = None
         self._param_visiting: set[str] = set()
         # id(positional CONNECTS / PARAMETERIZES ref) -> the refs of its list, in
-        # order (#487), and the last list matched: (first ref, target, matches).
+        # order (#487), and the last list matched: (first ref, target, matches, the
+        # branches of the skipped connections that are the same as one) (#639).
         self._positional: dict[int, list[UnresolvedRef]] = {}
-        self._last_match: tuple[UnresolvedRef, str, dict[int, str | None]] | None = None
+        self._last_match: (
+            tuple[UnresolvedRef, str, dict[int, str | None], dict[int, list[Any]]] | None
+        ) = None
         # One record per pass-2 ref, keyed by owning unit, for the ref_index.
         self.ref_records: list[RefRecord] = []
 
@@ -3791,6 +3794,10 @@ class _Linker:
             if vhdl or static_base is not None
             else self._array_sliced_base(ref, port, unit_id, actual_text, resolved)
         )
+        # The `ifdef branches that make the connection, any of them (#639).
+        branches = [ref.attrs["branches"]] if ref.attrs.get("branches") else []
+        if branches and self._last_match is not None:
+            branches += self._last_match[3].get(id(ref), [])
         for name, targets, cap in resolved:
             for target in targets:
                 attrs: dict[str, Any] = {
@@ -3801,6 +3808,8 @@ class _Linker:
                 }
                 if name == static_base or target == array_sliced:
                     attrs["select"] = "static"
+                if branches:
+                    attrs["branches"] = branches
                 for kind in flows:
                     if name in implied and kind is EdgeKind.DRIVES and name not in facts["data"]:
                         continue
@@ -4038,12 +4047,18 @@ class _Linker:
             if ref.edge_kind is EdgeKind.CONNECTS:
                 held = dict(self.node_obj[target].attrs.get("port_branches") or ())
                 declared = [{**a, "branches": held.get(a.get("index"))} for a in declared]
-            matches = bind_positional(connections, declared_copies(declared), compiles)
+            twins: dict[int, int] = {}
+            matches = bind_positional(connections, declared_copies(declared), compiles, twins)
             by_ref = {
                 id(r): kids[at].id if at is not None else None
                 for r, at in zip(refs, matches, strict=True)
             }
-            last = self._last_match = (refs[0], target, by_ref)
+            also: dict[int, list[Any]] = defaultdict(list)
+            for twin, port in twins.items():
+                for at, (_here, text) in enumerate(connections):
+                    if matches[at] == port and text == connections[twin][1]:
+                        also[id(refs[at])].append(refs[twin].attrs["branches"])
+            last = self._last_match = (refs[0], target, by_ref, also)
         return last[2][id(ref)]
 
     def _emit(
@@ -4057,7 +4072,8 @@ class _Linker:
         attrs: dict[str, object] = {
             k: v
             for k, v in ref.attrs.items()
-            # These only tell what a positional ref binds to (#579).
+            # These tell what a positional ref binds to (#579); the edges that
+            # derive from it have the branches (#639).
             if v is not None and k not in ("branches", "compile")
         }
         if extra:

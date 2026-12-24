@@ -468,6 +468,10 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         recognized synchronizer: only synchronized ones are suppressed.
         `waived_launchers` (#517) names launching registers whose paths a
         `set_false_path` waives; those from `driver_id` are still timed.
+        `only_with` (#639) names the defines a crossing needs, when `` `ifdef ``
+        branches connect other clocks or resets to an instance; the compiles
+        analysed are in `ifdef_compiles`, those that were not in
+        `ifdef_compiles_left_out`.
         A summary from an older build has no `synchronizer` keys: treat every
         suspect as unsynchronized until `hdl-kgraph update` refreshes it."""
         return ctx.run(lambda q: q.clock_domains())

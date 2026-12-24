@@ -22,6 +22,14 @@ from typing import Any
 import networkx as nx
 
 from hdl_kgraph.graph import clocks, power, protocols, rdc, subsystems, synchronizers, uvm
+from hdl_kgraph.graph.branch_compiles import (
+    NetFlow,
+    OtherRows,
+    Sources,
+    added_rows,
+    shape_compiles,
+)
+from hdl_kgraph.schema import NodeKind
 
 
 def jsonable(value: Any) -> Any:
@@ -440,6 +448,8 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
                 # Appended (#276): an occurrence listed despite an SDC
                 # domain-level declaration is not merged with one without.
                 *([True] if s.get("declared_async") else []),
+                # Of another compile only (#639).
+                *([s["only_with"]] if s.get("only_with") else []),
             ]
         )
         groups.setdefault(key, []).append(s)
@@ -493,6 +503,9 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
         # no recognized synchronizer. Present only when true.
         if first.get("declared_async"):
             entry["declared_async"] = True
+        # The defines of the compile that has it, if the one without has not (#639).
+        if first.get("only_with"):
+            entry["only_with"] = first["only_with"]
         # The launching registers whose paths a false path waives (#517).
         waived = sorted({reg for m in members for reg in m.get("waived_launchers") or ()})
         if waived:
@@ -866,7 +879,10 @@ def clock_summary(
     health. ``"complete"`` means every collapse site was resolved.
     """
     # An SDC object under a failed guard (#283) expands nothing (#296).
-    view = clocks.clock_view(graph, clocks.graph_sdc_inactive(graph, tops))
+    tops, static = list(tops), list(static)
+    inactive = clocks.graph_sdc_inactive(graph, tops)
+    compiles = clocks.graph_compiles(graph)  # #639
+    view = clocks.clock_view(graph, inactive, compiles.default)
     domain_objs = clocks.clock_domains(graph, view)
 
     def name_of(node_id: str) -> str:
@@ -903,6 +919,43 @@ def clock_summary(
     groups = clocks.same_clock_groups(same_clock)
     suspect_objs, index = clocks.cdc_report(graph, view, tops, static, groups, async_groups)
     ambiguous = clocks.shape_ambiguous(index, qual_of, name_of)
+    suspects = jsonable(suspect_objs)
+    flow = NetFlow()
+    other_rows: list[OtherRows] = []
+    other_resets: list[rdc.Found] = []
+    if compiles.others:
+        flow = clocks.net_flow(
+            compiles,
+            clocks.alias_bindings(graph),
+            clocks.select_bindings(graph),
+            clocks.expression_bindings(graph),
+            clocks.assign_copies(graph),
+            clocks.assign_gates(graph),
+            {
+                node: str(data["attrs"].get("direction", ""))
+                for node, data in graph.nodes(data=True)
+                if data["kind"] is NodeKind.PORT
+            },
+        )
+    for taken in compiles.others:
+        other_view = clocks.clock_view(graph, inactive, taken)
+        objs, other = clocks.cdc_report(graph, other_view, tops, static, groups, async_groups)
+        other_rows.append((taken.label, Sources(other_view.uf, flow), jsonable(objs)))
+        found: list[tuple[clocks.AliasView, list[rdc.RdcCrossing]]] = []
+        rdc.graph_rdc_keys(
+            graph,
+            qual_of,
+            name_of,
+            other.static_values,
+            other.same_clock_nets,
+            async_groups,
+            other.sdc_inactive,
+            generated_sources=other.generated_sources,
+            top_ports=other.sdc_top_ports,
+            taken=taken,
+            found=found,
+        )
+        other_resets += [(taken.label, *each) for each in found]
     rdc_undecided: set[str] = set()
     rdc_passed: set[tuple[str, str]] = set()
     rdc_fed: dict[clocks.FedPin, set[str]] = {}
@@ -919,6 +972,9 @@ def clock_summary(
         rdc_passed,
         index.sdc_top_ports,
         rdc_fed,
+        compiles.default,
+        others=other_resets,
+        flow=flow,
     )
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
@@ -929,7 +985,7 @@ def clock_summary(
         # clean (#176). Collapses resolved per instance (#180) do not degrade.
         analysis_status(any(d.collapsed for d in domain_objs), ambiguous[0]),
         domains,
-        jsonable(suspect_objs),
+        added_rows(suspects, Sources(view.uf, flow), other_rows, name_of),
         shape_alias_collapses(domain_objs, label),
         # Modules analysed per instance path because they are instantiated on
         # more than one clock (#180).
@@ -942,6 +998,7 @@ def clock_summary(
             index, groups, name_of, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
         ),
         clocks.shape_unmatched(index),
+        shape_compiles(compiles, qual_of),
     )
 
 
@@ -1013,6 +1070,7 @@ def assemble_clock_payload(
     rdc_keys: dict[str, Any] | None = None,
     same_clock: dict[str, Any] | None = None,
     unmatched: dict[str, Any] | None = None,
+    compiles: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` payload, in its key order — shared by the NetworkX
     and SQL builders, which supply per-occurrence suspect dicts. Keys added
@@ -1087,6 +1145,9 @@ def assemble_clock_payload(
     # otherwise look like a tie that hides no crossing
     # (:func:`clocks.shape_unmatched`).
     payload.update(unmatched or {})
+    # Present only when `ifdef branches connect different clocks or resets to one
+    # port (#639, :func:`~hdl_kgraph.graph.branch_compiles.shape_compiles`).
+    payload.update(compiles or {})
     return payload
 
 

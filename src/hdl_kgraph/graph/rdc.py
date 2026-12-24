@@ -88,11 +88,13 @@ Not modelled: the `` `ifdef`` alternative marking of #193.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Container, Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cache
 from typing import Any
 
 from hdl_kgraph.graph import clocks, synchronizers
+from hdl_kgraph.graph.branch_compiles import Compile, NetFlow, Sources, same_sources
 from hdl_kgraph.graph.port_expressions import PortExpression
 
 #: The reasons a reset-domain crossing is reported, in precedence order.
@@ -123,6 +125,65 @@ class RdcCrossing:
     #: An SDC domain-level declaration (``set_clock_groups`` or a clock-to-clock
     #: ``set_false_path``) covers the crossing, which is still listed (#276).
     declared_async: bool = False
+    #: The compile that has it, if the one without defines has not (#639).
+    only_with: str = ""
+
+
+#: What the analysis of another compile found (#639): its label, its view and
+#: the crossings.
+Found = tuple[str, clocks.AliasView, list[RdcCrossing]]
+
+
+def added_crossings(
+    crossings: list[RdcCrossing], view: clocks.AliasView, others: Iterable[Found], flow: NetFlow
+) -> list[RdcCrossing]:
+    """*crossings*, those of the compile without defines as analysed in *view*, and
+    those that only the *others* have (#639), their clocks as in *view* where it has
+    them. *flow* is :func:`clocks.net_flow`."""
+    base = clocks.base_id
+    same = cache(same_sources)
+    default = Sources(view.uf, flow)
+    # (launcher, reason, flop), without instance paths -> (launch clock, clock, flop)
+    held: dict[tuple[str, str, str], list[tuple[frozenset[str], frozenset[str], str]]]
+    held = defaultdict(list)
+    for c in crossings:
+        ends = default.of(c.launch_root), default.of(c.domain_root)
+        for flop in c.flops:
+            held[base(c.launcher), c.why, base(flop)].append((*ends, flop))
+    out = list(crossings)
+    for label, other, found in others:
+        sources = Sources(other.uf, flow)
+        fresh = []
+        for c in found:
+            launch, domain = sources.of(c.launch_root), sources.of(c.domain_root)
+            new = tuple(
+                flop
+                for flop in c.flops
+                if not any(
+                    _same_flop(old, flop) and same(old_launch, launch) and same(old_domain, domain)
+                    for old_launch, old_domain, old in held[base(c.launcher), c.why, base(flop)]
+                )
+            )
+            if new:
+                out.append(
+                    replace(
+                        c,
+                        flops=new,
+                        launch_root=default.named(launch) or c.launch_root,
+                        domain_root=default.named(domain) or c.domain_root,
+                        only_with=label,
+                    )
+                )
+                fresh += [(c, launch, domain, flop) for flop in new]
+        for c, launch, domain, flop in fresh:
+            held[base(c.launcher), c.why, base(flop)].append((launch, domain, flop))
+    return out
+
+
+def _same_flop(one: str, other: str) -> bool:
+    """Whether two copies of one flop can be the same: a real id stands for the flop
+    of every instance."""
+    return one == other or None in (clocks.ctx_path(one), clocks.ctx_path(other))
 
 
 def rdc_view(
@@ -604,29 +665,33 @@ def shape_rdc(
     crossings an SDC ``set_false_path`` / ``set_clock_groups`` declares safe,
     :func:`declared_safe`). #276 appends an entry's ``declared_async``
     (``true``: an SDC domain-level declaration covers it, which no longer
-    suppresses a reset-domain crossing), present only when true."""
+    suppresses a reset-domain crossing), present only when true, and #639
+    ``only_with``, the defines of the compile that has it."""
     hidden = {"rdc_static_suppressed_count": static_hidden} if static_hidden else {}
     tail = {"rdc_suppressed_count": suppressed} if suppressed else {}
     base = clocks.base_id
-    per_launcher: dict[tuple[str, str, bool, bool], list[RdcCrossing]] = defaultdict(list)
+    per_launcher: dict[tuple[str, str, bool, bool, str], list[RdcCrossing]] = defaultdict(list)
     for c in crossings:
-        per_launcher[(base(c.launcher), c.why, c.ambiguous, c.declared_async)].append(c)
+        per_launcher[(base(c.launcher), c.why, c.ambiguous, c.declared_async, c.only_with)].append(
+            c
+        )
     if not per_launcher:
         return hidden | tail
-    # (why, ambiguous, reach) -> launchers; reach = the (reset, flops) pairs, by real id.
+    # (why, ambiguous, declared, compile, reach) -> launchers; reach = the (reset,
+    # flops) pairs, by real id.
     Reach = frozenset[tuple[str, frozenset[str]]]
-    groups: dict[tuple[str, bool, bool, Reach], list[str]] = defaultdict(list)
-    for (launcher, why, odd, declared), members in sorted(per_launcher.items()):
+    groups: dict[tuple[str, bool, bool, str, Reach], list[str]] = defaultdict(list)
+    for (launcher, why, odd, declared, only), members in sorted(per_launcher.items()):
         reach: dict[str, set[str]] = defaultdict(set)
         for c in members:
             reach[base(c.reset)].update(base(p) for p in c.flops)
         key = frozenset((r, frozenset(f)) for r, f in reach.items())
-        groups[(why, odd, declared, key)].append(launcher)
+        groups[(why, odd, declared, only, key)].append(launcher)
     every: set[str] = set()
     rows: list[dict[str, Any]] = []
-    for (why, odd, declared, reach_key), launchers in groups.items():
+    for (why, odd, declared, only, reach_key), launchers in groups.items():
         members = [
-            c for launcher in launchers for c in per_launcher[(launcher, why, odd, declared)]
+            c for launcher in launchers for c in per_launcher[(launcher, why, odd, declared, only)]
         ]
         flops = {f for _r, fs in reach_key for f in fs}
         every |= flops
@@ -652,6 +717,7 @@ def shape_rdc(
                 **({"ambiguous": True} if odd else {}),
                 **_instances(members, qual_of, name_of, labels),
                 **({"declared_async": True} if declared else {}),
+                **({"only_with": only} if only else {}),
             }
         )
     rows.sort(
@@ -661,6 +727,7 @@ def shape_rdc(
             r["resets"],
             r.get("ambiguous", False),
             r.get("declared_async", False),
+            r.get("only_with", ""),
         )
     )
     listed, omitted = _select(rows)
@@ -739,6 +806,10 @@ def graph_rdc_keys(
     passed: set[tuple[str, str]] | None = None,
     top_ports: Container[tuple[str, str, str]] = (),
     fed: dict[clocks.FedPin, set[str]] | None = None,
+    taken: Compile | None = None,
+    found: list[tuple[clocks.AliasView, list[RdcCrossing]]] | None = None,
+    others: Sequence[Found] = (),
+    flow: NetFlow | None = None,
 ) -> dict[str, Any]:
     """The RDC payload keys over a materialised graph (the NetworkX oracle);
     *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_values`),
@@ -752,7 +823,9 @@ def graph_rdc_keys(
     :attr:`clocks.FalsePaths.passed`); *top_ports* are the false paths'
     top-level ``get_ports`` matches (:attr:`clocks.CdcIndex.sdc_top_ports`,
     #347); *fed* collects the pins the listed crossings only pass
-    (:func:`clocks.fed_nets`, #518)."""
+    (:func:`clocks.fed_nets`, #518). *taken* is the compile to analyse (#639);
+    for the others the crossings go to *found*, and are then *others* of the
+    one without defines, with the *flow* (:func:`added_crossings`)."""
     from hdl_kgraph.schema import EdgeKind, NodeKind
 
     def edges(kind: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
@@ -766,17 +839,18 @@ def graph_rdc_keys(
         ]
 
     resets = edges(EdgeKind.RESETS)
+    taken = taken or clocks.graph_compiles(g).default
     view = rdc_view(
-        clocks.alias_bindings(g),
+        taken.bindings(clocks.alias_bindings(g)),
         [(u, v) for u, v, _d in edges(EdgeKind.CLOCKED_BY)],
         [(u, v) for u, v, _d in resets],
         lambda: clocks.GraphHierarchy(g),
         clocks.assign_copies(g),
         clocks.assign_gates(g),
         lambda: process_edges(EdgeKind.DRIVES),
-        clocks.select_bindings(g),
+        taken.bindings(clocks.select_bindings(g)),
         clocks.graph_sdc_paths(g, sdc_inactive),
-        clocks.expression_bindings(g),
+        taken.expressions(clocks.expression_bindings(g)),
     )
     index = rdc_index(
         view,
@@ -821,6 +895,9 @@ def graph_rdc_keys(
         async_groups=async_groups,
         undecided=undecided,
         fed=fed,
+        found_in=found,
+        others=others,
+        flow=flow,
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -844,6 +921,9 @@ def finish_rdc(
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
     undecided: set[str] | None = None,
     fed: dict[clocks.FedPin, set[str]] | None = None,
+    found_in: list[tuple[clocks.AliasView, list[RdcCrossing]]] | None = None,
+    others: Sequence[Found] = (),
+    flow: NetFlow | None = None,
 ) -> dict[str, Any]:
     """The RDC payload keys from the analysed facts; shared by both builders.
     *undecided* collects the false paths the graph cannot match to a
@@ -880,11 +960,20 @@ def finish_rdc(
         kept = [c for c in found if not clocks.one_clock(classes, c.launch_root, c.domain_root)]
         same_hidden = static_hidden(kept, found)
         found = kept
-    names_prefetch(found)
+    if found_in is not None:  # of another compile (#639)
+        found_in.append((view, found))
+        return {}
+    labels = clocks.path_labels(view)
+    merged = found
+    if others:
+        merged = added_crossings(found, view, others, flow or NetFlow())
+        for _label, other, _found in others:
+            labels = {**clocks.path_labels(other), **labels}
+    names_prefetch(merged)
     if fed is not None:
         keys = [clocks.feed_key(c.reset, c.launch_root, c.flops, c.domain_root) for c in found]
         fed.update(clocks.fed_nets(safe.paths, keys, name_of))
-    out = shape_rdc(found, qual_of, name_of, hidden, suppressed, clocks.path_labels(view))
+    out = shape_rdc(merged, qual_of, name_of, hidden, suppressed, labels)
     if same_hidden:
         out["rdc_same_clock_suppressed_count"] = same_hidden
     return out

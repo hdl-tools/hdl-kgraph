@@ -305,6 +305,8 @@ _FIXTURE_SETS = [
     ["positional_branches/commas.sv"],
     # #629: user-defined primitives, declared in another file.
     ["primitives/cells.v", "primitives/top.v"],
+    # #639: `ifdef branches that connect another clock or reset to an instance.
+    ["branch_clocks/top.sv"],
     # #577: attributes in positional connection lists.
     ["connection_attribute/top.sv"],
     # #569: an instance whose first positional connection is a bit select.

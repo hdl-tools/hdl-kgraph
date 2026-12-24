@@ -2559,6 +2559,7 @@ class _Walker(_WalkerBase[_Scope]):
                 lambda child: is_skipped(own_branches(outer, self._branches(child))),
             )
             compiles: list[Branches] = []
+            branched = any(conditional for _node, _text, conditional in slots)
             for position, (node, text, conditional) in enumerate(slots):
                 confidence = CONFIDENCE_AMBIGUOUS if conditional else self._ref_confidence(hier)
                 attrs = {
@@ -2575,9 +2576,15 @@ class _Walker(_WalkerBase[_Scope]):
                     if text and here not in compiles:  # once for all in that branch
                         compiles.append(here)
                         attrs["compile"] = self._places(listed, slots, outer, here)
+                elif branched and (here := own_branches(outer, self._branches(node))):
+                    attrs["branches"] = stored_branches(here)  # #639
                 self._connection_ref(node, inst, target, attrs, confidence, genvars)
             return
-        for child in self._children(connections, "named_port_connection"):
+        named = self._children(connections, "named_port_connection")
+        outer = self._branches(hier)
+        own = [own_branches(outer, self._branches(self._behind_attributes(c))) for c in named]
+        branched = any(map(is_skipped, own))
+        for child, here in zip(named, own, strict=True):
             if self._child(child, ".*") is not None:
                 attrs = {
                     "port_name": None,
@@ -2600,6 +2607,8 @@ class _Walker(_WalkerBase[_Scope]):
                     "wildcard": False,
                     "expr_text": expr_text,
                 }
+            if branched and here:  # #639
+                attrs["branches"] = stored_branches(here)
             confidence = self._ref_confidence(self._behind_attributes(child))
             self._connection_ref(child, inst, target, attrs, confidence, genvars)
 

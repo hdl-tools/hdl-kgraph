@@ -3936,6 +3936,19 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **A clock or reset that depends on an `` `ifdef `` (#639).** Base 9848e98 (with
+  #629), the four runs of #520: no instance of the SoC has such a connection, and
+  every node, edge, crossing and summary is the same. The clock summary takes 3.9 s
+  as before. Each other compile costs about one more summary. With branches put
+  around the clock connection of instances in `soc_top`, runs without defines:
+
+  | Instances with a branch of their own | Other compiles | Clock summary | `build` |
+  | --- | --- | --- | --- |
+  | 0 | 0 | 3.9 s | 10 s |
+  | 1 | 1 | 8 s | |
+  | 3 | 7 | 34 s | |
+  | 9 | 8, the limit; the build warns | 40 s | 53 s |
+
   **User-defined primitives (#629).** Base 1d951cf (with #579), the four runs of
   #520: no source of the SoC declares a primitive, and every edge, crossing and
   summary is the same (nodes: see #579).

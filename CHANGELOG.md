@@ -122,6 +122,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A module whose clock or asynchronous reset depends on an `` `ifdef `` branch is
+  analysed on each of them (#639); hidden crossings are listed.** With
+  `` `ifdef X .c(ca), `else .c(cb), `endif ``, only the crossings on `cb` were listed,
+  with no warning. Those that need `X` are now listed too, by `query cdc` and `query
+  rdc`, marked `[ifdef: with X]` (`only_with` in the payload) and at confidence 0.6 at
+  most. The clocks do not become one domain, also where no `` `else `` stands. At
+  most 8 choices beside the compile without defines are analysed; past that the
+  build warns with the instances and the defines. A clock that an `` `ifdef `` changes
+  outside of the connections of an instance (`assign`, `always`, a macro) is still not
+  followed. See [build inputs](docs/usage/build-inputs.md). The first `update` by this
+  version rebuilds the database (#526). No schema or IR version change.
+
 - **User-defined primitives are followed (#629); hidden crossings are listed.** A
   net driven by an instance of a `primitive` had no driver, so a crossing through a
   mux of a cell library, or into a flop that is a primitive, was not listed, with no
@@ -148,9 +160,9 @@ the major version, and schema changes ship with a migration.
   [build inputs](docs/usage/build-inputs.md).
 - **Two clocks on one port of an instance, one per `` `ifdef `` branch, are no longer one
   clock (#579).** `` `ifdef X .c(ca), `else .c(cb), `endif `` made `ca` and `cb` one
-  domain, which hid every crossing between them. The clock of a compile without
-  defines counts now. Resets in `rdc` likewise. The first `update` by this version
-  rebuilds the database (#526). No schema or IR version change.
+  domain, which hid every crossing between them. Each is a
+  clock of its own now (see #639). Resets in `rdc` likewise. The first `update` by
+  this version rebuilds the database (#526). No schema or IR version change.
 
 - **An attribute in a positional connection list is no part of the connection
   (#577); hidden crossings are listed.** `cap u (clk_b, (* keep *) a_q, q);` bound
