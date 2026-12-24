@@ -1248,7 +1248,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   | `why` (reason) | case |
   |---|---|
   | `logic_in_chain` | the reader uses the crossing net in logic, a mux select or a condition; or a register before the second stage feeds logic, or fans out to several processes with no attribute/name hint to rescue it |
-  | `logic_before_sync` | the capture side may be fine, but the crossing net is not a plain copy of the launching register: logic, a mux or a second register drives it, and that can glitch (`assign irq_o = en & pend;` in front of a 2-flop synchronizer; registering `irq_o` gives `n_flop`). A single inverter counts too, on a port (`.d(~a_q)`) as in an `assign n = ~a_q;`: invert behind the synchronizer, or register the inverted value, to get `n_flop`. `via` is that process's qualified name (`timer.assign@230`) |
+  | `logic_before_sync` | the capture side may be fine, but the crossing net is not a plain copy of the launching register: logic, a mux or a second register drives it, and that can glitch (`assign irq_o = en & pend;` in front of a 2-flop synchronizer; registering `irq_o` gives `n_flop`). `via` is that process's qualified name (`timer.assign@230`) |
   | `no_synchronizer` | no second register stage follows the capture (a single flop, or the net is not registered at all) |
   | `unknown` | the walk reached a process without register-transfer facts (an IR built before #190, or VHDL with no hint), so no verdict can be given; rebuild, or read the RTL |
 
