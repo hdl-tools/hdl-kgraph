@@ -477,6 +477,26 @@ which binds to none and moves no other connection.
 Positional parameters (`#(8, 4)`) follow the same rules, but cannot be blank. Connections by name and
 `.*`, and builds with defines, do not depend on any of this.
 
+**Arguments of tasks and functions (#510).** A call binds its arguments by these
+rules too, and an argument without a direction continues the one before it as an
+ANSI port does, except that the first is an `input`:
+
+```systemverilog
+task automatic load(             load(d, valid, a_q);
+  input logic x,                   // x
+  output logic v,                  // v
+`ifdef DBG
+  input logic dbg,                 // no place of its own without defines
+`endif
+  q);                              // q, an output as v is: a_q is driven
+```
+
+A conditional argument of the call that finds no conditional one to bind to
+stands for an unconditional one: `load(` `` `ifdef DBG 1'b0, `else d, `endif ``
+`valid, a_q)` gives `x` twice. What either drives counts as driven. An argument
+given by name goes to the one its branch declares. This holds for subroutines of
+the module, the file and packages, also of another file (#284).
+
 ## `hdl-kgraph.toml`
 
 Repeatable inputs can live in an `hdl-kgraph.toml` at the build root

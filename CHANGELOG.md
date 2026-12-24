@@ -122,6 +122,21 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **Arguments of a skipped `` `ifdef `` branch no longer shift a task or function
+  call (#510); hidden crossings are listed.** Without defines, `input logic dbg`
+  in such a branch took a place in the argument list. `load(d, v, a_q)` then gave
+  `a_q` to `dbg`, so nothing drove `a_q` and **its crossing into another clock was
+  not listed**. An argument without a direction behind it (`q1`) became an input
+  with the same result, by name too. Arguments now bind and inherit as the ports
+  of an instance do (#487, #488): what a compile without defines binds is
+  unaffected by the skipped branches, and those of a skipped branch are matched
+  apart. This holds for tasks and functions of the module, of the file and of
+  packages, also in another file. A synchronizer written as a task with such an
+  argument is now recognized (`n_flop/2`, was `logic_in_chain`). The SoC has no
+  such argument, and its graph is identical. An `update` of an older database
+  built without defines that holds a subroutine and tests a macro rebuilds it once
+  (new meta key `subroutine_arguments`). No schema or IR version change.
+
 - **One constant element of a register crosses as one bit (#548).** `assign w =
   q[1];` through two flops was judged by the width of `q`, so a proper
   synchronizer of one bit read `multi_bit_n_flop`, unsynchronized, for a packed

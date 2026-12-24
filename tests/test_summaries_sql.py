@@ -872,6 +872,11 @@ _FIXTURE_SETS = [
     ["typedef_width/types.sv", "typedef_width/named.sv"],
     ["typedef_width/types.sv", "typedef_width/same.sv"],
     ["typedef_width/types.sv", "typedef_width/one_bit.sv"],
+    # #510: task and function arguments of a skipped `ifdef branch.
+    ["subroutine_args/hidden.sv"],
+    ["subroutine_args/same.sv"],
+    ["subroutine_args/same_file.sv"],
+    ["subroutine_args/hier/pkg.sv", "subroutine_args/hier/tops.sv"],
     # #493: a macro that only a skipped `ifdef branch defines, tested in the
     # same file (either side, a file guard, an expression, an `elsif chain, the
     # text of a macro), in a later file and from a header; the control.

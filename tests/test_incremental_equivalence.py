@@ -8818,6 +8818,104 @@ def test_incremental_matches_full_typedef_width(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #510: arguments of a skipped `ifdef branch --------------------------------
+
+
+_SA_ARG = "`ifdef DBG\n      input logic dbg,\n`endif\n"
+
+
+def _sa_drop(p: Path) -> None:
+    _replace(p, "pkg.sv", _SA_ARG, "")
+
+
+def _sa_restore(p: Path) -> None:
+    text = (p / "pkg.sv").read_text()
+    (p / "pkg.sv").write_text(
+        text.replace("      output logic y1,\n", "      output logic y1,\n" + _SA_ARG)
+    )
+
+
+def _sa_always(p: Path) -> None:
+    _replace(p, "pkg.sv", _SA_ARG, "      input logic dbg,\n")
+
+
+def _sa_conditional(p: Path) -> None:
+    _replace(p, "pkg.sv", "      input logic dbg,\n", _SA_ARG)
+
+
+def _sa_other_macro(p: Path) -> None:
+    _replace(p, "pkg.sv", "`ifdef DBG", "`ifdef TRACE")
+
+
+_SA_CALLS = {"pkg_written", "pkg_inherits", "pkg_inherits_named", "pkg_plain"}
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "listed"),
+    [
+        (None, _sa_drop, _SA_CALLS),
+        (_sa_drop, _sa_restore, _SA_CALLS),
+        (None, _sa_other_macro, _SA_CALLS),
+        # With dbg in every compile, `written(d, y, a_q)` drives no a_q. By
+        # name, q1 is an input as dbg is.
+        (None, _sa_always, {"pkg_plain"}),
+        (_sa_always, _sa_conditional, _SA_CALLS),
+    ],
+    ids=["dropped", "added", "other_macro", "in_every_compile", "conditional"],
+)
+def test_incremental_matches_full_subroutine_args(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: Callable[[Path], None] | None,
+    edit: Callable[[Path], None],
+    listed: set[str],
+) -> None:
+    """#510: update == build when only the package file changes which of its
+    tasks' arguments are of a skipped branch; the calls are in another file."""
+    for f in (fixtures_dir / "subroutine_args" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    if start is not None:
+        start(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    crossings = {
+        entry["signal_id"].rpartition(":")[2].partition(".")[0]
+        for entry in json.loads(incremental[1] or "")["cdc_suspects"]
+    }
+    assert crossings - {"pkg_sync"} == listed
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "listed"),
+    [
+        ("input logic dbg", "output logic dbg", True),
+        ("output logic y1", "input logic y1", False),
+    ],
+    ids=["skipped_direction", "inherited_direction"],
+)
+def test_incremental_matches_full_subroutine_direction(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, listed: bool
+) -> None:
+    """#510: q1 takes its direction from y1, whatever the skipped dbg has."""
+    shutil.copy(fixtures_dir / "subroutine_args" / "hidden.sv", tmp_path / "t.sv")
+    run_build(tmp_path)
+    _replace(tmp_path, "t.sv", old, new)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    crossings = {
+        entry["signal_id"].rpartition(":")[2]
+        for entry in json.loads(incremental[1] or "")["cdc_suspects"]
+    }
+    assert ("inherits_named.a_q" in crossings) is listed
+    assert "written_ordered.a_q" in crossings
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #435: ids of same-named declarations on one line come from the source -----
 
 

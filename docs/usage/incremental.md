@@ -148,6 +148,9 @@ its place (#508), if a SystemVerilog/Verilog instance is connected by position,
 or has no connection in a file with a parse error.
 So does one from before a signal declared by a type name alone (`byte_t q;`)
 kept its type (#514), if it holds one.
+So does one from before the arguments of a skipped `` `ifdef `` branch took no
+place in a task or function call (#510), if it was built without defines, holds a
+SystemVerilog/Verilog task or function and tests any macro.
 So does one from before unpacked dimensions counted for a net's width (#509), or
 from before a process said which one element of a net it reads (`q[1]`, #548), if
 a SystemVerilog/Verilog process reads a net of more than one bit.

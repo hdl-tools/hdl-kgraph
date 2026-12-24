@@ -526,6 +526,11 @@ for every file. `update` keeps `build`'s result: it reads the stored
 the text (or the ambiguity) of a package task that a clean file's process
 looked up, it re-parses that file too, with its include dependents.
 
+A task with an argument of a skipped `` `ifdef `` branch has one line in front
+of that text since #510: `// hdl-kgraph arguments: ` and a JSON list with the
+name, direction, `conditional` flag and branches of each argument, which the text
+alone does not tell. An older reader takes the line for a comment.
+
 ### SDC object names need no bump (#298)
 
 #298 adds one optional attr in pass 1: `clock_objects` on a
@@ -1065,6 +1070,22 @@ No table, column or IR encoding changes; `SCHEMA_VERSION` and
 The compile order itself is not stored. Readers of a linked database that need
 the module of such a node (the SDC pins of black-box cells) go by the units'
 paths, which is the compile order unless a filelist gives another.
+
+### Subroutine arguments per branch need no bump, but one rebuild (#510)
+
+#510 makes pass 1 bind the arguments of a task or function call, and give an
+argument without a direction one, as a compile without defines does. The edges
+and the `assigns`, `cond_reads` and `blocking` attrs of the calling process
+change; no attr, table, column or IR encoding does, apart from the line in
+`inline_source` ([#284](#package-tasks-of-another-file-need-no-bump-284)). A
+stale IR blob can lack the driver of a register, which hides its crossings. So
+every build and update writes a new meta key, `subroutine_arguments`
+(`"per-branch"`). An `update`, with or without a file change, of a database
+without it does a full rebuild once if it was built without defines, holds a
+SystemVerilog/Verilog `TASK` or `FUNCTION`, and some unit tests a macro or sets
+one. No stored attr tells whether the test is in an argument list, so a
+subroutine beside any test is a false alarm that costs one rebuild.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
 ### Blank positional connections need no bump, but one rebuild (#508)
 
