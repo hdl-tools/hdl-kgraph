@@ -27,6 +27,8 @@ from hdl_kgraph.graph.clocks import (
     clock_object_hint,
     listed_nets,
     low_object_hint,
+    other_top_hint,
+    other_top_owner,
     pin_flop_option,
 )
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
@@ -129,7 +131,7 @@ def _cdc_degraded_warning(payload: dict) -> str:
         return ""
     collapsed = sum(1 for d in payload.get("domains", []) if d.get("collapsed"))
     return (
-        f"warning: {collapsed} clock domain(s) COLLAPSED — a module instantiated on more "
+        f"warning: {collapsed or 'some'} clock domain(s) COLLAPSED — a module instantiated on more "
         "than one clock shares a single node per formal port, and the per-instance "
         "analysis could not separate these nets (e.g. a recursive instantiation). "
         "Crossings through those domains are invisible: the suspect count below is a lower "
@@ -208,6 +210,7 @@ _OWN_NOTE_SOURCES = (
     "sdc_pin_direction",
     "set_clock_groups",
     "sdc_clock_copies",
+    "sdc_other_top",
 )
 
 
@@ -264,7 +267,8 @@ def _cdc_unmatched_note(payload: dict) -> str:
     (#342, #348); and one naming the false paths' ``-from`` / ``-to``
     objects that match a pin of a hierarchical instance, with the flop
     behind it (#391); and one naming those pins that a listed crossing only
-    passes (#518), or whose path past them they do not cover (#522)."""
+    passes (#518), or whose path past them they do not cover (#522); and one naming
+    the paths that another top-level unit has only further down (#647)."""
     every = payload.get("unmatched_names", [])
     guards = [r for r in every if r["source"] == "sdc_guard" and not r.get("negate")]
     guard_note = (
@@ -456,6 +460,19 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if shared
         else ""
     )
+    others = [r for r in every if r["source"] == "sdc_other_top"]
+    other_note = (
+        "note: SDC path names something at the top level of one unit and fits only further down "
+        "in another: "
+        + ", ".join(
+            f"{r['name']} ({other_top_owner(r)}, {r.get('file')}:{r.get('line')}; "
+            f"{other_top_hint(r)})"
+            for r in others
+        )
+        + "."
+        if others
+        else ""
+    )
     port_note = "\n".join(
         n
         for n in (
@@ -473,6 +490,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             pin_note,
             group_note,
             shared_note,
+            other_note,
         )
         if n
     )
@@ -784,8 +802,10 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             f"{s['signal_name']:24} {s['driver_domain']} -> {s['reader_domain']}{scope}"
             f"  read by {readers.get(s['reader_id'], s['reader_id'])}{where}"
             f"  {location}  confidence={s['confidence']:.1f}  {_sync_label(s)}"
-            f"{_branch_label(s)}" + ("  [SDC: declared async]" if s.get("declared_async") else "")
+            f"{_branch_label(s)}"
+            + ("  [SDC: declared async]" if s.get("declared_async") else "")
             # SDC declares the clocks asynchronous, yet no synchronizer (#276).
+            + (f"  [ifdef: with {s['only_with']}]" if s.get("only_with") else "")  # #639
         )
         if s.get("waived_launchers"):
             # A false path covers some of the launching registers only (#517).
@@ -867,6 +887,8 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
         mark = " AMBIGUOUS(multi-clock)" if e.get("ambiguous") else ""
         if e.get("declared_async"):  # SDC declares the clocks asynchronous (#276)
             mark += " [SDC: declared async]"
+        if e.get("only_with"):  # a clock or reset of an `ifdef branch (#639)
+            mark += f" [ifdef: with {e['only_with']}]"
         click.echo(
             f"UNSYNCHRONIZED({e['why']}){mark}  "
             f"{', '.join(e['launch_domains'])} -> {', '.join(e['reset_domains'])}"

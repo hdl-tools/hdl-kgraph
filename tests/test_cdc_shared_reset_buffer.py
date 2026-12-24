@@ -182,15 +182,19 @@ endmodule
 
 
 def test_two_ifdef_branches_of_one_port(tmp_path: Path, fixtures_dir: Path) -> None:
-    """No expansion tells `rb` from `w` here; the crossing is listed."""
+    """No expansion tells `rb` from `w` here, but each choice is analysed by itself
+    (#639): in none of them are the two one net, and the crossing is listed."""
     text = _text(
         fixtures_dir,
         (_RESET, ""),
         (_DATA, "bf u2(.i(x),\n`ifdef F\n .o(rb)\n`else\n .o(w)\n`endif\n);"),
     )
-    rows, _payload, graph = _build(tmp_path, text)
+    rows, payload, graph = _build(tmp_path, text)
     assert ("a_q", "q", _BEFORE) in rows
-    assert clocks.clock_view(graph).reset_data
+    assert payload["ifdef_compiles"] == ["F"]
+    compiles = clocks.graph_compiles(graph)
+    for taken in (compiles.default, *compiles.others):
+        assert not clocks.clock_view(graph, taken=taken).reset_data
 
 
 def _limit(monkeypatch: pytest.MonkeyPatch) -> None:

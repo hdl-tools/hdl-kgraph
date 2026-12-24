@@ -290,6 +290,9 @@ For one from before a flattened name could keep the brackets of an index
 For one from before a path could go through an instance with a `/` in its own name
 (`\m/u1`, #529) it parses the SDC files with a path again, if the design has such
 an instance.
+For one from before a path started at the top level (#647) it computes the summaries
+again, if some object of an SDC clock, `set_false_path` or `set_case_analysis` has an
+instance path, and parses the SDC files that ask for one with `-hierarchical` again.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

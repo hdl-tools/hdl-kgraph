@@ -206,8 +206,10 @@ def test_the_hierarchy_separator_applies(tmp_path: Path, fixtures_dir: Path, obj
             "u/div",
             "cg1",
             ["a_q@top.m1.u@top.m2.u"],
-            {"declared_in": ["gleaf"]},
-            "; name one by its instance path",
+            {"below": ["m1/u/div", "m2/u/div"], "relative": True},  # #647
+            "; a path starts at the top level, and this one fits only further down: write the"
+            " full path (m1/u/div, m2/u/div), or set [build].top to the"
+            " unit the file is for",
         ),
         # An array with no index names no element (#427).
         (

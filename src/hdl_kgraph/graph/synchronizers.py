@@ -533,9 +533,11 @@ class _Classifier:
         #: Whether its first stage is read outside its process, too.
         self._branches = False
         self._fronts: dict[tuple[str, str, str, bool], _Front] = {}
-        self._shapes: dict[str, _Shape | None] = {}
+        # Kept with the index: several classifiers read the same processes (#656).
+        self._shapes: dict[str, _Shape | None]
         #: As :attr:`_shapes`, inverters being copies (#606).
-        self._inverted: dict[str, _Shape | None] = {}
+        self._inverted: dict[str, _Shape | None]
+        self._shapes, self._inverted = getattr(index, "shapes", None) or ({}, {})
         self._inverting = False
         #: Whether all that crosses comes through one net a select link feeds, as
         #: :meth:`source` found it; not the crossing net itself, a port that may

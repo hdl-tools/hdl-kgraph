@@ -1,23 +1,29 @@
-"""#435: the ids of three and more same-named declarations on one source line.
+"""#435, #489: the ids of three and more same-named declarations on one source line.
 
 The second one's id ends in ``@<line>``. The third one's used to add a row of
 the preprocessed text (``top.u@4.7``), which moves with any edit of an included
 header, and a fourth one on the same row got the third one's id and replaced
 it in the graph. The id now adds the source column (``top.u@4:86``), and a
 counter for what one macro use declares more than once (``top.m@8:3#2``).
+
+The VHDL, C/C++ and SLN parsers gave the third and every later one the id of the
+second (#489): one node had the edges of all of them, and a crossing was missing.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from hdl_kgraph import pipeline
 from hdl_kgraph.config import BuildOptions
-from hdl_kgraph.ids import parse_node_id
-from hdl_kgraph.parser import fallback
+from hdl_kgraph.ids import parse_node_id, unique_node_id
+from hdl_kgraph.parser import fallback, vhdl
 from hdl_kgraph.parser.preprocessor import (
     ColumnMap,
     ColumnSpan,
@@ -28,8 +34,8 @@ from hdl_kgraph.parser.preprocessor import (
 )
 from hdl_kgraph.parser.sv_normalize import normalize_sv_source, original_column
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
-from hdl_kgraph.pipeline import default_db_path, run_build
-from hdl_kgraph.schema import NodeKind
+from hdl_kgraph.pipeline import default_db_path, run_build, run_update
+from hdl_kgraph.schema import EdgeKind, NodeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 
 _DIR = "node_id_column"
@@ -309,3 +315,127 @@ def test_fallback_does_not_reuse_a_text_with_other_columns() -> None:
     search.read(None)
     search.read(None)
     assert parsed == texts[:2]
+
+
+# -- the other languages (#489) --------------------------------------------------------
+
+
+def _targets(root: Path, kind: EdgeKind) -> dict[str, list[str]]:
+    """The names of what each node, by its id without file and kind, has edges to."""
+    graph, _files, _meta = SqliteStore(default_db_path(root)).load()
+    out: dict[str, list[str]] = {}
+    for src, dst, data in graph.edges(data=True):
+        if data["kind"] is kind:
+            out.setdefault(src.split(":", 3)[3], []).append(str(graph.nodes[dst]["name"]))
+    return {src: sorted(names) for src, names in out.items()}
+
+
+def _clocks(root: Path) -> dict[str, Any]:
+    with SqliteStore(default_db_path(root))._connect() as conn:
+        rows = dict(conn.execute("SELECT * FROM summaries").fetchall())
+    payload = json.loads(rows["clock_domains"])
+    assert isinstance(payload, dict)
+    return payload
+
+
+def _crossings(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
+    return [
+        (s["signal_name"], s["driver_domain"], s["reader_domain"]) for s in payload["cdc_suspects"]
+    ]
+
+
+def test_vhdl_processes_on_one_line(tmp_path: Path, fixtures_dir: Path) -> None:
+    """The crossing of the issue: the merged process had two clocks and was skipped."""
+    _copy(tmp_path, fixtures_dir, "processes.vhd")
+    columns = _columns(fixtures_dir, "processes.vhd", 12, "process (")
+    expected = _expected("rtl.process@12", 12, columns)
+    assert _ids(tmp_path, "process@12") == expected
+    assert len(expected) == 4
+    drives = _targets(tmp_path, EdgeKind.DRIVES)
+    assert sorted(drives[node] for node in expected) == [["w"], ["x"], ["y"], ["z"]]
+    clocks = _targets(tmp_path, EdgeKind.CLOCKED_BY)
+    assert sorted(clocks[node] for node in expected) == [["clk_a"], *[["clk_b"]] * 3]
+    payload = _clocks(tmp_path)
+    assert _crossings(payload) == [("a_q", "clk_a", "clk_b")]
+    assert "ambiguous_process_count" not in payload
+
+    # On lines of their own the same.
+    source = (tmp_path / "processes.vhd").read_text()
+    (tmp_path / "processes.vhd").write_text(source.replace("end process; ", "end process;\n"))
+    run_build(tmp_path)
+    assert _crossings(_clocks(tmp_path)) == [("a_q", "clk_a", "clk_b")]
+
+
+@pytest.mark.parametrize(("line", "outputs"), [(7, "wxyz"), (8, "klm")], ids=["four", "three"])
+def test_vhdl_assignments_on_one_line(
+    tmp_path: Path, fixtures_dir: Path, line: int, outputs: str
+) -> None:
+    _copy(tmp_path, fixtures_dir, "assigns.vhd")
+    columns = [_columns(fixtures_dir, "assigns.vhd", line, f"{net} <=")[0] for net in outputs]
+    ids = _ids(tmp_path, f"assign@{line}")
+    assert ids == _expected(f"rtl.assign@{line}", line, columns)
+    drives = _targets(tmp_path, EdgeKind.DRIVES)
+    assert sorted(drives[node] for node in ids) == [[net] for net in outputs]
+
+
+@pytest.mark.parametrize(
+    ("design", "text"), [("overloads.c", "int {}("), ("overloads.cpp", "void {}(")]
+)
+@pytest.mark.parametrize(("name", "line", "count"), [("f", 2, 4), ("g", 3, 3)])
+def test_c_functions_on_one_line(
+    tmp_path: Path, fixtures_dir: Path, design: str, text: str, name: str, line: int, count: int
+) -> None:
+    _copy(tmp_path, fixtures_dir, design)
+    columns = _columns(fixtures_dir, design, line, text.format(name))
+    assert len(columns) == count
+    assert _ids(tmp_path, name) == _expected(name, line, columns)
+
+
+@pytest.mark.parametrize(("name", "line", "invoked"), [("a", 2, "xyzw"), ("b", 3, "xyz")])
+def test_sln_actions_on_one_line(
+    tmp_path: Path, fixtures_dir: Path, name: str, line: int, invoked: str
+) -> None:
+    """Each keeps what it invokes; an id has the column of the action's name."""
+    _copy(tmp_path, fixtures_dir, "actions.sln")
+    columns = [c + 7 for c in _columns(fixtures_dir, "actions.sln", line, f"action {name}")]
+    expected = [name, f"{name}@{line}", *(f"{name}@{line}:{column}" for column in columns[2:])]
+    assert _ids(tmp_path, name) == sorted(expected)
+    graph, _files, _meta = SqliteStore(default_db_path(tmp_path)).load()
+    nodes = [graph.nodes[f"actions.sln::action:{node}"] for node in expected]
+    assert [node["attrs"]["invokes"] for node in nodes] == [[target] for target in invoked]
+    invokes = _targets(tmp_path, EdgeKind.INVOKES)
+    assert [invokes[node] for node in expected] == [[target] for target in invoked]
+
+
+def test_unique_node_id_without_a_column() -> None:
+    """Tcl, SDC and UPF: a loop declares several on one line (#264)."""
+    used: set[str] = set()
+    ids = [unique_node_id("f.tcl::clock:c", used, 4) for _ in range(4)]
+    assert ids == [f"f.tcl::clock:c{end}" for end in ("", "@4", "@4#2", "@4#3")]
+    assert used == set(ids)
+
+
+def test_unique_node_id_counts_what_one_column_declares() -> None:
+    used: set[str] = set()
+    ids = [unique_node_id("f.sv::signal:m", used, 4, lambda: 7) for _ in range(4)]
+    assert ids == [f"f.sv::signal:m{end}" for end in ("", "@4", "@4:7", "@4:7#2")]
+
+
+def test_update_of_a_database_with_merged_nodes(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One that the version before wrote: no file changed, but it is read again (#526)."""
+
+    def before(node_id: str, used: set[str], line: int, _column: object) -> str:
+        node_id = f"{node_id}@{line}" if node_id in used else node_id
+        used.add(node_id)
+        return node_id
+
+    _copy(tmp_path, fixtures_dir, "processes.vhd")
+    with monkeypatch.context() as old:
+        old.setattr(vhdl, "unique_node_id", before)
+        old.setattr(pipeline, "_tool_fingerprint", lambda: "the version before")
+        run_build(tmp_path)
+    assert _crossings(_clocks(tmp_path)) == []
+    assert run_update(tmp_path).full_rebuild_reason is not None
+    assert _crossings(_clocks(tmp_path)) == [("a_q", "clk_a", "clk_b")]

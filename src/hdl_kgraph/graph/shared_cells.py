@@ -57,6 +57,8 @@ class Settled:
     analysis: Analysis
     cells: frozenset[str] = frozenset()
     joined: frozenset[synchronizers.Question] = frozenset()
+    #: What :func:`settle` split; :attr:`cells` are these and the modules above.
+    apart: frozenset[str] = frozenset()
 
 
 def _asked(
@@ -201,23 +203,25 @@ def settle(
     rebuild: Callable[[list[str]], clocks.AliasView],
     analyse: Callable[[clocks.AliasView], Analysis],
     bindings: list[clocks.Binding],
-    clocked: Iterable[tuple[str, str]],
     linked: list[clocks.SelectBinding],
     facts: Any,
     hierarchy: Callable[[], clocks.Hierarchy],
+    split_before: Iterable[str] = (),
 ) -> Settled:
     """*view*, with the modules the verdicts on the crossings have to tell apart
     analysed per instance. *rebuild* makes the view with these modules, *analyse*
     judges the crossings of a view, *linked* are the ports connected to a part
-    of a net or an expression. A design where no net is joined pays for one look
+    of a net or an expression, *split_before* the modules another compile of the
+    design (#639) needed apart. A design where no net is joined pays for one look
     at its ports."""
-    bindings = clocks.one_clock_per_port(bindings, list(clocked))
     known = view.contexts.paths.keys() if view.contexts is not None else frozenset()
-    apart: set[str] = set()
+    apart = set(split_before)
+    if apart:
+        view = rebuild(sorted(apart))
     while True:
         found = analyse(view)
         cells = view.contexts.paths.keys() - known if view.contexts is not None else ()
-        settled = Settled(view, found, frozenset(cells))
+        settled = Settled(view, found, frozenset(cells), apart=frozenset(apart))
         joined = _JoinedNets(view, found.index, bindings, linked, hierarchy)
         if not any(joined.mixing(*question) for question in joined.questions()):
             return settled
