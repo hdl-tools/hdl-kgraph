@@ -143,6 +143,38 @@ def test_the_reset_of_a_bit(tmp_path: Path, fixtures_dir: Path) -> None:
     )
 
 
+_DATA_BESIDE = """\
+module cap(input logic d, c, output logic z);
+  always_ff @(posedge c) z <= d;
+endmodule
+module top(input logic ca, input logic [3:0] d, output logic [1:0] z);
+  logic [3:0] q;
+  logic w;
+  always_ff @(posedge ca) q <= d;
+  assign w = q[3];
+  %s
+endmodule
+"""
+
+
+@pytest.mark.parametrize(
+    ("line", "clocks_"),
+    [
+        ("cap u (q[2], q[1], z[0]);", {"c"}),
+        ("cap u (.d(q[2]), .c(q[1]), .z(z[0]));", {"c"}),
+        ("cap u (.d(w), .c(q[1]), .z(z[0]));", {"c"}),
+        ("cap u (q[2], q[1], z[0]), v (q[3], q[0], z[1]);", {"q[1]", "q[0]"}),
+        ("cap u [1:0] (q[3:2], q[1:0], z);", {"q[1]", "q[0]"}),
+    ],
+)
+def test_the_other_bits_of_a_vector_are_data(tmp_path: Path, line: str, clocks_: set[str]) -> None:
+    """A bit that is a clock behind a port does not make the others clocks, which no
+    data is read from."""
+    payload = _build(tmp_path, top__sv=_DATA_BESIDE % line)
+    listed = {(e["driver_domain"], e["reader_domain"]) for e in payload["cdc_suspects"]}
+    assert {row for row in listed if row[0] == "ca"} == {("ca", clock) for clock in clocks_}
+
+
 def test_a_bit_that_is_not_known_is_said(tmp_path: Path, fixtures_dir: Path) -> None:
     """The net is one clock there, as before, but not without a word."""
     shutil.copy(fixtures_dir / _DIR / "unknown.sv", tmp_path)

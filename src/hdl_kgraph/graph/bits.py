@@ -1112,6 +1112,16 @@ class _Walk:
                     return False
         return True
 
+    def _is_whole(self, net: str, keys: Iterable[Key]) -> bool:
+        """Whether *keys* are all bits of *net*; the others of it may be data."""
+        dims = self._dimensions(net)
+        if dims is None:
+            return False
+        size = 1
+        for dim in dims:
+            size *= self._size(dim) or 0
+        return size == len({key[1] for key in keys})
+
     def _classes(self, net: str) -> dict[Key, Key]:
         """Each clock bit of *net* -> the first that is the same clock."""
         out: dict[Key, Key] = {}
@@ -1141,6 +1151,8 @@ class _Walk:
                     wanted.append((net, key))
         self._want(wanted)
         self._merge(merged)
+        # As a net that data is read from, these are clocks (``AliasView.bit_nets``).
+        direct = {net for _node, net in self._clocked}
         ids: dict[Bit, str] = {}
         for net in sorted(self._wanted):
             if not self._wanted[net]:
@@ -1149,7 +1161,7 @@ class _Walk:
                 ids.update({(net, key): net for key in self._wanted[net]})
                 continue
             first = self._classes(net)
-            if len(set(first.values())) == 1:
+            if len(set(first.values())) == 1 and (net in direct or self._is_whole(net, first)):
                 ids.update({(net, key): net for key in first})
             else:
                 named = {key: bit_id(net, key_label(k)) for key, k in first.items()}
