@@ -820,7 +820,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     index per object.
   - Any other bracket is a class (`u[ab]`, `u[1-3]`, `u[!0]`), and so is a
     number of several digits in the middle of a name (`u[12]*`,
-    `gen_blk_[01]__u_sync`). One digit there is an index (`u1[0]*` does not
+    `gen_blk_[01]__u_sync`), unless it is the index of an instance in a
+    flattened name without a glob (`{m_g[12]_u}`, #530). One digit there is an index (`u1[0]*` does not
     match `u10`), but for one between two `_`, where a flattened name spells
     an element (`u_[0]__a_q`).
   - A glob elsewhere in the step keeps the index one: `{u*[0]}` names
@@ -910,7 +911,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   instance has the name and the path reading above finds nothing, pass 2
   splits each plain step (between `/`) into instance names and generate
   labels of the design joined by `_`, reading `_<n>_` after a name as the
-  index `[n]`, and resolves the path those steps spell. So
+  index `[n]`, and resolves the path those steps spell. Tools that keep the
+  brackets write `gen_blk[0]_u_sync` and `m_u_arr[1]`; they name the same
+  (#530), also with a register or net folded in (`{m_u_arr[1]_q_reg}`) and
+  beside a glob (`{m_u*[0]}`). `{m_s_reg[0]}` is bit 0 of the register `s` of
+  `m` only if `m` has no element `s_reg[0]`, as for `m_s_reg_0_`. So
   `get_cells u_top_u_sync` reads as `u_top/u_sync`, `gen_if_u_gi` as
   `gen_if/u_gi`, `u_g/g_on_u_h` and `u_g_g_on_u_h` as `u_g/g_on/u_h`, and
   `gen_blk_0__u_sync` as `gen_blk[0].u_sync`, with the same verdicts (the

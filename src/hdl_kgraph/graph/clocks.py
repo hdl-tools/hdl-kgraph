@@ -3356,14 +3356,16 @@ def _every_element_step(query: str, pattern: str) -> bool:
     (``u[*]/a_q``, ``g[*].u/a_q``, ``u_arr[*]/q_reg``, #388): it names every
     element of an array or iteration of a loop, as Quartus ``u:*:a_q`` does,
     so several copies in one elaboration are all named. A ``[*]`` bit
-    select of the leaf (``q_reg[*]``) is no such step."""
+    select of the leaf (``q_reg[*]``) is no such step, but one inside it is, of
+    an instance folded into the name (``m_u[*]_a_q``, #530)."""
     parts = split_sdc_path(pattern)
     tail = 1
     if query == BLACK_BOX_CELL_QUERY or (
         query == REGISTER_QUERY and register_cell(parts[-1]) is None
     ):
         tail = 2  # a pin: ``u_arr[*]/q_reg/D``, ``g1.u/u_bb[*]/A``
-    return any("[*]" in part or "(*)" in part for part in parts[:-tail])
+    steps = [*parts[:-tail], *map(drop_bit_select, parts[-tail:])]
+    return any("[*]" in part or "(*)" in part for part in steps)
 
 
 def register_via(attrs: Mapping[str, Any]) -> tuple[str, ...]:

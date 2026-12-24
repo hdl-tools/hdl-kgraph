@@ -790,6 +790,13 @@ _FIXTURE_SETS = [
     ["sdc_source_clock_pin/copies.sv", "sdc_source_clock_pin/include.sdc"],
     ["sdc_source_clock_pin/flat.vhd", "sdc_source_clock_pin/include.sdc"],
     ["sdc_source_clock_pin/copies.sv", "sdc_source_clock_pin/misses.sdc"],
+    # #530: a flattened name with the index of an element or iteration in
+    # brackets, exact and globbed; one that also spells a register.
+    ["sdc_flat_name_index/array.sv", "sdc_flat_name_index/array.sdc"],
+    ["sdc_flat_name_index/array.sv", "sdc_flat_name_index/globs.sdc"],
+    ["sdc_flat_name_index/loop.sv", "sdc_flat_name_index/loop.sdc"],
+    ["sdc_flat_name_index/loop.vhd", "sdc_flat_name_index/loop.sdc"],
+    ["sdc_flat_name_index/shadow.sv", "sdc_flat_name_index/shadow.sdc"],
     # #518: a -to input and a -from output pin that the path only passes, past
     # an inverter, a copy, beside flops of its own; into a reset; many nets.
     ["sdc_pin_feed_through/base.sv", "sdc_pin_feed_through/to.sdc"],

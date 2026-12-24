@@ -1337,3 +1337,11 @@ with an older one parses the SDC files with such an object again, once, so that
 they are linked, and otherwise computes the summaries again if some `-source`
 object is bound to no net or has an instance path. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+#530 reads a flattened name that keeps the brackets of an element
+(`{m_u1[0]_q_reg}`), which bound no edge before, or one to the register `s` for
+`{m_s_reg[0]}` where `m` has an element `s_reg[0]`. `cdc_reading` gets the value
+`flat-indexes`: an `update` of a database with an older one parses the SDC files
+with such a name again, once, so that they are linked. A bit of a net or register
+with a `_` in its name looks the same, so such a file is parsed again too.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

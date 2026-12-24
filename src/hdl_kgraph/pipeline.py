@@ -402,13 +402,16 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: ``clock-objects`` a clock object that defines the clock on no net was only said
 #: when no net has its name (#532); before ``source-pins`` the clock pin of a
 #: register named no master clock as a ``-source``, and a ``-source`` that matches
-#: no net was only said where a waiver asks for it (#533).
+#: no net was only said where a waiver asks for it (#533); before ``flat-indexes``
+#: a flattened name with an index in brackets was bound to no net, or to the
+#: register it names where no instance has the name (#530).
 #: ``update`` rebuilds a database from before ``elements`` once, if a process reads
 #: a net of several bits, and parses the SDC files with
 #: ``-hierarchical`` again in one from before ``top-level-names``, and those with such
 #: a name in one from before ``clock-names``, or a clock without an object in one
 #: from before ``clock-objects``, or a ``-source`` clock pin in one from before
-#: ``source-pins``. For the others
+#: ``source-pins``, or a flattened name with an index in one from before
+#: ``flat-indexes``. For the others
 #: the graph is right as it is, so it recomputes the summaries once, if the
 #: database holds what they read otherwise (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
@@ -427,6 +430,7 @@ CDC_READINGS = (
     "clock-names",
     "clock-objects",
     "source-pins",
+    "flat-indexes",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -487,6 +491,11 @@ _QUOTED_NAME_RE = re.compile(
     rb"(?:-(?:name|group|master_clock|domain)|create_power_domain)[\s\\]+"
     rb"(?:[{\"]|[^\s\\]+\\[^\r\n])|get_clocks[^\]\r\n]*[\"\\]"
 )
+
+
+#: A flattened name with an index in brackets (``m_u1[0]_u``, #530). A bit of a
+#: register or a bus (``data_o[3]``) reads the same, and costs one more parse.
+_FLAT_INDEX_RE = re.compile(rb"[\w$\]]_[\w$]*\[\s*(?:\d+|\*)\s*\]|\]_\w")
 
 
 def _text_of(path: Path) -> bytes:
@@ -2336,6 +2345,11 @@ def run_update(
         for path, pattern in store.load_clock_sources():
             if register_pin(pattern) in REGISTER_SOURCE_PINS:
                 unknown.setdefault(path, "-source clock pins not bound")
+    # And those from before #530 with a flattened name that keeps the brackets.
+    if "flat-indexes" in _later_readings(meta.get(CDC_READING_META)):
+        for path in store.load_units_with_sdc_objects():
+            if _FLAT_INDEX_RE.search(_text_of(base / path)):
+                unknown.setdefault(path, "flattened names with an index not read")
     if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started

@@ -166,6 +166,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A flattened SDC name may keep the brackets of an index (#530).** For the
+  element `u1[0]` of `m`, `m_u1_0_` was read, but `{m_u1[0]}`, the form of tools
+  that keep the brackets, matched no net. So did `{m_u1[0]_q_reg}`,
+  `{m_u1[0]/a_q}`, `{m_g[0]_u}` and globs like `{m_u*[0]}`. Both spellings now
+  name the same element, for `set_false_path`, clocks and `set_case_analysis`,
+  in SV and VHDL. **More crossings can be waived**, those the SDC names. And
+  one waiver goes: where `m` has a register `s` and an instance array `s_reg`,
+  `{m_s_reg[0]}` waived the crossings of `s` without a word; now it names the
+  instance `s_reg[0]`, as `{m/s_reg[0]}` and `m_s_reg_0_` do. `{m_u1[0]}` never
+  names an instance `m_u10`. An `update` of an older database reads such SDC
+  files again, once. No schema or IR version change.
+
 - **`-source` on the clock pin of a register names its clock (#533).**
   `create_generated_clock -divide_by 2 -source [get_pins div_reg/CK] [get_pins
   div_reg/Q]`, the form that FPGA and ASIC tools write, matched no net, so the

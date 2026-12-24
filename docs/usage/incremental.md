@@ -202,6 +202,8 @@ without one again, as that may have a name without a query.
 So it does for one from before the clock pin of a register named a clock as a
 `-source` (#533), if some `-source` object names no net or has an instance path. It
 parses the SDC files with such a pin again.
+For one from before a flattened name could keep the brackets of an index
+(`{m_u1[0]}`, #530) it parses the SDC files again that may have such a name.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

@@ -7330,6 +7330,43 @@ def test_incremental_matches_full_source_clock_pin(
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #530: a flattened name that keeps the brackets of an element -------------
+
+
+def test_incremental_matches_full_flat_name_index(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#530: update == build as HDL edits make ``m_s_reg[0]`` of a clean SDC file
+    a bit of the register ``s``, the instance ``s_reg[0]``, and a bit again."""
+    text = (fixtures_dir / "sdc_flat_name_index" / "shadow.sv").read_text()
+    leaf, mid, top = text.split("\nmodule ")[-3:]
+    (tmp_path / "leaf.sv").write_text(f"module {leaf}")
+    (tmp_path / "mid.sv").write_text(f"module {mid}\n".replace("leaf s_reg ", "leaf v "))
+    (tmp_path / "top.sv").write_text(f"module {top}")
+    (tmp_path / "c.sdc").write_text(
+        (fixtures_dir / "sdc_flat_name_index" / "shadow.sdc").read_text()
+    )
+
+    def waived() -> list[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return [
+            i
+            for e in payload.get("cdc_suppressed", [])
+            for i in e.get("instances") or [e["signal_name"]]
+        ]
+
+    run_build(tmp_path)
+    assert waived() == ["b_q"]
+    for old, new, names in (
+        ("leaf v ", "leaf s_reg ", ["mid.s_reg[0]"]),
+        ("leaf s_reg ", "leaf v ", ["b_q"]),
+    ):
+        _replace(tmp_path, "mid.sv", old, new)
+        _update(tmp_path)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert waived() == names
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #518: a false path to a pin that a path only passes ---------------------
 
 

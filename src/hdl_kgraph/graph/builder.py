@@ -416,11 +416,14 @@ def _implicit_name(implicit: list[Any], at: int) -> str:
 MAX_CELL_PATHS = 256
 #: A loop index or array element in a flattened netlist name (#351): Design
 #: Compiler writes ``gen_blk[0].u_sync`` as ``gen_blk_0__u_sync`` and
-#: ``u_arr[1]`` as ``u_arr_1_``.
-_FLAT_SELECT_RE = re.compile(r"_(\d+)_")
+#: ``u_arr[1]`` as ``u_arr_1_``. Other tools keep the brackets (#530):
+#: ``gen_blk[0]_u_sync``, ``m_u_arr[1]``.
+_FLAT_SELECT_RE = re.compile(r"_(\d+)_|\[\s*(\d+|\*)\s*\]")
 #: A ``get_cells`` path step a flattening tool may have folded (#351): one
-#: plain identifier (no select, generate dot or glob).
-_FLAT_TOKEN_RE = re.compile(rf"(?:[A-Za-z_]|{EXTENDED_ID})(?:[A-Za-z0-9_$]|{EXTENDED_ID})*")
+#: plain identifier (no generate dot or glob), with any indexes (#530).
+_FLAT_TOKEN_RE = re.compile(
+    rf"(?:[A-Za-z_]|{EXTENDED_ID})(?:[A-Za-z0-9_$]|{EXTENDED_ID}|\[\s*(?:\d+|\*)\s*\])*"
+)
 #: A ``get_cells`` path step with a glob that a flattening tool may have
 #: folded (#373): identifier characters (or a whole VHDL extended
 #: identifier, #436) plus shell-glob metacharacters.
@@ -428,8 +431,10 @@ _FLAT_GLOB_TOKEN_RE = re.compile(rf"(?:[A-Za-z0-9_$*?\[\]\-!^]|{EXTENDED_ID})+")
 #: What a folded net name (#417) is split between: a VHDL extended identifier
 #: and a glob class (``[ab_]``) are one piece.
 _FOLD_PIECE_RE = re.compile(rf"{EXTENDED_ID}|\[[^\]]*\]|.", re.DOTALL)
-_FOLD_INDEX_RE = re.compile(rf"(?P<name>{EXTENDED_ID})|[A-Za-z0-9$]\[(?:\d+|\*)\]")
-_GLOB_PIECE_RE = re.compile(rf"(?P<name>{EXTENDED_ID})|[*?\[]")
+#: The index of an element inside a flattened name (``m_u1[0]_a_q``, #530); a
+#: digit between two ``_`` (``u_[0]__q``) is a glob class, as in ``_INDEX_RE``.
+_FOLD_INDEX_RE = re.compile(rf"(?P<name>{EXTENDED_ID})|(?<=[A-Za-z0-9$\]])\[(\d+|\*)\]")
+_GLOB_PIECE_RE = re.compile(rf"(?P<name>{EXTENDED_ID}|(?<=[A-Za-z0-9$\]])\[(?:\d+|\*)\])|[*?\[]")
 #: Sentinel index probed against unknown-bound loops/arrays to detect wildcards
 #: such as ``*`` that match arbitrary indices (#373).
 _GLOB_WILD_SENTINEL = 99999
@@ -438,21 +443,22 @@ _GLOB_WILD_SENTINEL = 99999
 def _folds(name: str) -> list[tuple[str, str]]:
     """The ways the net name *name* splits at a ``_`` into the flattened name
     of an instance and a net below it (#417): ``m_u_a_q`` -> ``("m",
-    "u_a_q")``, ``("m_u", "a_q")``, ``("m_u_a", "q")``. None for a name with
-    more than :data:`MAX_CELL_PATHS` of them, with a character no flattened
-    name holds, or with an index (``u[1]_a_q``), which one spells ``_1_``."""
-    if not _FLAT_GLOB_TOKEN_RE.fullmatch(name) or any(
-        index["name"] is None for index in _FOLD_INDEX_RE.finditer(name)
-    ):
+    "u_a_q")``, ``("m_u", "a_q")``, ``("m_u_a", "q")``. An index (``u[1]_a_q``)
+    is one of the instance, so the split is after it (#530). None for a name
+    with more than :data:`MAX_CELL_PATHS` of them, or with a character no
+    flattened name holds."""
+    if not _FLAT_GLOB_TOKEN_RE.fullmatch(name):
         return []
+    indexes = [m.end() for m in _FOLD_INDEX_RE.finditer(name) if m["name"] is None]
     at = [m.start() for m in _FOLD_PIECE_RE.finditer(name) if m[0] == "_"]
-    at = [pos for pos in at if 0 < pos < len(name) - 1]
+    at = [pos for pos in at if max([1, *indexes]) <= pos < len(name) - 1]
     return [(name[:pos], name[pos + 1 :]) for pos in at] if len(at) <= MAX_CELL_PATHS else []
 
 
 def _has_glob(name: str) -> bool:
-    """:func:`_is_glob` for a name that may join several VHDL extended
-    identifiers, whose brackets are part of the name (#436)."""
+    """:func:`_is_glob` for a flattened name, which may join several VHDL
+    extended identifiers, whose brackets are part of the name (#436), and
+    elements with their index (``m_u1[0]_u``, #530)."""
     return any(m["name"] is None for m in _GLOB_PIECE_RE.finditer(name))
 
 
@@ -468,6 +474,15 @@ class _FoldedNet(NamedTuple):
     #: The whole instance path, as the ambiguity warning shows it.
     shown: str
     pairs: list[_NetPair]
+
+
+def _flat_indexes(token: str) -> str:
+    """The flattened glob *token* with its indexes as Design Compiler writes
+    them, the spelling :meth:`_Linker._inst_flat_segments` gives the design's
+    elements (#530): ``m_u*[0]`` -> ``m_u*_0_``."""
+    if without_indexes(token) == token:
+        return token
+    return re.sub(r"(?<=[A-Za-z0-9$*?\]])\[(\d+)\](?=$|[_\[])", r"_\1_", token)
 
 
 def _by_flat_name(names: Mapping[str, dict[_K, str]]) -> list[dict[_K, str]]:
@@ -2770,7 +2785,7 @@ class _Linker:
                     index = _FLAT_SELECT_RE.match(token, at)
                     if index is None:
                         break
-                    at, selects = index.end(), f"{selects}[{index.group(1)}]"
+                    at, selects = index.end(), f"{selects}[{index[1] or index[2]}]"
             if len(out) == before < MAX_CELL_PATHS:
                 dead.add(start)
 
@@ -2944,6 +2959,7 @@ class _Linker:
         (#397)."""
         suffix = _glob_literal_suffix(token)
         suffix_low = suffix.lower()
+        spelt = dict.fromkeys((token, _flat_indexes(token)))
         by_spelling: dict[str, set[tuple[str, tuple[str, ...], str]]] = defaultdict(set)
         step_entries: list[tuple[str, list[tuple[str, str]]]] = []
         seen_steps: set[tuple[tuple[str, str], ...]] = set()
@@ -3006,7 +3022,8 @@ class _Linker:
                     is_sent = any(s for _seg, _st, s in combo)
                     if not is_sent:
                         concrete_total += 1
-                    if sdc_flat_name_matches([seg for seg, _st, _s in combo], langs, token):
+                    segs = [seg for seg, _st, _s in combo]
+                    if any(sdc_flat_name_matches(segs, langs, text) for text in spelt):
                         if is_sent:
                             sentinel_matched = True
                         else:
@@ -3187,7 +3204,11 @@ class _Linker:
         pin, port or register exists), only those readings count (#397):
         exactly one is the object's, none names no object (no warning), and
         several are listed as the object's readings."""
-        if any(_is_glob_name(t) and _FLAT_GLOB_TOKEN_RE.fullmatch(t) for t in path.split("/")):
+        glob = any(_is_glob_name(t) and _FLAT_GLOB_TOKEN_RE.fullmatch(t) for t in path.split("/"))
+        if glob and not _has_glob(path):
+            # ``g[12]_u`` is a name with the index 12 before it is a glob (#530).
+            glob = not any(map(self._path_chains, self._flat_readings(path)))
+        if glob:
             return self._flat_glob_chains(ref, path, suffix, binds)
         matched: dict[frozenset[_Chain], list[tuple[str, str]]] = {}
         found: list[_Chain] = []
@@ -3397,7 +3418,7 @@ class _Linker:
                 if found is None:
                     return False
                 readings += found
-                if every or _has_glob(head):
+                if every or _has_glob(head) or "[*]" in head:
                     globbed.update(pair for reading in found for pair in reading.pairs)
             if readings:
                 break
