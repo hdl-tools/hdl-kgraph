@@ -3144,6 +3144,31 @@ Per task, median of 4 repetitions:
   defines), a register no such instance shares its name with, both give the
   same payload (455 / 280, 736 suppressed).
 
+  **Quartus's `entity:instance` in every step (#513).** Same build with the
+  sky130 SDC, against the run of its base (with #475). That SDC has no `:`
+  path, so nothing changes: every table of both databases (no defines and
+  `-D SYNTHESIS`) but `meta` is identical to the base's, with the counts of
+  the #479 entry below.
+
+  **A Design Compiler bit beside an instance array (#475).** Same build with
+  the sky130 SDC, against the run of its base (with #477). That SDC names no
+  such register, so nothing changes: every table of both databases (no
+  defines and `-D SYNTHESIS`) but `meta` is identical to the base's, with the
+  counts of the #479 entry below.
+
+  **Ambiguous paths with a glob leaf name nothing (#477).** Same build with
+  the sky130 SDC, against the run of its base (with #479). That SDC has no
+  Quartus or flattened path, so nothing changes: every table of both
+  databases (no defines and `-D SYNTHESIS`) but `meta` is identical to the
+  base's, with the counts of the next entry.
+
+  **Flattened names by the case rule of their design (#479).** Same build
+  with the sky130 SDC, against the run of its base (d337c8b, with #474).
+  That SDC names no instance by a flattened name, so nothing changes: every
+  table of both databases (no defines and `-D SYNTHESIS`) but `meta` is
+  identical to the base's: 463 / 288 · 295 / 196 suspects / unsynchronized in
+  133 · 97 groups; `cdc_suppressed_count` 736 · 476; `rdc_count` 15 · 15.
+
   **An index in a path step is no glob class (#474).** Same build and
   benchmark with the sky130 SDC, against the run of its base (6727a52, with
   #429 and #478). That SDC names no object by an index and no instance of the
@@ -3809,6 +3834,24 @@ Per task, median of 4 repetitions:
   `state_t current_state`, change `is_net: true` to their `type_text`. No
   crossing starts or ends at one, so `edges`, `files` and `summaries` are
   byte-identical in all four runs, and so is the clock-domains row.
+
+  **One constant element crosses as one bit (#548).** Base: the #514 commit, same
+  exclusions. 335 processes (330 with `-D SYNTHESIS`) record which element of a
+  net they read; no edge changes. One signal's crossings change, the false alarm
+  of #509: `soc_top.pmu_cpu_iso_en`, under four tops, goes back from
+  `multi_bit_n_flop` to `n_flop`. Its register `iso_en_q [N_DOM]` has another
+  element that leaves the block, but none that reaches the capture clock. Every
+  crossing of all four runs is the one from before #509, and so are the counts
+  and the clock-domains row (19 607 · 18 741 graph tokens without the SDC,
+  30 710 · 29 607 with it).
+
+  **`update` resolves a shared header as `build` does (#497).** Base ce22bf2
+  (with #509), the whole repository, no defines and `-D SYNTHESIS`. No like-named
+  modules of the SoC share a header, so every row of every table is
+  byte-identical to the base's (17 904 / 82 859 · 17 705 / 81 247 nodes /
+  edges), and the first `update` of a base database parses nothing again. A
+  comment and a logic edit of `rtl/soc/axi4_crossbar.sv` re-parse one file and
+  give the build's rows, as before.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%

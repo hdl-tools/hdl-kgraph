@@ -356,12 +356,18 @@ MACRO_READING = "per-branch"
 SUBROUTINE_ARGS_META = "subroutine_arguments"
 SUBROUTINE_ARGS_READING = "per-branch"
 
+#: ``meta`` key: in which of the like-named modules that include a header its
+#: names are resolved: the last one compiled, by ``build`` and ``update`` (#497).
+#: Absent from databases an earlier ``update`` may have resolved in another.
+HEADER_SCOPE_META = "header_scope"
+
 #: ``meta`` key: how the stored clock summary judges a crossing. Absent from
 #: databases built before the unpacked dimensions of a net counted for its width
-#: (#509). The graph is right as it is, so ``update`` recomputes the summaries of
-#: such a database once, if it holds an array that was read as one bit.
+#: (#509), ``unpacked-dims`` on those built before the stored parse results said
+#: which one element of a net a process reads (#548). ``update`` rebuilds either
+#: once, if a process reads a net of several bits.
 CDC_READING_META = "cdc_reading"
-CDC_READING = "unpacked-dims"
+CDC_READING = "elements"
 
 
 def _include_order(
@@ -1877,6 +1883,8 @@ def _execute(
     store.set_meta(MACRO_READING_META, MACRO_READING)
     # And #510's task and function arguments.
     store.set_meta(SUBROUTINE_ARGS_META, SUBROUTINE_ARGS_READING)
+    # And #497's modules of a shared header.
+    store.set_meta(HEADER_SCOPE_META, "last")
     # And #509's widths: the summaries are of this run, or of one like it (#454).
     store.set_meta(CDC_READING_META, CDC_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
@@ -2122,6 +2130,14 @@ def run_update(
         # subroutine beside any test counts. Only a re-parse mends that.
         return full_rebuild("database predates task arguments bound per `ifdef branch")
 
+    if meta.get(CDC_READING_META) != CDC_READING and any(
+        multi_bit(type_text) or many_elements(dims) for type_text, dims in store.load_read_types()
+    ):
+        # Built before #548: no unit says that a process reads one element only,
+        # so its crossing counts as wide. Before #509 one of an array of single
+        # bits counted as one bit, which hid it. Only a re-parse mends both.
+        return full_rebuild("database predates the elements a process reads")
+
     if progress is not None:
         progress("scanning for changed files")
     discovered = _discover(root, base, options, inputs, max_kb)
@@ -2140,29 +2156,23 @@ def run_update(
         or meta.get("cdc_async_groups", json.dumps(DEFAULT_ASYNC_GROUPS))
         != async_groups_meta(options)
     )
-    # Computed before #509: an array of single bits counted as one bit, so an
-    # unsafe crossing reads as synchronized.
-    outdated = meta.get(CDC_READING_META) != CDC_READING and any(
-        many_elements(dims) and not multi_bit(type_text)
-        for type_text, dims in store.load_unpacked_net_types()
-    )
     # Units stored without the macro state they read (#483): whether they are
     # current is unknown, so they are parsed again, with or without a change.
     unknown = {path: "macro state not recorded" for path in store.load_units_without_macro_deps()}
     # Likewise those that fell back before #484, without the other texts' headers.
     for path in store.load_units_without_fallback_includes(fallback.NOTE):
         unknown.setdefault(path, "fallback includes not recorded")
-    if not changes and not cdc_changed and not outdated and not unknown:
+    # And the modules an `update` before #497 may have confused.
+    if HEADER_SCOPE_META not in meta:
+        for path in store.load_units_sharing_declarations():
+            unknown.setdefault(path, "shared header's module not recorded")
+    if not changes and not cdc_changed and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
         return report
     if not changes and not unknown:
         if progress is not None:
-            progress(
-                "recomputing summaries ([cdc] static, same_clock or async_groups changed)"
-                if cdc_changed
-                else "recomputing summaries (database predates the width of unpacked arrays)"
-            )
+            progress("recomputing summaries ([cdc] static, same_clock or async_groups changed)")
         # Every stored unit is reused as is.
         units = store.unit_count()
         report.build = BuildReport(
@@ -2174,7 +2184,6 @@ def run_update(
         store.set_meta("cdc_static", static_meta(options))
         store.set_meta("cdc_same_clock", same_clock_meta(options))
         store.set_meta("cdc_async_groups", async_groups_meta(options))
-        store.set_meta(CDC_READING_META, CDC_READING)
         _refresh_summaries_and_counts_from_db(store, report.build, options)
         report.build.warnings = [*options.warnings, *unmatched_warnings(store)]
         report.elapsed_s = time.perf_counter() - started

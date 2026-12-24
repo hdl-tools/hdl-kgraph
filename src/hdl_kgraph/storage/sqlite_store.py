@@ -991,6 +991,22 @@ class SqliteStore:
                 )
             ]
 
+    def load_units_sharing_declarations(self) -> list[str]:
+        """The units that declare a node another scope declares too: they
+        splice one header into like-named modules (#497)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT e.unit FROM edges e JOIN file_irs f ON f.path = e.unit "
+                    "WHERE e.kind = ? AND e.dst IN (SELECT dst FROM edges "
+                    "WHERE kind = ? AND unit != '' GROUP BY dst HAVING COUNT(DISTINCT src) > 1) "
+                    "ORDER BY e.unit",
+                    (EdgeKind.DECLARES.value, EdgeKind.DECLARES.value),
+                )
+            ]
+
     def load_units_for(self, paths: set[str]) -> dict[str, StoredUnit]:
         """Full stored units (incl. the ``ir`` blob) for just *paths* — the
         dirty/affected units the bounded re-link actually decodes (#119)."""
@@ -1165,18 +1181,24 @@ class SqliteStore:
             ).fetchone()
             return row is not None
 
-    def load_unpacked_net_types(self) -> list[tuple[str, str]]:
+    def load_read_types(self) -> list[tuple[str, str]]:
         """The distinct ``(type_text, unpacked_dims)`` of the ports and signals
-        with an unpacked dimension (#509)."""
+        a SystemVerilog/Verilog process reads (#548)."""
         with self._connect() as conn:
             self._check_version(conn)
             return [
                 (str(type_text), str(dims))
                 for type_text, dims in conn.execute(
-                    "SELECT DISTINCT COALESCE(json_extract(attrs, '$.type_text'), ''), "
-                    "json_extract(attrs, '$.unpacked_dims') FROM nodes WHERE kind IN (?, ?) "
-                    "AND json_extract(attrs, '$.unpacked_dims') IS NOT NULL",
-                    (NodeKind.PORT.value, NodeKind.SIGNAL.value),
+                    "SELECT DISTINCT COALESCE(json_extract(n.attrs, '$.type_text'), ''), "
+                    "COALESCE(json_extract(n.attrs, '$.unpacked_dims'), '') "
+                    "FROM edges e JOIN nodes n ON n.id = e.dst JOIN nodes p ON p.id = e.src "
+                    "WHERE e.kind = ? AND p.kind = ? AND p.language IN (?, ?)",
+                    (
+                        EdgeKind.READS.value,
+                        NodeKind.PROCESS.value,
+                        Language.VERILOG.value,
+                        Language.SYSTEMVERILOG.value,
+                    ),
                 )
             ]
 

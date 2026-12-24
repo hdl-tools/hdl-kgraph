@@ -24,9 +24,11 @@ from typing import Any
 import pytest
 
 from hdl_kgraph.config import BuildOptions
+from hdl_kgraph.graph import bounded_link, builder
 from hdl_kgraph.parser.preprocessor import Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.pipeline import (
+    HEADER_SCOPE_META,
     MACRO_READING_META,
     PORT_DECLS_META,
     default_db_path,
@@ -8686,6 +8688,98 @@ def test_incremental_matches_full_unpacked_width(
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #548: one constant element of a register crosses as one bit ---------------
+
+
+def _ce_second_added(p: Path) -> None:
+    _replace(p, "mid.sv", "pick u_b", "pick #(.K(2)) u_b")
+
+
+def _ce_second_removed(p: Path) -> None:
+    _replace(p, "mid.sv", "pick #(.K(2)) u_b", "pick u_b")
+
+
+def _ce_default(p: Path) -> None:
+    _replace(p, "pick.sv", "K = 1", "K = 3")
+
+
+def _ce_defparam(p: Path) -> None:
+    (p / "other.sv").write_text("module other;\n  defparam top.u_mid.u_a.K = 2;\nendmodule\n")
+
+
+def _ce_undefparam(p: Path) -> None:
+    (p / "other.sv").write_text("module other;\nendmodule\n")
+
+
+def _ce_whole_reader(p: Path) -> None:
+    (p / "other.sv").write_text(
+        "module other(input logic clk, input logic [7:0] r, output logic [7:0] o);\n"
+        "  always_ff @(posedge clk) o <= r;\nendmodule\n"
+    )
+
+
+def _ce_box(p: Path) -> None:
+    _replace(p, "top.sv", "  mid u_mid", "  other u_other (.clk(cb), .r(bus), .o());\n  mid u_mid")
+
+
+@pytest.mark.parametrize(
+    ("start", "edit", "one_bit"),
+    [
+        ((), _ce_second_added, False),
+        ((_ce_second_added,), _ce_second_removed, True),
+        # Both readers then pick bit 3, or u_b alone keeps its override.
+        ((), _ce_default, True),
+        ((_ce_second_added,), _ce_default, False),
+        # In a file of its own: nothing of the crossing is parsed again.
+        ((_ce_undefparam,), _ce_defparam, False),
+        ((_ce_defparam,), _ce_undefparam, True),
+        ((), _ce_defparam, False),
+        # A black box's connection, then the module that is behind it.
+        ((), _ce_box, False),
+        ((_ce_box,), _ce_whole_reader, False),
+        ((_ce_whole_reader,), _ce_box, False),
+        ((_ce_box, _ce_whole_reader), _ce_undefparam, False),
+    ],
+    ids=[
+        "second_added",
+        "second_removed",
+        "default",
+        "default_and_override",
+        "defparam_added",
+        "defparam_removed",
+        "defparam_file_added",
+        "box_added",
+        "box_defined",
+        "whole_reader_added",
+        "whole_reader_loses_its_ports",
+    ],
+)
+def test_incremental_matches_full_constant_element(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    start: tuple[Callable[[Path], None], ...],
+    edit: Callable[[Path], None],
+    one_bit: bool,
+) -> None:
+    """#548: update == build when an edit elsewhere adds or removes the read of
+    a second element, or changes which one is read."""
+    for f in (fixtures_dir / "constant_element" / "hier").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    for step in start:
+        step(tmp_path)
+    run_build(tmp_path)
+    edit(tmp_path)
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+    kinds = {
+        (entry["synchronizer"] or {}).get("kind")
+        for entry in json.loads(incremental[1] or "")["cdc_suspects"]
+    }
+    assert ("n_flop" in kinds, "multi_bit_n_flop" in kinds) == (one_bit, not one_bit)
+    run_build(tmp_path)
+    assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #514: a signal declared by a type name counts as wide ---------------------
 
 
@@ -9541,6 +9635,179 @@ def test_incremental_matches_full_indexed_step(
     assert top.count(_INDEXED_U10) == 1
     for source, copies in ((top.replace(_INDEXED_U10, new), waived), (top, [])):
         (tmp_path / "top.sv").write_text(source)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(copies)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #513: Quartus's entity:instance in front of the last step -------------------------------
+
+
+@pytest.mark.parametrize(
+    "obj", ["cells {leaf:p:q_reg}", "nets {leaf:p:a_q}", "cells {leaf:p}", "cells {m:leaf:p}"]
+)
+def test_incremental_matches_full_entity_step(tmp_path: Path, fixtures_dir: Path, obj: str) -> None:
+    """#513: update == build when HDL edits change the unit of the instance
+    ``p`` and rename the instance ``leaf``: the object of a clean SDC file has
+    two readings and names nothing, one and names it, or none."""
+    src = fixtures_dir / "sdc_quartus_entity_mid"
+    leaf, other, wrap, mid, top = (src / "mid.sv").read_text().rsplit("\nmodule ", 4)
+    for name, module in (("leaf", leaf), ("other", other), ("wrap", wrap), ("mid", mid)):
+        (tmp_path / f"{name}.sv").write_text(module if name == "leaf" else f"module {module}\n")
+    (tmp_path / "top.sv").write_text(f"module {top}")
+    option = "-through" if obj.startswith("nets") else "-to"
+    line = f"set_false_path {option} [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(named: bool) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert bool(payload.get("cdc_suppressed")) is named
+        assert ("unmatched_names" in payload) is not named
+
+    run_build(tmp_path)
+    check(False)
+    for old, new, named in (
+        ("leaf p ", "other p ", True),
+        ("wrap leaf ", "wrap w ", False),
+        ("wrap w ", "wrap leaf ", True),
+        ("other p ", "leaf p ", False),
+    ):
+        _replace(tmp_path, "mid.sv", old, new)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(named)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #475: a Design Compiler bit beside an instance array -----------------------------------
+
+
+@pytest.mark.parametrize("obj", ["cells s_reg_0_", "pins s_reg_0_/D", "cells m/s_reg_0_"])
+def test_incremental_matches_full_dc_bit_instance(
+    tmp_path: Path, fixtures_dir: Path, obj: str
+) -> None:
+    """#475: update == build when an HDL edit adds the instance array ``s_reg``
+    beside the register ``s``, puts index 0 past its bounds and removes it: the
+    object of a clean SDC file names the register, the element or nothing, and
+    the register again."""
+    src = fixtures_dir / "sdc_dc_bit_instance"
+    text = (src / "mid.sv").read_text()
+    leaf, mid, top = text.rsplit("\nmodule ", 2)
+    array = next(x for x in mid.splitlines(keepends=True) if x.startswith("  leaf s_reg "))
+    (tmp_path / "leaf.sv").write_text(leaf)
+    (tmp_path / "mid.sv").write_text(f"module {mid.replace(array, '')}\n")
+    (tmp_path / "top.sv").write_text(f"module {top}")
+    line = f"set_false_path -to [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(waived: list[str]) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert [
+            i
+            for e in payload.get("cdc_suppressed", [])
+            for i in e.get("instances") or [e["signal_name"]]
+        ] == waived
+        assert ("unmatched_names" in payload) is not bool(waived)
+
+    run_build(tmp_path)
+    check(["a_q"])
+    element = [] if obj.startswith("pins") else ["mid.s_reg[0]"]
+    past = array.replace("[1:0]", "[2:1]")
+    for old, new, waived in (
+        ("endmodule", array + "endmodule", element),
+        (array, past, ["a_q"]),
+        (past, array, element),
+        (array, "", ["a_q"]),
+    ):
+        _replace(tmp_path, "mid.sv", old, new)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(waived)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #477: an ambiguous path with a glob net, or a u in two modules --------------------------
+
+
+@pytest.mark.parametrize("second", ["m1", "m2"])
+@pytest.mark.parametrize("obj", ["nets {u:a_q}", "nets {u:a_*}", "cells {u_a_*_reg}"])
+def test_incremental_matches_full_ambiguous_path(
+    tmp_path: Path, fixtures_dir: Path, obj: str, second: str
+) -> None:
+    """#477: update == build when an HDL edit adds a second parent with its own
+    ``u`` (the same module or another) and removes it: the object of a clean
+    SDC file names the one ``u``, then nothing, then the one again."""
+    src = fixtures_dir / "sdc_ambiguous_glob_leaf"
+    text = (src / "parents.sv").read_text()
+    leaf, m1, m2, top = text.rsplit("\nmodule ", 3)
+    y = next(line for line in top.splitlines(keepends=True) if line.startswith("  m2 y "))
+    for name, module in (("leaf", leaf), ("m1", m1), ("m2", m2), ("top", top.replace(y, ""))):
+        if name == "m2" != second:
+            continue  # it would be a top-level module with a u of its own
+        text = module if name == "leaf" else f"module {module}\n"
+        (tmp_path / f"{name}.sv").write_text(text)
+    option = "-through" if obj.startswith("nets") else "-from"
+    line = f"set_false_path {option} [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(named: bool) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert bool(payload.get("cdc_suppressed")) is named
+        assert bool(payload["cdc_suspects"]) is not named
+        assert ("unmatched_names" in payload) is not named
+
+    run_build(tmp_path)
+    check(True)
+    y = y.replace("m2 y", f"{second} y")
+    for old, new, named in (("endmodule", y + "endmodule", False), (y, "", True)):
+        _replace(tmp_path, "top.sv", old, new)
+        _assert_took_incremental_link(_update_report(tmp_path))
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        check(named)
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
+# -- #479: a flattened name in another case --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "obj",
+    ["cells m_u", "cells m_u_q_reg", "cells m/u/q_reg", "nets m_u/a_q", "nets m/u/a_q"],
+)
+def test_incremental_matches_full_flattened_case(
+    tmp_path: Path, fixtures_dir: Path, obj: str
+) -> None:
+    """#479: update == build when HDL edits rename the SV instances ``M`` and
+    ``U`` to ``m`` and ``u`` and back: a flattened name in a clean SDC file
+    names them in their own case only."""
+    src = fixtures_dir / "sdc_flattened_case"
+    text = (src / "base.sv").read_text()
+    leaf, mid, top = text.rsplit("\nmodule ", 2)
+    files = {"leaf.sv": leaf, "mid.sv": f"module {mid}", "top.sv": f"module {top}"}
+    for name, module in files.items():
+        (tmp_path / name).write_text(module)
+    option = "-through" if obj.startswith("nets") else "-to"
+    line = f"set_false_path {option} [get_{obj}]\n"
+    (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
+
+    def check(copies: list[str]) -> None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert [i for e in payload.get("cdc_suppressed", []) for i in e["instances"]] == copies
+        assert ("unmatched_names" in payload) is not bool(copies)
+
+    run_build(tmp_path)
+    check([])
+    for name, old, new, copies in (
+        ("mid.sv", "leaf U ", "leaf u ", []),
+        ("top.sv", "mid M ", "mid m ", ["mid.u"]),
+        ("mid.sv", "leaf u ", "leaf U ", []),
+    ):
+        _replace(tmp_path, name, old, new)
         _assert_took_incremental_link(_update_report(tmp_path))
         incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
         check(copies)
@@ -10420,3 +10687,226 @@ def test_update_keeps_an_older_database_no_skipped_branch_can_concern(
     report = run_update(tmp_path, options=options)
     assert (report.full_rebuild_reason, report.reparsed) == (None, {"m_mid.sv": "changed"})
     assert MACRO_READING_META in store.load_meta()
+
+
+# -- #497: one header in like-named modules of several files ---------------------
+# The header's nodes are stored once, with a DECLARES edge from each module. A
+# build resolves their names in the module compiled last; so must an update.
+
+
+def _sh_project(root: Path, fixtures_dir: Path, files: dict[str, str]) -> None:
+    """*files*: name in the project -> fixture."""
+    for name, fixture in files.items():
+        shutil.copy(fixtures_dir / "update_shared_header" / fixture, root / name)
+
+
+def _sh_same(*names: str) -> dict[str, str]:
+    return {name: name for name in names}
+
+
+def _sh_check(root: Path, listed: list[str], options: BuildOptions | None = None) -> None:
+    """The update after an edit keeps the crossing(s) and equals a build."""
+    options = options or BuildOptions(bounded_link=_BOUNDED_LINK)
+    report = run_update(root, options=options)
+    assert (report.full_rebuild_reason, report.up_to_date) == (None, False)
+    assert _crossings(root) == listed
+    updated = _tables(root)
+    run_build(root, options=options)
+    assert _crossings(root) == listed
+    assert updated == _tables(root)
+
+
+_SH_THREE = _sh_same("a.sv", "b.sv", "c.sv", "cap.svh")
+_SH_INST = _sh_same("a.sv", "c.sv", "ff.sv") | {"cap.svh": "cap_inst.svh"}
+
+
+@pytest.mark.parametrize(
+    ("files", "edited"),
+    [
+        *((_sh_same("a.sv", "c.sv", "cap.svh"), f) for f in ("a.sv", "c.sv", "cap.svh")),
+        *((_SH_INST, f) for f in ("ff.sv", "a.sv", "c.sv", "cap.svh")),
+        *((_SH_THREE, f) for f in ("a.sv", "b.sv", "c.sv", "cap.svh")),
+    ],
+    ids=lambda v: (
+        v
+        if isinstance(v, str)
+        else f"{len([f for f in v if f in 'a.svb.svc.sv'])}-files"
+        + ("-instance" if v is _SH_INST else "")
+    ),
+)
+def test_update_resolves_a_shared_header_in_the_last_module(
+    tmp_path: Path, fixtures_dir: Path, files: dict[str, str], edited: str
+) -> None:
+    """#497: the crossing is only in the last file's module; a comment in any
+    file, here or in a module the header instantiates, must not hide it."""
+    _sh_project(tmp_path, fixtures_dir, files)
+    run_build(tmp_path)
+    listed = ["c.sv::signal:top.a_q"]
+    assert _crossings(tmp_path) == listed
+    _replace(tmp_path, edited, "\n", "\n// c\n") if edited.endswith("h") else (
+        tmp_path / edited
+    ).write_text((tmp_path / edited).read_text() + "// c\n")
+    _sh_check(tmp_path, listed)
+
+
+def test_updates_of_a_shared_header_in_a_row_match_a_build(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#497: no build in between. The last module moves on: its file drops the
+    header and takes it back, is renamed, removed and restored, and what drives
+    `a_q` in another one changes."""
+    _sh_project(tmp_path, fixtures_dir, _SH_THREE)
+    run_build(tmp_path)
+    a, b, c = (tmp_path / f"{n}.sv" for n in "abc")
+    text = c.read_text()
+    in_b, in_c = "b.sv::signal:top.a_q", "c.sv::signal:top.a_q"
+    steps: list[tuple[Callable[[], object], list[str]]] = [
+        (lambda: a.write_text(a.read_text() + "// c\n"), [in_c]),
+        (lambda: b.write_text(b.read_text() + "// c\n"), [in_c]),
+        (lambda: c.write_text(text.replace('`include "cap.svh"', "")), []),
+        (lambda: b.write_text(b.read_text().replace("clk_b) a_q", "clk_a) a_q")), [in_b]),
+        (lambda: a.write_text(a.read_text() + "// d\n"), [in_b]),
+        (lambda: c.write_text(text), [in_c]),
+        (lambda: c.write_text(text.replace("module top", "module other")), [in_b, in_c]),
+        (lambda: c.unlink(), [in_b]),
+        (lambda: a.write_text(a.read_text() + "// e\n"), [in_b]),
+        (lambda: c.write_text(text), [in_c]),
+    ]
+    for number, (edit, listed) in enumerate(steps):
+        edit()
+        assert _update_report(tmp_path).full_rebuild_reason is None
+        updated = _tables(tmp_path)
+        listed = [s.replace("top.", "other.") if number == 6 and s == in_c else s for s in listed]
+        assert _crossings(tmp_path) == listed, number
+        fresh = tmp_path.parent / f"{tmp_path.name}-{number}.db"
+        run_build(tmp_path, db_path=fresh)
+        with contextlib.closing(sqlite3.connect(fresh)) as conn:
+            for table in ("nodes", "edges", "file_irs", "ref_index", "summaries"):
+                rows = sorted(conn.execute(f"SELECT * FROM {table}").fetchall(), key=repr)
+                assert updated[table] == rows, (number, table)
+
+
+@pytest.mark.parametrize("edited", ["a.sv", "b.sv", "c.sv"])
+def test_update_resolves_a_shared_header_by_filelist_order(
+    tmp_path: Path, fixtures_dir: Path, edited: str
+) -> None:
+    """#497: the last one compiled, not the last by name."""
+    _sh_project(tmp_path, fixtures_dir, _SH_THREE)
+    (tmp_path / "files.f").write_text("b.sv\nc.sv\na.sv\ncap.svh\n")
+    options = BuildOptions(filelists=[tmp_path / "files.f"], bounded_link=_BOUNDED_LINK)
+    run_build(tmp_path, options=options)
+    assert _crossings(tmp_path) == []  # a.sv: `a_q` is on clk_b
+    (tmp_path / edited).write_text((tmp_path / edited).read_text() + "// c\n")
+    _sh_check(tmp_path, [], options)
+
+
+@pytest.mark.parametrize("edited", ["a.sv", "c.sv"])
+def test_update_keeps_a_shared_headers_own_net(
+    tmp_path: Path, fixtures_dir: Path, edited: str
+) -> None:
+    """#497: the header declares the net its processes share. A re-parsed first
+    includer owns the net's node; the clean last module still declares it."""
+    _sh_project(tmp_path, fixtures_dir, _sh_same("a.sv", "c.sv") | {"cap.svh": "cap_net.svh"})
+    run_build(tmp_path)
+    (tmp_path / edited).write_text((tmp_path / edited).read_text() + "// c\n")
+    _sh_check(tmp_path, ["cap.svh::signal:top.h_q"])
+
+
+@pytest.mark.parametrize("edited", ["net_a.sv", "net_b.sv", "net_drv.svh"])
+def test_update_keeps_a_clean_files_reference_to_a_shared_net(
+    tmp_path: Path, fixtures_dir: Path, edited: str
+) -> None:
+    """#497: a clean file's process reads a net of a header that the edited file
+    includes too. The in-memory link removed the net, put it back, and lost the
+    clean file's edge to it, and with it the crossing."""
+    _sh_project(
+        tmp_path, fixtures_dir, _sh_same("net_a.sv", "net_b.sv", "net_drv.svh", "net_cap.svh")
+    )
+    run_build(tmp_path)
+    (tmp_path / edited).write_text((tmp_path / edited).read_text() + "// c\n")
+    _sh_check(tmp_path, ["net_drv.svh::signal:top.h_q"])
+
+
+def test_update_keeps_a_header_of_modules_with_different_names(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#497: unchanged: each module has the header's nodes to itself."""
+    _sh_project(tmp_path, fixtures_dir, _sh_same("a.sv", "c.sv", "cap.svh"))
+    _replace(tmp_path, "a.sv", "module top", "module other")
+    run_build(tmp_path)
+    (tmp_path / "a.sv").write_text((tmp_path / "a.sv").read_text() + "// c\n")
+    _sh_check(tmp_path, ["c.sv::signal:top.a_q"])
+
+
+@pytest.mark.parametrize("edited", ["arr_a.sv", "arr_b.sv", "arr.sdc"])
+def test_update_reads_a_shared_array_in_the_last_module(
+    tmp_path: Path, fixtures_dir: Path, edited: str
+) -> None:
+    """#497: the SDC pin names an element only the last module's array has. So it
+    waives a crossing on either path (of the first module, in a build too)."""
+    _sh_project(tmp_path, fixtures_dir, _sh_same("arr_a.sv", "arr_b.sv", "arr.svh", "arr.sdc"))
+    run_build(tmp_path)
+    comment = "# c\n" if edited.endswith(".sdc") else "// c\n"
+    (tmp_path / edited).write_text((tmp_path / edited).read_text() + comment)
+    _sh_check(tmp_path, ["arr_b.sv::signal:top.a_q"])
+
+
+def test_update_of_like_named_modules_in_many_files_matches_a_build(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#497: a comment in `inc.sv` of a directory whose files all define `t`."""
+    shutil.copytree(fixtures_dir / "preproc_midline", tmp_path / "src")
+    root = tmp_path / "src"
+    run_build(root)
+    (root / "inc.sv").write_text((root / "inc.sv").read_text() + "// c\n")
+    assert _update_report(root).full_rebuild_reason is None
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["no-change", "another-file"])
+def test_update_repairs_a_shared_header_read_in_the_wrong_module(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, edit: bool
+) -> None:
+    """#497: what an earlier update stored: the header's process reads the first
+    module's `a_q`. The next one parses the files that share it again, once."""
+    _sh_project(tmp_path, fixtures_dir, _SH_THREE | {"ff.sv": "ff.sv"})
+    store = SqliteStore(run_build(tmp_path).db_path)
+    with monkeypatch.context() as before:
+
+        def first(rows: Any, order: Any) -> str | None:
+            return min((scope for scope, _unit in rows), default=None)
+
+        before.setattr(builder, "declaring_scope", first)
+        before.setattr(bounded_link, "declaring_scope", first)
+        (tmp_path / "a.sv").write_text((tmp_path / "a.sv").read_text() + "// c\n")
+        _update(tmp_path)
+    assert _crossings(tmp_path) == []  # hidden
+    store.delete_meta(HEADER_SCOPE_META)
+    if edit:
+        (tmp_path / "ff.sv").write_text((tmp_path / "ff.sv").read_text() + "// c\n")
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason is None
+    why = "shared header's module not recorded"
+    assert report.reparsed == {"a.sv": why, "b.sv": why, "c.sv": why} | (
+        {"ff.sv": "changed"} if edit else {}
+    )
+    assert _crossings(tmp_path) == ["c.sv::signal:top.a_q"]
+    updated = _tables(tmp_path)
+    assert _update_report(tmp_path).up_to_date
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_update_of_an_older_database_without_a_shared_header_reparses_nothing(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#497: the control: nothing to doubt, so nothing more than the edit."""
+    _sh_project(tmp_path, fixtures_dir, _sh_same("c.sv", "cap.svh", "ff.sv"))
+    store = SqliteStore(run_build(tmp_path).db_path)
+    store.delete_meta(HEADER_SCOPE_META)
+    assert _update_report(tmp_path).up_to_date
+    (tmp_path / "ff.sv").write_text((tmp_path / "ff.sv").read_text() + "// c\n")
+    assert _update_report(tmp_path).reparsed == {"ff.sv": "changed"}
+    assert HEADER_SCOPE_META in store.load_meta()

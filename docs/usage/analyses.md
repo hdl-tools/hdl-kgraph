@@ -435,6 +435,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     array (`sub w_reg[3:0] (...)`, index in range) still wins and names no
     net, as `get_cells w_reg` itself does.
 
+    <a id="sdc-dc-bit-instance"></a>That rule covers the Design Compiler
+    spelling too since #475: beside that array, `w_reg_0_` and `m/w_reg_0_`
+    are the element `w_reg[0]`, and `w_reg_0_/D` matches no net. Before, they
+    named the register `w`, so its crossing was waived in place of the
+    element's, with no warning. `w_reg_7_`, past the array's bounds, is the
+    register, as is `w_reg_0_` where the array is in a generate block
+    (`g_w_reg_0_` is its element). A glob path (`{u*/w_reg_0_}`) names the
+    registers only, and the Quartus form (`{m:w_reg_0_}`) matches no net.
+
   A register name whose signal does not exist or is not a flop, another
   pin (`-to [get_pins a_q_reg/Q]`, `-from [get_pins a_q_reg/CLR]`,
   `-through [get_pins a_q_reg/D]`), or a register cell in `-through`
@@ -589,7 +598,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   block `g`) declares such an `s_reg`, or may, when the path reads several
   ways; an `s_reg` declared elsewhere does not count, so `n:leaf:s_reg` is
   the register `s` of `n/leaf`. Write `m/leaf/s_reg` for the register and
-  `m/s_reg` for the instance. A flattened or folded net name (`leaf:u_n`,
+  `m/s_reg` for the instance. <a id="sdc-quartus-entity-step"></a>Since #513
+  the rule holds for every step, not only the last: where `leaf` is an
+  instance that holds a `p`, and `p` also an instance of the unit `leaf`,
+  `{leaf:p:q_reg}`, `{leaf:p:a_q}`, `{leaf:p}`, `{m:leaf:p:q_reg}` and, with
+  `set_hierarchy_separator |`, `{leaf:p|q_reg}` match no net (before, they
+  named the first one's, with no warning). Only a `:` joins such a pair:
+  `leaf/p/q_reg` names the first and `p/q_reg` the second. An index
+  (`u:1`) is no instance. A glob that matches the unit (`{le*:p:q_reg}`) is
+  refused as well, except a bare `*` (`{*:p:q_reg}`), which stands for any
+  instance. A flattened or folded net name (`leaf:u_n`,
   #417) yields to such an instance too. A glob that names an instance
   called as the cell (`{[uv]:s_reg}`) names that instance only, where
   `{[uv]/s_reg}` also names the register `s` of the others.
@@ -953,6 +971,22 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   to a sub-module's port by name), declares nothing. A glob path
   (`u*/src_q`) covers every copy it matches; a net with a single copy (a
   top-level port, a module instantiated once) keeps its verdict.
+
+  <a id="sdc-ambiguous-path"></a>Only a glob, a `[*]` or a `:*` in the
+  *instance path* makes an object name every copy. One in the net, register
+  or pin after it does not say which instance is meant (#477): with a `u`
+  under both `x` and `y`, `{u/a_*}`, `{u:a_*}`, `{u_a_*}`, `{u_a_*_reg}` and
+  `{u:u_bb:*}` (a black-box cell) match no net, as `u/a_q` does, while
+  `{x:u:a_*}` names `x`'s copy and `{*:u:a_*}` both. The same holds where the
+  two `u` are in different modules (`x` an `m1`, `y` an `m2`), for an exact
+  name too (`{u:a_q}`, `u_a_q_reg`). Before, the `:` and flattened forms
+  waived both, with no warning. Copies that no one elaboration holds together
+  are not ambiguous: a `u` under each of two top-level modules, or in each
+  arm of an `if`-generate. Not covered: `set_case_analysis` ties every
+  copy an ambiguous path fits, in each form, and an instance object
+  (`[get_cells u]`) names every instance it matches. With both `u` on the
+  same clocks and in different modules, `{u:a_q}` matches no net, while
+  `u/a_q` still waives the crossing they share.
 - <a id="sdc-vhdl-case"></a>**VHDL names in an SDC object match in any case (#423), extended identifiers as written (#436).** Basic VHDL
   identifiers are case-insensitive (IEEE 1076 §15.4) and the VHDL parser
   lowercases them, so each step of an SDC object's path that is looked up
@@ -972,6 +1006,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   languages: under an SV top `U_X/n` does not name the instance `u_x`, and
   under a VHDL top `U_X/nq` does not name the SV net `Nq`. Black-box pins
   (#271) follow the same rules (#416).
+
+  A flattened name (#351, #373, #417) follows the same rule since #479, piece
+  by piece: `M_U/A_Q`, `M_U_A_Q_reg` and `[get_cells M_U]` name the VHDL
+  `m/u`, while under SV instances `M` and `U` only `M_U/a_q`,
+  `M_U_a_q_reg` and `[get_cells M_U]` do. There `m_u/a_q` names nothing, and
+  nor does `m/u/a_q`. A generate label counts as the unit it is in
+  (`GEN_0__u/a_q`), and in a path that crosses languages each piece is read by
+  its own (`M_U_L` for an SV `M` over a VHDL `u` over an SV `L`), in a glob
+  too. Before, SV pieces matched in any case, which waived or tied an instance
+  the object does not name, and an upper-case VHDL name matched no net.
 
   An extended identifier (`\N\`) is case-sensitive (IEEE 1076 §15.4.3).
   Pass 1 stores it as written, backslashes included, as every name it can
@@ -1056,7 +1100,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   | `gray` | a multi-bit crossing into an n-flop synchronizer whose launching register is loaded from `b ^ (b >> 1)` (directly or through its combinational next-state), e.g. async-FIFO pointers | synchronized |
   | `handshake` | a crossing the reader only *copies*, in a process whose condition — the capture enable — is derived from a control that another crossing from the same domain synchronized: the req/ack (mux-recirculation) scheme. The enable is the synchronized net itself, or reaches it through one combinational net (`d_start = armed_q && req_m`, an edge detect `req_m & ~req_d`) and at most one register of the capture domain loaded straight from a single-bit (`n_flop`) one (#235: a registered edge detect, `start_q <= req_m & ~req_d`, or a register loading constants under it); a register loaded from logic of it (a decode) or from a gray pointer (a registered FIFO `empty`) does not count. `via` names the request's synchronizer: the process of its first stage, by declaration (`cdc_sync.always@114`). That the data is held stable meanwhile is not checked | synchronized |
   | `async_fifo` | data read out of a gray-pointer async FIFO's memory (#218), recognized from the memory, not from the reader: the launching process is the only writer of a net it writes only at an index computed from write-domain registers (`mem[wr_ptr] <= d`); the crossing is that net, or combinational logic of it at any depth with no other write-domain register in the cone, and every read of it is at an index computed from read-domain registers (`mem[rd_ptr]`); the write-index register is the pointer (binary, next to the gray one, or the gray one) that a `gray` crossing carries into the read domain, and the read-index register one carried back. Logic after the read belongs to the read domain, so a registered `empty` or a reader that uses the data in logic does not change it. That the reader only reads while the FIFO is not empty is **not** checked, as with `handshake`. `stages: null`; confidence is the weakest of the crossing and the two pointer synchronizers | synchronized |
-  | `multi_bit_n_flop` | a multi-bit crossing (packed range, unpacked dimensions of more than one element (`reg q [7:0]`, `logic q [8]`; #509), parametric width, non-scalar type, any named type (`byte_t q;`; #514: the typedef is not looked up, so a one-bit type counts too, a false alarm on the safe side); the second port of `output reg [7:0] y, q` has the range of the first, #482) into an n-flop with no gray evidence: each bit resolves on its own cycle. The width is that of the declared net, so one constant bit or element of it (`assign w = q[1];`, then `w` through two flops) counts as the whole net: a false alarm on the safe side | **unsynchronized** |
+  | `multi_bit_n_flop` | a multi-bit crossing (packed range, unpacked dimensions of more than one element (`reg q [7:0]`, `logic q [8]`; #509), parametric width, non-scalar type, any named type (`byte_t q;`; #514: the typedef is not looked up, so a one-bit type counts too, a false alarm on the safe side); the second port of `output reg [7:0] y, q` has the range of the first, #482) into an n-flop with no gray evidence: each bit resolves on its own cycle. The width is that of the declared net, unless a single constant bit of it crosses (`assign w = q[1];`, then `w` through two flops, #548): that is an `n_flop` if every read of the net that can reach the capture clock takes that same bit, see below | **unsynchronized** |
 
   `null` when the crossing net, or a register before the second stage, feeds
   logic or a condition ("combinational logic between the flops", "first stage
@@ -1076,6 +1120,22 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   pointer belongs to, is `null` too), pulse/toggle synchronizers as such
   (their single-bit leg is an `n_flop`), and a negedge/posedge pair of one
   clock is treated as one domain.
+
+  **One constant bit of a wide net (#548).** `q[1]`, `q[K]` or `q[1][2]` through
+  two flops is an `n_flop` when it is certain that one bit crosses: every read
+  of `q`, or of a net or port that is `q` under another name, whose value can
+  reach a register of the capture clock takes that same element, and the
+  element is a single bit. A read counts
+  through any depth of combinational logic, as an enable or a reset, and in a
+  skipped `` `ifdef `` branch; one that only reaches other clocks does not. The
+  crossing stays `multi_bit_n_flop` when any of that is unknown: a slice or a
+  variable index, an element that is itself a vector, a type name that does not
+  lead to one plain packed vector or one-bit type, a parameter that instances
+  give different values, that is overridden by position or anywhere by
+  `defparam`, a VHDL process as a reader, a black box or `bind` on the net.
+  Indices are compared as written: the same bit read as `q[1]` here and `q[K]`
+  there stays wide, and so does one read in two modules unless both use the
+  same number and the net has the same numeric range in both.
 
   <a id="unsynchronized-reasons"></a>**Every `null` says why (#203).** A
   `null` entry carries `why`, the reason: the first check that failed, in the
