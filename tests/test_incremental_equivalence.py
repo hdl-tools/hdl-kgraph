@@ -10299,7 +10299,8 @@ def test_incremental_matches_full_entity_step(tmp_path: Path, fixtures_dir: Path
 
 
 @pytest.mark.parametrize(
-    "obj", ["cells -hierarchical s_reg_0_", "pins s_reg_0_/D", "cells m/s_reg_0_"]
+    "obj",
+    ["cells -hierarchical s_reg_0_", "pins -hierarchical s_reg_0_/D", "cells m/s_reg_0_"],
 )
 def test_incremental_matches_full_dc_bit_instance(
     tmp_path: Path, fixtures_dir: Path, obj: str
