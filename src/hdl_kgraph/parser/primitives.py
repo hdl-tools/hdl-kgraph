@@ -271,6 +271,8 @@ class _Sequential:
                     )
                     if not data and not toggles:
                         continue
+                    if not self._decide(taken, data):
+                        op, data = "logic", sorted({*left, *idle} - {clock})
                     return Behaviour(
                         FLOP if judge == self._flop else LATCH,
                         op,
@@ -328,6 +330,19 @@ class _Sequential:
             if step.after is not None:
                 through.setdefault(step.levels, set()).add(step.after)
         return opened if all(len(states) == 1 for states in through.values()) else None
+
+    @staticmethod
+    def _decide(steps: Sequence[_Step], data: Sequence[int]) -> bool:
+        """Whether the inputs *data*, and the state before, tell the state after
+        *steps*. Not so where two inputs give a state together and ``x`` apart:
+        each alone is as idle as a supply. Nor if none does: a table that takes
+        only a 1 has the look of one with a supply."""
+        after: dict[tuple[tuple[int, ...], int], set[int]] = {}
+        for step in steps:
+            if step.after is not None:
+                key = (tuple(step.levels[i] for i in data), step.before)
+                after.setdefault(key, set()).add(step.after)
+        return bool(data) and all(len(states) == 1 for states in after.values())
 
     def _taken(self, steps: Sequence[_Step], inputs: Sequence[int]) -> tuple[str, list[int]]:
         """What the state is after *steps*: ``(op, data)`` of the *inputs*."""

@@ -1324,6 +1324,22 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### User-defined primitives need no bump (#629)
+
+The node kind `PRIMITIVE` was in the schema, but nothing wrote it. #629 does, with
+two attrs: `ports`, `[{"name", "direction"}, ...]`, the output first, and
+`behaviour`: `kind` (`combinational`, `flop`, `latch` or `unknown`), `op` (`copy`,
+`invert` or `logic`), and the places of the inputs, from 1, in `data`, `clock`
+(`[place, edge]`) and `resets` (`[[place, edge], ...]`). The ports are an attr and
+not PORT nodes, because a PORT is one net for all instances, and an instance of a
+primitive has a clock and data of its own.
+
+The INSTANCE of a primitive has an INSTANTIATES edge to it and no CONNECTS edges.
+Beside it stands a PROCESS of the same path with `style: "primitive"`, `primitive`
+and `instance`, and the attrs and edges of the same code by hand. It is on the graph
+only, not in the stored parse results. No table, column or metadata key changes;
+`update` rebuilds a database another version of the tool wrote (#526).
+
 ### The branches of ports and connections need no bump (#579)
 
 #579 binds a positional connection of a skipped `` `ifdef `` branch to its port in

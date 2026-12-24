@@ -1659,7 +1659,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   buffer with a supply pin, or a scan mux with its select tied off, counts as logic
   in front of a synchronizer (`logic_before_sync`); the state of a table whose clock
   cannot be told is not followed; the ports of a primitive are not in
-  `query port-map`, and `lint` does not report its open terminals.
+  `tools port-map`, and `lint` does not report its open terminals.
 - **A synchronizer written inside a task (#272).** In an edge-sensitive
   process, a call to a task declared in the same file (in the module, a
   package or `$unit`) is read as if the task's body were written at the

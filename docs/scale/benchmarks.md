@@ -3936,6 +3936,10 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **User-defined primitives (#629).** Base 1d951cf (with #579), the four runs of
+  #520: no source of the SoC declares a primitive, and every edge, crossing and
+  summary is the same (nodes: see #579).
+
   **Positional connections that replace each other (#579).** Base 1d951cf, the four
   runs of #520: the SoC connects its instances by name and has no clock port with two
   nets of an `` `ifdef ``. Every edge, crossing and summary is the same. One node of
