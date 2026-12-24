@@ -166,6 +166,15 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **Three or more same-named VHDL, C/C++ or SLN declarations on one line are nodes of
+  their own (#489); a hidden crossing is listed.** Unlabelled VHDL processes and
+  concurrent assignments are named after their line, so the third and all later ones on
+  a line were one node with the second one, which had the clocks and drives of all of
+  them. With several clocks it was skipped in the CDC report. The third C prototype, C++
+  overload or SLN action was lost, too. Their ids now end in `@<line>:<column>`, as in
+  SystemVerilog (#435); all other ids stay. The first `update` by this version rebuilds
+  the database (#526). No schema or IR version change.
+
 - **A module whose clock or asynchronous reset depends on an `` `ifdef `` branch is
   analysed on each of them (#639); hidden crossings are listed.** With
   `` `ifdef X .c(ca), `else .c(cb), `endif ``, only the crossings on `cb` were listed,
