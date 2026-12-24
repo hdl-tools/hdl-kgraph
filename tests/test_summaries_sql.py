@@ -210,6 +210,26 @@ _FIXTURE_SETS = [
     ["sdc_foreach_guards/ftop.sv", "sdc_foreach_guards/loop.sdc"],
     ["sdc_foreach_guards/ftop.sv", "sdc_foreach_guards/list.sdc"],
     ["sdc_foreach_guards/ftop.sv", "sdc_foreach_guards/missing.sdc"],
+    # #512: one header in like-named modules of several files: a process, an
+    # instance, tasks and generate blocks, and a black-box pin on a false path.
+    [
+        "update_shared_header/a.sv",
+        "update_shared_header/b.sv",
+        "update_shared_header/c.sv",
+        "update_shared_header/cap.svh",
+    ],
+    [
+        "shared_header_copies/rich_cross.sv",
+        "shared_header_copies/rich_same.sv",
+        "shared_header_copies/rich.svh",
+        "update_shared_header/ff.sv",
+    ],
+    [
+        "shared_header_copies/bb_first.sv",
+        "shared_header_copies/bb_last.sv",
+        "shared_header_copies/bb.svh",
+        "shared_header_copies/bb.sdc",
+    ],
     # #276: unsynchronized crossings between asynchronous clock groups stay
     # listed (`declared_async`), CDC and RDC.
     ["async_groups/async_groups.sv", "async_groups/async_groups.sdc"],
@@ -266,6 +286,20 @@ _FIXTURE_SETS = [
     # array element (undecided), a generate loop (gen_blk[*].u_sync), a path
     # to an instance with no flop and one that matches nothing.
     ["sdc_cell_paths/paths.sv", "sdc_cell_paths/paths.sdc"],
+    # #519: registers written as concurrent assignments.
+    ["vhdl_register/forms.vhd"],
+    ["vhdl_register/reset.vhd"],
+    ["vhdl_register/comb.vhd"],
+    ["vhdl_register/clear.vhd"],
+    # #520: expressions on ports.
+    ["port_expression/cells.sv", "port_expression/forms.sv"],
+    ["port_expression/cells.sv", "port_expression/top.sv"],
+    ["port_expression/top.vhd"],
+    # #574: selects in VHDL port maps.
+    ["port_expression/selects.vhd"],
+    # #606: inverters in front of and inside synchronizers.
+    ["cdc_inverter/top.sv"],
+    ["cdc_inverter/top.vhd"],
     # #352: get_cells paths through VHDL generate statements (for, if,
     # nested) under a parent instance: waived, an iteration undecided, a
     # block that is not there matches no net.

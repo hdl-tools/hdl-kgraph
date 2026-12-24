@@ -152,8 +152,8 @@ def test_a_gate_is_a_process_with_assignment_facts(fixtures_dir: Path) -> None:
 def test_not_and_buf_drive_every_terminal_but_the_last(fixtures_dir: Path) -> None:
     procs = _procs(fixtures_dir, "gate_task_more.sv")
     assert procs["gt_multi.not@11"]["assigns"] == [
-        ["x1", "logic", ["a"], []],
-        ["x2", "logic", ["a"], []],
+        ["x1", "invert", ["a"], []],
+        ["x2", "invert", ["a"], []],
     ]
     assert procs["gt_multi.bufif1@12"]["assigns"] == [["y", "logic", ["b", "en_a"], []]]
     rows = _rows(fixtures_dir, "gate_task_more.sv")

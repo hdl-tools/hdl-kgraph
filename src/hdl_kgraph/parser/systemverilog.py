@@ -73,6 +73,10 @@ Implementation notes:
     ref, ``attrs["genvars"]``: the loop variables of the enclosing generate
     loops that its actual mentions (``.q_o(x[s])`` → ``["s"]``, #224). The
     linker uses it to tell a genvar select of a net from a run-time one.
+  - A port connection whose actual is an expression records, on its CONNECTS
+    ref, ``attrs["expr_facts"]`` (#520): what a continuous assign of it would,
+    ``{"op", "data", "index"}`` and, when it has any, ``elements`` and
+    ``select_drops``. Loop variables are left out.
   - DRIVES/READS refs go from the PROCESS to *root identifiers*:
     ``mem[addr] <= w`` drives ``mem`` and reads ``addr``/``w``;
     ``top.sub.sig`` reads ``top``. Subroutine callee names, ``pkg::`` scope
@@ -337,6 +341,12 @@ _COPY_RHS_TYPES = frozenset(
         ",",
     }
 )
+
+#: One name and a constant or run-time select of it, without blanks.
+_PART_RE = re.compile(r"([A-Za-z_][\w$]*)((?:\[[^\[\]]+\])+)")
+
+#: The assignment ops that only move bits, some inverted (#606), least first.
+_MOVES = ("copy", "invert", "not")
 
 #: Gate-primitive instance node types (#239), one per gate/switch flavour.
 _GATE_INSTANCE_TYPES = frozenset(
@@ -2487,6 +2497,45 @@ class _Walker(_WalkerBase[_Scope]):
                 slots.append((last, "", True))
         return slots
 
+    def _connection_facts(self, node: TSNode, genvars: frozenset[str]) -> dict[str, Any]:
+        """The ``expr_facts`` of a port connection whose actual is an expression
+        (#520), what a continuous assign of it to the port would record:
+        ``op`` (as in ``attrs["assigns"]``), the ``data`` and ``index``
+        names, and its ``elements`` and ``select_drops`` when it has any.
+        Empty for a plain name, an open port and an expression without names."""
+        expr = node if node.type == "expression" else self._child(node, "expression")
+        if expr is None or _WORD_RE.fullmatch(self._text(expr).strip()):
+            return {}
+        op, data, index = self._rhs_facts(expr)
+        # ``(s.a)`` parses as the call of a method ``a``: a read of ``s``. So does
+        # ``p::K``, but a package is no net.
+        objects: list[TSNode] = []
+        self._find_all(expr, frozenset({"method_call"}), objects)
+        called_on = {
+            self._hier_root(name)
+            for call in objects
+            if self._child(call, ".") is not None
+            for primary in self._children(call, "primary")
+            for name in self._children(primary, "hierarchical_identifier")
+        } - {""}
+        if not called_on <= {*data, *index}:
+            op, data = "logic", tuple({*data, *called_on})
+        reads = set(data) - genvars
+        used = set(index) - genvars
+        if not reads and not used:
+            return {}
+        facts: dict[str, Any] = {"op": op, "data": sorted(reads), "index": sorted(used)}
+        called = self._call_reads(expr) | called_on
+        if elements := self._element_reads(expr, reads - called, set(genvars)):
+            facts["elements"] = elements
+        idents: list[TSNode] = []
+        self._collect_signal_idents(expr, idents)
+        picks: dict[tuple[str, str], list[TSNode]] = {}
+        self._pick_points(expr, picks)
+        if drops := self._select_drops(picks, idents, set(), called | genvars):
+            facts["select_drops"] = drops
+        return facts
+
     def _connection_ref(
         self,
         node: TSNode,
@@ -2500,6 +2549,8 @@ class _Walker(_WalkerBase[_Scope]):
             used = sorted(genvars.intersection(_WORD_RE.findall(str(attrs["expr_text"]))))
             if used:
                 attrs["genvars"] = used
+        if facts := self._connection_facts(node, genvars):
+            attrs["expr_facts"] = facts
         self.ir.unresolved_refs.append(
             UnresolvedRef(
                 edge_kind=EdgeKind.CONNECTS,
@@ -2747,10 +2798,13 @@ class _Walker(_WalkerBase[_Scope]):
             facts.update((name, "logic", src, idx) for name in lhs)
         # Register-transfer facts for synchronizer recognition (#190): one
         # ``[lhs, op, data roots, index roots]`` per assigned root, ``op`` being
-        # ``copy`` / ``gray`` / ``logic``. Lists, so cached IRs round-trip.
+        # ``copy`` / ``gray`` / ``logic``, or ``invert`` / ``not`` (#606, see
+        # :meth:`_inversion`). Lists, so cached IRs round-trip.
         proc.attrs["assigns"] = [
             [lhs, op, list(data), list(index)] for lhs, op, data, index in sorted(facts)
         ]
+        if shifts := {part for a in assignments if (part := self._shifted(a))}:
+            proc.attrs["shifts"] = sorted(shifts)
         # Names read outside every assignment: conditions, case selectors.
         in_assign: set[int] = set()
         for region in [
@@ -2783,10 +2837,17 @@ class _Walker(_WalkerBase[_Scope]):
     def _record_elements(
         self, proc: Node, region: TSNode, reads: set[str], locals_: set[str]
     ) -> None:
-        """Record ``attrs["elements"]`` (#548): ``{name: [index texts]}``, the
-        one element *proc* reads of each net *reads* names, where that is all
-        it says of the net: every mention of the name in *region* is a read of
-        that same constant-looking element (``q[1]``, ``q[K]``, ``q[1][2]``).
+        """Record ``attrs["elements"]`` (:meth:`_element_reads`), if any."""
+        if elements := self._element_reads(region, reads, locals_):
+            proc.attrs["elements"] = elements
+
+    def _element_reads(
+        self, region: TSNode, reads: set[str], locals_: set[str]
+    ) -> dict[str, list[str]]:
+        """``{name: [index texts]}`` (#548), the one element *region* reads of
+        each net *reads* names, where that is all it says of the net: every
+        mention of the name in *region* is a read of that same constant-looking
+        element (``q[1]``, ``q[K]``, ``q[1][2]``).
 
         A name left out is read whole, for all the graph knows: a slice, two
         elements, a method (``q.or()``), a member, an event control, an index
@@ -2796,7 +2857,7 @@ class _Walker(_WalkerBase[_Scope]):
         """
         selected = reads.intersection(_SELECTED_RE.findall(self._text(region)))
         if not selected:
-            return
+            return {}
         mentions: list[TSNode] = []
         self._find_all(region, frozenset(_IDENTIFIER_TYPES), mentions)
         variable = locals_ | self._loop_genvars(region)
@@ -2811,13 +2872,11 @@ class _Walker(_WalkerBase[_Scope]):
                 whole.add(name)
             else:
                 found.setdefault(name, set()).add(element)
-        elements = {
+        return {
             name: list(next(iter(indices)))
             for name, indices in sorted(found.items())
             if name not in whole and len(indices) == 1
         }
-        if elements:
-            proc.attrs["elements"] = elements
 
     def _constant_element(self, mention: TSNode, variable: set[str]) -> tuple[str, ...] | None:
         """The index texts when the identifier *mention* is the whole base of a
@@ -2965,6 +3024,20 @@ class _Walker(_WalkerBase[_Scope]):
                 state[lhs] = (defs | {value}, old)
         return state
 
+    def _shifted(self, assignment: TSNode) -> str | None:
+        """The name one part of which *assignment* loads from another part
+        (``s[1] <= s[0]``, #606)."""
+        lvalue = self._child(assignment, "variable_lvalue")
+        value = self._child(assignment, "expression")
+        if lvalue is None or value is None:
+            return None
+        to, source = (
+            _PART_RE.fullmatch("".join(self._text(node).split())) for node in (lvalue, value)
+        )
+        if to is None or source is None or to[1] != source[1] or to[2] == source[2]:
+            return None
+        return to[1]
+
     def _whole_targets(self, lvalue: TSNode) -> set[str]:
         """Names an lvalue assigns whole: a bare identifier, alone or in a
         concatenation (``{p, q}``), with no select or member."""
@@ -3039,6 +3112,9 @@ class _Walker(_WalkerBase[_Scope]):
             self._collect_signal_idents(expr, idents)
             data.update(self._hier_root(n) for n in idents)
             data -= index
+            if op == "logic":
+                kind = self._inversion(expr)
+                op = kind if kind in ("invert", "not") else op
         data |= self._call_reads(expr)  # a called function's own reads (#239)
         data.discard("")
         index.discard("")
@@ -3062,6 +3138,28 @@ class _Walker(_WalkerBase[_Scope]):
         for child in node.children:
             ok = self._copy_rhs(child, data, index) and ok
         return ok
+
+    def _inversion(self, node: TSNode) -> str | None:
+        """How *node* only moves bits (#606), one of :data:`_MOVES`: ``copy``,
+        ``invert`` with a ``~``, which keeps the bits apart, ``not`` with a
+        ``!``, which does so only on a single bit (the linked design knows).
+        ``None`` for anything else."""
+        if node.type in ("hierarchical_identifier", "select", "primary_literal"):
+            return "copy"
+        if node.type in ("unary_operator", "ERROR"):  # ``~~a`` is an error of the grammar
+            text = "".join(self._text(node).split())
+            if not text or not set(text) <= {"~", "!"}:
+                return None
+            return "not" if "!" in text else "invert"
+        if node.type not in _COPY_RHS_TYPES:
+            return None
+        worst = "copy"
+        for child in node.children:
+            kind = self._inversion(child)
+            if kind is None:
+                return None
+            worst = max(worst, kind, key=_MOVES.index)
+        return worst
 
     def _gray_source(self, expr: TSNode) -> str | None:
         """``b`` when *expr* is ``b ^ (b >> 1)`` (either operand order), else None."""
@@ -3371,13 +3469,15 @@ class _Walker(_WalkerBase[_Scope]):
         for name in sorted(out_index):
             emit(EdgeKind.READS, name, inst, "rhs")
         facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
-        copy = gate == "buf" and ops == ["copy"]
+        out_op = "logic"
+        if gate in ("buf", "not") and len(ops) == 1 and ops[0] in _MOVES:
+            out_op = ops[0] if gate == "buf" or ops[0] == "not" else "invert"
         for lvalue in outs:
             for name in roots(lvalue):
                 facts.add(
                     (
                         name,
-                        "copy" if copy else "logic",
+                        out_op,
                         tuple(sorted(data - {name})),
                         tuple(sorted(index | out_index)),
                     )
@@ -3433,15 +3533,25 @@ class _Walker(_WalkerBase[_Scope]):
         skip_ids: set[int],
         keep: set[str],
     ) -> None:
-        """Record ``attrs["select_drops"]`` (#236): ``[[select, value, [names]],
-        ...]``, the names the process no longer reads when the net *select*
-        is tied to *value* (``"0"``/``"1"``) — those read only in the operands,
-        branches and case items that value does not pick (*picks*,
-        :meth:`_pick_points`). Present only when non-empty. *idents* are the
-        process's read sites (*skip_ids* the driven ones among them); *keep*
-        names are never dropped (locals, a callee's own reads)."""
+        """Record ``attrs["select_drops"]`` (:meth:`_select_drops`), if any."""
+        if drops := self._select_drops(picks, idents, skip_ids, keep):
+            proc.attrs["select_drops"] = drops
+
+    def _select_drops(
+        self,
+        picks: dict[tuple[str, str], list[TSNode]],
+        idents: list[TSNode],
+        skip_ids: set[int],
+        keep: set[str],
+    ) -> list[list[Any]]:
+        """``[[select, value, [names]], ...]`` (#236), the names a process no
+        longer reads when the net *select* is tied to *value*
+        (``"0"``/``"1"``) — those read only in the operands, branches and case
+        items that value does not pick (*picks*, :meth:`_pick_points`).
+        *idents* are the process's read sites (*skip_ids* the driven ones among
+        them); *keep* names are never dropped (locals, a callee's own reads)."""
         if not picks:
-            return
+            return []
         read = [n for n in idents if n.id not in skip_ids]
         every = {self._hier_root(n) for n in read}
         out: list[list[Any]] = []
@@ -3455,8 +3565,7 @@ class _Walker(_WalkerBase[_Scope]):
             drops = every - kept - keep - {sel, ""}
             if drops:
                 out.append([sel, value, sorted(drops)])
-        if out:
-            proc.attrs["select_drops"] = out
+        return out
 
     def _bit_literal(self, node: TSNode) -> str | None:
         node = self._strip_parens(node)
@@ -4260,6 +4369,9 @@ def _resolve_blocking(
             out_data.update(d_data)
             out_index.update(d_index)
             if d_op == "copy":
+                continue
+            if op in _MOVES and d_op in _MOVES:
+                op = max(op, d_op, key=_MOVES.index)
                 continue
             # ``g = b ^ (b >> 1); q <= g;`` loads ``q`` from a gray conversion.
             op = "gray" if op == "copy" and d_op == "gray" and len(data) == 1 else "logic"

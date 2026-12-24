@@ -121,6 +121,23 @@ on a shared 4-core machine (compare the columns, not the exact seconds):
 against the budget includes the refresh, and then times a comment-only edit:
 1.2–1.6 s and 0.4–0.5 s in three runs.
 
+#### Real SoC with `pnr/`: wildcard SDC names (#600)
+
+The runs above leave out `pnr/`, `micro_p/` and `sim/`. The whole repository
+is 686 parsed files, 17,904 nodes and 82,859 edges. Two of its SDC files hold
+`get_cells -hierarchical {*ex1a_ex1b_reg_q*}` and `{*ex1c_ex1b_reg_q*}`, which
+may be flattened netlist names: each is compared with the flattened name of
+every instance chain. `hdl-kgraph update` after adding a comment to
+`dft/tessent/mbist/rtl/mbist_eval_top.sv`, on a shared 4-core machine:
+
+| | time |
+|---|---|
+| before: the names are built again for each wildcard | 8.5–9.5 s |
+| after: they are built once per link | **2.9–3.5 s** |
+
+The SDC names are resolved on every link, also when no SDC file changed.
+Designs without such names are as fast as before.
+
 #### Real SoC: an update without WAL (#494)
 
 The same SoC without the SDC and without WAL (SQLite's `unix-dotfile` VFS), a
@@ -3951,6 +3968,59 @@ Per task, median of 4 repetitions:
   measured as for #497: every row of every table is byte-identical to the
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
+
+  **An inverter is no glitch logic (#606).** Base e79d38a (with #520 and #574),
+  the four runs of #520: no row is added or gone, and every count, the domains
+  and the RDC entries are the same. 13 rows change in each run. Four, behind
+  `.d_i(~pmu_cpu_clk_en)`, go from `logic_before_sync` to `multi_bit_n_flop`,
+  which they also are without the `~`: a second bit of that register drives a
+  clock gate, and the width rule (#548) counts it. Nine behind `.d_i(~en_b_q)`
+  stay `logic_before_sync` and now name the latch and the logic in front of the
+  inverter. The clock-domains payload grows by 11 to 12 tokens; the CDC report
+  takes 2.8 s instead of 2.7 s of CPU time (median of 5).
+
+  **Expressions on ports are followed (#520).** Base 8c954bf (with #519), four
+  runs, without and with the sky130 SDC:
+
+  | Run | suspects | unsynchronized | groups | clock-domains tokens |
+  |---|---|---|---|---|
+  | no SDC | 1199 -> 1246 | 312 -> 351 | 255 -> 263 | 19,607 -> 19,741 |
+  | no SDC, `-D SYNTHESIS` | 771 -> 792 | 212 -> 225 | 193 -> 197 | 18,741 -> 18,776 |
+  | SDC | 463 -> 502 | 288 -> 327 | 133 -> 139 | 30,710 -> 30,750 |
+  | SDC, `-D SYNTHESIS` | 295 -> 308 | 196 -> 209 | 97 -> 99 | 29,607 -> 29,676 |
+
+  No crossing is gone; the domains and the RDC entries are the same. The 47 new
+  rows (21 with `-D SYNTHESIS`) come from three places: the data of an async FIFO
+  behind a select with a package constant (`async_fifo`, 8 rows), and two
+  synchronizers fed by `~x` (`logic_before_sync`). All of them are also found by
+  the base when these connections are written as assigns. Two rows change their
+  reason from `logic_before_sync` to `logic_in_chain`. The first `update` of a base
+  database gives the build's rows. Four builds and reports take 44.1 s -> 46.0 s
+  (median of 3; the runs of each spread over 3 s and 7 s).
+
+  **VHDL selects in port maps are copies (#574).** The SoC has no VHDL file, so
+  nothing changes.
+
+  **`update` follows parameter overrides into instance arrays (#540).** Same base
+  and exclusions as for #512. None of the 306 instances of the SoC is an array, so
+  this costs an `update` one query; every row, the 3 572 references resolved again
+  for an edit of one file and the times are as before.
+
+  **`update` follows a reordered filelist (#581).** The 98 files of `rtl/` in one
+  filelist, 7 545 nodes / 20 709 edges. After a comment in the filelist an `update`
+  takes 0.2 s as before, and a second one now finds nothing to do. After two files
+  swapped places it takes 2.8 s (all files linked again, none parsed) against 4.1 s
+  for a `build`, and every row is the build's. Without a filelist nothing changes.
+
+  **A header in like-named modules (#512).** Base 69430d8, without `pnr/`,
+  `micro_p/`, `sim/` and `slpp_all/`, no defines and `-D SYNTHESIS`. Seven module
+  names of the SoC are defined twice, but no two of those modules share a header,
+  so every row of every table is byte-identical to the base's (1 199 / 312 and
+  771 / 212 crossings / unsynchronized). The link takes 0.9 s as before, and an
+  `update` 0.8 s for a comment and 5.5 s for a logic edit of one file, as before.
+
+  **Concurrent VHDL registers are clocked (#519).** The SoC has no VHDL file, so
+  nothing changes.
 
   **`update` follows headers that are no source files (#543).** Base 7490c44
   with #495, measured as for #497: every row of every table is byte-identical to

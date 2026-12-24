@@ -34,6 +34,11 @@ Read-only commands (`query`, `status`, `tree`, …) are **not** migrated in plac
 they stay read-only and still refuse a mismatched database with a clear message
 until the next `update`/`watch` migrates it.
 
+Since #526 the first `update` by another version of the tool is a full rebuild,
+whatever the schema (see [below](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+A step that is registered therefore no longer saves `update` that rebuild. No
+step leads to the present version, so nothing changes for a database that exists.
+
 ## What may be registered as a migration
 
 A step may be registered **only if an older database can be brought forward
@@ -1352,3 +1357,84 @@ undecided. `cdc_reading` gets the value `slash-names`: an `update` of a database
 with an older one, if an instance has such a name, parses the SDC files that have
 a `/` again, once, so that they are linked. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### The tool that wrote the database needs no bump (#526)
+
+#526 adds one `meta` key, `tool_fingerprint`: the SHA-256 over the version and
+every installed `.py` file of the tool (`pipeline._tool_fingerprint`). It is
+written after the graph, and read as the run started, so a cut-off build or an
+upgrade during one leaves no key or the older tool's. An `update` that finds
+another value, or none, rebuilds. A database from before it has none, so its
+first `update` rebuilds, whatever other key it lacks. No table, column or IR
+encoding changes; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and
+read-only commands show an older database as stored.
+
+A change to what pass 1, the link or a summary computes needs no marker of its
+own any more for `update` to pick it up.
+
+### Concurrent VHDL registers need no bump, but one re-parse (#519)
+
+#519 gives the PROCESS of a concurrent VHDL assignment that waits for a clock
+edge the CLOCKED_BY and RESETS edges and the attrs `assigns` and `cond_reads`
+that a clocked process has, all of existing kinds, and leaves out the READS edge
+to its clock. Builds and updates write a new meta key, `vhdl_registers`. An
+`update`, with or without a file change, of a database without it parses the
+VHDL units again that hold a concurrent assignment that reads a net: no stored
+row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put.
+
+### Inverters in the assignment facts need no bump (#606)
+
+#606 gives the `assigns` facts of a PROCESS and the `expr_facts` of a CONNECTS
+two more ops beside `copy`, `gray` and `logic`: `invert` (`~x`, also inside a
+concatenation) and `not` (`!x`, which is an inverter only for one bit, and the
+parser does not know the width). Both were `logic` before. A PROCESS also gets
+`shifts`, the names a part of which it loads from another part (`s[1] <= s[0]`),
+only where there are any. Every reader but the CDC verdict takes the two ops as
+`logic`. No table, column or metadata key changes; `update` rebuilds a database
+another version of the tool wrote (#526), and until then the old facts read as
+logic, the strict side.
+
+### VHDL selects in port maps need no bump (#574)
+
+#574 gives the CONNECTS edge of a VHDL connection to a static part of a net
+(`d => q(1)`) the attr `expr_facts` of #520, from the linker, and the ref and the
+edge of a connection in a `for ... generate` the attr `genvars`, the loop
+parameters its text names. A database of an older version has neither; the first
+`update` by this version is a full rebuild (#526), so there is no key for it.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Expressions on ports need no bump, but one re-parse (#520)
+
+#520 gives the CONNECTS ref and edge of a SystemVerilog connection that is an
+expression the attr `expr_facts` (`op`, `data`, `index`, and `elements` and
+`select_drops` when there are any), what a continuous assign of it would
+record. The derived READS and DRIVES edges get one for a net the text does not
+show (an escaped name, a net a called function reads). Builds and updates write
+a new meta key, `port_expressions`. An `update`, with or without a file change,
+of a database without it parses the units again that hold a connection of more
+than one name; a VHDL one has no such facts, but its summary has to be computed
+again. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Ids of a header in like-named modules need no bump (#512)
+
+When modules of one name in several files include one header, pass 2 now appends
+the module's file to the ids of what the header declares in them:
+`cap.svh::process:top.always@1@in:rtl/a.sv`. Each module has its own rows then,
+where one row with a DECLARES edge from each module stood before. All other ids
+are unchanged. The stored parse results (`file_irs`) keep the plain ids, because
+whether an id is shared depends on the other files; `update` tells the copies
+apart again when it links. A database from before is rebuilt by the first `update`
+since the tool changed
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION`
+and `IR_CODEC_VERSION` stay put. The meta key `header_scope` ([#497](#the-module-of-a-shared-header-needs-no-bump-497))
+is still written; it matters for the headers that like-named packages share, whose
+nodes stay stored once.
+
+### The order of a filelist needs no bump (#581)
+
+#581 adds one `meta` key, `filelist_order`: the source files of a build with
+filelists, in compile order, or `null`. An `update` compares it with the present
+order. The row of a filelist in `files`, its FILELIST node and its edges are now
+written by an `update` too; before, they stayed as first built. `SCHEMA_VERSION`
+and `IR_CODEC_VERSION` stay put.

@@ -11,7 +11,9 @@ the synthetic 2000-file benchmark corpus updates in about 1.5 s (budget
 < 1.8 s). That corpus has no clocks. On a real SoC the time goes to the
 clock, CDC and RDC summaries, which cover the whole design: with 435 files,
 about 7 to 8 s for an edit that changes logic, and about 1 s for one that
-changes only comments. See
+changes only comments. SDC names with wildcards that may be flattened
+netlist names (`get_cells *a_b_reg*`) add to that, with the size of the
+hierarchy. See
 [where the update time goes](../scale/benchmarks.md#where-the-update-time-goes).
 
 The database write is scoped to the change too: when the pass-2 link is
@@ -35,9 +37,16 @@ including it, or come back as another includer's, exactly as a full build
 keeps them (the first includer in compile order owns them).
 
 Several files can define a module of the same name and include the same header
-in it. The header's processes and instances are then stored once, and their
-names are resolved in one of those modules: the last in compile order, by
-`build` and by `update` (#497). A database from before may hold another choice,
+in it. Each of these modules has its own copy of what the header declares (#512),
+told apart by the module's file: `cap.svh::process:top.always@1@in:rtl/a.sv`.
+Only such headers have ids like this. So when an edit gives a header a second
+module of the name, or takes it away, the ids change in the other, unchanged file
+too: `update` parses that file again and says why (`another module top includes
+cap.svh too`, `no other module top includes cap.svh any more`).
+
+Before #512 the header's processes and instances were stored once, and their
+names were resolved in one of the modules: the last in compile order, by `build`
+and by `update` (#497). An older database may hold another choice,
 which can hide a crossing, so the next `update` parses the files that share
 such a header again, once, and reports `shared header's module not recorded`.
 Likewise, an `update` could rate a reference to an undeclared net at 0.8 instead
@@ -75,7 +84,9 @@ records what every `` `include `` in it and in its headers resolved to, and the
 content hash of each header it read. `update` looks each include up again and
 compares the hashes, so it also sees a header that was missing and now exists,
 one that is gone, and one that now stands before another in the search order
-(`` include 'body.svh' now reads first/body.svh ``). In a database written
+(`` include 'body.svh' now reads first/body.svh ``). That holds as well for a
+header a filelist names before it exists (#534), and for an `` `include `` that
+names its file by a macro (`` `include `HDR ``, #535). In a database written
 before that, the files with an `` `include `` are re-parsed once, reported as
 `included files not recorded`.
 
@@ -83,6 +94,20 @@ before that, the files with an `` `include `` are re-parsed once, reported as
 marks the database (meta `update_pending`) until the summaries refreshed
 after it are written too: if a step after the write fails, the next `update`
 rebuilds instead of reporting the database up to date.
+
+Until then the graph is the new one and the summaries (clocks, CDC, RDC, ...) are
+the old ones, so `query cdc` can miss a crossing that the last edit made. Every
+command that reads such a database says so on stderr (#524); its exit code and
+its output stay as they are:
+
+```text
+warning: an update of this database did not finish or is still running, so this answer may be out of date; if no update is running, run `hdl-kgraph update`
+```
+
+Where the answer is a JSON object (`--json`, `tools`, the MCP server) the text is
+also its last key, `database_warning`. A `--json` answer that is a list, as of
+`query cdc`, has no place for it: read stderr. An `update` that stops before it
+writes, on a parse for example, leaves the last good database without a warning.
 
 ### When the summaries are kept (#454)
 
@@ -97,8 +122,8 @@ changed. It keeps them only when all of these hold:
   space change no row; an edit that moves a line does.
 - **The settings are the same:** `[build].top`, and `[cdc]` `static`,
   `same_clock` and `async_groups`, in the same order.
-- **The tool is the same**, by version and by its installed sources, so a
-  checkout that was pulled does not keep an older version's summaries.
+- **The tool is the same**: after an upgrade `update` rebuilds everything
+  ([below](#after-the-tool-changed-526)).
 - **The stored summaries are complete and current.** The transaction that
   changes a row also withdraws the mark that says so (meta `summary_inputs`);
   the end of the recompute puts it back. A schema migration withdraws it too.
@@ -106,6 +131,38 @@ changed. It keeps them only when all of these hold:
   next `update` rebuilds.
 
 `update --full` always recomputes everything.
+
+### After the tool changed (#526)
+
+Another version of the tool can read the same sources differently: a fix can
+list a crossing the old version missed. So the database records which tool wrote
+it, by version and by a digest of the installed sources, and the first `update`
+by another one is a full rebuild, also when no file changed. It says why:
+
+```text
+full rebuild: the tool changed (2.6.0 -> 2.7.0)
+```
+
+The next `update` is incremental again. A database that does not record the
+tool, which is every one from before this change, is rebuilt once too.
+
+- In a **checkout of hdl-kgraph** the sources change with every pull and every
+  edit of a `.py` file. The next `update` then rebuilds (`the installed sources
+  of the tool changed (2.6.0)`), which takes as long as a `build`: about 30 s on
+  a 435-file SoC. To work with a changing checkout and a large design, install
+  the tool apart from it.
+- **`watch`** does this when it starts. A running `watch` keeps the code it
+  started with, so restart it after an upgrade: otherwise it and the new version
+  rebuild the database in turns.
+- **`detect-changes`** lists files, so its list and its exit code do not change.
+  It adds a note on stderr (``note: the tool changed (2.6.0 -> 2.7.0); the next
+  `update` rebuilds the database``), and with `--json` the key `tool_changed`.
+- **Queries** do not look at it: they show an older version's result until the
+  next `update`.
+
+This covers every case on this page where a database "from before" a fix is
+re-parsed, recomputed or rebuilt once: such a database is now rebuilt because the
+tool changed, and gives that reason instead of the one named there.
 
 ### Where SQLite cannot enable WAL (#494)
 
@@ -123,6 +180,19 @@ The result is what `build` stores. `--no-bounded-link`, designs with VHDL and
 and rewrite the database. To get the fast path back, put the database on a
 local disk (`--db`); the first update there may rebuild once more.
 `update` also rebuilds when the database is removed or replaced while it runs.
+
+A database that was built where WAL works, and then copied to or mounted from such
+a file system, cannot be read there at all (#525). `update` rebuilds it, whether a
+file changed or not:
+
+```text
+full rebuild: the database cannot be read here: unable to open database file (it is in SQLite's WAL mode, which needs shared memory and a writable directory)
+```
+
+Every command that only reads (`query`, `lint`, `status`, ...) and the MCP tools end
+with the same text as an error, and name the two ways out: `hdl-kgraph build` there,
+or a copy in a local directory. A database that is only locked by another program, or
+that is damaged, is not rebuilt.
 
 Versions up to 2.6.0 stored that part as the whole database, without a
 warning. The next `update` that finds a change repairs such a database, and
@@ -148,9 +218,22 @@ the HDL references. The SDC `create_clock` upgrade of CLOCKED_BY confidence is
 re-applied design-wide after the link, so it stays exactly what a full build
 computes.
 
-A change to the effective build inputs (defines, incdirs, filelists,
+An edited filelist is followed as well (#581). A file it adds or drops is parsed
+or removed like any other. When it compiles the same files in another order, all
+files are linked again, because the first or the last of several files can decide
+who owns a header or which macro is read; only the files that then read another
+macro are parsed again. A comment in a filelist links nothing.
+
+A net on an instance array (`leaf #(.W(K)) u [3:0] (.d(a_q));`) is split over the
+elements or goes whole to each, by widths that can depend on a parameter of the
+module around it. When an edit changes what the instances of that module set the
+parameter to, in any file and over any number of levels, `update` resolves the
+connections of the array again (#540); it does not parse its file again.
+
+A change to the effective build inputs (defines, incdirs, the set of filelists,
 library map) falls back to a full rebuild automatically, as does a database
-written by an older schema version — there is no in-place migration,
+written by an older schema version or by [another version of the
+tool](#after-the-tool-changed-526) — there is no in-place migration,
 because rebuild *is* the migration.
 So does, once, a database from before every port kept its type, if it has a
 SystemVerilog/Verilog port without one: non-ANSI ports (#450), and ANSI ports
@@ -377,7 +460,7 @@ hdl-kgraph detect-changes --git    # ...or vs git HEAD (any ref works)
 hdl-kgraph detect-changes --svn    # ...or vs the svn base (any revision works)
 hdl-kgraph detect-changes --p4     # ...or the Perforce workspace's local changes
 hdl-kgraph detect-changes --vcs    # ...or auto-detect which VCS the tree uses
-hdl-kgraph detect-changes --closure  # include files dirtied via include/macro deps
+hdl-kgraph detect-changes --closure  # ...and the unchanged files `update` parses again
 ```
 
 `--git`, `--svn`, and `--p4` each take an optional ref/revision
@@ -389,11 +472,41 @@ that VCS's default ref. Perforce support reports the *local* workspace changes
 Exit codes follow the `git diff --exit-code` convention so scripts can tell
 the cases apart: **0** nothing changed, **1** changes detected, **2** error
 (missing database, bad config, VCS unavailable, ...). `--json` emits the change
-set as structured data.
+set as structured data. After an upgrade of the tool a
+[note](#after-the-tool-changed-526) says that the next `update` rebuilds.
 
 Without a VCS option the list has every included file, too, whatever its suffix
 and also if no filelist names it (#543). The VCS options list files with an HDL,
 script or filelist suffix only.
+
+### `--closure` (#536)
+
+`--closure` adds a `~` line for each unchanged file that the next `update` parses
+again, with the reason `update` prints:
+
+```text
+M a.sv
+A new.svh
+~ b.sv (`G no longer defined)
+~ d.sv (include 'new.svh' now resolvable)
+```
+
+It runs the steps of the `update` up to the link and writes nothing, so it finds
+also what only the changed text tells: a macro that is no longer defined, a
+package task with another body, a second module of one name that includes the
+same header. It therefore preprocesses the design and parses the changed files.
+A header in between that is no source file is listed as well.
+
+If the next `update` would rebuild the database, a note on stderr gives the reason
+(`build options changed (...)`, `the previous update did not finish`), and `--json`
+has it as `rebuild`. The `~` lines are then the stored dependents of the changed
+files, though a rebuild parses every file. The exit code still says only whether a
+file changed: 0 with that note alone. A failure inside these steps is an error (2).
+
+With a VCS option the changes are not those since the last build, so the list has
+the stored dependents only: who includes a changed file, uses a macro it defines,
+or includes a file that was added. A file that only tests a macro (`` `ifdef G ``)
+may be missing from it, and a note on stderr says so.
 
 ## `impact`
 

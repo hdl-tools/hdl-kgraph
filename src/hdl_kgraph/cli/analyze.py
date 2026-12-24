@@ -14,6 +14,7 @@ from hdl_kgraph.cli._common import (
     CliError,
     _load,
     _resolve_db,
+    _run_pipeline,
 )
 from hdl_kgraph.cli._options import (
     _db_option,
@@ -22,6 +23,7 @@ from hdl_kgraph.cli._options import (
     _resolve_options,
 )
 from hdl_kgraph.cli.render import emit_json as _emit_json
+from hdl_kgraph.cli.render import note_database_warning
 from hdl_kgraph.config import (
     BuildConfig,
     ConfigError,
@@ -33,11 +35,13 @@ from hdl_kgraph.discovery import SUFFIXES
 from hdl_kgraph.enrich import summarize_enrichment
 from hdl_kgraph.export import EXPORT_FORMATS
 from hdl_kgraph.graph import analysis, lint, metrics
-from hdl_kgraph.incremental import dirty_closure
+from hdl_kgraph.incremental import dirty_closure, newly_resolvable_includes
 from hdl_kgraph.pipeline import (
     default_db_path,
     find_db,
+    preview_update,
     scan_changes,
+    tool_change,
     unmatched_warnings,
 )
 from hdl_kgraph.review import build_review_digest
@@ -129,7 +133,8 @@ def _echo_file_diagnostics(
 @click.option(
     "--closure",
     is_flag=True,
-    help="Also list unchanged files dirtied through include/macro dependencies.",
+    help="Also list the unchanged files that the next `update` parses again "
+    "(include and macro dependencies), or say why it rebuilds everything.",
 )
 def detect_changes(
     source: Path,
@@ -158,9 +163,12 @@ def detect_changes(
     auto-detect which VCS the tree uses. Exit codes follow the
     ``git diff --exit-code`` convention so scripts can tell the cases apart:
     0 nothing changed, 1 changes detected, 2 error (missing database, bad
-    config, ...).
+    config, ...). A database from another version of the tool is said on stderr:
+    no file changed, but the next update rebuilds. So is, with --closure, every
+    other reason for which it would.
     """
     # Errors must not exit 1 — scripts read 1 as "changed", per the docstring.
+    changed_tool: str | None = None
     try:
         options = _resolve_options(
             source,
@@ -185,7 +193,8 @@ def detect_changes(
             raise CliError("--vcs cannot be combined with --git/--svn/--p4")
         if len(explicit) > 1:
             raise CliError("choose only one of --git/--svn/--p4")
-        if explicit or use_vcs:
+        against_vcs = bool(explicit) or use_vcs
+        if against_vcs:
             if explicit:
                 vcs, ref = explicit[0]
             else:  # bare --vcs: auto-detect the tree's VCS, default ref
@@ -209,16 +218,37 @@ def detect_changes(
                     "or use --git/--svn/--p4/--vcs"
                 )
             try:
+                note_database_warning(db_path)
                 changes = scan_changes(source, db_path, options)
+                changed_tool = tool_change(SqliteStore(db_path).load_meta())
             except SchemaVersionError as exc:
                 raise CliError(str(exc)) from exc
         dirtied: list[dict[str, str]] = []
-        if closure and (changes.changed or changes.removed):
-            graph, _, _ = _load(db_path if db_path is not None else find_db(base))
-            seeds = {path: "" for path in (*changes.changed, *changes.removed)}
+        incomplete = False
+        rebuild: str | None = None
+        if closure:
+            reasons: dict[str, str] = {}
+            if not against_vcs:
+                assert db_path is not None  # set above
+                database = db_path
+                preview = _run_pipeline(
+                    lambda: preview_update(source, database, options), "detect-changes"
+                )
+                reasons, rebuild = preview.reparsed, preview.full_rebuild_reason
+            incomplete = against_vcs and bool(changes)
+            stored = db_path if db_path is not None else find_db(base)
+            # An added file has dependents only if an `include of it is stored.
+            needed = changes.changed or changes.removed or (stored is not None and stored.is_file())
+            if (against_vcs or rebuild is not None) and changes and needed:
+                # Not a list of what an `update` parses: the stored dependents.
+                graph, _, _ = _load(stored)
+                reasons = {path: "" for path in (*changes.changed, *changes.removed)}
+                reasons.update(newly_resolvable_includes(graph, changes.added))
+                reasons = dirty_closure(graph, reasons)
+            seeds = {*changes.changed, *changes.added, *changes.removed}
             dirtied = [
                 {"path": path, "via": why}
-                for path, why in sorted(dirty_closure(graph, seeds).items())
+                for path, why in sorted(reasons.items())
                 if path not in seeds
             ]
     except CliError:
@@ -236,6 +266,10 @@ def detect_changes(
         }
         if closure:
             payload["closure"] = dirtied
+            if rebuild is not None:
+                payload["rebuild"] = rebuild
+        if changed_tool is not None:
+            payload["tool_changed"] = changed_tool
         _emit_json(payload)
     else:
         for path in changes.changed:
@@ -246,6 +280,16 @@ def detect_changes(
             click.echo(f"D {path}")
         for entry in dirtied:
             click.echo(f"~ {entry['path']} ({entry['via']})")
+    why_rebuilt = rebuild or changed_tool
+    if why_rebuilt is not None:
+        # Not a changed file, so the exit code stays what the files say (#526, #536).
+        click.echo(f"note: {why_rebuilt}; the next `update` rebuilds the database", err=True)
+    if incomplete:
+        click.echo(
+            "note: the list may lack files that only test a macro: those are found by a "
+            "comparison with the last build, without --git, --svn, --p4 or --vcs",
+            err=True,
+        )
     if changes:
         sys.exit(1)
 

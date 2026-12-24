@@ -97,6 +97,19 @@ SCHEMA_VERSION = "11"
 SUMMARY_INPUTS_META = "summary_inputs"
 _REFRESHING = "refreshing:"
 
+#: Set while an ``update`` writes the database, cleared once every step after
+#: the delta write succeeded (#446): a database still carrying it is not
+#: claimed up to date, and the next ``update`` rebuilds it.
+UPDATE_PENDING_META = "update_pending"
+
+#: What every reader says of a database for which :func:`update_unfinished`
+#: holds (#524). Another process may be writing it right now, so the text does
+#: not claim that the update failed.
+UNFINISHED_UPDATE_WARNING = (
+    "an update of this database did not finish or is still running, so this answer may be "
+    "out of date; if no update is running, run `hdl-kgraph update`"
+)
+
 #: Graph attribute of a graph that holds only part of the design (the delta of
 #: ``graph.bounded_link``). Such a graph can only be applied to the database it
 #: was linked against: :meth:`SqliteStore.save` refuses it (#494).
@@ -198,6 +211,28 @@ class DanglingEdgeError(RuntimeError):
 
 class SchemaVersionError(RuntimeError):
     """The database was written by an incompatible hdl-kgraph version."""
+
+
+class DatabaseUnreadableError(SchemaVersionError):
+    """SQLite cannot read the database where it is now (#525): it is in WAL mode,
+    as a build leaves it, on a file system that cannot do WAL. To write it anew
+    helps, as for another version's; *reason* says what is wrong without that."""
+
+    def __init__(self, db_path: Path, reason: str) -> None:
+        super().__init__(
+            f"{db_path}: {reason}; run `hdl-kgraph build` to write it anew here, or "
+            "copy it to a local directory"
+        )
+        self.reason = reason
+
+
+def _marked_wal(db_path: Path) -> bool:
+    """Whether the header of the file says WAL mode, read without SQLite."""
+    try:
+        with db_path.open("rb") as file:
+            return file.read(20)[18:20] == b"\x02\x02"
+    except OSError:
+        return False
 
 
 # --- Schema migration ladder (issue #74) ----------------------------------
@@ -793,9 +828,21 @@ class SqliteStore:
             # problems (e.g. 'database is locked'), but remap a missing meta
             # table ('no such table') or a non-SQLite/foreign file ('file is
             # not a database') to the schema error so callers fall back to a
-            # full rebuild.
+            # full rebuild; likewise a WAL database where SQLite has no
+            # shared memory ('unable to open database file', #525).
             message = str(exc).lower()
             if "no such table" not in message and "not a database" not in message:
+                # A damaged file is no OperationalError: a copy would not help it.
+                if (
+                    isinstance(exc, sqlite3.OperationalError)
+                    and "locked" not in message
+                    and _marked_wal(self.db_path)
+                ):
+                    raise DatabaseUnreadableError(
+                        self.db_path,
+                        f"the database cannot be read here: {exc} (it is in SQLite's WAL "
+                        "mode, which needs shared memory and a writable directory)",
+                    ) from exc
                 raise
             raise SchemaVersionError(f"{self.db_path} is not an hdl-kgraph database") from exc
         version = meta.get("schema_version")
@@ -810,6 +857,10 @@ class SqliteStore:
         """Load the meta key/values (checking the schema version)."""
         with self._connect() as conn:
             return self._check_version(conn)
+
+    def unfinished_update_warning(self) -> str | None:
+        """:data:`UNFINISHED_UPDATE_WARNING` if it applies (#524)."""
+        return UNFINISHED_UPDATE_WARNING if update_unfinished(self.load_meta()) else None
 
     def load_file_hashes(self) -> dict[str, str]:
         """path -> content_hash for every stored file record."""
@@ -1142,6 +1193,39 @@ class SqliteStore:
                     "(SELECT 1 FROM edges d WHERE d.dst = nodes.id AND d.kind = ?)) "
                     "ORDER BY n.unit",
                     (net, net[:-1] + ";", EdgeKind.DECLARES.value),
+                )
+            ]
+
+    def load_units_with_vhdl_assignments(self) -> list[str]:
+        """The units with a concurrent VHDL assignment that reads a net: before
+        #519 one that waits for a clock edge was stored like any other."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.unit FROM nodes n JOIN file_irs f ON f.path = n.unit "
+                    "WHERE n.kind = ? AND n.language = ? "
+                    "AND json_extract(n.attrs, '$.style') = 'concurrent_assignment' "
+                    "AND EXISTS (SELECT 1 FROM edges e WHERE e.src = n.id AND e.kind = ?) "
+                    "ORDER BY n.unit",
+                    (NodeKind.PROCESS.value, Language.VHDL.value, EdgeKind.READS.value),
+                )
+            ]
+
+    def load_units_with_port_expressions(self) -> list[str]:
+        """The units with an instance connection that is more than one name:
+        before #520 its facts were not recorded."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.unit FROM edges e JOIN nodes n ON n.id = e.src "
+                    "JOIN file_irs f ON f.path = n.unit WHERE e.kind = ? "
+                    "AND trim(json_extract(e.attrs, '$.expr_text')) GLOB '*[^A-Za-z0-9_$]*' "
+                    "ORDER BY n.unit",
+                    (EdgeKind.CONNECTS.value,),
                 )
             ]
 
@@ -2062,6 +2146,12 @@ def _put_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
 def summary_refresh_unfinished(meta: Mapping[str, str]) -> bool:
     """Whether *meta* says a summary refresh began and did not finish (#454)."""
     return meta.get(SUMMARY_INPUTS_META, "").startswith(_REFRESHING)
+
+
+def update_unfinished(meta: Mapping[str, str]) -> bool:
+    """Whether *meta* is of a database that an ``update`` is writing, or was cut
+    off writing: its graph and its summaries may be of two designs (#446, #454)."""
+    return UPDATE_PENDING_META in meta or summary_refresh_unfinished(meta)
 
 
 def _derived_current(conn: sqlite3.Connection, summary_inputs: str | None) -> bool:
