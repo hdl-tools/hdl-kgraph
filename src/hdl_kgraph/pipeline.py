@@ -328,6 +328,11 @@ def _discover(
 #: ``meta`` key: the discovered files moved after their includers (#443), as
 #: a JSON list in compile order. Absent from databases built before #443.
 INCLUDE_ORDER_META = "include_order"
+
+#: ``meta`` key: the source files of a build with filelists, as a JSON list in the
+#: order they compile (#581). ``null`` without filelists, where the order follows
+#: from the files' names and :data:`INCLUDE_ORDER_META`.
+FILELIST_ORDER_META = "filelist_order"
 #: ``meta`` key: the :func:`_tool_fingerprint` of the tool that wrote the database
 #: (#526), beside its ``tool_version``. Another tool may read the same sources
 #: differently, so ``update`` rebuilds a database with another value, or with none
@@ -504,6 +509,21 @@ def _include_order(
     ordered = [f for f in discovered if f.relpath not in included]
     ordered += [f for f in discovered if f.relpath in included]
     return ordered, [f.relpath for f in ordered if f.relpath in included]
+
+
+def _filelist_order(discovered: list[DiscoveredFile], inputs: _Inputs) -> str:
+    """The value of :data:`FILELIST_ORDER_META`."""
+    return json.dumps([f.relpath for f in discovered] if inputs.filelists else None)
+
+
+def _reordered(stored: str | None, now: str) -> bool:
+    """Whether files that both of two :func:`_filelist_order` values name compile in
+    another order. A file that only one names moves none of the others."""
+    before, after = json.loads(stored or "null"), json.loads(now)
+    if before is None or after is None:
+        return before != after
+    kept = set(before).intersection(after)
+    return [path for path in before if path in kept] != [path for path in after if path in kept]
 
 
 def options_hash(base: Path, options: BuildOptions, inputs: _Inputs) -> str:
@@ -1034,13 +1054,16 @@ def _link_pass2(
     dirty_files: set[str] | None,
     report: BuildReport,
     root: Path | None = None,
+    reordered: bool = False,
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Pass-2 link, incrementally when safe (#64).
 
     An incremental ``update`` re-resolves only the dirty closure plus its
     resolution neighborhood and reuses the prior graph's edges for the rest;
     anything the SV MVP doesn't model (VHDL, binds/config, enrichment) falls
-    back to a full ``link_graph`` over the same (parse-incremental) IRs. *root*
+    back to a full ``link_graph`` over the same (parse-incremental) IRs. So does a
+    filelist that compiles the files in another order (*reordered*, #581), as the
+    first or the last of several like-named things counts in many places. *root*
     is threaded to the linker for in-tree absolute file-ref canonicalization (#164).
     """
     if not incremental or dirty_files is None:
@@ -1054,6 +1077,8 @@ def _link_pass2(
     has_vhdl = any(f.language is Language.VHDL for f in (discovered or []))
     has_binds = any(ref.edge_kind is EdgeKind.BINDS for ir in irs for ref in ir.unresolved_refs)
     reason = incremental_link_safe(options.enrich, has_vhdl, has_binds)
+    if reason is None and reordered:
+        reason = "the filelist compiles the files in another order"
     if reason is None:
         store = SqliteStore(db_path)
         prior_ref_index = store.load_ref_index()
@@ -1416,6 +1441,7 @@ def _execute(
     macro_lite: dict[str, tuple[str, str, str]] | None = None,
     prior_errors: dict[str, tuple[int, list[str]]] | None = None,
     include_order: list[str] | None = None,
+    reordered: bool = False,
 ) -> BuildReport:
     """One pipeline run; units named in *reuse* re-link from their stored IR.
 
@@ -1428,7 +1454,8 @@ def _execute(
     rewritten via :meth:`SqliteStore.save`.
 
     A caller that passes *discovered* passes it in compile order, with
-    *include_order* the files :func:`_include_order` moved.
+    *include_order* the files :func:`_include_order` moved. *reordered*: a
+    filelist gives another order than the stored build's (#581).
     """
     progress = progress if progress is not None else lambda _line: None
     tick = tick if tick is not None else lambda _done, _total: None
@@ -1893,7 +1920,15 @@ def _execute(
         )
     else:
         graph, ref_records = _link_pass2(
-            irs, db_path, options, discovered, incremental, dirty_files, report, root=base
+            irs,
+            db_path,
+            options,
+            discovered,
+            incremental,
+            dirty_files,
+            report,
+            root=base,
+            reordered=reordered,
         )
     report.link_s = time.perf_counter() - _t_link
     if not report.bounded_link:
@@ -2023,6 +2058,7 @@ def _execute(
     # The files moved after their includers (#443), so `update` re-parses
     # the ones whose position changes.
     store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
+    store.set_meta(FILELIST_ORDER_META, _filelist_order(discovered, inputs))
     # Every stored unit has the ports a parse reads now: `update` rebuilt an
     # older database with any it would read differently (#450, #482, #488), and
     # the signals (#514).
@@ -2348,11 +2384,12 @@ def run_update(
             unknown.setdefault(path, "clock of a concurrent assignment not recorded")
     for path, why in stale.items():
         unknown.setdefault(path, why)
-    if not changes and not cdc_changed and not outdated and not unknown:
+    reordered = _reordered(meta.get(FILELIST_ORDER_META), _filelist_order(discovered, inputs))
+    if not changes and not cdc_changed and not outdated and not unknown and not reordered:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
         return report
-    if not changes and not unknown:
+    if not changes and not unknown and not reordered:
         if progress is not None:
             progress(
                 "recomputing summaries ([cdc] static, same_clock or async_groups changed)"
@@ -2399,13 +2436,17 @@ def run_update(
     for path, why in unknown.items():
         dirty.setdefault(path, why)
     discovered_relpaths = {found.relpath for found in discovered}
+    # The link makes the node and the edges of a filelist from its present text
+    # on every run, but writes only those of the files named here (#581).
+    filelists = (set(changes.changed) | set(changes.added)) - discovered_relpaths
+    filelists &= current.keys()
 
     def attempt() -> UpdateReport:
         report.reparsed = {path: why for path, why in dirty.items() if path in discovered_relpaths}
         report.removed = changes.removed
         # Files reparsed this run (dirty closure ∩ discovered) plus removed ones —
         # the set whose pass-2 refs the incremental linker re-resolves.
-        dirty_files = set(report.reparsed) | set(report.removed)
+        dirty_files = set(report.reparsed) | set(report.removed) | filelists
 
         prior_file_warnings = store.load_file_warnings()
         prior_file_errors = store.load_file_errors()
@@ -2420,7 +2461,8 @@ def run_update(
         # entire IR set never needs to be resident. Bind/config directives still need a
         # full re-link, so the path raises and we retry with the legacy full decode.
         has_vhdl = any(f.language is Language.VHDL for f in discovered)
-        if options.bounded_link and not options.enrich and not has_vhdl:
+        # Another compile order needs it too (#581).
+        if options.bounded_link and not options.enrich and not has_vhdl and not reordered:
             if not store.in_wal_mode():
                 # The delta could not be written (#494). An earlier version stored
                 # it as the whole design here, which this rebuild also repairs.
@@ -2469,6 +2511,7 @@ def run_update(
             incremental=True,
             dirty_files=dirty_files,
             include_order=include_order,
+            reordered=reordered,
         )
         report.reparsed.update(report.build.late_reparsed)
         report.elapsed_s = time.perf_counter() - started

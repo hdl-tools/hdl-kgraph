@@ -11752,6 +11752,113 @@ def test_update_reads_no_other_file_for_like_named_modules_that_share_nothing(
     assert read == []
 
 
+# -- #581: an edited filelist ----------------------------------------------------
+
+_FL_FILES = {
+    # `cap.svh` goes to the first unit that includes it; `soc` is defined twice.
+    "a.sv": 'module m_a(input logic clk, d);\n  logic q;\n  `include "cap.svh"\nendmodule\n',
+    "b.sv": 'module m_b(input logic clk, d);\n  logic q;\n  `include "cap.svh"\nendmodule\n',
+    "cap.svh": "  always_ff @(posedge clk) q <= d;\n",
+    "c.sv": "module soc(input logic clk, d);\n  m_a u(.clk(clk), .d(d));\nendmodule\n",
+    "d.sv": "module soc(input logic clk, d);\n  m_b u(.clk(clk), .d(d));\nendmodule\n",
+    "e.sv": "module e;\nendmodule\n",
+    "def.sv": "`define WIDE\nmodule def;\nendmodule\n",
+    "use.sv": "module use_it;\n`ifdef WIDE\n  e u();\n`endif\nendmodule\n",
+    "g.f": "c.sv\nd.sv\n",
+}
+
+
+def _fl_update(root: Path, before: str, after: str, nested: str | None = None) -> Any:
+    """Build with the filelist *before*, update with *after* and compare every
+    table with a build's. A second update finds nothing to do."""
+    for name, text in _FL_FILES.items():
+        (root / name).write_text(text)
+    options = BuildOptions(filelists=[root / "files.f"], bounded_link=_BOUNDED_LINK)
+    (root / "files.f").write_text(before.replace(" ", "\n") + "\n")
+    run_build(root, options=options)
+    (root / "files.f").write_text(after.replace(" ", "\n") + "\n")
+    if nested is not None:
+        (root / "g.f").write_text(nested.replace(" ", "\n") + "\n")
+    report = run_update(root, options=options)
+    assert report.full_rebuild_reason is None
+    updated = _tables(root)
+    again = run_update(root, options=options)
+    assert again.up_to_date
+    run_build(root, options=options)
+    built = _tables(root)
+    assert {name for name in built if updated[name] != built[name]} == set()
+    return report
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "nested"),
+    [
+        ("a.sv b.sv", "b.sv a.sv", None),
+        ("b.sv a.sv", "a.sv b.sv", None),
+        ("a.sv b.sv c.sv d.sv", "d.sv c.sv b.sv a.sv", None),
+        ("def.sv use.sv e.sv", "use.sv def.sv e.sv", None),
+        ("use.sv def.sv e.sv", "def.sv use.sv e.sv", None),
+        ("a.sv -f g.f b.sv", "-f g.f a.sv b.sv", None),
+        ("a.sv -f g.f b.sv", "a.sv -f g.f b.sv", "d.sv c.sv"),
+        # With a file that comes or goes at the same time.
+        ("a.sv b.sv", "e.sv b.sv a.sv", None),
+        ("a.sv e.sv b.sv", "b.sv a.sv", None),
+    ],
+)
+def test_update_after_a_filelist_is_reordered(
+    tmp_path: Path, before: str, after: str, nested: str | None
+) -> None:
+    """#581: the files compile in another order. No file has changed, so nothing
+    is parsed again but what reads another macro; everything is linked again."""
+    report = _fl_update(tmp_path, before, after, nested)
+    skipped = "the filelist compiles the files in another order"
+    assert report.build.incremental_link_skipped == skipped
+    assert set(report.reparsed) <= {"use.sv", "e.sv"}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "nested"),
+    [
+        ("a.sv b.sv", "a.sv e.sv b.sv", None),
+        ("a.sv b.sv", "e.sv a.sv b.sv", None),
+        ("a.sv e.sv b.sv", "a.sv b.sv", None),
+        ("a.sv b.sv", "a.sv b.sv a.sv", None),
+        ("a.sv b.sv", "a.sv -v b.sv", None),
+        ("a.sv b.sv", "+libext+.v a.sv b.sv", None),
+        ("a.sv b.sv", "a.sv -f g.f b.sv", None),
+        ("a.sv -f g.f b.sv", "a.sv b.sv", None),
+        ("a.sv -f g.f b.sv", "a.sv -f g.f b.sv", "c.sv"),
+        ("a.sv b.sv", "a.sv gone.sv b.sv", None),
+        ("a.sv gone.sv b.sv", "a.sv b.sv", None),
+    ],
+)
+def test_update_after_a_filelist_is_edited(
+    tmp_path: Path, before: str, after: str, nested: str | None
+) -> None:
+    """#581: the filelist's own node, edges and hash were kept as first built."""
+    report = _fl_update(tmp_path, before, after, nested)
+    _assert_took_incremental_link(report)
+    assert set(report.reparsed) <= {"c.sv", "d.sv", "e.sv", "gone.sv"}
+
+
+def test_update_after_a_comment_in_a_filelist(tmp_path: Path) -> None:
+    """#581: links nothing and computes no summary again."""
+    report = _fl_update(tmp_path, "a.sv b.sv c.sv", "//comment a.sv b.sv c.sv")
+    _assert_took_incremental_link(report)
+    assert report.reparsed == {}
+    assert report.build.refs_reresolved == 0
+    assert report.build.summaries_kept
+
+
+def test_update_lists_the_order_of_a_reordered_filelist(tmp_path: Path) -> None:
+    """#581: the edges of the filelist, as the issue shows them."""
+    _fl_update(tmp_path, "a.sv b.sv", "b.sv a.sv")
+    with contextlib.closing(sqlite3.connect(default_db_path(tmp_path))) as conn:
+        rows = conn.execute("SELECT dst, attrs FROM edges WHERE src = 'filelist:files.f'")
+        order = {dst: json.loads(attrs)["order"] for dst, attrs in rows}
+    assert order == {"file:b.sv": 0, "file:a.sv": 1}
+
+
 # -- #496: how an update rates a reference to an undeclared net ------------------
 # The net is a stub that the module of the instance declares. When only the
 # instantiated module's file changes, the stub is in the graph already.
