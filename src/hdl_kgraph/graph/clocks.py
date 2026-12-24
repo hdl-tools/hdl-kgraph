@@ -144,6 +144,17 @@ import networkx as nx
 from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
 from hdl_kgraph.graph.const_expr import split_array_dims
+from hdl_kgraph.graph.elements import (
+    UNSEEN_ATTRS,
+    Decl,
+    Design,
+    ElementReads,
+    PortRead,
+    decl_from,
+    decl_scope,
+    odd_connection,
+    port_read_from,
+)
 from hdl_kgraph.names import (
     EXTENDED_ID,
     is_extended,
@@ -374,6 +385,7 @@ def select_links(
     view: AliasView,
     selects: Iterable[SelectBinding],
     guarded: Iterable[tuple[str, str]],
+    unlinked: set[str] | None = None,
 ) -> list[Link]:
     """The select bindings as directed links, per instance context (#224).
 
@@ -384,7 +396,8 @@ def select_links(
     RESETS): a link with either net in such a target's alias component is
     dropped, as is one inside a single component. Sorted, deduplicated (a
     binding through two candidate definitions, or both halves of an inout,
-    can repeat), keeping the highest confidence.
+    can repeat), keeping the highest confidence. The sources of the dropped
+    ones are added to *unlinked*.
     """
     ctx = view.contexts
     guarded = list(guarded)
@@ -399,6 +412,8 @@ def select_links(
             src, dst = (f, a) if outward else (a, f)
             rs, rd = view.find(src), view.find(dst)
             if rs == rd or rs in hot or rd in hot:
+                if unlinked is not None:
+                    unlinked.add(src)
                 continue
             best[(src, dst)] = max(conf, best.get((src, dst), conf))
     return [(link_id(src, dst), src, dst, conf) for (src, dst), conf in sorted(best.items())]
@@ -1383,6 +1398,9 @@ class AliasView:
     #: Constant / genvar select bindings as directed copies (#224), in the ids
     #: the analysis uses (per-instance copies included); clock view only.
     links: list[Link] = field(default_factory=list)
+    #: The nets a port reads an element of over no link, as the binding touches
+    #: a clock or reset net (:func:`select_links`).
+    unlinked: set[str] = field(default_factory=set)
     #: Every gate of the design as analysed (#216), per instance path where its
     #: module is expanded (#180), joined or not: :func:`clock_network` reads
     #: their terms to tell a clock term from an enable or a select (#227).
@@ -1443,6 +1461,13 @@ class AliasView:
         if ctx is None:
             return {self.uf.find(node_id)}
         return {self.uf.find(c) for c in ctx.copies(node_id)}
+
+    def copy_instances(self, node_id: str) -> list[tuple[str, str]]:
+        """``(alias-root, instance)`` of every copy of a real node: the last
+        instance of the copy's path, ``""`` for one that stands for them all."""
+        copies = [node_id] if self.contexts is None else self.contexts.copies(node_id)
+        paths = ((copy, ctx_path(copy)) for copy in copies)
+        return [(self.uf.find(c), step_id(path[-1]) if path else "") for c, path in paths]
 
 
 @dataclass(frozen=True)
@@ -1698,7 +1723,7 @@ def alias_view(
     gate_sources(view, gates, drives)
     selects = list(selects)
     if selects:
-        view.links = select_links(view, selects, [*clocked, *guarded])
+        view.links = select_links(view, selects, [*clocked, *guarded], view.unlinked)
     return view
 
 
@@ -10462,6 +10487,120 @@ def add_sdc_same_clock(
     return apply_same_clock(index, nets, view, name_of, objects) if nets else {}
 
 
+def element_reads(
+    design: Design,
+    index: CdcIndex,
+    view: AliasView,
+    name_of: Callable[[str], str],
+    classes: Mapping[str, str],
+) -> ElementReads:
+    """What tells the one element of a wide register that crosses (#548).
+    Two domains of one declared clock (*classes*, #248) capture as one."""
+    ctx = view.contexts
+
+    def pairs(inst: str, formal: str, actual: str) -> list[tuple[str, str]]:
+        return [(formal, actual)] if ctx is None else ctx.pairs([(inst, formal, actual, 1.0)])
+
+    return ElementReads(
+        design,
+        index,
+        base_id,
+        name_of,
+        view.find,
+        view.roots_of,
+        view.copy_instances,
+        pairs,
+        view.unlinked,
+        lambda a, b: a == b or one_clock(classes, a, b),
+    )
+
+
+class GraphDesign:
+    """:class:`~hdl_kgraph.graph.elements.Design` over a materialised graph."""
+
+    def __init__(self, g: nx.MultiDiGraph) -> None:
+        self._g = g
+        self._by_name: dict[str, list[Decl]] | None = None
+
+    def named(self, name: str) -> list[Decl]:
+        if self._by_name is None:
+            self._by_name = defaultdict(list)
+            for nid, d in self._g.nodes(data=True):
+                self._by_name[d["name"]].append(
+                    decl_from(
+                        nid,
+                        d["kind"].value,
+                        d["name"],
+                        d["qualified_name"],
+                        d["file"],
+                        d["language"].value,
+                        d["attrs"],
+                    )
+                )
+        return self._by_name.get(name, [])
+
+    def overrides(self, unit: str) -> list[list[Any]]:
+        g = self._g
+        units = {n for n, d in g.nodes(data=True) if d["qualified_name"] == unit}
+        insts = {
+            u
+            for n in units
+            for u, _n, d in g.in_edges(n, data=True)
+            if d["kind"] is EdgeKind.INSTANTIATES and not u.startswith("elab:")
+        }
+        return [list(g.nodes[u]["attrs"].get("param_overrides") or ()) for u in insts]
+
+    def port_reads(self) -> Iterator[PortRead]:
+        for inst, net, d in _edges(self._g, EdgeKind.READS):
+            attrs = d["attrs"]
+            if attrs.get("derived") == "connects":
+                array = self._g.nodes[inst]["attrs"].get("array")
+                name = str(self._g.nodes[net]["name"])
+                rest = (attrs.get("expr_text"), attrs.get("select"), array)
+                for formal in _formal_ports(self._g, inst, str(attrs.get("via_port", ""))):
+                    yield port_read_from(inst, formal, net, name, *rest)
+
+    def odd_connections(self) -> Iterator[tuple[str, str]]:
+        for inst, port, d in _edges(self._g, EdgeKind.CONNECTS):
+            dst, src, attrs = self._g.nodes[port], self._g.nodes[inst], d["attrs"]
+            held = dst["attrs"]
+            row = odd_connection(
+                src["qualified_name"],
+                src["name"],
+                attrs.get("expr_text"),
+                attrs.get("port_name"),
+                (dst["kind"].value, held.get("unresolved"), held.get("direction")),
+            )
+            if row is not None:
+                yield row
+
+    def nets(self, scope: str) -> list[str]:
+        return [
+            n
+            for n, d in self._g.nodes(data=True)
+            if d["kind"] in (NodeKind.SIGNAL, NodeKind.PORT)
+            and decl_scope(d["qualified_name"], d["name"]) == scope
+        ]
+
+    def all_nets(self) -> Iterator[tuple[str, str, str]]:
+        for n, d in self._g.nodes(data=True):
+            if d["kind"] in (NodeKind.SIGNAL, NodeKind.PORT):
+                yield n, str(d["qualified_name"]), str(d["name"])
+
+    def unseen(self) -> Iterator[tuple[str, Any, Any, Any]]:
+        for _n, d in self._g.nodes(data=True):
+            found = [d["attrs"].get(key) for key in UNSEEN_ATTRS]
+            if any(found):
+                yield str(d["qualified_name"]), found[0], found[1], found[2]
+
+    def uncertain(self) -> tuple[bool, bool]:
+        nodes = [d for _n, d in self._g.nodes(data=True)]
+        return (
+            any(d["attrs"].get("defparam") for d in nodes),
+            any(d["kind"] is NodeKind.PACKAGE and d["attrs"].get("unresolved") for d in nodes),
+        )
+
+
 def cdc_suspects(
     g: nx.MultiDiGraph, view: AliasView | None = None, tops: Iterable[str] = ()
 ) -> list[CdcSuspect]:
@@ -10596,8 +10735,6 @@ def cdc_report(
         synchronizers.launch_cones(index, facts, base_id),
         undecided,
     )
-    syncs, unsyncs = synchronizers.classify_with_reasons(index, crossings, facts, base_id)
-    branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     sites = CrossingSites(view, qual_of, name_of, tops)
     declared = sdc_same_clock(
         graph_generated_objects(sdc, black_box),
@@ -10627,6 +10764,9 @@ def cdc_report(
     classes = add_sdc_same_clock(
         index, configured, declared, view, name_of, objects, misses, group_ambiguous
     )
+    elements = element_reads(GraphDesign(g), index, view, name_of, classes)
+    syncs, unsyncs = synchronizers.classify_with_reasons(index, crossings, facts, base_id, elements)
+    branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     clock_ambiguous: dict[ClockDecl, list[str]] = {}
     clock_misses = clock_object_misses(
         graph_clock_decls(sdc),

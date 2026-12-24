@@ -17,7 +17,7 @@ Resolution and confidence (see :mod:`hdl_kgraph.schema`):
 * CONNECTS/PARAMETERIZES resolve against the target's PORT/PARAMETER children
   (positional bindings via declaration-order ``attrs["index"]``, those of a
   skipped `` `ifdef `` branch apart from the others:
-  :func:`_match_positional`) at the instantiation confidence; bindings that
+  :func:`match_positional`) at the instantiation confidence; bindings that
   match no declared child of a resolved target fall back to an edge to the
   target itself at <= 0.6 so the mismatch stays visible.
 
@@ -131,7 +131,7 @@ from hdl_kgraph.names import (
     vhdl_identifiers,
     vhdl_name,
 )
-from hdl_kgraph.parser.base import FileIR, UnresolvedRef, within_root
+from hdl_kgraph.parser.base import FileIR, UnresolvedRef, match_positional, within_root
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_RESOLVED,
@@ -722,61 +722,6 @@ def _lex_identifiers(expr_text: str, vhdl: bool = False) -> list[str]:
         seen.add(token)
         out.append(token)
     return out
-
-
-def _match_positional(
-    connections: Sequence[tuple[bool, str]], declared: Sequence[bool]
-) -> list[int | None]:
-    """The port each positional connection of an instance binds to (#487), as an
-    index into *declared*; None for no port. Parameters bind alike.
-
-    *connections* holds ``(conditional, expression)``, with an empty expression
-    for a blank (#508), and *declared* whether a port is ``conditional``, both in
-    source order. Conditional means that a
-    compile without defines skips the branch it stands in (both-branches mode).
-
-    1. The n-th unconditional connection binds to the n-th unconditional port,
-       as in that compile. With more such connections than ports, which that
-       compile rejects, the first conditional ports that make up the number
-       count as unconditional. A blank behind the last port, as a comma too
-       many leaves it, is not one more: it binds to none.
-    2. Conditional connections bind, in order, to the conditional ports that
-       stand behind as many unconditional ones; to none when there is none
-       left. When there are too many, those that repeat an unconditional
-       connection are passed over first: a port that both branches of an
-       `` `ifdef `` declare is one port (#408, #444).
-    """
-    missing = sum(not cond for cond, _ in connections) - sum(not cond for cond in declared)
-    for text in [text for cond, text in connections if not cond][::-1]:
-        if missing <= 0 or text:
-            break
-        missing -= 1
-    ports: list[int] = []
-    spare: defaultdict[int, list[int]] = defaultdict(list)  # unconditional before -> ports
-    for index, cond in enumerate(declared):
-        if cond and missing <= 0:
-            spare[len(ports)].append(index)
-        else:
-            ports.append(index)
-            missing -= cond
-    bound: list[int | None] = [None] * len(connections)
-    waiting: defaultdict[int, list[int]] = defaultdict(list)
-    seen = 0
-    for at, (cond, _) in enumerate(connections):
-        if cond:
-            waiting[seen].append(at)
-        else:
-            bound[at] = ports[seen] if seen < len(ports) else None
-            seen += 1
-    unconditional = {text for cond, text in connections if not cond}
-    for before, group in waiting.items():
-        excess = len(group) - len(spare[before])
-        for at in group:
-            if excess > 0 and connections[at][1] in unconditional:
-                excess -= 1
-            elif spare[before]:
-                bound[at] = spare[before].pop(0)
-    return bound
 
 
 def _add_node(g: nx.MultiDiGraph, node: Node, unit: str = "") -> None:
@@ -2349,7 +2294,7 @@ class _Linker:
             if isinstance(p.attrs.get("index"), int) and not p.attrs.get("is_localparam")
         ]
         params.sort(key=lambda p: int(p.attrs["index"]))
-        matches = iter(_match_positional(positional, self._conditional_children(params)))
+        matches = iter(match_positional(positional, self._conditional_children(params)))
         out: dict[str, int | None] = {}
         skipped: dict[str, int | None] = {}
         for entry in entries:
@@ -3986,13 +3931,13 @@ class _Linker:
 
     def _positional_child(self, ref: UnresolvedRef, target: str, kids: list[Node]) -> str | None:
         """The one of *kids*, the ports or parameters of *target* in order, that
-        the positional *ref* binds to (:func:`_match_positional`, #487)."""
+        the positional *ref* binds to (:func:`match_positional`, #487)."""
         refs = self._positional[id(ref)]
         last = self._last_match
         if last is None or last[0] is not refs[0] or last[1] != target:
             inst_cond = self._is_conditional(ref.src_id)
             text = "expr_text" if ref.edge_kind is EdgeKind.CONNECTS else "value_text"
-            matches = _match_positional(
+            matches = match_positional(
                 [
                     (
                         r.confidence < CONFIDENCE_RESOLVED and not inst_cond,
@@ -4267,7 +4212,9 @@ def link_incremental(
         if src in linker.graph:
             linker.graph.nodes[src]["attrs"]["flat_ambiguous"] = dict(sorted(by_pat.items()))
 
-    # 4. GC orphaned stubs, then re-derive TEST_COVERS over the spliced graph.
+    # 4. Settle the undeclared nets, GC orphaned stubs, then re-derive
+    #    TEST_COVERS over the spliced graph.
+    _settle_implicit_nets(linker)
     _gc_orphan_stubs(prior_graph)
     for edge in derive_test_covers(linker.graph):
         linker._emit_edge(edge.src, edge.dst, edge.kind, edge.confidence, edge.attrs)
@@ -4357,6 +4304,37 @@ def _remove_unit_edges(graph: nx.MultiDiGraph, src: str, dst: str, kind: EdgeKin
     for k in keys:
         graph.remove_edge(src, dst, k)
     return bool(keys)
+
+
+def _settle_implicit_nets(linker: _Linker) -> None:
+    """Give each stub of an undeclared net a DECLARES edge from the scopes that
+    refer to it, and from no other (#495).
+
+    A stub is named by its module (``top.n``), so like-named modules of several
+    files share it, and a reference that goes or comes changes which of them
+    declare it. The references of the others are not re-resolved. With one
+    declaring scope there is nothing to settle: the stub goes with its last
+    reference (:func:`_gc_orphan_stubs`)."""
+    graph = linker.graph
+    for net, data in list(graph.nodes(data=True)):
+        attrs = data.get("attrs", {})
+        if (
+            not attrs.get("unresolved")
+            or attrs.get("dangling")
+            or data["kind"] is not NodeKind.SIGNAL
+        ):
+            continue
+        edges = list(graph.in_edges(net, keys=True, data=True))
+        declared = {src for src, _, _, d in edges if d["kind"] is EdgeKind.DECLARES}
+        if len(declared) == 1:
+            continue
+        users = {src for src, _, _, d in edges if d["kind"] is not EdgeKind.DECLARES}
+        scopes = {linker._enclosing_unit_id(src) for src in users} - {None}
+        for src, _, key, d in edges:
+            if d["kind"] is EdgeKind.DECLARES and src not in scopes:
+                graph.remove_edge(src, net, key)
+        for scope in sorted(str(s) for s in scopes - declared):
+            _add_edge(graph, Edge(src=scope, dst=net, kind=EdgeKind.DECLARES))
 
 
 def _gc_orphan_stubs(graph: nx.MultiDiGraph) -> None:

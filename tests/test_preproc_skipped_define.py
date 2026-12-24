@@ -158,9 +158,10 @@ _CASES = {
         "`define A\n`ifdef FAST\n`undef A\n`endif\n`ifdef (A || B)\nyes\n`else\nno\n`endif\n",
         "yes [no]",
     ),
-    # A use still finds the text, wherever it was defined.
+    # A use finds the text where only a skipped branch defines it, but the one a
+    # compile without defines has, if any (#511; `test_preproc_macro_text.py`).
     "use": (_SKIPPED + "`A\n", "1"),
-    "use-replaced": ("`define A 2\n" + _SKIPPED + "`A\n", "1"),
+    "use-replaced": ("`define A 2\n" + _SKIPPED + "`A\n", "2"),
 }
 
 
