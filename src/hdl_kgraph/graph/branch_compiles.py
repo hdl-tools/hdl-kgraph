@@ -207,6 +207,8 @@ class NetFlow:
     moving: Container[str] = frozenset()
     #: Get their value from a net that is one net with them.
     fed: Container[str] = frozenset()
+    #: The top-level units above a net or a process (``clocks.elaboration_tops``).
+    tops_of: Callable[[str], frozenset[str]] = lambda _node: frozenset()
 
 
 class Sources:
@@ -233,6 +235,16 @@ class Sources:
         if root not in self._of:
             self._of[root] = self._start(root)
         return self._of[root]
+
+    def beside(self, node: str, root: str) -> frozenset[str]:
+        """:meth:`of` *root*, less the nets that are never in one elaboration with
+        *node*. A module under several tops that is not analysed per instance joins the
+        nets of all of them; the others are no difference between two compiles."""
+        nets = self.of(root)
+        if len(nets) < 2:
+            return nets
+        tops = self._flow.tops_of(node)
+        return frozenset(n for n in nets if tops & self._flow.tops_of(n)) or nets
 
     def _start(self, root: str) -> frozenset[str]:
         from hdl_kgraph.graph.clocks import base_id
@@ -305,13 +317,13 @@ def added_rows(
     same = cache(same_sources)
     held: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
-        nets = [default.of(root) for root in row["roots"]]
+        nets = [default.beside(row["driver_id"], root) for root in row["roots"]]
         held[row["driver_id"], row["reader_id"]].append({**row, "same": nets})
     out = list(rows)
     for label, sources, found in others:
         fresh: list[dict[str, Any]] = []
         for row in found:
-            nets = [sources.of(root) for root in row["roots"]]
+            nets = [sources.beside(row["driver_id"], root) for root in row["roots"]]
             safe = row["declared_safe"] or not counts_unsynchronized(
                 row["synchronizer"], row.get("conditional")
             )

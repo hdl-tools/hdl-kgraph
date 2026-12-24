@@ -1,8 +1,8 @@
 """Reset-domain crossings (#225).
 
 The CDC bridge (:func:`hdl_kgraph.graph.clocks._bridge_combinational`) lets a
-reset net take a launch domain through one combinational process at most and
-pass none on: followed fully, reset networks (a PLL lock ANDed in, a scan
+reset net take a launch domain through one combinational process at most, and
+none from another reset net (#641): followed fully, reset networks (a PLL lock ANDed in, a scan
 reset mux, synchronized resets ANDed together) carried their launchers'
 domains to every flop and datapath they touch, some 1 800 extra suspects on
 the validation SoC. This module looks at those networks separately, per
@@ -147,15 +147,17 @@ def added_crossings(
     held: dict[tuple[str, str, str], list[tuple[frozenset[str], frozenset[str], str]]]
     held = defaultdict(list)
     for c in crossings:
-        ends = default.of(c.launch_root), default.of(c.domain_root)
+        launch = default.beside(c.launcher, c.launch_root)
+        domain = default.beside(c.launcher, c.domain_root)
         for flop in c.flops:
-            held[base(c.launcher), c.why, base(flop)].append((*ends, flop))
+            held[base(c.launcher), c.why, base(flop)].append((launch, domain, flop))
     out = list(crossings)
     for label, other, found in others:
         sources = Sources(other.uf, flow)
         fresh = []
         for c in found:
-            launch, domain = sources.of(c.launch_root), sources.of(c.domain_root)
+            launch = sources.beside(c.launcher, c.launch_root)
+            domain = sources.beside(c.launcher, c.domain_root)
             new = tuple(
                 flop
                 for flop in c.flops
@@ -197,6 +199,7 @@ def rdc_view(
     selects: Iterable[clocks.SelectBinding] = (),
     sdc: clocks.SdcPaths | None = None,
     expressions: Iterable[PortExpression] = (),
+    reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
 ) -> clocks.AliasView:
     """The aliasing the RDC analysis reads: clock *and* reset targets as roots,
     expanded like the clock view where an SDC object names one instance
@@ -213,6 +216,7 @@ def rdc_view(
         sdc=sdc,
         expressions=expressions,
         clock_edges=clocked,
+        reads=reads,
     )
 
 
@@ -851,6 +855,7 @@ def graph_rdc_keys(
         taken.bindings(clocks.select_bindings(g)),
         clocks.graph_sdc_paths(g, sdc_inactive),
         taken.expressions(clocks.expression_bindings(g)),
+        lambda: [*process_edges(EdgeKind.READS), *process_edges(EdgeKind.RESETS)],
     )
     index = rdc_index(
         view,
@@ -960,6 +965,9 @@ def finish_rdc(
         kept = [c for c in found if not clocks.one_clock(classes, c.launch_root, c.domain_root)]
         same_hidden = static_hidden(kept, found)
         found = kept
+    if fed is not None:
+        keys = [clocks.feed_key(c.reset, c.launch_root, c.flops, c.domain_root) for c in found]
+        fed.update(clocks.fed_nets(safe.paths, keys, name_of))
     if found_in is not None:  # of another compile (#639)
         found_in.append((view, found))
         return {}
@@ -970,9 +978,6 @@ def finish_rdc(
         for _label, other, _found in others:
             labels = {**clocks.path_labels(other), **labels}
     names_prefetch(merged)
-    if fed is not None:
-        keys = [clocks.feed_key(c.reset, c.launch_root, c.flops, c.domain_root) for c in found]
-        fed.update(clocks.fed_nets(safe.paths, keys, name_of))
     out = shape_rdc(merged, qual_of, name_of, hidden, suppressed, labels)
     if same_hidden:
         out["rdc_same_clock_suppressed_count"] = same_hidden

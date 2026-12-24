@@ -30,6 +30,11 @@ logic and ports:
   (``attrs["unseen_reads"]``): an ``initial`` block, a ``let``, a clocking
   block, a modport expression.
 
+A read that ends in the enable of a clock gate reaches the clock that is gated
+(#625): the capture clock only when that is the one, or one of the two is made
+of the other as far as the graph shows (:meth:`ElementReads._apart`). Any other
+clock a read ends in may be the capture clock's, and counts.
+
 Anything else stays as wide as the register. Shared by the NetworkX and SQL
 paths, which differ only in how they look the design up (:class:`Design`).
 """
@@ -38,8 +43,9 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Protocol
 
 from hdl_kgraph.graph.const_expr import eval_const_int, split_array_dims
@@ -113,6 +119,9 @@ class Design(Protocol):
         """Per instance of the design unit *unit* (its dotted path), the
         ``param_overrides``; an elaborated copy of one is none."""
 
+    def instances(self, unit: str) -> Iterable[str]:
+        """The instances of the design unit *unit*, no elaborated copy."""
+
     def port_reads(self) -> Iterable[PortRead]: ...
 
     def odd_connections(self) -> Iterable[tuple[str, str]]:
@@ -120,6 +129,9 @@ class Design(Protocol):
         to a black box, to no port at all, to a port without a direction, and
         those of a ``bind`` at file scope (scope ``""``). ``.*`` for all nets of
         the scope."""
+
+    def connections(self) -> Iterable[tuple[str, str, Any]]:
+        """``(instance, port, expression)`` of every port connection."""
 
     def nets(self, scope: str) -> list[str]:
         """The ids of the ports and signals declared in *scope*."""
@@ -265,6 +277,9 @@ def bit_dimensions(type_text: str, unpacked: str) -> tuple[list[str], str] | Non
 
 #: ``(net id as read, index texts)``.
 _Element = tuple[str, tuple[str, ...]]
+#: A net on the way of a read: its alias root and, for a net of a gated clock
+#: (#216), which has the root of the clock it is gated from, the gated clock.
+_Net = tuple[str, str | None]
 
 
 class ElementReads:
@@ -282,6 +297,12 @@ class ElementReads:
         pairs: Callable[[str, str, str], Iterable[tuple[str, str]]],
         dropped: Iterable[str] = (),
         same_clock: Callable[[str, str], bool] = lambda a, b: a == b,
+        gate_of: Callable[[str], str | None] = lambda net: None,
+        gates_of: Callable[[str], Iterable[str]] = lambda net: (),
+        members: Callable[[], Mapping[str, Iterable[str]]] = dict,
+        gates: Mapping[str, Iterable[tuple[str, frozenset[str]]]] = MappingProxyType({}),
+        masters: Mapping[str, Iterable[str | None]] = MappingProxyType({}),
+        selects: Callable[[str], Container[str]] = lambda proc: (),
     ) -> None:
         self._design = design
         self._ix = index
@@ -296,14 +317,32 @@ class ElementReads:
         #: Nets a port reads an element of over no link (``select_links``).
         self._dropped = dropped
         self._same_clock = same_clock
+        #: The gated clock a net (as analysed) or the copies of one (real id)
+        #: are nets of, if any.
+        self._gate_of = gate_of
+        self._gates_of = gates_of
+        #: alias root -> the nets under it, when there are several.
+        self._members = members
+        #: process -> the gates in it: the net it drives and the terms, as roots.
+        self._gates = gates
+        #: alias root -> those of the nets SDC says the clock on it is generated
+        #: from, ``None`` for one that is not known.
+        self._masters = masters
+        #: The names that select one of two values in a process (real id).
+        self._selects = selects
         self._read_ports = False
         #: Nets read where the graph does not follow.
         self._hidden: set[str] = set()
+        #: Those of them on a connection that carries no data flow.
+        self._boxed: set[str] = set()
+        #: The gated clocks with a hidden net.
+        self._hidden_gates: set[str] = set()
         #: Nets a port of an instance array reads: its elements may each take
         #: another part.
         self._split: set[str] = set()
-        #: net -> the ports an expression on them reads it into.
-        self._flows: dict[str, set[str]] = defaultdict(set)
+        #: net -> the ports an expression on them reads it into, and back.
+        self._flows: dict[_Net, set[_Net]] = defaultdict(set)
+        self._feeds: dict[str, set[str]] = defaultdict(set)
         #: Some connection may read any net at all.
         self._lost = False
         self._clocks = {root for root, _conf in index.proc_domain.values()}.union(
@@ -312,7 +351,13 @@ class ElementReads:
         self._uncertain: tuple[bool, bool] | None = None
         self._named: dict[str, list[Decl]] = {}
         self._values: dict[tuple[str, str], int | None] = {}
-        self._arrived: dict[tuple[str, str], bool] = {}
+        self._arrived: dict[tuple[_Net, str, frozenset[str]], bool] = {}
+        self._launch: frozenset[str] = frozenset()
+        self._origins: dict[str, frozenset[str] | None] = {}
+        self._instances: dict[str, set[str]] = {}
+        #: port of an instance -> the instances that connect a net to it.
+        self._bound: dict[str, set[str]] = defaultdict(set)
+        self._constants: dict[str, set[str]] | None = None
 
     def one_bit(
         self,
@@ -326,7 +371,12 @@ class ElementReads:
         self._follow_ports()
         if self._lost or root in self._hidden or root in self._split:
             return False
-        if any(self._arrives(port, capture) for port in self._flows.get(root, ())):
+        self._launch = frozenset(
+            self._ix.proc_domain[p][0]
+            for p in self._ix.drivers.get(root, ())
+            if p in self._ix.proc_domain
+        )
+        if any(self._arrives(port, capture) for port in self._flows.get((root, None), ())):
             return False
         found: set[_Element] = set()
         copies: set[str] = set()
@@ -370,38 +420,208 @@ class ElementReads:
 
     def _reaches(self, proc: str, capture: str) -> bool:
         """Whether what *proc* reads can end in a register of *capture*,
-        through any amount of unclocked processes and port connections. What
-        makes a clock counts, whichever clock it is."""
+        through any amount of unclocked processes and port connections."""
         domain = self._ix.proc_domain.get(proc)
         if domain is not None:
             return self._same_clock(domain[0], capture)
         if proc in self._ix.ambiguous:
             clocks = self._ix.ambiguous_roots.get(proc, ())
             return any(self._same_clock(clock, capture) for clock in clocks)
-        return any(self._arrives(net, capture) for net, _c, _s in self._ix.drives.get(proc, ()))
+        return any(self._arrives(net, capture) for net in self._driven(proc))
 
-    def _arrives(self, net: str, capture: str) -> bool:
-        """:meth:`_reaches` for what the net *net* carries."""
-        key = (net, capture)
+    def _driven(self, proc: str) -> set[_Net]:
+        """The nets *proc* drives."""
+        return {(root, self._gate_of(net)) for root, _c, net in self._ix.drives.get(proc, ())}
+
+    def _arrives(self, net: _Net, capture: str) -> bool:
+        """:meth:`_reaches` for what the net *net* carries. A net that is a clock
+        counts, whichever clock it is, but for a gated clock (#625): its enable
+        acts in the clock it is gated from, and what reads the gated clock as
+        data is followed."""
+        key = (net, capture, self._launch)
         if key in self._arrived:
             return self._arrived[key]
         seen, frontier = {net}, [net]
         found = False
         while frontier and not found:
             at = frontier.pop()
-            if at in self._clocks or at in self._hidden:
+            root, gate = at
+            if gate is not None:
+                if gate in self._hidden_gates or not self._apart(root, capture):
+                    found = True
+                    break
+            elif root in self._hidden or (
+                root in self._clocks and not self._gates_apart(root, {r for r, _g in seen}, capture)
+            ):
                 found = True
                 break
             onward = set(self._flows.get(at, ()))
-            for reader in self._ix.readers.get(at, ()):
+            for reader in self._ix.readers.get(root, ()):
+                if gate is not None and not any(
+                    self._gate_of(read) == gate
+                    for held, _c, read in self._ix.reads.get(reader, ())
+                    if held == root
+                ):
+                    continue  # reads the clock it is gated from, or a sibling
                 if reader in self._ix.proc_domain or reader in self._ix.ambiguous:
                     found = found or self._reaches(reader, capture)
                 else:
-                    onward.update(root for root, _c, _s in self._ix.drives.get(reader, ()))
-            frontier += sorted(onward - seen)
+                    onward |= self._driven(reader)
+            frontier += sorted(onward - seen, key=str)
             seen |= onward
         self._arrived[key] = found
         return found
+
+    def _apart(self, clock: str, capture: str) -> bool:
+        """Whether what the clock *clock* does stays out of the clock *capture*
+        for certain (#625): both are known down to what they are made of
+        (:meth:`_made_of`), neither is made of the other, and they have no
+        origin in common. The last is no condition for the clock that launches
+        the crossing: were the two one clock, there would be none."""
+        if self._same_clock(clock, capture):
+            return False
+        ours, theirs = self._made_of(clock), self._made_of(capture)
+        if ours is None or theirs is None:
+            return False
+        if clock in self._launch:
+            return not any(
+                self._same_clock(a, b)
+                for made, itself in ((ours, capture), (theirs, clock))
+                for a in made
+                for b in self._itself(itself)
+            )
+        return not any(self._same_clock(a, b) for a in ours for b in theirs)
+
+    def _gates_apart(self, clock: str, before: set[str], capture: str) -> bool:
+        """:meth:`_apart` for a clock that is no gated clock as the clock it would
+        be gated from clocks nothing else: each of its drivers is a gate of the
+        nets of *before*, the way here, and of one input of the design."""
+        terms: set[str] = set()
+        for proc in self._ix.drivers.get(clock, ()):
+            gates = [held for lhs, held in self._gates.get(proc, ()) if lhs == clock]
+            if not gates or any(held <= before for held in gates):
+                return False
+            terms.update(*(held - before for held in gates))
+        if len(terms) != 1 or clock in (self._made_of(capture) or {clock}):
+            return False
+        (source,) = terms
+        return not self._ix.drivers.get(source) and self._apart(source, capture)
+
+    def _made_of(self, clock: str) -> frozenset[str] | None:
+        """The nets *clock* is made of, itself included: back through unclocked
+        processes (a mux, a pass-through), and through a register (a divider) to
+        its clock, or as SDC says of a generated clock. ``None`` when the graph
+        does not show what drives one of them (:meth:`_explained`)."""
+        if clock not in self._origins:
+            seen, frontier = {clock}, [clock]
+            known = True
+            while frontier and known:
+                at = frontier.pop()
+                masters = set(self._masters.get(at, ()))
+                before = {net for net in masters if net} | self._feeds.get(at, set())
+                driven: set[str] = set()
+                for proc in self._ix.drivers.get(at, ()):
+                    held = {
+                        net
+                        for root, _c, net in self._ix.drives.get(proc, ())
+                        if root == at and self._gate_of(net) is None
+                    }
+                    if not held:
+                        continue  # drives a clock gated from it
+                    driven |= held
+                    if proc in self._ix.proc_domain:
+                        before.add(self._ix.proc_domain[proc][0])
+                    elif proc in self._ix.ambiguous:
+                        before.update(self._ix.ambiguous_roots.get(proc, ()))
+                    else:
+                        before |= self._passed(proc, at)
+                known = None not in masters and self._explained(at, driven)
+                frontier += sorted(before - seen)
+                seen |= before
+            self._origins[clock] = frozenset(seen) if known else None
+        return self._origins[clock]
+
+    def _itself(self, clock: str) -> set[str]:
+        """*clock* and the nets it is a copy or the inverse of: back through
+        unclocked processes and ports that read one net."""
+        nets, at = {clock}, clock
+        while True:
+            before = set(self._feeds.get(at, ()))
+            for proc in self._ix.drivers.get(at, ()):
+                if proc in self._ix.proc_domain or proc in self._ix.ambiguous:
+                    return nets
+                before.update(root for root, _c, _s in self._ix.reads.get(proc, ()))
+            if len(before) != 1 or before <= nets:
+                return nets
+            (at,) = before
+            nets.add(at)
+
+    def _passed(self, proc: str, net: str) -> set[str]:
+        """What the unclocked process *proc* makes *net* of: all it reads, but not
+        the select of a mux in an ``assign`` (``s ? a : b``) that is no clock, nor
+        the enable of a gate that has a clock. One that reads *net* itself is a
+        latch, and its select a clock."""
+        terms = {t for lhs, held in self._gates.get(proc, ()) if lhs == net for t in held}
+        if clocks := terms & self._ix.one_step_nets:
+            return clocks
+        reads = self._ix.reads.get(proc, ())
+        roots = {root for root, _c, _s in reads}
+        if (
+            net in roots
+            or proc in self._ix.links
+            or proc in self._ix.expressions
+            or not self._name_of(self._base(proc)).startswith("assign@")
+        ):
+            return roots
+        selects = self._selects(self._base(proc))
+        return {
+            root
+            for root, _c, held in reads
+            if root in self._clocks or self._name_of(self._base(held)) not in selects
+        }
+
+    def _explained(self, root: str, driven: set[str]) -> bool:
+        """Whether the graph shows what drives the net *root*, of which processes
+        drive the names *driven*: these, or only the outside of the design, as an
+        input of a unit without instances, or a constant on a port. Not when a
+        name of it is a signal or an output nothing drives, an input that an
+        instance leaves open or gives an element of a net over no link, or one
+        that a black box may drive."""
+        outside = inner = output = False
+        for member in self._members().get(root, (root,)):
+            if self._gate_of(member) is not None:
+                continue
+            net = self._base(member)
+            decl = next((d for d in self._lookup(self._name_of(net)) if d.id == net), None)
+            if decl is None:
+                return False
+            if decl.kind is not NodeKind.PORT or decl.attrs.get("direction") not in ("input", "in"):
+                inner = inner or member not in driven
+                output = output or (decl.kind is NodeKind.PORT and member in driven)
+                continue
+            instances = {inst for held, inst in self._copies(net) if held == root}
+            if "" in instances:  # stands for all
+                if decl.scope not in self._instances:
+                    self._instances[decl.scope] = set(self._design.instances(decl.scope))
+                instances = self._instances[decl.scope]
+            tied = instances - self._bound.get(net, set())
+            if tied and not tied <= self._tied().get(net, set()):
+                return False
+            outside = outside or bool(tied) or not instances
+        if inner and not output:
+            return False
+        return bool(driven or root in self._feeds or outside) and (
+            root not in self._boxed or not (driven or inner)
+        )
+
+    def _tied(self) -> dict[str, set[str]]:
+        """Port of an instance -> the instances that tie it to a constant."""
+        if self._constants is None:
+            self._constants = defaultdict(set)
+            for inst, port, expr in self._design.connections():
+                if expr and not _NAME_RE.search(str(expr)):
+                    self._constants[port].add(inst)
+        return self._constants
 
     def _follow_ports(self) -> None:
         """Sort the port connections that are neither a net's other name nor a
@@ -419,32 +639,46 @@ class ElementReads:
                 for root, inst in self._copies(net)
                 if not inst or _folded(self._name_of(inst)) in before
             )
+            self._hidden_gates.update(self._gates_of(net))
         carried = {
             (net, port)
             for x in self._ix.expressions
             for net, _c, _s in self._ix.reads.get(x, ())
             for port, _c, _s in self._ix.drives.get(x, ())
         }
+        linked = set(self._ix.links.values())
         for read in self._design.port_reads():
             if read.net.startswith("unresolved:"):  # a `bind` in another unit
                 nets.update(self._nets_named(read.net_name))
-            elif read.select:
                 continue
-            elif read.net_name not in (read.expr, vhdl_name(read.expr)):
+            if read.select:
+                pairs = self._pairs(read.inst, read.formal, read.net)
+                if all((self._find(net), self._find(port)) in linked for port, net in pairs):
+                    self._bound[read.formal].add(read.inst)
+                continue
+            self._bound[read.formal].add(read.inst)
+            if read.net_name not in (read.expr, vhdl_name(read.expr)):
                 for formal, actual in self._pairs(read.inst, read.formal, read.net):
                     pair = self._find(actual), self._find(formal)
                     if pair not in carried:  # else judged as the reader it is
-                        self._flows[pair[0]].add(pair[1])
+                        port = pair[1], self._gate_of(formal)
+                        self._flows[pair[0], self._gate_of(actual)].add(port)
+                        self._feeds[pair[1]].add(pair[0])
             elif read.arrayed:
                 self._split.update(self._roots_of(read.net))
+        boxed: set[str] = set()
         for scope, expr in sorted(set(self._design.odd_connections())):
             if expr == ALL_NETS and not scope:
                 self._lost = True
             elif expr == ALL_NETS:
-                nets.update(self._design.nets(scope))
+                boxed.update(self._design.nets(scope))
             for name in set(_NAME_RE.findall(expr)):
-                nets.update(self._nets_named(name, scope))
+                boxed.update(self._nets_named(name, scope))
+        self._boxed.update(*(self._roots_of(net) for net in sorted(boxed)))
+        nets |= boxed
         self._hidden.update(self._find(net) for net in self._dropped)
+        self._hidden_gates.update(gate for net in self._dropped if (gate := self._gate_of(net)))
+        self._hidden_gates.update(*(self._gates_of(net) for net in sorted(nets)))
         self._hidden.update(*(self._roots_of(net) for net in sorted(nets)))
 
     def _lookup(self, name: str) -> list[Decl]:

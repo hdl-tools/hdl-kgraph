@@ -516,7 +516,10 @@ cap u_cap(
 `query cdc` and `query rdc` list what the compile without defines has, and what only
 the others have, marked `[ifdef: with X]` (`only_with` in JSON) and at 0.6 at most.
 A crossing that several of them have is listed once, with the fewest defines. The
-clock domains are those of the compile without defines.
+clock domains are those of the compile without defines. An SDC false path or clock
+group is read in each choice, so it waives there what it waives in that compile. The
+notes about SDC objects, the crossings and processes that are not analysed
+(`clock_capped_count`, `ambiguous_processes`) and `cdc_analysis` cover all choices.
 
 Each other compile costs about as much time as the clock summary of the design. At
 most 8 are analysed. With more, or with more than 6 conditions,

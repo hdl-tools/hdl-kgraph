@@ -1,0 +1,5 @@
+create_clock -name A -period 5 [get_ports ca]
+create_clock -name B -period 7 [get_ports cb]
+set_false_path -from [all_inputs] -to [get_clocks B]
+set_false_path -from [get_registers c_q] -to [get_cells q_reg]
+set_clock_groups -asynchronous -group A -group [all_clocks]

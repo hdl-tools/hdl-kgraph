@@ -590,6 +590,14 @@ def _assert_same_db(merged: Path, built: Path) -> None:
     assert _sql_clock_payload(merged) == _clock_payload(built)
 
 
+#: The build warning for the fixture's two-edge process (#631).
+_UNCLEAR = (
+    "1 process(es) have no clear clock: t.sv:4 (tck or trst). Crossings into or out of them "
+    "can be missing; in SystemVerilog the clock is the one edge the body does not read, in "
+    "VHDL the one rising_edge, or 'event with a level, tests"
+)
+
+
 def test_merge_links_with_the_configured_tops(tmp_path: Path, fixtures_dir: Path) -> None:
     """The issue's repro: a merge of a database built with `[build] top`
     upgrades the guarded `create_clock`'s CLOCKED_BY edge as the build did,
@@ -599,7 +607,7 @@ def test_merge_links_with_the_configured_tops(tmp_path: Path, fixtures_dir: Path
     built = run_build(root, db_path=src, options=BuildOptions(top=["top"]))
     report = run_merge([src], out)
 
-    assert report.warnings == built.warnings == []
+    assert report.warnings == built.warnings == [_UNCLEAR]
     assert _tck_evidence(src) == (1.0, "sdc_create_clock")
     assert _tck_min_confidence(src) == 1.0
     assert _tck_evidence(out) == (1.0, "sdc_create_clock")
@@ -624,6 +632,7 @@ def test_merge_without_tops_is_unchanged(tmp_path: Path, fixtures_dir: Path) -> 
             "only a port of top; the clock is applied to it",
             "SDC guard get_ports -quiet 'tck' (c.sdc:2) matches no top-level port; the SDC "
             "commands under it are not read",
+            _UNCLEAR,
         ]
     )
     assert _tck_evidence(out) == (0.4, "ambiguous_sensitivity")
@@ -645,7 +654,7 @@ def test_merge_of_partitions_links_with_the_configured_tops(
     run_build(root, db_path=mono, options=BuildOptions(top=top))
     report = run_merge([db0, db1], out)
 
-    assert not report.warnings
+    assert report.warnings == [_UNCLEAR]
     assert _tck_evidence(out) == (1.0, "sdc_create_clock")
     _assert_same_db(out, mono)
 
@@ -664,7 +673,8 @@ def test_merge_links_with_the_union_of_differing_tops(tmp_path: Path, fixtures_d
 
     assert report.warnings == [
         f"sources were built with different [build] top ({db0}: ['top']; {db1}: ['other']); "
-        "the merged summaries use their union ['other', 'top']. Pass `merge --config` to set it."
+        "the merged summaries use their union ['other', 'top']. Pass `merge --config` to set it.",
+        _UNCLEAR,
     ]
     assert _tck_evidence(out) == (1.0, "sdc_create_clock")
     _assert_same_db(out, mono)

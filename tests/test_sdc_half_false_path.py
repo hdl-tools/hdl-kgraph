@@ -118,7 +118,7 @@ def test_fixture_half_and_full(tmp_path: Path, fixtures_dir: Path) -> None:
 def test_parser_stores_the_half() -> None:
     ir = SdcParser().parse(
         Path("c.sdc"),
-        "set_false_path -hold -from [get_ports clk_i] -to [all_outputs]\n"
+        "set_false_path -hold -from [get_ports clk_i] -to [get_ports q]\n"
         "set_false_path -setup -through [get_nets a]\n"
         "set_false_path -setup -hold -through [get_nets b]\n"
         "set_false_path -rise -through [get_nets c]\n"

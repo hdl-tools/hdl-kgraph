@@ -154,15 +154,15 @@ def test_ambiguous_path_names_nothing(
 
 
 @pytest.mark.parametrize(
-    ("design", "obj"),
+    ("design", "obj", "copies"),
     [
-        ("base.sv", "[get_nets {u:a_*}]"),
-        ("base.sv", "[get_nets {u_a_*}]"),
-        ("base.sv", "[get_pins {u_a_*_reg/Q}]"),
-        ("hub.sv", "[get_pins {x:u:a_*_reg:Q}]"),
-        ("parents.sv", "[get_nets {u:a_q}]"),
-        ("parents.sv", "[get_pins u_a_q_reg/Q]"),
-        ("parents_cells.sv", "[get_pins {u:u_bb:A}]"),
+        ("base.sv", "[get_nets {u:a_*}]", "{x/u/a_*}, {y/u/a_*}"),
+        ("base.sv", "[get_nets {u_a_*}]", "x/u/a_q, y/u/a_q"),
+        ("base.sv", "[get_pins {u_a_*_reg/Q}]", "x/u/a_q_reg/Q, y/u/a_q_reg/Q"),
+        ("hub.sv", "[get_pins {x:u:a_*_reg:Q}]", "{h1/x/u/a_*_reg/Q}, {h2/x/u/a_*_reg/Q}"),
+        ("parents.sv", "[get_nets {u:a_q}]", "x/u/a_q, y/u/a_q"),
+        ("parents.sv", "[get_pins u_a_q_reg/Q]", "x/u/a_q_reg/Q, y/u/a_q_reg/Q"),
+        ("parents_cells.sv", "[get_pins {u:u_bb:A}]", ""),
     ],
 )
 @pytest.mark.parametrize(
@@ -170,10 +170,16 @@ def test_ambiguous_path_names_nothing(
     ["create_clock -name z -period 3", "create_generated_clock -name z -source [get_ports ca]"],
 )
 def test_clock_on_an_ambiguous_path(
-    tmp_path: Path, fixtures_dir: Path, design: str, obj: str, command: str
+    tmp_path: Path, fixtures_dir: Path, design: str, obj: str, copies: str, command: str
 ) -> None:
     payload, warnings, _graph = _built(tmp_path, fixtures_dir, design, f"{command} {obj}")
-    assert warnings == [f"SDC clock 'z' object {_name(obj)!r} (c.sdc:5) matches no net"]
+    why = (  # #532
+        f"; it fits 2 copies ({copies}) and names none of them: a longer path names one, "
+        "a glob in the path all of them"
+    )
+    assert warnings == [
+        f"SDC clock 'z' object {_name(obj)!r} (c.sdc:5) matches no net{why if copies else ''}"
+    ]
     assert [row["name"] for row in payload["unmatched_names"]] == [_name(obj)]
 
 

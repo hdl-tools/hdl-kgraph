@@ -270,7 +270,26 @@ So it does for one from before a pin that a path only passes was said (#518), or
 before a `-to` inout pin read as an input one (#522), if some `set_false_path`
 names a port with `get_pins`.
 So it does for one from before a half false path through a net was judged past
-logic (#523), if some `set_false_path` names anything but clocks.
+logic (#523), or before a `get_cells` name without a path was one of the top
+level (#521), if some `set_false_path` names anything but clocks. So it does for
+one from before a register, pin or net name without a path was (#582), if an SDC
+object other than a `get_ports` one names a net without an instance path. For
+these two it also parses the SDC files with `-hierarchical` again.
+So it does for one from before a `set_clock_groups` object that names no clock was
+said (#531), if there is a `set_clock_groups`. It parses the SDC and UPF files with
+a clock or power domain name in braces, quotes or backslashes again.
+So it does for one from before a clock object that defines the clock on no net was
+said (#532), if some SDC clock has an object that no net is bound to or that has an
+instance path. It parses the SDC files with a clock
+without one again, as that may have a name without a query.
+So it does for one from before the clock pin of a register named a clock as a
+`-source` (#533), if some `-source` object names no net or has an instance path. It
+parses the SDC files with such a pin again.
+For one from before a flattened name could keep the brackets of an index
+(`{m_u1[0]}`, #530) it parses the SDC files again that may have such a name.
+For one from before a path could go through an instance with a `/` in its own name
+(`\m/u1`, #529) it parses the SDC files with a path again, if the design has such
+an instance.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

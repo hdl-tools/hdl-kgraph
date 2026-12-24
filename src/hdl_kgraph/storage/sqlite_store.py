@@ -1138,6 +1138,52 @@ class SqliteStore:
                 )
             ]
 
+    def load_units_with_sdc_objects(self) -> list[str]:
+        """The SDC files with a clock, a ``set_false_path`` or a
+        ``set_case_analysis`` (#521, #582)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.file FROM nodes n JOIN file_irs f ON f.path = n.file "
+                    "WHERE n.kind = ? OR (n.kind = ? AND "
+                    "json_extract(n.attrs, '$.set_type') IN ('false_path', 'case_analysis')) "
+                    "ORDER BY n.file",
+                    (NodeKind.CLOCK.value, NodeKind.TIMING_CONSTRAINT.value),
+                )
+            ]
+
+    def has_slash_names(self) -> bool:
+        """Whether some instance has a ``/`` in its own name (``\\m/u1``, #529)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind = ? AND name LIKE '%/%' LIMIT 1",
+                (NodeKind.INSTANCE.value,),
+            ).fetchone()
+            return row is not None
+
+    def load_units_with_clock_names(self) -> list[str]:
+        """The SDC and UPF files that create or name a clock, or a power domain
+        (#531)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.file FROM nodes n JOIN file_irs f ON f.path = n.file "
+                    "WHERE n.kind IN (?, ?) OR (n.kind = ? AND "
+                    "json_extract(n.attrs, '$.set_type') IN ('false_path', 'clock_groups')) "
+                    "ORDER BY n.file",
+                    (
+                        NodeKind.CLOCK.value,
+                        NodeKind.POWER_DOMAIN.value,
+                        NodeKind.TIMING_CONSTRAINT.value,
+                    ),
+                )
+            ]
+
     def load_units_overrating_undeclared_nets(self) -> list[str]:
         """The units with a dataflow edge to an undeclared net that is rated as
         one to a declared net (#496). A clock edge an SDC ``create_clock`` backs
@@ -1212,6 +1258,21 @@ class SqliteStore:
                     "AND trim(json_extract(e.attrs, '$.expr_text')) GLOB '*[^A-Za-z0-9_$]*' "
                     "ORDER BY n.unit",
                     (EdgeKind.CONNECTS.value,),
+                )
+            ]
+
+    def load_unclear_clocks(self) -> list[tuple[str, int, list[str]]]:
+        """``(file, line, edge terms)`` of each process with several edges and
+        no clear clock (#631)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                (file, line, json.loads(terms))
+                for file, line, terms in conn.execute(
+                    "SELECT file, line_start, json_extract(attrs, '$.unclear_clock') FROM nodes "
+                    "WHERE kind = ? AND json_extract(attrs, '$.unclear_clock') IS NOT NULL "
+                    "ORDER BY file, line_start, id",
+                    (NodeKind.PROCESS.value,),
                 )
             ]
 
@@ -1445,6 +1506,82 @@ class SqliteStore:
                     "OR json_extract(c.attrs, '$.' || role.value) LIKE '%:%') LIMIT 1",
                     (NodeKind.TIMING_CONSTRAINT.value,),
                 ).fetchone()
+            return row is not None
+
+    def has_clock_groups(self) -> bool:
+        """Whether the design has a ``set_clock_groups`` (#531)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind = ? "
+                "AND json_extract(attrs, '$.set_type') = 'clock_groups' LIMIT 1",
+                (NodeKind.TIMING_CONSTRAINT.value,),
+            ).fetchone()
+            return row is not None
+
+    def has_clock_objects(self, key: str = "objects") -> bool:
+        """Whether some SDC clock has an object of its own that no net is bound
+        to, or that has an instance path (#532): the others define the clock. Or
+        a ``-source`` object, with *key* ``"sources"`` (#533)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes n, json_each(n.attrs, '$.' || ?) o WHERE n.kind = ? "
+                "AND (o.value LIKE '%/%' OR NOT EXISTS (SELECT 1 FROM edges e "
+                "WHERE e.src = n.id AND e.kind = ? "
+                "AND json_extract(e.attrs, '$.pattern') = o.value "
+                "AND json_extract(e.attrs, '$.via') IS NULL)) LIMIT 1",
+                (key, NodeKind.CLOCK.value, EdgeKind.CONSTRAINS.value),
+            ).fetchone()
+            return row is not None
+
+    def load_clock_sources(self) -> list[tuple[str, str]]:
+        """``(SDC file, pattern)`` of each ``-source`` object (#533)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                (str(unit), str(pattern))
+                for unit, pattern in conn.execute(
+                    "SELECT DISTINCT n.file, o.value FROM nodes n JOIN file_irs f "
+                    "ON f.path = n.file, json_each(n.attrs, '$.sources') o WHERE n.kind = ? "
+                    "ORDER BY n.file, o.value",
+                    (NodeKind.CLOCK.value,),
+                )
+            ]
+
+    def load_units_with_virtual_clocks(self) -> list[str]:
+        """The SDC files with a clock that has no object (#532)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.file FROM nodes n JOIN file_irs f ON f.path = n.file "
+                    "WHERE n.kind = ? AND json_extract(n.attrs, '$.virtual') ORDER BY n.file",
+                    (NodeKind.CLOCK.value,),
+                )
+            ]
+
+    def has_bare_net_objects(self) -> bool:
+        """Whether some object of an SDC clock, ``set_false_path`` or
+        ``set_case_analysis`` other than a ``get_ports`` one names a net without
+        an instance chain (#582)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM edges e JOIN nodes c ON c.id = e.src JOIN nodes o ON o.id = e.dst "
+                "WHERE e.kind = ? AND o.kind IN (?, ?) "
+                "AND json_extract(e.attrs, '$.query') != 'ports' "
+                "AND COALESCE(json_array_length(e.attrs, '$.via'), 0) = 0 AND (c.kind = ? "
+                "OR json_extract(c.attrs, '$.set_type') IN ('false_path', 'case_analysis')) "
+                "LIMIT 1",
+                (
+                    EdgeKind.CONSTRAINS.value,
+                    NodeKind.PORT.value,
+                    NodeKind.SIGNAL.value,
+                    NodeKind.CLOCK.value,
+                ),
+            ).fetchone()
             return row is not None
 
     def has_clock_paths(self) -> bool:

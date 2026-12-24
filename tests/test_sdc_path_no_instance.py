@@ -212,8 +212,8 @@ _AQ = [("signal:leaf.a_q", 1.0, False)]
         ("two.sv", "-to [get_pins u1/q_reg/D]", _Q, ["top.u1"]),
         ("two.sv", "-through [get_nets u1/a_q]", _AQ, ["top.u1"]),
         ("two.sv", "-through [get_nets {u*/a_q}]", _AQ, None),
-        ("two.sv", "-to [get_cells q_reg]", _Q, None),
-        ("two.sv", "-through [get_nets a_q]", _AQ, None),
+        ("two.sv", "-to [get_cells -hierarchical q_reg]", _Q, None),
+        ("two.sv", "-through [get_nets -hierarchical a_q]", _AQ, None),
         ("two.sv", "-to [get_cells {u[1-2]/q_reg}]", _Q, None),
         # A generate scope, and its flattened spelling, bind through `via`.
         ("noshadow.sv", "-through [get_nets g/u/a_q]", [("signal:leaf.a_q", 1.0, True)], None),
@@ -332,7 +332,7 @@ def test_a_clock_object_that_names_nothing_backs_no_clock(
 
 
 @pytest.mark.parametrize(
-    "obj", ["[get_nets div]", "[get_nets {u*/div}]", "[get_pins {u*/div_reg/Q}]"]
+    "obj", ["[get_nets -hierarchical div]", "[get_nets {u*/div}]", "[get_pins {u*/div_reg/Q}]"]
 )
 def test_a_clock_object_that_names_every_copy_still_backs_its_clock(
     tmp_path: Path, fixtures_dir: Path, obj: str

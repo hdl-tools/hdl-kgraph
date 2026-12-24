@@ -11,6 +11,50 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A register, pin or net named without a path is one of the top level only
+  (#582). Waivers, clocks and ties can stop working.** `[get_cells a_q_reg]`,
+  `[get_pins a_q_reg/Q]`, `[get_nets a_q]` and globs (`{*_q_reg}`) stood for the
+  `a_q` of every module, so `set_false_path -from [get_cells a_q_reg]` hid
+  crossings of modules it was not meant for, without a word. A timing tool looks
+  such a name up in the top level only. Now so does the graph, for
+  `set_false_path`, `create_clock`, `create_generated_clock` (with `-source`)
+  and `set_case_analysis`, in the CDC and RDC reports. `-hierarchical` names those
+  of every module: write it, or a path (`u/a_q_reg`), or set `[build].top` to the
+  unit the file is for. A name that only a lower level has names nothing, and the
+  build warns with the modules that have it and these forms (`... matches no
+  net; it waives nothing; without a path or -hierarchical it names the top level
+  only, and that name is in 2 modules (m1, m2) further down: use -hierarchical,
+  or a path (u/a_q_reg, v/a_q_reg), or set [build].top to the unit the file is
+  for`). This reverses a documented rule of `set_case_analysis`, that a name one
+  net has ties it wherever it is; with `-hierarchical` several nets of the name
+  are now all tied. `-hierarchical` also names the net in every copy of a module
+  whose copies are analysed apart, where the name matched nothing before.
+  `get_ports`, names with a path, Quartus' `get_registers` and
+  the `[cdc]` patterns of the config read as before. The `unmatched_names`
+  entries carry `below` / `below_count` / `top_units`, last, after
+  `declared_in`. An `update` of an older database brings its summary up to date,
+  once. No schema or IR version change.
+
+- **`[get_cells p]` without a path names the instances `p` of the top level only
+  (#521). Waivers can stop working.** `set_false_path -to [get_cells p]` waived
+  the crossings into the instance `p` of every level, the documented reading of
+  #329, with or without `-hierarchical`. A timing tool looks such a name up in
+  the top level only, so the graph hid crossings that the tool still times. Now
+  `[get_cells p]`, `{p*}`, `{u[1]}` and `{gen[0].p}` name top-level instances, for
+  `-from`, `-to` and `-through`, in the CDC and RDC reports; `-hierarchical`
+  (`-hier`) names those of every level, and a path (`w/p`) one of them. When only
+  a lower level has the name, the object waives nothing and the build warns with
+  what to write (`... matches no net; it waives nothing; without a path or
+  -hierarchical it names top-level instances only, and those of that name are
+  further down: use get_cells -hierarchical, or a path (w/p), or set [build].top
+  to the unit the file is for`); when some are at the top level, those further
+  down are listed without a warning. The top level is `[build].top` and every unit that
+  nothing instantiates, so a block's own SDC file in a build with the unit
+  around it needs one of the three. New optional last keys `below` /
+  `below_count` / `top_units` of a `set_false_path` entry in `unmatched_names`.
+  Paths read as before. An `update` of an older database
+  brings its summary up to date, once. No schema or IR version change.
+
 - **An SDC path that names an instance array or a generate loop with no
   index names no element (#427); such a false path no longer waives
   anything.** Two documented readings are reversed: "`[*]`, or no index at
@@ -133,6 +177,193 @@ the major version, and schema changes ship with a migration.
   outside of the connections of an instance (`assign`, `always`, a macro) is still not
   followed. See [build inputs](docs/usage/build-inputs.md). The first `update` by this
   version rebuilds the database (#526). No schema or IR version change.
+
+- **A register that is also an asynchronous reset launches data, too (#641).** Once any flop
+  used `rst_q` as its asynchronous reset, a crossing of `rst_q` behind an `assign` or
+  `always_comb` (`assign c = rst_q & e;`) was missing. A reset net now hands the domains it has
+  on into logic, but not into another reset net. Half of the rule of #213 changes with that; the
+  limit on what a reset net takes in stays, so reset trees stay out of the report. A
+  `set_false_path -from` another register behind the same logic no longer waives such a
+  crossing. More crossings can be listed. No schema or IR version change.
+
+- **A VHDL process with a classic clock edge has a clock (#646).** `if clk'event and clk = '1'
+  then`, `not clk'stable`, `wait until clk'event and clk = '1'` and `wait until clk = '1'` clock
+  a process like `rising_edge(clk)`, with the code that reads the edge of a concurrent
+  assignment. Such a register was taken for logic, and every crossing into, out of or through it
+  was missing. An event on data behind the clock edge is no clock. A process that tests an event
+  but has no clear clock is named in the build warning of #631, whose text now covers both
+  languages. More crossings can be listed. No schema or IR version change.
+
+- **A bit that only gates another clock no longer makes a crossing wide (#625).** One bit of a
+  register through two flops was `multi_bit_n_flop` when a second bit of it enabled a clock gate,
+  whichever clock that was. It is an `n_flop` when the graph shows that the gated clock is not
+  the capturing one and that neither is made of the other. A gate of the capturing clock, of one
+  divided, inverted, muxed or generated from it, or of a clock that is not known counts as before.
+  No crossing is added or gone; with asynchronous clock groups in the SDC, such a crossing is now
+  waived like any synchronized one. No schema or IR version change.
+
+- **A flop with an asynchronous control of any form has a clock (#631).** `always_ff @(posedge
+  clk or negedge en_q) if (!en_q || x) q <= 0; else q <= a_q;` got no clock, and everything it
+  captured was missing from `query cdc` and the reset-domain crossings, when the control had no
+  reset-like name and was not tested as a plain `if (!en_q)`. What names and plain tests tell
+  stays; after them the one edge that the body does not read is the clock, also when its name looks
+  like a reset's. If that names no clock, the build warns with the processes' places. More
+  crossings can be listed. No schema or IR version change.
+
+- **Three VHDL forms no longer hide their crossings (#624).** A signal or port with a name
+  the standard libraries use (`error`, `read`, `write`, `line`, `input`, `output`, `note`) is
+  read and driven like any other, where the design declares it; a use of the library's own
+  object still makes no net. `ieee.std_logic_1164.rising_edge(clk)` is a clock edge in a
+  process. The target of `with sel select m <= ...` is driven, and so are those of an
+  aggregate (`(a, b) <= ...`) and of a selected or conditional assignment inside a process.
+  More crossings can be listed. No schema or IR version change.
+
+- **A register that writes its hold out is no longer a two-stage synchronizer (#621).**
+  `if (en) q <= a_q; else q <= q;` was listed as `n_flop` with 2 stages: a single flop
+  passed as synchronized. The hold now reads as if it were not written, also at the top of
+  the process, in a `case`, through nets that only copy the register (`assign n = q;`,
+  `n = q;` in an `always_comb`) and for some bits of a bus (`s <= {s[1], a_q}`).
+  Such a flop is `no_synchronizer`. Shift registers (`s <= {s[0], a_q}`) and two real
+  flops stay `n_flop`; `stages` no longer counts a hold. On the validation SoC nothing
+  changes. No schema or IR version change.
+
+- **The run-time index of an `assign` target no longer hides its crossing (#623).** In
+  `assign w[i] = e;` the register behind `i` decides which bit changes, but it was not
+  read, so its crossing was missing with no warning; the same statement in an
+  `always_comb` listed it. It is now read as logic, also in `w[i+:1]`, in a
+  concatenation and at the output of a gate primitive, and so is an index in front of
+  a member (`sa[i].a`), on either side and on a port. Constants, parameters, genvars
+  and names from an imported package are not read there. More crossings can be listed;
+  on the validation SoC nothing changes. No schema or IR version change.
+
+- **A bit of a register used as a reset no longer hides its crossing (#622).**
+  `always_ff @(posedge cb or negedge r_q[0]) if (!r_q[0]) ...`, with `r_q` clocked by
+  `ca`, looked like a process with two clocks and was skipped (`cdc_analysis: "partial"`),
+  and `.rst_n(r_q[0])` was not linked to the port at all, with no warning. Both are now
+  read like a one-bit reset, in the CDC and in the RDC view; so are `r_q[i]` and `s.a`.
+  A reset synchronizer built as a vector (`s <= {s[0], 1'b1}`, used as `s[1]`) is
+  recognized. A bit on a port no longer counts as a process where a reset or clock-network
+  net takes a clock domain through one process at most. More crossings are listed: 10 on
+  the validation SoC, all from a register of a timing harness wired to the reset pins.
+  No schema or IR version change.
+
+- **A struct member in parentheses no longer hides its crossing (#620).** `q <=
+  (s.a);`, `(s.a & d)`, `if ((s.a))`, `assign n = (s.a);`, `v[s.a]`, `'{s.a, d}` and
+  members called like a built-in method (`pkt.last`) read nothing, because the grammar
+  parses them as method calls, so the crossing of `s` was missing with no warning. They
+  now read `s` like `s.a` does elsewhere, and `.d((s.a))` on a port is judged like
+  `.d(s.a)` instead of as logic. A real method call (`v.or()`, `state.next()`) reads its
+  object, as logic. More crossings can be listed; on the validation SoC nothing changes.
+  No schema or IR version change.
+
+- **The note that a false path waives only through a sub-module's port stays
+  while one launching register needs it (#585).** `set_false_path -to
+  [get_ports x]` that waives a crossing at the port `x` of a sub-module is
+  a `sdc_port_waiver` entry (#294). With two launching registers and a second
+  false path on one of them, the entry could be gone, though the other
+  register was still waived by the wrong port only. No crossing is listed
+  or waived differently. No schema or IR version change.
+
+- **A false path on an instance or net of one top no longer waives the
+  crossings of another (#584). Crossings can come back.** With `dst u (.d(x_q))`
+  in `top1` and `dst v (.d(y_q))` in `top2`, neither instantiated,
+  `set_false_path -through [get_nets x_q]` waived the crossing of `top2` as well,
+  without a warning. So did `-from [get_cells x_q_reg]`, `-to [get_cells u]`,
+  `-to [get_pins u/d]` and a port, and a testbench beside the chip was enough.
+  `dst` is now analysed per instance for such an object. A name both tops have
+  still stands for each top's own. Past the limit of that analysis the false
+  path waives nothing, with a warning. No schema or IR version change.
+
+- **A `get_ports` false path waives the crossings of its own port only (#583).
+  Crossings can come back.** With `dst u (.d(x_o))` and `dst v (.d(y_o))`,
+  `set_false_path -to [get_ports x_o]` waived the crossing of `y_o` as well,
+  without a warning, and so did `-from`, `-to` and `-through [get_ports x_i]` on a
+  chip in a testbench: `dst` was analysed once, which makes the two nets one.
+  #516 fixed this for cells, pins and nets. Now the instances are analysed
+  apart for ports, too, but only where a crossing may run through what the port is
+  joined with, so other designs take no longer. Past the limit of that analysis
+  the false path waives nothing and is a `sdc_undecided_false_path` entry, with a
+  warning. The same holds beside a bit of a bus (`.d(b_o[1])`) or an expression
+  (`.d(~y)`), for nets as for ports. A `get_ports` name that a module inside the
+  design has, too, still names that port, but not where the analysis
+  tells the instances of that module apart, now in more designs. No schema or IR
+  version change.
+
+- **An SDC path finds an instance that has a `/` in its own name (#529).** A
+  flattening tool keeps a path as a name: `leaf \m/u1[0] (...)`. `{m/u1[0]}` named
+  that instance, but nothing in it was found: `{m/u1[0]/q_reg}`,
+  `[get_pins {m/u1[0]/q_reg/D}]` and `[get_nets {m/u1[0]/a_q}]` matched no net,
+  and without an index (`\m/u1 `) not even `{m/u1}` did. All of them work now, for
+  `set_false_path`, clocks and `set_case_analysis`, and with a `\/` as Tcl
+  escapes it. **More crossings can be waived**, those the SDC names. A real
+  hierarchy of the same path goes first, and stays as it was; a path that fits two
+  such instances names neither, and the warning lists how to write each. An
+  `update` of an older database reads such SDC files again, once. No schema or IR
+  version change.
+
+- **A flattened SDC name may keep the brackets of an index (#530).** For the
+  element `u1[0]` of `m`, `m_u1_0_` was read, but `{m_u1[0]}`, the form of tools
+  that keep the brackets, matched no net. So did `{m_u1[0]_q_reg}`,
+  `{m_u1[0]/a_q}`, `{m_g[0]_u}` and globs like `{m_u*[0]}`. Both spellings now
+  name the same element, for `set_false_path`, clocks and `set_case_analysis`,
+  in SV and VHDL. **More crossings can be waived**, those the SDC names. And
+  one waiver goes: where `m` has a register `s` and an instance array `s_reg`,
+  `{m_s_reg[0]}` waived the crossings of `s` without a word; now it names the
+  instance `s_reg[0]`, as `{m/s_reg[0]}` and `m_s_reg_0_` do. `{m_u1[0]}` never
+  names an instance `m_u10`. An `update` of an older database reads such SDC
+  files again, once. No schema or IR version change.
+
+- **`-source` on the clock pin of a register names its clock (#533).**
+  `create_generated_clock -divide_by 2 -source [get_pins div_reg/CK] [get_pins
+  div_reg/Q]`, the form that FPGA and ASIC tools write, matched no net, so the
+  clock had no master: `-include_generated_clocks` did not add it, and a
+  divide-by-1 clock stayed a domain of its own. The pin (`C`, `CK`, `CP`, `CLK`)
+  is now read as the net that clocks the register, in the copy its path names;
+  with several candidates it names none, and the warning stays. **Crossings
+  between the two clocks can now be declared asynchronous or drop out as the same
+  clock**, as with `-source [get_ports ca]`. `create_clock [get_pins div_reg/CK]`
+  is refused as before. A `-source` that matches no net is now always said, as a
+  warning and a `sdc_clock_source` entry of `unmatched_names`. An `update` of an
+  older database reads such SDC files again, once. No schema or IR version change.
+
+- **An SDC command with an object query that is not read no longer covers more than
+  it says (#609). Crossings can come back.** A query the parser does not know
+  (`all_inputs`, `get_registers`, a proc, a misspelt name) or that names nothing
+  (`[get_ports {}]`) was dropped with its option, so `set_false_path -from
+  [all_inputs] -to [get_clocks B]` declared every crossing into `B` asynchronous.
+  Alone, it did nothing, without a word. Such a `set_false_path`,
+  `set_case_analysis`, `create_clock` or `set_clock_groups` is not read now, and
+  the file warns with the query and the lines. A `set_clock_groups` keeps its other
+  groups if two are left, a generated clock is read without its `-source`, each with a
+  warning, and `-from [all_clocks]` beside another option reads as before. No
+  schema or IR version change.
+
+- **An SDC clock that is defined on no net is said (#532).** `create_clock` and
+  `create_generated_clock` warned only when no net has the name of their object.
+  Nothing was said when the object fits several copies (`[get_nets p/div]` with
+  `p/div` and `x/p/div`), asks for a port and only an internal net has the name
+  (`[get_ports div]`), or has no query (`create_clock ... div`, also when `div`
+  is a port), though what other commands say of the clock had no effect then.
+  Each is now a `sdc_clock` entry of `unmatched_names` with `reason` and
+  `copies`, last, and a warning with what to write. A path that fits several
+  copies which are analysed as one still defines the clock on each; that is a new
+  `sdc_clock_copies` entry. No crossing is newly waived or listed. An `update` of
+  an older database brings its summary up to date, once. No schema or IR version
+  change.
+
+- **A clock named in braces or quotes can be named by other commands (#531).**
+  `create_clock -name {clk_b}` was stored with its braces, `"clk_b"` with its
+  quotes and `b\[0\]` with its backslashes, so no `get_clocks` found it.
+  `set_clock_groups -asynchronous -group a -group clk_b` had no effect, without
+  a word, and `set_false_path` said that it names no clock. The name is now the
+  one Tcl gives it, for `create_clock`, `create_generated_clock`,
+  `-master_clock`, `get_clocks "clk_b"`, `-group` lists (`{a {b[0]}}`) and UPF
+  power domains. Crossings that the SDC declares safe or asynchronous are now
+  treated so. A `-group` object that names no clock, or is a pattern (`{clk_*}`,
+  which a group does not read), is a new `set_clock_groups` entry of
+  `unmatched_names`, with a warning and a `query cdc` note. An `update` of
+  an older database parses the files with such a name again, once. No schema or
+  IR version change.
 
 - **User-defined primitives are followed (#629); hidden crossings are listed.** A
   net driven by an instance of a `primitive` had no driver, so a crossing through a
@@ -457,8 +688,8 @@ the major version, and schema changes ship with a migration.
   documented. It now matches no net in both cases, with the warning, for
   registers, pins, nets and black-box pins, in the `/`, `:` and flattened forms,
   and for a clock defined on such an object. A path that only one instance fits
-  (`w/p/q_reg`), a glob in an instance step (`{*/p/q_reg}`), `[get_cells p]`
-  and `set_case_analysis` read as before. An `update` of an older database with
+  (`w/p/q_reg`), a glob in an instance step (`{*/p/q_reg}`) and
+  `set_case_analysis` read as before. An `update` of an older database with
   such objects computes the summaries again, once. No schema or IR version
   change.
 

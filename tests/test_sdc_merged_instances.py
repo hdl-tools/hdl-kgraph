@@ -159,13 +159,14 @@ def test_a_black_box_pin(tmp_path: Path, fixtures_dir: Path) -> None:
     [
         ("base.sv", "-through [get_nets x]", ["dst", "src"]),
         ("regs.sv", "-from [get_cells x_q_reg]", ["dst"]),
-        # Port and clock objects split nothing.
+        # Clock objects split nothing, nor does a port that dst merges with
+        # nothing (#583).
         ("regs.sv", "-from [get_ports d1]", []),
         ("regs.sv", "-from [get_clocks a] -to [get_clocks b]", []),
         # A capturing instance only itself, and here its driver's module is not.
         ("base.sv", "-to [get_cells u]", ["dst"]),
-        # No design holds both x_q and y_q.
-        ("tops.sv", "-from [get_cells x_q_reg]", []),
+        # No design holds both x_q and y_q, but both are analysed (#584).
+        ("tops.sv", "-from [get_cells x_q_reg]", ["dst"]),
     ],
 )
 def test_expanded_modules(
@@ -178,9 +179,9 @@ def test_expanded_modules(
 def test_a_plain_name_of_the_shared_module_names_every_instance(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
-    """``d`` is dst's own net, read by name in both instances as before: it
+    """``-hierarchical d`` is dst's own net, read by name in both instances: it
     does not split dst, and is not undecided."""
-    payload = _built(tmp_path, fixtures_dir, "regs.sv", "-through [get_nets d]")
+    payload = _built(tmp_path, fixtures_dir, "regs.sv", "-through [get_nets -hierarchical d]")
     assert (payload["cdc_suspects"], payload["cdc_suppressed_count"]) == ([], 1)
     assert _said(payload) == []
 

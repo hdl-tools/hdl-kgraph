@@ -516,11 +516,11 @@ def _ids(payload: dict[str, Any]) -> list[str]:
             [],
             [],
         ),
-        # #368: a lone [list [get_ports qb] [get_nets qb]] keeps get_nets qb
-        # (waiving htop.qb -> y and side.qb -> z), while still noting the
+        # #368: a lone [list [get_ports qb] [get_nets -hierarchical qb]] keeps
+        # get_nets qb (waiving htop.qb -> y and side.qb -> z), while still noting the
         # misdirected top-level port match.
         (
-            "-from [list [get_ports qb] [get_nets qb]]",
+            "-from [list [get_ports qb] [get_nets -hierarchical qb]]",
             (),
             ["port:side.i", "port:side.i"],
             [(_PD, "qb", "from")],

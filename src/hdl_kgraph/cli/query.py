@@ -23,7 +23,10 @@ from hdl_kgraph.graph.clocks import (
     FED_INOUT,
     FED_RESET,
     GENERATED_REASONS,
+    clock_group_miss,
+    clock_object_hint,
     listed_nets,
+    low_object_hint,
     pin_flop_option,
 )
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
@@ -126,7 +129,7 @@ def _cdc_degraded_warning(payload: dict) -> str:
         return ""
     collapsed = sum(1 for d in payload.get("domains", []) if d.get("collapsed"))
     return (
-        f"warning: {collapsed} clock domain(s) COLLAPSED — a module instantiated on more "
+        f"warning: {collapsed or 'some'} clock domain(s) COLLAPSED — a module instantiated on more "
         "than one clock shares a single node per formal port, and the per-instance "
         "analysis could not separate these nets (e.g. a recursive instantiation). "
         "Crossings through those domains are invisible: the suspect count below is a lower "
@@ -203,7 +206,16 @@ _OWN_NOTE_SOURCES = (
     "sdc_generated_clock",
     "sdc_port_direction",
     "sdc_pin_direction",
+    "set_clock_groups",
+    "sdc_clock_copies",
 )
+
+
+def _clock_hint(row: dict) -> str:
+    """Why the object of an SDC clock defines it on no net (#532), ``""``
+    without."""
+    why = clock_object_hint(row) if row["source"] == "sdc_clock" else ""
+    return f"; {why}" if why else ""
 
 
 def _flat_hint(row: dict) -> str:
@@ -226,6 +238,13 @@ def _indexed_hint(row: dict) -> str:
     if not row.get("indexed"):
         return ""
     return f"; an instance array or generate loop needs an index: {row['indexed']}"
+
+
+def _low_hint(row: dict) -> str:
+    """Where the instances are whose name an object without a path has (#521),
+    ``""`` for any other row."""
+    hint = low_object_hint(row)
+    return f"; {hint}" if hint else ""
 
 
 def _cdc_unmatched_note(payload: dict) -> str:
@@ -415,6 +434,28 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if ports
         else ""
     )
+    grouped = [r for r in every if r["source"] == "set_clock_groups"]
+    group_note = (
+        "note: set_clock_groups declares nothing for: "
+        + ", ".join(
+            f"{r['name']} ({r.get('file')}:{r.get('line')}; {clock_group_miss(r)})" for r in grouped
+        )
+        + "."
+        if grouped
+        else ""
+    )
+    shared = [r for r in every if r["source"] == "sdc_clock_copies"]
+    shared_note = (
+        "note: SDC clock object fits several copies: "
+        + ", ".join(
+            f"{r['name']} (SDC clock {r.get('clock')}, {r.get('file')}:{r.get('line')}; "
+            f"{clock_object_hint(r)})"
+            for r in shared
+        )
+        + "."
+        if shared
+        else ""
+    )
     port_note = "\n".join(
         n
         for n in (
@@ -430,6 +471,8 @@ def _cdc_unmatched_note(payload: dict) -> str:
             direction_note,
             applied_direction_note,
             pin_note,
+            group_note,
+            shared_note,
         )
         if n
     )
@@ -448,6 +491,8 @@ def _cdc_unmatched_note(payload: dict) -> str:
         + (
             f"SDC clock {r.get('clock')}"
             if r["source"] == "sdc_clock"
+            else f"-source of SDC generated clock {r.get('clock')}"
+            if r["source"] == "sdc_clock_source"
             else label.get(r["source"], r["source"])
         )
         + (f", {r['file']}:{r['line']}" if r.get("file") else "")
@@ -470,7 +515,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
         )
         + (", declared only outside the top-level units" if r.get("declared_in") else "")
         + _flat_hint(r)
-        + _indexed_hint(r)
+        + (_clock_hint(r) or _low_hint(r) or _indexed_hint(r))
         + ")"
         for r in rows
     )

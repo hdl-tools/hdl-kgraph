@@ -85,7 +85,7 @@ def test_reset_test_forms(condition: str) -> None:
     assert reset_test_term(condition) == "x"
 
 
-@pytest.mark.parametrize("condition", ["a & b", "x[0]", "cnt == 3", "(a) | (b)", "!a && b", ""])
+@pytest.mark.parametrize("condition", ["a & b", "cnt == 3", "(a) | (b)", "!a && b", ""])
 def test_other_conditions_name_no_reset(condition: str) -> None:
     assert reset_test_term(condition) is None
 

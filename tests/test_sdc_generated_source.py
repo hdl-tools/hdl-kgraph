@@ -196,8 +196,10 @@ def test_the_hierarchy_separator_applies(tmp_path: Path, fixtures_dir: Path, obj
             "div",
             "cg2",
             _BOTH,
-            {"declared_in": ["gleaf"]},
-            "; name one by its instance path",
+            {"declared_in": ["gleaf"], "below": ["g.u/div", "u/div"]},
+            "; without a path or -hierarchical it names the top level only, and that name is in"
+            " 1 module (gleaf) further down: use -hierarchical, or a path (g.u/div, u/div), or"
+            " set [build].top to the unit the file is for",
         ),
         (
             "nested.sv",
@@ -229,12 +231,12 @@ def test_the_hierarchy_separator_applies(tmp_path: Path, fixtures_dir: Path, obj
         ),
         (
             "gen.sv",
-            "p1/div_reg/CK",
+            "p1/div_reg/D",  # the clock pin CK names a net (#533)
             "cg1",
             ["a_q@top.p1@top.p2"],
             {},
-            "; 'CK' is an input pin of the register, which the graph does not hold: name the net"
-            " feeding 'CK', or the register's output pin 'p1/div_reg/Q' for a clock the flop"
+            "; 'D' is an input pin of the register, which the graph does not hold: name the net"
+            " feeding 'D', or the register's output pin 'p1/div_reg/Q' for a clock the flop"
             " drives",
         ),
     ],

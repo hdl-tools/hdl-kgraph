@@ -134,9 +134,9 @@ def test_vhdl_object_in_any_case_waives_the_named_copy(
 
 
 def test_bare_vhdl_net_in_any_case_waives_every_copy(tmp_path: Path, fixtures_dir: Path) -> None:
-    """``[get_nets N]`` names ``n`` in every copy, as ``n`` does."""
+    """``[get_nets -hierarchical N]`` names ``n`` in every copy, as ``n`` does."""
     payload, warnings, _g = _built(
-        tmp_path, fixtures_dir, ["up.vhd"], "set_false_path -through [get_nets N]"
+        tmp_path, fixtures_dir, ["up.vhd"], "set_false_path -through [get_nets -hierarchical N]"
     )
     assert warnings == []
     assert _listed(payload) == []
