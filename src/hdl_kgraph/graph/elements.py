@@ -379,6 +379,10 @@ class Declarations:
             return decl
         return decl if self._in_package(decl) else None
 
+    def is_package(self, scope: str) -> bool:
+        """Whether a package of the design has the name *scope*."""
+        return any(d.kind is NodeKind.PACKAGE for d in self.lookup(scope))
+
     def _in_package(self, decl: Decl) -> bool:
         """Whether *decl* is of a package, and no package is missing that may
         hold another declaration of the name."""

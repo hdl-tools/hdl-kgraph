@@ -943,17 +943,18 @@ def base_id(node_id: str) -> str:
     process of an expression on one of its ports (#520)."""
     if EXPR_SEP in node_id:
         return node_id.split(EXPR_SEP, 1)[0]
-    if node_id.startswith(CTX_MARK):
-        node_id = node_id.split(CTX_SEP, 1)[1]
-    return whole_net(node_id)
+    return whole_net(own_id(node_id))
+
+
+def own_id(node_id: str) -> str:
+    """*node_id* without the instance path of a copy: a node or a bit of one."""
+    return node_id.split(CTX_SEP, 1)[1] if node_id.startswith(CTX_MARK) else node_id
 
 
 def bit_label(node_id: str) -> str:
     """How the bit reads that a (possibly copied) id stands for (``[1]``, #661);
     ``""`` for a whole net."""
-    if node_id.startswith(CTX_MARK):
-        node_id = node_id.split(CTX_SEP, 1)[1]
-    return split_bit_id(node_id)[1]
+    return split_bit_id(own_id(node_id))[1]
 
 
 def bit_name(name: str | None, node_id: str) -> str | None:
@@ -1573,6 +1574,9 @@ class AliasView:
     #: The formal ports that have several `` `ifdef `` branches at once in this
     #: analysis (:attr:`Compile.joined`, #640), per instance copy.
     choices: frozenset[str] = frozenset()
+    #: Whether the compile analysed has a connection, ``(instance, port, net,
+    #: expression)`` (:meth:`Compile.has`, #639).
+    has: Callable[[str, str, str, str], bool] = lambda *_connection: True
 
     def bit_nets(self) -> set[str]:
         """The alias-roots of the whole nets some bits of which are clocks of
@@ -2479,6 +2483,7 @@ def clock_view(
         bits=graph_clock_bits(g, taken),
     )
     view.join(taken.joined)
+    view.has = taken.has
     return view
 
 
@@ -11273,7 +11278,7 @@ def capped_count(index: CdcIndex) -> int:
     return len({tuple(base_id(n) for n in key) for key in index.capped})
 
 
-def refine_static(index: CdcIndex, facts: Any) -> None:
+def refine_static(index: CdcIndex, facts: Any, bits: Any = None) -> None:
     """Refine :attr:`CdcIndex.static` in place like the listed crossings (#224).
 
     ``synchronizers.refine_crossings`` drops a crossing whose assignment
@@ -11286,7 +11291,7 @@ def refine_static(index: CdcIndex, facts: Any) -> None:
     from hdl_kgraph.graph import synchronizers
 
     if index.static:
-        index.static = synchronizers.refine_crossings(index, index.static, facts, base_id)
+        index.static = synchronizers.refine_crossings(index, index.static, facts, base_id, bits)
 
 
 #: Cap on the tied nets and on the hidden crossings' nets the clock payload
@@ -12497,8 +12502,11 @@ def cdc_report(
         ),
         facts,
     )
-    crossings = synchronizers.refine_crossings(index, crossings, facts, base_id)
-    refine_static(index, facts)
+    from hdl_kgraph.graph.bit_reach import BitReach
+
+    bits = BitReach(GraphBitFacts(g), index, view, facts)
+    crossings = synchronizers.refine_crossings(index, crossings, facts, base_id, bits)
+    refine_static(index, facts, bits)
     # The joint false paths (#314) read each crossing's ends; those they
     # cannot match are noted.
     joint = bool(safe.paths.joint)
