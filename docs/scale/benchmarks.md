@@ -3897,6 +3897,12 @@ Per task, median of 4 repetitions:
   clocks only. Build time is the same within the noise; the nets of the SDC
   objects are read once, and only if some object has an instance path.
 
+  **A false path keeps to the top it names (#584).** Base: #583, same four runs. All
+  four clock payloads are byte-identical, although the SoC has several tops (the
+  board, the timing harness and the testbenches): its SDC names ports and clocks
+  only, and the modules its ports split are the same. The clock summary takes the
+  same time within the noise (CPU, 4.8 s and 5.5 s without and with the SDC).
+
   **A false path keeps to the port it names (#583).** Base 6a6662a (with #520,
   #540 and #512), four runs without `pnr/`: no crossing is added, gone, waived or
   listed again; suspects / unsynchronized / waived stay 1 246 / 351 / 0 · 792 /
