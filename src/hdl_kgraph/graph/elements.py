@@ -231,9 +231,19 @@ def _in_a_block(net: Decl) -> bool:
     return net.language is Language.VHDL and net.kind is not NodeKind.PORT
 
 
+#: A constrained VHDL array of single bits.
+_VHDL_VECTOR_RE = re.compile(
+    r"(?:std_u?logic_vector|bit_vector|(?:unresolved_)?(?:un)?signed)\s*"
+    r"\((?P<left>[^()]+?)\s+(?:downto|to)\s+(?P<right>[^()]+)\)",
+    re.IGNORECASE,
+)
+
+
 def bit_dimensions(type_text: str, unpacked: str) -> tuple[list[str], str] | None:
     """The dimensions of a declaration, and the type name they multiply
     (``""`` when that is a single bit); ``None`` for a type not understood."""
+    if vector := _VHDL_VECTOR_RE.fullmatch(type_text.strip()):  # #574
+        return [f"{vector['left']}:{vector['right']}"], ""
     at = type_text.find("[")
     words = (type_text if at < 0 else type_text[:at]).split()
     dims: list[str] = []

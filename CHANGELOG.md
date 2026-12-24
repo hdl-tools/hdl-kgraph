@@ -122,6 +122,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A synchronizer behind a VHDL `d => q(1)` is recognized (#574).** With #520 the
+  crossing through such a port map is listed, but always as `unknown`. The linker
+  now records that a static part of a declared net is copied, so two flops behind
+  `d => q(1)` are `n_flop`. Different bits through a synchronizer each, a slice
+  (`q(2 downto 1)`) and `q(i)` in a `for ... generate` are `multi_bit_n_flop`.
+  A run-time index or a `constant` as index stays `unknown`. The first `update` by
+  this version rebuilds the database (#526). No schema or IR version change.
+
 - **An expression on a port no longer ends the path (#520); hidden crossings
   are listed.** `cap u (.d(~a_q));` carried nothing from `a_q` into the instance,
   so the crossing was missing from `query cdc`, and with `.rn(!r_q)` the reset

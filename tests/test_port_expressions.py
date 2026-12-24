@@ -297,7 +297,6 @@ def test_a_select_with_any_index_is_followed(
         "not s.a",
         "s.b(1)",
         "to_x01(s.a)",
-        "v(1)",
         "not v(1)",
     ],
 )

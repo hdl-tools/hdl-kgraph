@@ -1510,8 +1510,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   an output, which drives every net it names (`.q({x, y})`). An expression on
   a reset port (`.rn(!r_q)`) counts in the CDC and in the RDC view. With several
   names in it the confidence is at most 0.6. In VHDL (`d => not a_q`, `d =>
-  s.a`, `d => v(1)`) the parser does not record what such an expression does, so
-  nothing behind it reads as synchronized: the verdict is `unknown`. Not
+  s.a`, `d => to_x01(a_q)`) the parser does not record what such an expression
+  does, so nothing behind it reads as synchronized: the verdict is `unknown`.
+  <a id="vhdl-port-selects"></a>Only a static part of a declared VHDL net is known
+  to be a copy (#574): behind `d => v(1)` two flops are `n_flop`, and different
+  bits through a synchronizer each, a slice `v(2 downto 1)`, `v(i)` in a `for ...
+  generate` or `v(G)` with a generic `G` are `multi_bit_n_flop`. A run-time
+  index, a `constant` as index (it has no node in the graph) and an attribute
+  (`v(v'high)`) stay `unknown`. Not
   followed: an expression on a clock port (`.clk(clk & en)`), so it neither joins
   nor creates a domain, and a plain select on a reset port (`.rst_n(r[0])`, see
   the next item).
@@ -1531,8 +1537,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   harness gathering every output of a design into one bus does not merge
   them inside it. No such link: a select by a run-time index (`x[sel_q]`) or
   by a name the design does not declare (which bit is driven is not known
-  statically) and a VHDL `x(i)` actual, which are followed as
-  [expressions](#port-expressions), and any link touching a clock or reset
+  statically) and a VHDL `x(1)` or `x(i)` actual, which are followed as
+  [expressions](#port-expressions) (also onto a reset port), and any link touching a clock or reset
   net — `.clk(clks[0])` and `.clk(clks[1])` stay two domains, and the reset
   tree and `subsystems` are unchanged. A combinational process hands the
   domains it reads to every net it drives, so before a crossing is

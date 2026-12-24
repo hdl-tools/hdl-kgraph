@@ -46,8 +46,8 @@ Everything here is name-level and evidence-scored — no elaboration:
   domain, and a bit of a reset bus never joins a reset tree; nor is any taken
   by the reset view, the collapse detection or the instance confidences. A
   dynamic select (a run-time index, or a name the design does not declare)
-  is no such link: which bit it drives is not known statically. VHDL
-  ``x(i)`` actuals are not recognized. Both, like any other expression, are run
+  is no such link: which bit it drives is not known statically; nor is a VHDL
+  ``x(i)`` actual (#574). Both, like any other expression, are run
   as a combinational process of their own instead (#520,
   :mod:`hdl_kgraph.graph.port_expressions`), also onto a reset, but not onto a
   clock. Links let a FIFO's read data reach

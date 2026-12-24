@@ -9,7 +9,8 @@ what it records for the assign (``expr_facts``: a plain copy or logic, run-time
 indexes, the one element read of a net, what a tied select drops), so a
 synchronizer behind it is judged as with the assign. Without these facts (VHDL,
 whose assignments have none either, or a stale IR) the process only carries
-domains, and nothing behind it counts as synchronized.
+domains, and nothing behind it counts as synchronized. Only a VHDL select
+(``d => q(1)``) has them: the linker can tell that it copies (#574).
 
 The process has no node in the graph. Its id starts with that of the instance,
 which :func:`clocks.base_id` gives, so a reported ``via`` names the instance.

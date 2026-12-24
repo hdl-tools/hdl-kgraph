@@ -275,6 +275,8 @@ _FIXTURE_SETS = [
     ["port_expression/cells.sv", "port_expression/forms.sv"],
     ["port_expression/cells.sv", "port_expression/top.sv"],
     ["port_expression/top.vhd"],
+    # #574: selects in VHDL port maps.
+    ["port_expression/selects.vhd"],
     # #352: get_cells paths through VHDL generate statements (for, if,
     # nested) under a parent instance: waived, an iteration undecided, a
     # block that is not there matches no net.

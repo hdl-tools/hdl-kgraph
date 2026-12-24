@@ -1288,6 +1288,15 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### VHDL selects in port maps need no bump (#574)
+
+#574 gives the CONNECTS edge of a VHDL connection to a static part of a net
+(`d => q(1)`) the attr `expr_facts` of #520, from the linker, and the ref and the
+edge of a connection in a `for ... generate` the attr `genvars`, the loop
+parameters its text names. A database of an older version has neither; the first
+`update` by this version is a full rebuild (#526), so there is no key for it.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Expressions on ports need no bump, but one re-parse (#520)
 
 #520 gives the CONNECTS ref and edge of a SystemVerilog connection that is an

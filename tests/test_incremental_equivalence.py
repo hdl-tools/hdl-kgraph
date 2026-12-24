@@ -12043,3 +12043,62 @@ def test_incremental_matches_full_port_expression_cells(tmp_path: Path, fixtures
         updated = _tables(tmp_path)
         run_build(tmp_path)
         assert updated == _tables(tmp_path), new
+
+
+# -- #574: selects in VHDL port maps ---------------------------------------
+
+_SELECT_MAP = "u : entity work.sync port map (c => cb, d => q(1), q => r);"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "before", "after"),
+    [
+        (_SELECT_MAP, _SELECT_MAP.replace("q(1)", "w"), "n_flop", None),
+        (_SELECT_MAP, _SELECT_MAP.replace("q(1)", "q(idx)"), "n_flop", "unknown"),
+        (_SELECT_MAP, _SELECT_MAP.replace("q(1)", "f(1)"), "n_flop", None),
+        (
+            _SELECT_MAP,
+            f"g : for i in 0 to 3 generate {_SELECT_MAP.replace('q(1)', 'q(i)')} end generate;",
+            "n_flop",
+            "multi_bit_n_flop",
+        ),
+        # Only the declaration changes: the name is another thing.
+        ("signal q, o, v, rst :", "signal o, v, rst :", "n_flop", "unknown"),
+        ("idx : in integer;", "\\idx\\ : in integer;", "n_flop", "n_flop"),
+    ],
+    ids=["name", "run_time", "function", "loop", "undeclared", "index"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_vhdl_port_selects(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    old: str,
+    new: str,
+    before: str | None,
+    after: str | None,
+    back: bool,
+) -> None:
+    """#574: update == build when a VHDL select on a port comes or goes."""
+
+    def verdict() -> str | None:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        kinds = {
+            (e["synchronizer"] or {"kind": e.get("why")})["kind"]
+            for e in payload["cdc_suspects"]
+            if e["signal_name"] == "d"
+        }
+        assert len(kinds) <= 1
+        return next(iter(kinds), None)
+
+    shutil.copy(fixtures_dir / "port_expression" / "selects.vhd", tmp_path)
+    if back:
+        _replace(tmp_path, "selects.vhd", old, new)
+        old, new, before, after = new, old, after, before
+    run_build(tmp_path)
+    assert verdict() == before
+    _replace(tmp_path, "selects.vhd", old, new)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert verdict() == after
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)

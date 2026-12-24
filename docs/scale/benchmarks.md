@@ -3930,6 +3930,9 @@ Per task, median of 4 repetitions:
   database gives the build's rows. Four builds and reports take 44.1 s -> 46.0 s
   (median of 3; the runs of each spread over 3 s and 7 s).
 
+  **VHDL selects in port maps are copies (#574).** The SoC has no VHDL file, so
+  nothing changes.
+
   **Concurrent VHDL registers are clocked (#519).** The SoC has no VHDL file, so
   nothing changes.
 
