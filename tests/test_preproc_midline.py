@@ -284,10 +284,9 @@ def test_comment_opened_behind_a_midline_directive(tmp_path: Path) -> None:
 
 
 def test_directives_passed_through_are_not_split(tmp_path: Path) -> None:
-    """`` `resetall `` and the like are the parser's, and `` `undefineall ``
-    is a name the preprocessor does not know, at the start of a line or not:
-    the line is copied and the macro table is untouched."""
-    text = "a; `resetall\n`resetall\nb; `undefineall\n`undefineall\nx = `X;\n"
+    """`` `resetall `` and the like are the parser's, at the start of a line or
+    not: the line is copied and the macro table is untouched."""
+    text = "a; `resetall\n`resetall\nb; `celldefine\nx = `X;\n"
     pp = _preprocess(tmp_path, text, _X_SET)
     assert pp.text == text.replace("`X", "1")
     assert pp.macro_events == []

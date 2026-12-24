@@ -95,7 +95,7 @@ that use its macros.
 
 A directive need not start its line (IEEE 1800 §22), and is read wherever
 it stands, with or without defines: conditionals (#422), `` `define ``,
-`` `undef `` and `` `include `` (#432). The line is read as code and
+`` `undef `` and `` `include `` (#432), and [`` `undefineall ``](#undefineall). The line is read as code and
 directive segments in order, so code is expanded with the macros in force
 where it stands and keeps its source line and column:
 
@@ -147,14 +147,26 @@ endmodule
   such a use on a line of its own.
 - **`` `include `` splices the file at the use**, searched from the
   directory of the file with the use, and recorded as included by it.
-- **`` `undefineall ``** is not supported, here or in the source: it is left
-  to the parser and undefines nothing.
+- **`` `undefineall ``** acts at the use too.
 - **Limits**: a macro is not expanded inside its own text, and at 64 nested
   macros the text is left as it is, with a warning.
 
 A macro named in a comment or a string literal never has its directives
 read. One named behind `//` whose text has several lines is left there as
 written; before, all but the first of those lines came out as code.
+
+## `undefineall
+
+`` `undefineall `` (IEEE 1800 §22.5.3) undefines every macro that the sources
+define up to there, in this file and in the ones before it in compile order,
+as an `` `undef `` of each would (#538). Later files see none of them either.
+
+The macros of the command line stay: those of `-D`, of `+define+` in a filelist
+and of the configuration. Tools differ here. One that a source redefines has the
+command line's text again behind the directive; one that a source undefined
+with `` `undef `` stays undefined.
+
+`` `resetall `` undefines no macro.
 
 ## Conditions: a name or an expression
 
@@ -249,7 +261,8 @@ name or in an expression:
   an include guard in there works as usual. A guarded header that a skipped
   branch includes first is read again where selected code includes it.
 - An `` `undef `` in a skipped branch works the same way round: a later
-  `` `ifdef `` selects its own side, and keeps the other at 0.6.
+  `` `ifdef `` selects its own side, and keeps the other at 0.6. So does an
+  `` `undefineall ``, for every macro.
 
 **A use of a macro has the text a compile without defines gives it (#511).** A
 `` `define `` or `` `undef `` in a branch such a compile skips does not change what
@@ -451,12 +464,16 @@ the branch they stand in, and are matched like this:
 
 1. The n-th unconditional connection binds to the n-th unconditional port, as in
    the compile.
-2. A conditional connection binds to a conditional port at the same place, at
-   0.6: one behind as many unconditional ports as there are unconditional
-   connections before it. Several at one place are matched in order.
-3. A conditional connection with no such port binds to none. As with one
-   connection too many, `port-map` and the graph show an edge to the module
-   itself.
+2. A conditional connection binds, at 0.6, to its port in the compile that reads its
+   branch (and defines no more than that takes), if the connections that both
+   compiles have stay on their ports (#579).
+3. Else it binds to a conditional port at the same place, at 0.6: one behind as
+   many unconditional ports as there are unconditional connections before it.
+   Several at one place are matched in order. If there is none, rule 2 holds all the
+   same, provided that its compile has a port for each connection.
+4. One that no rule gives a port binds to none, and so does one that repeats an
+   unconditional connection on the same port. As with one connection too many,
+   `port-map` and the graph show an edge to the module itself.
 
 ```systemverilog
 module cap(                      cap u_cap(
@@ -467,7 +484,25 @@ module cap(                      cap u_cap(
   input logic d, ...);             a_q, ...);  // conditional on either side
 ```
 
-Three cases need more than that:
+`a_q` stands for `b_q` here, and binds to `d` as well, at 0.6. The branches may also
+share the comma behind the `` `endif ``:
+
+```systemverilog
+cap u_cap(clk_b,
+`ifdef X
+  a_q                            // d, at 0.6: this crossing is listed too
+`else
+  b_q                            // d
+`endif
+  , q);
+```
+
+If the branches put two clocks on one port, by position or by name, only that of a
+compile without defines clocks the module: as one net, the two clocks would hide
+every crossing between them. The crossings that the module has on the other
+clock are not listed; pass the define for them.
+
+Four cases need more than that:
 
 - **More unconditional connections than unconditional ports.** A compile without
   defines rejects such an instance, so the design needs a define the build was
@@ -478,10 +513,11 @@ Three cases need more than that:
   repeat an unconditional connection of the list (`` `ifdef SCAN clk, scan_clk,
   `else clk, `endif ``) bind to none first: `clk` is one port, however many
   branches declare it.
-- **The whole instance, or the whole module, is in a skipped branch.** All its
-  connections, or ports, are conditional then, so they count as unconditional
-  here. A second conditional inside it cannot be told apart, and its ports or
-  connections still shift those behind them. Pass the define to read them right.
+- **The whole instance, or the whole module, is in a skipped branch.** Its
+  connections, or ports, count as unconditional here, except those that a
+  second conditional inside it skips, in a compile that reads the branch.
+- **A skipped branch moves the connections behind it.** Where they go in its compile
+  is not in the graph: they keep the ports of a compile without defines.
 
 **Blanks (#508).** A blank leaves its port open: `cap u_cap(, clk_b, a_q, q);`
 is `cap u_cap(.en(), .clk(clk_b), .d(a_q), .q(q));`. It is a connection like
@@ -490,6 +526,10 @@ port as `open-port`. A blank that a compile without defines reads is
 unconditional, whatever a skipped branch has in its place. A comma too many at
 the end of the list (`cap u_cap(clk_b, a_q, q, );`) leaves a blank with no port,
 which binds to none and moves no other connection.
+
+**Attributes (#577).** `(* keep *)` in front of a connection is no part of its
+expression, and one with nothing behind it (`cap u_cap(clk_b, (* keep *) , q);`)
+stands at a blank. The attributes of connections are not in the graph.
 
 Positional parameters (`#(8, 4)`) follow the same rules, but cannot be blank. Connections by name and
 `.*`, and builds with defines, do not depend on any of this.

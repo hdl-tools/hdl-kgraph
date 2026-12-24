@@ -42,12 +42,13 @@ from enum import Enum
 from pathlib import Path
 
 from hdl_kgraph.config import ASYNC_GROUPS_MODES, DEFAULT_ASYNC_GROUPS
+from hdl_kgraph.graph import primitives
 from hdl_kgraph.graph.builder import link_graph
 from hdl_kgraph.graph.clocks import same_clock_groups
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.parser.python import cocotb_duts, retarget_duts
-from hdl_kgraph.pipeline import header_copy_warnings, unmatched_warnings
+from hdl_kgraph.pipeline import header_copy_warnings, unclear_clock_warnings, unmatched_warnings
 from hdl_kgraph.schema import Edge, Node, NodeKind
 from hdl_kgraph.storage import ir_codec
 from hdl_kgraph.storage.ir_codec import IR_CODEC_VERSION
@@ -491,6 +492,11 @@ def run_merge(
     # same ordering contract as a monolithic build).
     parser_node_ids = {node.id for rec in kept.values() for node in rec.ir.nodes}
     combined_irs = [rec.ir for rec in kept.values()] + [adapters.to_ir(parser_node_ids)]
+    # A primitive of one block may be instantiated in another (#629). The stored
+    # IRs stay as parsed, as those of a build.
+    udps = primitives.primitives_of(primitives.declared_in(combined_irs).values())
+    combined_irs = [primitives.expand(ir, udps) for ir in combined_irs]
+    warnings.extend(primitives.differing(udps))
 
     emit(f"linking {len(combined_irs)} unit(s) into the graph")
     _t_link = time.perf_counter()
@@ -546,6 +552,7 @@ def run_merge(
     # A tie or same-clock name that matches no net does nothing (#254).
     warnings.extend(unmatched_warnings(store))
     warnings.extend(header_copy_warnings(store))
+    warnings.extend(unclear_clock_warnings(store))
 
     report.root = root_path
     report.units_merged = len(units_out)

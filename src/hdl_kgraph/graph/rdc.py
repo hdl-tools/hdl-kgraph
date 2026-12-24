@@ -1,8 +1,8 @@
 """Reset-domain crossings (#225).
 
 The CDC bridge (:func:`hdl_kgraph.graph.clocks._bridge_combinational`) lets a
-reset net take a launch domain through one combinational process at most and
-pass none on: followed fully, reset networks (a PLL lock ANDed in, a scan
+reset net take a launch domain through one combinational process at most, and
+none from another reset net (#641): followed fully, reset networks (a PLL lock ANDed in, a scan
 reset mux, synchronized resets ANDed together) carried their launchers'
 domains to every flop and datapath they touch, some 1 800 extra suspects on
 the validation SoC. This module looks at those networks separately, per
@@ -136,6 +136,7 @@ def rdc_view(
     selects: Iterable[clocks.SelectBinding] = (),
     sdc: clocks.SdcPaths | None = None,
     expressions: Iterable[PortExpression] = (),
+    reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
 ) -> clocks.AliasView:
     """The aliasing the RDC analysis reads: clock *and* reset targets as roots,
     expanded like the clock view where an SDC object names one instance
@@ -152,6 +153,7 @@ def rdc_view(
         sdc=sdc,
         expressions=expressions,
         clock_edges=clocked,
+        reads=reads,
     )
 
 
@@ -777,6 +779,7 @@ def graph_rdc_keys(
         clocks.select_bindings(g),
         clocks.graph_sdc_paths(g, sdc_inactive),
         clocks.expression_bindings(g),
+        lambda: [*process_edges(EdgeKind.READS), *process_edges(EdgeKind.RESETS)],
     )
     index = rdc_index(
         view,

@@ -166,6 +166,117 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A register that is also an asynchronous reset launches data, too (#641).** Once any flop
+  used `rst_q` as its asynchronous reset, a crossing of `rst_q` behind an `assign` or
+  `always_comb` (`assign c = rst_q & e;`) was missing. A reset net now hands the domains it has
+  on into logic, but not into another reset net. Half of the rule of #213 changes with that; the
+  limit on what a reset net takes in stays, so reset trees stay out of the report. A
+  `set_false_path -from` another register behind the same logic no longer waives such a
+  crossing. More crossings can be listed. No schema or IR version change.
+
+- **A VHDL process with a classic clock edge has a clock (#646).** `if clk'event and clk = '1'
+  then`, `not clk'stable`, `wait until clk'event and clk = '1'` and `wait until clk = '1'` clock
+  a process like `rising_edge(clk)`, with the code that reads the edge of a concurrent
+  assignment. Such a register was taken for logic, and every crossing into, out of or through it
+  was missing. An event on data behind the clock edge is no clock. A process that tests an event
+  but has no clear clock is named in the build warning of #631, whose text now covers both
+  languages. More crossings can be listed. No schema or IR version change.
+
+- **A bit that only gates another clock no longer makes a crossing wide (#625).** One bit of a
+  register through two flops was `multi_bit_n_flop` when a second bit of it enabled a clock gate,
+  whichever clock that was. It is an `n_flop` when the graph shows that the gated clock is not
+  the capturing one and that neither is made of the other. A gate of the capturing clock, of one
+  divided, inverted, muxed or generated from it, or of a clock that is not known counts as before.
+  No crossing is added or gone; with asynchronous clock groups in the SDC, such a crossing is now
+  waived like any synchronized one. No schema or IR version change.
+
+- **A flop with an asynchronous control of any form has a clock (#631).** `always_ff @(posedge
+  clk or negedge en_q) if (!en_q || x) q <= 0; else q <= a_q;` got no clock, and everything it
+  captured was missing from `query cdc` and the reset-domain crossings, when the control had no
+  reset-like name and was not tested as a plain `if (!en_q)`. What names and plain tests tell
+  stays; after them the one edge that the body does not read is the clock, also when its name looks
+  like a reset's. If that names no clock, the build warns with the processes' places. More
+  crossings can be listed. No schema or IR version change.
+
+- **Three VHDL forms no longer hide their crossings (#624).** A signal or port with a name
+  the standard libraries use (`error`, `read`, `write`, `line`, `input`, `output`, `note`) is
+  read and driven like any other, where the design declares it; a use of the library's own
+  object still makes no net. `ieee.std_logic_1164.rising_edge(clk)` is a clock edge in a
+  process. The target of `with sel select m <= ...` is driven, and so are those of an
+  aggregate (`(a, b) <= ...`) and of a selected or conditional assignment inside a process.
+  More crossings can be listed. No schema or IR version change.
+
+- **A register that writes its hold out is no longer a two-stage synchronizer (#621).**
+  `if (en) q <= a_q; else q <= q;` was listed as `n_flop` with 2 stages: a single flop
+  passed as synchronized. The hold now reads as if it were not written, also at the top of
+  the process, in a `case`, through nets that only copy the register (`assign n = q;`,
+  `n = q;` in an `always_comb`) and for some bits of a bus (`s <= {s[1], a_q}`).
+  Such a flop is `no_synchronizer`. Shift registers (`s <= {s[0], a_q}`) and two real
+  flops stay `n_flop`; `stages` no longer counts a hold. On the validation SoC nothing
+  changes. No schema or IR version change.
+
+- **The run-time index of an `assign` target no longer hides its crossing (#623).** In
+  `assign w[i] = e;` the register behind `i` decides which bit changes, but it was not
+  read, so its crossing was missing with no warning; the same statement in an
+  `always_comb` listed it. It is now read as logic, also in `w[i+:1]`, in a
+  concatenation and at the output of a gate primitive, and so is an index in front of
+  a member (`sa[i].a`), on either side and on a port. Constants, parameters, genvars
+  and names from an imported package are not read there. More crossings can be listed;
+  on the validation SoC nothing changes. No schema or IR version change.
+
+- **A bit of a register used as a reset no longer hides its crossing (#622).**
+  `always_ff @(posedge cb or negedge r_q[0]) if (!r_q[0]) ...`, with `r_q` clocked by
+  `ca`, looked like a process with two clocks and was skipped (`cdc_analysis: "partial"`),
+  and `.rst_n(r_q[0])` was not linked to the port at all, with no warning. Both are now
+  read like a one-bit reset, in the CDC and in the RDC view; so are `r_q[i]` and `s.a`.
+  A reset synchronizer built as a vector (`s <= {s[0], 1'b1}`, used as `s[1]`) is
+  recognized. A bit on a port no longer counts as a process where a reset or clock-network
+  net takes a clock domain through one process at most. More crossings are listed: 10 on
+  the validation SoC, all from a register of a timing harness wired to the reset pins.
+  No schema or IR version change.
+
+- **A struct member in parentheses no longer hides its crossing (#620).** `q <=
+  (s.a);`, `(s.a & d)`, `if ((s.a))`, `assign n = (s.a);`, `v[s.a]`, `'{s.a, d}` and
+  members called like a built-in method (`pkt.last`) read nothing, because the grammar
+  parses them as method calls, so the crossing of `s` was missing with no warning. They
+  now read `s` like `s.a` does elsewhere, and `.d((s.a))` on a port is judged like
+  `.d(s.a)` instead of as logic. A real method call (`v.or()`, `state.next()`) reads its
+  object, as logic. More crossings can be listed; on the validation SoC nothing changes.
+  No schema or IR version change.
+
+- **The note that a false path waives only through a sub-module's port stays
+  while one launching register needs it (#585).** `set_false_path -to
+  [get_ports x]` that waives a crossing at the port `x` of a sub-module is
+  a `sdc_port_waiver` entry (#294). With two launching registers and a second
+  false path on one of them, the entry could be gone, though the other
+  register was still waived by the wrong port only. No crossing is listed
+  or waived differently. No schema or IR version change.
+
+- **A false path on an instance or net of one top no longer waives the
+  crossings of another (#584). Crossings can come back.** With `dst u (.d(x_q))`
+  in `top1` and `dst v (.d(y_q))` in `top2`, neither instantiated,
+  `set_false_path -through [get_nets x_q]` waived the crossing of `top2` as well,
+  without a warning. So did `-from [get_cells x_q_reg]`, `-to [get_cells u]`,
+  `-to [get_pins u/d]` and a port, and a testbench beside the chip was enough.
+  `dst` is now analysed per instance for such an object. A name both tops have
+  still stands for each top's own. Past the limit of that analysis the false
+  path waives nothing, with a warning. No schema or IR version change.
+
+- **A `get_ports` false path waives the crossings of its own port only (#583).
+  Crossings can come back.** With `dst u (.d(x_o))` and `dst v (.d(y_o))`,
+  `set_false_path -to [get_ports x_o]` waived the crossing of `y_o` as well,
+  without a warning, and so did `-from`, `-to` and `-through [get_ports x_i]` on a
+  chip in a testbench: `dst` was analysed once, which makes the two nets one.
+  #516 fixed this for cells, pins and nets. Now the instances are analysed
+  apart for ports, too, but only where a crossing may run through what the port is
+  joined with, so other designs take no longer. Past the limit of that analysis
+  the false path waives nothing and is a `sdc_undecided_false_path` entry, with a
+  warning. The same holds beside a bit of a bus (`.d(b_o[1])`) or an expression
+  (`.d(~y)`), for nets as for ports. A `get_ports` name that a module inside the
+  design has, too, still names that port, but not where the analysis
+  tells the instances of that module apart, now in more designs. No schema or IR
+  version change.
+
 - **An SDC path finds an instance that has a `/` in its own name (#529).** A
   flattening tool keeps a path as a name: `leaf \m/u1[0] (...)`. `{m/u1[0]}` named
   that instance, but nothing in it was found: `{m/u1[0]/q_reg}`,
@@ -241,6 +352,67 @@ the major version, and schema changes ship with a migration.
   `unmatched_names`, with a warning and a `query cdc` note. An `update` of
   an older database parses the files with such a name again, once. No schema or
   IR version change.
+
+- **User-defined primitives are followed (#629); hidden crossings are listed.** A
+  net driven by an instance of a `primitive` had no driver, so a crossing through a
+  mux of a cell library, or into a flop that is a primitive, was not listed, with no
+  warning. The table is now read for what it does: each instance is a gate, a
+  flop or a latch as the same code by hand would be, also where the primitive is
+  declared in another file, and in `merge`. A table with one input that copies or
+  inverts is a buffer or an inverter; every other table without a state is logic of
+  all its inputs. If the clock of a table with a state cannot be told, its output is
+  followed as logic of all its inputs, and the build warns with the name of the
+  primitive; it also warns when a primitive is not declared alike everywhere. An
+  instance without a name is an INSTANCE too, named `<primitive>@<line>`, and a
+  black box if no file declares it. See [analyses](docs/usage/analyses.md). The first
+  `update` by this version rebuilds the database (#526). No schema or IR version
+  change.
+
+- **A positional connection that stands for one of another `` `ifdef `` branch binds to
+  the same port (#579); hidden crossings are listed.** In `` cap u (cb, `ifdef X a_q,
+  `else b_q, `endif q); `` without defines, `a_q` was bound to no port, and its
+  crossing was not listed, with no warning. It now binds to its port in the compile
+  that reads its branch, at 0.6, as it does by name; also in the place of a blank,
+  for parameter overrides, for an instance or module that is in a skipped branch
+  itself, and when the branches share the comma behind the `` `endif ``. That last form
+  was a syntax error, so the skipped branch was dropped. See
+  [build inputs](docs/usage/build-inputs.md).
+- **Two clocks on one port of an instance, one per `` `ifdef `` branch, are no longer one
+  clock (#579).** `` `ifdef X .c(ca), `else .c(cb), `endif `` made `ca` and `cb` one
+  domain, which hid every crossing between them. The clock of a compile without
+  defines counts now. Resets in `rdc` likewise. The first `update` by this version
+  rebuilds the database (#526). No schema or IR version change.
+
+- **An attribute in a positional connection list is no part of the connection
+  (#577); hidden crossings are listed.** `cap u (clk_b, (* keep *) a_q, q);` bound
+  the port to `(* keep *) a_q`, which also read a net `keep`: the crossing was
+  `unknown` at 0.6, and not listed if the attribute alone stood in a skipped
+  `` `ifdef `` branch. With nothing behind the attribute (`cap u ((* keep *) ,
+  clk_b, a_q, q);`) the list was a syntax error, the connections behind it moved,
+  and the crossing was not listed. The list is now read as without the
+  attributes, with a blank where nothing is left. The first `update` by this
+  version rebuilds the database (#526). No schema or IR version change.
+
+- **An instance whose first positional connection is a bit select is an instance
+  (#569); hidden crossings are listed.** `cap u (q[2], clk);` made no instance
+  when it stood behind a declaration, an `always` or an `assign`: the grammar
+  reads it as one of a user-defined primitive. So no crossing into `cap` was
+  listed, `tree` and `query instances-of` left the instance out, and `lint` called
+  `cap` dead, with no warning. The same held for `v[i]`, `{v[1]}`, `s.b[1]`,
+  `cap #(1) u (...)`, instance arrays and lists of instances, and for an attribute
+  in front of the instance wherever it stands. An instance of a primitive that
+  the same file declares, one without a name and one with a drive strength stay
+  primitives; one of a primitive in another file is now a black box, as it is
+  with a plain net first. The first `update` by this version rebuilds the database
+  (#526). No schema or IR version change.
+
+- **`` `undefineall `` is read (#538); hidden crossings are listed.** The macros
+  stayed defined behind it, so the wrong side of a later `` `ifdef `` was read,
+  and a crossing in the other side was missing, with no warning. It now undefines
+  every macro that the sources define, in earlier files too. The macros of the
+  command line stay (`-D`, `+define+`, configuration), with their own text if
+  a source had redefined one. The first `update` by this version rebuilds the
+  database (#526). No schema or IR version change.
 
 - **An inverter in front of or inside a synchronizer no longer counts as glitch
   logic (#606).** `assign n = ~a_q;` in front of two flops was

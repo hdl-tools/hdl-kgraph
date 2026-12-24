@@ -156,7 +156,7 @@ can plug in as an [enrichment backend](docs/internals/enrichment.md).
 - **Dataflow** — signal drivers/readers (process-, assign-, and instance-level),
   clock and reset trees, CDC-suspect crossings
 
-Modports, checkers, UDPs, and generate blocks are *not* extracted yet.
+Modports, checkers, and generate blocks are *not* extracted yet.
 
 The core of the schema (a subset — the full list is in [ROADMAP.md](ROADMAP.md#edge-kinds)):
 

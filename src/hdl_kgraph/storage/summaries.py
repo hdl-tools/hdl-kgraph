@@ -1081,6 +1081,7 @@ def _rdc_keys(
         views.selects,
         views.sdc_paths(sdc_inactive),
         views.expressions,
+        lambda: _net_reads(conn),
     )
     index = rdc.rdc_index(
         view,
@@ -1237,9 +1238,9 @@ class SharedViews:
                 self.gates,
                 lambda: _process_edges(conn, EdgeKind.DRIVES),
                 self.selects,
-                _edge_pairs(conn, EdgeKind.RESETS),
                 self.sdc_paths(inactive),
                 self.expressions,
+                reads=lambda: _net_reads(conn),
             )
         return self._clock_views[key]
 
@@ -1439,8 +1440,11 @@ def _declared_safe_crossings(
                     )
                     reg_via = _register_via(query, via, selects)
                     obj_roots = frozenset(objects.roots(dst, str(query or ""), obj[1], reg_via))
-                    if query != "ports" and objects.merged(obj_roots):
-                        elements.add(obj)  # #516
+                    if state in (
+                        clocks.PORT_KEPT,
+                        clocks.PORT_WARNED,
+                    ) and objects.merged(obj_roots):
+                        elements.add(obj)  # #516, #583
                     if state == clocks.PORT_WARNED:
                         unit = clocks.sub_top_of(top, (tc_id, obj[1], dst))
                         if unit is not None:
@@ -1482,7 +1486,7 @@ def _declared_safe_crossings(
                 clocks.drop_port_nets(found, lost),
                 registers,
                 ports,
-                clocks.instance_objects(objects, cells, tc_id, inactive),
+                clocks.instance_objects(objects, cells),
                 wrong,
                 elements,
                 applied_wrong,
@@ -2033,13 +2037,15 @@ def _sql_sdc_paths(
     elements: list[clocks.ElementSelect] = []
     chains: list[tuple[str, str, tuple[str, ...]]] = []
     merging: set[tuple[str, bool]] = set()  # #516
+    ports: set[tuple[str, bool]] = set()  # #583
+    waiving: list[tuple[str, str, str | tuple[str, ...]]] = []  # #584
     names = _Names(conn)
     included = functools.cache(lambda: _includes_generated(conn, inactive))
-    for ref, src, kind, src_attrs, dst, role, query, pattern, via, selects in conn.execute(
+    for ref, src, kind, src_attrs, dst, role, query, pattern, via, selects, way in conn.execute(
         "SELECT e.rowid, e.src, sn.kind, sn.attrs, e.dst, json_extract(e.attrs, '$.role'), "
         "json_extract(e.attrs, '$.query'), "
         "json_extract(e.attrs, '$.pattern'), json_extract(e.attrs, '$.via'), "
-        "json_extract(e.attrs, '$.selects') "
+        "json_extract(e.attrs, '$.selects'), json_extract(dn.attrs, '$.direction') "
         "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
         "WHERE e.kind = ? AND dn.kind IN (?, ?) AND (sn.kind = ? OR (sn.kind = ? "
         "AND json_extract(sn.attrs, '$.set_type') IN ('false_path', 'case_analysis')))",
@@ -2054,6 +2060,7 @@ def _sql_sdc_paths(
         if src in skip or ref in inactive.edges:
             continue
         attrs = json.loads(src_attrs) if src_attrs else {}
+        known = len(objects), len(chains)
         if clocks.expands_for(NodeKind(kind), attrs, role, included):
             edge = {"query": query, "via": _json(via), "selects": _json(selects)}
             elements += clocks.via_elements(edge)  # #349, #387
@@ -2066,11 +2073,15 @@ def _sql_sdc_paths(
                 merging |= clocks.merging_net(
                     str(dst), str(query or ""), path, {"via": _json(via), "query": query}
                 )
+                if clocks.port_merges(role, attrs, str(query or ""), way):
+                    ports.add((str(dst), clocks.idle_port(role, way)))
+                waiving += [*objects[known[0] :], *chains[known[1] :]]
     # The instance objects of the false paths (#329), by name path (#343).
     for ref, src, dst, edge in _cell_edges(conn):
         if src in skip or ref in inactive.edges:  # #521
             continue
         elements += clocks.select_elements(clocks.cell_chain(dst, edge), edge)  # #349
+        known = len(objects), len(chains)
         obj = clocks.cell_object(dst, edge)
         pattern = str(edge.get("pattern") or "")
         if clocks.object_key(src, edge) in inactive.low_objects:
@@ -2079,6 +2090,7 @@ def _sql_sdc_paths(
             path = clocks.cell_object_path(pattern, obj, names.name)
             objects.append((dst, clocks.INSTANCE_QUERY, path))
             chains += clocks.cell_id_chain(pattern, path, obj)  # #394
+        waiving += [*objects[known[0] :], *chains[known[1] :]]
         if edge.get("role") != "to":
             merging |= {(port, False) for port in _output_ports(conn, dst)}
     black_box = _sql_black_box_nets(conn)
@@ -2099,8 +2111,23 @@ def _sql_sdc_paths(
             *boxes,
         ]
     )
+    set_types = dict(
+        conn.execute(
+            "SELECT id, json_extract(attrs, '$.set_type') FROM nodes WHERE kind = ?",
+            (NodeKind.TIMING_CONSTRAINT.value,),
+        )
+        if boxes
+        else ()
+    )
+    waiving += clocks.waiving_boxes(boxes, lambda n: {"set_type": set_types.get(n)})
     return clocks.sdc_paths(
-        [*objects, *named], names.name, [*elements, *parts], [*chains, *ids], merging
+        [*objects, *named],
+        names.name,
+        [*elements, *parts],
+        [*chains, *ids],
+        merging,
+        ports,
+        waiving,
     )
 
 
@@ -2236,7 +2263,7 @@ def _cdc_suspects(
         list(_process_edges(conn, EdgeKind.CLOCKED_BY)),
         list(_process_edges(conn, EdgeKind.READS)),
         list(_process_edges(conn, EdgeKind.DRIVES)),
-        list(_process_edges(conn, EdgeKind.RESETS)),
+        list(_process_edges(conn, EdgeKind.RESETS, whole=True)),
         clocks.case_analysis_ties(
             _case_analysis_refs(conn, black_box, inactive)
             + (
@@ -2265,14 +2292,8 @@ def _cdc_suspects(
         else set()
     )
     undecided: set[str] = set()
-    raw, waived = clocks.timed_launchers(
-        index,
-        raw,
-        safe,
-        resets,
-        synchronizers.launch_cones(index, facts, clocks.base_id),
-        undecided,
-    )
+    cones = synchronizers.launch_cones(index, facts, clocks.base_id)
+    raw, waived = clocks.timed_launchers(index, raw, safe, resets, cones, undecided)
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
     base = clocks.base_id
@@ -2316,7 +2337,12 @@ def _cdc_suspects(
     classes = clocks.add_sdc_same_clock(
         index, configured, declared, view, names.name, objects, misses, group_ambiguous
     )
-    elements = clocks.element_reads(_SqlDesign(conn), index, view, names.name, classes)
+    masters = clocks.generated_masters(
+        generated, view, objects, lambda: _SqlHierarchy(conn), names.name, tops
+    )
+    elements = clocks.element_reads(
+        _SqlDesign(conn), index, view, names.name, classes, masters, facts
+    )
     syncs, unsyncs = synchronizers.classify_with_reasons(
         index, raw, facts, clocks.base_id, elements
     )
@@ -2387,7 +2413,7 @@ def _cdc_suspects(
         if mixed
         else safe
     )
-    sub_waived: list[tuple[str, str]] = []
+    all_waived: list[tuple[clocks.Crossing, bool]] = []
     index.sdc_inactive = inactive
     index.generated_sources = sources
     index.sdc_top_ports = top
@@ -2423,18 +2449,16 @@ def _cdc_suspects(
         rows.append((*row, verdict))
         if not verdict[0]:
             listed.append(clocks.feed_key(sig, root, (proc,), reader_root))
-        # Waived, but not without the sub-module get_ports matches (#294).
-        if (
-            verdict[0]
-            and mixed
-            and not clocks.sdc_verdict(
-                sub_safe, sig, root, reader_root, unsynchronized, async_groups, ends
-            )[0]
-        ):
-            sub_waived.append((sig, attrs[base(sig)][0]))
+        else:
+            all_waived.append((row[0], unsynchronized))
     path_misses += clocks.idle_through_misses(index, constraints, safe.paths.idle_through())
     generated_miss = _sql_generated_misses(conn, view, names, inactive, sources)
     readings = clocks.flat_ambiguous_readings([*constraints, *_clock_flat_rows(conn)])
+    by_ports = (
+        clocks.waived_by_ports(index, all_waived, sub_safe, resets, cones, async_groups)
+        if mixed
+        else []
+    )
     index.unmatched = clocks.unmatched_names(
         static or [],
         case_decls,
@@ -2450,7 +2474,7 @@ def _cdc_suspects(
         constraint_notes,
         path_misses,
         inactive.misses,
-        clocks.port_waivers(mixed, objects, sub_waived),
+        clocks.port_waivers(mixed, objects, [(n, attrs[base(n)][0]) for n in by_ports]),
         clocks.half_false_path_notes(constraints, safe.paths.settle(half_ids)),
         generated_miss,
         clocks.port_direction_notes(constraints, safe.paths.misdirected),
@@ -2548,6 +2572,14 @@ class _SqlDesign:
             for nid, kind, held, qualified, file, language, attrs in rows.fetchall()
         ]
 
+    def instances(self, unit: str) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT e.src FROM nodes u JOIN edges e ON e.dst = u.id AND e.kind = ? "
+            "WHERE u.qualified_name = ? AND e.src NOT LIKE 'elab:%'",
+            (EdgeKind.INSTANTIATES.value, unit),
+        )
+        return [inst for (inst,) in rows.fetchall()]
+
     def overrides(self, unit: str) -> list[list[Any]]:
         rows = self._conn.execute(
             "SELECT DISTINCT i.id, json_extract(i.attrs, '$.param_overrides') "
@@ -2577,6 +2609,13 @@ class _SqlDesign:
         )
         for row in rows.fetchall():
             yield port_read_from(*row)
+
+    def connections(self) -> Iterator[tuple[str, str, Any]]:
+        yield from self._conn.execute(
+            "SELECT src, dst, json_extract(attrs, '$.expr_text') FROM edges "
+            "WHERE kind = ? AND src NOT LIKE 'elab:%'",
+            (EdgeKind.CONNECTS.value,),
+        ).fetchall()
 
     def odd_connections(self) -> Iterator[tuple[str, str]]:
         rows = self._conn.execute(
@@ -2687,8 +2726,11 @@ class _SqlSyncFacts(synchronizers.MappingFacts):
 # --------------------------------------------------------------------------- #
 # bounded node-attribute fetches
 # --------------------------------------------------------------------------- #
-def _process_edges(conn: sqlite3.Connection, kind: EdgeKind) -> Iterator[tuple[str, str, float]]:
-    """``(src, dst, confidence)`` for edges of *kind* whose src is a PROCESS node.
+def _process_edges(
+    conn: sqlite3.Connection, kind: EdgeKind, whole: bool = False
+) -> Iterator[tuple[str, str, float]]:
+    """``(src, dst, confidence)`` for edges of *kind* whose src is a PROCESS node;
+    *whole*: not those to a part of a net only (``part``, #622).
 
     Pushes the ``kind='process'`` filter into SQL (a join), so the oracle's
     ``if g.nodes[proc]["kind"] is not PROCESS: continue`` never needs every
@@ -2696,9 +2738,15 @@ def _process_edges(conn: sqlite3.Connection, kind: EdgeKind) -> Iterator[tuple[s
     """
     yield from conn.execute(
         "SELECT e.src, e.dst, e.confidence FROM edges e JOIN nodes n ON n.id = e.src "
-        "WHERE e.kind = ? AND n.kind = ?",
+        "WHERE e.kind = ? AND n.kind = ?"
+        + (" AND json_extract(e.attrs, '$.part') IS NULL" if whole else ""),
         (kind.value, NodeKind.PROCESS.value),
     )
+
+
+def _net_reads(conn: sqlite3.Connection) -> list[tuple[str, str, float]]:
+    """The *reads* of :func:`hdl_kgraph.graph.clocks.alias_view` (#583)."""
+    return [*_process_edges(conn, EdgeKind.READS), *_process_edges(conn, EdgeKind.RESETS)]
 
 
 def _kinds_of(conn: sqlite3.Connection, ids: set[str]) -> dict[str, str]:

@@ -94,10 +94,13 @@ RESET_NAME_RE = re.compile(
 #: A one-bit literal on the other side of a reset comparison: `1'b0`, `'0`, `0`.
 _BIT_LITERAL = r"(?:1?'[bBhHdD]?[01]|[01])"
 _IDENT = r"[A-Za-z_][A-Za-z0-9_$]*"
+#: A net or a part of one, without blanks: ``x``, ``x[0]``, ``x[i[1]]``, ``x.a``.
+_TERM = rf"{_IDENT}(?:\.{_IDENT}|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*"
+_TERM_RE = re.compile(_TERM)
 _RESET_TEST_RES = (
-    re.compile(rf"[!~]?(?P<name>{_IDENT})"),
-    re.compile(rf"(?P<name>{_IDENT})(?:===?|!==?){_BIT_LITERAL}"),
-    re.compile(rf"{_BIT_LITERAL}(?:===?|!==?)(?P<name>{_IDENT})"),
+    re.compile(rf"[!~]?(?P<name>{_TERM})"),
+    re.compile(rf"(?P<name>{_TERM})(?:===?|!==?){_BIT_LITERAL}"),
+    re.compile(rf"{_BIT_LITERAL}(?:===?|!==?)(?P<name>{_TERM})"),
 )
 
 
@@ -114,15 +117,22 @@ def _strip_parens(text: str) -> str:
     return text
 
 
+def net_term(text: str) -> str | None:
+    """The net or part of a net (``x``, ``x[0]``, ``x.a``) that the expression
+    *text* is, without blanks and enclosing parentheses; else ``None``."""
+    text = _strip_parens("".join(text.split()))
+    return text if _TERM_RE.fullmatch(text) else None
+
+
 def reset_test_term(condition: str) -> str | None:
     """The single net an ``if`` condition tests in the async-reset template (#212).
 
     ``x``, ``!x``, ``~x``, ``x == 1'b0``, ``x == 0``, ``1'b1 === x`` and their
-    parenthesised forms yield ``x``; anything else (``a & b``, ``x[0]``,
-    ``cnt == 3``) yields ``None``. In a multi-edge ``always`` the edge term the
-    outermost ``if`` tests this way is the asynchronous reset (or set) and the
-    term it never tests is the clock — the synthesis template, independent of
-    naming.
+    parenthesised forms yield ``x``, and ``!x[0]`` the part ``x[0]`` (#622,
+    :func:`net_term`); anything else (``a & b``, ``cnt == 3``) yields ``None``.
+    In a multi-edge ``always`` the edge term the outermost ``if`` tests this way
+    is the asynchronous reset (or set) and the term it never tests is the clock
+    — the synthesis template, independent of naming.
     """
     text = _strip_parens("".join(condition.split()))
     if text[:1] in "!~" and len(text) > 1:
@@ -256,17 +266,20 @@ class UnresolvedRef:
     ``DRIVES``/       PROCESS (or other site) /      ``role``: ``lhs``/``rhs``/
     ``READS``         signal name                    ``sensitivity``
     ``CLOCKED_BY``/   PROCESS, ASSERTION, COVER-     ``evidence``, ``edge``,
-    ``RESETS``        GROUP, ... / clock or reset    ``is_async`` (RESETS)
+    ``RESETS``        GROUP, ... / clock or reset    ``is_async``, ``part`` (RESETS;
+                                                     a part of the net only)
     ``ASSERTS_ON``/   ASSERTION/PROPERTY/SEQUENCE/   --
     ``COVERS``        COVERPOINT / name in scope
     ================= ============================== ====================================
 
     Positional ``CONNECTS``/``PARAMETERIZES`` resolve against the target's
     PORT/PARAMETER children via their declaration-order ``attrs["index"]``,
-    those of skipped `` `ifdef `` branches (``conditional`` children, refs below
-    1.0) apart from the others (#487). A blank positional connection has an empty
-    ``expr_text``, as ``.port()`` has (#508). ``expr_facts`` is what an assign of
-    the expression to the port would record (#520): ``op``, ``data``, ``index``,
+    those of skipped `` `ifdef `` branches apart from the others (#487). Such a ref
+    has its ``branches`` and, once per branch, the list as the ``compile`` that reads
+    it has it (#579, :mod:`hdl_kgraph.parser.positional`). A blank positional
+    connection has an empty ``expr_text``, as ``.port()`` has (#508).
+    ``expr_facts`` is what an assign of the expression to the port would record
+    (#520): ``op``, ``data``, ``index``,
     ``elements``, ``select_drops``. For a VHDL select the linker adds it to the
     edge (#574). ``genvars`` lists the generate loop variables the text names.
     The M5 dataflow kinds (the last three rows) are **scoped**: ``target_name``

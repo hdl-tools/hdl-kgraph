@@ -3897,6 +3897,32 @@ Per task, median of 4 repetitions:
   clocks only. Build time is the same within the noise; the nets of the SDC
   objects are read once, and only if some object has an instance path.
 
+  **The note on a sub-module's port asks every launching register (#585).** Base:
+  #584, same four runs. All four clock payloads are byte-identical; the sky130 SDC
+  gives two such notes (`rst_n_i`, `scan_mode_i`), as before. The time is the same
+  within the noise: only waived crossings are judged again, and only if a
+  `get_ports` false path also matches a port of a sub-module.
+
+  **A false path keeps to the top it names (#584).** Base: #583, same four runs. All
+  four clock payloads are byte-identical, although the SoC has several tops (the
+  board, the timing harness and the testbenches): its SDC names ports and clocks
+  only, and the modules its ports split are the same. The clock summary takes the
+  same time within the noise (CPU, 4.8 s and 5.5 s without and with the SDC).
+
+  **A false path keeps to the port it names (#583).** Base 6a6662a (with #520,
+  #540 and #512), four runs without `pnr/`: no crossing is added, gone, waived or
+  listed again; suspects / unsynchronized / waived stay 1 246 / 351 / 0 · 792 /
+  225 / 0 without the sky130 SDC and 502 / 327 / 744 · 308 / 209 / 484 with it, and
+  `rdc_count` is 15 (34 suppressed). The `get_ports` false paths of the SDC and of the
+  FPGA board's XDC split three modules more (`IBUF`, `OBUF`, `IOBUF`), with the
+  sky130 SDC `dft_rst_mux` as well: 49 → 52 / 53 and 40 → 43 / 44 modules.
+  With each pad's `OBUF` on its own, two crossings into the pad registers of the
+  board (`pwm_o`, `spi_sclk_o`) name the logic before those registers
+  (`logic_before_sync`, `via` the assign) instead of `logic_in_chain`. The
+  clock summary takes 0.5 to 0.9 s more CPU time (4.4 → 5.2 s and 5.0 → 5.7 s
+  without defines); the machine was busy, so read this as about 15 %. Without any
+  constraint file the work is the same (29.6 million calls before and after).
+
   **A false path keeps to the instance it names (#516).** Base and fix give the
   same four clock payloads, byte for byte: the SoC's SDC names ports and clocks
   only, which split nothing. Build time is the same within the noise (CPU,
@@ -3968,6 +3994,63 @@ Per task, median of 4 repetitions:
   measured as for #497: every row of every table is byte-identical to the
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
+
+  **Reset registers read as data (#641).** Every row, count, domain and RDC entry is the same
+  in the four runs. So the rows that #213 saves here all come from the limit on what a reset
+  net takes in, which stays.
+
+  **Classic VHDL clock edges (#646).** The SoC has no VHDL: every row, count, domain and RDC
+  entry is the same.
+
+  **A gate of another clock (#625).** Four rows change in each run, one place under four tops:
+  `.d_i(~pmu_cpu_clk_en)`, `multi_bit_n_flop` since #606, is an `n_flop`. The other bit of its
+  register enables a gate of the launching `core_clk`. No row is added or gone. The count of
+  unsynchronized rows falls by 12, or 4 with `-D SYNTHESIS`: two more rows per top are the
+  simulation branch of the same synchronizer. With the SDC these are waived by the clock groups.
+  The clock-domains summary takes 4.3 s instead of 3.9 s of CPU time (median of 5).
+
+  **The clock among several edges (#631).** All SoC flops with an asynchronous reset name or
+  test it plainly: the reports are byte for byte the same, and no process has an unclear clock.
+
+  **VHDL library words, edge functions and targets (#624).** The SoC has no VHDL: every
+  row, count, domain and RDC entry is the same.
+
+  **A hold is no stage (#621).** Base #623, the four runs of #520: every row, stage
+  count, domain and RDC entry is the same.
+
+  **The index of an `assign` target is read (#623).** Base #622, the four runs of #520:
+  every row, count, domain and RDC entry is the same.
+
+  **A bit of a register as a reset (#622).** Base 1d951cf (with #606), the four runs of
+  #520: 10 rows are new in each run, no row is gone and no other one changes. All 10 are
+  launched by the input shift register of `ecp5_timing_harness`, whose bits are wired to the
+  reset pins of the SoC (`.rst_n_i(in_sr[0])`). The domains and RDC entries are the same.
+
+  **Members in parentheses are read (#620).** Base 1d951cf (with #606), the four runs of
+  #520: every row, count, domain and RDC entry is the same, and so is every READS edge: no
+  process there reads a net only in such a form.
+
+  **User-defined primitives (#629).** Base 1d951cf (with #579), the four runs of
+  #520: no source of the SoC declares a primitive, and every edge, crossing and
+  summary is the same (nodes: see #579).
+
+  **Positional connections that replace each other (#579).** Base 1d951cf, the four
+  runs of #520: the SoC connects its instances by name and has no clock port with two
+  nets of an `` `ifdef ``. Every edge, crossing and summary is the same. One node of
+  the runs without defines has the new attr `branches`: `boot_rom.MEM_INIT_FILE`, a
+  parameter in an `` `ifdef ``.
+
+  **Attributes in positional connection lists (#577).** Base 30282f3 (with #569),
+  the four runs of #520: the SoC has no such list, and every node, edge, crossing
+  and summary is the same.
+
+  **A bit select as the first positional connection (#569).** Base af9b93a (with
+  #538), the four runs of #520: no instance of the SoC is written so, and every
+  node, edge, crossing and summary is the same.
+
+  **`undefineall (#538).** Base 1d951cf (with #606), the four runs of #520: no
+  source of the SoC has the directive, and every node, edge, crossing and
+  summary is the same.
 
   **An inverter is no glitch logic (#606).** Base e79d38a (with #520 and #574),
   the four runs of #520: no row is added or gone, and every count, the domains

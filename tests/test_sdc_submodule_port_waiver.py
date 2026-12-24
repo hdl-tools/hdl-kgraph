@@ -159,13 +159,14 @@ def test_a_sub_module_port_bound_to_the_top_level_port_says_nothing(
 ) -> None:
     """``tb`` binds its port ``x`` to ``dut.x``, and ``dut`` binds that to
     ``sub.x``: those matches carry the top-level port, as a testbench
-    wrapper's do into the design top, so nothing is said."""
+    wrapper's do into the design top, so nothing is said. ``board``'s ``dut`` is
+    analysed on its own (#584): its row names the net bound there."""
     _w, plain = _build(tmp_path / "none", fixtures_dir, "none.sdc", "wrapped.sv")
     assert _listed(plain) == ["x"]
     warnings, payload = _build(tmp_path / "sub", fixtures_dir, "sub.sdc", "wrapped.sv")
     assert warnings == []
     assert "unmatched_names" not in payload
-    assert _suppressed(payload) == ["x"]
+    assert _suppressed(payload) == ["a_q"]
 
 
 def test_mixed_port_objects_follows_bindings_from_the_top() -> None:
