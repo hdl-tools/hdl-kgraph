@@ -46,8 +46,11 @@ MAX_CONDITIONS = 6
 #: Cap on the compiles and on the instances ``ifdef_compiles_left_out`` names.
 MAX_NAMED = 5
 
-#: ``(instance, formal port, actual net)``: one connection.
+#: ``(instance, formal port, actual net)``: one connection. Where branches connect
+#: different parts of one net (``ck[0]``, ``ck[1]``) to a clock port, each is one of its
+#: own, too, the net followed by :data:`TEXT_SEP` and the expression (#661).
 Connection = tuple[str, str, str]
+TEXT_SEP = "\x16"
 
 
 @dataclass(frozen=True)
@@ -63,8 +66,11 @@ class Compile:
     #: them says nothing of the crossings on that net (``AliasView.choices``).
     joined: frozenset[Connection] = frozenset()
 
-    def has(self, inst: str, formal: str, actual: str) -> bool:
-        return (inst, formal, actual) not in self.without
+    def has(self, inst: str, formal: str, actual: str, text: str | None = None) -> bool:
+        """Whether it has the connection, in the expression *text* if one is given."""
+        if (inst, formal, actual) in self.without:
+            return False
+        return text is None or (inst, formal, actual + TEXT_SEP + text) not in self.without
 
     def bindings(self, rows: Sequence[Any]) -> list[Any]:
         """Those of *rows*, tuples that start with a :data:`Connection`, that it has."""
@@ -100,26 +106,46 @@ NO_COMPILES = Compiles()
 
 
 def branch_compiles(
-    rows: Iterable[tuple[str, str, str, Iterable[Iterable[Sequence[Any]]] | None]],
+    rows: Iterable[Sequence[Any]],
     on_clock: Callable[[set[str]], set[str]],
     flows: Callable[[], Flows] = lambda: Flows(),
 ) -> Compiles:
     """The compiles of a design, from the connections *rows* ``(instance, formal,
-    actual, branches)`` (any of the *branches* makes it; none: always there) of the
+    actual, branches, expression)`` (any of the *branches* makes it; none: always there) of the
     instances some of whose connections are in an `` `ifdef `` branch. *on_clock*
     tells which of some formals are on the way of a clock or a reset, *flows* how the
     design is connected (only called past the limits)."""
     tests: dict[Connection, set[Branches]] = defaultdict(set)
-    for inst, formal, actual, stored in rows:
-        tests[inst, formal, actual].update(read_branches(b) for b in stored or ((),))
+    texts: dict[Connection, dict[str, set[Branches]]] = defaultdict(lambda: defaultdict(set))
+    for inst, formal, actual, stored, *text in rows:
+        found_in = {read_branches(b) for b in stored or ((),)}
+        tests[inst, formal, actual] |= found_in
+        texts[inst, formal, actual][str(text[0] or "").strip() if text else ""] |= found_in
+    # Connected in each of its branches, but not to the same bit in all of them (#661).
+    parts = {c: held for c, held in texts.items() if len(set(map(frozenset, held.values()))) > 1}
     nets: dict[tuple[str, str], set[str]] = defaultdict(set)
     for inst, formal, actual in tests:
         nets[inst, formal].add(actual)
     several = {port for port, actuals in nets.items() if len(actuals) > 1}
+    of_parts = {(inst, formal) for inst, formal, _actual in parts} - several
+    several |= of_parts
     if not several:
         return NO_COMPILES
     clocked = on_clock({formal for _inst, formal in several})
     taken_ports = {port for port in several if port[1] in clocked}
+    several -= of_parts - taken_ports
+    parts = {c: held for c, held in parts.items() if (c[0], c[1]) in taken_ports}
+    for whole, held in parts.items():
+        del tests[whole]
+        for expr, branches_of in held.items():
+            tests[whole[0], whole[1], whole[2] + TEXT_SEP + expr] = branches_of
+
+    def with_nets(connections: Iterable[Connection]) -> frozenset[Connection]:
+        """*connections* and the nets all parts of which are among them."""
+        given = frozenset(connections)
+        keys = {c: {(c[0], c[1], c[2] + TEXT_SEP + expr) for expr in parts[c]} for c in parts}
+        return given | {c for c, each in keys.items() if each <= given}
+
     taken_ports |= _signal_ports(tests, taken_ports, several - taken_ports)
     choices = {c for c in tests if (c[0], c[1]) in taken_ports}
     loose = {
@@ -182,7 +208,8 @@ def branch_compiles(
         }
         way = min(alike, key=label) if at else {}
         gone = gone - loose | {c for c in loose if not has(c, way)}
-        compiles.append((label(way), Compile(label(way)[1], frozenset(choices - taken | gone))))
+        without = with_nets(choices - taken | gone)
+        compiles.append((label(way), Compile(label(way)[1], without)))
     (_name, default), *others = compiles
     ordered = [compile_ for _name, compile_ in sorted(others, key=lambda c: c[0])]
     analysed = ordered[:MAX_COMPILES]
@@ -196,7 +223,7 @@ def branch_compiles(
         default,
         tuple(analysed),
         tuple([c.label for c in ordered[MAX_COMPILES:]] + left),
-        frozenset(choices),
+        with_nets(choices),
         frozenset(loose),
     )
 
@@ -421,9 +448,11 @@ class Sources:
     """What each net of an analysis is the net of: the nets at its start, which are
     the same in every compile. A formal port is not enough: ``cap.c`` is on another
     clock in each, and is one net with every ``.c(...)`` of a module that is not
-    analysed per instance."""
+    analysed per instance. *bits_fed* are the bits of clock vectors (#661) that are
+    fed in this analysis."""
 
-    def __init__(self, uf: Any, flow: NetFlow) -> None:
+    def __init__(self, uf: Any, flow: NetFlow, bits_fed: Container[str] = ()) -> None:
+        self._bits_fed = bits_fed
         self._find: Callable[[str], str] = uf.find
         self._flow = flow
         self._nodes: Iterable[str] = uf._parent
@@ -453,12 +482,15 @@ class Sources:
         return frozenset(n for n in nets if tops & self._flow.tops_of(n)) or nets
 
     def _start(self, root: str) -> frozenset[str]:
-        from hdl_kgraph.graph.clocks import base_id
+        from hdl_kgraph.graph.clocks import CTX_SEP, base_id
+
+        def is_fed(net: str) -> bool:
+            return base_id(net) in self._flow.fed or net.rsplit(CTX_SEP, 1)[-1] in self._bits_fed
 
         kept = [
             n for n in {root, *self._members.get(root, ())} if base_id(n) not in self._flow.moving
         ]
-        return frozenset([n for n in kept if base_id(n) not in self._flow.fed] or kept)
+        return frozenset([n for n in kept if not is_fed(n)] or kept)
 
     def named(self, sources: frozenset[str]) -> str | None:
         """The net of this analysis that has the *sources* of a net of another."""

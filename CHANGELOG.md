@@ -232,6 +232,24 @@ the major version, and schema changes ship with a migration.
   inputs](docs/usage/build-inputs.md). More crossings can be listed. The first `update` by
   this version rebuilds the database (#526). No schema or IR version change.
 
+- **The bits of a clock vector are clocks of their own (#661); hidden crossings are
+  listed.** `ck[0]` and `ck[1]` on clock pins were one domain, so a crossing between them
+  was missing, with no warning. Each bit is now followed to its source, through ports, part
+  selects, concatenations, instance arrays and generate loops, in SystemVerilog and VHDL.
+  Bits of one source stay one clock, as does a gated clock per bit (`gck[i] = clk & en[i]`).
+  An SDC object or `[cdc] same_clock` member on one bit means that bit. Where the bit is not
+  known (`posedge ck[sel]`), the net stays one clock, and a build warning and
+  `undecided_clock_bits` say so. `` `ifdef `` branches that connect different bits of one net
+  to a clock port are analysed one by one, too (#639). See
+  [analyses](docs/usage/analyses.md#clock-vector-bits). The first `update` by this version
+  rebuilds the database (#526). No schema or IR version change.
+
+- **An SDC object on one iteration of a generate loop, or one element of an instance array,
+  no longer ends the build with a `KeyError`.** It happened where the module that holds the
+  loop or array is analysed per instance, too, as it is used on two clock pairs, and the
+  crossing lies inside it: `set_false_path -from [get_cells {a/g[0].u/q_reg}]`, also with
+  `-to`, `-through` and `set_case_analysis`.
+
 - **A macro name in a string literal is no use of the macro (#485); code behind the
   string is no longer lost.** `` $display("see `URL"); q <= a_q; `` was expanded inside
   the string. With `` `define URL "http://..." `` the quote ended the string and the

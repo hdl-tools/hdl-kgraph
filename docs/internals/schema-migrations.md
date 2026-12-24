@@ -1411,6 +1411,20 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### The bits of a clock vector need no bump (#661)
+
+New attrs, each absent where there is nothing to say. On a PROCESS or assertion node
+whose clock is a part of a net or a net of a generate loop: `parts` (`{"c": {net:
+[select, ...]}}`, `""` for the whole net). On an `assign` process that copies or gates
+parts of nets, and on every VHDL concurrent assignment that copies or gates nets:
+`part_copies` (`[[lhs, rhs], ...]`, VHDL written as `ck[0]`, `a&~b`). On both, where the
+variable or a net of a generate loop is in it: `loops` (`vars`, `ranges`, `exprs`,
+`conds`, `others`, `nets`). `loop_vars` (#371) is now on every INSTANCE in a loop, not
+only where a condition is; `loop_conds` stays as it was. The clock summary has
+`undecided_clock_bits`, absent where every clock pin is known. An old database has none
+of them and keeps its results until `update`, which rebuilds a database another
+version of the tool wrote (#526). No table, column, metadata key or IR encoding changes.
+
 ### The branches of a connection need no bump (#639)
 
 The derived READS and DRIVES edges of a connection in an `` `ifdef `` branch have a
