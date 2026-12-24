@@ -1081,6 +1081,19 @@ finds another one parses the units that refer to a net without that edge too. An
 edge to a node that is not stored needs no guard: that update failed, so
 `update_pending` makes the next one rebuild.
 
+### The record of included files needs no bump (#543)
+
+`file_irs.macro_deps` of a unit with an `` `include `` gains two keys:
+
+- `includes`: file (the unit or one of its headers) -> name as written ->
+  relpath it resolved to, or `null`;
+- `headers`: relpath -> SHA-256 of the content that was read (`""`: unreadable).
+
+A unit without an include has neither, so its row is as before. An `update`,
+with or without a file change, parses the units again that have an include and
+no `includes` key. No table, column, meta key or IR encoding changes;
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
 ### Blank positional connections need no bump, but one rebuild (#508)
 
 #508 makes pass 1 record a blank in a positional connection list as a `CONNECTS`

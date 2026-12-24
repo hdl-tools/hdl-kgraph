@@ -122,6 +122,20 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` follows an included header that is no source file (#543); it no
+  longer hides a crossing.** A header with another suffix (`` `include
+  "body.inc" ``), one in a `+incdir+` directory that no filelist names, and one
+  that an `exclude` pattern matches had no recorded hash: after an edit
+  `update` said "up to date", and `query cdc` gave the old result, for example
+  a synchronizer that is gone. Every file now records what its includes
+  resolved to and the hash of what was read, and `update` and `detect-changes`
+  check both. That also covers a missing header that is created, one that is
+  removed, and one that now comes first in the search. `detect-changes` lists
+  the header, `watch` reacts to it. An older database has the files with an
+  include parsed again once (`included files not recorded`). Also fixed: with a
+  macro named `fallback` in an `` `ifdef `` every `update` failed with
+  `KeyError: 'fallback'`. No schema or IR version change.
+
 - **`update` no longer fails with `KeyError: 'kind'` when an undeclared net's
   port goes (#495).** With `leaf u(.a(n));` and no `n` in the parent, an edit
   that took `leaf`'s port `a` away, or `leaf` itself, or its file, ended with a

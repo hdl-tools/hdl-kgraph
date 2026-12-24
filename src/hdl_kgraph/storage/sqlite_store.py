@@ -888,7 +888,8 @@ class SqliteStore:
             # #484: the headers a unit depends on though the graph has no
             # INCLUDES edge to them (a text that was tried and rejected).
             for path, deps in conn.execute(
-                "SELECT path, macro_deps FROM file_irs WHERE macro_deps LIKE '%\"fallback\"%'"
+                "SELECT path, macro_deps FROM file_irs "
+                "WHERE json_extract(macro_deps, '$.fallback') IS NOT NULL"
             ):
                 other = json.loads(deps)["fallback"]
                 for header in other["included"]:
@@ -996,6 +997,45 @@ class SqliteStore:
                     "WHERE instr(warnings, ?) AND json_extract(macro_deps, '$.fallback') IS NULL "
                     "ORDER BY path",
                     (note,),
+                )
+            ]
+
+    def load_include_records(
+        self,
+    ) -> dict[str, tuple[dict[str, dict[str, str | None]], dict[str, str]]]:
+        """``path -> (includes, headers)`` as :meth:`PreprocessedFile.macro_deps_json`
+        stored them, for each unit that has an include (#543)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return {
+                path: (json.loads(includes), json.loads(headers))
+                for path, includes, headers in conn.execute(
+                    "SELECT path, json_extract(macro_deps, '$.includes'), "
+                    "json_extract(macro_deps, '$.headers') FROM file_irs "
+                    "WHERE json_extract(macro_deps, '$.includes') IS NOT NULL ORDER BY path"
+                )
+            }
+
+    def load_units_without_include_records(self) -> list[str]:
+        """The units that have an include, but were stored before what it reads
+        was recorded (#543)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                path
+                for (path,) in conn.execute(
+                    "SELECT path FROM file_irs "
+                    "WHERE json_extract(macro_deps, '$.includes') IS NULL "
+                    "AND (included != '[]' OR EXISTS (SELECT 1 FROM edges "
+                    "JOIN files ON files.path = file_irs.path "
+                    "WHERE src = ? || file_irs.path AND kind = ? AND language IN (?, ?))) "
+                    "ORDER BY path",
+                    (
+                        file_node_id(""),
+                        EdgeKind.INCLUDES.value,
+                        Language.VERILOG.value,
+                        Language.SYSTEMVERILOG.value,
+                    ),
                 )
             ]
 

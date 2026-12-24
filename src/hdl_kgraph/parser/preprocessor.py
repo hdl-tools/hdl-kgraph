@@ -45,6 +45,7 @@ invocations must close their argument list on the invocation line.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -320,11 +321,15 @@ class PreprocessedFile:
     #: use or not, when the both-branches text does not parse: the choice
     #: depends on them. None when no other text was tried.
     fallback_includes: list[IncludeEvent] | None = None
+    #: #543: the content hash of each header this unit read (:func:`header_hash`).
+    header_hashes: dict[str, str] = field(default_factory=dict)
 
     def macro_deps_json(self) -> str:
         """:attr:`macro_tests` / :attr:`macro_expands` as stored (#446), with
         the headers of :attr:`fallback_includes` and the includes among them
-        that resolve to no file (#484)."""
+        that resolve to no file (#484). For a unit with includes also
+        ``includes``: file -> name as written -> what it resolved to, and
+        ``headers``: the hashes of what was read (#543)."""
         deps: dict[str, object] = {"expanded": self.macro_expands, "tested": self.macro_tests}
         if self.fallback_includes is not None:
             events = self.fallback_includes
@@ -332,7 +337,19 @@ class PreprocessedFile:
                 "included": sorted({e.resolved for e in events if e.resolved is not None}),
                 "unresolved": sorted({e.path_text for e in events if e.resolved is None}),
             }
+        includes: dict[str, dict[str, str | None]] = {}
+        for event in [*self.includes, *(self.fallback_includes or [])]:
+            includes.setdefault(event.file, {})[event.path_text] = event.resolved
+        if includes:
+            deps["includes"] = includes
+            deps["headers"] = self.header_hashes
         return json.dumps(deps, sort_keys=True)
+
+
+def header_hash(data: bytes | None) -> str:
+    """The hash of a header's content as ``update`` compares it (#543); ``""`` if
+    it cannot be read."""
+    return "" if data is None else hashlib.sha256(data).hexdigest()
 
 
 class MacroTable:
@@ -1139,10 +1156,15 @@ class Preprocessor:
             return
         self._pp.included_relpaths.add(header_rel)
         try:
-            text = resolved.read_text(errors="replace")
+            data = resolved.read_bytes()
         except OSError as exc:
+            self._pp.header_hashes[header_rel] = header_hash(None)
             self._pp.warnings.append(f"{relpath}:{line}: cannot read {path_text}: {exc}")
             return
+        # Of the content in use, so an edit from here on is a change. Read more
+        # than once, the first counts: a later one that differs is one too.
+        self._pp.header_hashes.setdefault(header_rel, header_hash(data))
+        text = io.TextIOWrapper(io.BytesIO(data), errors="replace").read()  # as `read_text`
         self._process(resolved, header_rel, text, include_stack=(*include_stack, resolved))
 
     def include_targets(self, path: Path, text: str | None = None) -> list[str]:
@@ -1176,6 +1198,14 @@ class Preprocessor:
                 if relpath not in found:
                     found.append(relpath)
         return found
+
+    def find_include(self, path_text: str, includer: str) -> str | None:
+        """The relpath of what `` `include "path_text" `` in the file *includer*
+        (a relpath) reads now, or None (#543)."""
+        resolved = self._resolve_include(path_text, (self.base / includer).resolve().parent)
+        if resolved is None or not self._within_allowed(resolved):
+            return None
+        return self._relpath(resolved)
 
     def _resolve_include(self, path_text: str, includer_dir: Path) -> Path | None:
         key = (includer_dir, path_text)

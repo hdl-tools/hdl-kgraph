@@ -68,6 +68,17 @@ a unit of its own (another file's `` `include `` of it came or went), the file
 is re-parsed too (`includes body.svh`), and so is every file that splices a
 header whose own `` `include `` now resolves.
 
+A header need not be a source file of the build: its suffix may be another
+(`body.inc`), or it is in a `+incdir+` directory and no filelist names it, or an
+`exclude` pattern matches it. `update` follows it all the same (#543). Each file
+records what every `` `include `` in it and in its headers resolved to, and the
+content hash of each header it read. `update` looks each include up again and
+compares the hashes, so it also sees a header that was missing and now exists,
+one that is gone, and one that now stands before another in the search order
+(`` include 'body.svh' now reads first/body.svh ``). In a database written
+before that, the files with an `` `include `` are re-parsed once, reported as
+`included files not recorded`.
+
 `update` writes the new file hashes in the same transaction as the graph, and
 marks the database (meta `update_pending`) until the summaries refreshed
 after it are written too: if a step after the write fails, the next `update`
@@ -167,7 +178,8 @@ survives failing updates (a file deleted mid-update is reported, watching
 continues). It prints the `warning:` lines `update` prints (#264: config
 warnings, names that match no net), each once: an update whose warning is
 unchanged does not repeat it, and a warning that goes away and comes back
-is printed again.
+is printed again. A change to an included file counts whatever its suffix, if
+the file is below the watched directory; the next save sees one elsewhere.
 
 ### What an update re-evaluates for SDC/XDC
 
@@ -331,6 +343,10 @@ Exit codes follow the `git diff --exit-code` convention so scripts can tell
 the cases apart: **0** nothing changed, **1** changes detected, **2** error
 (missing database, bad config, VCS unavailable, ...). `--json` emits the change
 set as structured data.
+
+Without a VCS option the list has every included file, too, whatever its suffix
+and also if no filelist names it (#543). The VCS options list files with an HDL,
+script or filelist suffix only.
 
 ## `impact`
 
