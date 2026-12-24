@@ -1332,6 +1332,10 @@ _FIXTURE_SETS = [
     ["clock_vector_bits/ports.sv"],
     ["clock_vector_bits/branches.sv"],
     ["clock_vector_bits/bits.vhd"],
+    # #632: the bits of a net that a reader takes, in the CDC and the RDC view.
+    ["vector_bits/apart.sv"],
+    ["vector_bits/whole.sv"],
+    ["vector_bits/unrecorded.sv"],
 ]
 
 
