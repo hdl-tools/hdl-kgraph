@@ -3672,6 +3672,29 @@ Per task, median of 4 repetitions:
   continue one behind a skipped port of its own takes as long to parse as
   before (0.46 s against 0.42 s).
 
+  **A macro that only a skipped `` `ifdef `` branch defines is open for a test
+  (#493).** Same build and benchmark, base d5157be (with #487 and #454), run
+  again here. One file of the SoC has the pattern, `rtl/soc/sram_controller.sv`:
+  `` `ifdef SRAM_SKY130 `` / `` `elsif FPGA `` define `SRAM_CTRL_2P`, which
+  seven later conditionals test. Without defines, the base read only their
+  two-port side, at full confidence, and dropped the one-port controller such a
+  compile has. Now that is read at full confidence, node for node what a build
+  with an unrelated `-D` reads, and the two-port side is kept at 0.6. Every
+  changed node, edge and reference is of that file: 12 046 / 31 427 to 12 100 /
+  31 574 nodes / edges without the SDC, 12 095 / 31 900 to 12 149 / 32 047 with
+  it. Eight crossings are new, `bus_mem_wdata` and `bus_mem_wstrb` from
+  `cdc_gray_fifo` into `sram_controller.always@273` under each of four tops,
+  all synchronized (`async_fifo`): 1 191 to 1 199 suspects in 253 to 255 groups
+  without the SDC, still 312 unsynchronized in 115; with it they are declared
+  safe (728 to 736 suppressed), so 463 / 288 in 133 / 111 stay. `rdc_count` 15.
+  The two `-D SYNTHESIS` runs are identical to the base's but for `meta`, and
+  so is the clock-domains row in all four: 19 607 · 18 741 graph tokens without
+  the SDC, 30 710 · 29 607 with it (grep 22 160). `ext_irq`, `timer_irq` and
+  `soft_rst_q` are listed in all four runs; `sw_rst_n` and `dft_scan_mode` are
+  listed without the SDC and suppressed with it, as on the base. Preprocessing
+  the SoC's 171 Verilog files in both-branches mode takes as long as before
+  (120 ms against 118 ms CPU time, best of three times 25).
+
   **A non-ANSI `output reg` / `output logic` port gets its direction
   (#447).** Same build and benchmark, "main" ce9552a, run again here. The
   SoC declares its ports ANSI-style (its only `output reg` lines sit in

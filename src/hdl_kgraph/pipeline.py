@@ -332,6 +332,13 @@ VHDL_NAMES_META = "vhdl_extended_names"
 #: skipped branches apart (#487). Absent from databases built before.
 POSITIONAL_META = "positional_bindings"
 
+#: ``meta`` key: how the stored parse results read macros. Absent from
+#: databases built before a macro that only a skipped branch defines was open
+#: for a test, and its stored event said so (#493): ``update`` rebuilds such a
+#: database once, if it was built without defines and sets any macro.
+MACRO_READING_META = "macro_reading"
+MACRO_READING = "per-branch"
+
 
 def _include_order(
     discovered: list[DiscoveredFile], base: Path, options: BuildOptions, inputs: _Inputs
@@ -1791,6 +1798,8 @@ def _execute(
     store.set_meta(VHDL_NAMES_META, "as written")
     # And #487's positional bindings.
     store.set_meta(POSITIONAL_META, "per-branch")
+    # And #493's macros of skipped branches.
+    store.set_meta(MACRO_READING_META, MACRO_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
     if incremental:
@@ -2004,6 +2013,15 @@ def run_update(
         # ports, which hides crossings, and a stored unit does not say which
         # positional parameter overrides are of a skipped branch.
         return full_rebuild("database predates positional bindings per `ifdef branch")
+    if (
+        meta.get(MACRO_READING_META) != MACRO_READING
+        and not inputs.defines
+        and store.has_macro_events()
+    ):
+        # A stored unit may lack code behind a test of a macro that only a
+        # skipped branch defines, and its events do not tell that macro from
+        # one every compile has (#493). Only a re-parse mends that.
+        return full_rebuild("database predates macros defined per `ifdef branch")
 
     if progress is not None:
         progress("scanning for changed files")
