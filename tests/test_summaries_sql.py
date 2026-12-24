@@ -852,6 +852,11 @@ _FIXTURE_SETS = [
         )
     ),
     ["blank_connections/vhdl/cap.vhd", "blank_connections/vhdl/top.sv"],
+    # #509: nets with unpacked dimensions.
+    ["unpacked_width/wide.sv"],
+    ["unpacked_width/same.sv"],
+    ["unpacked_width/element.sv"],
+    ["unpacked_width/hier/sync.sv", "unpacked_width/hier/top.sv"],
     # #493: a macro that only a skipped `ifdef branch defines, tested in the
     # same file (either side, a file guard, an expression, an `elsif chain, the
     # text of a macro), in a later file and from a header; the control.

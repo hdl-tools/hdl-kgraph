@@ -37,8 +37,10 @@ CLOCKED_BY / READS / DRIVES edges the chain rests on):
   in its own process or in the combinational next-state that feeds it). A
   ``*gray*`` name alone is name evidence (capped).
 * **Multi-bit n-flop** (``multi_bit_n_flop``): a multi-bit crossing (a packed
-  range other than ``[k:k]``, a parametric width, a non-scalar type) into an
-  n-flop with no gray evidence. Each bit is synchronized, but the bits can
+  range other than ``[k:k]``, more than one element of an unpacked array
+  (#509), a parametric width, a non-scalar type) into an n-flop with no gray
+  evidence. One constant bit or element (``assign w = q[1];``) counts as the
+  whole net. Each bit is synchronized, but the bits can
   resolve in different cycles, so this counts as **unsynchronized**
   (:func:`is_unsynchronized`).
 
@@ -121,6 +123,8 @@ _FALSE_VALUES = frozenset({"false", "0", "no", "off"})
 #: Id prefix of a name no declaration resolved (:func:`hdl_kgraph.ids.stub_node_id`).
 _UNRESOLVED = "unresolved:"
 _HDL_WITH_FACTS = frozenset({"systemverilog", "verilog"})
+#: One bracketed dimension of a declaration.
+_DIM_RE = re.compile(r"\[([^\]]*)\]")
 #: Type words that leave a net one bit wide (SV and VHDL).
 _SCALAR_WORDS = frozenset(
     {
@@ -327,6 +331,12 @@ class NetFacts:
     conditional: bool = False  # as :attr:`ProcFacts.conditional`
     #: A port (it has a direction): a net the design may read from outside.
     port: bool = False
+    unpacked_dims: str = ""
+
+    @property
+    def wide(self) -> bool:
+        """Whether the net has more than one bit (unknown counts as wide)."""
+        return multi_bit(self.type_text) or many_elements(self.unpacked_dims)
 
 
 def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
@@ -364,22 +374,33 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
         attr_hints=hints,
         conditional=bool(attrs.get("conditional")),
         port=attrs.get("direction") is not None,
+        unpacked_dims=str(attrs.get("unpacked_dims") or ""),
     )
 
 
 def multi_bit(type_text: str) -> bool:
     """Whether a declared type is wider than one bit (unknown counts as wide)."""
     text = type_text.lower()
-    dims = re.findall(r"\[([^\]]*)\]", text)
+    dims = _DIM_RE.findall(text)
     if dims:
-        for dim in dims:
-            parts = dim.split(":")
-            if len(parts) != 2 or parts[0].strip() != parts[1].strip():
-                return True
-        return False
+        return any(not _one_index(dim) for dim in dims)
     if "vector" in text or "(" in text:
         return True
     return not set(re.findall(r"[a-z_][a-z0-9_]*", text)) <= _SCALAR_WORDS
+
+
+def many_elements(unpacked_dims: str) -> bool:
+    """Whether an array of these unpacked dimensions (``[7:0]``, ``[8]``; empty
+    for no array) has more than one element (#509). Unlike a packed range,
+    ``[1]`` is a size: one element. An unknown size (a parameter, a queue, a
+    dynamic or associative array) counts as many."""
+    return any(dim.strip() != "1" and not _one_index(dim) for dim in _DIM_RE.findall(unpacked_dims))
+
+
+def _one_index(dim: str) -> bool:
+    """Whether the range *dim* has one index: ``k:k``."""
+    low, colon, high = dim.partition(":")
+    return bool(colon) and low.strip() == high.strip()
 
 
 class Facts(Protocol):
@@ -1257,7 +1278,7 @@ class _Classifier:
         # the width on the net the synchronizer reads, not on the source bus.
         net = self._facts.net(self._base(sig if self._linked else src))
         sig = src
-        wide = True if net is None else multi_bit(net.type_text)
+        wide = net is None or net.wide
         if status == "ok":
             if not wide:
                 return Synchronizer("n_flop", stages, conf, "structure")

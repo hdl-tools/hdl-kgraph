@@ -139,6 +139,9 @@ it holds one.
 So does one from before a blank positional connection (`cap u(, clk, d);`) kept
 its place (#508), if a SystemVerilog/Verilog instance is connected by position,
 or has no connection in a file with a parse error.
+A database from before unpacked dimensions counted for a net's width (#509) is
+not rebuilt: if it holds an array that was read as one bit (`logic q [7:0]`), the
+next `update` computes the summaries again from the stored graph, once.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

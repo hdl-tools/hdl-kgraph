@@ -3782,6 +3782,28 @@ Per task, median of 4 repetitions:
   clock-domains row is unchanged, too (19 607 · 18 741 graph tokens without the
   SDC, 30 710 · 29 607 with it).
 
+  **An unpacked array counts as multi-bit (#509).** Base a1aff91 (with #508),
+  same exclusions. `nodes`, `edges` and `files` are byte-identical in all four
+  runs; of the summaries only `clock_domains` changes, by one signal:
+  `soc_top.pmu_cpu_iso_en` into `u_cpu_iso_en_sync`, under four tops, goes from
+  `n_flop` to `multi_bit_n_flop`. It is a false alarm, which one bit of a packed
+  register gives as well: one constant element of `logic iso_en_q [N_DOM]`
+  crosses. All 434 / 350 `async_fifo`, 84 `handshake` and 82 `gray` rows stay.
+
+  | Run | suspects | unsynchronized | groups | clock-domains tokens |
+  |---|---|---|---|---|
+  | no SDC, no defines | 1 199 | 312 → 324 | 255 / 115 → 118 | 19 607 → 19 573 |
+  | no SDC, `-D SYNTHESIS` | 771 | 212 → 216 | 193 / 89 → 90 | 18 741 → 18 712 |
+  | sky130 SDC, no defines | 463 → 475 | 288 → 300 | 133 / 111 → 136 / 114 | 30 710 → 30 646 |
+  | sky130 SDC, `-D SYNTHESIS` | 295 → 299 | 196 → 200 | 97 / 84 → 98 / 85 | 29 607 → 29 630 |
+
+  Without defines the count grows by 12, not 4: the eight crossings into the
+  skipped `` `ifdef `` branches of the same synchronizer were left out because
+  the selected branch was a synchronized alternative (#193). With the SDC, its
+  clock groups suppress synchronized crossings only (#276), so the rows are
+  listed again. `rdc_count` stays 15, and the five signals are listed or
+  suppressed as before.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
