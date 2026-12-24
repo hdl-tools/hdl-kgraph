@@ -218,10 +218,23 @@ def test_past_the_limit_both_stay_listed(
 # -- update of a database built before ----------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("design", "line", "rows"),
+    [
+        ("base.sv", "-through [get_nets x]", ([_X], [_Y])),
+        # A black-box pin has no edge in the graph.
+        ("black_box.sv", "-through [get_pins u_bb/A]", ([_XQ], [_YQ])),
+    ],
+)
 def test_update_does_not_keep_an_older_verdict(
-    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    fixtures_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    design: str,
+    line: str,
+    rows: tuple[list[str], list[str]],
 ) -> None:
-    _write(tmp_path, fixtures_dir, "base.sv", "-through [get_nets x]")
+    _write(tmp_path, fixtures_dir, design, line)
     with monkeypatch.context() as patched:
         patched.setattr(clocks, "merging_formals", lambda *_a: {})
         run_build(tmp_path)
@@ -240,6 +253,6 @@ def test_update_does_not_keep_an_older_verdict(
         "recomputing summaries (database predates false paths that keep to the instance they name)"
         in messages
     )
-    assert _rows(_payload(tmp_path)) == ([_X], [_Y])
+    assert _rows(_payload(tmp_path)) == rows
     assert store.load_meta()[CDC_READING_META] == CDC_READING
     assert run_update(tmp_path).up_to_date
