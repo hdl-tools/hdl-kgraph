@@ -122,6 +122,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **Quartus's `entity:instance` anywhere in an SDC path no longer reads as two
+  instances where the design has both (#513); such a false path or tie stops
+  hiding another instance's crossing.** `{leaf:p:q_reg}` is Quartus's name of
+  the register `q` of the instance `p` of the module `leaf`. Beside an
+  instance *called* `leaf` that holds a `p`, it named that `p`'s register, with
+  no warning, in every form: `{leaf:p:a_q}`, the instance `{leaf:p}`,
+  `{m:leaf:p:q_reg}`, `{leaf:p|q_reg}` with a declared separator, a black-box
+  pin, `set_case_analysis` and clocks. Such an object now matches no net, with
+  the usual warning, as #478 made it for the last step (`leaf:s_reg`). Write
+  `leaf/p/q_reg` for the one and `p/q_reg` for the other. An instance `p` of
+  `leaf` outside the scope the path names blocks nothing. No schema or IR
+  change.
 - **`s_reg_0_` names the element `s_reg[0]` of an instance array, no longer
   the register `s` beside it (#475); such a false path or tie stops hiding
   the register's crossing.** Where a register name is also an instance's, the

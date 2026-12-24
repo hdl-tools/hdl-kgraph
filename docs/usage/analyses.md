@@ -598,7 +598,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   block `g`) declares such an `s_reg`, or may, when the path reads several
   ways; an `s_reg` declared elsewhere does not count, so `n:leaf:s_reg` is
   the register `s` of `n/leaf`. Write `m/leaf/s_reg` for the register and
-  `m/s_reg` for the instance. A flattened or folded net name (`leaf:u_n`,
+  `m/s_reg` for the instance. <a id="sdc-quartus-entity-step"></a>Since #513
+  the rule holds for every step, not only the last: where `leaf` is an
+  instance that holds a `p`, and `p` also an instance of the unit `leaf`,
+  `{leaf:p:q_reg}`, `{leaf:p:a_q}`, `{leaf:p}`, `{m:leaf:p:q_reg}` and, with
+  `set_hierarchy_separator |`, `{leaf:p|q_reg}` match no net (before, they
+  named the first one's, with no warning). Only a `:` joins such a pair:
+  `leaf/p/q_reg` names the first and `p/q_reg` the second. An index
+  (`u:1`) is no instance, and a glob before the `:` (`{*:p:q_reg}`) matches
+  instances only. A flattened or folded net name (`leaf:u_n`,
   #417) yields to such an instance too. A glob that names an instance
   called as the cell (`{[uv]:s_reg}`) names that instance only, where
   `{[uv]/s_reg}` also names the register `s` of the others.

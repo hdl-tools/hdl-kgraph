@@ -3144,6 +3144,12 @@ Per task, median of 4 repetitions:
   defines), a register no such instance shares its name with, both give the
   same payload (455 / 280, 736 suppressed).
 
+  **Quartus's `entity:instance` in every step (#513).** Same build with the
+  sky130 SDC, against the run of its base (with #475). That SDC has no `:`
+  path, so nothing changes: every table of both databases (no defines and
+  `-D SYNTHESIS`) but `meta` is identical to the base's, with the counts of
+  the #479 entry below.
+
   **A Design Compiler bit beside an instance array (#475).** Same build with
   the sky130 SDC, against the run of its base (with #477). That SDC names no
   such register, so nothing changes: every table of both databases (no
