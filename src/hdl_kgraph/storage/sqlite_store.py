@@ -1055,6 +1055,20 @@ class SqliteStore:
                 )
             ]
 
+    def load_units_with_false_paths(self) -> list[str]:
+        """The SDC files with a ``set_false_path`` (#521)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.file FROM nodes n JOIN file_irs f ON f.path = n.file "
+                    "WHERE n.kind = ? AND json_extract(n.attrs, '$.set_type') = 'false_path' "
+                    "ORDER BY n.file",
+                    (NodeKind.TIMING_CONSTRAINT.value,),
+                )
+            ]
+
     def load_units_overrating_undeclared_nets(self) -> list[str]:
         """The units with a dataflow edge to an undeclared net that is rated as
         one to a declared net (#496). A clock edge an SDC ``create_clock`` backs

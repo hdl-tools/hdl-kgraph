@@ -139,7 +139,8 @@ def _undecided(lines: str = "3", count: int = 1) -> str:
             [],
         ),
         (
-            "set_false_path -to [get_cells {gen_m[2].u_sync}]\n",
+            # Below the top level, so by -hierarchical (#521).
+            "set_false_path -to [get_cells -hierarchical {gen_m[2].u_sync}]\n",
             ["msync@mid.gen_m[2].u_sync"],
             ["msync@mid.gen_m[0].u_sync@mid.gen_m[1].u_sync"],
             [],
@@ -254,7 +255,7 @@ def test_positional_and_conflicting_overrides(tmp_path: Path) -> None:
     (tmp_path / "c.sdc").write_text(
         "create_clock -name ca -period 10 [get_ports clk_a]\n"
         "create_clock -name cb -period 12 [get_ports clk_b]\n"
-        "set_false_path -to [get_cells {g[1].u_s}]\n"
+        "set_false_path -to [get_cells -hierarchical {g[1].u_s}]\n"
         "set_false_path -to [get_cells {u0/g[2].u_s}]\n"
     )
     report = run_build(tmp_path, options=BuildOptions())

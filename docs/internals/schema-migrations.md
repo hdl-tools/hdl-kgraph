@@ -1293,3 +1293,14 @@ edges and verdicts are as before. `cdc_reading` gets the value `half-notes`;
 an `update` of a database with an older one computes the summaries again, once,
 if some `set_false_path` names anything but clocks. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### `get_cells -hierarchical` on an edge needs no bump (#521)
+
+#521 reads a false path's `get_cells` name without a path as one of the top
+level, when the summaries are computed. With `-hierarchical` the reference of
+pass 1 and its CONSTRAINS edge carry `hierarchical: true`, present only then. An
+older database lacks it, so `cdc_reading` gets the value `top-level-cells`: an
+`update` of a database with an older one parses the SDC files again, once, that
+have a `set_false_path` and an option starting with `-h` other than `-hold`, and
+otherwise computes the summaries again under the condition of #517.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.

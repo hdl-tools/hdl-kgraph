@@ -24,6 +24,7 @@ from hdl_kgraph.graph.clocks import (
     FED_RESET,
     GENERATED_REASONS,
     listed_nets,
+    low_cell_hint,
     pin_flop_option,
 )
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
@@ -226,6 +227,13 @@ def _indexed_hint(row: dict) -> str:
     if not row.get("indexed"):
         return ""
     return f"; an instance array or generate loop needs an index: {row['indexed']}"
+
+
+def _low_hint(row: dict) -> str:
+    """Where the instances are whose name an object without a path has (#521),
+    ``""`` for any other row."""
+    hint = low_cell_hint(row)
+    return f"; {hint}" if hint else ""
 
 
 def _cdc_unmatched_note(payload: dict) -> str:
@@ -470,7 +478,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
         )
         + (", declared only outside the top-level units" if r.get("declared_in") else "")
         + _flat_hint(r)
-        + _indexed_hint(r)
+        + (_low_hint(r) or _indexed_hint(r))
         + ")"
         for r in rows
     )

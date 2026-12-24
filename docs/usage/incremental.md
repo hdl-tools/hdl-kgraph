@@ -187,7 +187,9 @@ So it does for one from before a pin that a path only passes was said (#518), or
 before a `-to` inout pin read as an input one (#522), if some `set_false_path`
 names a port with `get_pins`.
 So it does for one from before a half false path through a net was judged past
-logic (#523), if some `set_false_path` names anything but clocks.
+logic (#523), or before a `get_cells` name without a path was one of the top
+level (#521), if some `set_false_path` names anything but clocks. For the latter it
+also parses the SDC files with a `set_false_path` and `-hierarchical` again.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

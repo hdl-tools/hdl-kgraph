@@ -135,8 +135,8 @@ import functools
 import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
-from itertools import chain, product
+from dataclasses import dataclass, field, replace
+from itertools import chain, combinations, product
 from typing import TYPE_CHECKING, Any, Generic, NamedTuple, Protocol, TypeVar
 
 import networkx as nx
@@ -3474,7 +3474,9 @@ class SdcObjects(_SdcChains):
         self._places: dict[tuple[str, str], dict[str, dict[_Spelling, frozenset[str]]]] = {}
         self._spelt: dict[tuple[str, ...], _Spelling] = {}  # by chain
         self._contents: dict[str, tuple[list[str], list[str]]] = {}
-        self._processes: dict[frozenset[CellObject], tuple[frozenset[str], frozenset[str]]] = {}
+        self._processes: dict[
+            tuple[frozenset[CellObject], bool], tuple[frozenset[str], frozenset[str]]
+        ] = {}
         #: The view's select links by the module copies (an instance path, or
         #: the unit of a module analysed once) of their two nets, and one net
         #: of each copy; read once (:meth:`_links_inside`).
@@ -3484,7 +3486,7 @@ class SdcObjects(_SdcChains):
         self._place_net: dict[str | InstancePath, str] = {}
 
     def processes(
-        self, instances: Iterable[str | CellObject]
+        self, instances: Iterable[str | CellObject], strict: bool = False
     ) -> tuple[frozenset[str], frozenset[str]]:
         """The processes under the INSTANCE nodes *instances* (#329), as the
         analyses name them (a per-instance copy where the module is
@@ -3498,11 +3500,12 @@ class SdcObjects(_SdcChains):
         it through its ``via`` instances; one named as an element of an
         array or loop is passed only through that element's step where the
         analysis splits it (#349, :meth:`decided`), and makes its processes
-        *maybe* at best where it does not. Memoised; shared by both
-        builders."""
+        *maybe* at best where it does not. With *strict* (#521) a chain
+        under another top-level unit that passes through none of them makes
+        a process *maybe*, too. Memoised; shared by both builders."""
         insts = frozenset(i if isinstance(i, tuple) else (i, (), False) for i in instances)
-        if insts in self._processes:
-            return self._processes[insts]
+        if (insts, strict) in self._processes:
+            return self._processes[(insts, strict)]
         h, tops = self._lookup()
         found: set[str] = set()
         seen: set[str] = set()
@@ -3524,14 +3527,14 @@ class SdcObjects(_SdcChains):
             for pid in ctx.copies(proc) if ctx is not None else [proc]:
                 place = ctx_path(pid) or tops.unit_of_instance(pid)
                 if place not in states:
-                    states[place] = self._inside(pid, insts)
+                    states[place] = self._inside(pid, insts, strict)
                 state = states[place]
                 if state == MATCH:
                     under.add(pid)
                 elif state == UNDECIDED:
                     maybe.add(pid)
         out = (frozenset(under), frozenset(maybe))
-        self._processes[insts] = out
+        self._processes[(insts, strict)] = out
         return out
 
     def _unit_contents(self, unit: str) -> tuple[list[str], list[str]]:
@@ -3561,14 +3564,14 @@ class SdcObjects(_SdcChains):
             self._contents[unit] = (procs, insts)
         return self._contents[unit]
 
-    def _inside(self, pid: str, objs: frozenset[CellObject]) -> int:
+    def _inside(self, pid: str, objs: frozenset[CellObject], strict: bool = False) -> int:
         """Whether the process *pid* is under one of the instance objects
         *objs* (#329): :data:`MATCH` when every chain it stands for passes
         through one, :data:`UNDECIDED` when, in one elaboration, only some
         do or it is under an element object (#343), :data:`NO_MATCH` when
         none does."""
         exact = [(inst, via) for inst, via, part in objs if not part or self.decided(inst, *via)]
-        state = self._inside_of(pid, exact) if exact else NO_MATCH
+        state = self._inside_of(pid, exact, strict) if exact else NO_MATCH
         part = [
             (step_id(inst), tuple(map(step_id, via)))
             for inst, via, part in objs
@@ -3587,7 +3590,9 @@ class SdcObjects(_SdcChains):
         ctx = self._view.contexts
         return bool(keyed) and ctx is not None and all(map(ctx.has_element, keyed))
 
-    def _inside_of(self, pid: str, objs: list[tuple[str, tuple[str, ...]]]) -> int:
+    def _inside_of(
+        self, pid: str, objs: list[tuple[str, tuple[str, ...]]], strict: bool = False
+    ) -> int:
         """:meth:`_inside` for ``(instance, via)`` objects, as one set."""
         h, tops = self._lookup()
         ctx = self._view.contexts
@@ -3621,7 +3626,7 @@ class SdcObjects(_SdcChains):
                 miss |= tops.of_instance(insts_up[0])
         if not hit:
             return NO_MATCH
-        return UNDECIDED if hit & miss else MATCH
+        return UNDECIDED if hit & miss or (strict and miss) else MATCH
 
     def roots(
         self,
@@ -4169,12 +4174,18 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
         attrs = data["attrs"]
         if kind is NodeKind.INSTANCE:
             if is_false_path(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
+                if not inactive.names_cell(src, attrs, target):
+                    continue  # below the top level (#521)
                 elements += select_elements(cell_chain(target, attrs), attrs)  # #349
                 obj = cell_object(target, attrs)
                 pattern = str(attrs.get("pattern", ""))
-                path = cell_object_path(pattern, obj, lambda n: str(g.nodes[n]["name"]))
-                objects.append((target, INSTANCE_QUERY, path))  # #329, #343
-                chains += cell_id_chain(pattern, path, obj)  # #394
+                if cell_key(src, attrs) in inactive.low_cells:
+                    # Its name is also another instance's: told apart by id.
+                    chains += id_chain(step_id(target), INSTANCE_QUERY, (*obj[1], obj[0]))
+                else:
+                    path = cell_object_path(pattern, obj, lambda n: str(g.nodes[n]["name"]))
+                    objects.append((target, INSTANCE_QUERY, path))  # #329, #343
+                    chains += cell_id_chain(pattern, path, obj)  # #394
                 if attrs.get("role") != "to":
                     merging |= {(port, False) for port in _graph_output_ports(g, target)}
             continue
@@ -4561,6 +4572,101 @@ def apply_sdc_clock_evidence(g: nx.MultiDiGraph, tops: Iterable[str] = ()) -> se
 GuardObject = tuple[str, str, str, int, bool]
 
 
+#: A ``set_false_path`` ``get_cells`` object (#521): ``(constraint id, role,
+#: pattern)``.
+CellKey = tuple[str, str, str]
+
+
+def cell_key(tc_id: str, attrs: Mapping[str, Any]) -> CellKey:
+    """The :data:`CellKey` of the CONSTRAINS edge *attrs* of *tc_id*."""
+    return tc_id, str(attrs.get("role")), str(attrs.get("pattern") or "")
+
+
+class LowCells(NamedTuple):
+    """The instances a :data:`CellKey` object shares a name with, but does
+    not name (#521, :func:`low_cells`)."""
+
+    dropped: frozenset[str]
+    #: When the object names no instance at all: the paths that name the
+    #: dropped ones, sorted, or else the top-level units that each have one
+    #: in the same elaboration.
+    below: tuple[str, ...] = ()
+    tops: tuple[str, ...] = ()
+
+
+#: How many paths :func:`low_cells` looks for at most.
+_MAX_LOW_PATHS = 64
+
+
+def low_cells(
+    edges: Iterable[tuple[CellKey, str, bool]],
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+) -> dict[CellKey, LowCells]:
+    """The instances that ``get_cells p`` does not name (#521).
+
+    *edges* are the ``(object, INSTANCE id, bare)`` pass 2 bound by name,
+    *bare* without a parent instance in the object and without
+    ``-hierarchical``. A timing tool looks such a name up at its current
+    design only, so it names an instance that a top-level unit declares
+    (:func:`_is_top_unit`, as for ``get_ports``), and none below. Each of
+    several top-level units is a design of its own, and the object names the
+    instance of each. But if a configured top is itself instantiated by
+    another unit that has an instance of the name too, the file may be for
+    either, so the object names neither. Shared by both builders."""
+    bare: dict[CellKey, set[str]] = defaultdict(set)
+    every: dict[CellKey, set[str]] = defaultdict(set)
+    for key, inst, is_bare in edges:
+        (bare if is_bare else every)[key].add(inst)
+    if not bare:
+        return {}
+    h = hierarchy()
+    found = _Tops(h)
+    is_top = functools.cache(_is_top_unit(h, name_of, tops))
+    out: dict[CellKey, LowCells] = {}
+    for key, insts in sorted(bare.items()):
+        insts -= every.get(key, set())
+        units = {inst: found.unit_of_instance(inst) for inst in insts}
+        high = sorted({unit for unit in units.values() if is_top(unit)})
+        clash = any(found.of_unit(a) & found.of_unit(b) for a, b in combinations(high, 2))
+        dropped = frozenset(i for i, unit in units.items() if clash or unit not in high)
+        if not dropped:
+            continue
+        below: set[str] = set()
+        if clash or len(dropped) < len(insts) or key in every:
+            pass
+        else:
+            for inst in sorted(dropped):
+                below |= _paths_down_to(units[inst], h, found, is_top)
+        out[key] = LowCells(
+            dropped,
+            tuple(sorted(f"{path}/{key[2]}" for path in below)),
+            tuple(sorted({name_of(unit) for unit in high})) if clash else (),
+        )
+    return out
+
+
+def _paths_down_to(unit: str, h: Hierarchy, tops: _Tops, is_top: Callable[[str], bool]) -> set[str]:
+    """The instance paths from the top-level units down to *unit*, each step
+    with its generate blocks; at most :data:`_MAX_LOW_PATHS`."""
+    out: set[str] = set()
+    todo: list[tuple[str, tuple[str, ...]]] = [(unit, ())]
+    while todo and len(out) < _MAX_LOW_PATHS:
+        at, path = todo.pop()
+        if path and is_top(at):
+            out.add("/".join(path))
+            continue
+        if len(path) > MAX_CONTEXT_DEPTH:
+            continue
+        insts = h.instances_of([at]).get(at, [])
+        infos = h.step_infos(insts)
+        for inst in sorted(infos, reverse=True):
+            step = ".".join([*infos[inst][4], infos[inst][0]])
+            todo.append((tops.unit_of_instance(inst), (step, *path)))
+    return out
+
+
 @dataclass(frozen=True)
 class SdcInactive:
     """The SDC facts whose guard does not hold (#283): the pass 1 reads the
@@ -4574,6 +4680,19 @@ class SdcInactive:
     groups: Mapping[str, frozenset[int]] = field(default_factory=dict)
     #: The objects whose guard fails, sorted: reported in ``unmatched_names``.
     misses: tuple[GuardObject, ...] = ()
+    #: The false paths' ``get_cells`` objects without an instance path that
+    #: name instances below the top level too (#521), with those.
+    low_cells: Mapping[CellKey, LowCells] = field(default_factory=dict)
+
+    def names_cell(self, tc_id: str, attrs: Mapping[str, Any], inst: str) -> bool:
+        """Whether the CONSTRAINS edge *attrs* of the false path *tc_id* names
+        the INSTANCE *inst*, and does not only share its name (#521)."""
+        low = self.low_cells.get(cell_key(tc_id, attrs))
+        return low is None or inst not in low.dropped
+
+    def low_key(self) -> frozenset[tuple[CellKey, frozenset[str]]]:
+        """What :attr:`low_cells` decide, as a dict key."""
+        return frozenset((key, low.dropped) for key, low in self.low_cells.items())
 
 
 #: No SDC fact is guarded off (#283).
@@ -4757,8 +4876,40 @@ def graph_named(g: nx.MultiDiGraph) -> Callable[[str, str], list[str]]:
     return named
 
 
+def _graph_low_cells(
+    g: nx.MultiDiGraph, skip: Container[str], tops: Iterable[str]
+) -> dict[CellKey, LowCells]:
+    """:func:`low_cells` over a materialised graph, less the constraints in
+    *skip*."""
+    return low_cells(
+        [
+            (cell_key(tc_id, data["attrs"]), target, bare_cell(data["attrs"]))
+            for tc_id, node in g.nodes(data=True)
+            if is_false_path(node["kind"], node["attrs"]) and tc_id not in skip
+            for _tc, target, data in g.out_edges(tc_id, data=True)
+            if data["kind"] is EdgeKind.CONSTRAINS and g.nodes[target]["kind"] is NodeKind.INSTANCE
+        ],
+        lambda: GraphHierarchy(g),
+        lambda n: str(g.nodes[n]["name"]),
+        tops,
+    )
+
+
+def bare_cell(attrs: Mapping[str, Any]) -> bool:
+    """Whether the CONSTRAINS edge *attrs* to an INSTANCE is of a ``get_cells``
+    without a parent instance and without ``-hierarchical`` (#521)."""
+    return not attrs.get("via") and not attrs.get("hierarchical")
+
+
 def graph_sdc_inactive(g: nx.MultiDiGraph, tops: Iterable[str] = ()) -> SdcInactive:
-    """:func:`sdc_inactive` over a materialised graph."""
+    """:func:`sdc_inactive` and :func:`low_cells` over a materialised graph."""
+    tops = list(tops)
+    inactive = _graph_guarded_off(g, tops)
+    low = _graph_low_cells(g, inactive.nodes, tops)
+    return replace(inactive, low_cells=low) if low else inactive
+
+
+def _graph_guarded_off(g: nx.MultiDiGraph, tops: Iterable[str]) -> SdcInactive:
     guarded = [
         (node, data["attrs"], str(data.get("file") or ""))
         for node, data in g.nodes(data=True)
@@ -6568,7 +6719,8 @@ def _declared_safe_crossings(
                 role = str(data["attrs"].get("role"))
                 pattern = str(data["attrs"].get("pattern", ""))
                 if g.nodes[tgt]["kind"] is NodeKind.INSTANCE:
-                    cells[(role, pattern)].add(cell_object(tgt, data["attrs"]))  # #329, #343
+                    if inactive.names_cell(tc_id, data["attrs"], tgt):  # #521
+                        cells[(role, pattern)].add(cell_object(tgt, data["attrs"]))  # #329, #343
                 elif g.nodes[tgt]["kind"] is NodeKind.CLOCK:
                     roots = frozenset(clock_roots.get(tgt, ()))
                     if (role, pattern) in flagged:
@@ -6636,7 +6788,7 @@ def _declared_safe_crossings(
                 drop_port_nets(found, lost),
                 registers,
                 ports,
-                instance_objects(objects, cells),
+                instance_objects(objects, cells, tc_id, inactive),
                 wrong,
                 elements,
                 applied_wrong,
@@ -6647,12 +6799,21 @@ def _declared_safe_crossings(
 
 
 def instance_objects(
-    objects: SdcObjects, cells: Mapping[tuple[str, str], Iterable[CellObject]]
+    objects: SdcObjects,
+    cells: Mapping[tuple[str, str], Iterable[CellObject]],
+    tc_id: str,
+    inactive: SdcInactive,
 ) -> dict[tuple[str, str], tuple[frozenset[str], frozenset[str]]]:
     """The ``(under, maybe)`` processes of each ``(role, pattern)`` instance
     object of a false path, from the :data:`CellObject` in *cells* (#329,
-    #343, :meth:`SdcObjects.processes`). Shared by both builders."""
-    return {key: objects.processes(insts) for key, insts in sorted(cells.items())}
+    #343, :meth:`SdcObjects.processes`). An object of *tc_id* that leaves out
+    an instance of its name (:func:`low_cells`) is read *strict*: it may name
+    one instance under a top-level unit of its own, and none under another that
+    shares the module (#521). Shared by both builders."""
+    return {
+        key: objects.processes(insts, strict=(tc_id, *key) in inactive.low_cells)
+        for key, insts in sorted(cells.items())
+    }
 
 
 def _graph_generated(
@@ -7802,10 +7963,11 @@ def case_misses(decls: Iterable[CaseDecl], matched: Container[tuple[str, str]]) 
 
 
 def graph_constraint_objects(
-    g: nx.MultiDiGraph,
+    g: nx.MultiDiGraph, inactive: SdcInactive = NO_INACTIVE
 ) -> tuple[list[ConstraintRow], list[ConstraintEdge]]:
     """The checked timing constraints of *g* (:data:`ConstraintRow`, #281)
-    and their CONSTRAINS edges."""
+    and their CONSTRAINS edges, less those to instances the object does not
+    name (*inactive*, #521)."""
     rows: list[ConstraintRow] = []
     edges: list[ConstraintEdge] = []
     for node, data in g.nodes(data=True):
@@ -7815,6 +7977,8 @@ def graph_constraint_objects(
         for _, target, d in g.out_edges(node, data=True):
             if d["kind"] is EdgeKind.CONSTRAINS:
                 attrs = d["attrs"]
+                if not inactive.names_cell(node, attrs, target):
+                    continue
                 edges.append(
                     (
                         node,
@@ -8335,6 +8499,66 @@ def note_array_steps(rows: list[dict[str, Any]], names: Callable[[], IndexedName
             row["indexed"] = form
 
 
+def note_low_cells(
+    rows: list[dict[str, Any]],
+    constraints: Iterable[ConstraintRow],
+    inactive: SdcInactive,
+    names: Callable[[], IndexedNames],
+) -> None:
+    """Say of each false-path entry of *rows* whose ``get_cells`` object only
+    shares its name with instances it does not name (:func:`low_cells`, #521)
+    where they are: ``below`` (last), the paths that name them (at most
+    :data:`MAX_FLAT_LISTED`, plus ``below_count`` past that), or ``top_units``,
+    the units the name may be meant for. *names* as for
+    :func:`note_array_steps`. Shared by both builders."""
+    if not inactive.low_cells:
+        return
+    where = {tc_id: (file, line) for tc_id, _attrs, file, line in constraints}
+    low: dict[tuple[str, str, int], tuple[set[str], set[str]]] = {}
+    for (tc_id, _role, pattern), found in inactive.low_cells.items():
+        if tc_id in where and (found.below or found.tops):
+            below, tops = low.setdefault((pattern, *where[tc_id]), (set(), set()))
+            below.update(found.below)
+            tops.update(found.tops)
+    known: IndexedNames | None = None
+    for row in rows:
+        if row["source"] != "set_false_path" or "query" in row:
+            continue
+        held = low.get((row["name"], row["file"], row["line"]))
+        if held is None:
+            continue
+        below, tops = held
+        if tops:
+            row["top_units"] = sorted(tops)[:MAX_DECLARED_IN]
+            continue
+        known = known or names()
+        paths = sorted({indexed_form(path, known) or path for path in below})
+        row["below"] = paths[:MAX_FLAT_LISTED]
+        if len(paths) > MAX_FLAT_LISTED:
+            row["below_count"] = len(paths)
+
+
+def low_cell_hint(row: Mapping[str, Any]) -> str:
+    """What to write in place of the ``get_cells`` name of an
+    ``unmatched_names`` entry with ``below`` or ``top_units`` (#521), ``""``
+    without."""
+    if row.get("top_units"):
+        return (
+            f"{' and '.join(row['top_units'])} may each be the top level and have an instance of "
+            "that name: write its path, or set [build].top to the unit the file is for"
+        )
+    if not row.get("below"):
+        return ""
+    paths = list(row["below"])
+    more = int(row.get("below_count", len(paths))) - len(paths)
+    listed = ", ".join(map(_brace, paths)) + (f", +{more} more" if more > 0 else "")
+    return (
+        "without a path or -hierarchical it names top-level instances only, and those of that "
+        f"name are further down: use get_cells -hierarchical, or a path ({listed}), or set "
+        "[build].top to the unit the file is for"
+    )
+
+
 def note_source_objects(
     rows: list[dict[str, Any]],
     generated: Iterable[GeneratedMiss],
@@ -8479,6 +8703,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         if source != "sdc_generated_clock":  # its name is the clock's
             hint = hint or register_object_hint(source, name)  # #403
             hint = hint or _array_hint(row)  # #427
+            if low := low_cell_hint(row):
+                hint = f"; {low}"  # #521
         if source == "static":
             lines.append(f"[cdc] static pattern {name!r} {miss}; it ties nothing{hint}")
         elif source == "same_clock":
@@ -10657,7 +10883,7 @@ def cdc_report(
     # The generated clocks' source nets, for -include_generated_clocks (#311).
     sources = graph_generated_sources(sdc, tops, inactive)
     half_ids: set[str] = set()
-    constraints, constraint_edges = graph_constraint_objects(sdc)
+    constraints, constraint_edges = graph_constraint_objects(sdc, inactive)
     # The top-level get_ports matches, for a lone misdirected one (#347).
     top = top_ports(
         constraints,
@@ -10930,6 +11156,7 @@ def cdc_report(
         ),
     )
     note_array_steps(index.unmatched, lambda: graph_instance_arrays(g))  # #427
+    note_low_cells(index.unmatched, constraints, inactive, lambda: graph_instance_arrays(g))
     note_source_objects(
         index.unmatched, generated_miss, readings, lambda: graph_instance_arrays(g)
     )  # #413

@@ -42,6 +42,7 @@ import hashlib
 import json
 import os
 import posixpath
+import re
 import sqlite3
 import time
 from collections import deque
@@ -387,11 +388,14 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: passes had no note (#518); before ``inout-pins`` a ``-to`` inout pin waived no
 #: crossing past logic, and one before a reset had no note (#522); before
 #: ``half-notes`` a half false path ``-through`` a net was noted when only crossings
-#: past logic completed it (#523).
+#: past logic completed it (#523); before ``top-level-cells`` a ``get_cells``
+#: name without a path named the instances of every level, and no stored edge
+#: said ``-hierarchical`` (#521).
 #: ``update`` rebuilds a database from before ``elements`` once, if a process reads
-#: a net of several bits. For the others the graph is right as it is, so it
-#: recomputes the summaries once, if the database holds what they read otherwise
-#: (:func:`_outdated_reading`).
+#: a net of several bits, and parses the SDC files with a false path and
+#: ``-hierarchical`` again in one from before ``top-level-cells``. For the others
+#: the graph is right as it is, so it recomputes the summaries once, if the
+#: database holds what they read otherwise (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
 CDC_READINGS = (
     "unpacked-dims",
@@ -403,6 +407,7 @@ CDC_READINGS = (
     "fed-through-pins",
     "inout-pins",
     "half-notes",
+    "top-level-cells",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -438,7 +443,23 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "false paths on an inout pin, or on a pin before a reset"
     if "half-notes" in later and store.has_false_path_objects():
         return "the note for half false paths through a net"
+    if "top-level-cells" in later and store.has_false_path_objects():
+        return "get_cells names without a path naming the top level only"
     return ""
+
+
+#: ``-hierarchical``, ``-hier`` or a shorter form in the text of an SDC file:
+#: one without needs no new parse for #521.
+_MAYBE_HIERARCHICAL_RE = re.compile(rb"-h(?!old\b)")
+
+
+def _text_of(path: Path) -> bytes:
+    """What *path* holds, or nothing if it cannot be read: then it is not
+    among the discovered files, or pass 0 reports it."""
+    try:
+        return path.read_bytes()
+    except OSError:
+        return b""
 
 
 def _include_order(
@@ -2258,6 +2279,11 @@ def run_update(
         unknown.setdefault(path, "included files not recorded")
     for path, why in stale.items():
         unknown.setdefault(path, why)
+    # And the false paths from before #521: none says -hierarchical.
+    if "top-level-cells" in _later_readings(meta.get(CDC_READING_META)):
+        for path in store.load_units_with_false_paths():
+            if _MAYBE_HIERARCHICAL_RE.search(_text_of(base / path)):
+                unknown.setdefault(path, "get_cells -hierarchical not recorded")
     if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started

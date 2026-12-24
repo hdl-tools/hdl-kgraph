@@ -294,7 +294,7 @@ _V = "a_q@oth.s_reg"
         ("[get_cells v/s_reg]", [_V]),
         ("[get_cells v:s_reg]", [_V]),
         ("[get_cells v_s_reg]", [_V]),
-        ("[get_cells s_reg]", [_V]),
+        ("[get_cells -hierarchical s_reg]", [_V]),  # below the top (#521)
         ("[get_cells u/g/s_reg]", ["a_q@top.u.g.s_reg"]),
         ("[get_cells u_g_s_reg]", ["a_q@top.u.g.s_reg"]),
         ("[get_cells w_x_y/g_s_reg]", ["a_q@wrap.y.g.s_reg"]),

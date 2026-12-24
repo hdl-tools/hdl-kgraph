@@ -3829,6 +3829,10 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **A `get_cells` name without a path is one of the top level (#521).** Base and
+  fix give the same four clock payloads, byte for byte: the SoC's SDC names no
+  instance. Build time is the same within the noise.
+
   **A half false path through a net (#523).** Base and fix give the same four
   clock payloads, byte for byte: the SoC's SDC has no such half. Build time is
   the same within the noise (CPU, 10.7 · 11.2 · 9.6 · 10.3 s after).

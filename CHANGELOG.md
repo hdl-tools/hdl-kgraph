@@ -11,6 +11,26 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **`[get_cells p]` without a path names the instances `p` of the top level only
+  (#521). Waivers can stop working.** `set_false_path -to [get_cells p]` waived
+  the crossings into the instance `p` of every level, the documented reading of
+  #329, with or without `-hierarchical`. A timing tool looks such a name up in
+  the top level only, so the graph hid crossings that the tool still times. Now
+  `[get_cells p]`, `{p*}`, `{u[1]}` and `{gen[0].p}` name top-level instances, for
+  `-from`, `-to` and `-through`, in the CDC and RDC reports; `-hierarchical`
+  (`-hier`) names those of every level, and a path (`w/p`) one of them. When only
+  a lower level has the name, the object waives nothing and the build warns with
+  what to write (`... matches no net; it waives nothing; without a path or
+  -hierarchical it names top-level instances only, and those of that name are
+  further down: use get_cells -hierarchical, or a path (w/p), or set [build].top
+  to the unit the file is for`); when some are at the top level, those further
+  down are listed without a warning. The top level is `[build].top` and every unit that
+  nothing instantiates, so a block's own SDC file in a build with the unit
+  around it needs one of the three. New optional last keys `below` /
+  `below_count` / `top_units` of a `set_false_path` entry in `unmatched_names`.
+  Paths, registers and nets read as before. An `update` of an older database
+  brings its summary up to date, once. No schema or IR version change.
+
 - **An SDC path that names an instance array or a generate loop with no
   index names no element (#427); such a false path no longer waives
   anything.** Two documented readings are reversed: "`[*]`, or no index at
@@ -248,8 +268,8 @@ the major version, and schema changes ship with a migration.
   documented. It now matches no net in both cases, with the warning, for
   registers, pins, nets and black-box pins, in the `/`, `:` and flattened forms,
   and for a clock defined on such an object. A path that only one instance fits
-  (`w/p/q_reg`), a glob in an instance step (`{*/p/q_reg}`), `[get_cells p]`
-  and `set_case_analysis` read as before. An `update` of an older database with
+  (`w/p/q_reg`), a glob in an instance step (`{*/p/q_reg}`) and
+  `set_case_analysis` read as before. An `update` of an older database with
   such objects computes the summaries again, once. No schema or IR version
   change.
 

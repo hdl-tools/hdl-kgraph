@@ -155,8 +155,9 @@ def test_a_clock_on_such_an_object_is_on_no_net(
         ("tops.sv", "-through [get_nets {p:a_q}]", ["leaf", "other"]),
         ("alternatives.sv", "-to [get_cells {g.p/q_reg}]", ["leaf", "other"]),
         ("alternatives.sv", "-through [get_nets {g:p:a_q}]", ["leaf", "other"]),
-        # An instance object names every instance it matches (#329).
-        ("base.sv", "-to [get_cells p]", ["leaf", "other"]),
+        # Every instance of the name, or the top level's only.
+        ("base.sv", "-to [get_cells -hierarchical p]", ["leaf", "other"]),
+        ("base.sv", "-to [get_cells p]", ["leaf"]),
     ],
 )
 def test_as_before(

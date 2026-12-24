@@ -753,6 +753,16 @@ _FIXTURE_SETS = [
     ["sdc_ambiguous_modules/no_top.sv", "sdc_ambiguous_modules/regs.sdc"],
     ["sdc_ambiguous_modules/same_module.sv", "sdc_ambiguous_modules/regs.sdc"],
     ["sdc_ambiguous_modules/tops.sv", "sdc_ambiguous_modules/chain.sdc"],
+    # #521: get_cells names without a path: at two levels, of two modules or of
+    # one, only further down (a loop, an array), of two tops, -hierarchical, VHDL.
+    ["sdc_ambiguous_modules/base.sv", "sdc_top_level_cells/plain.sdc"],
+    ["sdc_ambiguous_modules/base.sv", "sdc_top_level_cells/every.sdc"],
+    ["sdc_ambiguous_modules/same_module.sv", "sdc_top_level_cells/from.sdc"],
+    ["sdc_ambiguous_modules/tops.sv", "sdc_top_level_cells/plain.sdc"],
+    ["sdc_ambiguous_modules/no_top.sv", "sdc_top_level_cells/through.sdc"],
+    ["sdc_top_level_cells/deep.sv", "sdc_top_level_cells/plain.sdc"],
+    ["sdc_top_level_cells/deep.sv", "sdc_top_level_cells/every.sdc"],
+    ["sdc_ambiguous_modules/base.vhd", "sdc_top_level_cells/plain.sdc"],
     # #518: a -to input and a -from output pin that the path only passes, past
     # an inverter, a copy, beside flops of its own; into a reset; many nets.
     ["sdc_pin_feed_through/base.sv", "sdc_pin_feed_through/to.sdc"],

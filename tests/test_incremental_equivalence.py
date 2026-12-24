@@ -7131,6 +7131,62 @@ def test_incremental_matches_full_ambiguous_modules(tmp_path: Path, fixtures_dir
         assert json.loads(incremental or "{}").get("cdc_suppressed_count", 0) == waived
 
 
+# -- #521: a get_cells name without a path -----------------------------------
+
+
+def _edit_wrap_alone(p: Path) -> None:
+    text = (p / "no_top.sv").read_text()
+    (p / "no_top.sv").write_text(text[: text.index("module top")])
+    (p / "top.sv").write_text(text[text.index("module top") :])
+
+
+def _edit_drop_top(p: Path) -> None:
+    (p / "top.sv").unlink()
+
+
+def _edit_top_again(p: Path) -> None:
+    (p / "top.sv").write_text(
+        "module top(input logic ca, cb, d, output logic q);\n"
+        "  wrap w (.ca(ca), .cb(cb), .d(d), .q(q));\nendmodule\n"
+    )
+
+
+def _edit_every_level(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_cells p]", "[get_cells -hierarchical p]")
+
+
+def _edit_top_level(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_cells -hierarchical p]", "[get_cells p]")
+
+
+def _edit_p_in_top(p: Path) -> None:
+    _replace(p, "top.sv", "  wrap w ", "  leaf p (.ca(ca), .cb(cb), .d(d), .q());\n  wrap w ")
+
+
+def test_incremental_matches_full_top_level_cells(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#521: update == build as the unit that holds ``p`` stops being the top
+    level and becomes it again, though its own file does not change."""
+    shutil.copy(fixtures_dir / "sdc_ambiguous_modules/no_top.sv", tmp_path / "no_top.sv")
+    shutil.copy(fixtures_dir / "sdc_top_level_cells/plain.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, waived in (
+        (_edit_wrap_alone, []),
+        (_edit_drop_top, ["other"]),
+        (_edit_top_again, []),
+        (_edit_every_level, ["other"]),
+        (_edit_top_level, []),
+        (_edit_p_in_top, ["leaf"]),
+        (_edit_every_level, ["leaf", "other"]),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        rows = json.loads(incremental or "{}").get("cdc_suppressed", [])
+        assert sorted(e["driver_id"].rsplit(":", 1)[-1].split(".")[0] for e in rows) == waived
+
+
 # -- #518: a false path to a pin that a path only passes ---------------------
 
 
