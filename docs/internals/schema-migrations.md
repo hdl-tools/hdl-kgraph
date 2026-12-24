@@ -1323,3 +1323,18 @@ to its clock. Builds and updates write a new meta key, `vhdl_registers`. An
 VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
+
+### Ids of a header in like-named modules need no bump (#512)
+
+When modules of one name in several files include one header, pass 2 now appends
+the module's file to the ids of what the header declares in them:
+`cap.svh::process:top.always@1@in:rtl/a.sv`. Each module has its own rows then,
+where one row with a DECLARES edge from each module stood before. All other ids
+are unchanged. The stored parse results (`file_irs`) keep the plain ids, because
+whether an id is shared depends on the other files; `update` tells the copies
+apart again when it links. A database from before is rebuilt by the first `update`
+since the tool changed
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION`
+and `IR_CODEC_VERSION` stay put. The meta key `header_scope` ([#497](#the-module-of-a-shared-header-needs-no-bump-497))
+is still written; it matters for the headers that like-named packages share, whose
+nodes stay stored once.
