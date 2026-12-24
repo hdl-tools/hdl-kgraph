@@ -350,11 +350,12 @@ MACRO_READING = "per-branch"
 #: :data:`CDC_READINGS`, oldest first. Absent from databases built before the
 #: unpacked dimensions of a net counted for its width (#509); before
 #: ``through-pins`` a false path on a pin of an instance waived every crossing on
-#: the pin's net (#515). The graph is right as it is, so ``update`` recomputes the
-#: summaries of a database with an older reading once, if it holds what the later
-#: ones read otherwise (:func:`_outdated_reading`).
+#: the pin's net (#515); before ``every-launcher`` one from a register waived a
+#: crossing that others launch, too (#517). The graph is right as it is, so
+#: ``update`` recomputes the summaries of a database with an older reading once,
+#: if it holds what the later ones read otherwise (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
-CDC_READINGS = ("unpacked-dims", "through-pins")
+CDC_READINGS = ("unpacked-dims", "through-pins", "every-launcher")
 CDC_READING = CDC_READINGS[-1]
 
 
@@ -372,6 +373,8 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "the width of unpacked arrays"
     if "through-pins" in later and store.has_false_path_pins():
         return "false paths that keep to the pin they name"
+    if "every-launcher" in later and store.has_false_path_objects():
+        return "false paths judged for every launching register"
     return ""
 
 

@@ -363,6 +363,23 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   now covers the crossings past it too, as every path out of `a_q` passes
   `a_q`. In the RDC view the crossing net is the reset at the flops, so a
   `-through` on a reset tree's combinational nets is read the same way.
+  A crossing is one entry however many registers of its launch clock reach
+  it, and `driver_id` names the nearest. A false path that starts at, or
+  passes, only some of them (`-from [get_cells a1_q_reg]`, `-through
+  [get_nets a1_q]`, `-from [get_cells u1]`, with `assign m = a1_q ^ a2_q;`)
+  leaves the others timed, so the crossing stays listed (#517): `driver_id`
+  is then the nearest register that is timed, `confidence` and the
+  synchronizer are read from it, and the entry ends with
+  `waived_launchers`, the processes of the waived registers (`top.always@4`,
+  or `src.always@3 (top.u1)` for a per-instance copy; at most 5, with
+  `waived_launcher_count` when there are more). `query cdc` adds a line `SDC
+  waives only the paths launched by top.always@4, not by top.always@5`. Once
+  every register is waived, by one command or several, the crossing is. The
+  registers are those that the crossing report itself follows: not one that
+  reaches the net only past a reset, a tied net or a process of another
+  clock, nor one that the assignments rule out. Before #517 the named
+  register decided for all of them. `rdc_crossings` has always kept the
+  launchers apart.
   When the graph cannot tell whether a crossing matches (its capturing
   register process drives several nets and `-to` names only some of
   them; likewise a `-from` net of a launching process; a `-through` net

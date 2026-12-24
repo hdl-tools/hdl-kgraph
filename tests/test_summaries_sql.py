@@ -724,6 +724,14 @@ _FIXTURE_SETS = [
     ["sdc_pin_through/twins.sv", "sdc_pin_through/through.sdc"],
     ["sdc_pin_through/wire.sv", "sdc_pin_through/out_through.sdc"],
     ["sdc_pin_through/reset.sv", "sdc_pin_through/reset.sdc"],
+    # #517: a false path from some of the registers that launch a crossing: one,
+    # all, by instance, on a reset, the nearest of several depths, past the cap.
+    ["sdc_waive_launchers/base.sv", "sdc_waive_launchers/one.sdc"],
+    ["sdc_waive_launchers/base.sv", "sdc_waive_launchers/both.sdc"],
+    ["sdc_waive_launchers/instances.sv", "sdc_waive_launchers/cell.sdc"],
+    ["sdc_waive_launchers/reset.sv", "sdc_waive_launchers/reset.sdc"],
+    ["sdc_waive_launchers/depths.sv", "sdc_waive_launchers/depths.sdc"],
+    ["sdc_waive_launchers/many.sv", "sdc_waive_launchers/many.sdc"],
     # #422: one-line conditionals: three alternatives of an instance on the
     # module header line (both-branches mode), with and without a false path.
     ["preproc_inline/cdc_sameline.sv", "preproc_inline/cdc_sameline.sdc"],

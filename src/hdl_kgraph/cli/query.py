@@ -681,6 +681,9 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
         for group, n in omitted.items():
             click.echo(f"    {n:4} x {group}")
     readers = query.qualified_names([s["reader_id"] for s in suspects])
+    launchers = query.qualified_names(
+        [s["driver_id"] for s in suspects if s.get("waived_launchers")]
+    )
     for s in suspects:
         location = f"{s['file']}:{s['line']}" if s["file"] else "?"
         # A crossing recovered per instance (#180) names the instance paths it
@@ -700,6 +703,12 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             f"{_branch_label(s)}" + ("  [SDC: declared async]" if s.get("declared_async") else "")
             # SDC declares the clocks asynchronous, yet no synchronizer (#276).
         )
+        if s.get("waived_launchers"):
+            # A false path covers some of the launching registers only (#517).
+            regs = s["waived_launchers"]
+            named = _instance_list(regs, s.get("waived_launcher_count", len(regs)))
+            timed = launchers.get(s["driver_id"], s["driver_id"])
+            click.echo(f"    SDC waives only the paths launched by {named}, not by {timed}")
         if s.get("clock_pairs"):
             # The real clocks a scoped crossing connects, by declaration (#196).
             pairs = ", ".join(f"{pair} ({n})" for pair, n in s["clock_pairs"].items())
