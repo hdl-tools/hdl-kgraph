@@ -2913,8 +2913,8 @@ class CrossingSites:
             "scope_id": module,
             "driver_domain": launch,
             "reader_domain": capture,
-            "driver_path": ".".join(self._name_of(i) for i in dpath[depth:]),
-            "reader_path": ".".join(self._name_of(i) for i in rpath[depth:]),
+            "driver_path": ".".join(step_name(i, self._name_of) for i in dpath[depth:]),
+            "reader_path": ".".join(step_name(i, self._name_of) for i in rpath[depth:]),
         }
 
 

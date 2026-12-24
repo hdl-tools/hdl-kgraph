@@ -166,6 +166,12 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An SDC object on one iteration of a generate loop, or one element of an instance array,
+  no longer ends the build with a `KeyError`.** It happened where the module that holds the
+  loop or array is analysed per instance, too, as it is used on two clock pairs, and the
+  crossing lies inside it: `set_false_path -from [get_cells {a/g[0].u/q_reg}]`, also with
+  `-to`, `-through` and `set_case_analysis`. No database was updated then.
+
 - **`s++`, `s--` and a streaming target write their operand (#660); hidden crossings are
   listed.** A register that only `s++;`, `++s;`, `s--;` or `{<<{s}} <= x;` writes had no driver,
   so the crossings it launches were missing, with no warning. They are writes now, `++` and `--`
