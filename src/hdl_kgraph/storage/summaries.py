@@ -755,6 +755,27 @@ class _SqlHierarchy:
             )
         )
 
+    def object_nets(self) -> clocks.ObjectNets:
+        return clocks.object_nets(
+            (
+                str(net),
+                {
+                    "query": query,
+                    "pattern": pattern,
+                    "via": _json(via),
+                    "selects": _json(selects),
+                    "leaf_glob": leaf_glob,
+                },
+            )
+            for net, query, pattern, via, selects, leaf_glob in self._conn.execute(
+                "SELECT DISTINCT e.dst, json_extract(e.attrs, '$.query'), "
+                "json_extract(e.attrs, '$.pattern'), json_extract(e.attrs, '$.via'), "
+                "json_extract(e.attrs, '$.selects'), json_extract(e.attrs, '$.leaf_glob') "
+                "FROM edges e JOIN nodes n ON n.id = e.dst WHERE e.kind = ? AND n.kind IN (?, ?)",
+                (EdgeKind.CONSTRAINS.value, NodeKind.PORT.value, NodeKind.SIGNAL.value),
+            )
+        )
+
 
 def _json(text: object) -> Any:
     """A JSON value an SQL ``json_extract`` read as text, or ``None``."""

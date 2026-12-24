@@ -1270,6 +1270,25 @@ class SqliteStore:
                 ).fetchone()
             return row is not None
 
+    def has_clock_paths(self) -> bool:
+        """Whether some SDC clock's object, or its ``-source``, may be a
+        hierarchical name: one with a path, or bound through instances
+        (``u_a_q``) (#521)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind = ? AND ("
+                "json_extract(attrs, '$.objects') LIKE '%/%' "
+                "OR json_extract(attrs, '$.objects') LIKE '%:%' "
+                "OR json_extract(attrs, '$.sources') LIKE '%/%' "
+                "OR json_extract(attrs, '$.sources') LIKE '%:%') "
+                "UNION ALL SELECT 1 FROM edges e JOIN nodes c ON c.id = e.src "
+                "WHERE e.kind = ? AND c.kind = ? "
+                "AND json_extract(e.attrs, '$.via') IS NOT NULL LIMIT 1",
+                (NodeKind.CLOCK.value, EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
+            ).fetchone()
+            return row is not None
+
     def has_false_path_pins(self) -> bool:
         """Whether some ``set_false_path`` object names a port by
         ``get_pins``: a pin of a hierarchical instance (#515)."""

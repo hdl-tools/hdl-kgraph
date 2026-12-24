@@ -1017,9 +1017,20 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   are not ambiguous: a `u` under each of two top-level modules, or in each
   arm of an `if`-generate. Not covered: `set_case_analysis` ties every
   copy an ambiguous path fits, in each form, and an instance object
-  (`[get_cells u]`) names every instance it matches. With both `u` on the
-  same clocks and in different modules, `{u:a_q}` matches no net, while
-  `u/a_q` still waives the crossing they share.
+  (`[get_cells u]`) names every instance it matches. With both `u` of one
+  module, on the same clocks and in different parents, `{u:a_q}` matches no
+  net, while `u/a_q` still waives the crossing they share.
+
+  <a id="sdc-two-modules"></a>The two instances need not be of one module
+  (#521). With `leaf p` in `top` and `other p` in `top.w`, `{p/q_reg}`,
+  `p/q_reg/D`, `{p/*_reg}`, `{p:a_q}` and `p_a_q_reg` fit a net of each, and
+  match no net: nothing is waived, and the build warns. Before, both
+  crossings were waived, with no warning. The instance at the top does not
+  win: write a path that only one fits (`w/p/q_reg`), or a glob that means
+  every one (`{p*/q_reg}`). A path that one instance fits is right wherever it
+  stands (`p/q_reg` is `top.w.p`'s if `top` has no `p`), and two `p` that no
+  one elaboration holds together (two top-level modules, the arms of an
+  `if`-generate) both keep the waiver.
 - <a id="sdc-vhdl-case"></a>**VHDL names in an SDC object match in any case (#423), extended identifiers as written (#436).** Basic VHDL
   identifiers are case-insensitive (IEEE 1076 §15.4) and the VHDL parser
   lowercases them, so each step of an SDC object's path that is looked up
@@ -2404,7 +2415,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `shared_clock` / `shared_reset` (the same parent net, classified as a clock
   or reset by its alias root in the clock / reset report's resolved aliasing,
   #201 — per instance, copies followed; a clock wins), and `shared_protocol` (both
-  units speak the same protocol family). `weight` is the number of shared nets
+  units speak the same protocol family). An instance in a header that several
+  files include in a module of the same name is a subsystem of each of them
+  (#557). `weight` is the number of shared nets
   or families; each piece of evidence takes the **min** confidence of the edges
   it comes from (a named binding 1.0, a `.*` binding capped at 0.8, protocols
   0.4/0.6/0.8) and the relation reports the **strongest** evidence. A net
