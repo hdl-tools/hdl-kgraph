@@ -2,8 +2,9 @@
 
 In a joint ``set_false_path`` every match of such a glob (``{u/[qs]}``) was
 read as a pin on the path, so it waived nothing where the list ``{u/s u/q}``
-did, and ``{u/[qm]}`` waived the crossing on the net ``m``. Each match now has its own reading, and the note names the pins it is
-about. NetworkX == stored == SQL.
+did, and ``{u/[qm]}`` waived the crossing on the net ``m``. Each match now has
+its own reading, and the note names the pins it is about.
+NetworkX == stored == SQL.
 """
 
 from __future__ import annotations
@@ -61,7 +62,12 @@ def _pins(payload: dict[str, Any]) -> list[dict[str, Any]]:
     [
         ("-from [get_clocks a] -to [get_pins {%s}]", "u/[qs]", "u/q u/s", ["d"]),
         ("-from [get_clocks a] -to [get_pins {%s}]", "u/[sde]", "u/s u/d u/e", ["d"]),
-        ("-from [get_clocks a] -to [get_pins {%s}]", "u/?", "u/d u/e u/q u/o u/s u/l u/m u/n", ["d", "m"]),
+        (
+            "-from [get_clocks a] -to [get_pins {%s}]",
+            "u/?",
+            "u/d u/e u/q u/o u/s u/l u/m u/n",
+            ["d", "m"],
+        ),
         ("-to [get_clocks b] -from [get_pins {%s}]", "u/[el]", "u/e u/l", ["w"]),
         ("-to [get_clocks b] -from [get_pins {%s}]", "u/[lo]", "u/l u/o", ["w"]),
         # A net that starts the crossing ends no path: this waived `m`, silently.
