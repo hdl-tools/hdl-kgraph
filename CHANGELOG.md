@@ -177,6 +177,66 @@ the major version, and schema changes ship with a migration.
   older database parses the files with such a connection again, once (`expression
   on a port not recorded`). No schema or IR version change.
 
+- **`build` and `update` match wildcard `get_cells` names faster (#600).** A
+  name such as `*ex1a_ex1b_reg_q*` may be a flattened netlist name, so the
+  linker compares it with the flattened name of every instance chain of the
+  design. It built those names again for each such name; it now builds them
+  once per link, and matches a name that stands in several SDC files once. An
+  `update` after a comment-only edit of a real SoC with four such names went
+  from 8.5–9.5 s to 2.9–3.5 s. The results are the same.
+
+- **`detect-changes --closure` lists every file that `update` parses again (#536).**
+  It followed the stored includes and macro uses of a changed file only. A file that
+  tests a macro which is no longer defined, one that includes a header which was
+  missing and exists now, or one that calls a changed package task was not listed. It
+  now runs the steps of `update` up to the link, without a write, and gives the same
+  reasons. When the next `update` would rebuild everything, a note on stderr (`rebuild`
+  in `--json`) says why. With `--git`, `--svn`, `--p4` or `--vcs` it lists the stored
+  dependents, now also of an added file, and notes that the list may be incomplete.
+  Exit codes, and the output without `--closure`, are unchanged.
+
+- **A database in WAL mode on a file system without WAL gives a clear message, and
+  `update` rebuilds it (#525).** Copied to, or mounted from, some network file
+  systems, a database that `build` wrote elsewhere cannot be read by SQLite.
+  `update` stopped with `OperationalError: unable to open database file` and `query`
+  with a Python traceback. `update` now does a full rebuild and says `the database
+  cannot be read here: ...`; the commands and MCP tools that only read say the same
+  and name `hdl-kgraph build`. A locked or damaged database is still an
+  error, not a rebuild.
+
+- **`update` follows a parameter override into an instance array (#540); `query cdc`
+  names the net `build` names.** With `leaf #(.W(K)) u [3:0] (.d(a_q));` in `mid`,
+  the value of `K` decides whether `a_q` is split over the elements. When another
+  file's `mid #(.K(1)) m` became `.K(2)`, `update` kept the reading of the array as
+  it was. It now resolves the connections of such arrays again, also when the
+  override is handed on over several levels, when the default it is written with
+  changes, and when an instance comes or goes. Other edits resolve no more
+  references than before. No schema or IR version change.
+
+- **`update` follows an edited filelist (#581).** After a filelist listed the same
+  files in another order, `update` kept the links of the old one, so what depends on
+  the compile order could differ from a `build`: the unit that owns a header, and
+  the `order` of the filelist's edges. It now links all files again; only files
+  that read another macro then are parsed again. The filelist's own rows were never
+  updated either: its edges to added or dropped files, its `+incdir+` and options,
+  and its content hash, so every later `update` found it changed again and did not
+  report that the database is up to date. No schema or IR version change.
+
+- **A header that several files include in a module of the same name is analysed in
+  each of these modules (#512); it no longer hides a crossing.** An ASIC and an
+  FPGA version of a block, or testbenches that share a body, define one module name
+  each and may include one header in it. Its processes and instances were stored
+  once and read in the module of the last file, so a crossing in an earlier one was
+  not listed, with no warning, and `lint` reported its nets as undriven or unread. A
+  false path on a pin of a black box in the header waived the crossing of the first
+  module instead of the last one's. Now each module has its own copy of what the
+  header declares; its node ids end with the module's file
+  (`cap.svh::process:top.always@1@in:rtl/a.sv`). All other ids stay as they are.
+  `build` and `update` warn when files define one module name and share a header in
+  it, since a compile takes only one of them. When an edit starts or ends such a
+  sharing, `update` parses the other file again (`another module top includes
+  cap.svh too`). No schema or IR version change.
+
 - **A VHDL register written as a concurrent assignment is clocked (#519); hidden
   crossings are listed.** `q <= a_q when rising_edge(clk_b);` was stored as
   combinational logic, so no crossing from or into `q` was found and its clock
