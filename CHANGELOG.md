@@ -141,6 +141,24 @@ the major version, and schema changes ship with a migration.
   `update` of a database that has a process reading a multi-bit net rebuilds it
   once (`cdc_reading` is now `elements`). No schema or IR version change.
 
+- **A false path from one of several launching registers no longer waives the
+  whole crossing (#517); hidden crossings are listed.** Registers of one clock
+  that reach a capturing process through common logic (`assign m = a1_q ^
+  a2_q;`) are one crossing, named after the nearest of them. `-from [get_cells
+  a1_q_reg]`, `-through [get_nets a1_q]` or `-from [get_cells u1]` waived it
+  when they named that register, though `a2_q`'s path is still timed, and did
+  nothing, silently, when they named another one. Now the crossing is waived
+  only when every register that reaches it is, by one command or several. Else
+  it stays listed under a register that is timed, and its entry ends with the
+  new `waived_launchers`, the processes of the waived ones (at most 5,
+  `waived_launcher_count` past that), which `query cdc` prints. The wrong note
+  that no crossing passes through `-through [get_cells u2]` is gone when a
+  register in `u2` launches one with others. The CDC entry of a reset net now
+  agrees with the RDC view, which kept the launchers apart. Counts of designs
+  without such a line do not change. An `update` of an older database with a
+  false path on an object computes the summaries again, once (new value of the
+  meta key `cdc_reading`). No schema or IR version change.
+
 - **A false path on a pin of an instance waives only the paths that pass that
   pin (#515); hidden crossings are listed.** `-through [get_pins u/d]` was read
   as the net on the pin, so it also waived the crossing into another copy `v`

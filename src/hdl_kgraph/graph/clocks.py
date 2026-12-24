@@ -269,6 +269,10 @@ class CdcSuspect:
     #: covers it, because it has no recognized synchronizer (#276,
     #: :func:`sdc_verdict`); ``declared_safe`` is then ``False``.
     declared_async: bool = False
+    #: The other registers of the launch clock that reach the crossing and that
+    #: an SDC ``set_false_path`` waives (#517, :func:`timed_launchers`), named by
+    #: :func:`launcher_label`: only their paths are not timed.
+    waived_launchers: tuple[str, ...] = ()
 
 
 class _UnionFind:
@@ -8457,6 +8461,12 @@ class CdcIndex:
     #: process -> the net roots it no longer reads under the ties: those only
     #: a tied select's unpicked operands read (:func:`tied_drops`, #236).
     static_drops: dict[str, set[str]] = field(default_factory=dict)
+    #: The net roots that hand no domain on (resets and tied nets) and those a
+    #: domain reaches through one combinational process at most (resets and the
+    #: clock network), as :func:`_bridge_combinational` read them (#517,
+    #: :func:`bridged_launchers`).
+    held_nets: set[str] = field(default_factory=set)
+    one_step_nets: set[str] = field(default_factory=set)
     #: The nets each ``[cdc] same_clock`` group resolves to (#248), with their
     #: pattern's instance path, one sorted list per canonical group
     #: (:func:`same_clock_nets`), so the RDC view can match its own roots.
@@ -8764,6 +8774,8 @@ def cdc_analysis(
         links=links,
         static_values=static_values,
         static_drops=drops,
+        held_nets=set(reset_nets) | static_roots,
+        one_step_nets=set(reset_nets) | set(network.carrying),
     )
     return crossings, index
 
@@ -9030,6 +9042,133 @@ def _keep_nearest(
         levels[conf] = (depth, driver)
         return True
     return False
+
+
+def bridged_launchers(index: CdcIndex, net: str) -> dict[str, dict[str, tuple[float, int]]]:
+    """Launch root -> each register whose domain :func:`_bridge_combinational`
+    carries to *net* -> the ``(bottleneck confidence, combinational
+    processes)`` of its best path (#517). The bridge keeps the best register
+    only; this is the same reduction walked back from one net: no net of
+    :attr:`CdcIndex.held_nets` is passed, and at most one process lies before
+    one of :attr:`CdcIndex.one_step_nets`."""
+    found: dict[str, dict[str, tuple[float, int]]] = {}
+    start = (net, 1 if net in index.one_step_nets else None)
+    # (net, processes still allowed before it) -> confidence -> fewest processes
+    levels: dict[tuple[str, int | None], dict[float, int]] = {start: {1.0: 0}}
+    todo = [(start, 1.0, 0)]
+    while todo:
+        (at, left), conf, depth = todo.pop()
+        if levels[at, left].get(conf) != depth:
+            continue  # a shorter way there was found since
+        for proc in index.drivers.get(at, ()):
+            driven = min(conf, max(c for r, c, _s in index.drives[proc] if r == at))
+            if proc in index.proc_domain:
+                root, clocked = index.proc_domain[proc]
+                got = (min(driven, clocked), depth)
+                regs = found.setdefault(root, {})
+                held = regs.get(proc)
+                if held is None or (-got[0], got[1]) < (-held[0], held[1]):
+                    regs[proc] = got
+                continue
+            if proc in index.ambiguous or left == 0:
+                continue
+            gone = index.static_drops.get(proc, ())
+            for read, rconf, _sig in index.reads.get(proc, ()):
+                if read in index.held_nets or read in gone:
+                    continue
+                allowed = None if left is None else left - 1
+                if read in index.one_step_nets:
+                    allowed = 1 if allowed is None else min(allowed, 1)
+                into = levels.setdefault((read, allowed), {})
+                level = min(driven, rconf)
+                if any(c >= level and d <= depth + 1 for c, d in into.items()):
+                    continue
+                into[level] = depth + 1
+                todo.append(((read, allowed), level, depth + 1))
+    return found
+
+
+def launcher_label(
+    proc: str, qual_of: Callable[[str], str], instance: Callable[[str], str | None]
+) -> str:
+    """How a payload names a launching register's process (#517): its
+    qualified name, with its instance path when it is a per-instance copy:
+    ``src.always@3 (top.u1)``. Shared by both builders."""
+    path = instance(proc)
+    return qual_of(base_id(proc)) + (f" ({path})" if path else "")
+
+
+def timed_launchers(
+    index: CdcIndex,
+    crossings: list[Crossing],
+    safe: DeclaredSafe,
+    resets: Container[tuple[str, str]],
+    launchers_of: Callable[[str], Mapping[str, Mapping[str, int]] | None],
+    undecided: set[str],
+) -> tuple[list[Crossing], dict[_Key, list[str]]]:
+    """*crossings* with, for one whose launching register the false paths of
+    *safe* waive while another of the same clock still reaches it, that other
+    one as its launcher (#517); and the waived registers of each crossing
+    left with one that is not, by :data:`_Key`.
+
+    A crossing stands for every register of its launch clock that reaches its
+    net, and names the nearest. A ``set_false_path -from`` one of them says
+    nothing about the paths of the others, so the crossing is as it would be
+    without the waived registers: gone when none is left (its launcher stays,
+    and :func:`sdc_verdict` waives it), else the nearest of the rest launches
+    it, at that path's confidence. The registers are those the bridge carries
+    (:func:`bridged_launchers`) and the assignment facts do not refute
+    (*launchers_of*, the cone walk of ``synchronizers.refine_crossings``).
+    *undecided* collects the false paths the graph cannot match, as in
+    :meth:`FalsePaths.waives`. Shared by both builders, before the crossings
+    are classified."""
+    covered, paths = safe.roots, safe.paths
+    taken: dict[_Key, list[str]] = {}
+    if not paths.joint:
+        return crossings, taken
+    out: list[Crossing] = []
+    reach: dict[str, dict[str, dict[str, tuple[float, int]]]] = {}
+    for crossing in crossings:
+        net, driver, root, proc, reader_root, conf = crossing
+        if net in covered:
+            out.append(crossing)
+            continue
+        if net not in reach:
+            bridged = bridged_launchers(index, net)
+            cone = launchers_of(net)
+            if cone is not None:
+                bridged = {
+                    r: {p: at for p, at in regs.items() if p in cone.get(r, {})}
+                    for r, regs in bridged.items()
+                }
+            reach[net] = bridged
+        regs = reach[net].get(root, {})
+        waived: set[str] = set()
+        if regs.keys() - {driver}:
+            for reg in sorted(regs.keys() | {driver}):
+                ends = crossing_ends(
+                    index,
+                    net,
+                    root,
+                    reader_root,
+                    reg,
+                    (proc,),
+                    (proc, net) in resets,
+                    paths.through,
+                )
+                if paths.through_cells:
+                    paths.passes(ends)  # #340
+                if paths.waives(ends, covered, undecided):
+                    waived.add(reg)
+        left = {reg: at for reg, at in regs.items() if reg not in waived}
+        if driver in waived and left:
+            level, _depth, driver = min((-c, depth, reg) for reg, (c, depth) in left.items())
+            read = max(c for r, c, _s in index.reads[proc] if r == net)
+            conf = min(-level, read, index.proc_domain[proc][1])
+        out.append((net, driver, root, proc, reader_root, conf))
+        if waived and driver not in waived:
+            taken[net, root, proc, reader_root] = sorted(waived)
+    return out, taken
 
 
 def capped_count(index: CdcIndex) -> int:
@@ -10110,6 +10249,23 @@ def cdc_report(
     )
     crossings = synchronizers.refine_crossings(index, crossings, facts, base_id)
     refine_static(index, facts)
+    # The joint false paths (#314) read each crossing's ends; those they
+    # cannot match are noted.
+    joint = bool(safe.paths.joint)
+    resets = (
+        reset_reads(view, process_edges(EdgeKind.RESETS))
+        if joint or safe.paths.hier_pins  # #391: a pin note's flop
+        else set()
+    )
+    undecided: set[str] = set()
+    crossings, waived = timed_launchers(
+        index,
+        crossings,
+        safe,
+        resets,
+        synchronizers.launch_cones(index, facts, base_id),
+        undecided,
+    )
     sites = CrossingSites(view, qual_of, name_of, tops)
     declared = sdc_same_clock(
         graph_generated_objects(sdc, black_box),
@@ -10199,15 +10355,6 @@ def cdc_report(
     index.sdc_inactive = inactive
     index.generated_sources = sources
     index.sdc_top_ports = top
-    # The joint false paths (#314) read each crossing's ends; those they
-    # cannot match are noted.
-    joint = bool(safe.paths.joint)
-    resets = (
-        reset_reads(view, process_edges(EdgeKind.RESETS))
-        if joint or safe.paths.hier_pins  # #391: a pin note's flop
-        else set()
-    )
-    undecided: set[str] = set()
     suspects: list[CdcSuspect] = []
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):
         sig, driver, root, proc, reader_root, conf = crossing
@@ -10266,6 +10413,11 @@ def cdc_report(
                 site=sites.site(driver, proc, root, reader_root),
                 placement=sites.placement(driver, proc, root, reader_root),
                 declared_async=declared_async,
+                waived_launchers=tuple(
+                    launcher_label(reg, qual_of, instance)
+                    for reg in waived.get((sig, root, proc, reader_root), ())
+                    if not declared_safe
+                ),
             )
         )
     path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())

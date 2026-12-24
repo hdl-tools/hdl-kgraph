@@ -3829,6 +3829,16 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **A crossing is waived only when every launching register is (#517).** Base
+  and fix give the same four clock payloads, byte for byte (no SDC and the
+  sky130 SDC, no defines and `-D SYNTHESIS`): 475 / 300 suspects and 724 / 472
+  waived with the SDC. About a quarter of the crossings have several launchers
+  (316 of 1 319, 250 of 847), but no line of the SDC names a register or a net
+  inside one. With three wildcard lines added that do (`-through [get_nets
+  *req_q*]` and the like) the build takes about 1.3 s more CPU time (13.2 →
+  14.5 s): each launcher of each crossing is matched. A design without such
+  lines pays nothing.
+
   **A false path on a pin waives only the paths that pass the pin (#515).** Base
   ce22bf2 (with #509), same exclusions. The SoC's SDC has no `-through` and no
   pin object, so all four `clock_domains` payloads (no SDC and sky130 SDC; no

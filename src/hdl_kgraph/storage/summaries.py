@@ -1990,6 +1990,23 @@ def _cdc_suspects(
     facts.seed(index, raw + index.static)
     raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id)
     clocks.refine_static(index, facts)
+    # The joint false paths (#314) read each crossing's ends; those they
+    # cannot match are noted.
+    joint = bool(safe.paths.joint)
+    resets = (
+        clocks.reset_reads(view, _process_edges(conn, EdgeKind.RESETS))
+        if joint or safe.paths.hier_pins  # #391: a pin note's flop
+        else set()
+    )
+    undecided: set[str] = set()
+    raw, waived = clocks.timed_launchers(
+        index,
+        raw,
+        safe,
+        resets,
+        synchronizers.launch_cones(index, facts, clocks.base_id),
+        undecided,
+    )
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
     base = clocks.base_id
@@ -2100,15 +2117,6 @@ def _cdc_suspects(
     # A crossing between two domains of one `[cdc] same_clock` group (#248) is
     # not listed, unless declared safe: kept in the index, after the
     # classification above, so the others read as without the declaration.
-    # The joint false paths (#314) read each crossing's ends; those they
-    # cannot match are noted.
-    joint = bool(safe.paths.joint)
-    resets = (
-        clocks.reset_reads(view, _process_edges(conn, EdgeKind.RESETS))
-        if joint or safe.paths.hier_pins  # #391: a pin note's flop
-        else set()
-    )
-    undecided: set[str] = set()
     rows = []
     for row in zip(raw, syncs, unsyncs, branches, strict=True):
         sig, driver, root, proc, reader_root, _conf = row[0]
@@ -2201,6 +2209,11 @@ def _cdc_suspects(
             "site": sites.site(driver, proc, root, reader_root),
             "placement": sites.placement(driver, proc, root, reader_root),
             "declared_async": verdict[1],
+            "waived_launchers": tuple(
+                clocks.launcher_label(reg, names.qual, instance)
+                for reg in waived.get((sig, root, proc, reader_root), ())
+                if not verdict[0]
+            ),
         }
         for (sig, driver, root, proc, reader_root, conf), sync, unsync, branch, verdict in rows
     ]
