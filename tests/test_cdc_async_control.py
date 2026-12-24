@@ -226,9 +226,9 @@ def test_no_clear_clock_is_a_build_warning(
     payload, _graph, warnings = _build(tmp_path, fixtures_dir, line)
     assert not [row for row in _rows(payload) if row[0] == "a_q"]
     assert warnings == [
-        "1 process(es) wait for several edges, and which one is the clock is not clear: "
-        f"top.sv:18 ({terms}). Crossings into or out of them are not listed; the clock is the "
-        "one edge the body does not read"
+        f"1 process(es) have no clear clock: top.sv:18 ({terms}). Crossings into or out of "
+        "them can be missing; in SystemVerilog the clock is the one edge the body does not "
+        "read, in VHDL the one rising_edge, or 'event with a level, tests"
     ]
 
 
@@ -246,5 +246,5 @@ def test_many_processes_are_one_warning(tmp_path: Path, fixtures_dir: Path) -> N
     )
     _payload, _graph, warnings = _build(tmp_path, fixtures_dir, line)
     (warning,) = warnings
-    assert warning.startswith("8 process(es) wait for several edges")
+    assert warning.startswith("8 process(es) have no clear clock")
     assert "top.sv:22 (ca or cb), 3 more. Crossings" in warning

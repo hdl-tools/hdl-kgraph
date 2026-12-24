@@ -5,7 +5,8 @@ the process with the ``if``. :func:`read_register` reads such a statement: its
 clocks, its asynchronous resets and the register-transfer facts
 :mod:`hdl_kgraph.graph.synchronizers` judges a synchronizer by. The facts claim
 a plain copy only for the synthesis form; whatever else the statement holds is
-recorded as logic, which no synchronizer has.
+recorded as logic, which no synchronizer has. :func:`process_clocks` reads the
+edge a process tests for with ``clk'event`` or in a ``wait until`` (#646).
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ _LEVEL_RE = re.compile(
     re.IGNORECASE,
 )
 _WORD_RE = re.compile(r"(?!(?:true|false)$)[a-z]\w*", re.IGNORECASE)
+#: The name of a clock: a whole ``_``-delimited token (#76).
+CLOCK_NAME_RE = re.compile(r"(?:^|_)(?:clk|clock)(?:_?n|_?b)?$", re.IGNORECASE)
 _LITERAL_LEVEL = {"'1'": "posedge", "'0'": "negedge"}
 
 
@@ -133,9 +136,22 @@ def edge_function(name: TSNode) -> str | None:
     return EDGE_FUNCTIONS.get(_text(head[-1]).strip(". \t\r\n").lower())
 
 
-def _edges(cond: TSNode | None, objects: Collection[str]) -> list[_Edge]:
+def _negated(node: TSNode) -> TSNode | None:
+    """The ``not`` around *node*, with or without parentheses."""
+    while (parent := node.parent) is not None:
+        parts = _named(parent)
+        if len(parts) == 2 and _text(parts[0]).strip().lower() == "not":
+            return parent
+        if len(parts) != 1:
+            return None
+        node = parent
+    return None
+
+
+def _edges(cond: TSNode | None, objects: Collection[str], alone: bool = False) -> list[_Edge]:
     """The clock edges *cond* tests: ``rising_edge(clk)``, and ``clk'event``
-    or ``not clk'stable`` beside a comparison of ``clk``."""
+    or ``not clk'stable`` beside a comparison of ``clk``. *alone*: also without
+    one, where the edge is not known."""
     if cond is None:
         return []
     found: list[_Edge] = []
@@ -150,9 +166,11 @@ def _edges(cond: TSNode | None, objects: Collection[str]) -> list[_Edge]:
                 found.append(_Edge(_root(args[0]), edge, [args[0]], [node]))
         elif node.type == "relational_expression":
             sides = [_bare(c) for c in _named(node) if c.type != "relational_operator"]
+            equal = any(_text(c).strip() == "=" for c in _named(node))
             for side, other in (sides, sides[::-1]) if len(sides) == 2 else ():
                 if side.type == "name" and not _attribute(side):
-                    levels.append((_object(side), _LITERAL_LEVEL.get(_text(other).strip()), node))
+                    level = _LITERAL_LEVEL.get(_text(other).strip()) if equal else None
+                    levels.append((_object(side), level, node))
         for child in node.children:
             walk(child)
 
@@ -164,15 +182,110 @@ def _edges(cond: TSNode | None, objects: Collection[str]) -> list[_Edge]:
             continue
         event = name
         if attribute == "stable":
-            negated = name.parent.parent if name.parent is not None else None
-            if negated is None or not _text(negated).lower().startswith("not"):
+            negated = _negated(name)
+            if negated is None:
                 continue
             event = negated
         level = next((lv for lv in levels if lv[0] == _object(name)), None)
-        if level is not None:
+        if level is not None or alone:
             sites = [n for n in names if _object(n) == _object(name)]
-            found.append(_Edge(_root(name), level[1], sites, [event, level[2]]))
+            operands = [event] if level is None else [event, level[2]]
+            found.append(_Edge(_root(name), level[1] if level else None, sites, operands))
     return found
+
+
+def _clock_edges(cond: TSNode, objects: Collection[str]) -> list[_Edge]:
+    """:func:`_edges`, but beside a call of an edge function an attribute tests
+    data."""
+    edges = _edges(cond, objects)
+    return [e for e in edges if len(e.operands) == 1] or edges
+
+
+#: ``(name, edge, site)`` of a clock.
+_Clock = tuple[str, str | None, TSNode]
+_BODY = "if_statement_body"
+
+
+def process_clocks(
+    body: TSNode, targets: Collection[TSNode], objects: Collection[str]
+) -> tuple[list[_Clock], set[str]]:
+    """The clocks the process *body* waits for without an edge function (#646).
+    If there are none, the nets whose event it tests or waits for: which of them
+    is the clock is not clear. *targets*: those of its signal assignments.
+
+    An edge counts as in a concurrent assignment (:func:`_edges`), but not one
+    tested behind another edge: that is a test of data. ``clk'event`` alone and
+    ``wait until clk = '1'`` count where the process waits for nothing else."""
+    ifs: list[tuple[TSNode, TSNode]] = []  # the statement, its condition
+    others: list[TSNode] = []
+    until: list[TSNode] = []
+    waits: list[TSNode] = []
+
+    def walk(node: TSNode, gated: bool) -> None:
+        edge = False
+        if node.type == "wait_statement":
+            waits.append(node)
+        elif node.type == "condition_clause":
+            until.append(next(c for c in reversed(_named(node)) if c.type != "until"))
+        elif node.type == "when_expression" and not gated:
+            others.append(node)
+        elif node.type in ("if_statement", "elsif_statement"):
+            cond = next(c for c in _named(node) if c.type not in ("if", "elsif"))
+            edge = bool(_edges(cond, objects, alone=True))
+            if not gated:
+                ifs.append((node, cond))
+        for child in node.children:
+            walk(child, gated or (edge and child.type == _BODY))
+
+    walk(body, False)
+    # Behind a wait for an edge, the process goes on at that edge only.
+    tested = [e for cond in until for e in _clock_edges(cond, objects)] or [
+        e for cond in [*(c for _n, c in ifs), *others] for e in _clock_edges(cond, objects)
+    ]
+    if tested:
+        return [(e.clock, e.edge, e.sites[0]) for e in tested], set()
+    if not targets:
+        return [], set()  # a check, no register
+    events = {_root(n) for n in _names(body, objects) if _attribute(n) in ("event", "stable")}
+    if len(waits) == len(until) == 1 and len(_named(waits[0])) == 1:
+        return _awaited(until[0], objects)
+    single = [(n, cond, e) for n, cond in ifs for e in _edges(cond, objects, alone=True)]
+    if len(events) == len(single) == 1 and not waits:
+        node, cond, edge = single[0]
+        if _decides(cond, [edge]) and all(_only_behind(node, target) for target in targets):
+            return [(edge.clock, None, edge.sites[0])], set()
+    return [], events
+
+
+def _awaited(cond: TSNode, objects: Collection[str]) -> tuple[list[_Clock], set[str]]:
+    """:func:`process_clocks` for ``wait until`` *cond*, the only wait: the one
+    net *cond* reads, if it waits for its event or level, or of several the one
+    with the name of a clock."""
+    names = {_root(name): name for name in _names(cond, objects)}
+    found: dict[str, str | None] = {
+        e.clock: None for e in _edges(cond, objects, alone=True) if e.clock in names
+    }
+    for operand in _operands(cond):
+        net = _level_test(operand)
+        if net in names and net is not None:
+            text = _text(_bare(operand)).lower()
+            low = sum((text.startswith("not"), "/=" in text, "'0'" in text or "false" in text))
+            found[net] = "negedge" if low % 2 else "posedge"
+    if len(names) > 1:
+        named = [net for net in found if CLOCK_NAME_RE.search(net)]
+        found = {net: found[net] for net in named} if len(named) == 1 else {}
+    return [(net, edge, names[net]) for net, edge in found.items()], set() if found else set(names)
+
+
+def _only_behind(node: TSNode, target: TSNode) -> bool:
+    """Whether *target* is assigned in the last branch of an ``if``, which is
+    that of *node*, or in one before it."""
+    if any(c.type in ("elsif_statement", "else_statement") for c in node.children):
+        return False
+    first = node
+    while first.type == "elsif_statement" and first.parent is not None:
+        first = first.parent
+    return first.start_byte <= target.start_byte and target.end_byte <= node.end_byte
 
 
 def _operands(cond: TSNode) -> list[TSNode]:
@@ -238,7 +351,13 @@ def read_register(
     tests = [_edges(cond, objects) for _value, cond in branches]
     gate = _edges(guard, objects)
     if not gate and not any(tests):
-        return None
+        # ``q <= d when clk'event;``: no other value is loaded (#646).
+        tests = [_edges(cond, objects, alone=True) for _value, cond in branches]
+        cond = branches[-1][1] if branches else None
+        if cond is None or not tests[-1] or sum(map(len, tests)) != 1:
+            return None
+        if not _decides(cond, tests[-1]):
+            return None
     out = ClockedAssignment()
     for edge in [*gate, *(e for es in tests for e in es)]:
         out.clocks[edge.clock] = out.clocks.get(edge.clock) or edge.edge

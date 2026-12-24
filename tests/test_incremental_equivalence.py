@@ -12913,6 +12913,17 @@ _HIDDEN_CASES = {
         "en_q) q <= a_q;", "en_q) if (!en_q || i) q <= 0; else q <= a_q;", set(),
         {"no_synchronizer"},
     ),
+    # #646: a VHDL clock edge without an edge function, and a test of data.
+    "vhdl_event": (
+        "vhdl_classic_edge/top.vhd", None, "if cb'event and cb = '1' then", "if cb = '1' then",
+        {"unknown"}, set(),
+    ),
+    "vhdl_wait": (
+        "vhdl_classic_edge/top.vhd",
+        ("(cb) begin if cb'event and cb = '1' then q <= a_q; end if;",
+         "begin wait until cb = '1'; q <= a_q;"),
+        "cb = '1';", "cb = '1' for 5 ns;", {"unknown"}, set(),
+    ),
     # #625: the second bit gates the launching clock, or the capturing one.
     "element_gate": (
         "cdc_element_clock/top.sv", None, ".ck(ca), .en(g_en)", ".ck(cb), .en(g_en)",

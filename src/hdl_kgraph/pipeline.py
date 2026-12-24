@@ -673,8 +673,8 @@ _MAX_UNCLEAR_CLOCKS = 5
 
 
 def unclear_clock_warnings(store: SqliteStore) -> list[str]:
-    """One build warning for all processes with several edges in their event
-    control, none of which could be told to be the clock (#631)."""
+    """One build warning for all processes that wait for an edge, but none that
+    could be told to be the clock (#631, #646)."""
     found = store.load_unclear_clocks()
     if not found:
         return []
@@ -684,9 +684,9 @@ def unclear_clock_warnings(store: SqliteStore) -> list[str]:
     if len(found) > len(names):
         names.append(f"{len(found) - len(names)} more")
     return [
-        f"{len(found)} process(es) wait for several edges, and which one is the clock is not "
-        f"clear: {', '.join(names)}. Crossings into or out of them are not listed; the clock is "
-        "the one edge the body does not read"
+        f"{len(found)} process(es) have no clear clock: {', '.join(names)}. Crossings into or "
+        "out of them can be missing; in SystemVerilog the clock is the one edge the body does "
+        "not read, in VHDL the one rising_edge, or 'event with a level, tests"
     ]
 
 

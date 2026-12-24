@@ -3936,6 +3936,9 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **Classic VHDL clock edges (#646).** The SoC has no VHDL: every row, count, domain and RDC
+  entry is the same.
+
   **A gate of another clock (#625).** Four rows change in each run, one place under four tops:
   `.d_i(~pmu_cpu_clk_en)`, `multi_bit_n_flop` since #606, is an `n_flop`. The other bit of its
   register enables a gate of the launching `core_clk`. No row is added or gone. The count of

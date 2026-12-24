@@ -40,7 +40,8 @@ Implementation notes:
   ``f(x)`` reads ``f`` — indexing and calls are syntactically identical in
   VHDL, a documented approximation). Sensitivity-list names are READS with
   ``role="sensitivity"``. ``rising_edge(x)``/``falling_edge(x)`` anywhere in
-  the body → CLOCKED_BY at 1.0 (``evidence: "edge_function"``); without one,
+  the body → CLOCKED_BY at 1.0 (``evidence: "edge_function"``), and so do
+  ``clk'event and clk = '1'`` and ``wait until clk = '1'`` (#646); without one,
   a two-name sensitivity list with a unique clk/clock-pattern name →
   CLOCKED_BY at 0.4. Reset-pattern names (rst/reset/clr/clear) in the
   sensitivity list or reads → RESETS at 0.4 (``evidence: "name"``).
@@ -80,9 +81,11 @@ from hdl_kgraph.parser.base import (
     validate_grammar,
 )
 from hdl_kgraph.parser.vhdl_register import (
+    CLOCK_NAME_RE,
     ClockedAssignment,
     edge_function,
     is_library_name,
+    process_clocks,
     read_register,
 )
 from hdl_kgraph.schema import (
@@ -100,12 +103,6 @@ SUFFIXES = frozenset({".vhd", ".vhdl"})
 VHDL_LANGUAGE = TSLanguage(tree_sitter_vhdl.language())
 
 DEFAULT_LIBRARY = "work"
-
-# Anchored to whole `_`-delimited tokens (optionally with an `_n`/`_b` polarity
-# suffix) so control names like ``rst``/``rst_n``/``sys_clk`` match but data names
-# that merely contain the substring (``clear_count``, ``reset_value``,
-# ``restart_addr``) do not. See issue #76.
-_CLOCK_NAME_RE = re.compile(r"(?:^|_)(?:clk|clock)(?:_?n|_?b)?$", re.IGNORECASE)
 
 
 #: A selected name ``lib.unit``, split at its last dot outside an extended
@@ -644,16 +641,18 @@ class _Walker(_WalkerBase[_Scope]):
         for name in sensitivity:
             emit(EdgeKind.READS, name, body, role="sensitivity")
 
-        # Clocks: rising_edge/falling_edge is definitive; otherwise a unique
-        # clk-pattern name in a short sensitivity list is a 0.4 heuristic.
-        clocks = self._edge_function_clocks(body)
+        # Clocks: a tested edge is definitive; otherwise a unique clk-pattern
+        # name in a short sensitivity list is a 0.4 heuristic.
+        clocks: list[tuple[str, str | None, TSNode]] = [*self._edge_function_clocks(body)]
+        tested, unclear = process_clocks(body, targets, self._nets - variables)
+        clocks += tested
         clock_names = set()
         for name, edge, site in clocks:
             if name not in clock_names:
                 clock_names.add(name)
                 emit(EdgeKind.CLOCKED_BY, name, site, evidence="edge_function", edge=edge)
         if not clocks and len(sensitivity) <= 2:
-            candidates = [n for n in sensitivity if _CLOCK_NAME_RE.search(n)]
+            candidates = [n for n in sensitivity if CLOCK_NAME_RE.search(n)]
             if len(candidates) == 1:
                 clock_names.add(candidates[0])
                 emit(
@@ -663,6 +662,8 @@ class _Walker(_WalkerBase[_Scope]):
                     confidence=CONFIDENCE_HEURISTIC,
                     evidence="name",
                 )
+        if targets and unclear and not clock_names:
+            proc.attrs["unclear_clock"] = sorted(unclear)
         reads = {name for kind, name in emitted if kind is EdgeKind.READS}
         for name in sorted(reads | set(sensitivity)):
             if RESET_NAME_RE.search(name) and name not in clock_names:

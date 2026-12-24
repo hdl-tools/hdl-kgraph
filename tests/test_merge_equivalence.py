@@ -575,9 +575,9 @@ def _assert_same_db(merged: Path, built: Path) -> None:
 
 #: The build warning for the fixture's two-edge process (#631).
 _UNCLEAR = (
-    "1 process(es) wait for several edges, and which one is the clock is not clear: t.sv:4 "
-    "(tck or trst). Crossings into or out of them are not listed; the clock is the one edge "
-    "the body does not read"
+    "1 process(es) have no clear clock: t.sv:4 (tck or trst). Crossings into or out of them "
+    "can be missing; in SystemVerilog the clock is the one edge the body does not read, in "
+    "VHDL the one rising_edge, or 'event with a level, tests"
 )
 
 

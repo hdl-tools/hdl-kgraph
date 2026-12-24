@@ -122,6 +122,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A VHDL process with a classic clock edge has a clock (#646).** `if clk'event and clk = '1'
+  then`, `not clk'stable`, `wait until clk'event and clk = '1'` and `wait until clk = '1'` clock
+  a process like `rising_edge(clk)`, with the code that reads the edge of a concurrent
+  assignment. Such a register was taken for logic, and every crossing into, out of or through it
+  was missing. An event on data behind the clock edge is no clock. A process that tests an event
+  but has no clear clock is named in the build warning of #631, whose text now covers both
+  languages. More crossings can be listed. No schema or IR version change.
+
 - **A bit that only gates another clock no longer makes a crossing wide (#625).** One bit of a
   register through two flops was `multi_bit_n_flop` when a second bit of it enabled a clock gate,
   whichever clock that was. It is an `n_flop` when the graph shows that the gated clock is not

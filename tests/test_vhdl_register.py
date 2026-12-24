@@ -195,7 +195,7 @@ def _statement(text: str) -> tuple[dict[EdgeKind, dict[str, dict[str, Any]]], tu
         ),
         # No clock edge.
         ("q <= d when sel = '1' else '0';", {}, {}, {"d", "sel"}),
-        ("q <= d when sel'event;", {}, {}, {"d", "sel"}),
+        ("q <= d when sel'event else a;", {}, {}, {"d", "sel", "a"}),
         ("q <= d when clk'stable and clk = '1';", {}, {}, {"d", "clk"}),
         ("q <= d;", {}, {}, {"d"}),
         ("b : block (en = '1') begin q <= guarded d; end block;", {}, {}, {"d"}),

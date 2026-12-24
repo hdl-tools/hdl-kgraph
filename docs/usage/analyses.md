@@ -1324,7 +1324,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (#519).** `q <= d when rising_edge(clk);` is a flip-flop on `clk`, like the
   process with the `if`. The edge is `rising_edge` / `falling_edge`, or
   `clk'event` or `not clk'stable` beside a comparison of `clk`, in any condition of the
-  assignment or, for a `guarded` one, in the condition of its block. In `q <=
+  assignment or, for a `guarded` one, in the condition of its block; `q <= d when
+  clk'event;` counts, too, if it loads nothing without the event (#646). In `q <=
   '0' when rst = '1' else d when rising_edge(clk);` a reset-named net whose
   level loads a constant before the edge is an asynchronous reset, also for
   the RDC view; one with another name (`kill`) is data, so it stays
@@ -1333,6 +1334,17 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   counts as a copy: a value or condition of any other kind (`rising_edge(clk) or
   en = '1'`, another value after the edge) is logic, and a shift register `s <=
   s(0) & d` is `unknown` or judged by its name, as in a process.
+- <a id="vhdl-process-clock"></a>**The clock of a VHDL process (#646)** is the net of a
+  `rising_edge` or `falling_edge` call, or the one whose event an `if`, an `elsif`, a
+  conditional assignment or a `wait until` tests beside its level: `clk'event and clk = '1'`,
+  `not clk'stable and clk = '0'`. Behind such an edge, or beside a call of an edge function,
+  another `'event` is a test of data. Two forms count only when the process waits for nothing
+  else: `if clk'event then` without a level, if every value is loaded there or in a branch
+  before it, and `wait until clk = '1'` as the only wait, without a timeout. If that wait
+  tests several nets, the clock is the only one with a clock's name. A process that drives a
+  signal and tests an event, or waits so, but has no clear clock gets the
+  [build warning](#cdc-clock-by-use) of #631 with the nets that may be it. `wait on clk`
+  followed by a test of its level, and several waits for a level, are not read.
 - <a id="vhdl-names-and-targets"></a>**VHDL names and targets (#624).** A signal or port may have
   the name of an object of a standard library (`error`, `read`, `write`, `line`, `input`, `note`):
   it counts as a net where the architecture, its entity or a package they use declares it, and not
@@ -2538,7 +2550,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     make every process it reset look multi-clock and silently drop out of
     the CDC analysis, and the reset net was exempt as "a clock net".
     VHDL processes are not affected: their clock comes from
-    `rising_edge`/`falling_edge`, never from the sensitivity list, and the
+    [the edge they test](#vhdl-process-clock), never from the sensitivity list, and the
     wider name rule only adds name-heuristic `RESETS` there.
   - <a id="cdc-clock-by-use"></a>**The clock is the edge the body does not read (#631).** Where
     names and plain tests leave no single clock, the body decides: of the edges, a flop reads

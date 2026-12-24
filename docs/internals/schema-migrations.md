@@ -1324,6 +1324,12 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Classic VHDL clock edges need no bump (#646)
+
+#646 adds CLOCKED_BY edges for `clk'event` and `wait until` in VHDL processes, in the shape of
+those for `rising_edge` (`edge` is `null` where no level is tested), and the PROCESS attr
+`unclear_clock` of #631. `update` rebuilds a database another version of the tool wrote (#526).
+
 ### Gates of another clock need no bump (#625)
 
 #625 changes how the CDC view judges one element of a register that also enables a clock gate:
