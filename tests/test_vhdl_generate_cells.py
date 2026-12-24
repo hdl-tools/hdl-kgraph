@@ -92,7 +92,8 @@ def _no_index(text: str, form: str) -> str:
     [
         ("", [], []),
         # Through a VHDL generate statement or block: these rows fail before.
-        ("-to [get_cells {gen_blk[*]/u_sync}]", [_F], []),
+        # gen_blk is in u_mid, not at the top level (#521).
+        ("-to [get_cells -hierarchical {gen_blk[*]/u_sync}]", [_F], []),
         ("-to [get_cells {u_mid/gen_blk[*]/u_sync}]", [_F], []),
         ("-to [get_cells {u_mid/gen_blk[*].u_sync}]", [_F], []),
         # A loop step with no index names no iteration (#427; every
@@ -113,7 +114,7 @@ def _no_index(text: str, form: str) -> str:
         ("-to [get_cells g_case/u_sc]", [_C], []),
         ("-to [get_cells {outer[*]/inner/u_sn}]", [_N], []),
         ("-to [get_cells blk/u_sb]", [_B], []),
-        ("-to [get_cells */u_s*]", [_F, _I, _C, _B], []),
+        ("-to [get_cells -hierarchical */u_s*]", [_F, _I, _C, _B], []),
         # Boundaries: a path that matches nothing still matches no net.
         ("-to [get_cells {nope_blk[0]/u_sync}]", [], [_no_net("nope_blk[0]/u_sync")]),
         ("-to [get_cells {g_if[0]/u_si}]", [], [_no_net("g_if[0]/u_si")]),
@@ -185,7 +186,7 @@ def _ends(entries: Any) -> list[str]:
         # bounds: that iteration's copy is waived, the other stays listed
         # (#349; undecided before). These rows fail before.
         (
-            "-to [get_cells {gen_blk[0]/u_sync}]",
+            "-to [get_cells -hierarchical {gen_blk[0]/u_sync}]",
             [f"{_F}@rtl.gen_blk[0].u_sync"],
             [f"{_F}@rtl.gen_blk[1].u_sync"],
         ),
