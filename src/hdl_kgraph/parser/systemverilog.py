@@ -919,7 +919,7 @@ class _Walker(_WalkerBase[_Scope]):
         )
         try:
             self._visit_children(node)
-            self._note_copies(scope_node)
+            self._note_port_branches(scope_node)
         finally:
             self.scopes.pop()
 
@@ -1297,7 +1297,7 @@ class _Walker(_WalkerBase[_Scope]):
         here = self._own_branches(node, self.scope.branches)
         self.scope.port_copies.append(_PortCopy(port, here, kept))
 
-    def _note_copies(self, unit: Node) -> None:
+    def _note_port_branches(self, unit: Node) -> None:
         """Record on *unit* the `` `ifdef `` branches that declare each of its ports
         (``port_branches``, #579): ``[index, copies]`` with one ``[tests, place]`` per
         copy, none for a port that every compile has. The place of the copy the node
