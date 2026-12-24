@@ -140,7 +140,9 @@ def summarize(facts: SubsystemFacts) -> dict[str, Any]:
     subs_of: dict[str, list[str]] = defaultdict(list)
     top_of: dict[str, str] = {}  # subsystem id -> top label
     unit_of: dict[str, str] = {}  # subsystem id -> instantiated unit id
-    for (tid, inst_id), cands in by_instance.items():
+    # Sorted: of same-named instances of one top the first keeps the plain id, and
+    # the order they were read in is another after an `update` (#557).
+    for (tid, inst_id), cands in sorted(by_instance.items()):
         conf, target, inst_name = sorted(cands, key=lambda c: (-c[0], c[1]))[0]
         unit = facts.units.get(target)
         if unit is None:
