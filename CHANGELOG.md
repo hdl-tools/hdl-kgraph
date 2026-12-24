@@ -122,6 +122,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A bit that only gates another clock no longer makes a crossing wide (#625).** One bit of a
+  register through two flops was `multi_bit_n_flop` when a second bit of it enabled a clock gate,
+  whichever clock that was. It is an `n_flop` when the graph shows that the gated clock is not
+  the capturing one and that neither is made of the other. A gate of the capturing clock, of one
+  divided, inverted, muxed or generated from it, or of a clock that is not known counts as before.
+  No crossing is added or gone; with asynchronous clock groups in the SDC, such a crossing is now
+  waived like any synchronized one. No schema or IR version change.
+
 - **A flop with an asynchronous control of any form has a clock (#631).** `always_ff @(posedge
   clk or negedge en_q) if (!en_q || x) q <= 0; else q <= a_q;` got no clock, and everything it
   captured was missing from `query cdc` and the reset-domain crossings, when the control had no

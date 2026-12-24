@@ -12913,6 +12913,16 @@ _HIDDEN_CASES = {
         "en_q) q <= a_q;", "en_q) if (!en_q || i) q <= 0; else q <= a_q;", set(),
         {"no_synchronizer"},
     ),
+    # #625: the second bit gates the launching clock, or the capturing one.
+    "element_gate": (
+        "cdc_element_clock/top.sv", None, ".ck(ca), .en(g_en)", ".ck(cb), .en(g_en)",
+        {"n_flop"}, {"multi_bit_n_flop"},
+    ),
+    "element_mux": (
+        "cdc_element_clock/top.sv", (".ck(ca), .en(g_en), .g(g));", ".ck(h), .en(g_en), .g(g));"
+        " assign h = d ? ca : cc; logic z; always_ff @(posedge h) z <= d;"),
+        "ca : cc", "ca : cb", {"n_flop"}, {"multi_bit_n_flop"},
+    ),
     # #624: a VHDL signal named like a library's object, a selected assignment.
     "vhdl_name": (
         "vhdl_library_names/top.vhd", None, "m <= error;", "m <= en;", {"unknown"}, set(),

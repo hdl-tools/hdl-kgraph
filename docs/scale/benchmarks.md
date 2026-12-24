@@ -3936,6 +3936,13 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **A gate of another clock (#625).** Four rows change in each run, one place under four tops:
+  `.d_i(~pmu_cpu_clk_en)`, `multi_bit_n_flop` since #606, is an `n_flop`. The other bit of its
+  register enables a gate of the launching `core_clk`. No row is added or gone. The count of
+  unsynchronized rows falls by 12, or 4 with `-D SYNTHESIS`: two more rows per top are the
+  simulation branch of the same synchronizer. With the SDC these are waived by the clock groups.
+  The clock-domains summary takes 4.3 s instead of 3.9 s of CPU time (median of 5).
+
   **The clock among several edges (#631).** All SoC flops with an asynchronous reset name or
   test it plainly: the reports are byte for byte the same, and no process has an unclear clock.
 

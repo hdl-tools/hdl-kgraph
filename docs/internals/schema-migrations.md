@@ -1324,6 +1324,12 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Gates of another clock need no bump (#625)
+
+#625 changes how the CDC view judges one element of a register that also enables a clock gate:
+no node, edge, attr, table or metadata key changes. `update` rebuilds a database another version
+of the tool wrote (#526), and its stored summaries with it.
+
 ### The clock of a flop with an asynchronous control needs no bump (#631)
 
 #631 tells the clock among several edges by what the body reads: such a process gets one

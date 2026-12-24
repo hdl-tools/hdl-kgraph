@@ -2132,8 +2132,9 @@ def _cdc_suspects(
 
     sites = clocks.CrossingSites(view, names.qual, names.name, tops)
     groups = clocks.same_clock_groups(same_clock or [])
+    generated = _sql_generated_objects(conn, black_box, skip)
     declared = clocks.sdc_same_clock(
-        _sql_generated_objects(conn, black_box, skip),
+        generated,
         groups,
         objects,
         lambda: _SqlHierarchy(conn),
@@ -2160,7 +2161,12 @@ def _cdc_suspects(
     classes = clocks.add_sdc_same_clock(
         index, configured, declared, view, names.name, objects, misses, group_ambiguous
     )
-    elements = clocks.element_reads(_SqlDesign(conn), index, view, names.name, classes)
+    masters = clocks.generated_masters(
+        generated, view, objects, lambda: _SqlHierarchy(conn), names.name, tops
+    )
+    elements = clocks.element_reads(
+        _SqlDesign(conn), index, view, names.name, classes, masters, facts
+    )
     syncs, unsyncs = synchronizers.classify_with_reasons(
         index, raw, facts, clocks.base_id, elements
     )
@@ -2367,6 +2373,14 @@ class _SqlDesign:
             for nid, kind, held, qualified, file, language, attrs in rows.fetchall()
         ]
 
+    def instances(self, unit: str) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT e.src FROM nodes u JOIN edges e ON e.dst = u.id AND e.kind = ? "
+            "WHERE u.qualified_name = ? AND e.src NOT LIKE 'elab:%'",
+            (EdgeKind.INSTANTIATES.value, unit),
+        )
+        return [inst for (inst,) in rows.fetchall()]
+
     def overrides(self, unit: str) -> list[list[Any]]:
         rows = self._conn.execute(
             "SELECT DISTINCT i.id, json_extract(i.attrs, '$.param_overrides') "
@@ -2396,6 +2410,13 @@ class _SqlDesign:
         )
         for row in rows.fetchall():
             yield port_read_from(*row)
+
+    def connections(self) -> Iterator[tuple[str, str, Any]]:
+        yield from self._conn.execute(
+            "SELECT src, dst, json_extract(attrs, '$.expr_text') FROM edges "
+            "WHERE kind = ? AND src NOT LIKE 'elab:%'",
+            (EdgeKind.CONNECTS.value,),
+        ).fetchall()
 
     def odd_connections(self) -> Iterator[tuple[str, str]]:
         rows = self._conn.execute(
