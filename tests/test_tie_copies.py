@@ -141,13 +141,32 @@ def test_other_logic_does_not(body: str, tmp_path: Path) -> None:
         assert "static_suppressed_count" not in payload
 
 
-@pytest.mark.parametrize("name", ["v", "v[2]"])
-def test_a_tie_on_a_vector_does_not_travel(name: str, tmp_path: Path) -> None:
-    body = "logic [3:0] w; assign w = v; assign v = {d, d, d, e}; assign sel = w; assign t = ~v;"
-    payload = _tied(tmp_path / "r", body, f"set_case_analysis 0 [get_nets {{u/{name}}}]")
-    assert payload["cdc_suspect_count"] == 1
-    assert payload["static_nets"] == ["leaf.v"]
-    assert "static_derived" not in payload
+@pytest.mark.parametrize("name", ["get_nets {u/v}", "get_nets {u/v[3]}", "get_pins u/v_reg_3_/Q"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "logic [3:0] w; assign w = v; assign sel = w; assign t = ~v;",
+        "assign sel = v;",
+        "assign sel = v[3];",
+        "assign sel = ~v[0];",
+        "nibble g (.i(v), .o(sel));",
+        "nibble g (.i(~v), .o(sel));",
+        "buffer g (.i(v), .o(sel));",
+        "buffer g (.i(v[3]), .o(sel));",
+        "not g (sel, v[0]);",
+    ],
+)
+def test_a_tie_on_a_vector_does_not_travel(body: str, name: str, tmp_path: Path) -> None:
+    """One bit of it says nothing of a copy, and the analysis has one node for all."""
+    for value in (0, 1):
+        payload = _tied(
+            tmp_path / str(value),
+            f"always_ff @(posedge cb) v <= {{4{{d}}}}; {body}",
+            f"set_case_analysis {value} [{name}]",
+        )
+        assert payload["cdc_suspect_count"] == 1
+        assert payload["static_nets"] == ["leaf.v"]
+        assert "static_derived" not in payload
 
 
 def test_a_tie_of_the_user_wins(tmp_path: Path) -> None:
