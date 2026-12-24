@@ -136,7 +136,7 @@ from hdl_kgraph.names import (
     vhdl_identifiers,
     vhdl_name,
 )
-from hdl_kgraph.parser.base import FileIR, UnresolvedRef, within_root
+from hdl_kgraph.parser.base import SCOPED_KINDS, FileIR, UnresolvedRef, within_root
 from hdl_kgraph.parser.positional import bind_positional, declared_copies, is_skipped, read_branches
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
@@ -200,6 +200,11 @@ _SCOPED_REF_KINDS = frozenset(
         EdgeKind.COVERS,
     }
 )
+
+#: What a ref tells the link alone, and no edge: what a positional one binds to
+#: (#579; the edges that derive from it have the branches, #639), and the
+#: generate blocks that a called subroutine's names are looked up from (#476).
+_LINK_ONLY = frozenset({"branches", "compile", "blocks", "call_blocks"})
 
 #: Unit kinds that own the port/signal namespace scoped refs resolve in.
 _SCOPED_UNIT_KINDS = frozenset(
@@ -1387,22 +1392,72 @@ class _Linker:
         self._scope_indices[unit_id] = dict(index)
         return self._scope_indices[unit_id]
 
-    def _scoped_signal_target(self, unit_id: str, name: str) -> tuple[list[str], float]:
+    def _seen_from(
+        self, unit_id: str, signals: list[Node], src_id: str, blocks: list[int] | None, line: int
+    ) -> tuple[list[Node], bool]:
+        """Those of *signals*, of one name in *unit_id*, that the name can mean
+        for the reference of *src_id* in *line* (#476), and whether that is not
+        certain. *blocks* are the generate blocks it is looked up from, if not
+        those of *src_id*.
+
+        The innermost declaration hides the others, unless a compile has the
+        reference without it: one of an `` `ifdef `` branch, or one that only
+        follows the reference. Then the next one out counts as well. Each scope's
+        does where the blocks are not known: of a kind of node that does not say
+        them, in a unit with a syntax error, and if no declaration is visible
+        (a hierarchical name)."""
+        if not any("blocks" in n.attrs for n in signals):
+            return signals, False
+        src = self.node_obj[src_id]
+        known = not self.node_obj[unit_id].attrs.get("blocks_unsure")
+        if blocks is not None:
+            line = 0  # that of the call, not of what the subroutine says
+        elif src.kind in SCOPED_KINDS:
+            blocks = list(src.attrs.get("blocks") or ())
+        else:
+            known, blocks = False, []
+        scopes: dict[tuple[int, ...], list[Node]] = defaultdict(list)
+        for node in signals:
+            scopes[tuple(node.attrs.get("blocks") or ())].append(node)
+        visible = [s for s in scopes if list(s) == blocks[: len(s)]] if known else []
+        found: list[list[Node]] = []
+        for scope in sorted(visible, key=len, reverse=True) or sorted(scopes):
+            sure = [n for n in scopes[scope] if not n.attrs.get("conditional")]
+            found.append(sure or scopes[scope])
+            if visible and any(
+                not n.attrs.get("branch_only")
+                and not (line and n.file == src.file and n.line_span and n.line_span[0] > line)
+                for n in sure
+            ):
+                break
+        return [n for nodes in found for n in nodes], len(found) > 1
+
+    def _scoped_signal_target(
+        self, unit_id: str, name: str, ref: UnresolvedRef, blocks: list[int] | None = None
+    ) -> tuple[list[str], float]:
         """(target ids, confidence) for *name* in *unit_id*'s namespace.
 
         ([], 0) means the name is a constant or some other non-signal
         declaration — not dataflow. An undeclared name gets a SIGNAL stub
-        child (implicit nets / typos) at ≤ 0.6. Multiple matches follow the
-        same confidence contract as global resolution: the declaration the
+        child (implicit nets / typos) at ≤ 0.6. A name declared more than once
+        is that of the innermost generate block around *ref* that declares it
+        (:meth:`_seen_from`; *blocks* where a called subroutine says it). Of
+        several matches left, the same confidence contract holds as for global
+        resolution: the declaration the
         preprocessor did not stamp ``conditional`` (the `ifdef arm normal
         evaluation selects) wins at 1.0, a PORT wins over SIGNALs of its name
-        (a generate-block local, or a non-ANSI redeclaration ``output y; wire
+        in the same scope (a non-ANSI redeclaration ``output y; wire
         y;`` stored before pass 1 merged them, #450) and a genuine tie emits
         every candidate at 0.6.
         """
         matches = self._scope_index_for(unit_id).get(name, [])
         signals = [n for n in matches if n.kind in _SIGNAL_KINDS]
         if signals:
+            if len(signals) > 1:
+                line = ref.line_span[0] if ref.line_span else 0
+                signals, several = self._seen_from(unit_id, signals, ref.src_id, blocks, line)
+                if several:
+                    return [n.id for n in signals], CONFIDENCE_AMBIGUOUS
             selected = [n for n in signals if not n.attrs.get("conditional")] or signals
             if len(selected) == 1:
                 return [selected[0].id], CONFIDENCE_RESOLVED
@@ -1428,7 +1483,9 @@ class _Linker:
             if not self._declares_net(unit_id, ref.target_name):
                 return
             ref = replace(ref, attrs={k: v for k, v in ref.attrs.items() if k != "library_name"})
-        targets, confidence = self._scoped_signal_target(unit_id, ref.target_name)
+        targets, confidence = self._scoped_signal_target(
+            unit_id, ref.target_name, ref, ref.attrs.get("blocks")
+        )
         for target in targets:
             self._emit(ref, target, confidence)
 
@@ -3964,9 +4021,17 @@ class _Linker:
         base = confidence if len(identifiers) == 1 else min(confidence, CONFIDENCE_AMBIGUOUS)
         if len(flows) > 1:  # inout: direction is a guess either way
             base = min(base, CONFIDENCE_AMBIGUOUS)
+        # Where a function called in it reads a name in other blocks (#476).
+        called: dict[str, list[list[int] | None]] = ref.attrs.get("call_blocks") or {}
         resolved = [
-            (name, *self._scoped_signal_target(unit_id, vhdl_name(name) if vhdl else name))
+            (
+                name,
+                *self._scoped_signal_target(
+                    unit_id, vhdl_name(name) if vhdl else name, ref, blocks
+                ),
+            )
             for name in identifiers
+            for blocks in called.get(name, [None])
         ]
         static_base = None if vhdl else self._static_select_base(ref, actual_text, resolved)
         array_sliced = (
@@ -4082,7 +4147,8 @@ class _Linker:
         declared = self._scope_index_for(unit_id)
 
         def nets(name: str) -> list[Node]:
-            return [n for n in declared.get(name, []) if n.kind in _SIGNAL_KINDS]
+            found = [n for n in declared.get(name, []) if n.kind in _SIGNAL_KINDS]
+            return self._seen_from(unit_id, found, ref.src_id, None, 0)[0]
 
         if not nets(base) or any(n.attrs.get("unresolved") for n in nets(base)):
             return None
@@ -4250,11 +4316,7 @@ class _Linker:
         extra: dict[str, Any] | None = None,
     ) -> None:
         attrs: dict[str, object] = {
-            k: v
-            for k, v in ref.attrs.items()
-            # These tell what a positional ref binds to (#579); the edges that
-            # derive from it have the branches (#639).
-            if v is not None and k not in ("branches", "compile")
+            k: v for k, v in ref.attrs.items() if v is not None and k not in _LINK_ONLY
         }
         if extra:
             attrs.update(extra)

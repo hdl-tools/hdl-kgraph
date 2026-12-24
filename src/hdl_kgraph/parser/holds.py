@@ -28,6 +28,9 @@ _SCALAR_RE = re.compile(r"(?:input|output|inout|logic|reg|bit|wire|var|signed|un
 _Lane = tuple[str, str]
 #: Name -> its lowest bit and its number of bits, where they are known.
 Ranges = Mapping[str, tuple[int, int] | None]
+#: The same for each net of a unit: its name and the numbers of the generate
+#: blocks it is declared in (``attrs["blocks"]``, #476).
+Declared = Mapping[tuple[str, tuple[int, ...]], tuple[int, int] | None]
 
 
 def declared_range(type_text: str, unpacked_dims: str) -> tuple[int, int] | None:
@@ -185,15 +188,35 @@ class UnitCopies:
         self._processes.append(process)
         return process
 
-    def record(self, ranges: Ranges) -> None:
+    def record(self, declared: Declared) -> None:
         """Set ``attrs["holds"]`` of each clocked process: ``[register, source]``
         where *source*, the register itself or a net without a register on the
         way, only brings the register's own bits back to their places."""
+        scopes: dict[str, set[tuple[int, ...]]] = defaultdict(set)
+        for name, blocks in declared:
+            scopes[name].add(blocks)
+        ranges = {name: bits for (name, _blocks), bits in declared.items()}
+        several = {name for name, blocks in scopes.items() if len(blocks) > 1}
+
+        def nets(process: _Process) -> dict[str, str]:
+            """Name -> the net it is in *process*, for the names that several
+            scopes declare (#476): the innermost one, told by its blocks."""
+            here = tuple(process.node.attrs.get("blocks") or ())
+            found: dict[str, str] = {}
+            for name in several - process.locals_:
+                seen = [blocks for blocks in scopes[name] if blocks == here[: len(blocks)]]
+                found[name] = f"{name} {max(seen, key=len)}" if seen else f"{name} ?"
+            return found
+
         comb: dict[tuple[str, str], bool] = {}
         clocked: list[tuple[_Process, dict[tuple[str, str], bool]]] = []
         for process in self._processes:
             # A local hides the net of its name.
             known = {n: r for n, r in ranges.items() if n not in process.locals_}
+            net = nets(process) if several else {}
+            for name in net:
+                at = max((b for b in scopes[name] if net[name] == f"{name} {b}"), default=None)
+                known[name] = None if at is None else declared[name, at]
             # One bit has one place.
             pairs = {
                 pair: known.get(pair[0]) == known.get(pair[1]) == (0, 1)
@@ -203,6 +226,8 @@ class UnitCopies:
             for lhs, rhs in process.copies:
                 for pair, keeps in _copies(lhs, rhs, known).items():
                     pairs[pair] = keeps and pairs.get(pair, True)
+            if net:
+                pairs = {(net.get(t, t), net.get(s, s)): keeps for (t, s), keeps in pairs.items()}
             if process.clocked:
                 clocked.append((process, pairs))
                 continue
@@ -210,7 +235,9 @@ class UnitCopies:
                 if target not in process.locals_ and source not in process.locals_:
                     comb[target, source] = keeps and comb.get((target, source), True)
         for process, pairs in clocked:
-            passes = set(process.node.attrs.get("blocking") or ()) | process.locals_
+            net = nets(process) if several else {}
+            blocking = process.node.attrs.get("blocking") or ()
+            passes = {net.get(name, name) for name in blocking} | process.locals_
             through = dict(comb)
             for pair, keeps in pairs.items():
                 if pair[0] in passes:
@@ -236,4 +263,4 @@ class UnitCopies:
                     # A blocking value is resolved in the facts: they name the register.
                     holds.update((register, source) for source in {register, *back})
             if found := sorted(p for p in holds if p[1] not in process.locals_):
-                process.node.attrs["holds"] = [list(pair) for pair in found]
+                process.node.attrs["holds"] = [[n.partition(" ")[0] for n in p] for p in found]

@@ -1988,9 +1988,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   keeps the conservative `logic` facts above, so a synchronizer behind it
   stays `logic_in_chain`: a body with a timing control (`#`, `@`), `wait`,
   `return` / `disable`, an event trigger or a call of its own (so no
-  recursion), an `obj.t()` call, and any call from a combinational process.
+  recursion), an `obj.t()` call, a task that touches a net whose name means
+  another net at the call (#476), and any call from a combinational process.
   A function call is logic, as before (`m1 = id(a); m2 <= m1;` stays
   `logic_in_chain`).
+- **Nets of one name in generate blocks (#476).** `a_q` in `begin : gg` is the
+  `a_q` that `gg` declares, else that of the block around it, else that of the
+  module, in SV and VHDL (generate statements and `block`s), as the languages
+  have it. So each net has the readers and drivers of its own, and two flops
+  `s1`, `s2` in one block are a synchronizer whatever another block calls
+  `s1`. Two nets count, both at 0.6, where the inner one is in an `` `ifdef ``
+  branch that the reader is not known to need, or is declared after the
+  reference; when one process says a name for two nets (its own, and one a
+  function it calls reads), neither gets a synchronizer from it. All nets of
+  the name count in a module with a syntax error, and for a name that no block
+  around it declares. A hierarchical name (`gg.a_q`) is not followed.
 - **A synchronizer in a package task of another file (#284).** The same
   inlining covers a package task called as `pkg::t()` or by the name an
   `import pkg::*` / `import pkg::t` (in the module or at file scope)

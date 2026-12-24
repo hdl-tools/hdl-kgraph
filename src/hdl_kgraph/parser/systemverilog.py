@@ -139,7 +139,7 @@ from hdl_kgraph.parser.base import (
     reset_test_term,
     validate_grammar,
 )
-from hdl_kgraph.parser.holds import UnitCopies, declared_range
+from hdl_kgraph.parser.holds import Declared, UnitCopies, declared_range
 from hdl_kgraph.parser.positional import Branches, is_skipped, own_branches, stored_branches
 from hdl_kgraph.parser.preprocessor import BranchTest, LineOrigin, same_compile
 from hdl_kgraph.parser.primitives import UNKNOWN, behaviour_of, merged_behaviour
@@ -514,6 +514,9 @@ class _Subroutine:
     #: the same file, or a package task of another file parsed from its
     #: ``inline_source``, #284): what a clocked process may inline (#272).
     source: TSNode | None = None
+    #: Name -> the generate blocks that the declarations are in whose bodies say
+    #: it, for a name that a block declares (:meth:`_Walker._said_in`, memoized).
+    said_in: dict[str, frozenset[tuple[int, ...]]] | None = None
 
     def __post_init__(self) -> None:
         selected = {f.name for f in self.formals if not f.conditional}
@@ -744,6 +747,13 @@ class _Walker(_WalkerBase[_Scope]):
         self._file_subs: dict[str, _Subroutine] | None = None
         #: Port and net/variable names the current design unit declares (#239).
         self._unit_names: frozenset[str] = frozenset()
+        #: Those of them that a generate block declares, and the subroutines of
+        #: one name of which a generate block declares one (#476).
+        self._block_nets: frozenset[str] = frozenset()
+        self._block_subs: dict[str, list[_Subroutine]] = {}
+        #: Name -> where the process walked last reads it: ``None`` for its own
+        #: scope, or the blocks a subroutine it calls is in (#476).
+        self._read_in: dict[str, set[tuple[int, ...] | None]] = {}
         #: The plain copies of the current design unit (#621).
         self._copies = UnitCopies()
         #: Task calls the clocked process being walked inlines, by call node
@@ -861,6 +871,8 @@ class _Walker(_WalkerBase[_Scope]):
             attrs["conditional"] = True
         if kind in SCOPED_KINDS:
             self._add_scope(ts_node, attrs)
+            if kind is NodeKind.SIGNAL and attrs.get("blocks") and self._of_a_branch(ts_node):
+                attrs["branch_only"] = True
         node = Node(
             id=node_id,
             kind=kind,
@@ -952,8 +964,15 @@ class _Walker(_WalkerBase[_Scope]):
             attrs["is_macromodule"] = True
         unit = self._new_node(kind, name, node, **attrs)
         saved = self._subs, self._unit_names, self._imports, self._copies
-        self._subs = {**self._file_subroutines(node), **self._unit_subroutines(node)}
-        self._unit_names = self._unit_signal_names(node)
+        in_blocks = self._block_nets, self._block_subs
+        declared = self._unit_subroutines(node)
+        self._subs = {**self._file_subroutines(node), **{k: v[0] for k, v in declared.items()}}
+        self._block_subs = {
+            name: subs
+            for name, subs in declared.items()
+            if len(subs) > 1 and any(sub.decl and self._block_path(sub.decl) for sub in subs)
+        }
+        self._unit_names, self._block_nets = self._unit_signal_names(node)
         self._imports = self._unit_imports(node)
         self._copies = UnitCopies()
         self._record_unseen(unit, node)
@@ -961,21 +980,27 @@ class _Walker(_WalkerBase[_Scope]):
         try:
             self._visit_in_scope(node, unit)
             self._copies.record(self._declared_ranges(self.ir.nodes[first:]))
+            if node.has_error and any("blocks" in n.attrs for n in self.ir.nodes[first:]):
+                # What is behind a syntax error may be in another block than it
+                # seems: names are not looked up by block in this unit (#476).
+                unit.attrs["blocks_unsure"] = True
         finally:
             self._subs, self._unit_names, self._imports, self._copies = saved
+            self._block_nets, self._block_subs = in_blocks
 
     @staticmethod
-    def _declared_ranges(nodes: Sequence[Node]) -> dict[str, tuple[int, int] | None]:
-        """The bits of each net among *nodes*; ``None`` where not known, or
-        where two nets of one name differ."""
-        out: dict[str, tuple[int, int] | None] = {}
+    def _declared_ranges(nodes: Sequence[Node]) -> Declared:
+        """The bits of each net among *nodes*, by its name and its generate
+        blocks; ``None`` where not known, or where two such nets differ."""
+        out: dict[tuple[str, tuple[int, ...]], tuple[int, int] | None] = {}
         for node in nodes:
             if node.kind in (NodeKind.PORT, NodeKind.SIGNAL):
                 attrs = node.attrs
                 bits = declared_range(
                     str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
                 )
-                out[node.name] = bits if out.get(node.name, bits) == bits else None
+                key = (node.name, tuple(attrs.get("blocks") or ()))
+                out[key] = bits if out.get(key, bits) == bits else None
         return out
 
     def _note_copies(
@@ -1590,13 +1615,15 @@ class _Walker(_WalkerBase[_Scope]):
             else:
                 self._subroutine_decls(child, out)
 
-    def _unit_signal_names(self, unit: TSNode) -> frozenset[str]:
+    def _unit_signal_names(self, unit: TSNode) -> tuple[frozenset[str], frozenset[str]]:
         """The ports and nets/variables *unit* declares, outside its subroutines,
         classes and nested units: what a subroutine body can mean by a free
-        name that is a signal (a parameter or package constant is not)."""
+        name that is a signal (a parameter or package constant is not). And
+        those of them that a generate block declares (#476)."""
         out: set[str] = set()
+        in_blocks: set[str] = set()
 
-        def walk(node: TSNode) -> None:
+        def walk(node: TSNode, into: set[str]) -> None:
             for child in node.children:
                 kind = child.type
                 if kind in _UNIT_DECL_TYPES or kind in (
@@ -1608,17 +1635,17 @@ class _Walker(_WalkerBase[_Scope]):
                 if kind == "ansi_port_declaration":
                     idents = self._children(child, *_IDENTIFIER_TYPES)
                     if idents:
-                        out.add(self._text(idents[-1]))
+                        into.add(self._text(idents[-1]))
                 elif kind in ("port", "net_decl_assignment", "variable_decl_assignment"):
                     name = self._identifier(child)
                     if name:
-                        out.add(name)
+                        into.add(name)
                 elif kind in _PORT_NAME_LISTS:
-                    out.update(self._text(i) for i in self._children(child, *_IDENTIFIER_TYPES))
-                walk(child)
+                    into.update(self._text(i) for i in self._children(child, *_IDENTIFIER_TYPES))
+                walk(child, in_blocks if kind == "generate_block" else into)
 
-        walk(unit)
-        return frozenset(out)
+        walk(unit, out)
+        return frozenset(out | in_blocks), frozenset(in_blocks)
 
     def _subroutine(
         self, decl: TSNode, local: bool, stored: list[_Formal] | None = None
@@ -1683,15 +1710,69 @@ class _Walker(_WalkerBase[_Scope]):
                 formals.append(_Formal(self._text(ident), direction, conditional, branches))
         return formals
 
-    def _unit_subroutines(self, unit: TSNode) -> dict[str, _Subroutine]:
+    def _unit_subroutines(self, unit: TSNode) -> dict[str, list[_Subroutine]]:
         decls: list[TSNode] = []
         self._subroutine_decls(unit, decls)
-        out: dict[str, _Subroutine] = {}
+        out: dict[str, list[_Subroutine]] = {}
         for decl in decls:
             sub = self._subroutine(decl, local=True)
             if sub is not None:
-                out.setdefault(sub.name, sub)
+                out.setdefault(sub.name, []).append(sub)
         return out
+
+    def _meant(self, call: TSNode, sub: _Subroutine) -> list[_Subroutine]:
+        """What *call* may mean by the name of *sub*, the first of that name:
+        the one that the innermost generate block around the call declares, and
+        the next one out while that is of an `` `ifdef `` branch (#476)."""
+        named = self._block_subs.get(sub.name) if sub.decl is not None else None
+        if named is None:
+            return [sub]
+        here = self._block_path(call)
+        at: dict[int, _Subroutine] = {}
+        for other in named:
+            assert other.decl is not None
+            path = self._block_path(other.decl)
+            if path == here[: len(path)]:
+                at.setdefault(len(path), other)
+        out: list[_Subroutine] = []
+        for depth in sorted(at, reverse=True):
+            out.append(at[depth])
+            if not self._of_a_branch(at[depth].source):
+                break
+        return out or [sub]
+
+    def _said_in(self, sub: _Subroutine) -> dict[str, frozenset[tuple[int, ...]]]:
+        """For each net of a generate block that the body of *sub* says, or that
+        of a subroutine it calls: the blocks these subroutines are declared in.
+        That is where the name is looked up, not where the call is (#476)."""
+        if sub.said_in is None:
+            found: dict[str, set[tuple[int, ...]]] = defaultdict(set)
+            seen: set[int] = set()
+            todo = [sub]
+            while todo:
+                decl = todo.pop().decl
+                if decl is None or decl.id in seen:
+                    continue
+                seen.add(decl.id)
+                idents: list[TSNode] = []
+                self._find_all(decl, frozenset(_IDENTIFIER_TYPES), idents)
+                where = tuple(self._block_path(decl))
+                for name in self._block_nets.intersection(map(self._text, idents)):
+                    found[name].add(where)
+                todo.extend(callee for _call, callee in self._known_calls(decl))
+            sub.said_in = {name: frozenset(where) for name, where in found.items()}
+        return sub.said_in
+
+    def _lookups(
+        self, name: str, subs: Iterable[_Subroutine], site: TSNode
+    ) -> list[tuple[int, ...] | None]:
+        """Where a name that *subs*, called at *site*, read or drive is looked
+        up: the generate blocks of each lookup, ``None`` for those of *site*."""
+        if name not in self._block_nets:
+            return [None]
+        here = tuple(self._block_path(site))
+        found = {where for sub in subs for where in self._said_in(sub).get(name, ())}
+        return [None if where == here else where for where in sorted(found)] or [None]
 
     def _file_subroutines(self, unit: TSNode) -> dict[str, _Subroutine]:
         """Subroutines declared in this file's packages and at file scope (#239):
@@ -1726,7 +1807,7 @@ class _Walker(_WalkerBase[_Scope]):
                 continue
             sub = self._subs.get(self._hier_root(callee))
             if sub is not None:
-                out.append((call, sub))
+                out.extend((call, meant) for meant in self._meant(call, sub))
         extra = [
             entry
             for entry in self._call_extra.values()
@@ -2067,6 +2148,10 @@ class _Walker(_WalkerBase[_Scope]):
         if checked is None:
             return None
         body, task_locals, writes, reads, free = checked
+        if len(self._meant(call, sub)) > 1 or any(
+            self._lookups(name, [sub], call) != [None] for name in free
+        ):
+            return None  # its names may mean other nets than the caller's (#476)
         actuals = self._call_actuals(call, sub, only)
         if actuals is None:
             return None
@@ -2378,6 +2463,19 @@ class _Walker(_WalkerBase[_Scope]):
         the others of the unit. A label does not: both arms of an ``if`` may
         have the same one. The numbers count the blocks as they are met, so
         they do not depend on where in the file the text is."""
+        path = self._block_path(node)
+        if not path:
+            return
+        if "generate" not in attrs:  # an INSTANCE brings its own
+            generate = self._generate_scopes(node)
+            attrs["generate"] = generate
+            if generate and _has_unnamed(generate):
+                attrs["implicit_blocks"] = self._implicit_blocks(node)
+        attrs["blocks"] = path
+
+    def _block_path(self, node: TSNode) -> list[int]:
+        """The numbers of the generate blocks around *node* in its unit,
+        outermost first (:meth:`_add_scope`)."""
         blocks: list[tuple[int, int]] = []
         parent = node.parent
         while parent is not None and parent.type not in _UNIT_DECL_TYPES:
@@ -2385,14 +2483,22 @@ class _Walker(_WalkerBase[_Scope]):
                 blocks.append((parent.start_byte, parent.end_byte))
             parent = parent.parent
         if not blocks:
-            return
+            return []
         numbers = self._block_numbers[parent.start_byte if parent is not None else -1]
-        if "generate" not in attrs:  # an INSTANCE brings its own
-            generate = self._generate_scopes(node)
-            attrs["generate"] = generate
-            if generate and _has_unnamed(generate):
-                attrs["implicit_blocks"] = self._implicit_blocks(node)
-        attrs["blocks"] = [numbers.setdefault(b, len(numbers) + 1) for b in reversed(blocks)]
+        return [numbers.setdefault(b, len(numbers) + 1) for b in reversed(blocks)]
+
+    def _of_a_branch(self, node: TSNode | None) -> bool:
+        """Whether *node* is in an `` `ifdef `` branch that the generate block
+        around it, or its unit, is not in: there is a compile that has the one
+        without the other, in which the names in the block mean something else."""
+        parent = node.parent if node is not None else None
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "generate_block" and not _chain_block(parent):
+                break
+            parent = parent.parent
+        if node is None or parent is None:
+            return False
+        return bool(own_branches(self._branches(parent), self._branches(node)))
 
     def _generate_scopes(self, node: TSNode) -> list[str] | None:
         """The generate blocks enclosing *node* in its unit, outermost first
@@ -2824,6 +2930,24 @@ class _Walker(_WalkerBase[_Scope]):
             facts["select_drops"] = drops
         return facts
 
+    def _called_lookups(self, node: TSNode) -> dict[str, list[list[int] | None]]:
+        """Where the names are looked up that the functions called in the port
+        connection *node* read, for those that are not only looked up where the
+        connection is (#476): ``None`` for there, where the actual says it too."""
+        out: dict[str, list[list[int] | None]] = {}
+        if self._block_nets:
+            subs = [sub for _call, sub in self._known_calls(node)]
+            idents: list[TSNode] = []
+            self._collect_signal_idents(node, idents)
+            said = {self._hier_root(ident) for ident in idents}
+            for name in sorted(self._call_reads(node)):
+                found = self._lookups(name, subs, node)
+                if found != [None]:
+                    if name in said and None not in found:
+                        found.insert(0, None)
+                    out[name] = [None if where is None else list(where) for where in found]
+        return out
+
     def _as_expression(self, node: TSNode) -> TSNode | None:
         """The text of the lvalue *node* parsed as an expression (#569)."""
         text = self._text(node)
@@ -2847,6 +2971,8 @@ class _Walker(_WalkerBase[_Scope]):
                 attrs["genvars"] = used
         if facts := self._connection_facts(node, genvars):
             attrs["expr_facts"] = facts
+            if lookups := self._called_lookups(node):
+                attrs["call_blocks"] = lookups
         self.ir.unresolved_refs.append(
             UnresolvedRef(
                 edge_kind=EdgeKind.CONNECTS,
@@ -3079,14 +3205,15 @@ class _Walker(_WalkerBase[_Scope]):
         # Calls to subroutines this unit declares (#239): an output/inout actual
         # is driven, and the callee's own reads/writes of unit signals are the
         # caller's.
-        calls = [(call, *self._call_flow(call, sub)) for call, sub in self._known_calls(body)]
+        known = self._known_calls(body)
+        calls = [(call, *self._call_flow(call, sub)) for call, sub in known]
         call_driven = [n for c in calls for n in c[1]]
         drive_nodes.extend(call_driven)
         drive_ids = {n.id for n in drive_nodes}
         # An inout actual is read as well as driven.
         drive_ids -= {
             n.id
-            for call, sub in self._known_calls(body)
+            for call, sub in known
             for actual, direction in self._call_bindings(call, sub)
             if direction in ("inout", "ref")
             for n in self._lvalue_nodes(actual)
@@ -3096,13 +3223,22 @@ class _Walker(_WalkerBase[_Scope]):
         self._collect_signal_idents(body, idents, skip=frozenset({"event_control"}))
         locals_ = self._local_decl_names(body)
 
-        emitted: set[tuple[EdgeKind, str]] = set()
+        emitted: set[tuple[EdgeKind, str, tuple[int, ...] | None]] = set()
 
-        def emit(kind: EdgeKind, name: str, site: TSNode, role: str, callee: bool = False) -> None:
-            if not name or (name in locals_ and not callee) or (kind, name) in emitted:
+        def emit(
+            kind: EdgeKind,
+            name: str,
+            site: TSNode,
+            role: str,
+            callee: bool = False,
+            where: tuple[int, ...] | None = None,
+        ) -> None:
+            if not name or (name in locals_ and not callee) or (kind, name, where) in emitted:
                 return
-            emitted.add((kind, name))
-            self._dataflow_ref(kind, proc.id, name, site, role=role)
+            emitted.add((kind, name, where))
+            self._dataflow_ref(
+                kind, proc.id, name, site, role=role, blocks=None if where is None else list(where)
+            )
 
         for node in drive_nodes:
             name = (
@@ -3115,17 +3251,23 @@ class _Walker(_WalkerBase[_Scope]):
             if node.id in drive_ids:
                 continue
             emit(EdgeKind.READS, self._hier_root(node), node, "rhs")
-        for call, _driven, _data, _index, c_reads, c_writes in calls:
+        for (call, sub), (*_flow, c_reads, c_writes) in zip(known, calls, strict=True):
             for name in sorted(c_writes):
-                emit(EdgeKind.DRIVES, name, call, "call", callee=True)
+                for where in self._lookups(name, [sub], body):
+                    emit(EdgeKind.DRIVES, name, call, "call", callee=True, where=where)
             for name in sorted(c_reads):
-                emit(EdgeKind.READS, name, call, "call", callee=True)
-        reads = {name for kind, name in emitted if kind is EdgeKind.READS}
+                for where in self._lookups(name, [sub], body):
+                    emit(EdgeKind.READS, name, call, "call", callee=True, where=where)
+        self._read_in = {}
+        for kind, name, where in emitted:
+            if kind is EdgeKind.READS:
+                self._read_in.setdefault(name, set()).add(where)
+        reads = set(self._read_in)
         facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
         # #272: a clocked process walks a task it calls as if written in place.
         inlines: dict[int, _Inline] = {}
         if clocked:
-            for call, sub in self._known_calls(body):
+            for call, sub in known:
                 inline = self._inline_call(call, sub, locals_)
                 if inline is not None:
                     inlines[call.id] = inline
@@ -3188,7 +3330,7 @@ class _Walker(_WalkerBase[_Scope]):
         for inline in inlines.values():
             cond |= self._inline_cond_reads(inline) - locals_
         # What a callee reads in a condition (``if (f())``) is a condition read.
-        for call, sub in self._known_calls(body):
+        for call, sub in known:
             if call.id in inlines:
                 continue
             if call.id not in call_ids and not self._inside(call, assignments):
@@ -3692,8 +3834,14 @@ class _Walker(_WalkerBase[_Scope]):
             if root and root not in seen:
                 seen.add(root)
                 self._dataflow_ref(EdgeKind.READS, proc.id, root, ident, role="rhs")
-        for root in sorted(self._call_reads(expr) - seen):
-            self._dataflow_ref(EdgeKind.READS, proc.id, root, expr, role="call")
+        subs = [sub for _call, sub in self._known_calls(expr)]
+        for root in sorted(self._call_reads(expr)):
+            for where in self._lookups(root, subs, expr):
+                if where is not None or root not in seen:
+                    blocks = None if where is None else list(where)
+                    self._dataflow_ref(
+                        EdgeKind.READS, proc.id, root, expr, role="call", blocks=blocks
+                    )
         op, data, index = self._rhs_facts(expr)
         proc.attrs["assigns"] = [[name, op, list(data), list(index)]]
         self._copies.process(proc, False, ()).copies.append((name, self._text(expr)))
@@ -4470,15 +4618,17 @@ class _Walker(_WalkerBase[_Scope]):
             # Sync-reset heuristic: a reset-named signal read by a clocked block.
             for name in sorted(reads - async_resets):
                 if RESET_NAME_RE.search(name):
-                    self._dataflow_ref(
-                        EdgeKind.RESETS,
-                        proc.id,
-                        name,
-                        node,
-                        confidence=CONFIDENCE_HEURISTIC,
-                        evidence="name",
-                        is_async=False,
-                    )
+                    for where in sorted(self._read_in[name], key=lambda w: w or ()):
+                        self._dataflow_ref(
+                            EdgeKind.RESETS,
+                            proc.id,
+                            name,
+                            node,
+                            confidence=CONFIDENCE_HEURISTIC,
+                            evidence="name",
+                            is_async=False,
+                            blocks=None if where is None else list(where),
+                        )
 
     @staticmethod
     def _whole_term(ident: TSNode) -> TSNode:

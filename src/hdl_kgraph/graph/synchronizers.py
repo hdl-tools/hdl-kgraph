@@ -575,15 +575,21 @@ class _Classifier:
         read_conf: dict[str, float] = {}
         drive_conf: dict[str, float] = {}
         drive_ids: dict[str, list[str]] = {}
+        # A name that means several nets in this process (#476): its own and one
+        # that a function it calls sees, or a net of an `ifdef branch and the one
+        # it hides. The facts do not tell which of them moves where.
+        meant: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
         for root, conf, sig in self._ix.reads.get(proc, []):
             name = self._name(sig)
             if name is not None:
+                meant[name][self._base(sig)].add(root)
                 read_root.setdefault(name, root)
                 read_sig.setdefault(name, sig)
             read_conf[root] = max(conf, read_conf.get(root, conf))
         for root, conf, sig in self._ix.drives.get(proc, []):
             name = self._name(sig)
             if name is not None:
+                meant[name][self._base(sig)].add(root)
                 drive_root.setdefault(name, root)
             drive_conf[root] = max(conf, drive_conf.get(root, conf))
             ids = drive_ids.setdefault(root, [])
@@ -596,9 +602,16 @@ class _Classifier:
 
         edges: dict[str, set[str]] = {}
         copy_srcs: dict[str, set[str]] = {}
-        logic: set[str] = set()
+        unsure = {
+            root
+            for nets in meant.values()
+            if len(nets) > 1
+            for roots in nets.values()
+            for root in roots
+        }
+        logic: set[str] = set(unsure)
         gray_lhs: set[str] = set()
-        logic_lhs: set[str] = set()
+        logic_lhs: set[str] = unsure.intersection(drive_conf)
         transfers: list[tuple[str, str, frozenset[str], frozenset[str]]] = []
         for lhs, op, data, index in facts.assigns:
             lroot = drive_root.get(lhs)

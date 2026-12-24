@@ -223,6 +223,21 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A name in a generate block means the innermost net of that name around it (#476);
+  false crossings are gone and hidden ones are listed.** A reference stood for every
+  net of its name in the module. With `logic a_q;` in the module and in `begin : gg`,
+  each flop that reads one was a reader of both, at 0.6; two flops `s1`, `s2` in one
+  block were no synchronizer when another block had an `s1`. Now each reader has its
+  own net at 1.0. A block's net with the name of a port (`gg.d` beside `d`) was read
+  as the port: its crossings were listed for `d`, and a false path on `d` waived them.
+  Clock nets of one name in two blocks were one clock, which hid each crossing between
+  them. A net that an `` `ifdef `` branch of the block declares, or that only follows
+  the reference, does not hide the outer one: both are listed, at 0.6. A function or
+  task reads and drives what it sees where it is declared, not where it is called. In
+  a module with a syntax error, and for a name no block around the reference declares,
+  all nets of the name count, as before. SV and VHDL. The first `update` by this
+  version rebuilds the database (#526). No schema or IR version change.
+
 - **Two signals that `` `ifdef `` branches connect to one port are no longer one net
   (#640); false crossings are gone.** With `` `ifdef X .d(b_q), `else .d(a_q), `endif ``,
   a flop that reads `a_q` elsewhere was listed as a reader of `b_q`'s clock at 1.0, and a

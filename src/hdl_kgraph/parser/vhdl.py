@@ -381,7 +381,10 @@ class _Walker(_WalkerBase[_Scope]):
         self._flush_uses(arch, node)
         if of_entity:
             self._ref(EdgeKind.IMPLEMENTS, arch.id, of_entity, node, library=self.library)
+        first = len(self.ir.nodes)
         self._visit_in_scope(node, arch)
+        if node.has_error and any("blocks" in n.attrs for n in self.ir.nodes[first:]):
+            arch.attrs["blocks_unsure"] = True  # as the SV parser does (#476)
 
     def _on_package(self, node: TSNode) -> None:
         # ``package_declaration`` is a package header; the *body* is the

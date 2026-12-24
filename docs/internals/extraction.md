@@ -216,7 +216,17 @@ says so in its attributes (#476), outermost block first: `generate`, the labels
 names of unnamed SV blocks, and `blocks`, a number per block that tells the
 blocks of the unit apart, as both arms of an `if` may have one label. VHDL
 `block` statements count as well. Node ids and qualified names do not contain the
-block. If one of these matters to you, an issue with the
+block.
+
+A reference in a block means the innermost SIGNAL or PORT of its name around it. The
+next one out counts too, all at 0.6, where a compile exists that has the reference
+without the inner one: the inner one is in an `` `ifdef `` branch of its block (attribute
+`branch_only`, or `conditional`), or only follows the reference. What a function or task
+says is looked up from the block that declares it. All nets of the name count where no
+declaration is around the reference, and in a unit with a syntax error (attribute
+`blocks_unsure`), as code behind the error may be in another block than it seems.
+
+If one of these matters to you, an issue with the
 smallest HDL file that needs it is the most useful contribution.
 
 ### User-defined primitives

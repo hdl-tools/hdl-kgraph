@@ -1417,6 +1417,18 @@ and its stored summaries with it.
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### References by generate block need no bump (#476)
+
+A reference to a name that a unit declares more than once now has edges to the nets it
+can mean only, so READS, DRIVES, CLOCKED_BY and RESETS edges go away or have another
+confidence. Pass 1 adds two optional attributes: `branch_only` on a SIGNAL that an
+`` `ifdef `` branch of its generate block declares, and `blocks_unsure` on a design unit
+with generate blocks and a syntax error. A reference that a called subroutine makes may
+have `blocks`, and a CONNECTS reference `call_blocks` (name -> blocks): from where the
+link looks the name up. No edge has these. `holds` (#621) no longer mixes nets of one
+name. No table, column or IR encoding changes; `update` rebuilds a database another
+version of the tool wrote (#526).
+
 ### The generate block of a net needs no bump (#476)
 
 #476 adds attributes to nodes in a generate block: `generate` and
