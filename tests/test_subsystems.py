@@ -12,6 +12,7 @@ link paths, every read surface, and that no read calls ``SqliteStore.load``.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import shutil
 import sqlite3
@@ -170,6 +171,51 @@ def test_instantiation_cycle_terminates() -> None:
     assert (sub["unit_count"], sub["instance_count"], sub["depth"]) == (2, 2, 2)
 
 
+def test_instance_of_several_tops_has_a_subsystem_in_each() -> None:
+    """#557: `w` is written in a header that three files include in a module
+    `top`. The extractors list the tops in the order of a set."""
+    children = [("ta", "v", "v", "s", 1.0), ("ta", "w", "w", "s", 1.0)]
+    children += [("tb", "w", "w", "s", 1.0), ("tc", "w", "w", "s", 1.0)]
+    seen = set()
+    for order in itertools.permutations(children):
+        facts = subsystems.SubsystemFacts(
+            tops=[("ta", "top", "a.sv"), ("tb", "top", "b.sv"), ("tc", "top", "c.sv")],
+            children=list(order),
+            units={"s": ("sub", "module", "a.sv", 1, False)},
+            bindings=[("v", "n", "a", 1.0, False), ("w", "n", "a", 1.0, False)],
+        )
+        payload = subsystems.summarize(facts)
+        seen.add(json.dumps(payload))
+        assert [s["id"] for s in payload["subsystems"]] == [
+            "top@a.sv/v",
+            "top@a.sv/w",
+            "top@b.sv/w",
+            "top@c.sv/w",
+        ]
+        assert [(r["a"], r["b"]) for r in payload["relations"]] == [("top@a.sv/v", "top@a.sv/w")]
+    assert len(seen) == 1
+
+
+def test_shared_header_instance_in_a_build(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#557, end to end: the header's `w` is a subsystem of each `top`, and is
+    connected to the `v` of the one its nets are read in."""
+    shutil.copytree(fixtures_dir / "subsystems_shared_header", tmp_path / "src")
+    run_build(tmp_path / "src")
+    payload = json.loads(
+        SqliteStore(default_db_path(tmp_path / "src")).load_summary("subsystems") or "null"
+    )
+    assert sorted(_by_id(payload)) == [
+        "top@like_a.sv/v",
+        "top@like_a.sv/w",
+        "top@like_b.sv/w",
+        "top@like_c.sv/v",
+        "top@like_c.sv/w",
+    ]
+    assert [(r["a"], r["b"], r["kind"]) for r in payload["relations"]] == [
+        ("top@like_c.sv/v", "top@like_c.sv/w", "connected")
+    ]
+
+
 # -- parity: NetworkX (build) == SQL (fallback / bounded update) ---------------------
 
 _FIXTURE_SETS = [
@@ -183,6 +229,13 @@ _FIXTURE_SETS = [
     # #201: shared nets classified by the resolved clock / reset views.
     ["subsystems_pad_buffers.sv", "multi_top_tied_resets.sv", "reset_assign_cond.sv"],
     ["cdc_multi_top.sv", "multi_instance_reset.sv", "clock_assign_alias.sv"],
+    # #557: an instance in a header that like-named tops share.
+    [
+        "subsystems_shared_header/like_a.sv",
+        "subsystems_shared_header/like_b.sv",
+        "subsystems_shared_header/like_c.sv",
+        "subsystems_shared_header/shared_w.svh",
+    ],
 ]
 
 
