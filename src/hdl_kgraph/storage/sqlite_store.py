@@ -63,6 +63,7 @@ from hdl_kgraph.enrich.base import Discrepancy
 from hdl_kgraph.graph.builder import RefRecord
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE
 from hdl_kgraph.graph.summary import BUILDERS
+from hdl_kgraph.ids import file_node_id, stub_node_id
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_RESOLVED,
@@ -876,6 +877,24 @@ class SqliteStore:
             ):
                 if src in graph and dst in graph:
                     graph.add_edge(src, dst, kind=EdgeKind(kind))
+            # #484: the headers a unit depends on though the graph has no
+            # INCLUDES edge to them (a text that was tried and rejected).
+            for path, deps in conn.execute(
+                "SELECT path, macro_deps FROM file_irs WHERE macro_deps LIKE '%\"fallback\"%'"
+            ):
+                other = json.loads(deps)["fallback"]
+                for header in other["included"]:
+                    # A header without a FILE node is no build input.
+                    if file_node_id(header) in graph:
+                        graph.add_edge(
+                            file_node_id(path), file_node_id(header), kind=EdgeKind.INCLUDES
+                        )
+                for name in other["unresolved"]:
+                    stub = stub_node_id(NodeKind.INCLUDE_FILE, name)
+                    graph.add_node(
+                        stub, kind=NodeKind.INCLUDE_FILE, name=name, attrs={"unresolved": True}
+                    )
+                    graph.add_edge(file_node_id(path), stub, kind=EdgeKind.INCLUDES)
             return graph
 
     def load_package_task_facts(
@@ -954,6 +973,21 @@ class SqliteStore:
                     "SELECT path FROM file_irs JOIN files USING (path) "
                     "WHERE macro_deps = '{}' AND language IN (?, ?) ORDER BY path",
                     (Language.VERILOG.value, Language.SYSTEMVERILOG.value),
+                )
+            ]
+
+    def load_units_without_fallback_includes(self, note: str) -> list[str]:
+        """The units that tried other texts than the both-branches one (their
+        warnings hold *note*) before their headers were recorded (#484)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                path
+                for (path,) in conn.execute(
+                    "SELECT path FROM file_irs JOIN files USING (path) "
+                    "WHERE instr(warnings, ?) AND json_extract(macro_deps, '$.fallback') IS NULL "
+                    "ORDER BY path",
+                    (note,),
                 )
             ]
 

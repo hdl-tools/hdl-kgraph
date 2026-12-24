@@ -33,6 +33,8 @@ from hdl_kgraph.parser import reparse
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.parser.preprocessor import Conditional, PreprocessedFile
 
+#: In the warning of every file that :func:`resolve` ran for, whatever it chose.
+NOTE = "both-branches text does not parse ("
 #: How often one file is expanded and parsed again, at most.
 MAX_EXTRA_READINGS = 8
 #: How many of them guess at the conditionals before starting from all of them.

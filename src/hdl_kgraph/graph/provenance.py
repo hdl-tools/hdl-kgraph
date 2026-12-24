@@ -211,7 +211,12 @@ def _search(
             if ir is None:
                 continue
             plan.decoded[unit] = ir
-        nodes = {node.id: node for node in ir.nodes if node_unit(node, unit)}
+        nodes: dict[str, Node] = {}
+        for node in ir.nodes:
+            if node_unit(node, unit):
+                # The first one, as the full link: a file that defines a macro
+                # has a second, minimal FILE node of its own (#484).
+                nodes.setdefault(node.id, node)
         edges: dict[EdgeKey, Edge] = {}
         for edge in ir.local_edges:
             edges.setdefault((edge.src, edge.dst, edge.kind), edge)
