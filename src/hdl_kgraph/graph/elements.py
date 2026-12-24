@@ -97,6 +97,11 @@ class Decl:
     language: Language
     attrs: dict[str, Any] = field(hash=False)
 
+    def beside(self, other: Decl) -> bool:
+        """Whether *other* is declared in the same generate block of the same
+        unit (#476)."""
+        return self.scope == other.scope and (self.attrs.get("blocks") == other.attrs.get("blocks"))
+
 
 @dataclass(frozen=True)
 class PortRead:
@@ -318,16 +323,21 @@ class Declarations:
             self._uncertain = self._design.uncertain()
         return self._uncertain
 
-    def shape(self, net: str, shared: bool) -> tuple[str, list[str]] | None:
+    def shape(self, net: str, shared: bool, by_block: bool = False) -> tuple[str, list[str]] | None:
         """``(scope, dimensions)`` of the net *net* when it is an array of single
         bits, declared once. *shared*: it stands for several instances' copies,
-        whose places must agree, so a packed range must end at 0 or be known."""
+        whose places must agree, so a packed range must end at 0 or be known.
+        *by_block*: a net of the name in another generate block does not count, for
+        a caller that tells nets apart by their id and not by their name."""
         name = self._name_of(net)
         decls = [d for d in self.lookup(name) if d.id == net]
         if len(decls) != 1:
             return None
         decl = decls[0]
-        if len(self._nets_named(name, decl.scope)) != 1:
+        if len(self._nets_named(name, decl.scope)) != 1 and not (
+            by_block
+            and [d for d in self.lookup(name) if d.kind in _NETS and d.beside(decl)] == [decl]
+        ):
             return None  # an `ifdef branch, or a generate block's own
         if decl.attrs.get("other_type"):
             return None  # a port of another type in a skipped `ifdef branch
