@@ -60,7 +60,7 @@ import networkx as nx
 
 from hdl_kgraph import __version__
 from hdl_kgraph.enrich.base import Discrepancy
-from hdl_kgraph.graph.builder import RefRecord
+from hdl_kgraph.graph.builder import _SCOPED_REF_KINDS, RefRecord
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE
 from hdl_kgraph.graph.summary import BUILDERS
 from hdl_kgraph.ids import file_node_id, stub_node_id
@@ -991,6 +991,49 @@ class SqliteStore:
                 )
             ]
 
+    def load_units_sharing_declarations(self) -> list[str]:
+        """The units that declare a node another scope declares too: they
+        splice one header into like-named modules (#497)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT e.unit FROM edges e JOIN file_irs f ON f.path = e.unit "
+                    "WHERE e.kind = ? AND e.dst IN (SELECT dst FROM edges "
+                    "WHERE kind = ? AND unit != '' GROUP BY dst HAVING COUNT(DISTINCT src) > 1) "
+                    "ORDER BY e.unit",
+                    (EdgeKind.DECLARES.value, EdgeKind.DECLARES.value),
+                )
+            ]
+
+    def load_units_overrating_undeclared_nets(self) -> list[str]:
+        """The units with a dataflow edge to an undeclared net that is rated as
+        one to a declared net (#496). A clock edge an SDC ``create_clock`` backs
+        is rated by that."""
+        net = stub_node_id(NodeKind.SIGNAL, "")
+        kinds = sorted(kind.value for kind in _SCOPED_REF_KINDS)
+        placeholders = ", ".join("?" for _ in kinds)
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.unit FROM edges e JOIN nodes n ON n.id = e.src "
+                    "JOIN file_irs f ON f.path = n.unit "
+                    f"WHERE e.dst >= ? AND e.dst < ? AND e.kind IN ({placeholders}) "
+                    "AND e.confidence > ? "
+                    "AND COALESCE(json_extract(e.attrs, '$.evidence'), '') != ? ORDER BY n.unit",
+                    (
+                        net,
+                        net[:-1] + ";",
+                        *kinds,
+                        CONFIDENCE_AMBIGUOUS,
+                        SDC_CLOCK_EVIDENCE,
+                    ),
+                )
+            ]
+
     def load_units_for(self, paths: set[str]) -> dict[str, StoredUnit]:
         """Full stored units (incl. the ``ir`` blob) for just *paths* — the
         dirty/affected units the bounded re-link actually decodes (#119)."""
@@ -1090,6 +1133,25 @@ class SqliteStore:
                     Language.VERILOG.value,
                     Language.SYSTEMVERILOG.value,
                     NodeKind.PORT.value,
+                ),
+            ).fetchone()
+            return row is not None
+
+    def has_untyped_signals(self) -> bool:
+        """Whether a database built before #514 holds a SystemVerilog/Verilog
+        signal declared by a type name alone (``byte_t q;``): the only SIGNAL
+        with neither a data type nor a net type."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind = ? AND language IN (?, ?) "
+                "AND json_extract(attrs, '$.type_text') IS NULL "
+                "AND json_extract(attrs, '$.net_type') IS NULL "
+                "AND json_extract(attrs, '$.unresolved') IS NULL LIMIT 1",
+                (
+                    NodeKind.SIGNAL.value,
+                    Language.VERILOG.value,
+                    Language.SYSTEMVERILOG.value,
                 ),
             ).fetchone()
             return row is not None

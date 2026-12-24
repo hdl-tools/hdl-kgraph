@@ -34,6 +34,16 @@ re-links a re-parsed file by it: a header's nodes go with a file that stops
 including it, or come back as another includer's, exactly as a full build
 keeps them (the first includer in compile order owns them).
 
+Several files can define a module of the same name and include the same header
+in it. The header's processes and instances are then stored once, and their
+names are resolved in one of those modules: the last in compile order, by
+`build` and by `update` (#497). A database from before may hold another choice,
+which can hide a crossing, so the next `update` parses the files that share
+such a header again, once, and reports `shared header's module not recorded`.
+Likewise, an `update` could rate a reference to an undeclared net at 0.8 instead
+of 0.6 (#496); the next one parses the files with such a reference again, once:
+`confidence of an undeclared net too high`.
+
 `update` also records the macros each file tests (`` `ifdef ``, `` `ifndef ``,
 `` `elsif ``; every name of an [expression](build-inputs.md#conditions-a-name-or-an-expression))
 and expands without defining them. When an earlier file starts
@@ -139,6 +149,8 @@ it holds one.
 So does one from before a blank positional connection (`cap u(, clk, d);`) kept
 its place (#508), if a SystemVerilog/Verilog instance is connected by position,
 or has no connection in a file with a parse error.
+So does one from before a signal declared by a type name alone (`byte_t q;`)
+kept its type (#514), if it holds one.
 A database from before unpacked dimensions counted for a net's width (#509) is
 not rebuilt: if it holds an array that was read as one bit (`logic q [7:0]`), the
 next `update` computes the summaries again from the stored graph, once.
