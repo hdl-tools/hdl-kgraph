@@ -204,8 +204,9 @@ def test_mcp_tool_answer(failed: Path) -> None:
     from hdl_kgraph.mcp.server import create_server
 
     async def call() -> dict[str, object]:
-        async with Client(create_server(default_db_path(failed))) as client:
-            assert "database_warning" in (client.initialize_result.instructions or "")
+        server = create_server(default_db_path(failed))
+        assert "database_warning" in (server.instructions or "")
+        async with Client(server) as client:
             return (await client.call_tool("clock_domains", {})).data
 
     assert asyncio.run(call())["database_warning"] == _WARNING
