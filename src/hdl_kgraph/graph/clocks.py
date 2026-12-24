@@ -1579,11 +1579,12 @@ class AliasView:
     has: Callable[[str, str, str, str], bool] = lambda *_connection: True
 
     def bit_nets(self) -> set[str]:
-        """The alias-roots of the whole nets some bits of which are clocks of
-        their own (#661): as a net that data is read from, each is a clock."""
+        """The alias-roots of the nets a bit of which clocks a process of their own
+        unit (#661): as a net that data is read from, each is a clock. Not one whose
+        bits are clocks behind a port only, for its other bits may be data."""
         if self.bits is None:
             return set()
-        nets = self.bits.apart
+        nets = {net for _node, net in self.bits.clocked}
         ctx = self.contexts
         return {self.find(c) for n in nets for c in ([n] if ctx is None else ctx.copies(n))}
 
