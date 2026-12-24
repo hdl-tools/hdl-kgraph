@@ -13031,6 +13031,22 @@ def test_incremental_matches_full_primitives(tmp_path: Path, before: str, after:
         assert listed
 
 
+@pytest.mark.parametrize("state", ["flop", "both", "header"])
+def test_incremental_matches_full_an_instance_of_a_primitive(tmp_path: Path, state: str) -> None:
+    """The file of the primitive does not change: the update reads what it does."""
+    top = tmp_path / "top.sv"
+    top.write_text(_UDP_TOP)
+    _put_udp_files(tmp_path, _UDP_FILES[state])
+    run_build(tmp_path)
+    line = "cell_x u(w, a_q, cb);"
+    for new in ("cell_x u(w, a_q, ~cb);", "assign w = a_q;", "cell_x (w, a_q, ca);", line):
+        top.write_text(_UDP_TOP.replace(line, new))
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path)
+
+
 def test_only_the_instances_of_a_changed_primitive_are_parsed_again(tmp_path: Path) -> None:
     (tmp_path / "top.sv").write_text(_UDP_TOP)
     (tmp_path / "far.sv").write_text("module far(input a, output b); buf (b, a); endmodule\n")
