@@ -124,6 +124,7 @@ from tree_sitter import Parser as TSParser
 from tree_sitter import Tree as TSTree
 
 from hdl_kgraph.graph import protocols
+from hdl_kgraph.graph.selects import is_part_copy
 from hdl_kgraph.ids import decl_node_id, file_node_id
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
@@ -2544,8 +2545,8 @@ class _Walker(_WalkerBase[_Scope]):
     def _loop_conds(self, node: TSNode) -> tuple[list[str] | None, list[str] | None]:
         """Loop variables and enclosing ``if``/``case``-generate condition
         expressions for an SV instantiation inside at least one ``for``-generate
-        loop (#371), outermost first. Both are ``None`` unless the instance is
-        inside both a ``for``-generate and a conditional generate."""
+        loop (#371), outermost first. Both are ``None`` outside a loop, the
+        conditions outside a conditional generate, too."""
         loop_vars: list[str] = []
         conds: list[str] = []
         child = node
@@ -2585,9 +2586,7 @@ class _Walker(_WalkerBase[_Scope]):
                             conds.append(f"!({' || '.join(other_parts)})")
             child = parent
             parent = parent.parent
-        if not loop_vars or not conds:
-            return None, None
-        return loop_vars[::-1], conds[::-1]
+        return loop_vars[::-1] or None, conds[::-1] if loop_vars and conds else None
 
     def _loop_genvars(self, node: TSNode) -> frozenset[str]:
         """Loop variables of the generate ``for`` loops enclosing *node* (#224)."""
@@ -3759,6 +3758,8 @@ class _Walker(_WalkerBase[_Scope]):
         self._alias_facts(proc, decl, [pair] if pair is not None else [])
         if pair is None and (gate := self._gate_fact(name, expr)) is not None:
             proc.attrs["gate_terms"] = [gate]
+        elif pair is None:
+            self._part_copy(proc, decl, name, self._text(expr))
 
     def _attribute_instances(self, decl: TSNode) -> dict[str, str] | None:
         """``(* NAME = value *)`` instances right before a declaration (#190).
@@ -3800,9 +3801,30 @@ class _Walker(_WalkerBase[_Scope]):
                     aliases.append(pair)
                 elif (gate := self._net_gate(lvalue, expr)) is not None:
                     gates.append(gate)
+                elif lvalue is not None and expr is not None:
+                    self._part_copy(proc, node, self._text(lvalue), self._text(expr))
         self._alias_facts(proc, node, aliases)
         if gates:
             proc.attrs["gate_terms"] = gates
+        names = " ".join(
+            [*(n for p in aliases for n in p), *(f"{g[0]} {' '.join(g[1])}" for g in gates)]
+        )
+        if names and (loops := self._loop_facts(node, names)):
+            proc.attrs.setdefault("loops", loops)
+
+    def _part_copy(self, proc: Node, site: TSNode, lhs: str, rhs: str) -> None:
+        """Record in ``attrs["part_copies"]`` (``[[lhs, rhs], ...]``) an ``assign``
+        that copies or gates parts of nets: ``ck[0] = ca``, ``ck = {cb, ca}``,
+        ``gck[i] = clk & en[i]`` (:func:`~hdl_kgraph.graph.selects.read_net_expr`)."""
+        left, right = "".join(lhs.split()), " ".join(rhs.split())
+        if not is_part_copy(left, right):
+            return
+        proc.attrs.setdefault("part_copies", []).append([left, right])
+        if self._in_conditional_generate(site):
+            proc.attrs["cond_generate"] = True
+        text = " ".join(word for pair in proc.attrs["part_copies"] for word in pair)
+        if loops := self._loop_facts(site, text):
+            proc.attrs["loops"] = loops
 
     def _on_gate(self, node: TSNode) -> None:
         """A gate or switch primitive: one combinational PROCESS per instance (#239).
@@ -4398,6 +4420,7 @@ class _Walker(_WalkerBase[_Scope]):
             return False, set()
         if len(edge_terms) == 1:
             term = edge_terms[0]
+            self._clock_parts(src, site, [term])
             self._dataflow_ref(
                 EdgeKind.CLOCKED_BY,
                 src.id,
@@ -4450,6 +4473,7 @@ class _Walker(_WalkerBase[_Scope]):
                 is_async=True,
                 **({} if term["term"] == term["name"] else {"part": True}),
             )
+        self._clock_parts(src, site, others)
         if len(others) == 1 or by_use:
             for term in others:
                 self._dataflow_ref(
@@ -4564,6 +4588,76 @@ class _Walker(_WalkerBase[_Scope]):
                 out.add(name)
         return out
 
+    # -- parts of nets (#661) ---------------------------------------------------
+
+    def _clock_parts(self, src: Node, site: TSNode, terms: Iterable[dict[str, object]]) -> None:
+        """Record what part of a net each of the clock *terms* of *src* is, as
+        ``attrs["parts"]["c"]``: ``{net: [selects]}`` (``{"ck": ["[0]"]}`` for
+        ``posedge ck[0]``, ``""`` for a whole net), with the generate loops around
+        *site* (:meth:`_loop_facts`). Nothing where every clock is a whole net that
+        no loop declares."""
+        found: dict[str, set[str]] = {}
+        for net, texts in ((src.attrs.get("parts") or {}).get("c") or {}).items():
+            found[net] = set(texts)
+        for term in terms:
+            name, text = str(term["name"]), str(term["term"])
+            part = text[len(name) :] if text.startswith(name) else ""
+            found.setdefault(name, set()).add(part)
+        loops = self._loop_facts(
+            site, " ".join([*found, *(t for ts in found.values() for t in ts)])
+        )
+        if not loops and not any(any(texts) for texts in found.values()):
+            return
+        src.attrs.setdefault("parts", {})["c"] = {n: sorted(t) for n, t in sorted(found.items())}
+        if loops:
+            src.attrs["loops"] = loops
+
+    def _loop_facts(self, node: TSNode, text: str) -> dict[str, Any] | None:
+        """The generate ``for`` loops around *node*, outermost first, when *text*
+        names the variable of one or a net that is declared in one, else ``None``:
+        ``vars``, ``ranges`` (:func:`_loop_range`), ``exprs`` (:func:`_loop_expr`),
+        ``conds``, the ``if``/``case`` conditions around it that name such a
+        variable (:meth:`_loop_conds`), ``others`` when some do not, and ``nets``,
+        how many of the loops each net of *text* is declared in."""
+        words = set(_WORD_RE.findall(text))
+        names: list[str] = []
+        heads: list[str] = []
+        blocks: list[tuple[frozenset[str], int]] = []  # its names, the loops inside it
+        parent = node.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "generate_block" and not _chain_block(parent):
+                blocks.append((self._genblk_scope_of(parent)[1], len(names)))
+            elif parent.type == "loop_generate_construct":
+                init = self._child(parent, "genvar_initialization")
+                ident = self._child(init, *_IDENTIFIER_TYPES) if init is not None else None
+                names.append(self._text(ident).strip() if ident is not None else "")
+                body = parent.children[-1]
+                heads.append(self._text(parent)[: body.start_byte - parent.start_byte])
+            parent = parent.parent
+        if not names:
+            return None
+        nets: dict[str, int] = {}
+        for word in sorted(words - set(names)):
+            inside = next((n for declared, n in blocks if word in declared), None)
+            if inside is not None and inside < len(names):
+                nets[word] = len(names) - inside
+        if not nets and words.isdisjoint(names):
+            return None
+        every = self._loop_conds(node)[1] or []
+        conds = [c for c in every if not set(names).isdisjoint(_WORD_RE.findall(c))]
+        out: dict[str, Any] = {
+            "vars": names[::-1],
+            "ranges": [_loop_range(head) for head in heads[::-1]],
+            "exprs": [_loop_expr(head) for head in heads[::-1]],
+        }
+        if conds:
+            out["conds"] = conds
+        if len(conds) < len(every):
+            out["others"] = True
+        if nets:
+            out["nets"] = nets
+        return out
+
     # -- verification constructs (M5) -------------------------------------------
 
     def _clocking_event_refs(self, src: Node, subtree: TSNode) -> set[int]:
@@ -4580,7 +4674,9 @@ class _Walker(_WalkerBase[_Scope]):
             idents: list[TSNode] = []
             self._collect_signal_idents(event, idents)
             consumed.update(n.id for n in idents)
-            for entry in self._event_entries_from_clocking(event):
+            entries = self._event_entries_from_clocking(event)
+            self._clock_parts(src, event, [e for e in entries if e["edge"]])
+            for entry in entries:
                 name = str(entry["name"])
                 if entry["edge"] and name not in seen:
                     seen.add(name)

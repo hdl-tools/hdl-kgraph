@@ -45,6 +45,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import product
 from types import MappingProxyType
 from typing import Any, Protocol
 
@@ -79,6 +80,8 @@ _NETS = frozenset({NodeKind.SIGNAL, NodeKind.PORT})
 _FLOWING = frozenset({"input", "output", "inout", "in", "out", "buffer"})
 #: Nested names a parameter's default may go through.
 _MAX_DEPTH = 16
+#: Values of the parameters in one expression that are tried.
+_MAX_CHOICES = 64
 
 
 @dataclass(frozen=True)
@@ -282,7 +285,183 @@ _Element = tuple[str, tuple[str, ...]]
 _Net = tuple[str, str | None]
 
 
-class ElementReads:
+class Declarations:
+    """What the declarations of the linked design say of a net's dimensions and of
+    the value of a constant expression."""
+
+    def __init__(self, design: Design, name_of: Callable[[str], str]) -> None:
+        self._design = design
+        self._name_of = name_of
+        self._uncertain: tuple[bool, bool] | None = None
+        self._named: dict[str, list[Decl]] = {}
+        self._values: dict[tuple[str, str], frozenset[int] | None] = {}
+
+    def lookup(self, name: str) -> list[Decl]:
+        if name not in self._named:
+            self._named[name] = self._design.named(name)
+        return self._named[name]
+
+    def _nets_named(self, name: str, scope: str = "") -> set[str]:
+        """The nets *name* of *scope*, or of any unit."""
+        return {
+            d.id for d in self.lookup(name) if d.kind in _NETS and (not scope or d.scope == scope)
+        }
+
+    def _in_scope(self, name: str, scope: str) -> list[Decl]:
+        return [d for d in self.lookup(name) if d.scope == scope]
+
+    def _doubts(self) -> tuple[bool, bool]:
+        if self._uncertain is None:
+            self._uncertain = self._design.uncertain()
+        return self._uncertain
+
+    def shape(self, net: str, shared: bool) -> tuple[str, list[str]] | None:
+        """``(scope, dimensions)`` of the net *net* when it is an array of single
+        bits, declared once. *shared*: it stands for several instances' copies,
+        whose places must agree, so a packed range must end at 0 or be known."""
+        name = self._name_of(net)
+        decls = [d for d in self.lookup(name) if d.id == net]
+        if len(decls) != 1:
+            return None
+        decl = decls[0]
+        if len(self._nets_named(name, decl.scope)) != 1:
+            return None  # an `ifdef branch, or a generate block's own
+        if decl.attrs.get("other_type"):
+            return None  # a port of another type in a skipped `ifdef branch
+        dims = self._dimensions(decl.attrs, decl, 0)
+        if dims is None:
+            return None
+        if shared or decl.kind is NodeKind.PORT:
+            for dim in dims:
+                msb, colon, lsb = dim.partition(":")
+                if colon and lsb.strip() != "0" and _NAME_RE.search(dim):
+                    return None
+        return decl.scope, dims
+
+    def _dimensions(self, attrs: dict[str, Any], user: Decl, depth: int) -> list[str] | None:
+        found = bit_dimensions(
+            str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
+        )
+        if found is None:
+            return None
+        dims, named = found
+        if not named:
+            return dims
+        if depth >= _MAX_DEPTH:
+            return None
+        inner = self._typedef(named, user)
+        if inner is None:
+            return None
+        below = self._dimensions(inner.attrs, inner, depth + 1)
+        return None if below is None else dims + below
+
+    def _typedef(self, named: str, user: Decl) -> Decl | None:
+        """The one typedef the type *named* of *user* can be: no other type,
+        class or type parameter of the design has the name, and it is declared
+        in the same unit or file, or in a package."""
+        package, _sep, name = named.rpartition("::")
+        if not re.fullmatch(r"\w+", name) or not re.fullmatch(r"\w*", package):
+            return None
+        decls = [d for d in self.lookup(name) if d.kind is NodeKind.TYPEDEF]
+        if len(decls) != 1 or any(d.kind in _OTHER_TYPES for d in self.lookup(name)):
+            return None
+        decl = decls[0]
+        unit, _dot, last = user.scope.rpartition(".")
+        units = [d for d in self._in_scope(last, unit) if d.kind in _UNITS]
+        if not decl.attrs.get("type_text") or (
+            user.scope
+            and (len(units) != 1 or name in (units[0].attrs.get("type_parameters") or ()))
+        ):
+            return None
+        if package:
+            return decl if decl.scope == package else None
+        if decl.scope == user.scope or (not decl.scope and decl.file == user.file):
+            return decl
+        return decl if self._in_package(decl) else None
+
+    def _in_package(self, decl: Decl) -> bool:
+        """Whether *decl* is of a package, and no package is missing that may
+        hold another declaration of the name."""
+        return not self._doubts()[1] and any(
+            d.kind is NodeKind.PACKAGE and not d.attrs.get("unresolved")
+            for d in self.lookup(decl.scope)
+        )
+
+    # -- constants ----------------------------------------------------------- #
+    def _constant(self, scope: str, text: str, depth: int = 0) -> bool:
+        return self.value(scope, text, depth) is not None
+
+    def value(self, scope: str, text: str, depth: int = 0) -> int | None:
+        """The value of the constant expression *text* in the unit *scope*, the
+        same in every instance of it; ``None`` when that is not known."""
+        found = self.values(scope, text, depth)
+        return next(iter(found)) if found is not None and len(found) == 1 else None
+
+    def values(self, scope: str, text: str, depth: int = 0) -> frozenset[int] | None:
+        """The values the constant expression *text* has in the instances of the
+        unit *scope*, and maybe others; ``None`` when they are not known."""
+        names = sorted(set(_NAME_RE.findall(text)))
+        choices: list[frozenset[int]] = []
+        total = 1
+        for name in names:
+            held = self._parameter(scope, name, depth)
+            if held is None:
+                return None
+            choices.append(held)
+            total *= len(held)
+        if total > _MAX_CHOICES:
+            return None
+        found = {
+            eval_const_int(text, dict(zip(names, each, strict=True))) for each in product(*choices)
+        }
+        known = frozenset(value for value in found if value is not None)
+        return known if len(known) == len(found) else None
+
+    def _parameter(self, scope: str, name: str, depth: int) -> frozenset[int] | None:
+        key = (scope, name)
+        if key not in self._values:
+            self._values[key] = None  # a default that reads itself has none
+            if depth < _MAX_DEPTH:
+                self._values[key] = self._parameter_value(scope, name, depth)
+        return self._values[key]
+
+    def _parameter_value(self, scope: str, name: str, depth: int) -> frozenset[int] | None:
+        here = self._in_scope(name, scope)
+        if not here:
+            # A package's, when only one of the design has the name.
+            decls = [d for d in self.lookup(name) if d.scope]
+            packaged = [d for d in decls if d.kind is NodeKind.PARAMETER and self._in_package(d)]
+            if len(packaged) != 1 or any(not d.scope for d in self.lookup(name)):
+                return None
+            decl = packaged[0]
+            return self._default(decl, depth)
+        if len(here) != 1 or here[0].kind is not NodeKind.PARAMETER:
+            return None
+        decl = here[0]
+        if decl.attrs.get("is_localparam") or self._in_package(decl):
+            return self._default(decl, depth)
+        if self._doubts()[0]:
+            return None
+        values: set[int] = set()
+        instances = self._design.overrides(scope)
+        for entries in instances:
+            if any(len(e) != 2 or e[0] is None for e in entries):
+                return None  # by position, or in a skipped `ifdef branch
+            given = [str(e[1]) for e in entries if e[0] == name]
+            if len(given) > 1 or (given and _NAME_RE.search(given[0])):
+                return None
+            held = self.values("", given[0]) if given else self._default(decl, depth)
+            if held is None:
+                return None
+            values |= held
+        return frozenset(values) if instances else self._default(decl, depth)
+
+    def _default(self, decl: Decl, depth: int) -> frozenset[int] | None:
+        default = decl.attrs.get("default")
+        return None if default is None else self.values(decl.scope, str(default), depth + 1)
+
+
+class ElementReads(Declarations):
     """The element reads of one CDC analysis (*index*, a ``clocks.CdcIndex``)."""
 
     def __init__(
@@ -304,10 +483,9 @@ class ElementReads:
         masters: Mapping[str, Iterable[str | None]] = MappingProxyType({}),
         selects: Callable[[str], Container[str]] = lambda proc: (),
     ) -> None:
-        self._design = design
+        super().__init__(design, name_of)
         self._ix = index
         self._base = base_id
-        self._name_of = name_of
         self._find = find
         self._roots_of = roots_of
         #: ``(alias root, instance)`` of each copy of a net, ``""`` for one that
@@ -348,9 +526,6 @@ class ElementReads:
         self._clocks = {root for root, _conf in index.proc_domain.values()}.union(
             *index.ambiguous_roots.values()
         )
-        self._uncertain: tuple[bool, bool] | None = None
-        self._named: dict[str, list[Decl]] = {}
-        self._values: dict[tuple[str, str], int | None] = {}
         self._arrived: dict[tuple[_Net, str, frozenset[str]], bool] = {}
         self._launch: frozenset[str] = frozenset()
         self._origins: dict[str, frozenset[str] | None] = {}
@@ -395,7 +570,7 @@ class ElementReads:
         if not found:
             return False
         nets = {net for net, _element in found}
-        shapes = {net: self._shape(net, len(copies) > 1) for net in nets}
+        shapes = {net: self.shape(net, len(copies) > 1) for net in nets}
         for net, element in found:
             shape = shapes[net]
             if shape is None or len(shape[1]) != len(element):
@@ -415,7 +590,7 @@ class ElementReads:
 
     def is_bit(self, net: str, element: tuple[str, ...]) -> bool:
         """Whether the element *element* of the net *net* (real id) is one bit."""
-        shape = self._shape(net, False)
+        shape = self.shape(net, False)
         return shape is not None and len(shape[1]) == len(element)
 
     def _reaches(self, proc: str, capture: str) -> bool:
@@ -592,7 +767,7 @@ class ElementReads:
             if self._gate_of(member) is not None:
                 continue
             net = self._base(member)
-            decl = next((d for d in self._lookup(self._name_of(net)) if d.id == net), None)
+            decl = next((d for d in self.lookup(self._name_of(net)) if d.id == net), None)
             if decl is None:
                 return False
             if decl.kind is not NodeKind.PORT or decl.attrs.get("direction") not in ("input", "in"):
@@ -680,151 +855,3 @@ class ElementReads:
         self._hidden_gates.update(gate for net in self._dropped if (gate := self._gate_of(net)))
         self._hidden_gates.update(*(self._gates_of(net) for net in sorted(nets)))
         self._hidden.update(*(self._roots_of(net) for net in sorted(nets)))
-
-    def _lookup(self, name: str) -> list[Decl]:
-        if name not in self._named:
-            self._named[name] = self._design.named(name)
-        return self._named[name]
-
-    def _nets_named(self, name: str, scope: str = "") -> set[str]:
-        """The nets *name* of *scope*, or of any unit."""
-        return {
-            d.id for d in self._lookup(name) if d.kind in _NETS and (not scope or d.scope == scope)
-        }
-
-    def _in_scope(self, name: str, scope: str) -> list[Decl]:
-        return [d for d in self._lookup(name) if d.scope == scope]
-
-    def _doubts(self) -> tuple[bool, bool]:
-        if self._uncertain is None:
-            self._uncertain = self._design.uncertain()
-        return self._uncertain
-
-    def _shape(self, net: str, shared: bool) -> tuple[str, list[str]] | None:
-        """``(scope, dimensions)`` of the net *net* when it is an array of single
-        bits, declared once. *shared*: it stands for several instances' copies,
-        whose places must agree, so a packed range must end at 0 or be known."""
-        name = self._name_of(net)
-        decls = [d for d in self._lookup(name) if d.id == net]
-        if len(decls) != 1:
-            return None
-        decl = decls[0]
-        if len(self._nets_named(name, decl.scope)) != 1:
-            return None  # an `ifdef branch, or a generate block's own
-        if decl.attrs.get("other_type"):
-            return None  # a port of another type in a skipped `ifdef branch
-        dims = self._dimensions(decl.attrs, decl, 0)
-        if dims is None:
-            return None
-        if shared or decl.kind is NodeKind.PORT:
-            for dim in dims:
-                msb, colon, lsb = dim.partition(":")
-                if colon and lsb.strip() != "0" and _NAME_RE.search(dim):
-                    return None
-        return decl.scope, dims
-
-    def _dimensions(self, attrs: dict[str, Any], user: Decl, depth: int) -> list[str] | None:
-        found = bit_dimensions(
-            str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
-        )
-        if found is None:
-            return None
-        dims, named = found
-        if not named:
-            return dims
-        if depth >= _MAX_DEPTH:
-            return None
-        inner = self._typedef(named, user)
-        if inner is None:
-            return None
-        below = self._dimensions(inner.attrs, inner, depth + 1)
-        return None if below is None else dims + below
-
-    def _typedef(self, named: str, user: Decl) -> Decl | None:
-        """The one typedef the type *named* of *user* can be: no other type,
-        class or type parameter of the design has the name, and it is declared
-        in the same unit or file, or in a package."""
-        package, _sep, name = named.rpartition("::")
-        if not re.fullmatch(r"\w+", name) or not re.fullmatch(r"\w*", package):
-            return None
-        decls = [d for d in self._lookup(name) if d.kind is NodeKind.TYPEDEF]
-        if len(decls) != 1 or any(d.kind in _OTHER_TYPES for d in self._lookup(name)):
-            return None
-        decl = decls[0]
-        unit, _dot, last = user.scope.rpartition(".")
-        units = [d for d in self._in_scope(last, unit) if d.kind in _UNITS]
-        if not decl.attrs.get("type_text") or (
-            user.scope
-            and (len(units) != 1 or name in (units[0].attrs.get("type_parameters") or ()))
-        ):
-            return None
-        if package:
-            return decl if decl.scope == package else None
-        if decl.scope == user.scope or (not decl.scope and decl.file == user.file):
-            return decl
-        return decl if self._in_package(decl) else None
-
-    def _in_package(self, decl: Decl) -> bool:
-        """Whether *decl* is of a package, and no package is missing that may
-        hold another declaration of the name."""
-        return not self._doubts()[1] and any(
-            d.kind is NodeKind.PACKAGE and not d.attrs.get("unresolved")
-            for d in self._lookup(decl.scope)
-        )
-
-    # -- constants ----------------------------------------------------------- #
-    def _constant(self, scope: str, text: str, depth: int = 0) -> bool:
-        return self._value(scope, text, depth) is not None
-
-    def _value(self, scope: str, text: str, depth: int = 0) -> int | None:
-        """The value of the constant expression *text* in the unit *scope*, the
-        same in every instance of it; ``None`` when that is not known."""
-        env: dict[str, int] = {}
-        for name in set(_NAME_RE.findall(text)):
-            value = self._parameter(scope, name, depth)
-            if value is None:
-                return None
-            env[name] = value
-        return eval_const_int(text, env)
-
-    def _parameter(self, scope: str, name: str, depth: int) -> int | None:
-        key = (scope, name)
-        if key not in self._values:
-            self._values[key] = None  # a default that reads itself has none
-            if depth < _MAX_DEPTH:
-                self._values[key] = self._parameter_value(scope, name, depth)
-        return self._values[key]
-
-    def _parameter_value(self, scope: str, name: str, depth: int) -> int | None:
-        here = self._in_scope(name, scope)
-        if not here:
-            # A package's, when only one of the design has the name.
-            decls = [d for d in self._lookup(name) if d.scope]
-            packaged = [d for d in decls if d.kind is NodeKind.PARAMETER and self._in_package(d)]
-            if len(packaged) != 1 or any(not d.scope for d in self._lookup(name)):
-                return None
-            decl = packaged[0]
-            return self._default(decl, depth)
-        if len(here) != 1 or here[0].kind is not NodeKind.PARAMETER:
-            return None
-        decl = here[0]
-        if decl.attrs.get("is_localparam") or self._in_package(decl):
-            return self._default(decl, depth)
-        if self._doubts()[0]:
-            return None
-        values: set[int | None] = set()
-        instances = self._design.overrides(scope)
-        for entries in instances:
-            if any(len(e) != 2 or e[0] is None for e in entries):
-                return None  # by position, or in a skipped `ifdef branch
-            given = [str(e[1]) for e in entries if e[0] == name]
-            if len(given) > 1 or (given and _NAME_RE.search(given[0])):
-                return None
-            values.add(eval_const_int(given[0]) if given else self._default(decl, depth))
-        if not instances:
-            values.add(self._default(decl, depth))
-        return values.pop() if len(values) == 1 else None
-
-    def _default(self, decl: Decl, depth: int) -> int | None:
-        default = decl.attrs.get("default")
-        return None if default is None else self._value(decl.scope, str(default), depth + 1)

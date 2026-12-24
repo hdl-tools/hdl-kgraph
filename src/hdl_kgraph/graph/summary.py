@@ -22,6 +22,7 @@ from typing import Any
 import networkx as nx
 
 from hdl_kgraph.graph import clocks, power, protocols, rdc, subsystems, synchronizers, uvm
+from hdl_kgraph.graph.bits import shape_undecided
 from hdl_kgraph.graph.branch_compiles import (
     NetFlow,
     OtherRows,
@@ -67,7 +68,7 @@ def _domain_scope(graph: nx.MultiDiGraph, clock_id: str) -> dict[str, Any]:
         return {"qualified_name": None, "file": None, "line": None}
     span = data.get("line_span") or (None, None)
     return {
-        "qualified_name": data.get("qualified_name") or None,
+        "qualified_name": clocks.bit_name(data.get("qualified_name") or None, clock_id),
         "file": data.get("file") or None,
         "line": span[0],
     }
@@ -845,7 +846,7 @@ def _node_label(graph: nx.MultiDiGraph, node_id: str) -> str:
 
     A per-instance copy (#180) reads ``async_axi_fifo.u_fwd.wr_clk_i``.
     """
-    if clocks.ctx_path(node_id) is not None:
+    if clocks.base_id(node_id) != node_id:
         return clocks.qualified_label(
             node_id, lambda n: _node_label(graph, n), lambda n: _node_name(graph, n)
         )
@@ -1013,7 +1014,7 @@ def clock_summary(
             index, groups, name_of, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
         ),
         clocks.shape_unmatched(index),
-        shape_compiles(compiles, qual_of),
+        {**shape_compiles(compiles, qual_of), **shape_undecided(view.bits, qual_of)},
     )
 
 
@@ -1030,8 +1031,8 @@ def shape_gated(
     counts: dict[tuple[str, str, str], int] = defaultdict(int)
     for gate in d.gated:
         key = (
-            name_of(clocks.base_id(gate.clock_id)),
-            name_of(clocks.base_id(gate.source_id)),
+            clocks.net_name(gate.clock_id, name_of),
+            clocks.net_name(gate.source_id, name_of),
             qual_of(gate.via_id),
         )
         counts[key] += 1
@@ -1162,6 +1163,8 @@ def assemble_clock_payload(
     payload.update(unmatched or {})
     # Present only when `ifdef branches connect different clocks or resets to one
     # port (#639, :func:`~hdl_kgraph.graph.branch_compiles.shape_compiles`).
+    # And only when it is not known which bit of a net some clock pin is on (#661,
+    # :func:`~hdl_kgraph.graph.bits.shape_undecided`).
     payload.update(compiles or {})
     return payload
 

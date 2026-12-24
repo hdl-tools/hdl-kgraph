@@ -94,6 +94,7 @@ from functools import cache
 from typing import Any
 
 from hdl_kgraph.graph import clocks, synchronizers
+from hdl_kgraph.graph.bits import ClockBits
 from hdl_kgraph.graph.branch_compiles import Compile, NetFlow, Sources, same_sources
 from hdl_kgraph.graph.port_expressions import PortExpression
 
@@ -200,6 +201,7 @@ def rdc_view(
     sdc: clocks.SdcPaths | None = None,
     expressions: Iterable[PortExpression] = (),
     reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
+    bits: ClockBits | None = None,
 ) -> clocks.AliasView:
     """The aliasing the RDC analysis reads: clock *and* reset targets as roots,
     expanded like the clock view where an SDC object names one instance
@@ -217,6 +219,7 @@ def rdc_view(
         expressions=expressions,
         clock_edges=clocked,
         reads=reads,
+        bits=bits,
     )
 
 
@@ -856,6 +859,7 @@ def graph_rdc_keys(
         clocks.graph_sdc_paths(g, sdc_inactive),
         taken.expressions(clocks.expression_bindings(g)),
         lambda: [*process_edges(EdgeKind.READS), *process_edges(EdgeKind.RESETS)],
+        clocks.graph_clock_bits(g, taken),
     )
     index = rdc_index(
         view,
