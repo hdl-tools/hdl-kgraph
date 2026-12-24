@@ -45,7 +45,12 @@ jobs:
         # One macOS/Windows run to catch grammar-wheel platform gaps cheaply.
         include:
           - { os: macos-latest, python-version: "3.12" }
-          - { os: windows-latest, python-version: "3.12" }
+          # Windows needs four times as long as the others for the same tests,
+          # so four jobs share them (tests/conftest.py, TEST_SHARD).
+          - { os: windows-latest, python-version: "3.12", shard: 1/4 }
+          - { os: windows-latest, python-version: "3.12", shard: 2/4 }
+          - { os: windows-latest, python-version: "3.12", shard: 3/4 }
+          - { os: windows-latest, python-version: "3.12", shard: 4/4 }
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -63,7 +68,13 @@ jobs:
       # (The VHDL/ghdl enrichment branch needs the pyGHDL bindings, which the
       # distro `ghdl` package does not ship, so it stays skip-guarded in CI.)
       - run: pip install -e .[dev,mcp,watch,enrich,layout]
-      - run: pytest --cov=hdl_kgraph --cov-fail-under=85
+      - if: ${{ !matrix.shard }}
+        run: pytest --cov=hdl_kgraph --cov-fail-under=85
+      # Without the coverage gate: a part of the tests covers a part of the code.
+      - if: ${{ matrix.shard }}
+        env:
+          TEST_SHARD: ${{ matrix.shard }}
+        run: pytest
 
   # Nudge contributors to record user-visible changes. Only fires on PRs that
   # touch src/ and skips when the PR carries the `skip-changelog` label (for
