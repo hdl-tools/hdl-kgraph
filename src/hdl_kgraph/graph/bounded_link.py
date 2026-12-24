@@ -46,7 +46,7 @@ from hdl_kgraph.graph.provenance import EdgeKey, ProvenancePlan, node_unit, plan
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
-from hdl_kgraph.storage.sqlite_store import NODE_COLUMNS, UNIT_COLUMN
+from hdl_kgraph.storage.sqlite_store import NODE_COLUMNS, PARTIAL_GRAPH, UNIT_COLUMN
 
 #: A node row with its producing unit appended (#446).
 _NODE_UNIT_COLUMNS = f"{NODE_COLUMNS}, {UNIT_COLUMN}"
@@ -165,6 +165,7 @@ def link_incremental_bounded(
     try:
         linker = _Linker([], root, hierarchy_separator=hierarchy_separator)
         linker.graph = nx.MultiDiGraph()
+        linker.graph.graph[PARTIAL_GRAPH] = True  # never saved as the whole design (#494)
         linker.node_obj = _LazyNodeObj(conn, dirty_files)
         linker.definitions = _LazyDefs(conn, dirty_files, ci=False)  # type: ignore[assignment]
         linker.definitions_ci = _LazyDefs(conn, dirty_files, ci=True)  # type: ignore[assignment]
