@@ -3867,6 +3867,11 @@ Per task, median of 4 repetitions:
   first `update` of a base database parses nothing again, and the comment and the
   logic edit give the build's rows.
 
+  **`update` settles undeclared nets (#495).** Base 4eec76b (with #517),
+  measured as for #497: every row of every table is byte-identical to the
+  base's, the first `update` of a base database parses nothing again, and the
+  comment and the logic edit give the build's rows.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
