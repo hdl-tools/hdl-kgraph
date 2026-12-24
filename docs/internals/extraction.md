@@ -208,9 +208,15 @@ flow, Perl, SLN) is now complete.
 
 Interface **modports**, **checkers**, and **generate
 blocks** are defined in the graph schema but have no extraction support yet
-— code inside generate blocks is still walked (instances in a generate
-block are attributed to the enclosing module), but the blocks themselves do
-not appear as scopes. If one of these matters to you, an issue with the
+— code inside generate blocks is still walked (what a generate block
+declares is attributed to the enclosing module), but the blocks themselves do
+not appear as nodes. A SIGNAL, INSTANCE, PROCESS, ASSERTION or COVERPOINT in one
+says so in its attributes (#476), outermost block first: `generate`, the labels
+(`""` without one, `[]` appended for a loop), `implicit_blocks`, the `genblk<n>`
+names of unnamed SV blocks, and `blocks`, a number per block that tells the
+blocks of the unit apart, as both arms of an `if` may have one label. VHDL
+`block` statements count as well. Node ids and qualified names do not contain the
+block. If one of these matters to you, an issue with the
 smallest HDL file that needs it is the most useful contribution.
 
 ### User-defined primitives

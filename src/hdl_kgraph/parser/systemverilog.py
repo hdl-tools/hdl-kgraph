@@ -112,6 +112,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -127,6 +128,7 @@ from hdl_kgraph.graph import protocols
 from hdl_kgraph.ids import decl_node_id, file_node_id
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
+    SCOPED_KINDS,
     FileIR,
     UnresolvedRef,
     _WalkerBase,
@@ -765,6 +767,9 @@ class _Walker(_WalkerBase[_Scope]):
         #: Per generate scope (by its byte span): its generate constructs'
         #: start bytes, in order, and the names it declares (#393).
         self._genblk_scopes: dict[tuple[int, int], tuple[list[int], frozenset[str]]] = {}
+        #: The number of each generate block met so far in the unit that starts
+        #: at a byte, by its extent (:meth:`_add_scope`, #476).
+        self._block_numbers: dict[int, dict[tuple[int, int], int]] = defaultdict(dict)
         #: :meth:`_as_expression` by text (#569).
         self._expressions: dict[str, TSNode | None] = {}
 
@@ -854,6 +859,8 @@ class _Walker(_WalkerBase[_Scope]):
         self._used_ids.add(node_id)
         if origin.ambiguous:
             attrs["conditional"] = True
+        if kind in SCOPED_KINDS:
+            self._add_scope(ts_node, attrs)
         node = Node(
             id=node_id,
             kind=kind,
@@ -2363,6 +2370,29 @@ class _Walker(_WalkerBase[_Scope]):
                 overrides.append(ordered(position, child))
                 position += 1
         return overrides
+
+    def _add_scope(self, node: TSNode, attrs: dict[str, object]) -> None:
+        """Say in *attrs* in which generate blocks of its unit *node* is (#476),
+        nothing outside any: ``generate`` and ``implicit_blocks``, and
+        ``blocks``, a number per block, outermost first, that tells it from
+        the others of the unit. A label does not: both arms of an ``if`` may
+        have the same one. The numbers count the blocks as they are met, so
+        they do not depend on where in the file the text is."""
+        blocks: list[tuple[int, int]] = []
+        parent = node.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "generate_block" and not _chain_block(parent):
+                blocks.append((parent.start_byte, parent.end_byte))
+            parent = parent.parent
+        if not blocks:
+            return
+        numbers = self._block_numbers[parent.start_byte if parent is not None else -1]
+        if "generate" not in attrs:  # an INSTANCE brings its own
+            generate = self._generate_scopes(node)
+            attrs["generate"] = generate
+            if generate and _has_unnamed(generate):
+                attrs["implicit_blocks"] = self._implicit_blocks(node)
+        attrs["blocks"] = [numbers.setdefault(b, len(numbers) + 1) for b in reversed(blocks)]
 
     def _generate_scopes(self, node: TSNode) -> list[str] | None:
         """The generate blocks enclosing *node* in its unit, outermost first

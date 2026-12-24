@@ -11,6 +11,24 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **An SDC name without a generate block names no net or register declared in one
+  (#476). Waivers, clocks and ties can stop working.** With `begin : gg logic a_q; ...
+  end` in `leaf`, `set_false_path -through [get_nets u/a_q]` waived the crossings of
+  `gg.a_q` in `u`, also where `leaf` has an `a_q` of its own, and the build said
+  nothing. That holds for each form of a name (`u/a_q`, `u:a_q`, `u_a_q`,
+  `u/a_q_reg/Q`, `u/*`, `-hierarchical a_q`), in SV and VHDL, and for
+  `set_case_analysis`, `create_clock` and `create_generated_clock` (with `-source`),
+  too. A timing tool names such a net with its block. Instances already read this way
+  (#401). Now such a name is the unit's own net only, and one that only a block has
+  names nothing: its crossings are listed again, and the build warns (`... matches no
+  net; it waives nothing; leaf.gg.a_q is declared in a generate block, which a name
+  without the block does not reach`). The `unmatched_names` entry has `in_block`, last.
+  The graph records the block of each net, process and instance (attributes
+  `generate`, `implicit_blocks` and `blocks`); no node id changes. A `[cdc] static` or
+  `same_clock` name reads as before. `merge` of a database from an older version keeps
+  the old reading for its nets, and says so. No schema or IR version change; the first
+  `update` by this version rebuilds the database (#526).
+
 - **An SDC path starts at the top level (#647). Waivers, clocks and ties of a
   block's own SDC file can stop working, and some that did nothing take effect.**
   `set_false_path -through [get_nets p/r]` waived the crossings of `x/p/r` and

@@ -4042,6 +4042,12 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **SDC names and generate blocks (#476).** Base f49de5a (with #662): the clock summary is
+  byte-identical in the four runs, as the SDC names no net in a block, and the builds take the
+  same CPU time (14 to 18 s). 164 signals are in generate blocks. In 800 small random designs
+  with registers of the same names in and outside blocks, 240 had a crossing waived that the SDC
+  does not name; now none has.
+
   **The copies below an instance (#662).** Base 6a6f9bc (with #647): the clock summary is
   byte-identical in the four runs, also with four made-up false paths into the hierarchy, and the
   builds take the same CPU time (12 to 15 s). In small random designs in which one instance of a

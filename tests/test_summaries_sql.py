@@ -886,6 +886,9 @@ _FIXTURE_SETS = [
     # A `leaf` below an instance that is not analysed per instance path (#662).
     ["expand_below/top.sv", "expand_below/paths.sdc"],
     ["expand_below/top.vhd", "expand_below/paths.sdc"],
+    # #476: names without the generate block of the net: waivers, clocks and a tie.
+    ["sdc_block_nets/top.sv", "sdc_block_nets/names.sdc"],
+    ["sdc_block_nets/top.vhd", "sdc_block_nets/names.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],

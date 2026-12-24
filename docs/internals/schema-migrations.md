@@ -1417,6 +1417,19 @@ and its stored summaries with it.
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### The generate block of a net needs no bump (#476)
+
+#476 adds attributes to nodes in a generate block: `generate` and
+`implicit_blocks`, which an INSTANCE has already, to SIGNAL, PROCESS, ASSERTION and
+COVERPOINT, and `blocks` to all five. They are absent outside any block, and free-form
+JSON in the `nodes` table and in the IR blobs, so `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put. No id changes. The `unmatched_names` entries of the
+`clock_domains` payload get `in_block` / `in_block_count`, last. An older database
+says nothing about the block of a net, so an SDC name without the block still reaches
+it; the first `update` rebuilds the database since the tool changed
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `merge` does not: it
+keeps that reading and warns, by the new `meta` key `net_scopes`.
+
 ### The copies below an instance need no bump (#662)
 
 #662 keeps the shared copy of more modules where others are analysed per instance path: no node,

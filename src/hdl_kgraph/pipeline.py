@@ -374,6 +374,12 @@ VHDL_REGISTERS_META = "vhdl_registers"
 #: the units again that hold such a connection.
 PORT_EXPRESSIONS_META = "port_expressions"
 
+#: ``meta`` key: the stored parse results say in which generate block a net and a
+#: process are (#476). Absent from databases built before, whose nets in a block
+#: SDC names still reach without the block: ``update`` rebuilds one, as any that
+#: another tool wrote (#526), and ``merge`` says so.
+NET_SCOPES_META = "net_scopes"
+
 #: ``meta`` key: how positional connections and overrides are bound. Absent
 #: from databases built before those of skipped branches were kept apart (#487),
 #: ``"per-branch"`` before a blank connection took its place in the list (#508):
@@ -2268,6 +2274,8 @@ def _execute(
     store.set_meta(VHDL_REGISTERS_META, "concurrent")
     # And #520's port connections.
     store.set_meta(PORT_EXPRESSIONS_META, "followed")
+    # And #476's generate blocks.
+    store.set_meta(NET_SCOPES_META, "recorded")
     # And #487's and #508's positional bindings.
     store.set_meta(POSITIONAL_META, POSITIONAL_READING)
     # And #493's macros of skipped branches.

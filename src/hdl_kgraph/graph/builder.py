@@ -47,6 +47,10 @@ M3 — VHDL and mixed-language linking:
 * CONNECTS/PARAMETERIZES port and generic names match case-insensitively
   when either side is VHDL.
 
+* CONSTRAINS refs (SDC object names) reach no INSTANCE (#401) and no SIGNAL
+  (#476) declared in a generate block by a name that leaves the block out
+  (``_unscoped``): pass 1 records the blocks in the ``generate`` attr.
+
 M5 — dataflow, clocks, and verification refs:
 
 * DRIVES/READS/CLOCKED_BY/RESETS/ASSERTS_ON/COVERS refs are **scoped**: the
@@ -3774,10 +3778,11 @@ class _Linker:
 
     def _leaf_signals(self, kinds: tuple[NodeKind, ...], leaf: str) -> list[str]:
         """The nodes of *kinds* named *leaf* (a glob matches), anywhere, a
-        VHDL one in any case (:func:`sdc_step_matches`, #423)."""
-        if _is_glob_name(leaf):
-            return self._glob_targets(kinds, leaf)
-        return self._defined(kinds, leaf)
+        VHDL one in any case (:func:`sdc_step_matches`, #423); not a net in a
+        generate block, which is named with its scope (:meth:`_unscoped`, #476)."""
+        find = self._glob_targets if _is_glob_name(leaf) else self._defined
+        found = find(kinds, leaf)
+        return found if NodeKind.INSTANCE in kinds else self._unscoped(found)
 
     def _emit_net_pairs(
         self,
@@ -3874,17 +3879,18 @@ class _Linker:
             self._emit(ref, target, confidence)
 
     def _unscoped(self, ids: list[str]) -> list[str]:
-        """*ids* less the instances declared in a generate block of their
-        unit (#401): a plain name ``u`` names the instance ``u`` of the
-        unit's own scope, as a timing tool reads it; one in a generate block
-        is named with its scope (``g.u``, ``g/u``, ``g[0].u``,
-        :meth:`_resolve_cell_path`, #343, #394)."""
+        """*ids* less the instances (#401), nets and registers (#476) declared
+        in a generate block of their unit: a plain name ``u`` names the
+        instance ``u`` of the unit's own scope, as a timing tool reads it; one
+        in a generate block is named with its scope (``g.u``, ``g/u``,
+        ``g[0].u``, :meth:`_resolve_cell_path`, #343, #394). A database from
+        before #476 records no scope for a net."""
         return [
             i
             for i in ids
             if not (
                 (node := self.node_obj.get(i)) is not None
-                and node.kind is NodeKind.INSTANCE
+                and node.kind in (NodeKind.INSTANCE, NodeKind.SIGNAL)
                 and node.attrs.get("generate")
             )
         ]

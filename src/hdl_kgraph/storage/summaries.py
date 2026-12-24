@@ -745,6 +745,23 @@ def _sql_instance_arrays(conn: sqlite3.Connection) -> clocks.IndexedNames:
     return out
 
 
+def _sql_block_nets(conn: sqlite3.Connection, name_of: Callable[[str], str]) -> clocks.BlockNets:
+    """:func:`hdl_kgraph.graph.clocks.graph_block_nets` over SQLite (#476)."""
+    return clocks.block_nets(
+        conn.execute(
+            "SELECT id, name FROM nodes WHERE kind = ? "
+            "AND json_array_length(attrs, '$.generate') > 0",
+            (NodeKind.SIGNAL.value,),
+        ),
+        conn.execute(
+            "SELECT name, COALESCE(json_extract(attrs, '$.target'), '') FROM nodes WHERE kind = ?",
+            (NodeKind.INSTANCE.value,),
+        ),
+        _SqlHierarchy(conn),
+        name_of,
+    )
+
+
 class _SqlHierarchy:
     """:class:`hdl_kgraph.graph.clocks.Hierarchy` over SQLite, chunked lookups.
 
@@ -2682,8 +2699,10 @@ def _cdc_suspects(
     )
     clocks.note_other_tops(index.unmatched, inactive, sdc_place, constraints, tops)
     clocks.note_clock_objects(index.unmatched, clock_notes, lambda: _sql_instance_arrays(conn))
+    in_blocks = functools.cache(lambda: _sql_block_nets(conn, names.name))
+    clocks.note_block_nets(index.unmatched, in_blocks)
     clocks.note_source_objects(
-        index.unmatched, generated_miss, readings, lambda: _sql_instance_arrays(conn)
+        index.unmatched, generated_miss, readings, lambda: _sql_instance_arrays(conn), in_blocks
     )  # #413
     index.false_path_notes = clocks.false_path_notes(constraints)
     clocks.note_undecided(index, undecided)

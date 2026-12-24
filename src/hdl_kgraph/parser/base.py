@@ -26,10 +26,22 @@ from typing import Any, Generic, Protocol, TypeVar
 
 from tree_sitter import Node as TSNode
 
-from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Node
+from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Node, NodeKind
 
 #: A walker's per-language declaration-scope type (see :class:`_WalkerBase`).
 ScopeT = TypeVar("ScopeT")
+
+#: The kinds whose nodes say in which generate block they are (#476): what a name
+#: declares there, and what refers to one.
+SCOPED_KINDS = frozenset(
+    {
+        NodeKind.SIGNAL,
+        NodeKind.INSTANCE,
+        NodeKind.PROCESS,
+        NodeKind.ASSERTION,
+        NodeKind.COVERPOINT,
+    }
+)
 
 #: Per-file cap on recorded parse-error *details*; ``parse_error_count``
 #: stays exact beyond it (a garbage/minified file must not bloat the store).

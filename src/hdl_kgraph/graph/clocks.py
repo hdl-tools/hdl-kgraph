@@ -10093,6 +10093,137 @@ def note_array_steps(rows: list[dict[str, Any]], names: Callable[[], IndexedName
             row["indexed"] = form
 
 
+@dataclass
+class BlockNets:
+    """The nets and registers declared in generate blocks (#476), which an SDC
+    name without the block does not name. Built by :func:`block_nets` in both
+    builders."""
+
+    #: ``(name, VHDL, unit name, unit.block.name)``, a loop's block with ``[*]``.
+    nets: list[tuple[str, bool, str, str]] = field(default_factory=list)
+    #: The units the instances of each name instantiate.
+    units: dict[str, set[str]] = field(default_factory=dict)
+
+    def _holds(self, step: str, unit: str, vhdl: bool) -> bool:
+        """Whether the path step *step* names an instance of *unit*, by its name, a
+        glob, or the end of its flattened name."""
+        for name, targets in self.units.items():
+            if unit in targets or (vhdl and vhdl_name(unit) in set(map(vhdl_name, targets))):
+                low = vhdl_name(name)
+                if fnmatch.fnmatchcase(name, step) or fnmatch.fnmatchcase(low, vhdl_name(step)):
+                    return True
+                if step.endswith((f"_{name}", f"_{low}")):
+                    return True
+        return False
+
+    def named(self, pattern: str) -> list[str]:
+        """The nets the SDC object *pattern* would name if it did not leave out
+        their generate blocks: those called as its last step, as the register
+        before its pin, or as the end of a flattened name, in the unit the step
+        before names."""
+        steps = [step for step in re.split(r"[/:.|]", pattern) if step not in ("", "*")]
+        steps = [step for step in map(drop_bit_select, steps) if not step.isdigit()]
+        found: set[str] = set()
+        for at in range(len(steps) - 1, max(-1, len(steps) - 3), -1):
+            leaf, above = steps[at], steps[at - 1] if at else ""
+            if cell := register_cell(leaf):
+                leaf = cell["stem"]
+            elif at < len(steps) - 1:
+                break  # the step before the last is no register with a pin
+            for name, vhdl, unit, scoped in self.nets:
+                if sdc_step_matches(name, leaf, vhdl):
+                    if not above or self._holds(_step_name(above), unit, vhdl):
+                        found.add(scoped)
+                elif leaf.endswith(f"_{name}") and self._holds(leaf[: -len(name) - 1], unit, vhdl):
+                    found.add(scoped)
+        return sorted(found)
+
+
+def block_nets(
+    nets: Iterable[tuple[str, str]],
+    instances: Iterable[tuple[str, str]],
+    h: Hierarchy,
+    name_of: Callable[[str], str],
+) -> BlockNets:
+    """The :class:`BlockNets` of a design: *nets*, the ``(id, name)`` of each
+    SIGNAL in a generate block, and *instances*, the ``(name, target)`` of each
+    INSTANCE. Shared by both builders."""
+    out = BlockNets()
+    held = dict(nets)
+    unit_of = {net: units[0] for net, units in h.declarers(held).items()}
+    entity_of = {arch: found[0] for arch, found in h.implemented(set(unit_of.values())).items()}
+    infos, vhdl = h.step_infos(held), h.vhdl(held)
+    for net, name in sorted(held.items()):
+        unit = unit_of.get(net)
+        if unit is not None and net in infos:
+            label = name_of(entity_of.get(unit, unit))
+            scoped = ".".join((label, *infos[net][4], name))
+            out.nets.append((name, net in vhdl, label, scoped))
+    if out.nets:
+        for name, target in instances:
+            out.units.setdefault(name, set()).add(target)
+    return out
+
+
+def graph_block_nets(g: nx.MultiDiGraph, name_of: Callable[[str], str]) -> BlockNets:
+    """:func:`block_nets` of *g* (#476)."""
+    nodes = [(str(n), data) for n, data in g.nodes(data=True)]
+    return block_nets(
+        [
+            (n, str(data["name"]))
+            for n, data in nodes
+            if data["kind"] is NodeKind.SIGNAL and data["attrs"].get("generate")
+        ],
+        [
+            (str(data["name"]), str(data["attrs"].get("target") or ""))
+            for _n, data in nodes
+            if data["kind"] is NodeKind.INSTANCE
+        ],
+        GraphHierarchy(g),
+        name_of,
+    )
+
+
+def _in_block_keys(found: list[str]) -> dict[str, Any]:
+    """The ``in_block`` keys of an ``unmatched_names`` entry (#476)."""
+    if len(found) <= MAX_DECLARED_IN:
+        return {"in_block": found}
+    return {"in_block": found[:MAX_DECLARED_IN], "in_block_count": len(found)}
+
+
+def note_block_nets(rows: list[dict[str, Any]], nets: Callable[[], BlockNets]) -> None:
+    """Say of each entry of *rows* whose object matches no net because it leaves
+    out the generate block of the net where that net is, last: ``in_block``, as
+    ``unit.block.net`` (at most :data:`MAX_DECLARED_IN`, plus ``in_block_count``
+    past that, #476). An entry that says where the name is outside a block has
+    none. Shared by both builders."""
+    known: BlockNets | None = None
+    for row in rows:
+        if row["source"] not in _LOW_SOURCES or "query" in row:
+            continue
+        if row.get("declared_in") or row.get("top_units") or row.get("copies"):
+            continue
+        known = known or nets()
+        if found := known.named(str(row["name"])):
+            row.update(_in_block_keys(found))
+            if row.get("reason") == CLOCK_NO_PORT:
+                del row["reason"]  # the net's own name would not reach it either
+
+
+def block_hint(row: Mapping[str, Any]) -> str:
+    """The build-warning hint of an ``unmatched_names`` entry with ``in_block``
+    (#476), ``""`` without one."""
+    found = list(row.get("in_block") or ())
+    if not found:
+        return ""
+    more = int(row.get("in_block_count", len(found))) - len(found)
+    listed = ", ".join(found) + (f", +{more} more" if more > 0 else "")
+    where = (
+        "is declared in a generate block" if len(found) == 1 else "are declared in generate blocks"
+    )
+    return f"; {listed} {where}, which a name without the block does not reach"
+
+
 def note_low_objects(
     rows: list[dict[str, Any]],
     inactive: SdcInactive,
@@ -10370,15 +10501,18 @@ def note_source_objects(
     generated: Iterable[GeneratedMiss],
     readings: Mapping[tuple[str, str, int], FlatReadings],
     names: Callable[[], IndexedNames],
+    nets: Callable[[], BlockNets],
 ) -> None:
     """Add to each ``sdc_generated_clock`` entry of *rows* the first of its
     ``-source`` objects that names no net (*generated*) and that a hint
-    says how to name (#413): ``object``, then ``flattened`` (*readings*) and
-    ``indexed`` as for a clock's own object. Shared by both builders."""
+    says how to name (#413): ``object``, then ``flattened`` (*readings*),
+    ``indexed`` and ``in_block`` (*nets*, #476) as for a clock's own object. Shared
+    by both builders."""
     objects = {(n, f, line): patterns for n, f, line, _reason, patterns in generated if patterns}
     if not objects:
         return
     known: IndexedNames | None = None
+    known_nets: BlockNets | None = None
     for row in rows:
         if row["source"] != "sdc_generated_clock":
             continue
@@ -10389,6 +10523,9 @@ def note_source_objects(
             known = known or names()
             if form := indexed_form(pattern, known):
                 hint["indexed"] = form
+            known_nets = known_nets or nets()
+            if found_nets := known_nets.named(pattern):
+                hint.update(_in_block_keys(found_nets))
             if hint or register_object_hint("sdc_generated_clock", pattern):
                 row.update({"object": pattern, **hint})
                 break
@@ -10591,6 +10728,7 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         if source != "sdc_generated_clock":  # its name is the clock's
             hint = hint or register_object_hint(source, name)  # #403
             hint = hint or _array_hint(row)  # #427
+            hint += block_hint(row)  # #476
             if low:
                 hint = f"; {low}"  # #521, #582
         if source == "static":
@@ -10662,6 +10800,7 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             if row.get("object"):  # a -source object with a hint (#413)
                 obj = str(row["object"])
                 why = register_object_hint(source, obj) or _array_hint(row)
+                why += block_hint(row)
                 text += f"; -source object {obj!r} matches no net{why}"
             lines.append(text)
         elif source == "sdc_other_top":
@@ -13316,8 +13455,10 @@ def cdc_report(
     )
     note_other_tops(index.unmatched, inactive, sdc_place, constraints, tops)
     note_clock_objects(index.unmatched, clock_notes, lambda: graph_instance_arrays(g))
+    in_blocks = functools.cache(lambda: graph_block_nets(g, name_of))
+    note_block_nets(index.unmatched, in_blocks)
     note_source_objects(
-        index.unmatched, generated_miss, readings, lambda: graph_instance_arrays(g)
+        index.unmatched, generated_miss, readings, lambda: graph_instance_arrays(g), in_blocks
     )  # #413
     index.false_path_notes = false_path_notes(constraints)
     note_undecided(index, undecided)
