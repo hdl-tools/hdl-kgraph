@@ -1090,6 +1090,8 @@ _FIXTURE_SETS = [
         "update_shared_header/c.sv",
         "update_shared_header/cap.svh",
     ],
+    # #496: a crossing on an undeclared net.
+    ["update_undeclared_net/flop.sv", "update_undeclared_net/two_flops.sv"],
 ]
 
 

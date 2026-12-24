@@ -3843,6 +3843,12 @@ Per task, median of 4 repetitions:
   comment and a logic edit of `rtl/soc/axi4_crossbar.sv` re-parse one file and
   give the build's rows, as before.
 
+  **`update` rates references to undeclared nets as `build` does (#496).** Base
+  56381e3 (with #514), measured the same way: every row of every table is
+  byte-identical to the base's, no stored reference is rated too high, so the
+  first `update` of a base database parses nothing again, and the comment and the
+  logic edit give the build's rows.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
