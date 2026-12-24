@@ -414,7 +414,7 @@ def _build_before(root: Path, reading: str | None, monkeypatch: pytest.MonkeyPat
             conn.execute("INSERT INTO meta VALUES (?, ?)", (CDC_READING_META, reading))
 
 
-@pytest.mark.parametrize("reading", [None, "unpacked-dims"])
+@pytest.mark.parametrize("reading", [None, "unpacked-dims", "through-pins"])
 @pytest.mark.parametrize("edited", [False, True], ids=["no_change", "edit"])
 def test_update_does_not_keep_an_older_verdict(
     tmp_path: Path,

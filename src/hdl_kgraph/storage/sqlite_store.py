@@ -60,7 +60,7 @@ import networkx as nx
 
 from hdl_kgraph import __version__
 from hdl_kgraph.enrich.base import Discrepancy
-from hdl_kgraph.graph.builder import RefRecord
+from hdl_kgraph.graph.builder import _SCOPED_REF_KINDS, RefRecord
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE
 from hdl_kgraph.graph.summary import BUILDERS
 from hdl_kgraph.ids import file_node_id, stub_node_id
@@ -1007,6 +1007,33 @@ class SqliteStore:
                 )
             ]
 
+    def load_units_overrating_undeclared_nets(self) -> list[str]:
+        """The units with a dataflow edge to an undeclared net that is rated as
+        one to a declared net (#496). A clock edge an SDC ``create_clock`` backs
+        is rated by that."""
+        net = stub_node_id(NodeKind.SIGNAL, "")
+        kinds = sorted(kind.value for kind in _SCOPED_REF_KINDS)
+        placeholders = ", ".join("?" for _ in kinds)
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT n.unit FROM edges e JOIN nodes n ON n.id = e.src "
+                    "JOIN file_irs f ON f.path = n.unit "
+                    f"WHERE e.dst >= ? AND e.dst < ? AND e.kind IN ({placeholders}) "
+                    "AND e.confidence > ? "
+                    "AND COALESCE(json_extract(e.attrs, '$.evidence'), '') != ? ORDER BY n.unit",
+                    (
+                        net,
+                        net[:-1] + ";",
+                        *kinds,
+                        CONFIDENCE_AMBIGUOUS,
+                        SDC_CLOCK_EVIDENCE,
+                    ),
+                )
+            ]
+
     def load_units_for(self, paths: set[str]) -> dict[str, StoredUnit]:
         """Full stored units (incl. the ``ir`` blob) for just *paths* — the
         dirty/affected units the bounded re-link actually decodes (#119)."""
@@ -1181,6 +1208,21 @@ class SqliteStore:
             ).fetchone()
             return row is not None
 
+    def load_unpacked_net_types(self) -> list[tuple[str, str]]:
+        """The distinct ``(type_text, unpacked_dims)`` of the ports and signals
+        with an unpacked dimension (#509)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                (str(type_text), str(dims))
+                for type_text, dims in conn.execute(
+                    "SELECT DISTINCT COALESCE(json_extract(attrs, '$.type_text'), ''), "
+                    "json_extract(attrs, '$.unpacked_dims') FROM nodes WHERE kind IN (?, ?) "
+                    "AND json_extract(attrs, '$.unpacked_dims') IS NOT NULL",
+                    (NodeKind.PORT.value, NodeKind.SIGNAL.value),
+                )
+            ]
+
     def load_read_types(self) -> list[tuple[str, str]]:
         """The distinct ``(type_text, unpacked_dims)`` of the ports and signals
         a SystemVerilog/Verilog process reads (#548)."""
@@ -1201,6 +1243,19 @@ class SqliteStore:
                     ),
                 )
             ]
+
+    def has_false_path_pins(self) -> bool:
+        """Whether some ``set_false_path`` object names a port by
+        ``get_pins``: a pin of a hierarchical instance (#515)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM edges e JOIN nodes c ON c.id = e.src JOIN nodes p ON p.id = e.dst "
+                "WHERE e.kind = ? AND p.kind = ? AND json_extract(e.attrs, '$.query') = 'pins' "
+                "AND json_extract(c.attrs, '$.set_type') = 'false_path' LIMIT 1",
+                (EdgeKind.CONSTRAINS.value, NodeKind.PORT.value),
+            ).fetchone()
+            return row is not None
 
     def has_extended_vhdl_names(self) -> bool:
         """Whether a database built before #436 may hold a VHDL extended

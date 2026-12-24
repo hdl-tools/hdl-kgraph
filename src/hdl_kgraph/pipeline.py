@@ -361,13 +361,46 @@ SUBROUTINE_ARGS_READING = "per-branch"
 #: Absent from databases an earlier ``update`` may have resolved in another.
 HEADER_SCOPE_META = "header_scope"
 
-#: ``meta`` key: how the stored clock summary judges a crossing. Absent from
-#: databases built before the unpacked dimensions of a net counted for its width
-#: (#509), ``unpacked-dims`` on those built before the stored parse results said
-#: which one element of a net a process reads (#548). ``update`` rebuilds either
-#: once, if a process reads a net of several bits.
+#: ``meta`` key: how a reference to an undeclared net is rated: as ambiguous,
+#: by ``build`` and ``update`` (#496). Absent from databases an earlier
+#: ``update`` may have rated higher.
+UNDECLARED_NETS_META = "undeclared_nets"
+UNDECLARED_NETS = "ambiguous"
+
+#: ``meta`` key: how the stored clock summary judges a crossing, one of
+#: :data:`CDC_READINGS`, oldest first. Absent from databases built before the
+#: unpacked dimensions of a net counted for its width (#509); before
+#: ``through-pins`` a false path on a pin of an instance waived every crossing on
+#: the pin's net (#515); before ``elements`` no stored process said which one
+#: element of a net it reads (#548). ``update`` rebuilds a database from before
+#: that one once, if a process reads a net of several bits. For the others the
+#: graph is right as it is, so it recomputes the summaries once, if the database
+#: holds what they read otherwise (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
-CDC_READING = "elements"
+CDC_READINGS = ("unpacked-dims", "through-pins", "elements")
+CDC_READING = CDC_READINGS[-1]
+
+
+def _later_readings(reading: str | None) -> tuple[str, ...]:
+    """The :data:`CDC_READINGS` that came after *reading*."""
+    return CDC_READINGS[CDC_READINGS.index(reading) + 1 if reading in CDC_READINGS else 0 :]
+
+
+def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
+    """What the stored clock summary, computed with *reading*
+    (:data:`CDC_READING_META`), may have judged wrongly from a graph that is
+    right, or ``""``."""
+    later = _later_readings(reading)
+    if "unpacked-dims" in later and any(
+        many_elements(dims) and not multi_bit(type_text)
+        for type_text, dims in store.load_unpacked_net_types()
+    ):
+        # An array of single bits counted as one bit, so an unsafe crossing
+        # reads as synchronized (#509).
+        return "the width of unpacked arrays"
+    if "through-pins" in later and store.has_false_path_pins():
+        return "false paths that keep to the pin they name"
+    return ""
 
 
 def _include_order(
@@ -1885,7 +1918,10 @@ def _execute(
     store.set_meta(SUBROUTINE_ARGS_META, SUBROUTINE_ARGS_READING)
     # And #497's modules of a shared header.
     store.set_meta(HEADER_SCOPE_META, "last")
-    # And #509's widths: the summaries are of this run, or of one like it (#454).
+    # And #496's undeclared nets.
+    store.set_meta(UNDECLARED_NETS_META, UNDECLARED_NETS)
+    # And how crossings are judged (#509, #515): the summaries are of this run, or
+    # of one like it (#454).
     store.set_meta(CDC_READING_META, CDC_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
@@ -2130,7 +2166,7 @@ def run_update(
         # subroutine beside any test counts. Only a re-parse mends that.
         return full_rebuild("database predates task arguments bound per `ifdef branch")
 
-    if meta.get(CDC_READING_META) != CDC_READING and any(
+    if "elements" in _later_readings(meta.get(CDC_READING_META)) and any(
         multi_bit(type_text) or many_elements(dims) for type_text, dims in store.load_read_types()
     ):
         # Built before #548: no unit says that a process reads one element only,
@@ -2156,6 +2192,7 @@ def run_update(
         or meta.get("cdc_async_groups", json.dumps(DEFAULT_ASYNC_GROUPS))
         != async_groups_meta(options)
     )
+    outdated = _outdated_reading(store, meta.get(CDC_READING_META))
     # Units stored without the macro state they read (#483): whether they are
     # current is unknown, so they are parsed again, with or without a change.
     unknown = {path: "macro state not recorded" for path in store.load_units_without_macro_deps()}
@@ -2166,13 +2203,21 @@ def run_update(
     if HEADER_SCOPE_META not in meta:
         for path in store.load_units_sharing_declarations():
             unknown.setdefault(path, "shared header's module not recorded")
-    if not changes and not cdc_changed and not unknown:
+    # And the undeclared nets one before #496 rated as declared.
+    if meta.get(UNDECLARED_NETS_META) != UNDECLARED_NETS:
+        for path in store.load_units_overrating_undeclared_nets():
+            unknown.setdefault(path, "confidence of an undeclared net too high")
+    if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started
         return report
     if not changes and not unknown:
         if progress is not None:
-            progress("recomputing summaries ([cdc] static, same_clock or async_groups changed)")
+            progress(
+                "recomputing summaries ([cdc] static, same_clock or async_groups changed)"
+                if cdc_changed
+                else f"recomputing summaries (database predates {outdated})"
+            )
         # Every stored unit is reused as is.
         units = store.unit_count()
         report.build = BuildReport(
@@ -2184,6 +2229,7 @@ def run_update(
         store.set_meta("cdc_static", static_meta(options))
         store.set_meta("cdc_same_clock", same_clock_meta(options))
         store.set_meta("cdc_async_groups", async_groups_meta(options))
+        store.set_meta(CDC_READING_META, CDC_READING)
         _refresh_summaries_and_counts_from_db(store, report.build, options)
         report.build.warnings = [*options.warnings, *unmatched_warnings(store)]
         report.elapsed_s = time.perf_counter() - started
