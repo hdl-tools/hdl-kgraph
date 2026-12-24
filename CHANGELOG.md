@@ -122,6 +122,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`s_reg_0_` names the element `s_reg[0]` of an instance array, no longer
+  the register `s` beside it (#475); such a false path or tie stops hiding
+  the register's crossing.** Where a register name is also an instance's, the
+  instance wins (#316), and `{s_reg[0]}` follows that beside `leaf s_reg
+  [1:0]` (#328). Its Design Compiler spelling did not: `[get_cells s_reg_0_]`
+  and `[get_pins s_reg_0_/D]` waived the flop `s`, with no warning, and the
+  element stayed listed. The first now waives `s_reg[0]`, as `w_0_` does for
+  an array `w`; the second matches no net, with the usual warning, as
+  `{s_reg[0]/D}` does. The same holds in `-from`, in two dimensions
+  (`s_reg_1__0_`), under a path (`m/s_reg_0_`), for `set_case_analysis` and
+  for a clock. An index past the array's bounds, or an array in a generate
+  block, still leaves the name to the register. No schema or IR change.
 - **A glob in the last name of an SDC path, or a second parent module, no
   longer makes an ambiguous path name every copy (#477); such a false path
   stops hiding crossings of an instance it does not tell apart.** With an
