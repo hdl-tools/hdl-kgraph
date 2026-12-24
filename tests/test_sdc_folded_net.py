@@ -166,7 +166,7 @@ def test_vhdl_names_match_in_any_case(
         ("elems.sv", "u_a_q"),  # an array with no index names no element (#427)
         ("elems.sv", "w_a_q"),  # w is in a generate block (#401)
         ("elems.sv", "gen_blk_w_a_q"),
-        ("elems.sv", "u[1]_a_q"),
+        ("elems.sv", "u[7]_a_q"),  # as u_7__a_q; u[1]_a_q is a name (#530)
     ],
 )
 def test_no_reading_is_a_plain_miss(
@@ -241,6 +241,7 @@ def test_a_generated_clock_source_is_a_folded_net(tmp_path: Path, fixtures_dir: 
     ("name", "path", "waived"),
     [
         ("u_1__a_q", "u[1]/a_q", ["leaf.a_q@top.u[1]"]),
+        ("u[1]_a_q", "u[1]/a_q", ["leaf.a_q@top.u[1]"]),
         ("u_[0]__a_q", "u[0]/a_q", ["leaf.a_q@top.u[0]"]),
         ("u_*__a_q", "u[*]/a_q", ["leaf.a_q"]),
         ("g_w_a_q", "g.w/a_q", ["gleaf.a_q"]),
@@ -418,7 +419,10 @@ def test_folds() -> None:
     assert _folds("m_u_q") == [("m", "u_q"), ("m_u", "q")]
     assert _folds("u_1__q") == [("u", "1__q"), ("u_1", "_q"), ("u_1_", "q")]
     assert _folds("_q") == _folds("q_") == _folds("q") == _folds("") == []
-    assert _folds("m.u_q") == _folds("u[1]_q") == []
+    assert _folds("m.u_q") == []
+    # After the index of an element, which is no net's (#530).
+    assert _folds("u[1]_q") == [("u[1]", "q")]
+    assert _folds("m_u[1]_a_q") == [("m_u[1]", "a_q"), ("m_u[1]_a", "q")]
     # Not inside a glob class or a VHDL extended identifier.
     assert _folds("m_[a_]q") == [("m", "[a_]q")]
     assert _folds("m_\\a_[0]\\") == [("m", "\\a_[0]\\")]

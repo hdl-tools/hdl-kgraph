@@ -230,11 +230,15 @@ def test_an_element_is_tied_alone(tmp_path: Path, fixtures_dir: Path) -> None:
         ("m:u1:0:q_reg", True),
         ("m*/u1[0]", True),
         ("m_u1_0_/q_reg", True),
-        # A flattened name spells an index `_0_`: these are no u10 either.
-        ("m_u1[0]", False),
-        ("m_u1[0]/q_reg", False),
-        ("m_u1[0]_q_reg", False),
-        ("m_u*[0]/q_reg", False),
+        # A flattened name with the index in brackets (#530): these are no u10.
+        ("m_u1[0]", True),
+        ("m_u1[0]/q_reg", True),
+        ("m_u1[0]_q_reg", True),
+        ("m_u*[0]/q_reg", True),
+        ("m_u1[5]", False),
+        ("m_u1[5]/q_reg", False),
+        ("m_u1[5]_q_reg", False),
+        ("m_u*[5]/q_reg", False),
         ("m/u1[5]/q_reg", False),
         ("m:u1[5]", False),
     ],
@@ -246,7 +250,7 @@ def test_below_a_path(tmp_path: Path, fixtures_dir: Path, obj: str, named: bool)
     assert warnings == ([] if named else [_no_net(obj)])
 
 
-@pytest.mark.parametrize("obj", ["m_u1[0]/a_q", "m/u1[5]/a_q", "m:u1[5]:a_q"])
+@pytest.mark.parametrize("obj", ["m_u1[5]/a_q", "m/u1[5]/a_q", "m:u1[5]:a_q"])
 def test_a_net_below_a_path(tmp_path: Path, fixtures_dir: Path, obj: str) -> None:
     line = f"set_false_path -through [get_nets {{{obj}}}]"
     payload, warnings, graph = _built(tmp_path, fixtures_dir, "mid.sv", line)
@@ -261,11 +265,14 @@ def test_a_net_below_a_path(tmp_path: Path, fixtures_dir: Path, obj: str) -> Non
         ("-to [get_cells {g[0].u/q_reg}]", "g[0]"),
         ("-through [get_nets {g[0]/u/a_q}]", "g[0]"),
         ("-to [get_cells g0/u]", "g0"),
+        # A flattened name with the index in brackets (#530).
+        ("-to [get_cells {g[0]_u}]", "g[0]"),
+        ("-to [get_cells {g[0]_u/q_reg}]", "g[0]"),
+        ("-to [get_cells {g[0]_u_q_reg}]", "g[0]"),
+        ("-through [get_nets {g[0]_u/a_q}]", "g[0]"),
         # The block g0 is no iteration of g, flattened or past the loop.
-        ("-to [get_cells {g[0]_u}]", ""),
-        ("-to [get_cells {g[0]_u/q_reg}]", ""),
-        ("-to [get_cells {g[0]_u_q_reg}]", ""),
-        ("-through [get_nets {g[0]_u/a_q}]", ""),
+        ("-to [get_cells {g[7]_u}]", ""),
+        ("-through [get_nets {g[7]_u/a_q}]", ""),
         ("-to [get_cells {g[7]/u}]", ""),
     ],
 )

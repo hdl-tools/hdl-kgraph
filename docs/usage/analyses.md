@@ -821,8 +821,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - Any other bracket is a class (`u[ab]`, `u[1-3]`, `u[!0]`), and so is a
     number of several digits in the middle of a name (`u[12]*`,
     `gen_blk_[01]__u_sync`), unless it is the index of an instance in a
-    flattened name without a glob (`{m_g[12]_u}`, #530). One digit there is an index (`u1[0]*` does not
-    match `u10`), but for one between two `_`, where a flattened name spells
+    flattened name without a glob (`{m_g[12]_u}`, #530). One digit there is
+    an index (`u1[0]*` does not match `u10`), but for one between two `_`,
+    where a flattened name spells
     an element (`u_[0]__a_q`).
   - A glob elsewhere in the step keeps the index one: `{u*[0]}` names
     element 0 of every array it matches, and no `u10`.
