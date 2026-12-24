@@ -3829,6 +3829,10 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **A false path to an inout pin (#522).** Base and fix give the same four
+  clock payloads, byte for byte: the SoC's SDC names no pin. Build time is the
+  same within the noise (CPU, 10.8 · 11.3 · 9.6 · 10.2 s after).
+
   **A pin that a path only passes is said (#518).** Base and fix give the same
   four clock payloads, byte for byte: the SoC's SDC names no pin. Build time is
   the same within the noise (CPU, 10.8 · 11.4 · 9.7 · 10.2 s before, 10.9 ·
