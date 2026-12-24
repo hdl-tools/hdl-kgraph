@@ -3829,6 +3829,16 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **A crossing is waived only when every launching register is (#517).** Base
+  and fix give the same four clock payloads, byte for byte (no SDC and the
+  sky130 SDC, no defines and `-D SYNTHESIS`): 475 / 300 suspects and 724 / 472
+  waived with the SDC. About a quarter of the crossings have several launchers
+  (316 of 1 319, 250 of 847), but no line of the SDC names a register or a net
+  inside one. With three wildcard lines added that do (`-through [get_nets
+  *req_q*]` and the like) the build takes about 1.3 s more CPU time (13.2 →
+  14.5 s): each launcher of each crossing is matched. A design without such
+  lines pays nothing.
+
   **A false path on a pin waives only the paths that pass the pin (#515).** Base
   ce22bf2 (with #509), same exclusions. The SoC's SDC has no `-through` and no
   pin object, so all four `clock_domains` payloads (no SDC and sky130 SDC; no
@@ -3856,6 +3866,18 @@ Per task, median of 4 repetitions:
   byte-identical to the base's, no stored reference is rated too high, so the
   first `update` of a base database parses nothing again, and the comment and the
   logic edit give the build's rows.
+
+  **`update` settles undeclared nets (#495).** Base 4eec76b (with #517),
+  measured as for #497: every row of every table is byte-identical to the
+  base's, the first `update` of a base database parses nothing again, and the
+  comment and the logic edit give the build's rows.
+
+  **`update` follows headers that are no source files (#543).** Base 4eec76b
+  with #495, measured as for #497: every row of every table is byte-identical to
+  the base's, as the SoC has no `` `include `` at all. The cost shows in a
+  synthetic design of 1 000 files that each splice 20 headers of 20 directories
+  and name one that is missing: an `update` without a change takes about 0.9 to
+  1.0 s instead of 0.7 to 0.8 s, and the build is as fast within the noise.
 
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
