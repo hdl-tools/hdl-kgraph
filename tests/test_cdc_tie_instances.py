@@ -289,3 +289,153 @@ def test_update_is_build(
     assert _listed(tmp_path, updated) == _ALL - after
     run_build(tmp_path)
     assert _payload(tmp_path, options) == updated
+
+
+# -- with the names and paths of #481 and #480 -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("words", "hidden"),
+    [
+        ("{a_q}", {"0"}),
+        ('"a_q"', {"0"}),
+        ("[list a_q]", {"0"}),
+        ("{u1/i}", {"0"}),
+        ("{u1:i}", {"0"}),
+        ("[list u1/i]", {"0"}),
+        ("[list u1/i v/en]", {"0", "v"}),
+        ("{a_q v/en}", {"0", "v"}),
+        ("[list [get_nets a_q] x1/s]", {"0", "2"}),
+        ("{u1/i u2/i}", {"0", "1"}),
+    ],
+)
+def test_a_name_in_braces_quotes_or_a_list(
+    tmp_path: Path, fixtures_dir: Path, words: str, hidden: set[str]
+) -> None:
+    payload, warnings = _build(tmp_path, _text(fixtures_dir), f"0 {words}")
+    assert _listed(tmp_path, payload) == _ALL - hidden and warnings == []
+
+
+@pytest.mark.parametrize(
+    ("words", "hidden"),
+    [
+        ("v_q\\[0\\]", {"0"}),
+        ("{v_q[0]}", {"0"}),
+        ("{v_q\\[0\\]}", {"0"}),
+        ('"v_q\\[0\\]"', {"0"}),
+        ("[list v_q\\[0\\]]", {"0"}),
+        ("[list {v_q\\[0\\]} v/en]", {"0", "v"}),
+        ("[list v_q\\[0\\] u2/i]", {"0", "1"}),
+        ("k\\[0\\].u1/i", {"0"}),
+        ("[list k\\[0\\].u1/i]", {"0"}),
+        ("{k\\[0\\]/u1/i}", {"0"}),
+    ],
+)
+def test_a_name_with_escaped_brackets(
+    tmp_path: Path, fixtures_dir: Path, words: str, hidden: set[str]
+) -> None:
+    """A bit of a vector that goes to one of the two buffers, and the pin of one
+    in a generate loop."""
+    text = _text(
+        fixtures_dir,
+        ("logic a_q, ", "logic [1:0] v_q; logic "),
+        ("a_q <= d", "v_q[0] <= d"),
+        (
+            "bf u1(.i(a_q), .o(w1));",
+            "for (genvar j = 0; j < 1; j++) begin : k\n    bf u1(.i(v_q[j]), .o(w1));\n  end",
+        ),
+    )
+    payload, warnings = _build(tmp_path, text, f"0 {words}")
+    assert _listed(tmp_path, payload) == _ALL - hidden and warnings == []
+
+
+_COMPONENTS = "".join(
+    f"  component {name} is port (i : in std_logic; o : out std_logic); end component;\n"
+    for name in ("bf_c", "mid_c")
+)
+_VHDL_MID = (
+    "library ieee;\nuse ieee.std_logic_1164.all;\n"
+    "entity mid is\n  port (i : in std_logic; o : out std_logic);\nend entity;\n"
+    f"architecture rtl of mid is\n{_COMPONENTS}begin\n"
+    "  b : bf_c port map (i => i, o => o);\nend architecture;\n"
+)
+
+
+def _configuration(entity: str, *bindings: str) -> str:
+    rules = "".join(f"    for {b}(rtl); end for;\n" for b in bindings)
+    return f"configuration c_{entity} of {entity} is\n  for rtl\n{rules}  end for;\nend;\n"
+
+
+@pytest.mark.parametrize(
+    ("words", "hidden"),
+    [
+        ("[get_nets a_q]", {"1"}),
+        ("[get_pins u1/i]", {"1"}),
+        ("{u1:i}", {"1"}),
+        ("[list u1/i]", {"1"}),
+        ("[get_nets u1_i]", {"1"}),
+        ("{b_q}", {"2"}),
+        ("[get_pins u2/i]", {"2"}),
+        ("{u2:i}", {"2"}),
+        ("{u1/i u2/i}", {"1", "2"}),
+        ("{u1/o}", set()),
+    ],
+)
+@pytest.mark.parametrize("bound", ["both", "u1", "u2", "nested"])
+def test_a_component_that_a_configuration_binds(
+    tmp_path: Path, fixtures_dir: Path, words: str, hidden: set[str], bound: str
+) -> None:
+    """One of two instances of `bf`, bound to it by a configuration, and the other
+    one, too, or not; with `nested` the other is one level down, twice bound."""
+    edits = [("  signal a_q", f"{_COMPONENTS}  signal a_q")]
+    if bound != "u2":
+        edits.append(("u1 : entity work.bf", "u1 : bf_c"))
+    if bound != "u1":
+        edits.append(("u2 : entity work.bf", f"u2 : {'mid_c' if bound == 'nested' else 'bf_c'}"))
+    text = _text(fixtures_dir, *edits, name="top.vhd")
+    rules = ["all : bf_c use entity work.bf"]
+    if bound == "nested":
+        rules.append("u2 : mid_c use entity work.mid")
+        text += _VHDL_MID + _configuration("mid", rules[0])
+    text += _configuration("top", *rules)
+    payload, warnings = _build(tmp_path, text, f"0 {words}", name="top.vhd")
+    assert _listed(tmp_path, payload) == {"1", "2"} - hidden and warnings == []
+
+
+@pytest.mark.parametrize("words", ["[get_pins u2/b/i]", "{u2:b:i}", "[get_nets u2_b_i]"])
+def test_a_path_through_two_bound_components(
+    tmp_path: Path, fixtures_dir: Path, words: str
+) -> None:
+    edits = [
+        ("  signal a_q", f"{_COMPONENTS}  signal a_q"),
+        ("u1 : entity work.bf", "u1 : mid_c"),
+        ("u2 : entity work.bf", "u2 : mid_c"),
+    ]
+    text = _text(fixtures_dir, *edits, name="top.vhd") + _VHDL_MID
+    text += _configuration("mid", "all : bf_c use entity work.bf")
+    text += _configuration("top", "all : mid_c use entity work.mid")
+    payload, warnings = _build(tmp_path, text, f"0 {words}", name="top.vhd")
+    assert _listed(tmp_path, payload) == {"1"} and warnings == []
+
+
+def test_update_is_build_when_a_configuration_binds_another_entity(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """`u1` is then no `bf` any more, and the tie on its pin is on the other entity."""
+    text = _text(
+        fixtures_dir,
+        ("  signal a_q", f"{_COMPONENTS}  signal a_q"),
+        ("u1 : entity work.bf", "u1 : bf_c"),
+        name="top.vhd",
+    )
+    text += text[: text.index("library ieee;", 60)].replace("bf", "bg")
+    text += _configuration("top", "u1 : bf_c use entity work.bf")
+    payload, _w = _build(tmp_path, text, "0 {u1:i}", name="top.vhd")
+    assert _listed(tmp_path, payload) == {"2"}
+    path = tmp_path / "top.vhd"
+    path.write_text(path.read_text().replace("use entity work.bf(", "use entity work.bg("))
+    run_update(tmp_path)
+    updated = _payload(tmp_path, BuildOptions())
+    assert _listed(tmp_path, updated) == {"2"}
+    run_build(tmp_path)
+    assert _payload(tmp_path, BuildOptions()) == updated

@@ -2902,6 +2902,7 @@ def _cdc_suspects(
             tops,
             generated_miss,
         ),
+        clocks.other_clock_objects([row[1:] for row in _sql_clock_rows(conn, skip)]),
         unheld=found.unheld,
     )
     clocks.note_array_steps(index.unmatched, lambda: _sql_instance_arrays(conn))  # #427
