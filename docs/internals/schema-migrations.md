@@ -1365,3 +1365,26 @@ a new meta key, `port_expressions`. An `update`, with or without a file change,
 of a database without it parses the units again that hold a connection of more
 than one name; a VHDL one has no such facts, but its summary has to be computed
 again. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+### Ids of a header in like-named modules need no bump (#512)
+
+When modules of one name in several files include one header, pass 2 now appends
+the module's file to the ids of what the header declares in them:
+`cap.svh::process:top.always@1@in:rtl/a.sv`. Each module has its own rows then,
+where one row with a DECLARES edge from each module stood before. All other ids
+are unchanged. The stored parse results (`file_irs`) keep the plain ids, because
+whether an id is shared depends on the other files; `update` tells the copies
+apart again when it links. A database from before is rebuilt by the first `update`
+since the tool changed
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION`
+and `IR_CODEC_VERSION` stay put. The meta key `header_scope` ([#497](#the-module-of-a-shared-header-needs-no-bump-497))
+is still written; it matters for the headers that like-named packages share, whose
+nodes stay stored once.
+
+### The order of a filelist needs no bump (#581)
+
+#581 adds one `meta` key, `filelist_order`: the source files of a build with
+filelists, in compile order, or `null`. An `update` compares it with the present
+order. The row of a filelist in `files`, its FILELIST node and its edges are now
+written by an `update` too; before, they stayed as first built. `SCHEMA_VERSION`
+and `IR_CODEC_VERSION` stay put.

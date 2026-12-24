@@ -17,8 +17,9 @@ from typing import Any
 
 import click
 
+from hdl_kgraph.cli._base import CliError
 from hdl_kgraph.graph import summary
-from hdl_kgraph.storage.sqlite_store import SchemaVersionError, SqliteStore
+from hdl_kgraph.storage.sqlite_store import DatabaseUnreadableError, SchemaVersionError, SqliteStore
 
 #: Recursive JSON-safe conversion (enums → value, dataclasses → dict, tuples and
 #: sets → lists). This is the build-time summary writer's converter, so a
@@ -47,6 +48,8 @@ def note_database_warning(db_path: Path) -> None:
         return
     try:
         warning = SqliteStore(db_path).unfinished_update_warning()
+    except DatabaseUnreadableError as exc:
+        raise CliError(str(exc)) from exc  # not every command reads the version first
     except (OSError, sqlite3.Error, SchemaVersionError):
         return  # unreadable: the command itself says so
     if warning is not None:

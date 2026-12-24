@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from hdl_kgraph import pipeline
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import bounded_link, builder
 from hdl_kgraph.incremental import ChangeSet
@@ -11383,9 +11384,10 @@ def test_update_keeps_an_older_database_without_a_skipped_text(
     assert store.load_meta()[MACRO_READING_META] == MACRO_READING
 
 
-# -- #497: one header in like-named modules of several files ---------------------
-# The header's nodes are stored once, with a DECLARES edge from each module. A
-# build resolves their names in the module compiled last; so must an update.
+# -- #497, #512: one header in like-named modules of several files ---------------
+# The header's nodes were stored once, with a DECLARES edge from each module, and
+# their names resolved in the module compiled last. Since #512 each module has its
+# own copy of them, so the crossing is listed whichever module has it.
 
 
 def _sh_project(root: Path, fixtures_dir: Path, files: dict[str, str]) -> None:
@@ -11396,6 +11398,11 @@ def _sh_project(root: Path, fixtures_dir: Path, files: dict[str, str]) -> None:
 
 def _sh_same(*names: str) -> dict[str, str]:
     return {name: name for name in names}
+
+
+def _node_id_set(root: Path) -> set[str]:
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        return {row[0] for row in conn.execute("SELECT id FROM nodes")}
 
 
 def _sh_check(root: Path, listed: list[str], options: BuildOptions | None = None) -> None:
@@ -11428,14 +11435,16 @@ _SH_INST = _sh_same("a.sv", "c.sv", "ff.sv") | {"cap.svh": "cap_inst.svh"}
         + ("-instance" if v is _SH_INST else "")
     ),
 )
-def test_update_resolves_a_shared_header_in_the_last_module(
+def test_update_resolves_a_shared_header_in_its_modules(
     tmp_path: Path, fixtures_dir: Path, files: dict[str, str], edited: str
 ) -> None:
     """#497: the crossing is only in the last file's module; a comment in any
     file, here or in a module the header instantiates, must not hide it."""
     _sh_project(tmp_path, fixtures_dir, files)
     run_build(tmp_path)
-    listed = ["c.sv::signal:top.a_q"]
+    # Into the one `ff` of both modules' instances go both nets `a_q`, as when the
+    # instance is written in the files: the entry has the name of the first.
+    listed = ["a.sv::signal:top.a_q" if "ff.sv" in files else "c.sv::signal:top.a_q"]
     assert _crossings(tmp_path) == listed
     _replace(tmp_path, edited, "\n", "\n// c\n") if edited.endswith("h") else (
         tmp_path / edited
@@ -11446,7 +11455,7 @@ def test_update_resolves_a_shared_header_in_the_last_module(
 def test_updates_of_a_shared_header_in_a_row_match_a_build(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
-    """#497: no build in between. The last module moves on: its file drops the
+    """#497, #512: no build in between. The last module moves on: its file drops the
     header and takes it back, is renamed, removed and restored, and what drives
     `a_q` in another one changes."""
     _sh_project(tmp_path, fixtures_dir, _SH_THREE)
@@ -11460,11 +11469,14 @@ def test_updates_of_a_shared_header_in_a_row_match_a_build(
         (lambda: c.write_text(text.replace('`include "cap.svh"', "")), []),
         (lambda: b.write_text(b.read_text().replace("clk_b) a_q", "clk_a) a_q")), [in_b]),
         (lambda: a.write_text(a.read_text() + "// d\n"), [in_b]),
-        (lambda: c.write_text(text), [in_c]),
+        (lambda: c.write_text(text), [in_b, in_c]),
         (lambda: c.write_text(text.replace("module top", "module other")), [in_b, in_c]),
         (lambda: c.unlink(), [in_b]),
         (lambda: a.write_text(a.read_text() + "// e\n"), [in_b]),
-        (lambda: c.write_text(text), [in_c]),
+        (lambda: c.write_text(text), [in_b, in_c]),
+        # One module is left with the header (#512), then two again.
+        (lambda: (a.unlink(), c.unlink()), [in_b]),
+        (lambda: c.write_text(text), [in_b, in_c]),
     ]
     for number, (edit, listed) in enumerate(steps):
         edit()
@@ -11481,29 +11493,31 @@ def test_updates_of_a_shared_header_in_a_row_match_a_build(
 
 
 @pytest.mark.parametrize("edited", ["a.sv", "b.sv", "c.sv"])
-def test_update_resolves_a_shared_header_by_filelist_order(
+def test_update_resolves_a_shared_header_in_any_filelist_order(
     tmp_path: Path, fixtures_dir: Path, edited: str
 ) -> None:
-    """#497: the last one compiled, not the last by name."""
+    """#497, #512: `a.sv` is compiled last; the crossing in `c.sv` stays listed."""
     _sh_project(tmp_path, fixtures_dir, _SH_THREE)
     (tmp_path / "files.f").write_text("b.sv\nc.sv\na.sv\ncap.svh\n")
     options = BuildOptions(filelists=[tmp_path / "files.f"], bounded_link=_BOUNDED_LINK)
     run_build(tmp_path, options=options)
-    assert _crossings(tmp_path) == []  # a.sv: `a_q` is on clk_b
+    listed = ["c.sv::signal:top.a_q"]
+    assert _crossings(tmp_path) == listed
     (tmp_path / edited).write_text((tmp_path / edited).read_text() + "// c\n")
-    _sh_check(tmp_path, [], options)
+    _sh_check(tmp_path, listed, options)
 
 
 @pytest.mark.parametrize("edited", ["a.sv", "c.sv"])
 def test_update_keeps_a_shared_headers_own_net(
     tmp_path: Path, fixtures_dir: Path, edited: str
 ) -> None:
-    """#497: the header declares the net its processes share. A re-parsed first
-    includer owns the net's node; the clean last module still declares it."""
+    """#497: the header declares the net its processes share. Each module has one
+    (#512), and the header reads the `a_q` of `a.sv` on another clock."""
     _sh_project(tmp_path, fixtures_dir, _sh_same("a.sv", "c.sv") | {"cap.svh": "cap_net.svh"})
     run_build(tmp_path)
     (tmp_path / edited).write_text((tmp_path / edited).read_text() + "// c\n")
-    _sh_check(tmp_path, ["cap.svh::signal:top.h_q"])
+    copies = [f"cap.svh::signal:top.h_q@in:{name}" for name in ("a.sv", "c.sv")]
+    _sh_check(tmp_path, ["a.sv::signal:top.a_q", *copies])
 
 
 @pytest.mark.parametrize("edited", ["net_a.sv", "net_b.sv", "net_drv.svh"])
@@ -11518,7 +11532,7 @@ def test_update_keeps_a_clean_files_reference_to_a_shared_net(
     )
     run_build(tmp_path)
     (tmp_path / edited).write_text((tmp_path / edited).read_text() + "// c\n")
-    _sh_check(tmp_path, ["net_drv.svh::signal:top.h_q"])
+    _sh_check(tmp_path, ["net_drv.svh::signal:top.h_q@in:net_b.sv"])
 
 
 def test_update_keeps_a_header_of_modules_with_different_names(
@@ -11533,16 +11547,16 @@ def test_update_keeps_a_header_of_modules_with_different_names(
 
 
 @pytest.mark.parametrize("edited", ["arr_a.sv", "arr_b.sv", "arr.sdc"])
-def test_update_reads_a_shared_array_in_the_last_module(
+def test_update_reads_a_shared_array_in_each_module(
     tmp_path: Path, fixtures_dir: Path, edited: str
 ) -> None:
-    """#497: the SDC pin names an element only the last module's array has. So it
-    waives a crossing on either path (of the first module, in a build too)."""
+    """#497: the SDC pin names an element only the last module's array has, so it
+    waives the crossing there. It waived the first module's before #512."""
     _sh_project(tmp_path, fixtures_dir, _sh_same("arr_a.sv", "arr_b.sv", "arr.svh", "arr.sdc"))
     run_build(tmp_path)
     comment = "# c\n" if edited.endswith(".sdc") else "// c\n"
     (tmp_path / edited).write_text((tmp_path / edited).read_text() + comment)
-    _sh_check(tmp_path, ["arr_b.sv::signal:top.a_q"])
+    _sh_check(tmp_path, ["arr_a.sv::signal:top.a_q"])
 
 
 def test_update_of_like_named_modules_in_many_files_matches_a_build(
@@ -11563,8 +11577,9 @@ def test_update_of_like_named_modules_in_many_files_matches_a_build(
 def test_update_repairs_a_shared_header_read_in_the_wrong_module(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, edit: bool
 ) -> None:
-    """#497: what an earlier update stored: the header's process reads the first
-    module's `a_q`. The next one parses the files that share it again, once."""
+    """#497: what an earlier update stored: one process for the three modules,
+    which reads the first one's `a_q`. The next one parses the files that share
+    it again, once."""
     _sh_project(tmp_path, fixtures_dir, _SH_THREE | {"ff.sv": "ff.sv"})
     store = SqliteStore(run_build(tmp_path).db_path)
     with monkeypatch.context() as before:
@@ -11574,6 +11589,13 @@ def test_update_repairs_a_shared_header_read_in_the_wrong_module(
 
         before.setattr(builder, "declaring_scope", first)
         before.setattr(bounded_link, "declaring_scope", first)
+        # Before #512 the modules had no copies of their own.
+        before.setattr(builder, "split_header_copies", list)
+        before.setattr(pipeline, "split_header_copies", list)
+        before.setattr(pipeline, "stale_units", lambda *_: {})
+        before.setattr(pipeline.StoredCopies, "stale", lambda self: {})
+        before.setattr(pipeline.StoredCopies, "rename", lambda self, ir: ir)
+        run_build(tmp_path)
         (tmp_path / "a.sv").write_text((tmp_path / "a.sv").read_text() + "// c\n")
         _update(tmp_path)
     assert _crossings(tmp_path) == []  # hidden
@@ -11604,6 +11626,372 @@ def test_update_of_an_older_database_without_a_shared_header_reparses_nothing(
     (tmp_path / "ff.sv").write_text((tmp_path / "ff.sv").read_text() + "// c\n")
     assert _update_report(tmp_path).reparsed == {"ff.sv": "changed"}
     assert HEADER_SCOPE_META in store.load_meta()
+
+
+@pytest.mark.parametrize("gone", ["file", "include", "name"])
+def test_update_copies_a_header_when_a_second_module_takes_it(
+    tmp_path: Path, fixtures_dir: Path, gone: str
+) -> None:
+    """#512: the ids of the header's nodes in the unchanged `c.sv` change with the
+    other module of the name, so `c.sv` is parsed again; when it comes, by its
+    file, its `include or its name, and when it goes. No other edit does that."""
+    _sh_project(tmp_path, fixtures_dir, _SH_THREE | {"ff.sv": "ff.sv"})
+    (tmp_path / "b.sv").unlink()
+    a, text = tmp_path / "a.sv", (tmp_path / "a.sv").read_text()
+    lone = {
+        "file": None,
+        "include": text.replace('  `include "cap.svh"\n', ""),
+        "name": text.replace("module top", "module other"),
+    }[gone]
+    changed = {"file": "added", "include": "changed", "name": "changed"}[gone]
+
+    def step(content: str | None, reparsed: dict[str, str], copies: bool) -> None:
+        a.unlink() if content is None else a.write_text(content)
+        report = _update_report(tmp_path)
+        assert (report.full_rebuild_reason, report.reparsed) == (None, reparsed)
+        _assert_took_incremental_link(report)
+        own = "cap.svh::process:top.always@1"
+        assert (own in _node_id_set(tmp_path)) is not copies
+        assert (f"{own}@in:c.sv" in _node_id_set(tmp_path)) is copies
+        assert _crossings(tmp_path) == ["c.sv::signal:top.a_q"]
+        said = [w for w in report.build.warnings if "each with cap.svh included in it" in w]
+        assert len(said) == copies
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path)
+
+    if lone is None:
+        a.unlink()
+    else:
+        a.write_text(lone)
+    run_build(tmp_path)
+    comes = "another module top includes cap.svh too"
+    goes = "no other module top includes cap.svh any more"
+    step(text, {"a.sv": changed, "c.sv": comes}, True)
+    step(text + "// c\n", {"a.sv": "changed"}, True)
+    step(lone, {"c.sv": goes} | ({"a.sv": "changed"} if lone else {}), False)
+    if lone is not None:
+        step(lone + "// c\n", {"a.sv": "changed"}, False)
+
+
+def test_update_copies_a_header_in_every_unit_of_a_module(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#512: `m1.sv` and `m2.sv` include the file of one module `top`, `z.sv`
+    defines another. Both hold the copy, and it stays when the first drops it."""
+    _sh_project(tmp_path, fixtures_dir, {"top.svh": "c.sv", "z.sv": "a.sv", "cap.svh": "cap.svh"})
+    for name in ("m1.sv", "m2.sv"):
+        (tmp_path / name).write_text('`include "top.svh"\n')
+    z, text = tmp_path / "z.sv", (tmp_path / "z.sv").read_text()
+    z.unlink()
+    run_build(tmp_path)
+    copy = "cap.svh::process:top.always@1@in:top.svh"
+    steps: list[tuple[Callable[[], object], bool]] = [
+        (lambda: z.write_text(text), True),
+        (lambda: (tmp_path / "m1.sv").write_text("// nothing\n"), True),
+        (lambda: (tmp_path / "m1.sv").write_text('`include "top.svh"\n// c\n'), True),
+        (lambda: (tmp_path / "m1.sv").unlink(), True),
+        (lambda: z.write_text(text.replace("module top", "module other")), False),
+        (lambda: z.write_text(text), True),
+        # No file includes it now, so it is parsed by itself.
+        (lambda: (tmp_path / "m2.sv").unlink(), True),
+        (lambda: (tmp_path / "top.svh").unlink(), False),
+    ]
+    for number, (edit, copied) in enumerate(steps):
+        edit()
+        _assert_took_incremental_link(_update_report(tmp_path))
+        assert (copy in _node_id_set(tmp_path), number) == (copied, number)
+        updated = _tables(tmp_path)
+        fresh = tmp_path.parent / f"{tmp_path.name}-{number}.db"
+        run_build(tmp_path, db_path=fresh)
+        with contextlib.closing(sqlite3.connect(fresh)) as conn:
+            for table in ("nodes", "edges", "file_irs", "ref_index", "summaries"):
+                rows = sorted(conn.execute(f"SELECT * FROM {table}").fetchall(), key=repr)
+                assert updated[table] == rows, (number, table)
+
+
+def test_update_of_a_package_task_a_shared_header_calls(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#512: the header's process is parsed again with the task's new body in each
+    module, once, and not taken for one of an unchanged file. (The header is no
+    source file of the build, so its own name is not among the parsed ones.)"""
+    shutil.copy(fixtures_dir / "package_task_sync" / "sync_pkg.sv", tmp_path / "a_pkg.sv")
+    (tmp_path / "cap.inc").write_text(
+        "  logic s1, s2;\n  always_ff @(posedge clk_b) sync_pkg::sync2(a_q, s1, s2);\n"
+        "  assign q = s2;\n"
+    )
+    _sh_project(tmp_path, fixtures_dir, _sh_same("a.sv", "c.sv"))
+    for name in ("a.sv", "c.sv"):
+        _replace(tmp_path, name, "cap.svh", "cap.inc")
+    run_build(tmp_path)
+    _replace(tmp_path, "a_pkg.sv", "s2 = s1; s1 = d;", "s1 = d; s2 = s1;")
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason is None
+    assert set(report.reparsed) == {"a_pkg.sv", "a.sv", "c.sv"}
+    assert _crossings(tmp_path) == ["c.sv::signal:top.a_q"]
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_update_reads_no_other_file_for_like_named_modules_that_share_nothing(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#512: the header all of them include has macros only. An edit costs a look
+    at the module names, not the stored parse results of the other files."""
+    _sh_project(tmp_path, fixtures_dir, _SH_THREE)
+    (tmp_path / "cap.svh").write_text("`define WIDTH 4\n")
+    run_build(tmp_path)
+    read: list[set[str]] = []
+    load = SqliteStore.load_units_for
+
+    def spy(self: SqliteStore, paths: set[str]) -> Any:
+        read.append(set(paths))
+        return load(self, paths)
+
+    monkeypatch.setattr(SqliteStore, "load_units_for", spy)
+    (tmp_path / "a.sv").write_text((tmp_path / "a.sv").read_text() + "// c\n")
+    assert _update_report(tmp_path).reparsed == {"a.sv": "changed"}
+    assert read == []
+
+
+# -- #581: an edited filelist ----------------------------------------------------
+
+_FL_FILES = {
+    # `cap.svh` goes to the first unit that includes it; `soc` is defined twice.
+    "a.sv": 'module m_a(input logic clk, d);\n  logic q;\n  `include "cap.svh"\nendmodule\n',
+    "b.sv": 'module m_b(input logic clk, d);\n  logic q;\n  `include "cap.svh"\nendmodule\n',
+    "cap.svh": "  always_ff @(posedge clk) q <= d;\n",
+    "c.sv": "module soc(input logic clk, d);\n  m_a u(.clk(clk), .d(d));\nendmodule\n",
+    "d.sv": "module soc(input logic clk, d);\n  m_b u(.clk(clk), .d(d));\nendmodule\n",
+    "e.sv": "module e;\nendmodule\n",
+    "def.sv": "`define WIDE\nmodule def;\nendmodule\n",
+    "use.sv": "module use_it;\n`ifdef WIDE\n  e u();\n`endif\nendmodule\n",
+    "g.f": "c.sv\nd.sv\n",
+}
+
+
+def _fl_update(root: Path, before: str, after: str, nested: str | None = None) -> Any:
+    """Build with the filelist *before*, update with *after* and compare every
+    table with a build's. A second update finds nothing to do."""
+    for name, text in _FL_FILES.items():
+        (root / name).write_text(text)
+    options = BuildOptions(filelists=[root / "files.f"], bounded_link=_BOUNDED_LINK)
+    (root / "files.f").write_text(before.replace(" ", "\n") + "\n")
+    run_build(root, options=options)
+    (root / "files.f").write_text(after.replace(" ", "\n") + "\n")
+    if nested is not None:
+        (root / "g.f").write_text(nested.replace(" ", "\n") + "\n")
+    report = run_update(root, options=options)
+    assert report.full_rebuild_reason is None
+    updated = _tables(root)
+    again = run_update(root, options=options)
+    assert again.up_to_date
+    run_build(root, options=options)
+    built = _tables(root)
+    assert {name for name in built if updated[name] != built[name]} == set()
+    return report
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "nested"),
+    [
+        ("a.sv b.sv", "b.sv a.sv", None),
+        ("b.sv a.sv", "a.sv b.sv", None),
+        ("a.sv b.sv c.sv d.sv", "d.sv c.sv b.sv a.sv", None),
+        ("def.sv use.sv e.sv", "use.sv def.sv e.sv", None),
+        ("use.sv def.sv e.sv", "def.sv use.sv e.sv", None),
+        ("a.sv -f g.f b.sv", "-f g.f a.sv b.sv", None),
+        ("a.sv -f g.f b.sv", "a.sv -f g.f b.sv", "d.sv c.sv"),
+        # With a file that comes or goes at the same time.
+        ("a.sv b.sv", "e.sv b.sv a.sv", None),
+        ("a.sv e.sv b.sv", "b.sv a.sv", None),
+    ],
+)
+def test_update_after_a_filelist_is_reordered(
+    tmp_path: Path, before: str, after: str, nested: str | None
+) -> None:
+    """#581: the files compile in another order. No file has changed, so nothing
+    is parsed again but what reads another macro; everything is linked again."""
+    report = _fl_update(tmp_path, before, after, nested)
+    skipped = "the filelist compiles the files in another order"
+    assert report.build.incremental_link_skipped == skipped
+    assert set(report.reparsed) <= {"use.sv", "e.sv"}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "nested"),
+    [
+        ("a.sv b.sv", "a.sv e.sv b.sv", None),
+        ("a.sv b.sv", "e.sv a.sv b.sv", None),
+        ("a.sv e.sv b.sv", "a.sv b.sv", None),
+        ("a.sv b.sv", "a.sv b.sv a.sv", None),
+        ("a.sv b.sv", "a.sv -v b.sv", None),
+        ("a.sv b.sv", "+libext+.v a.sv b.sv", None),
+        ("a.sv b.sv", "a.sv -f g.f b.sv", None),
+        ("a.sv -f g.f b.sv", "a.sv b.sv", None),
+        ("a.sv -f g.f b.sv", "a.sv -f g.f b.sv", "c.sv"),
+        ("a.sv b.sv", "a.sv gone.sv b.sv", None),
+        ("a.sv gone.sv b.sv", "a.sv b.sv", None),
+    ],
+)
+def test_update_after_a_filelist_is_edited(
+    tmp_path: Path, before: str, after: str, nested: str | None
+) -> None:
+    """#581: the filelist's own node, edges and hash were kept as first built."""
+    report = _fl_update(tmp_path, before, after, nested)
+    _assert_took_incremental_link(report)
+    assert set(report.reparsed) <= {"c.sv", "d.sv", "e.sv", "gone.sv"}
+
+
+def test_update_after_a_comment_in_a_filelist(tmp_path: Path) -> None:
+    """#581: links nothing and computes no summary again."""
+    report = _fl_update(tmp_path, "a.sv b.sv c.sv", "//comment a.sv b.sv c.sv")
+    _assert_took_incremental_link(report)
+    assert report.reparsed == {}
+    assert report.build.refs_reresolved == 0
+    assert report.build.summaries_kept
+
+
+def test_update_lists_the_order_of_a_reordered_filelist(tmp_path: Path) -> None:
+    """#581: the edges of the filelist, as the issue shows them."""
+    _fl_update(tmp_path, "a.sv b.sv", "b.sv a.sv")
+    with contextlib.closing(sqlite3.connect(default_db_path(tmp_path))) as conn:
+        rows = conn.execute("SELECT dst, attrs FROM edges WHERE src = 'filelist:files.f'")
+        order = {dst: json.loads(attrs)["order"] for dst, attrs in rows}
+    assert order == {"file:b.sv": 0, "file:a.sv": 1}
+
+
+# -- #540: an instance array whose widths another file's override decides ---------
+
+
+def _pa_project(root: Path, fixtures_dir: Path, top: str) -> None:
+    # `wrap` instantiates `mid` too, and its parameter would count.
+    for name in ("sync.sv", "mid.sv", *(["wrap.sv"] if top == "top_wrap" else [])):
+        shutil.copy(fixtures_dir / "update_param_array" / name, root / name)
+    shutil.copy(fixtures_dir / "update_param_array" / f"{top}.sv", root / "top.sv")
+
+
+def _pa_selects(root: Path) -> list[str | None]:
+    """The `select` of what `mid`'s array reads and drives."""
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        rows = conn.execute(
+            "SELECT json_extract(attrs, '$.select') FROM edges "
+            "WHERE src = 'mid.sv::instance:mid.u' AND kind IN ('reads', 'drives') "
+            "AND dst IN ('mid.sv::signal:mid.a_q', 'mid.sv::port:mid.q')"
+        )
+        return [select for (select,) in rows]
+
+
+def _pa_edit(root: Path, name: str, old: str, new: str, selects: list[str | None]) -> Any:
+    """An edit after which the update equals a build and reads the array so."""
+    _replace(root, name, old, new)
+    report = _update_report(root)
+    _assert_took_incremental_link(report)
+    assert report.reparsed == {name: "changed"}
+    assert _pa_selects(root) == selects
+    updated = _tables(root)
+    run_build(root)
+    assert updated == _tables(root)
+    return report
+
+
+_SPLIT: list[str | None] = ["static", "static"]
+_WHOLE: list[str | None] = [None, None]
+
+
+@pytest.mark.parametrize("one", ["mid #(.K(1)) m", "mid #(1) m", "mid m"])
+@pytest.mark.parametrize("two", ["mid #(.K(2)) m", "mid #(2) m"])
+def test_update_follows_an_override_into_an_instance_array(
+    tmp_path: Path, fixtures_dir: Path, one: str, two: str
+) -> None:
+    """#540: there and back. The array is in a file that does not change."""
+    _pa_project(tmp_path, fixtures_dir, "top")
+    _replace(tmp_path, "top.sv", "mid #(.K(1)) m", one)
+    run_build(tmp_path)
+    assert _pa_selects(tmp_path) == _WHOLE
+    _pa_edit(tmp_path, "top.sv", one, two, _SPLIT)
+    assert _crossings(tmp_path) == ["sync.sv::port:sync.d"]
+    _pa_edit(tmp_path, "top.sv", two, one, _WHOLE)
+    assert _crossings(tmp_path) == ["mid.sv::signal:mid.a_q"]
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new"),
+    [
+        ("top.sv", "#(.N(1)) w", "#(.N(2)) w"),
+        ("top.sv", "#(.N(1)) w", "#(.N(1 + 1)) w"),
+        ("wrap.sv", "#(.K(N)) m", "#(.K(N * 2)) m"),
+        ("wrap.sv", "#(.K(N)) m", "#(.K(2)) m"),
+    ],
+)
+def test_update_follows_an_override_over_two_levels(
+    tmp_path: Path, fixtures_dir: Path, name: str, old: str, new: str
+) -> None:
+    """#540: `wrap` hands its parameter on to `mid`."""
+    _pa_project(tmp_path, fixtures_dir, "top_wrap")
+    run_build(tmp_path)
+    _pa_edit(tmp_path, name, old, new, _SPLIT)
+    _pa_edit(tmp_path, name, new, old, _WHOLE)
+
+
+def test_update_follows_a_default_into_an_instance_array(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#540: the default of the parameter `wrap` hands on, which nothing sets."""
+    _pa_project(tmp_path, fixtures_dir, "top_wrap")
+    _replace(tmp_path, "top.sv", "#(.N(1)) ", "")
+    run_build(tmp_path)
+    _pa_edit(tmp_path, "wrap.sv", "parameter N = 1", "parameter N = 2", _SPLIT)
+    _pa_edit(tmp_path, "wrap.sv", "parameter N = 2", "localparam N = 1", _WHOLE)
+
+
+def test_update_follows_an_instance_that_comes_or_goes(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#540: the parameter counts only if all instances of the module agree."""
+    _pa_project(tmp_path, fixtures_dir, "top_wrap")
+    _replace(tmp_path, "top.sv", "#(.N(1)) w", "#(.N(2)) w")
+    run_build(tmp_path)
+    assert _pa_selects(tmp_path) == _SPLIT
+    other = "  mid m2 (.ca(ca), .cb(cb), .d(d), .q());\nendmodule"
+    _pa_edit(tmp_path, "top.sv", "endmodule", other, _WHOLE)
+    _pa_edit(tmp_path, "top.sv", other, "endmodule", _SPLIT)
+
+
+def test_update_counts_an_instance_of_a_header_by_itself(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#540: no file includes the header, so its instance is in no module."""
+    _pa_project(tmp_path, fixtures_dir, "top")
+    _replace(tmp_path, "top.sv", "#(.K(1)) m", "#(.K(2)) m")
+    (tmp_path / "body.svh").write_text("  sync s ();\n")
+    run_build(tmp_path)
+    assert _pa_selects(tmp_path) == _SPLIT
+    _pa_edit(tmp_path, "body.svh", "  sync s ();", "  mid #(.K(4)) m ();", _WHOLE)
+    _pa_edit(tmp_path, "body.svh", "  mid #(.K(4)) m ();", "", _SPLIT)
+
+
+def test_update_resolves_no_array_again_without_such_an_override(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#540: the array's references are resolved again for a changed override of
+    the module it stands in only."""
+    _pa_project(tmp_path, fixtures_dir, "top")
+    (tmp_path / "top.sv").write_text(
+        (tmp_path / "top.sv").read_text() + "module aside;\n  sync #(1) s ();\nendmodule\n"
+    )
+    run_build(tmp_path)
+
+    def references(old: str, new: str) -> int:
+        return int(
+            _pa_edit(tmp_path, "top.sv", old, new, _pa_selects(tmp_path)).build.refs_reresolved
+        )
+
+    same = references("module aside;", "module aside;  // c")
+    assert references("sync #(1) s", "sync #(2) s") == same
+    assert references("  sync #(2) s ();", "  logic n;\n  sync #(2) s ();") == same
+    _replace(tmp_path, "top.sv", "#(.K(1)) m", "#(.K(2)) m")
+    report = _update_report(tmp_path)
+    # The array's INSTANTIATES, PARAMETERIZES and three CONNECTS.
+    assert report.build.refs_reresolved == same + 5
 
 
 # -- #496: how an update rates a reference to an undeclared net ------------------
@@ -12597,3 +12985,34 @@ def test_update_after_an_upgrade_matches_full(
     assert _update_report(tmp_path).up_to_date  # once
     run_build(tmp_path)
     assert updated == (_signature(_graph(tmp_path)), _summaries(tmp_path))
+
+
+def test_flattened_globs_are_matched_anew_by_each_link(tmp_path: Path) -> None:
+    """#600: the flattened names kept during a link are not kept for the next:
+    an edit of a loop bound changes what ``g_[23]__u_s`` names."""
+    rtl = (
+        "module sync(input logic clk, input logic d, output logic q);\n"
+        "  always_ff @(posedge clk) q <= d;\n"
+        "endmodule\n"
+        "module top(input logic ca, input logic cb, input logic d, output logic [3:0] q);\n"
+        "  logic a;\n"
+        "  always_ff @(posedge ca) a <= d;\n"
+        "  for (genvar i = 0; i < 2; i++) begin : g\n"
+        "    sync u_s(.clk(cb), .d(a), .q(q[i]));\n"
+        "  end\n"
+        "endmodule\n"
+    )
+    top = tmp_path / "top.sv"
+    top.write_text(rtl)
+    (tmp_path / "c.sdc").write_text(
+        "set_false_path -to [get_cells {g_[23]__u_s}]\n"
+        "set_false_path -from [get_clocks x] -to [get_cells {g_[23]__u_s}]\n"
+        "set_false_path -to [get_cells g_*__u_nope]\n"
+    )
+    run_build(tmp_path)
+    before = _summaries(tmp_path)
+    top.write_text(rtl.replace("i < 2", "i < 4"))
+    _assert_incremental_matches_full(tmp_path, "a loop bound edit")
+    assert _summaries(tmp_path) != before
+    top.write_text(rtl.replace("i < 2", "i < 4") + "// a comment\n")
+    _assert_incremental_matches_full(tmp_path, "a comment edit")
