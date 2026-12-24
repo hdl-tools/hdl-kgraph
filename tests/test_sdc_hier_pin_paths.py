@@ -267,9 +267,10 @@ def test_wrong_direction_still_waives_nothing(
         ("converge_back.sv", "u/d", None, None),
         ("converge_back.sv", "u/e", None, None),
         ("converge_back.sv", "{u/d u/e}", True, True),
-        # A module analysed once for u and an instance beside it.
+        # A module shared by u and an instance beside it: analysed apart since
+        # #516 as far as the pin's net is merged (undecided before).
         ("shared.sv", "u/d", True, True),
-        ("shared_inner.sv", "u/d", None, None),
+        ("shared_inner.sv", "u/d", True, True),
         ("shared_inner.sv", "u/s/d", True, True),
     ],
 )
@@ -299,14 +300,13 @@ def test_every_path_must_pass(
 
 
 def test_launch_beside_the_instance(tmp_path: Path, fixtures_dir: Path) -> None:
-    """``src``, analysed once, launches u/q's net and z: the graph cannot
-    tell whose crossing t1 is, so ``-from [get_pins u/q]`` leaves both listed
-    and is said."""
+    """``src`` launches u/q's net and z: analysed apart for ``-from [get_pins
+    u/q]`` (#516), it waives t0 and leaves t1 listed (both, and said, before)."""
     waived, listed, payload, _w = _built(
         tmp_path, fixtures_dir, "shared_out.sv", "-from [get_pins u/q]"
     )
-    assert (waived, listed) == ([], ["t0", "t1"])
-    assert _said(payload) == [(_UNDECIDED, "u/q")]
+    assert (waived, listed) == (["t0@wrap.s"], ["t1@top.o"])
+    assert _said(payload) == []
 
 
 # -- the other options, and halves -------------------------------------------------------
