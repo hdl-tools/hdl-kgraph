@@ -1071,6 +1071,16 @@ class SqliteStore:
                 )
             ]
 
+    def has_slash_names(self) -> bool:
+        """Whether some instance has a ``/`` in its own name (``\\m/u1``, #529)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind = ? AND name LIKE '%/%' LIMIT 1",
+                (NodeKind.INSTANCE.value,),
+            ).fetchone()
+            return row is not None
+
     def load_units_with_clock_names(self) -> list[str]:
         """The SDC and UPF files that create or name a clock, or a power domain
         (#531)."""

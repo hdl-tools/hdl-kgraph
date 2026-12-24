@@ -204,6 +204,9 @@ So it does for one from before the clock pin of a register named a clock as a
 parses the SDC files with such a pin again.
 For one from before a flattened name could keep the brackets of an index
 (`{m_u1[0]}`, #530) it parses the SDC files again that may have such a name.
+For one from before a path could go through an instance with a `/` in its own name
+(`\m/u1`, #529) it parses the SDC files with a path again, if the design has such
+an instance.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

@@ -4448,9 +4448,10 @@ def cell_id_chain(
     """The :attr:`SdcPaths.chains` entry of a ``set_false_path`` instance
     object *obj* (#394): its ``via`` and instance ids; none for a plain
     leaf name read by name (no ``via``, *path* is *pattern*:
-    :func:`cell_object_path`)."""
+    :func:`cell_object_path`), unless the name holds a ``/`` (SV ``\\m/u1``,
+    #529), which the steps of a path do not spell."""
     target, via, _part = obj
-    if path == pattern and not via:
+    if path == pattern and not via and "/" not in path:
         return []
     return id_chain(step_id(target), INSTANCE_QUERY, (*via, target))
 

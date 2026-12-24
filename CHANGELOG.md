@@ -166,6 +166,18 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **An SDC path finds an instance that has a `/` in its own name (#529).** A
+  flattening tool keeps a path as a name: `leaf \m/u1[0] (...)`. `{m/u1[0]}` named
+  that instance, but nothing in it was found: `{m/u1[0]/q_reg}`,
+  `[get_pins {m/u1[0]/q_reg/D}]` and `[get_nets {m/u1[0]/a_q}]` matched no net,
+  and without an index (`\m/u1 `) not even `{m/u1}` did. All of them work now, for
+  `set_false_path`, clocks and `set_case_analysis`, and with a `\/` as Tcl
+  escapes it. **More crossings can be waived**, those the SDC names. A real
+  hierarchy of the same path goes first, and stays as it was; a path that fits two
+  such instances names neither, and the warning lists how to write each. An
+  `update` of an older database reads such SDC files again, once. No schema or IR
+  version change.
+
 - **A flattened SDC name may keep the brackets of an index (#530).** For the
   element `u1[0]` of `m`, `m_u1_0_` was read, but `{m_u1[0]}`, the form of tools
   that keep the brackets, matched no net. So did `{m_u1[0]_q_reg}`,

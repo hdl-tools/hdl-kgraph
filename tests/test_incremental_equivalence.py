@@ -7367,6 +7367,42 @@ def test_incremental_matches_full_flat_name_index(tmp_path: Path, fixtures_dir: 
         assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
+# -- #529: an instance whose own name holds a / -------------------------------
+
+
+def test_incremental_matches_full_slash_names(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#529: update == build as HDL edits make ``m/u1[0]`` of a clean SDC file the
+    instance ``\\m/u1[0]``, the element ``u1[0]`` of ``m``, and nothing."""
+    text = (fixtures_dir / "sdc_slash_names" / "both.sv").read_text()
+    leaf, mid, top = text.split("\nmodule ")[-3:]
+    (tmp_path / "leaf.sv").write_text(f"module {leaf}\n")
+    (tmp_path / "mid.sv").write_text(f"module {mid}\n")
+    (tmp_path / "top.sv").write_text(f"module {top}".replace("mid m ", "mid x "))
+    clocks = (fixtures_dir / "sdc_slash_names" / "both.sdc").read_text().splitlines()[:2]
+    (tmp_path / "c.sdc").write_text(
+        "\n".join([*clocks, "set_false_path -to [get_cells {m/u1[0]/q_reg}]\n"])
+    )
+
+    def waived() -> list[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return [i for e in payload.get("cdc_suppressed", []) for i in e["instances"]]
+
+    run_build(tmp_path)
+    assert waived() == ["top.\\m/u1[0]"]
+    for old, new, names in (
+        ("mid x ", "mid m ", ["mid.u1[0]"]),
+        ("mid m ", "mid x ", ["top.\\m/u1[0]"]),
+        ("leaf \\m/u1[0] ", "leaf v ", []),
+        ("leaf v ", "leaf \\m/u1[0] ", ["top.\\m/u1[0]"]),
+    ):
+        _replace(tmp_path, "top.sv", old, new)
+        _update(tmp_path)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert waived() == names
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+
+
 # -- #518: a false path to a pin that a path only passes ---------------------
 
 

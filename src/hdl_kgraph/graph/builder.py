@@ -84,7 +84,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import product
+from itertools import product, repeat
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
 
@@ -588,6 +588,34 @@ def _element_attrs(sels: _Selects) -> dict[str, Any]:
     return {"element": True, "selects": encoded}
 
 
+def _shown_step(name: str, selects: str) -> str:
+    """How a warning writes a :func:`_cell_steps` step: as an SDC object names
+    it, so an SV name that holds a ``/`` with ``\\/`` (``m\\/u1``, #529)."""
+    if "/" in name and not is_extended(name):
+        name = name.removeprefix("\\").replace("/", "\\/")
+    return name + selects
+
+
+def _slash_name_selects(name: str, run: list[str], vhdl: bool) -> str | None:
+    """The index after the name of the instance *name*, which holds a ``/``,
+    in the ``/`` parts *run* of an SDC path (``""`` for none), or ``None`` when
+    they do not spell it (#529, :meth:`GraphBuilder._slash_steps`)."""
+    if not vhdl:
+        name = name.removeprefix("\\")
+        # Tcl may keep the backslash of ``m\/u1`` in braces.
+        run = [run[0].removeprefix("\\"), *run[1:]]
+        run = [*(part.removesuffix("\\") for part in run[:-1]), run[-1]]
+    parts = name.split("/")
+    if not all(map(sdc_step_matches, parts[:-1], run, repeat(False))):
+        return None
+    if sdc_step_matches(parts[-1], run[-1], False):
+        return ""
+    base = drop_bit_select(run[-1])
+    if base != run[-1] and sdc_step_matches(parts[-1], base, False):
+        return run[-1][len(base) :]
+    return None
+
+
 def _cell_steps(pattern: str, sep: str = "/") -> list[tuple[str, str]] | None:
     """The steps of a hierarchical ``get_cells`` path (#343), each ``(name,
     selects)``: ``u_a/u_arr[1]/gen_blk[0].u_sync`` -> ``[("u_a", ""),
@@ -882,6 +910,7 @@ class _Linker:
         # Instance names and generate labels, by name and lowercased name,
         # built on first use for reading flattened cell names (#351).
         self._step_names: tuple[frozenset[str], frozenset[str]] | None = None
+        self._slash_names: dict[int, list[tuple[str, bool]]] | None = None
         # Memo of _block_labels (#424).
         self._labels: list[tuple[str, bool]] | None = None
         # Memo of _nets_called (#417).
@@ -1509,6 +1538,8 @@ class _Linker:
             pin = parts[-1]
             if not register_pin_first(pin) and self._names_real_pin(ref, cell_path, pin, sep):
                 return False  # a net, port or pin really called ``d`` (#437)
+        if self._ends_in_slash_name(cell_path):
+            return False  # an instance ``\\m/s_reg`` (#529)
         candidates = self._unshadowed(self._register_signals(leaf, match), own)
         # A cell glob matches the instances it names too (#328).
         both = _is_glob(leaf) and query == "cells"
@@ -1934,7 +1965,7 @@ class _Linker:
                     continue
                 key = frozenset(pairs)
                 if key not in matched_readings:
-                    inst_disp = "/".join(n + sel for n, sel in steps)
+                    inst_disp = "/".join(_shown_step(*step) for step in steps)
                     matched_readings[key] = f"{inst_disp}/{sig_leaf}{reg_suffix}{pin_suffix}"
                     matched_pairs = pairs
                     matched_glob = leaf_glob or _is_glob(inst_path.replace("[*]", ""))
@@ -2002,6 +2033,7 @@ class _Linker:
             and "." not in inst_path
             and not any(selects for _name, selects in steps)
             and all(self._instances_named(name) for name, _selects in steps)
+            and not self._only_slash_name(inst_path, steps)
         )
         glob_path = any(_is_glob_step(name) for name, _selects in steps)
         bound = False
@@ -2795,20 +2827,95 @@ class _Linker:
     def _flat_readings(self, path: str) -> list[list[tuple[str, str]]]:
         """The cell path steps *path* may stand for when a flattening tool
         folded some of its ``/`` steps (#351): each plain step is read by
-        :meth:`_flat_steps`, any other as :func:`_cell_steps` reads it. The
-        plain reading (every step one name, as :func:`_cell_steps` gives
-        it) is left out: it is tried first. At most :data:`MAX_CELL_PATHS`."""
-        readings: list[list[tuple[str, str]]] = [[]]
-        for token in path.split("/"):
+        :meth:`_flat_steps`, any other as :func:`_cell_steps` reads it, and
+        several may be the one name of an instance (:meth:`_slash_steps`,
+        #529). The plain reading (every step one name, as :func:`_cell_steps`
+        gives it) is left out: it is tried first. At most
+        :data:`MAX_CELL_PATHS`."""
+        tokens = path.split("/")
+        if not all(tokens):
+            return []
+        # The readings of the first n tokens.
+        upto: list[list[list[tuple[str, str]]]] = [[[]], *([] for _ in tokens)]
+        slashed = self._slash_steps(tokens)
+        for at, token in enumerate(tokens):
             if _FLAT_TOKEN_RE.fullmatch(token):
                 options = self._flat_steps(token)
-            elif token:
-                options = [_cell_steps(token) or [(token, "")]]
             else:
-                return []
-            readings = [[*r, *o] for r in readings for o in options][:MAX_CELL_PATHS]
-        plain = [(token, "") for token in path.split("/")]
-        return [r for r in readings if r not in (plain, _cell_steps(path))]
+                options = [_cell_steps(token) or [(token, "")]]
+            ends = [(at + 1, option) for option in options]
+            for end, option in [*ends, *slashed.get(at, ())]:
+                upto[end] = [*upto[end], *([*r, *option] for r in upto[at])][:MAX_CELL_PATHS]
+        plain = [(token, "") for token in tokens]
+        return [r for r in upto[-1] if r not in (plain, _cell_steps(path))]
+
+    def _slash_steps(self, tokens: list[str]) -> dict[int, list[tuple[int, list[tuple[str, str]]]]]:
+        """Where several of the ``/`` *tokens* of an instance path are the one
+        name of an instance that holds the ``/`` (#529), such as ``\\m/u1[0]``,
+        which a flattening tool writes for the element ``u1[0]`` of ``m``: by
+        the first of them, the end of each such run and the steps it is. The
+        backslash is no part of an SV name (IEEE 1800 §5.6.1), so ``m/u1[0]``
+        names it, as ``\\m/u1[0]`` and ``m\\/u1[0]`` do; a VHDL extended
+        identifier (``\\m/u1\\``) is matched as written (#436). A path with a
+        ``\\/`` marks each ``/`` of a name so: ``a\\/b/c`` is ``c`` of
+        ``\\a/b``, not ``\\a/b/c``. An index after
+        the name is an element's (``\\m/u1`` of ``leaf \\m/u1 [1:0]``). A glob
+        matches part by part, so its ``*`` is no ``/``. The first token may
+        begin with generate scopes (``g[0].m/u1``)."""
+        if self._slash_names is None:
+            self._slash_names = defaultdict(list)
+            for (_kind, name), ids in _definition_items(self.definitions, {NodeKind.INSTANCE}):
+                if "/" in name:
+                    for vhdl in sorted({self._is_vhdl(inst) for inst in ids}):
+                        self._slash_names[name.count("/") + 1].append((name, vhdl))
+        out: dict[int, list[tuple[int, list[tuple[str, str]]]]] = defaultdict(list)
+        # The ends of VHDL's extended identifiers are no marks.
+        marked = any(t.endswith("\\") and not _FLAT_TOKEN_RE.fullmatch(t) for t in tokens[:-1])
+        for count, names in sorted(self._slash_names.items()):
+            for at in range(len(tokens) - count + 1):
+                labels = tokens[at].split(".")  # or a name that holds the ``.``
+                for cut in range(len(labels)):
+                    scope = ".".join(labels[:cut])
+                    above = (_cell_steps(scope) or [(scope, "")]) if cut else []
+                    run = [".".join(labels[cut:]), *tokens[at + 1 : at + count]]
+                    for name, vhdl in names:
+                        if marked and not vhdl and not all(p.endswith("\\") for p in run[:-1]):
+                            continue
+                        selects = _slash_name_selects(name, run, vhdl)
+                        if selects is not None:
+                            out[at].append((at + count, [*above, (name, selects)]))
+        return out
+
+    def _ends_in_slash_name(self, path: str) -> bool:
+        """Whether the cell path *path* names an instance by a name that holds
+        a ``/`` (:meth:`_slash_steps`, #529) and ends like a register's."""
+        tokens = path.split("/")
+        ends = (
+            end == len(tokens) for runs in self._slash_steps(tokens).values() for end, _s in runs
+        )
+        return any(ends) and any(
+            "/" in steps[-1][0] and self._path_chains(steps) for steps in self._flat_readings(path)
+        )
+
+    def _slash_glob_chains(self, path: str, binds: _Binds | None) -> list[_Chain]:
+        """The instance chains the glob instance *path* names by a name that
+        holds a ``/`` (:meth:`_slash_steps`, #529), those *binds* is true for:
+        every name it matches is one of the set."""
+        if not self._slash_steps(path.split("/")):
+            return []
+        readings = [r for r in self._flat_readings(path) if any("/" in name for name, _s in r)]
+        found = {chain: None for steps in readings for chain in self._path_chains(steps, binds)}
+        return list(found)[:MAX_CELL_PATHS]
+
+    def _only_slash_name(self, path: str, steps: list[tuple[str, str]]) -> bool:
+        """Whether the plain instance path *path* (*steps*) names no instance
+        step by step, though each step is the name of some instance, but does
+        by the name of one that holds a ``/`` (#529)."""
+        return (
+            bool(self._slash_steps(path.split("/")))
+            and not self._path_chains(steps)
+            and any(map(self._path_chains, self._flat_readings(path)))
+        )
 
     def _record_flat_ambiguous(
         self, ref: UnresolvedRef, path: str, paths: list[str], *, instance: bool = True
@@ -3209,7 +3316,11 @@ class _Linker:
             # ``g[12]_u`` is a name with the index 12 before it is a glob (#530).
             glob = not any(map(self._path_chains, self._flat_readings(path)))
         if glob:
-            return self._flat_glob_chains(ref, path, suffix, binds)
+            named, tried = self._flat_glob_chains(ref, path, suffix, binds)
+            if named or (ref.src_id, path + suffix) in self._flat_warned:
+                return named, tried
+            named = self._slash_glob_chains(path, binds)
+            return named, tried or bool(named)
         matched: dict[frozenset[_Chain], list[tuple[str, str]]] = {}
         found: list[_Chain] = []
         tried = False
@@ -3225,7 +3336,7 @@ class _Linker:
                 found = chains
         if len(matched) <= 1:
             return found, tried
-        paths = sorted("/".join(n + sel for n, sel in steps) for steps in matched.values())
+        paths = sorted("/".join(_shown_step(*step) for step in steps) for steps in matched.values())
         self._record_flat_object(ref, path, suffix, paths)
         return [], True
 
@@ -3333,6 +3444,7 @@ class _Linker:
             "." not in inst_path
             and not indexed
             and all(self._instances_named(name) for name, _selects in steps)
+            and not self._only_slash_name(inst_path, steps)
         )
         glob_path = any(_is_glob_step(name) for name, _selects in steps)
         if plain and not glob_path:

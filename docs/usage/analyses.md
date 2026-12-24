@@ -832,6 +832,25 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `\u1[0] ` and `\g[0].u ` (the backslash is no part of an escaped name),
     `{\u1[0]\}` the VHDL extended identifier.
 
+  <a id="sdc-slash-names"></a>An instance may hold a `/` in its own name
+  (#529): a flattening tool writes the element `u1[0]` of `m` as `\m/u1[0] `,
+  and its SDC still says `m/u1[0]/q_reg`. When a path names nothing step by step,
+  several of its parts are read as one such name, for the instance, and for a
+  register, pin or net in it:
+
+  | Design | SDC object | Names |
+  |---|---|---|
+  | `leaf \m/u1[0] (...)` | `{m/u1[0]}`, `{m/u1[0]/q_reg}`, `{m/u1[0]/a_q}` | that instance, and what is in it |
+  | the same, and a real `u1[0]` in `m` | `{m/u1[0]}` | the real one |
+  | the same | `{m\/u1[0]}`, `{m\/u1[0]/q_reg}` | `\m/u1[0]`: `\/` is a `/` in a name |
+  | `\a/b/c `, and `c` in `\a/b ` | `a/b/c` | neither, with a warning that lists `a\/b/c` and `a\/b\/c` |
+
+  A glob is compared part by part, so its `*` matches no `/`: `{m/u*/q_reg}`
+  names `\m/u1 ` and not `\m/n/u1 `. A path with a `\/` must mark every `/` of a
+  name so. A VHDL extended identifier is written as it is, `{\m/u1\/q_reg}`.
+  A net folded into such a name with a `_` (`{m/u1_a_q}`) matches no net, with
+  the warning.
+
   A generate-scope instance is named apart from a same-named instance or
   instance array in its parent (#394). With `leaf u [2:0] (...)` and
   `if (1) begin : g leaf u (...); end` in one module, `g.u/q_reg/D`,

@@ -1345,3 +1345,10 @@ object is bound to no net or has an instance path. `SCHEMA_VERSION` and
 with such a name again, once, so that they are linked. A bit of a net or register
 with a `_` in its name looks the same, so such a file is parsed again too.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+#529 reads several `/` parts of an SDC path as the one name of an instance that
+holds the `/` (`\m/u1`). Such a path bound no edge before, and `{\m/u1}` was
+undecided. `cdc_reading` gets the value `slash-names`: an `update` of a database
+with an older one, if an instance has such a name, parses the SDC files that have
+a `/` again, once, so that they are linked. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.

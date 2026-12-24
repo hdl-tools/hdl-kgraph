@@ -797,6 +797,13 @@ _FIXTURE_SETS = [
     ["sdc_flat_name_index/loop.sv", "sdc_flat_name_index/loop.sdc"],
     ["sdc_flat_name_index/loop.vhd", "sdc_flat_name_index/loop.sdc"],
     ["sdc_flat_name_index/shadow.sv", "sdc_flat_name_index/shadow.sdc"],
+    # An instance whose own name holds a / (#529).
+    ["sdc_slash_names/flat.sv", "sdc_slash_names/flat.sdc"],
+    ["sdc_slash_names/flat.sv", "sdc_slash_names/globs.sdc"],
+    ["sdc_slash_names/both.sv", "sdc_slash_names/both.sdc"],
+    ["sdc_slash_names/two.sv", "sdc_slash_names/two.sdc"],
+    ["sdc_slash_names/below.sv", "sdc_slash_names/below.sdc"],
+    ["sdc_slash_names/flat.vhd", "sdc_slash_names/vhd.sdc"],
     # #518: a -to input and a -from output pin that the path only passes, past
     # an inverter, a copy, beside flops of its own; into a reset; many nets.
     ["sdc_pin_feed_through/base.sv", "sdc_pin_feed_through/to.sdc"],

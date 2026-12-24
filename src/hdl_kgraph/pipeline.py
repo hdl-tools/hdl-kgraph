@@ -404,14 +404,17 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: register named no master clock as a ``-source``, and a ``-source`` that matches
 #: no net was only said where a waiver asks for it (#533); before ``flat-indexes``
 #: a flattened name with an index in brackets was bound to no net, or to the
-#: register it names where no instance has the name (#530).
+#: register it names where no instance has the name (#530); before
+#: ``slash-names`` a path through an instance whose own name holds a ``/``
+#: (``\\m/u1``) named nothing (#529).
 #: ``update`` rebuilds a database from before ``elements`` once, if a process reads
 #: a net of several bits, and parses the SDC files with
 #: ``-hierarchical`` again in one from before ``top-level-names``, and those with such
 #: a name in one from before ``clock-names``, or a clock without an object in one
 #: from before ``clock-objects``, or a ``-source`` clock pin in one from before
 #: ``source-pins``, or a flattened name with an index in one from before
-#: ``flat-indexes``. For the others
+#: ``flat-indexes``, or any with a path in one from before ``slash-names``, if an
+#: instance has such a name. For the others
 #: the graph is right as it is, so it recomputes the summaries once, if the
 #: database holds what they read otherwise (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
@@ -431,6 +434,7 @@ CDC_READINGS = (
     "clock-objects",
     "source-pins",
     "flat-indexes",
+    "slash-names",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -2350,6 +2354,11 @@ def run_update(
         for path in store.load_units_with_sdc_objects():
             if _FLAT_INDEX_RE.search(_text_of(base / path)):
                 unknown.setdefault(path, "flattened names with an index not read")
+    # And those from before #529 that may name an instance whose name holds a /.
+    if "slash-names" in _later_readings(meta.get(CDC_READING_META)) and store.has_slash_names():
+        for path in store.load_units_with_sdc_objects():
+            if b"/" in _text_of(base / path):
+                unknown.setdefault(path, "instance names with a / not read")
     if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started

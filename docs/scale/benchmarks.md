@@ -3829,6 +3829,10 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **An SDC path through an instance with a `/` in its name (#529).** Base and fix
+  give the same four clock payloads, byte for byte: the SoC has no such instance.
+  Build time is the same within the noise (CPU, 10.8 · 11.5 · 9.4 · 10.1 s after).
+
   **A flattened SDC name with the brackets of an index (#530).** Base and fix
   give the same four clock payloads, byte for byte: the SoC's SDC names no
   instance. Build time is the same within the noise (CPU, 11.3 · 11.8 · 10.0 ·
