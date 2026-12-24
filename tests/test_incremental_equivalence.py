@@ -7012,6 +7012,43 @@ def test_incremental_matches_full_pin_through(
     assert len(payload["cdc_suspects"]) == listed
 
 
+# -- #517: a crossing that several registers launch ------------------------
+
+
+def _edit_second_register(p: Path) -> None:
+    _replace(p, "base.sv", "assign m = a1_q;", "assign m = a1_q ^ a2_q;")
+
+
+def _edit_first_register_only(p: Path) -> None:
+    _replace(p, "base.sv", "assign m = a1_q ^ a2_q;", "assign m = a1_q;")
+
+
+def _edit_waive_the_other(p: Path) -> None:
+    _replace(p, "c.sdc", "a1_q_reg", "a2_q_reg")
+
+
+def test_incremental_matches_full_waived_launchers(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#517: update == build as the crossing loses and gains its second
+    register, and as the SDC waives the other one."""
+    src = fixtures_dir / "sdc_waive_launchers"
+    shutil.copy(src / "base.sv", tmp_path / "base.sv")
+    shutil.copy(src / "one.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, waived in (
+        (_edit_first_register_only, None),
+        (_edit_second_register, "top.always@4"),
+        (_edit_waive_the_other, "top.always@5"),
+        (_edit_unrelated, "top.always@5"),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        listed = json.loads(incremental or "{}")["cdc_suspects"]
+        assert [e["waived_launchers"] for e in listed] == ([[waived]] if waived else [])
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (
