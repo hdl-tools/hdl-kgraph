@@ -1330,10 +1330,11 @@ stay put.
 the compile that reads the branch. New attrs, absent where there is no
 conditional:
 
-- PORT and PARAMETER `branches`: `[[tests, place], ...]`, one entry per declaration
-  in the port list, `tests` a list of `[condition, holds, default]`. `place` is
-  the `index`, or `[index, n]` for a copy that has no node, the n-th in front of
-  that index.
+- PARAMETER `branches`: `[[tests, place], ...]`, one entry per declaration, `tests`
+  a list of `[condition, holds, default]`. `place` is the `index`, or `[index, n]`
+  for a copy that has no node, the n-th in front of that index.
+- `port_branches` of a design unit: `[[index, branches], ...]`, the same for its
+  ports. The PORT nodes stay those of a build of the selected branch.
 - The third element of a positional entry in INSTANCE `param_overrides` is `tests`,
   no longer `true`. An override that a compile without defines reads may have it too.
 - CONNECTS refs of a skipped branch have `branches` (`tests`) and, on the first of
