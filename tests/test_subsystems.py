@@ -12,10 +12,14 @@ link paths, every read surface, and that no read calls ``SqliteStore.load``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import json
+import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -251,6 +255,104 @@ def test_same_named_instances_keep_their_ids_after_an_update(tmp_path: Path, bou
     assert sorted(_by_id(built)) == ["top/u", "top/u#top.sv::instance:top.u", "top/v"]
 
 
+# -- #498: like-named tops that share a header with an instance -----------------------
+
+_LIKE_TOPS = {
+    "tops": 2,
+    "subsystems": ["top@a.sv/w", "top@b.sv/v", "top@b.sv/w"],
+    "relations": [["top@b.sv/v", "top@b.sv/w", "connected"]],
+}
+
+#: Builds the tree given, prints the SQL and the NetworkX summary, the stored one
+#: and the NetworkX one with every list and mapping of its facts read shuffled.
+_SUMMARIES = """
+import json, random, sqlite3, sys
+from pathlib import Path
+from hdl_kgraph.graph import subsystems
+from hdl_kgraph.pipeline import default_db_path, run_build
+from hdl_kgraph.storage.sqlite_store import SqliteStore
+from hdl_kgraph.storage.subsystems_sql import subsystem_summary_sql
+run_build(Path(sys.argv[1]))
+db = default_db_path(Path(sys.argv[1]))
+graph, _files, _meta = SqliteStore(db).load()
+facts = subsystems.facts_from_graph(graph)
+for name, value in vars(facts).items():
+    if isinstance(value, list):
+        random.shuffle(value)
+    elif isinstance(value, dict):
+        setattr(facts, name, dict(random.sample(list(value.items()), len(value))))
+with sqlite3.connect(db) as conn:
+    sql = subsystem_summary_sql(conn)
+stored = json.loads(SqliteStore(db).load_summary("subsystems"))
+print(json.dumps([stored, sql, subsystems.subsystem_summary(graph), subsystems.summarize(facts)]))
+"""
+
+
+def _condensed(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "tops": payload["top_count"],
+        "subsystems": [s["id"] for s in payload["subsystems"]],
+        "relations": [[r["a"], r["b"], r["kind"]] for r in payload["relations"]],
+    }
+
+
+@pytest.mark.parametrize("name", ["subsystems_like_tops", "preproc_midline"])
+def test_like_named_tops_under_several_hash_seeds(
+    tmp_path: Path, fixtures_dir: Path, name: str
+) -> None:
+    """#498: which of the tops had the header's instance was by the seed in a
+    build, and one of them only in SQL."""
+    seen = set()
+    for seed in ("0", "1", "2", "3"):
+        root = tmp_path / seed
+        shutil.copytree(fixtures_dir / name, root)
+        run = subprocess.run(
+            [sys.executable, "-c", _SUMMARIES, str(root)],
+            env=os.environ | {"PYTHONHASHSEED": seed},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payloads = json.loads(run.stdout)
+        seen |= {json.dumps(payload) for payload in payloads}
+        if name == "subsystems_like_tops":
+            assert _condensed(payloads[0]) == _LIKE_TOPS
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
+@pytest.mark.parametrize(
+    ("name", "edited", "text"),
+    [
+        ("subsystems_like_tops", "z.sv", "module z;\nendmodule\n// c\n"),
+        ("subsystems_like_tops", "body.svh", "sub w (.a(a));\nsub x (.a(a));\n"),
+        ("subsystems_like_tops", "body.svh", ""),
+        ("preproc_midline", "cdc_body.svh", ""),
+        ("preproc_midline", "def.sv", None),
+    ],
+    ids=["unrelated", "header-instance", "header-emptied", "midline-header", "midline-file"],
+)
+def test_like_named_tops_after_an_update(
+    tmp_path: Path, fixtures_dir: Path, name: str, edited: str, text: str | None, bounded: bool
+) -> None:
+    """#498: the summaries, this one included, are those of a fresh build."""
+    root, file = tmp_path / "p", tmp_path / "p" / edited
+    shutil.copytree(fixtures_dir / name, root)
+    run_build(root)
+    file.write_text(file.read_text() + "// c\n" if text is None else text)
+    assert run_update(root, options=BuildOptions(bounded_link=bounded)).full_rebuild_reason is None
+
+    def summaries() -> list[tuple[str, str]]:
+        with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+            return conn.execute("SELECT name, payload FROM summaries ORDER BY name").fetchall()
+
+    updated = summaries()
+    run_build(root)
+    assert updated == summaries()
+    if edited == "z.sv":
+        assert _condensed(json.loads(dict(updated)["subsystems"])) == _LIKE_TOPS
+
+
 # -- parity: NetworkX (build) == SQL (fallback / bounded update) ---------------------
 
 _FIXTURE_SETS = [
@@ -271,13 +373,18 @@ _FIXTURE_SETS = [
         "subsystems_shared_header/like_c.sv",
         "subsystems_shared_header/shared_w.svh",
     ],
+    # #498: whole directories, with several such headers.
+    ["subsystems_like_tops"],
+    ["preproc_midline"],
 ]
 
 
 @pytest.mark.parametrize("names", _FIXTURE_SETS, ids=lambda n: "+".join(n))
 def test_sql_matches_networkx(tmp_path: Path, fixtures_dir: Path, names: list[str]) -> None:
     for name in names:
-        shutil.copy(fixtures_dir / name, tmp_path / Path(name).name)
+        source = fixtures_dir / name
+        for file in source.iterdir() if source.is_dir() else [source]:
+            shutil.copy(file, tmp_path / file.name)
     run_build(tmp_path)
     db = default_db_path(tmp_path)
     graph, _f, _m = SqliteStore(db).load()
