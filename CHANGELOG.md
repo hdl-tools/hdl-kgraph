@@ -122,6 +122,21 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A header that several files include in a module of the same name is analysed in
+  each of these modules (#512); it no longer hides a crossing.** An ASIC and an
+  FPGA version of a block, or testbenches that share a body, define one module name
+  each and may include one header in it. Its processes and instances were stored
+  once and read in the module of the last file, so a crossing in an earlier one was
+  not listed, with no warning, and `lint` reported its nets as undriven or unread. A
+  false path on a pin of a black box in the header waived the crossing of the first
+  module instead of the last one's. Now each module has its own copy of what the
+  header declares; its node ids end with the module's file
+  (`cap.svh::process:top.always@1@in:rtl/a.sv`). All other ids stay as they are.
+  `build` and `update` warn when files define one module name and share a header in
+  it, since a compile takes only one of them. When an edit starts or ends such a
+  sharing, `update` parses the other file again (`another module top includes
+  cap.svh too`). No schema or IR version change.
+
 - **A VHDL register written as a concurrent assignment is clocked (#519); hidden
   crossings are listed.** `q <= a_q when rising_edge(clk_b);` was stored as
   combinational logic, so no crossing from or into `q` was found and its clock

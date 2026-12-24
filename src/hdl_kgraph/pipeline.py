@@ -81,9 +81,19 @@ from hdl_kgraph.graph.builder import (
     link_incremental,
 )
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE, apply_sdc_clock_evidence
+from hdl_kgraph.graph.header_copies import (
+    MODULE_KINDS,
+    StoredCopies,
+    header_copy_ids,
+    shared_header_warnings,
+    split_header_copies,
+    stale_units,
+    stored_ids,
+    stored_modules,
+)
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.graph.synchronizers import many_elements, multi_bit
-from hdl_kgraph.ids import file_node_id, library_node_id
+from hdl_kgraph.ids import file_node_id, is_header_copy, library_node_id
 from hdl_kgraph.incremental import (
     SCRIPT_LANGUAGES,
     ChangeSet,
@@ -624,6 +634,13 @@ def unmatched_warnings(store: SqliteStore) -> list[str]:
     return unmatched_lines(payload) if isinstance(payload, dict) else []
 
 
+def header_copy_warnings(store: SqliteStore) -> list[str]:
+    """The build warnings for the like-named modules of several files that
+    include one header (#512), read from the stored graph."""
+    with store._connect() as conn:
+        return shared_header_warnings(conn)
+
+
 def run_build(
     root: Path,
     db_path: Path | None = None,
@@ -900,8 +917,10 @@ class _PackageTasksChanged(Exception):
 class _HeaderUnitsChanged(Exception):
     """An ``update`` parses a header again, or no longer, as a unit of its own
     while a clean unit splices it (#484). The bounded link would replace that
-    unit's nodes with the header's, so it must be re-parsed too. *files* are
-    these clean units, each with the reason."""
+    unit's nodes with the header's, so it must be re-parsed too. Or a header is
+    now shared by like-named modules of several files, or no longer, so that its
+    nodes have other ids in a clean unit (#512). *files* are these clean units,
+    each with the reason."""
 
     def __init__(self, files: dict[str, str]) -> None:
         super().__init__(sorted(files))
@@ -966,6 +985,8 @@ def _resolve_package_tasks(
         # The re-parsed units' nodes (a reused clean unit's IR is in *irs* too).
         fresh_ids = {n.id for ir in irs if ir.path in dirty for n in ir.nodes}
         stored_tasks, stored_callers = store.load_package_task_facts()
+        if any(is_header_copy(node_id) for node_id, _file, _keys in stored_callers):
+            fresh_ids |= {i for ir in irs if ir.path in dirty for i in header_copy_ids(ir)}
         old = _task_index((key, text) for _id, _file, key, text in stored_tasks)
         entries += [
             (key, text)
@@ -1036,9 +1057,17 @@ def _link_pass2(
     if reason is None:
         store = SqliteStore(db_path)
         prior_ref_index = store.load_ref_index()
+        # Every IR is at hand here, so the #512 ids are as a full link makes them.
+        irs = split_header_copies(irs)
         if any(r.edge_kind is EdgeKind.BINDS for r in prior_ref_index):
             reason = "bind/configuration directives not supported yet"
         elif options.bounded_link:
+            with store._connect() as conn:
+                stale = stale_units(
+                    irs, dirty_files, stored_modules(conn), functools.partial(stored_ids, conn)
+                )
+            if stale:
+                raise _HeaderUnitsChanged(stale)
             # #119: re-resolve the dirty closure straight from SQLite, never
             # loading the whole prior graph. changed_target_names is computed
             # from the DB (not a materialised graph) to keep the path bounded.
@@ -1072,6 +1101,14 @@ def _link_pass2(
             return graph, ref_records
         else:
             prior_graph, _, _ = store.load()
+            modules = [
+                (node_id, data["name"])
+                for node_id, data in prior_graph.nodes(data=True)
+                if data["kind"] in MODULE_KINDS and data.get("unit")
+            ]
+            stale = stale_units(irs, dirty_files, modules, lambda _ids: prior_graph)
+            if stale:
+                raise _HeaderUnitsChanged(stale)
             changed = changed_target_names(prior_graph, irs, dirty_files)
             affected = {src for _, src, _ in affected_clean_refs(prior_ref_index, changed)}
             affected |= _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)[0]
@@ -1217,6 +1254,29 @@ def _selective_link(
     ):
         raise _SelectiveLinkUnavailable
 
+    @functools.cache
+    def decode(relpath: str) -> FileIR | None:
+        stored = store.load_units_for({relpath}).get(relpath)
+        if stored is None:
+            return None
+        try:
+            return ir_codec.ir_from_json(stored.ir)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise _SelectiveLinkUnavailable from exc
+
+    # #512: tell the nodes of a header apart that like-named modules share, in
+    # the units parsed now and in each clean one the link takes.
+    fresh = [ir for ir in irs if ir.path in dirty_files]
+    copies = StoredCopies(db_path, fresh, dirty_files, included or {}, decode)
+    stale = copies.stale()
+    if stale:
+        raise _HeaderUnitsChanged(stale)
+    irs = [copies.rename(ir) if ir.path in dirty_files else ir for ir in irs]
+
+    def clean_ir(relpath: str) -> FileIR | None:
+        ir = decode(relpath)
+        return None if ir is None else copies.rename(ir)
+
     changed = changed_target_names_bounded(db_path, irs, dirty_files)
     affected_keys = affected_clean_refs(prior_ref_index, changed)
     live_srcs, live_files = _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)
@@ -1230,16 +1290,7 @@ def _selective_link(
     # re-resolve join the affected srcs, their units the decoded ones.
     order = {d.relpath: i for i, d in enumerate(discovered)}
 
-    def decode(relpath: str) -> FileIR | None:
-        stored = store.load_units_for({relpath}).get(relpath)
-        if stored is None:
-            return None
-        try:
-            return ir_codec.ir_from_json(stored.ir)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise _SelectiveLinkUnavailable from exc
-
-    plan, removed = plan_bounded(db_path, irs, dirty_files, order, included, decode)
+    plan, removed = plan_bounded(db_path, irs, dirty_files, order, included, clean_ir)
     extra = plan.restored | set(plan.reowned) | shared_ref_srcs(prior_ref_index, irs, dirty_files)
     affected |= extra
     affected_files |= {r.file for r in prior_ref_index if r.src_id in extra} & clean_set
@@ -1262,7 +1313,7 @@ def _selective_link(
                 # unit that still needs re-resolution.
                 raise _SelectiveLinkUnavailable
             try:
-                affected_irs.append(ir_codec.ir_from_json(stored.ir))
+                affected_irs.append(copies.rename(ir_codec.ir_from_json(stored.ir)))
             except (KeyError, TypeError, ValueError) as exc:
                 raise _SelectiveLinkUnavailable from exc
         unit_irs = [ir for ir in irs if ir.path in dirty_files] + affected_irs
@@ -1995,6 +2046,7 @@ def _execute(
     store.set_meta(CDC_READING_META, CDC_READING)
     # A tie or same-clock name that matches no net does nothing (#254).
     report.warnings.extend(unmatched_warnings(store))
+    report.warnings.extend(header_copy_warnings(store))
     if incremental:
         store.delete_meta(UPDATE_PENDING_META)
     report.persist_s = time.perf_counter() - _t_persist
@@ -2320,7 +2372,11 @@ def run_update(
         store.set_meta("cdc_async_groups", async_groups_meta(options))
         store.set_meta(CDC_READING_META, CDC_READING)
         _refresh_summaries_and_counts_from_db(store, report.build, options)
-        report.build.warnings = [*options.warnings, *unmatched_warnings(store)]
+        report.build.warnings = [
+            *options.warnings,
+            *unmatched_warnings(store),
+            *header_copy_warnings(store),
+        ]
         report.elapsed_s = time.perf_counter() - started
         return report
     stored_order = meta.get(INCLUDE_ORDER_META)

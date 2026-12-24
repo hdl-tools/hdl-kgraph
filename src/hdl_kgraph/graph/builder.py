@@ -116,6 +116,7 @@ from hdl_kgraph.graph.const_expr import (
     split_array_dims,
     sv_type_width,
 )
+from hdl_kgraph.graph.header_copies import split_header_copies
 from hdl_kgraph.graph.provenance import (
     EdgeKey,
     ProvenancePlan,
@@ -4005,7 +4006,12 @@ def link_graph(
     is the build root, used to canonicalize in-tree absolute file-refs (#164).
     *tops* are the configured tops, which decide the SDC guards of the
     ``create_clock`` evidence (#295).
+
+    A header that like-named modules of several files include has a copy of its
+    nodes in each of them (#512). The incremental links below take IRs with those
+    copies made (:mod:`hdl_kgraph.graph.header_copies`).
     """
+    file_irs = split_header_copies(file_irs)
     linker = _Linker(file_irs, root, hierarchy_separator=hierarchy_separator)
     linker.link(file_irs)
     for edge in derive_test_covers(linker.graph):

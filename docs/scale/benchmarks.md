@@ -3919,6 +3919,13 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **A header in like-named modules (#512).** Base 69430d8, without `pnr/`,
+  `micro_p/`, `sim/` and `slpp_all/`, no defines and `-D SYNTHESIS`. Seven module
+  names of the SoC are defined twice, but no two of those modules share a header,
+  so every row of every table is byte-identical to the base's (1 199 / 312 and
+  771 / 212 crossings / unsynchronized). The link takes 0.9 s as before, and an
+  `update` 0.8 s for a comment and 5.5 s for a logic edit of one file, as before.
+
   **Concurrent VHDL registers are clocked (#519).** The SoC has no VHDL file, so
   nothing changes.
 

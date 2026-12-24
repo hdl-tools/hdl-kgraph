@@ -227,6 +227,10 @@ the first one keeps that id and the others append where they stand:
 | SystemVerilog/Verilog: that id is taken too (a third one on a line, or a third copy of a spliced header) | `@<line>:<column>` | `top.u@4:86` |
 | ... and that one too (several from one macro use) | `@<line>:<column>#<n>` | `top.m@8:3#2` |
 
+When modules of one name in several files include the same header, each has its
+own copy of what the header declares (#512). The ids of all these copies end in
+`@in:` and the file of the module: `cap.svh::process:top.always@1@in:rtl/a.sv`.
+
 Line and column are those of the source file, counted from 1, the column in
 characters (#435). Text that a macro stands for is at the line and column of
 the macro's use; `#2`, `#3`, ... count what one use declares, in order. So no

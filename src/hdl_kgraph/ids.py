@@ -18,6 +18,10 @@ rebuild. Paths are POSIX-style and relative to the build root.
   declarations may share it: each after the first then appends ``#2``, ``#3``,
   … in the order they stand. All of it comes from the source, never from the
   preprocessed text, so an edit to an included header leaves it alone (#435).
+* Several files may define a module of one name and include the same header in
+  it. What the header declares is then a node of its own in each of them, and
+  the linker appends the file of the module: ``@in:{relpath}``, e.g.
+  ``cap.svh::process:top.always@1@in:rtl/a.sv``. No other id has it (#512).
 * Unresolved stubs (created by the pass-2 linker, global so every referrer
   converges on the same node): ``unresolved:{kind}:{name}``, with stub ports
   ``unresolved:port:{module}.{port}``.
@@ -34,6 +38,9 @@ rebuild. Paths are POSIX-style and relative to the build root.
 from __future__ import annotations
 
 from hdl_kgraph.schema import NodeKind
+
+#: What precedes the file of the module in :func:`header_copy_id`.
+_COPY_MARK = "@in:"
 
 
 def file_node_id(relpath: str) -> str:
@@ -56,6 +63,23 @@ def decl_node_id(relpath: str, kind: NodeKind, scope_path: str) -> str:
     return f"{relpath}::{kind.value}:{scope_path}"
 
 
+def header_copy_id(node_id: str, home: str) -> str:
+    """The id of a header's declaration in the module *home* (a node id), when
+    like-named modules of other files hold it too (#512).
+
+    The module's file tells them apart, or its whole id where that says more
+    (an interface, or the second module of the name in its file)."""
+    relpath, _, rest = home.partition("::")
+    plain = rest.startswith(f"{NodeKind.MODULE.value}:") and "@" not in rest
+    return f"{node_id}{_COPY_MARK}{relpath if plain else home}"
+
+
+def is_header_copy(node_id: str) -> bool:
+    """Whether *node_id* may come from :func:`header_copy_id`; an escaped name
+    can hold the mark too."""
+    return _COPY_MARK in node_id
+
+
 def stub_node_id(kind: NodeKind, name: str) -> str:
     """Id of an unresolved-stub node; shared by all referrers of *name*."""
     return f"unresolved:{kind.value}:{name}"
@@ -73,7 +97,9 @@ def parse_node_id(node_id: str) -> tuple[NodeKind, str] | None:
     that no parser ever emitted as a node, so the graph never carries the
     attribute-less nodes networkx would otherwise auto-create.
     """
-    if "::" in node_id:  # declaration: {relpath}::{kind}:{dotted_scope}[@line[:column[#n]]]
+    if (
+        "::" in node_id
+    ):  # declaration: {relpath}::{kind}:{dotted_scope}[@line[:column[#n]]][@in:file]
         _, _, rest = node_id.partition("::")
         kind_text, sep, scope = rest.partition(":")
         if not sep:

@@ -121,6 +121,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
 
 ## Caveats — reports, not gates
 
+- <a id="like-named-modules"></a>**Modules of one name in several files are all
+  analysed.** A compile takes one of them; the reports show the crossings of each,
+  with its file. When they include the same header, each has its own copy of what
+  the header declares (#512), and the build warns: `module 'top' is defined in
+  a.sv and b.sv, each with cap.svh included in it: every one is analysed, though a
+  compile takes only one; leave the others out of the build (exclude, or a
+  filelist)`. A net that goes through a module that several of them instantiate can
+  be reported under the name it has in another one of them.
 - **CDC findings are *suspects*, not violations** — an SDC `set_false_path`
   on a net or endpoint covering a crossing, or a `set_clock_groups` /
   clock-to-clock `set_false_path` covering a *synchronized* one (#276, see
@@ -2497,7 +2505,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   #201 — per instance, copies followed; a clock wins), and `shared_protocol` (both
   units speak the same protocol family). An instance in a header that several
   files include in a module of the same name is a subsystem of each of them
-  (#557). `weight` is the number of shared nets
+  (#557, #512). `weight` is the number of shared nets
   or families; each piece of evidence takes the **min** confidence of the edges
   it comes from (a named binding 1.0, a `.*` binding capped at 0.8, protocols
   0.4/0.6/0.8) and the relation reports the **strongest** evidence. A net
