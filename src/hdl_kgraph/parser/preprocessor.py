@@ -1199,10 +1199,10 @@ class Preprocessor:
                     found.append(relpath)
         return found
 
-    def find_include(self, path_text: str, includer: str) -> str | None:
-        """The relpath of what `` `include "path_text" `` in the file *includer*
+    def find_include(self, path_text: str, directory: str) -> str | None:
+        """The relpath of what `` `include "path_text" `` in a file of *directory*
         (a relpath) reads now, or None (#543)."""
-        resolved = self._resolve_include(path_text, (self.base / includer).resolve().parent)
+        resolved = self._resolve_include(path_text, (self.base / directory).resolve())
         if resolved is None or not self._within_allowed(resolved):
             return None
         return self._relpath(resolved)

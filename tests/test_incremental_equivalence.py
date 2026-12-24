@@ -7791,7 +7791,8 @@ def test_update_repairs_a_database_without_fallback_includes(
     options = _fi_project(tmp_path, fixtures_dir, _FI_SYNC)
     run_build(tmp_path, options=options)
     current = json.loads(_macro_deps(tmp_path)["top.sv"])
-    del current["fallback"]
+    for key in ("fallback", "includes", "headers"):  # the last two came with #543
+        del current[key]
     _set_macro_deps(tmp_path, "top.sv", json.dumps(current, sort_keys=True))
     with contextlib.closing(sqlite3.connect(default_db_path(tmp_path))) as conn, conn:
         conn.execute("DELETE FROM edges WHERE kind = 'includes'")
@@ -7805,6 +7806,7 @@ def test_update_repairs_a_database_without_fallback_includes(
             before.setattr(
                 SqliteStore, "load_units_without_fallback_includes", lambda self, note: []
             )
+            before.setattr(SqliteStore, "load_units_without_include_records", lambda self: [])
             old = BuildOptions(bounded_link=False)
             assert run_update(tmp_path, options=old).reparsed == {"body.svh": "changed"}
             assert run_update(tmp_path, options=old).up_to_date

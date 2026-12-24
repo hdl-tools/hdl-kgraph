@@ -41,6 +41,7 @@ import functools
 import hashlib
 import json
 import os
+import posixpath
 import sqlite3
 import time
 from collections import deque
@@ -2403,7 +2404,7 @@ def _changed_includes(
         except OSError:
             return header_hash(None)
 
-    find = functools.cache(finder.find_include)
+    find = functools.cache(finder.find_include)  # the same for every file of a directory
     stale: dict[str, str] = {}
     changed, added, removed = set(changes.changed), set(changes.added), set(changes.removed)
     records = store.load_include_records()
@@ -2414,8 +2415,9 @@ def _changed_includes(
                 stale.setdefault(path, f"includes {header}")
                 changed.add(header)
         for includer, names in includes.items():
+            directory = posixpath.dirname(includer)
             for name, target in names.items():
-                found = find(name, includer)
+                found = find(name, directory)
                 if found == target:
                     continue
                 if target is None:
