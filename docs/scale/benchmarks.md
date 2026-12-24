@@ -4085,6 +4085,10 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **SDC clocks on cells (#411).** Base 4c6a45b (the entry below): the clock summary is
+  byte-identical in the four runs, as the SDC puts no clock on a cell, and the builds take the same
+  CPU time (18 to 28 s before, 19 to 24 s now).
+
   **Generate blocks, bits, `` `ifdef `` declarations and package tasks together (#476).** Base
   d80e832 (with #575, #576 and #632): the same 14 false crossings of `tb_mbist_tap.sv` are gone in
   each of the four runs as in the entry for references below (1256 to 1242, 802 to 788, 500 to 486

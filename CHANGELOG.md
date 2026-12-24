@@ -11,6 +11,18 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **An SDC clock on a cell is reported (#411).** `create_clock [get_cells p1/div_reg]`
+  defined no clock and said nothing, so the false paths of that clock did nothing either.
+  The same held for an instance (`[get_cells p1]`), a cell that does not exist, a clock
+  (`[get_clocks a]`), `create_generated_clock`, and its `-source`. A clock is defined on
+  ports, pins and nets. Now the build warns (`SDC clock 'z' object 'p1/div_reg'
+  (c.sdc:5) matches no net; a clock is defined on pins and ports, not a cell: name the
+  register's output pin 'p1/div_reg/Q'`), and `unmatched_names` has an `sdc_clock` or
+  `sdc_clock_source` entry with `query: "cells"` or `"clocks"`, last. Which crossings are
+  listed or waived does not change. The CLOCK node has no CONSTRAINS edge to the instance any
+  more, and lists such objects in the attributes `other_objects` and `other_sources`. No schema or
+  IR version change.
+
 - **An SDC name without a generate block names no net or register declared in one
   (#476). Waivers, clocks and ties can stop working.** With `begin : gg logic a_q; ...
   end` in `leaf`, `set_false_path -through [get_nets u/a_q]` waived the crossings of

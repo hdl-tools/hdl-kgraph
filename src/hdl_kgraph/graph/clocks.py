@@ -3712,6 +3712,12 @@ def register_role(kind: NodeKind, attrs: Mapping[str, Any], role: str) -> str | 
     return None
 
 
+def _names_register(step: str) -> bool:
+    """Whether the last *step* of a path is a register's cell, maybe with its
+    generate blocks (``gg.a_q_reg``, #476)."""
+    return any(register_cell(name) is not None for name in (step, step.rsplit(".", 1)[-1]))
+
+
 def register_object_hint(source: str, pattern: str) -> str:
     """The build-warning hint for a ``set_case_analysis`` (*source*
     ``"set_case_analysis"``), clock (``"sdc_clock"``) or generated clock's
@@ -3732,11 +3738,11 @@ def register_object_hint(source: str, pattern: str) -> str:
     if pins is None:
         return ""
     parts = split_sdc_path(pattern)
-    if register_cell(parts[-1]) is not None:
+    if _names_register(parts[-1]):
         cell, pin = pattern, ""
     elif (
         len(parts) >= 2
-        and register_cell(parts[-2]) is not None
+        and _names_register(parts[-2])
         and register_pin_name(parts[-1]) in _ALL_REGISTER_PINS - pins
     ):
         cell, pin = pattern[: -(len(parts[-1]) + 1)], parts[-1]
@@ -8920,6 +8926,31 @@ def clock_decls(clocks: Iterable[tuple[str, Mapping[str, Any], str, int]]) -> li
     return sorted(set(out))
 
 
+#: A cell or a clock that an SDC clock is put on, or that a generated clock has
+#: as its ``-source`` (#411): ``(the source of its unmatched_names entry, its
+#: ClockDecl, query)``.
+OtherObject = tuple[str, ClockDecl, str]
+
+
+def other_clock_objects(
+    clocks: Iterable[tuple[str, Mapping[str, Any], str, int]],
+) -> list[OtherObject]:
+    """The :data:`OtherObject` of each ``(CLOCK name, attrs, file, line)``: a clock
+    is defined on ports, pins and nets, so these define none (#411). Shared by both
+    builders."""
+    return sorted(
+        {
+            (source, (name, str(pattern), file, line), str(query))
+            for name, attrs, file, line in clocks
+            for key, source in (
+                ("other_objects", "sdc_clock"),
+                ("other_sources", "sdc_clock_source"),
+            )
+            for query, pattern in attrs.get(key) or ()
+        }
+    )
+
+
 def graph_clock_rows(g: nx.MultiDiGraph) -> list[tuple[str, Mapping[str, Any], str, int]]:
     """The ``(name, attrs, file, line)`` of each CLOCK node of *g*."""
     return [
@@ -10037,6 +10068,7 @@ def unmatched_names(
     group_misses: Iterable[GroupMiss] = (),
     clock_notes: Mapping[ClockDecl, ClockNote] | None = None,
     source_misses: Iterable[SourceMiss] = (),
+    other_objects: Iterable[OtherObject] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -10165,6 +10197,8 @@ def unmatched_names(
         add(source, pattern, clock=clock, file=file, line=line)
     for clock, pattern, file, line in source_misses:  # #533
         add("sdc_clock_source", pattern, clock=clock, file=file, line=line)
+    for source, (clock, pattern, file, line), query in other_objects:  # #411
+        add(source, pattern, clock=clock, file=file, line=line, query=query)
     for (clock, pattern, file, line), (units, named) in sorted((port_notes or {}).items()):
         row = add("sdc_port", pattern, units, clock=clock, file=file, line=line)
         if not named:
@@ -10616,12 +10650,14 @@ def note_block_nets(rows: list[dict[str, Any]], nets: Callable[[], BlockNets]) -
     for row in rows:
         config = row["source"] in ("static", "same_clock")
         guard = row["source"] == "sdc_guard" and row.get("query") in ("nets", "pins")
-        if not (guard or config or (row["source"] in _LOW_SOURCES and "query" not in row)):
+        cell = _is_register_object(row)
+        if not (guard or config or cell or (row["source"] in _LOW_SOURCES and "query" not in row)):
             continue
         if any(row.get(key) for key in ("declared_in", "top_units", "copies", "below", "negate")):
             continue
         known = known or nets()
-        where, names = known.named(str(row["name"]), not (guard or config))
+        name = f"{row['name']}/Q" if cell else str(row["name"])  # #411
+        where, names = known.named(name, not (guard or config))
         if guard:  # a condition on a glob, so on ``[*]``, is not read
             names = [name for name in names if "*" not in name]
         if found := _in_block_keys((where, names)):
@@ -10940,6 +10976,28 @@ def clock_object_hint(row: Mapping[str, Any]) -> str:
     return f"it fits {listed} and names none of them: {how}"
 
 
+def _is_register_object(row: Mapping[str, Any]) -> bool:
+    """Whether the ``unmatched_names`` entry *row* is a register's cell that a clock
+    is put on or has as its ``-source`` (#411)."""
+    return (
+        row["source"] in ("sdc_clock", "sdc_clock_source")
+        and row.get("query") == "cells"
+        and _names_register(split_sdc_path(str(row["name"]))[-1])
+    )
+
+
+def other_object_hint(row: Mapping[str, Any]) -> str:
+    """Why a cell or a clock (``query``) in place of a clock's net defines nothing,
+    and what to write (#411), for a ``sdc_clock`` or ``sdc_clock_source`` entry."""
+    source, name = str(row["source"]), str(row["name"])
+    what = "a clock is defined on" if source == "sdc_clock" else "a generated clock names"
+    if row["query"] == "clocks":
+        return f"; {what} pins and ports, not a clock"
+    if in_block := block_hint(row):
+        return f"; {what} pins and ports, not a cell{in_block}"
+    return register_object_hint(source, name) or f"; {what} pins and ports, not a cell"
+
+
 def note_source_objects(
     rows: list[dict[str, Any]],
     generated: Iterable[GeneratedMiss],
@@ -11172,6 +11230,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             hint = hint or register_object_hint(source, name)  # #403
             hint = hint or _array_hint(row)  # #427
             hint += block_hint(row)  # #476
+            if source in ("sdc_clock", "sdc_clock_source") and row.get("query"):
+                hint = other_object_hint(row)  # #411
             if low:
                 hint = f"; {low}"  # #521, #582
         if source == "static":
@@ -13421,7 +13481,11 @@ def generated_masters(
     for clock, attrs in sorted(generated.attrs.items()):
         masters = set(named.get((clock, True), ()))
         read = {pattern for held, source, pattern in generated.nets if held == clock and source}
-        if not masters or any(str(p).strip() not in read for p in attrs.get("sources") or ()):
+        if (
+            not masters
+            or attrs.get("other_sources")
+            or any(str(p).strip() not in read for p in attrs.get("sources") or ())
+        ):
             masters.add(None)
         for root in named.get((clock, False), ()):
             if root is not None:
@@ -13916,6 +13980,7 @@ def cdc_report(
         source_misses(
             generated, sdc_place, lambda: GraphHierarchy(g), name_of, tops, generated_miss
         ),
+        other_clock_objects(graph_clock_rows(sdc)),
     )
     note_array_steps(index.unmatched, lambda: graph_instance_arrays(g))  # #427
     note_low_objects(

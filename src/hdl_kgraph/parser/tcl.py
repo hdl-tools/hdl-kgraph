@@ -196,6 +196,10 @@ def _substitute(words: list[str], variables: dict[str, str]) -> list[str]:
     return [_VAR_RE.sub(repl, w) for w in words]
 
 
+#: The object queries whose objects a clock can be on: those that name a net.
+_NET_QUERIES = frozenset({"ports", "pins", "nets"})
+
+
 def _object_patterns(word: str, default_kind: str) -> list[tuple[str, str]]:
     """Parse one object-query word into ``(query_kind, pattern)`` pairs.
 
@@ -2137,6 +2141,7 @@ class SdcParser(_TclConstraintParser):
             # An unnamed clock takes the name of its first source object.
             objs = _object_patterns(target, "ports")
             name = _clock_name(objs[0][1]) if objs else f"clk@{line}"
+        own = _object_patterns(target, "ports")
         attrs: dict[str, object] = {
             "period": opts.get("-period"),
             "generated": generated or None,
@@ -2147,14 +2152,10 @@ class SdcParser(_TclConstraintParser):
             "multiply_by": opts.get("-multiply_by"),
             # The clock's own net objects, whether or not pass 2 resolves
             # them, so one that matches no net can be named (#264).
-            "objects": [
-                pat
-                for kind, pat in _object_patterns(target, "ports")
-                if kind in ("ports", "pins", "nets")
-            ]
-            or None,
+            "objects": [pat for kind, pat in own if kind in _NET_QUERIES] or None,
         }
         sources: list[tuple[str, str]] = []
+        other_sources: list[list[str]] = []
         source = ""
         if generated:
             # What reads a generated clock as its source's own clock (#250):
@@ -2162,11 +2163,9 @@ class SdcParser(_TclConstraintParser):
             # waveform or say it passes the source through. Present only when
             # given, so a clock without them stores what it did before.
             source = words[words.index("-source") + 1] if "-source" in words[:-1] else ""
-            sources = [
-                (kind, pat)
-                for kind, pat in _object_patterns(source, "pins")
-                if kind in ("ports", "pins", "nets")
-            ]
+            named = _object_patterns(source, "pins")
+            sources = [(kind, pat) for kind, pat in named if kind in _NET_QUERIES]
+            other_sources = [[kind, pat] for kind, pat in named if kind not in _NET_QUERIES]
             attrs["sources"] = [pat for _kind, pat in sources] or None
             for flag in _GENERATED_WAVEFORM_OPTIONS:
                 if flag in words:
@@ -2178,9 +2177,15 @@ class SdcParser(_TclConstraintParser):
                 master = _object_patterns(words[words.index("-master_clock") + 1], "clocks")
                 if master:
                     attrs["master_clock"] = master[0][1]
+        # The cells and clocks among them: a clock is on no such object, so each
+        # is reported and binds nothing (#411).
+        attrs["other_objects"] = [
+            [kind, pat] for kind, pat in own if kind not in _NET_QUERIES
+        ] or None
+        attrs["other_sources"] = other_sources or None
         node = self._new_node(ir, relpath, file_id, used_ids, NodeKind.CLOCK, name, line, attrs)
         for objects, word, role in (
-            (_object_patterns(target, "ports"), target, "clock_source"),
+            ([(k, p) for k, p in own if k in _NET_QUERIES], target, "clock_source"),
             (sources, source, "master_source"),
         ):
             level = _every_level(word)

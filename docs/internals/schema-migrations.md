@@ -1487,6 +1487,13 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### Clocks on cells need no bump (#411)
+
+A CLOCK whose object or `-source` is a `get_cells` or `get_clocks` one lists it as
+`[query, pattern]` in the optional attrs `other_objects` and `other_sources`, last. It has no
+CONSTRAINS edge to the instance any more. No table, column or IR encoding changes; `update`
+rebuilds a database another version of the tool wrote (#526).
+
 ### SDC names with a generate block need no bump (#476)
 
 An SDC object that names a net or register with its generate block now has a CONSTRAINS
