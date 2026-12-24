@@ -776,8 +776,11 @@ def _sql_block_nets(
             (NodeKind.SIGNAL.value,),
         ),
         conn.execute(
-            "SELECT name, COALESCE(json_extract(attrs, '$.target'), '') FROM nodes WHERE kind = ?",
-            (NodeKind.INSTANCE.value,),
+            "SELECT name, COALESCE(json_extract(attrs, '$.target'), '') FROM nodes WHERE kind = ? "
+            "UNION SELECT i.name, u.name FROM edges e JOIN nodes i ON i.id = e.src "
+            "JOIN nodes u ON u.id = e.dst "
+            "WHERE e.kind = ? AND json_extract(e.attrs, '$.bound_by') IS NOT NULL",
+            (NodeKind.INSTANCE.value, EdgeKind.INSTANTIATES.value),
         ),
         _SqlHierarchy(conn),
         name_of,
