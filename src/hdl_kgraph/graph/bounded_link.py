@@ -42,7 +42,13 @@ from hdl_kgraph.graph.builder import (
     _gc_orphan_stubs,
     _Linker,
 )
-from hdl_kgraph.graph.provenance import EdgeKey, ProvenancePlan, node_unit, plan_provenance
+from hdl_kgraph.graph.provenance import (
+    EdgeKey,
+    ProvenancePlan,
+    declaring_scope,
+    node_unit,
+    plan_provenance,
+)
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
@@ -170,7 +176,7 @@ def link_incremental_bounded(
         linker.definitions = _LazyDefs(conn, dirty_files, ci=False)  # type: ignore[assignment]
         linker.definitions_ci = _LazyDefs(conn, dirty_files, ci=True)  # type: ignore[assignment]
         linker.children = _LazyChildren(conn, dirty_files, linker.node_obj)  # type: ignore[assignment]
-        linker.parent = _LazyParent(conn, dirty_files)  # type: ignore[assignment]
+        linker.parent = _LazyParent(conn, dirty_files, plan.order)  # type: ignore[assignment]
 
         # node_file maps a ref's src to its owning compilation unit (read by
         # _score/_referrer_library) — first occurrence across the IR set, exactly
@@ -310,7 +316,7 @@ def _splice_plan(
         builder._add_edge(linker.graph, edge, unit)
         if kind is EdgeKind.DECLARES:
             linker.children[src].append(linker.node_obj[dst])
-            linker.parent[dst] = src
+            linker.parent.declare(dst, src, unit)  # type: ignore[attr-defined]
 
 
 def _contested_edge_srcs(conn: sqlite3.Connection, dirty: set[str]) -> set[str]:
@@ -566,6 +572,23 @@ def _row_to_node(row: tuple[Any, ...]) -> Node:
 # Dirty-file nodes are excluded at the SQL level, mirroring link_incremental
 # step 1 (which removes dirty/removed-file nodes and their edges before seeding).
 # --------------------------------------------------------------------------- #
+def _surviving_edge_clause(dirty: set[str]) -> tuple[str, tuple[str, ...]]:
+    """``AND <survives>`` for a DECLARES edge ``e`` from node ``ns`` to ``nd``.
+
+    A pass-1 edge survives when its own unit is clean, also between nodes a
+    dirty unit owned: the clean unit declares them too (#497). A pass-2 edge
+    (a stub's) goes with either end."""
+    if not dirty:
+        return "", ()
+    unit_clause, unit_params = _not_in_dirty("e.unit", dirty)
+    src_clause, src_params = _owned_clause("ns", dirty)
+    dst_clause, dst_params = _owned_clause("nd", dirty)
+    return (
+        f"{unit_clause} AND (e.unit != '' OR (1{src_clause}{dst_clause}))",
+        (*unit_params, *src_params, *dst_params),
+    )
+
+
 def _not_in_dirty(col: str, dirty: set[str]) -> tuple[str, tuple[str, ...]]:
     if not dirty:
         return "", ()
@@ -681,7 +704,7 @@ class _LazyDefs:
 class _LazyChildren:
     """``parent_id -> [child Node]`` over ``idx_edges_src`` DECLARES (+ overlay).
 
-    Edges incident to a dirty-file node are excluded at the SQL level so a dirty
+    Edges a dirty unit produced are excluded at the SQL level so a dirty
     parent's stale prior children never leak in (fresh ones arrive via overlay)."""
 
     def __init__(self, conn: sqlite3.Connection, dirty: set[str], node_obj: _LazyNodeObj) -> None:
@@ -692,15 +715,13 @@ class _LazyChildren:
     def _sql(self, parent: str) -> list[Node]:
         if parent in self._cache:
             return self._cache[parent]
-        src_clause, src_params = _owned_clause("ns", self._dirty)
-        dst_clause, dst_params = _owned_clause("nd", self._dirty)
-        unit_clause, unit_params = _not_in_dirty("e.unit", self._dirty)
+        clause, params = _surviving_edge_clause(self._dirty)
         kids: list[Node] = []
         for (dst,) in self._conn.execute(
             "SELECT e.dst FROM edges e "
             "JOIN nodes ns ON ns.id = e.src JOIN nodes nd ON nd.id = e.dst "
-            f"WHERE e.src = ? AND e.kind = ?{src_clause}{dst_clause}{unit_clause}",
-            (parent, EdgeKind.DECLARES.value, *src_params, *dst_params, *unit_params),
+            f"WHERE e.src = ? AND e.kind = ?{clause}",
+            (parent, EdgeKind.DECLARES.value, *params),
         ):
             child = self._nodes.get(dst)
             if child is not None:
@@ -719,25 +740,31 @@ class _LazyChildren:
 
 
 class _LazyParent:
-    """``child_id -> declaring scope id`` over ``idx_edges_dst`` DECLARES (+ overlay)."""
+    """``child_id -> declaring scope id`` over ``idx_edges_dst`` DECLARES (+ overlay).
 
-    def __init__(self, conn: sqlite3.Connection, dirty: set[str]) -> None:
-        self._conn, self._dirty = conn, dirty
-        self._overlay: dict[str, str] = {}
+    Of several declaring scopes, :func:`declaring_scope` picks one by *order*,
+    the units' compile order."""
+
+    def __init__(
+        self, conn: sqlite3.Connection, dirty: set[str], order: Mapping[str, int] | None = None
+    ) -> None:
+        self._conn, self._dirty, self._order = conn, dirty, order
+        self._overlay: dict[str, dict[str, str]] = defaultdict(dict)  # child -> scope -> unit
 
     def get(self, key: str, default: Any = None) -> Any:
-        if key in self._overlay:
-            return self._overlay[key]
-        src_clause, src_params = _owned_clause("ns", self._dirty)
-        dst_clause, dst_params = _owned_clause("nd", self._dirty)
-        unit_clause, unit_params = _not_in_dirty("e.unit", self._dirty)
-        row = self._conn.execute(
-            "SELECT e.src FROM edges e "
-            "JOIN nodes ns ON ns.id = e.src JOIN nodes nd ON nd.id = e.dst "
-            f"WHERE e.dst = ? AND e.kind = ?{src_clause}{dst_clause}{unit_clause}",
-            (key, EdgeKind.DECLARES.value, *src_params, *dst_params, *unit_params),
-        ).fetchone()
-        return row[0] if row is not None else default
+        clause, params = _surviving_edge_clause(self._dirty)
+        scopes = dict(
+            self._conn.execute(
+                "SELECT e.src, e.unit FROM edges e "
+                "JOIN nodes ns ON ns.id = e.src JOIN nodes nd ON nd.id = e.dst "
+                f"WHERE e.dst = ? AND e.kind = ?{clause}",
+                (key, EdgeKind.DECLARES.value, *params),
+            ).fetchall()
+        )
+        scopes.update(self._overlay.get(key, {}))  # an edge another unit now produces
+        scope = declaring_scope(scopes.items(), self._order)
+        return default if scope is None else scope
 
-    def __setitem__(self, key: str, value: str) -> None:
-        self._overlay[key] = value
+    def declare(self, child: str, scope: str, unit: str) -> None:
+        """A planned edge: *unit*, being linked, declares *child* in *scope*."""
+        self._overlay[child][scope] = unit

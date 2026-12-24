@@ -97,6 +97,24 @@ def test_split_warning(
     ]
 
 
+def test_a_pin_completes_only_the_crossings_that_pass_it(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """A -fall half on ``get_pins u_sub/x`` keeps to the pin (#515): with the
+    -rise one on the net it waives the crossing into ``u_sub``, and a_q -> s1
+    beside it stays timed on falling data."""
+    name = "alias_pin.sdc"
+    root = _setup(tmp_path, fixtures_dir, {name: _fixture(fixtures_dir, name)})
+    report = run_build(root)
+    payload = _payload(root)
+    assert _halves(report.warnings) == [_WARNING.format(file=name, n=1, lines="3")]
+    readers = [
+        [e["reader_id"].rsplit(":", 1)[-1] for e in payload[key]]
+        for key in ("cdc_suspects", "cdc_suppressed")
+    ]
+    assert readers == [["top.always@11"], ["sub.always@4"]]
+
+
 def test_split_warning_per_file(tmp_path: Path, fixtures_dir: Path) -> None:
     """Uncovered halves are said one line per SDC file, naming their lines;
     a half whose net another file completes is not."""
