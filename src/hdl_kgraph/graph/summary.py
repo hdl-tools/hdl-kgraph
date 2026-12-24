@@ -22,10 +22,10 @@ from typing import Any
 import networkx as nx
 
 from hdl_kgraph.graph import clocks, power, protocols, rdc, subsystems, synchronizers, uvm
+from hdl_kgraph.graph.bits import shape_undecided
 from hdl_kgraph.graph.branch_compiles import (
     NetFlow,
     OtherRows,
-    Sources,
     added_rows,
     shape_compiles,
 )
@@ -66,7 +66,7 @@ def _domain_scope(graph: nx.MultiDiGraph, clock_id: str) -> dict[str, Any]:
         return {"qualified_name": None, "file": None, "line": None}
     span = data.get("line_span") or (None, None)
     return {
-        "qualified_name": data.get("qualified_name") or None,
+        "qualified_name": clocks.bit_name(data.get("qualified_name") or None, clock_id),
         "file": data.get("file") or None,
         "line": span[0],
     }
@@ -862,7 +862,7 @@ def _node_label(graph: nx.MultiDiGraph, node_id: str) -> str:
 
     A per-instance copy (#180) reads ``async_axi_fifo.u_fwd.wr_clk_i``.
     """
-    if clocks.ctx_path(node_id) is not None:
+    if clocks.base_id(node_id) != node_id:
         return clocks.qualified_label(
             node_id, lambda n: _node_label(graph, n), lambda n: _node_name(graph, n)
         )
@@ -953,13 +953,15 @@ def clock_summary(
             clocks.graph_port_directions(graph),
             clocks.GraphHierarchy(graph),
         )
+    analyses = [view.bits]
     for taken in compiles.others:
         other_view = clocks.clock_view(graph, inactive, taken)
         objs, other = clocks.cdc_report(
             graph, other_view, tops, static, groups, async_groups, taken, index.apart
         )
         other_view = other.view or other_view
-        nets = Sources(other_view.uf, flow)
+        nets = other_view.sources(flow)
+        analyses.append(other_view.bits)
         other_rows.append((taken, nets, jsonable(objs), clocks.row_launchers(other)))
         collapsed = collapsed or bool(other_view.collapses)
         found: list[tuple[clocks.AliasView, list[rdc.RdcCrossing]]] = []
@@ -1018,7 +1020,7 @@ def clock_summary(
         # clean (#176). Collapses resolved per instance (#180) do not degrade.
         analysis_status(collapsed, ambiguous[0]),
         domains,
-        added_rows(suspects, Sources(view.uf, flow), other_rows, name_of),
+        added_rows(suspects, view.sources(flow), other_rows, name_of),
         shape_alias_collapses(domain_objs, label),
         # Modules analysed per instance path because they are instantiated on
         # more than one clock (#180).
@@ -1031,7 +1033,7 @@ def clock_summary(
             index, groups, name_of, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
         ),
         clocks.shape_unmatched(index),
-        shape_compiles(compiles, qual_of),
+        {**shape_compiles(compiles, qual_of), **shape_undecided(analyses, qual_of)},
     )
 
 
@@ -1048,8 +1050,8 @@ def shape_gated(
     counts: dict[tuple[str, str, str], int] = defaultdict(int)
     for gate in d.gated:
         key = (
-            name_of(clocks.base_id(gate.clock_id)),
-            name_of(clocks.base_id(gate.source_id)),
+            clocks.net_name(gate.clock_id, name_of),
+            clocks.net_name(gate.source_id, name_of),
             qual_of(gate.via_id),
         )
         counts[key] += 1
@@ -1180,6 +1182,8 @@ def assemble_clock_payload(
     payload.update(unmatched or {})
     # Present only when `ifdef branches connect different clocks or resets to one
     # port (#639, :func:`~hdl_kgraph.graph.branch_compiles.shape_compiles`).
+    # And only when it is not known which bit of a net some clock pin is on (#661,
+    # :func:`~hdl_kgraph.graph.bits.shape_undecided`).
     payload.update(compiles or {})
     return payload
 

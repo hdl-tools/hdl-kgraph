@@ -474,7 +474,9 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         `only_with` (#639) names the defines a crossing needs, when `` `ifdef ``
         branches connect other clocks or resets to an instance; the compiles
         analysed are in `ifdef_compiles`, those that were not in
-        `ifdef_compiles_left_out`.
+        `ifdef_compiles_left_out`. `ck[1]` as a domain is one bit of a
+        clock vector (#661); `undecided_clock_bits` names clock pins on a bit
+        that is not known (`ck[sel]`), whose net counts as one clock.
         A summary from an older build has no `synchronizer` keys: treat every
         suspect as unsynchronized until `hdl-kgraph update` refreshes it."""
         return ctx.run(lambda q: q.clock_domains())

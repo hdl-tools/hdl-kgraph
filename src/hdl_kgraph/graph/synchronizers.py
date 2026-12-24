@@ -120,9 +120,12 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from hdl_kgraph.graph.elements import ElementReads
+
+if TYPE_CHECKING:
+    from hdl_kgraph.graph.bit_reach import BitReach
 
 #: Confidence cap for attribute- or name-only evidence.
 SYNC_HINT_CAP = 0.6
@@ -347,6 +350,13 @@ class ProcFacts:
     #: ``(register, source)``: *source*, the register or a net it feeds, only
     #: brings the register's own value back (``attrs["holds"]``, #621).
     holds: frozenset[tuple[str, str]] = frozenset()
+    #: The parts of nets the process reads (``r``) and writes (``w``), the edge
+    #: terms (``e``) and assignments (``a``) it has (``attrs["parts"]``, #632), and
+    #: the generate loops around it (``attrs["loops"]``, #661).
+    parts: Mapping[str, Any] = field(default_factory=dict, hash=False)
+    loops: Mapping[str, Any] = field(default_factory=dict, hash=False)
+    #: It stands for a constant value in a declaration (``logic [1:0] v = 0;``).
+    initial: bool = False
 
 
 @dataclass(frozen=True)
@@ -388,6 +398,10 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         },
         shifts=frozenset(str(n) for n in attrs.get("shifts") or ()),
         holds=frozenset((str(reg), str(src)) for reg, src in attrs.get("holds") or ()),
+        parts=attrs.get("parts") or {},
+        loops=attrs.get("loops") or {},
+        initial=bool(attrs.get("decl_init"))
+        and not any(data or index for _lhs, _op, data, index in attrs.get("assigns") or ()),
     )
 
 
@@ -1699,6 +1713,7 @@ def refine_crossings(
     crossings: Iterable[tuple[str, str, str, str, str, float]],
     facts: Facts,
     base_id: Callable[[str], str],
+    bits: BitReach | None = None,
 ) -> list[tuple[str, str, str, str, str, float]]:
     """The crossings the assignment facts do not refute, in order (#224).
 
@@ -1725,11 +1740,20 @@ def refine_crossings(
     A cone that reaches an ambiguous process, a process without transfer facts
     (VHDL, a stale IR) or one that drives a net it records no assignment onto
     proves nothing, and the crossing is kept as the bridge reported it.
+
+    *bits* does the same for the bits of the net that the reader names (#632),
+    first: no register of the launch domain writes one of them, or another one does.
     """
     classifier = _Classifier(index, facts, base_id)
     cones: dict[str, dict[str, dict[str, int]] | None] = {}
     out: list[tuple[str, str, str, str, str, float]] = []
     for sig, driver, root, proc, reader_root, conf in crossings:
+        held = None if bits is None else bits.reached(proc, sig)
+        if held is not None:
+            if root not in held:
+                continue
+            if driver not in held[root]:
+                driver = min(held[root], key=lambda reg: (held[root][reg], reg))
         if sig not in cones:
             cones[sig] = classifier.launchers(sig)
         found = cones[sig]

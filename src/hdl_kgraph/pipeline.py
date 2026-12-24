@@ -126,6 +126,7 @@ from hdl_kgraph.parser.filelist import (
     flattened_warnings,
     parse_filelist,
 )
+from hdl_kgraph.parser.package_tasks import PackageTask
 from hdl_kgraph.parser.perl import PerlParser
 from hdl_kgraph.parser.preprocessor import (
     Conditional,
@@ -727,8 +728,10 @@ def summary_inputs(options: BuildOptions) -> str:
 def unmatched_warnings(store: SqliteStore) -> list[str]:
     """The build warnings for the ``[cdc] static`` / ``same_clock`` names and
     SDC case-analysis / generated-clock objects that match no net (#254), and for
-    the `` `ifdef `` branches whose clocks were not all analysed (#639), read from
-    the stored clock summary (``clocks.unmatched_lines``)."""
+    the `` `ifdef `` branches whose clocks were not all analysed (#639), and for the
+    clock pins on an unknown bit of a net (#661), read from the stored clock summary
+    (``clocks.unmatched_lines``)."""
+    from hdl_kgraph.graph.bits import undecided_lines
     from hdl_kgraph.graph.branch_compiles import left_out_lines
     from hdl_kgraph.graph.clocks import unmatched_lines
 
@@ -741,7 +744,7 @@ def unmatched_warnings(store: SqliteStore) -> list[str]:
         return []
     if not isinstance(payload, dict):
         return []
-    return unmatched_lines(payload) + left_out_lines(payload)
+    return unmatched_lines(payload) + left_out_lines(payload) + undecided_lines(payload)
 
 
 def header_copy_warnings(store: SqliteStore) -> list[str]:
@@ -1060,28 +1063,28 @@ class _HeaderUnitsChanged(Exception):
         self.files = files
 
 
-#: ``pkg.task`` -> the distinct ``inline_source`` texts declaring it.
-_TaskIndex = dict[str, frozenset[str]]
+#: ``pkg.name`` -> the distinct declarations of that package task or function.
+_TaskIndex = dict[str, frozenset[PackageTask]]
 
 
-def _task_index(entries: Iterable[tuple[str, str]]) -> _TaskIndex:
-    found: dict[str, set[str]] = {}
-    for key, text in entries:
-        found.setdefault(key, set()).add(text)
-    return {key: frozenset(texts) for key, texts in found.items()}
+def _task_index(entries: Iterable[tuple[str, PackageTask]]) -> _TaskIndex:
+    found: dict[str, set[PackageTask]] = {}
+    for key, task in entries:
+        found.setdefault(key, set()).add(task)
+    return {key: frozenset(tasks) for key, tasks in found.items()}
 
 
-def _ir_tasks(ir: FileIR) -> list[tuple[str, str, str]]:
-    """``(id, pkg.task, inline_source)`` of the package tasks *ir* keeps a body for."""
+def _ir_tasks(ir: FileIR) -> list[tuple[str, str, PackageTask]]:
+    """``(id, pkg.name, declaration)`` of the package tasks and functions of *ir*."""
     return [
-        (n.id, n.qualified_name, n.attrs["inline_source"])
+        (n.id, n.qualified_name, PackageTask.of(n.attrs))
         for n in ir.nodes
-        if n.kind is NodeKind.TASK and isinstance(n.attrs.get("inline_source"), str)
+        if n.kind in (NodeKind.TASK, NodeKind.FUNCTION) and "arguments" in n.attrs
     ]
 
 
 def _ir_task_calls(ir: FileIR) -> set[str]:
-    """The other files' package tasks *ir*'s clocked processes looked up."""
+    """The other files' package tasks and functions *ir*'s processes looked up."""
     return {
         str(key)
         for n in ir.nodes
@@ -1106,22 +1109,22 @@ def _resolve_package_tasks(
     store: SqliteStore | None,
     dirty_files: set[str] | None,
 ) -> None:
-    """Re-parse the units whose clocked processes call a package task of
-    another file, with those tasks' bodies (#284).
+    """Re-parse the units whose processes call a package task or function of
+    another file, with its arguments (#576) and body (#284).
 
     Pass 1 parses each unit alone, so such a call is first left unresolved,
-    and the process records the ``pkg.task`` names it looked up
-    (``task_calls``). Once every unit is parsed, the index of package task
-    bodies (``inline_source``) is known: a caller whose names it holds is
-    parsed again with them. A name two declarations with different text
-    claim is not resolved.
+    and the process records the ``pkg.name`` names it looked up
+    (``task_calls``). Once every unit is parsed, the index of the packages'
+    declarations is known: a caller is parsed again with those of its names, if
+    one of them does more than to read its arguments. The parser asks which of
+    the `` `ifdef `` branches they are in (#575).
 
     On ``update`` (*store* given) the index also holds the clean units'
-    tasks, read from the database. If a task a clean unit looked up changed,
+    declarations, read from the database. If one a clean unit looked up changed,
     that unit's facts are stale: :class:`_CalleesChanged` names it so
     ``run_update`` re-parses it too, which keeps ``update`` equal to ``build``.
     """
-    entries = [(key, text) for ir in irs for _id, key, text in _ir_tasks(ir)]
+    entries = [(key, task) for ir in irs for _id, key, task in _ir_tasks(ir)]
     if store is not None:
         dirty = dirty_files or set()
         # The re-parsed units' nodes (a reused clean unit's IR is in *irs* too).
@@ -1129,10 +1132,10 @@ def _resolve_package_tasks(
         stored_tasks, stored_callers = store.load_package_task_facts()
         if any(is_header_copy(node_id) for node_id, _file, _keys in stored_callers):
             fresh_ids |= {i for ir in irs if ir.path in dirty for i in header_copy_ids(ir)}
-        old = _task_index((key, text) for _id, _file, key, text in stored_tasks)
+        old = _task_index((key, task) for _id, _file, key, task in stored_tasks)
         entries += [
-            (key, text)
-            for node_id, file, key, text in stored_tasks
+            (key, task)
+            for node_id, file, key, task in stored_tasks
             if file not in dirty and node_id not in fresh_ids
         ]
         index = _task_index(entries)
@@ -1151,12 +1154,8 @@ def _resolve_package_tasks(
     parser: SystemVerilogParser | None = None
     for position, relpath, pp in callers:
         ir = irs[position]
-        extern = {
-            key: next(iter(index[key]))
-            for key in sorted(_ir_task_calls(ir))
-            if len(index.get(key, ())) == 1
-        }
-        if not extern:
+        extern = {key: sorted(index[key]) for key in sorted(_ir_task_calls(ir)) if key in index}
+        if not any(task.moves for tasks in extern.values() for task in tasks):
             continue
         parser = parser or SystemVerilogParser()
         fresh = parser.parse(Path(relpath), pp.text, line_map=pp.line_map, extern_tasks=extern)

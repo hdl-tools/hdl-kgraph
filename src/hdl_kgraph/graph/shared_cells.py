@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hdl_kgraph.graph import clocks, synchronizers
+from hdl_kgraph.graph.bit_reach import BitReach
 
 
 @dataclass
@@ -46,6 +47,7 @@ class Analysis:
     half_ids: set[str]
     matched: set[tuple[str, str]]
     case_ambiguous: dict[tuple[str, str], list[str]]
+    bits: BitReach
 
 
 @dataclass

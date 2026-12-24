@@ -205,6 +205,65 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A call of a package's task or function in another file drives its `output` arguments
+  (#576).** It did only if a clocked process could inline the task. With a `return`, a call
+  or a `#1;` in the body, also in a skipped `` `ifdef `` branch, with an expression as
+  argument, from `always_comb`, or for a `function void`, the driven net had no launching
+  register, and its crossings were missing, with no warning. Every call by an imported name
+  or as `pkg::t(...)` now drives and reads what it would with the package in the same file.
+  A name that several packages imported with `*`, or two tasks at file scope, declare is
+  each of them, at 0.6. Code of a skipped `` `ifdef `` branch no longer keeps a task from
+  being inlined, so a synchronizer in a task with a `return` or `$display` under
+  `` `ifdef DBG `` is `n_flop/2`. See [analyses](docs/usage/analyses.md). More crossings
+  can be listed. The first `update` by this version rebuilds the database (#526). No schema
+  or IR version change.
+
+- **A task or function that both branches of an `` `ifdef `` declare hides no crossing
+  (#575).** Without defines, a call meant the first declaration in the text, also when it
+  was that of the skipped branch, and at file scope or in another file's package none at
+  all, so what the call drives and reads was missing, with no warning. A call now means the
+  declaration that a compile without defines has, and those of the other branches as well,
+  whose reads and writes are at 0.6 like other code of a skipped branch. The order of the
+  branches in the text makes no difference. The same holds for a package that is imported
+  or declared in a branch, and for a name that the module declares in one branch and a
+  package in the other. A crossing that only the skipped declaration has was listed at 1.0
+  if that one stood first, and is at 0.6 now. A net that a task passes on to an `inout`
+  argument of another task counts as read by the caller. See [build
+  inputs](docs/usage/build-inputs.md). More crossings can be listed. The first `update` by
+  this version rebuilds the database (#526). No schema or IR version change.
+
+- **A crossing counts the bits that its reader takes (#632); false crossings are gone.**
+  With `v[0]` written on `ca` and `v[1]` on `cb`, each reader of one bit was listed as a
+  crossing from the other clock, in the CDC and in the RDC view. The bits are now followed
+  through constant and `parameter` indexes, ranges, struct members, ports, instance arrays
+  and generate loops around an instance. A row goes only if no register of its launching
+  clock writes a bit that is read: a run-time index, a union, or a bit whose writer the graph
+  does not know keeps it. The row that stays names a register that writes the bit. Not
+  covered yet: VHDL, bit by bit through `assign v = {b, a};`, and a process in a generate
+  loop (#664). See [analyses](docs/usage/analyses.md#vector-bits). The first `update` by this
+  version rebuilds the database (#526). No schema or IR version change.
+
+- **The remainder of a negative constant has the sign of the first operand** (`-3 % 2` is -1),
+  as in SystemVerilog, where a parameter or a loop bound is evaluated.
+
+- **The bits of a clock vector are clocks of their own (#661); hidden crossings are
+  listed.** `ck[0]` and `ck[1]` on clock pins were one domain, so a crossing between them
+  was missing, with no warning. Each bit is now followed to its source, through ports, part
+  selects, concatenations, instance arrays and generate loops, in SystemVerilog and VHDL.
+  Bits of one source stay one clock, as does a gated clock per bit (`gck[i] = clk & en[i]`).
+  An SDC object or `[cdc] same_clock` member on one bit means that bit. Where the bit is not
+  known (`posedge ck[sel]`), the net stays one clock, and a build warning and
+  `undecided_clock_bits` say so. `` `ifdef `` branches that connect different bits of one net
+  to a clock port are analysed one by one, too (#639). See
+  [analyses](docs/usage/analyses.md#clock-vector-bits). The first `update` by this version
+  rebuilds the database (#526). No schema or IR version change.
+
+- **An SDC object on one iteration of a generate loop, or one element of an instance array,
+  no longer ends the build with a `KeyError`.** It happened where the module that holds the
+  loop or array is analysed per instance, too, as it is used on two clock pairs, and the
+  crossing lies inside it: `set_false_path -from [get_cells {a/g[0].u/q_reg}]`, also with
+  `-to`, `-through` and `set_case_analysis`.
+
 - **A macro name in a string literal is no use of the macro (#485); code behind the
   string is no longer lost.** `` $display("see `URL"); q <= a_q; `` was expanded inside
   the string. With `` `define URL "http://..." `` the quote ended the string and the

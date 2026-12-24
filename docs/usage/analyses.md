@@ -1818,9 +1818,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   are one clock when a port connection's actual is a bare identifier, or when
   a continuous assign copies one into the other (`assign clk_o = clk_i;`, bare
   identifiers on both sides) and either net is a clock. A gated or muxed clock
-  (`clk & en`, `sel ? a : b`), a bit select (`clks[0]`) or a data copy is not
+  (`clk & en`, `sel ? a : b`) or a data copy is not
   followed as an alias (a gated clock joins its source's *domain* instead, next
-  item). A copy inside an `if`/`case` generate branch is not followed either
+  item); a bit select (`clks[0]`) is where bits of a vector clock flops
+  ([below](#clock-vector-bits)). A copy inside an `if`/`case` generate branch is not followed either
   — generate conditions are not elaborated, and a stub PLL's passthrough branch
   (`assign core_clk = pll_clk;`) must not merge the PLL output with its
   reference — nor one in an `` `ifdef `` alternative kept with no defines. The
@@ -1834,6 +1835,51 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   connections inside generate branches are followed as always. So a clock
   that only conditional code connects stays a separate domain and its
   crossings are reported.
+- <a id="clock-vector-bits"></a>**The bits of a clock vector are clocks of their own (#661).**
+  With `always_ff @(posedge ck[0])` and `always_ff @(posedge ck[1])`, `ck[0]` and `ck[1]`
+  are two domains, named like that, and a crossing between them is listed. Each bit that is
+  on a clock pin is followed to its source, through ports, part selects and concatenations
+  (`.k({cb, ca})`, `.k(ck[2:1])`), instance arrays, struct members, `assign ck[1] = cb;`,
+  `assign ck = {cb, ca};` and the generate loops with known bounds. **Bits with the same
+  source are one clock**: `assign ck = {2{clk}};`, and a gated clock per bit (`assign gck[i] =
+  clk & en[i];`), lists nothing between `gck[0]` and `gck[1]`. Bits of a black box's output
+  or of a register (a divider) have no source in common, so they are apart. An instance in a
+  loop is then analysed per element where the elements are on different clocks, and a
+  process in a loop per clock.
+  - In VHDL, `ck(0)`, `ck <= cb & ca;`, `ck <= (others => clk);` and `gck(i) <= clk and en(i);`
+    are read the same way. A concurrent assignment of whole scalar signals (`clk2 <= clk;`) is
+    not: as before, both are domains.
+  - An SDC object or a `[cdc] same_clock` member that names one bit (`[get_ports {ck[0]}]`,
+    `"u_pll.ck[1]"`) means that bit; one that names the whole net means all of them. A
+    `[cdc] static` pattern and `set_case_analysis` tie the whole net.
+  - Where the bit is not known, the net stays one clock, and a build warning and
+    `undecided_clock_bits` in the payload (`count`, `pins`, the first 5) say where: a run-time
+    index (`posedge ck[sel]`), a loop with unknown bounds or more than 64 iterations, and a gate all of whose terms may
+    be the clock (`gck[i] = clk & en[i]` where no process drives `en` and `clk` clocks
+    nothing itself).
+- <a id="vector-bits"></a>**A row counts the bits that its reader takes (#632).** With `v[0]`
+  written on `ca` and `v[1]` on `cb`, a flop on `cb` that reads `v[1]` is no crossing, and
+  one that reads `v[0]` is one from `ca`. From the parts of the net that the reader names,
+  the bits are followed back through `assign`, `always_comb`, gates and ports (part selects,
+  instance arrays, generate loops around an instance) to the registers that write them. **A
+  row is dropped only if no register of its launching clock writes one of these bits**; a
+  row that stays names a register that does. The CDC and the RDC view do the same, so a
+  vector with a reset synchronizer per bit lists only the bits used on another clock.
+  - A bit is known by a constant index or range, also with a parameter that has one value
+    in all instances (the default, or the same override), by the variable of a generate loop
+    with known bounds around an instance, and by a member of a `struct` declared in place or
+    by a `typedef`. All else reads or writes the whole net: a run-time index, the variable of
+    a procedural loop, a member of a `union`, a sum that may wrap (`v[1'b1 + 1'b1]`), a net
+    with several declarations, and a port with other dimensions than the net on it.
+  - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
+    that the graph does not record: a black box, a hierarchical name. A constant
+    (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
+    declaration (`logic [1:0] v = 0;`) or in an `initial` block is no writer.
+  - Not told apart yet (#664): VHDL, `assign v = {b, a};`, `assign v = x;` and `assign v[1:0] =
+    x[1:0];` (each target bit takes all of the source), a concatenation on a port, an `assign`
+    or a process on one clock in a generate loop (`assign v[g] = x[g];`), the members of a
+    `struct` behind a port, and two `` `ifdef `` branches that connect two bits of one net to
+    a port. Their false rows stay.
 - <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the
   instance (#520).** `sync u (.d(~a_q), ...);` lists what `assign t = ~a_q;`
   and `.d(t)` list, with the same verdict: logic (`&`, `?:`, a cast, a
@@ -1864,9 +1910,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   through a plain `assign`. So a generate loop of synchronizers writing
   `x[s]` drives `x`, `x` is in the destination domain, and logic of `x` read
   in yet another domain is a crossing launched by the synchronizers' output
-  flop. The net is the unit: `x` takes the domains of every bit's driver, so
+  flop. The net is the unit of a row: `x` takes the domains of every bit's driver, so
   a bus is synchronized only if all its drivers are, and a crossing on one
-  bit is reported on the whole bus. A link is never an alias: `.a(bus[0])`
+  bit is reported on the whole bus, unless [the bits that the reader
+  takes](#vector-bits) are known to have no driver of that domain. A link is never an alias: `.a(bus[0])`
   and `.b(bus[1])` on one instance do not make `a` and `b` one net, so a
   harness gathering every output of a design into one bus does not merge
   them inside it. No such link: a select by a run-time index (`x[sel_q]`) or
@@ -1918,16 +1965,27 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   A call to a task or function the module declares drives its `output` /
   `inout` / `ref` actuals and reads its `input` / `inout` ones, by position
   or by name; each output depends on every input. An argument of a skipped
-  `` `ifdef `` branch takes no place in a compile without defines (#510, see
-  [build inputs](build-inputs.md)). What the callee's body
+  `` `ifdef `` branch takes no place in a compile without defines (#510), and a
+  subroutine that several branches declare is each of them (#575, see
+  [build inputs](build-inputs.md#ifdef-subroutines)). What the callee's body
   reads (or writes) of the module's own ports, nets and variables — through
   its own calls too — is read (or written) by the calling process; a read
   inside a condition (`if (f())`) is a condition read. So `find-signal-drivers`,
   `--readers`, the CDC and RDC views and the reset tree see them. Not
-  followed: a subroutine declared in another file (a package task in a
-  separate file: its arguments stay reads, as before, unless a clocked
-  process inlines it, #284), a `pkg::f()` or `obj.f()` call (likewise), and
-  pull gates (`pullup`/`pulldown` drive a constant).
+  followed: a subroutine declared in another file outside a package, an
+  `obj.f()` call (the arguments of both stay reads), what a package's
+  subroutine moves through the package's own variables, and pull gates
+  (`pullup`/`pulldown` drive a constant).
+- **Tasks and functions of a package in another file (#576).** Their calls,
+  as `pkg::t()` or by an imported name, drive and read their arguments as
+  those of a subroutine in the same file do, in clocked and in combinational
+  processes and also in an expression. Pass 1 keeps the arguments of every
+  package task and function (`attrs["arguments"]` of the `TASK` or `FUNCTION`
+  node), and the build parses a file again if a call in it has an `output`,
+  `inout` or `ref` argument there. A name that several packages imported with
+  `*` declare may be each of them, so what each does is at 0.6. The call of a
+  name that no file of the build declares drives nothing: add the package's
+  file to the build.
 - **A clock or reset that depends on an `` `ifdef `` (#639).** Without defines, an
   instance whose branches connect different clocks, resets or signals (#640) is
   analysed once per choice. A crossing that the compile without defines does not have carries
@@ -1992,18 +2050,19 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   another one. Pass 1 parses each file alone, so for the second case it
   keeps the text of every package task whose body could be inlined
   anywhere (no timing control or call, only its formals touched, at most
-  4 KiB) on the `TASK` node (`attrs["inline_source"]`), and a clocked
-  process that looks up another file's package task records the
-  `pkg.task` names it looked up (`attrs["task_calls"]`). Once every file
+  4 KiB) on the `TASK` node (`attrs["inline_source"]`), and a
+  process that looks up another file's package task or function records the
+  `pkg.name` names it looked up (`attrs["task_calls"]`). Once every file
   is parsed, the build parses such a caller again with those tasks, so
   `sync_pkg::sync2(a_q, s1, s2);` with `sync2` in `sync_pkg.sv` is
-  `n_flop/2` like the same task written in the module. A name two
-  wildcard-imported packages declare is ambiguous and not followed; a
-  package task called this way that does not inline keeps the
-  unknown-call facts it had (its arguments are condition reads, not
-  driven). `update` re-parses the callers of a package task whose text
-  changed (`update` lists them as `calls package task <pkg.task>`), so it
-  gives what `build` gives.
+  `n_flop/2` like the same task written in the module. A call that
+  does not inline still drives its arguments (#576), as logic. Code of a skipped
+  `` `ifdef `` branch does not keep a task from being inlined, in the same file
+  neither (#576): with a `return` or a `$display` under `` `ifdef DBG ``, `sync2`
+  is `n_flop/2` without `DBG`. If that code writes an argument, the write counts
+  as logic. `update` re-parses the callers of a package task whose text or
+  arguments changed (`update` lists them as `calls package task <pkg.task>`), so
+  it gives what `build` gives.
 - **A clock gated from one source clock is in that clock's domain (#216).**
   Logic between a gated clock and its own source runs on the same clock edge,
   so it is not a crossing. The evidence is structural, never a name: a clock
@@ -2031,7 +2090,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     structure to read, and a cell name is not evidence; give the analysis a
     behavioural model, as `tools/dft/*_cell_models.v` do on the validation
     SoC). A procedural gate (`always_comb gclk = clk & en;`) and VHDL are not
-    recognised yet.
+    recognised yet (a VHDL one of [bits of a vector](#clock-vector-bits) is).
   - **Reported in the domain, not as crossings.** The gated net is listed in
     its source domain's `gated` as `{clock, from, via}` — `from` is the net it
     is gated from (the domain's clock, or another gated clock), `via` the
