@@ -205,6 +205,17 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **Two signals that `` `ifdef `` branches connect to one port are no longer one net
+  (#640); false crossings are gone.** With `` `ifdef X .d(b_q), `else .d(a_q), `endif ``,
+  a flop that reads `a_q` elsewhere was listed as a reader of `b_q`'s clock at 1.0, and a
+  row could name the register of the skipped branch. The branches of all ports are now
+  analysed as those of clocks (#639): the compile without defines has its own signal
+  only, and a crossing that needs `X` is listed at 0.6 at most with `only_with`. This
+  hides no crossing: past the limit of analyses every branch is still analysed, alone
+  or with those of other ports. A false path on one of the signals hid the crossing of the other,
+  too; it no longer does. See [build inputs](docs/usage/build-inputs.md). The first
+  `update` by this version rebuilds the database (#526). No schema or IR version change.
+
 - **A module whose clock or asynchronous reset depends on an `` `ifdef `` branch is
   analysed on each of them (#639); hidden crossings are listed.** With
   `` `ifdef X .c(ca), `else .c(cb), `endif ``, only the crossings on `cb` were listed,

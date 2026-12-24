@@ -1,9 +1,9 @@
 """An SDC path starts at the top level (#647) in each `ifdef choice of a clock
-(#639), and in a module that is analysed per instance as it is on a reset and on
-data (#651).
+(#639) or a signal (#640), and in a module that is analysed per instance as it is
+on a reset and on data (#651).
 
-Each needs all three: the crossings that only the compile with X has, the one that
-the reset would hide, and the ``p`` that the path names.
+Each test of `swap.sv` needs three of them: the crossings that only the compile
+with X has, the one that the reset would hide, and the ``p`` that the path names.
 NetworkX == stored == SQL.
 """
 
@@ -19,6 +19,7 @@ from click.testing import CliRunner
 from hdl_kgraph.cli.main import main
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import summary
+from hdl_kgraph.graph.branch_compiles import MAX_COMPILES
 from hdl_kgraph.graph.clocks import CdcIndex, join_compiles
 from hdl_kgraph.pipeline import default_db_path, run_build
 from hdl_kgraph.storage.sqlite_store import SqliteStore
@@ -181,3 +182,116 @@ def test_the_warning_of_another_choice() -> None:
         ("set_false_path", "q/r"),
         ("sdc_other_top", "p/r"),
     ]
+
+
+_SRC = """module src(input logic ca, d, output logic o);
+  logic r;
+  always_ff @(posedge ca) r <= d;
+  assign o = r;
+endmodule
+module mid(input logic ca, d, output logic o);
+  src p (.ca(ca), .d(d), .o(o));
+endmodule
+module buffer(input logic i, output logic o);
+  assign o = i;
+endmodule
+module cap(input logic c, d, output logic q);
+  always_ff @(posedge c) q <= d;
+endmodule
+"""
+_BENCH = f"""module chip_tb {_PORTS}
+  chip u {_BIND}
+endmodule
+module unit_tb {_PORTS}
+  logic a, q;
+  src p (.ca(ca), .d(d), .o(a));
+  cap c (.c(cb), .d(a), .q(q));
+endmodule
+"""
+
+
+def _signals(count: int, series: bool = False) -> str:
+    """*count* readers of `p` with their define and of `y/p` without; if *series*, of
+    what a buffer has of the two, with a define for each."""
+
+    def pick(port: str, define: str, one: str, other: str) -> str:
+        return f"\n`ifdef {define}\n .{port}({one}),\n`else\n .{port}({other}),\n`endif\n"
+
+    body = "  logic po, yo, no, e; logic [15:0] q;\n  always_ff @(posedge cb) e <= d;\n"
+    body += "  src p (.ca(ca), .d(d), .o(po));\n  mid y (.ca(ca), .d(d), .o(yo));\n"
+    body += "".join(
+        f"  cap c{n} (.c(cb),{pick('d', f'M{n}', 'po', 'yo')} .q(q[{n}]));\n" for n in range(count)
+    )
+    if series:
+        body += f"  buffer b ({pick('i', 'S', 'po', 'yo')} .o(no));\n"
+        body += f"  cap last (.c(cb),{pick('d', 'T', 'no', 'e')} .q(q[15]));\n"
+    return f"{_SRC}module chip {_PORTS}\n{body}endmodule\n"
+
+
+@pytest.fixture(params=[(1, False), (1, True), (MAX_COMPILES + 1, False), (MAX_COMPILES + 1, True)])
+def signals(request: pytest.FixtureRequest) -> tuple[int, str]:
+    """The readers of `p` or `y/p`, and the design; past the limit the last ones
+    are analysed together."""
+    count, series = request.param
+    return count, _signals(count, series)
+
+
+def _signals_built(root: Path, text: str, *lines: str) -> tuple[dict[str, Any], list[str]]:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "clocks.sdc").write_text(
+        "create_clock -name ca -period 10 [get_ports ca]\n"
+        "create_clock -name cb -period 7 [get_ports cb]\n"
+    )
+    (root / "paths.sdc").write_text("".join(f"{line}\n" for line in lines))
+    (root / "chip.sv").write_text(text)
+    report = run_build(root)
+    db = default_db_path(root)
+    payload = summary.clock_summary(SqliteStore(db).load()[0])
+    with SqliteStore(db)._connect() as conn:  # closes it
+        assert clock_summary_sql(conn) == payload
+    return payload, [w for w in report.warnings if "SDC" in w]
+
+
+_TOP_P, _LOW_P = "set_false_path -through [get_nets p/r]", "set_false_path -from [get_cells y/p]"
+
+
+def test_a_path_to_one_signal_of_a_port_keeps_the_other(
+    tmp_path: Path, signals: tuple[int, str]
+) -> None:
+    """`p/r` is not the `r` of `y/p`, which the port has without the define."""
+    count, text = signals
+    payload, warnings = _signals_built(tmp_path / "top", text, _TOP_P)
+    assert warnings == []
+    assert not any(where != "chip.p" for _s, where, _x in _rows(payload, "cdc_suppressed"))
+    assert "mid.p" in {where for _s, where, only in _rows(payload, "cdc_suspects") if not only}
+
+    payload, warnings = _signals_built(tmp_path / "low", text, _LOW_P)
+    assert warnings == []
+    listed = {where: only for _s, where, only in _rows(payload, "cdc_suspects")}
+    if count == 1 and "last" not in text:
+        assert listed == {"chip.p": "M0"}
+    else:
+        assert {f"chip.c{n}" for n in range(count)} <= set(listed)
+        assert all(listed[f"chip.c{n}"] for n in range(count))  # each with its define only
+    if "last" in text:
+        assert listed["chip.last"]  # through both ports, with S and T
+
+
+def test_the_paths_of_both_signals_waive_all(tmp_path: Path) -> None:
+    for count in (1, MAX_COMPILES + 1):
+        text = _signals(count)
+        payload, warnings = _signals_built(tmp_path / str(count), text, _TOP_P, _LOW_P)
+        assert (payload["cdc_suspects"], warnings) == ([], [])
+
+
+def test_another_testbench_and_the_signals_of_a_port(
+    tmp_path: Path, signals: tuple[int, str]
+) -> None:
+    """The path is one of `unit_tb`: one warning, and nothing of `chip` is waived."""
+    payload, warnings = _signals_built(tmp_path, signals[1] + _BENCH, _TOP_P)
+    assert [e["source"] for e in payload["unmatched_names"]] == ["sdc_other_top"]
+    assert ["names only what the top level of unit_tb has" in w for w in warnings] == [True]
+    assert {where for _s, where, _x in _rows(payload, "cdc_suppressed")} == {"unit_tb.p"}
+    listed = _rows(payload, "cdc_suspects")
+    assert "mid.p" in {where for _s, where, only in listed if not only}
+    assert any(where == "chip.p" and only for _s, where, only in listed)

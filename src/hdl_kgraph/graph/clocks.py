@@ -156,6 +156,7 @@ from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
 from hdl_kgraph.graph.branch_compiles import (
     Compile,
     Compiles,
+    Flows,
     NetFlow,
     branch_compiles,
     moving_nets,
@@ -1567,6 +1568,9 @@ class AliasView:
     #: of another (:func:`reset_data_formals`, #651): their module could not be
     #: analysed per instance. No net of theirs counts as a reset net.
     reset_data: frozenset[str] = frozenset()
+    #: The formal ports that have several `` `ifdef `` branches at once in this
+    #: analysis (:attr:`Compile.joined`, #640), per instance copy.
+    choices: frozenset[str] = frozenset()
 
     def find(self, node_id: str) -> str:
         return self.uf.find(node_id)
@@ -1576,6 +1580,12 @@ class AliasView:
         instance context, in an order that does not depend on the net."""
         ctx = self.contexts
         return [(formal, actual)] if ctx is None else ctx.pairs([(inst, formal, actual, 1.0)])
+
+    def join(self, connections: Iterable[tuple[str, str, str]]) -> None:
+        """Set :attr:`choices` from the *connections* analysed at once."""
+        self.choices = frozenset(
+            formal for each in connections for formal, _actual in self.placed(*each)
+        )
 
     def gated_of(self, node_id: str) -> GatedClock | None:
         """The gated clock *node_id* is a net of (#216), or ``None``."""
@@ -2550,7 +2560,7 @@ def clock_view(
     facts whose guard fails (#283, :func:`graph_sdc_paths`), *taken* the compile
     to analyse (#639), the one without defines if None."""
     taken = taken or graph_compiles(g).default
-    return alias_view(
+    view = alias_view(
         taken.bindings(alias_bindings(g)),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
         lambda: GraphHierarchy(g),
@@ -2575,6 +2585,8 @@ def clock_view(
             if g.nodes[u]["kind"] is NodeKind.PROCESS and not d["attrs"].get("part")
         ],
     )
+    view.join(taken.joined)
+    return view
 
 
 def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
@@ -2608,7 +2620,25 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
             process_edges(EdgeKind.READS),
             process_edges(EdgeKind.DRIVES),
         ),
+        lambda: process_flows(
+            alias_bindings(g),
+            select_bindings(g),
+            expression_bindings(g),
+            graph_port_directions(g),
+            process_edges(EdgeKind.CLOCKED_BY),
+            process_edges(EdgeKind.READS),
+            process_edges(EdgeKind.DRIVES),
+        ),
     )
+
+
+def graph_port_directions(g: nx.MultiDiGraph) -> dict[str, str]:
+    """The declared direction of each port, by id."""
+    return {
+        node: str(data["attrs"].get("direction", ""))
+        for node, data in g.nodes(data=True)
+        if data["kind"] is NodeKind.PORT
+    }
 
 
 def on_clock(
@@ -2637,6 +2667,44 @@ def on_clock(
     return {formal for formal in formals if uf.find(formal) in found}
 
 
+def _binding_flows(
+    bindings: Iterable[Binding], directions: Mapping[str, str]
+) -> Iterator[tuple[tuple[str, str, str], str, str]]:
+    """``(connection, from, to)`` of the connections of a net, both ways where the port
+    is neither an input nor an output."""
+    for inst, formal, actual, _conf in bindings:
+        direction = directions.get(formal, "")
+        if direction not in ("output", "out", "buffer"):
+            yield (inst, formal, actual), actual, formal
+        if direction not in ("input", "in"):
+            yield (inst, formal, actual), formal, actual
+
+
+def _link_flows(
+    selects: Iterable[SelectBinding], expressions: Iterable[PortExpression]
+) -> Iterator[tuple[tuple[str, str, str], str, str]]:
+    """:func:`_binding_flows` for the connections of an element or an expression."""
+    ends = [(i, f, a, outward) for i, f, a, _conf, outward in selects]
+    ends += [(e.inst, e.formal, n, e.outward) for e in expressions for n, _c in (*e.nets, *e.index)]
+    for inst, formal, actual, outward in ends:
+        src, dst = (formal, actual) if outward else (actual, formal)
+        yield (inst, formal, actual), src, dst
+
+
+def process_flows(
+    bindings: Iterable[Binding],
+    selects: Iterable[SelectBinding],
+    expressions: Iterable[PortExpression],
+    directions: Mapping[str, str],
+    clocked: Iterable[tuple[str, str]],
+    reads: Iterable[tuple[str, str]],
+    drives: Iterable[tuple[str, str]],
+) -> Flows:
+    """How the design is connected (#640). Shared by both builders."""
+    links = [*_binding_flows(bindings, directions), *_link_flows(selects, expressions)]
+    return Flows(links, list(reads), list(drives), list(clocked))
+
+
 def net_flow(
     compiles: Compiles,
     bindings: Iterable[Binding],
@@ -2650,20 +2718,11 @@ def net_flow(
     """How the nets are connected, to tell those of the analyses of *compiles* apart
     (#639); *directions* are those of the ports by id."""
     flows: list[tuple[tuple[str, str, str] | None, str, str]] = []
-    for inst, formal, actual, _conf in bindings:
-        direction = directions.get(formal, "")
-        if direction not in ("output", "out", "buffer"):
-            flows.append(((inst, formal, actual), actual, formal))
-        if direction not in ("input", "in"):
-            flows.append(((inst, formal, actual), formal, actual))
+    flows += _binding_flows(bindings, directions)
     flows += [(None, rhs, lhs) for _p, lhs, rhs, _c in copies]
     fed = {dst for _connection, _src, dst in flows}
     # What follows takes a clock on, but is no net with it.
-    ends = [(i, f, a, outward) for i, f, a, _conf, outward in selects]
-    ends += [(e.inst, e.formal, n, e.outward) for e in expressions for n, _c in (*e.nets, *e.index)]
-    for inst, formal, actual, outward in ends:
-        src, dst = (formal, actual) if outward else (actual, formal)
-        flows.append(((inst, formal, actual), src, dst))
+    flows += _link_flows(selects, expressions)
     flows += [(None, term, lhs) for _p, lhs, terms, _c in gates for term in terms]
     return NetFlow(moving_nets(compiles, flows), fed, elaboration_tops(hierarchy))
 
@@ -4830,10 +4889,11 @@ class SdcObjects(_SdcChains):
     def merged(self, roots: frozenset[str]) -> bool:
         """Whether a net of *roots* stands for several instances' nets, only
         some of them named, as their module could not be analysed per instance
-        (:attr:`AliasView.merged`, #516): a ``set_false_path`` object on it is
-        undecided."""
-        find = self._view.find
-        return bool(roots) and any(find(formal) in roots for formal in self._view.merged)
+        (:attr:`AliasView.merged`, #516), or for the signals of several
+        `` `ifdef `` branches (:attr:`AliasView.choices`, #640): a
+        ``set_false_path`` object on it is undecided."""
+        find, formals = self._view.find, self._view.merged | self._view.choices
+        return bool(roots) and any(find(formal) in roots for formal in formals)
 
     def element_exact(self, target: str, via: tuple[str, ...]) -> bool:
         """Whether a register name bound through the instance chain *via*
@@ -4852,6 +4912,13 @@ class SdcObjects(_SdcChains):
         )
 
     def tied(self, target: str, query: str, pattern: str, via: tuple[str, ...] = ()) -> list[str]:
+        """:meth:`_tied`, without the nets that stand for the signals of several
+        `` `ifdef `` branches (:attr:`AliasView.choices`, #640)."""
+        found, find = self._tied(target, query, pattern, via), self._view.find
+        joined = {find(formal) for formal in self._view.choices}
+        return [net for net in found if find(net) not in joined]
+
+    def _tied(self, target: str, query: str, pattern: str, via: tuple[str, ...]) -> list[str]:
         """The ids a ``set_case_analysis`` object ties (#296): the copies of
         the expanded net *target* its instance path names, each its own
         tie. A net not expanded, an object with no path, or one whose path
@@ -10388,14 +10455,32 @@ _CROSSING_NOTES = (
 )
 
 
-def join_compiles(index: CdcIndex, others: Iterable[CdcIndex]) -> None:
+def row_launchers(index: CdcIndex) -> Callable[[dict[str, Any]], set[str]]:
+    """The processes, by id without instance path, that may launch a crossing of
+    *index*, a suspect as a dict: those of its launch clock (#640)."""
+
+    def launchers(row: dict[str, Any]) -> set[str]:
+        root, _reader_root, net = row["roots"]
+        return {base_id(reg) for reg in bridged_launchers(index, net).get(root, ())}
+
+    return launchers
+
+
+def join_compiles(
+    index: CdcIndex, others: Iterable[CdcIndex], compiles: Sequence[Compile] = ()
+) -> None:
     """Add to *index* what the *others*, the analyses of the compiles whose
     `` `ifdef `` branches connect other nets (#639), say beside their crossings: the
     notes about SDC objects that depend on crossings, the processes with no single
     clock (#212) and the crossings the clock-network cap hides (#227). A
-    ``set_false_path`` object that matches in one of them has no note. Shared by both
-    builders."""
+    ``set_false_path`` object that matches in one of them has no note, nor has one that
+    is undecided only where one of the *compiles*, those of the others, has the signals
+    of several branches at once (#640). Shared by both builders."""
     others = list(others)
+    for other, taken in zip(others, compiles, strict=False):
+        if taken.joined:
+            source = "sdc_undecided_false_path"
+            other.unmatched = [row for row in other.unmatched if row["source"] != source]
     skipped = {base_id(proc) for proc in index.ambiguous_roots}
     capped = {(base_id(key[0]), base_id(key[2])) for key in index.capped}
     for other in others:
