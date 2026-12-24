@@ -77,6 +77,7 @@ matched, take their place in this order too (#322):
 | `sdc_same_clock` | A `-source` or own object of a divide-by-1 / combinational generated clock that matches no net, or cannot say which of several copies it names (`declared_in`), so it merges nothing (#413); optional `flattened` / `flattened_count` and `indexed`, as for `sdc_clock` (#413), and `below` or `top_units` (#582) | `group` |
 | `sdc_clock` | An own object of a `create_clock` / `create_generated_clock` that matches no net; optional `flattened` / `flattened_count`, as for `set_false_path` (#392), and `indexed`, as for `set_false_path` (#427), and `declared_in` with `below` or `top_units`, as there (#582); optional `reason`, last (#532): `copies` (the object fits several copies and names none), `port` (only an internal net has the name of a `get_ports` object) or `bare` (a name without a query, which is not read), with `copies`, at most three full paths, plus `copy_count` past that | `clock`, `file`, `line` |
 | `sdc_clock_copies` | An own object of an SDC clock that fits several copies of a net which are analysed as one, so that the clock is defined on each (#532); `copies` / `copy_count` as for `sdc_clock` | `clock`, `file`, `line` |
+| `sdc_clock_source` | A `-source` object of a generated clock that matches no net, so the clock has no master from it (#533); not one that an `sdc_same_clock` or `sdc_generated_clock` entry covers. Optional keys as for `sdc_clock` | `clock`, `file`, `line` |
 | `sdc_port` | A `get_ports` object (of a clock, `set_false_path` or net-tying `set_case_analysis`) that matches only sub-module ports; still applied, or names nothing (`ambiguous: true`) | `clock` or `command`, `file`, `line`, `declared_in` |
 | `set_false_path` | A false-path object that waives nothing; `query: "clocks"` for a `get_clocks` object that names no clock, `query: "cells"` for an instance with no flop under it (#329), plus `role: "through"` for a `-through` instance no crossing passes through (#340); optional `flattened` (at most three readings, plus `flattened_count` past that) when a flattened `get_cells` name splits into several instance paths (#372), or a `get_nets` / `get_pins` / register object under such a name into several paths (the readings name the whole object, #392), then `flattened_instance: false` for those, as their readings are not instance paths (#396); optional `indexed`, last, when the object names an instance array or a generate loop by a plain step, which names no element (#427): the object with an every-element index in its own style (`u[*]/a_q`, `u[*][*]` for a 2-D array, `g[*].u/a_q` for a loop, Quartus `u:*:a_q`); optional `below`, last, when a `get_cells` name without a path or `-hierarchical` has instances below the top level only: at most three paths that name them, plus `below_count` past that, or `top_units` when `[build].top` names several units, one inside the other, that each hold one (#521); the same for a register, pin or net name without a path, after `declared_in`, the modules that have one (#582) | `file`, `line` |
 | `set_clock_groups` | A `-group` object that names no clock, so its command declares nothing for it (#531); `matches` (at most 3, plus `match_count` past that) when it is a pattern: a group is read by name only | `file`, `line` |
@@ -1397,7 +1398,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `g/u/sel_reg/Q`, an element `{u[1]/sel_reg/Q}` or `u_1__sel_reg/Q`, a
   `set_hierarchy_separator` path, a bare `sel_reg/Q`); a clock's own object
   (`create_clock` / `create_generated_clock [get_pins p1/div_reg/Q]`, `Q`
-  or `QN`) is read the same way. Only the output is read, because only it
+  or `QN`) is read the same way. The `-source` of a generated clock may also
+  name the clock pin of a register ([below](#sdc-source-clock-pin), #533).
+  Else only the output is read, because only it
   is a net here: a constant on an input pin (`D`, `CK`, a reset) is not
   carried through the flop, and a clock defined on its clock pin reaches
   that flop alone (not the net feeding it), so neither is tied or clocked.
@@ -2013,6 +2016,27 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   defined on both, as before, and a `sdc_clock_copies` entry says so.
   Which crossings are listed does not change. A clock on a port that clocks no
   register, and one without any object (a virtual clock), are not mentioned.
+- <a id="sdc-source-clock-pin"></a>**`-source` on the clock pin of a register (#533).**
+  Tools write the source of a divided clock as the clock pin of the register that
+  divides it. It is read as the net that clocks this register:
+
+  ```tcl
+  create_clock -name a -period 5 [get_ports ca]
+  create_generated_clock -name d -divide_by 2 -source [get_pins div_reg/CK] [get_pins div_reg/Q]
+  ```
+
+  Here `d` is generated from `a`, as with `-source [get_ports ca]`. The pin is
+  `C`, `CK`, `CP` or `CLK`, in any case, and the register has any form that a
+  false path reads: `p/div_reg/CK` in an instance, in that copy only, `{dv_reg[1]/C}`
+  for an element, a flattened or a VHDL name. When the processes that drive the
+  register have several clocks, or a glob fits registers of several, the object
+  names no master and the warning says so. A clock's own object is not read this
+  way: `create_clock [get_pins div_reg/CK]` stays refused.
+
+  A `-source` that matches no net is always said, `SDC generated clock 'd'
+  -source object 'nope' (c.sdc:2) matches no net`, and is an `sdc_clock_source`
+  entry. Before, it was said only for a divide-by-1 clock and where a waiver
+  asks for `-include_generated_clocks`.
 - <a id="sdc-query-flags"></a>**Object query flags (#309).** The options of a `get_ports` /
   `get_pins` / `get_nets` / `get_cells` / `get_clocks` query are not
   object names. `-quiet`, `-verbose`, `-hierarchical` (`-hier`),

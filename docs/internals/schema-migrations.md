@@ -1329,3 +1329,11 @@ CLOCK (present only then). `cdc_reading` gets the value `clock-objects`: an
 `update` of a database with an older one parses the SDC files with a virtual clock
 again, once, and otherwise computes the summaries again if some clock has an
 object that no net is bound to or that has an instance path. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
+
+#533 binds a `-source` object on the clock pin of a register to the net that the
+register drives (a CONSTRAINS edge with the role `master_source`, as for its
+output pin). `cdc_reading` gets the value `source-pins`: an `update` of a database
+with an older one parses the SDC files with such an object again, once, so that
+they are linked, and otherwise computes the summaries again if some `-source`
+object is bound to no net or has an instance path. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.

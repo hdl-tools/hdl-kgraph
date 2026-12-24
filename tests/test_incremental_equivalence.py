@@ -4440,8 +4440,8 @@ def _guarded_none(p: Path) -> None:
     ("before", "edit", "sources"),
     [
         (_guarded_none, _guarded_port_added, ["sdc_generated_clock"]),
-        (_guarded_port_added, _guarded_port_dropped, ["sdc_guard"]),
-        (_guarded_none, _edit_unrelated, ["sdc_guard"]),
+        (_guarded_port_added, _guarded_port_dropped, ["sdc_clock_source", "sdc_guard"]),
+        (_guarded_none, _edit_unrelated, ["sdc_clock_source", "sdc_guard"]),
     ],
     ids=["guard-holds", "guard-fails", "unrelated"],
 )
@@ -4454,7 +4454,8 @@ def test_incremental_matches_full_guarded_generated_group(
 ) -> None:
     """#325: update == build when an HDL edit flips the guard of the only
     group with a -include_generated_clocks object: the generated-clock
-    chains are read (and an unknown one said) only while it holds."""
+    chains are read (and an unknown one said) only while it holds. Else the
+    ``-source`` that names no net is said for itself (#533)."""
     src = fixtures_dir / "sdc_guarded_generated"
     shutil.copy(src / "top.sv", tmp_path / "top.sv")
     shutil.copy(src / "off.sdc", tmp_path / "c.sdc")
@@ -7280,6 +7281,53 @@ def test_incremental_matches_full_clock_objects(tmp_path: Path, fixtures_dir: Pa
         assert [u["source"] for u in payload.get("unmatched_names", [])] == [source] * bool(source)
         declared = any(e.get("declared_async") for e in payload["cdc_suspects"])
         assert declared is (source != "sdc_clock")
+
+
+# -- #533: a -source on the clock pin of a register ---------------------------
+
+
+@pytest.mark.parametrize("ratio", [1, 2])
+def test_incremental_matches_full_source_clock_pin(
+    tmp_path: Path, fixtures_dir: Path, ratio: int
+) -> None:
+    """#533: update == build as the register that a ``-source`` clock pin names
+    gets another clock, a second one and its first again, under a clean SDC file."""
+    leaf, top = (
+        (fixtures_dir / "sdc_source_clock_pin" / "copies.sv").read_text().split("\nmodule top")
+    )
+    (tmp_path / "leaf.sv").write_text(leaf.replace("input logic ck,", "input logic ck, alt,"))
+    (tmp_path / "top.sv").write_text(
+        f"module top{top}".replace(".ck(ca)", ".ck(ca), .alt(cb)").replace(
+            ".ck(cb)", ".ck(cb), .alt(ca)"
+        )
+    )
+    (tmp_path / "c.sdc").write_text(
+        "create_clock -name a -period 5 [get_ports ca]\n"
+        "create_clock -name b -period 7 [get_ports cb]\n"
+        f"create_generated_clock -name dv -divide_by {ratio} -source [get_pins p/div_reg/CK] "
+        "[get_pins p/div_reg/Q]\n"
+        "set_false_path -from [get_clocks -include_generated_clocks a] -to [get_clocks a]\n"
+    )
+
+    def found() -> bool:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        rows = [e for e in payload["cdc_suspects"] if e["signal_name"] == "r"]
+        if ratio == 1:
+            return payload.get("same_clock_suppressed_count") == 1
+        return any(e.get("declared_async") for e in rows)
+
+    run_build(tmp_path)
+    assert found()
+    flop = "always_ff @(posedge ck) div <= ~div;"
+    other = "always_ff @(posedge alt) div <= ~div;"
+    both = f"{flop}\n  {other}"
+    for old, new, named in ((flop, other, False), (other, both, False), (both, flop, True)):
+        _replace(tmp_path, "leaf.sv", old, new)
+        _update(tmp_path)
+        incremental = (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
+        assert found() is named
+        run_build(tmp_path)
+        assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
 
 
 # -- #518: a false path to a pin that a path only passes ---------------------

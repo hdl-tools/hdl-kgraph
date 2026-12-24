@@ -799,6 +799,16 @@ class _SqlHierarchy:
             )
         )
 
+    def clocks_of(self, net: str) -> list[str]:
+        return [
+            str(clock)
+            for (clock,) in self._conn.execute(
+                "SELECT DISTINCT c.dst FROM edges d JOIN edges c ON c.src = d.src "
+                "WHERE d.dst = ? AND d.kind = ? AND c.kind = ? ORDER BY c.dst",
+                (net, EdgeKind.DRIVES.value, EdgeKind.CLOCKED_BY.value),
+            )
+        ]
+
 
 def _json(text: object) -> Any:
     """A JSON value an SQL ``json_extract`` read as text, or ``None``."""
@@ -2223,8 +2233,9 @@ def _cdc_suspects(
 
     sites = clocks.CrossingSites(view, names.qual, names.name, tops)
     groups = clocks.same_clock_groups(same_clock or [])
+    generated = _sql_generated_objects(conn, black_box, inactive)
     declared = clocks.sdc_same_clock(
-        _sql_generated_objects(conn, black_box, inactive),
+        generated,
         groups,
         objects,
         lambda: _SqlHierarchy(conn),
@@ -2396,6 +2407,14 @@ def _cdc_suspects(
         ),
         _sql_clock_group_misses(conn, inactive),
         clock_notes,
+        clocks.source_misses(
+            generated,
+            sdc_place,
+            lambda: _SqlHierarchy(conn),
+            names.name,
+            tops,
+            generated_miss,
+        ),
     )
     clocks.note_array_steps(index.unmatched, lambda: _sql_instance_arrays(conn))  # #427
     clocks.note_low_objects(

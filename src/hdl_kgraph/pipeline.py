@@ -81,7 +81,12 @@ from hdl_kgraph.graph.builder import (
     link_graph,
     link_incremental,
 )
-from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE, apply_sdc_clock_evidence
+from hdl_kgraph.graph.clocks import (
+    REGISTER_SOURCE_PINS,
+    SDC_CLOCK_EVIDENCE,
+    apply_sdc_clock_evidence,
+    register_pin,
+)
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.graph.synchronizers import many_elements, multi_bit
 from hdl_kgraph.ids import file_node_id, library_node_id
@@ -395,12 +400,15 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: name of a clock or a power domain kept its braces, quotes and backslashes, and a
 #: ``set_clock_groups`` object that names no clock had no note (#531); before
 #: ``clock-objects`` a clock object that defines the clock on no net was only said
-#: when no net has its name (#532).
+#: when no net has its name (#532); before ``source-pins`` the clock pin of a
+#: register named no master clock as a ``-source``, and a ``-source`` that matches
+#: no net was only said where a waiver asks for it (#533).
 #: ``update`` rebuilds a database from before ``elements`` once, if a process reads
 #: a net of several bits, and parses the SDC files with
 #: ``-hierarchical`` again in one from before ``top-level-names``, and those with such
 #: a name in one from before ``clock-names``, or a clock without an object in one
-#: from before ``clock-objects``. For the others
+#: from before ``clock-objects``, or a ``-source`` clock pin in one from before
+#: ``source-pins``. For the others
 #: the graph is right as it is, so it recomputes the summaries once, if the
 #: database holds what they read otherwise (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
@@ -418,6 +426,7 @@ CDC_READINGS = (
     "top-level-names",
     "clock-names",
     "clock-objects",
+    "source-pins",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -461,6 +470,8 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "the warning for a set_clock_groups object that names no clock"
     if "clock-objects" in later and store.has_clock_objects():
         return "the warning for an SDC clock object that defines the clock on no net"
+    if "source-pins" in later and store.has_clock_objects("sources"):
+        return "the -source objects of SDC generated clocks"
     return ""
 
 
@@ -2319,6 +2330,12 @@ def run_update(
     if "clock-objects" in _later_readings(meta.get(CDC_READING_META)):
         for path in store.load_units_with_virtual_clocks():
             unknown.setdefault(path, "clock objects without a query not recorded")
+    # And those from before #533 with a -source on the clock pin of a register,
+    # which was bound to no net.
+    if "source-pins" in _later_readings(meta.get(CDC_READING_META)):
+        for path, pattern in store.load_clock_sources():
+            if register_pin(pattern) in REGISTER_SOURCE_PINS:
+                unknown.setdefault(path, "-source clock pins not bound")
     if not changes and not cdc_changed and not outdated and not unknown:
         report.up_to_date = True
         report.elapsed_s = time.perf_counter() - started

@@ -1,0 +1,5 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+create_generated_clock -name dv -divide_by 1 -source [get_pins div_reg/CK] [get_pins div_reg/Q]
+create_generated_clock -name bs -divide_by 1 -source [get_pins {dv_reg[1]/C}] [get_nets bus]
+create_generated_clock -name mx -divide_by 1 -source [get_pins {mix_reg[1]/C}] [get_nets two]

@@ -784,6 +784,12 @@ _FIXTURE_SETS = [
     ["sdc_clock_objects/paths.sv", "sdc_clock_objects/ambiguous.sdc"],
     ["sdc_clock_objects/one.sv", "sdc_clock_objects/no_net.sdc"],
     ["sdc_clock_objects/apart.sv", "sdc_clock_objects/no_net.sdc"],
+    # #533: a -source on the clock pin of a register, flat, an element, in the
+    # copy a path names and in VHDL; a -source that matches no net.
+    ["sdc_source_clock_pin/flat.sv", "sdc_source_clock_pin/same.sdc"],
+    ["sdc_source_clock_pin/copies.sv", "sdc_source_clock_pin/include.sdc"],
+    ["sdc_source_clock_pin/flat.vhd", "sdc_source_clock_pin/include.sdc"],
+    ["sdc_source_clock_pin/copies.sv", "sdc_source_clock_pin/misses.sdc"],
     # #518: a -to input and a -from output pin that the path only passes, past
     # an inverter, a copy, beside flops of its own; into a reset; many nets.
     ["sdc_pin_feed_through/base.sv", "sdc_pin_feed_through/to.sdc"],

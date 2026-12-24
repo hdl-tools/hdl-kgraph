@@ -1378,20 +1378,35 @@ class SqliteStore:
             ).fetchone()
             return row is not None
 
-    def has_clock_objects(self) -> bool:
+    def has_clock_objects(self, key: str = "objects") -> bool:
         """Whether some SDC clock has an object of its own that no net is bound
-        to, or that has an instance path (#532): the others define the clock."""
+        to, or that has an instance path (#532): the others define the clock. Or
+        a ``-source`` object, with *key* ``"sources"`` (#533)."""
         with self._connect() as conn:
             self._check_version(conn)
             row = conn.execute(
-                "SELECT 1 FROM nodes n, json_each(n.attrs, '$.objects') o WHERE n.kind = ? "
+                "SELECT 1 FROM nodes n, json_each(n.attrs, '$.' || ?) o WHERE n.kind = ? "
                 "AND (o.value LIKE '%/%' OR NOT EXISTS (SELECT 1 FROM edges e "
                 "WHERE e.src = n.id AND e.kind = ? "
                 "AND json_extract(e.attrs, '$.pattern') = o.value "
                 "AND json_extract(e.attrs, '$.via') IS NULL)) LIMIT 1",
-                (NodeKind.CLOCK.value, EdgeKind.CONSTRAINS.value),
+                (key, NodeKind.CLOCK.value, EdgeKind.CONSTRAINS.value),
             ).fetchone()
             return row is not None
+
+    def load_clock_sources(self) -> list[tuple[str, str]]:
+        """``(SDC file, pattern)`` of each ``-source`` object (#533)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                (str(unit), str(pattern))
+                for unit, pattern in conn.execute(
+                    "SELECT DISTINCT n.file, o.value FROM nodes n JOIN file_irs f "
+                    "ON f.path = n.file, json_each(n.attrs, '$.sources') o WHERE n.kind = ? "
+                    "ORDER BY n.file, o.value",
+                    (NodeKind.CLOCK.value,),
+                )
+            ]
 
     def load_units_with_virtual_clocks(self) -> list[str]:
         """The SDC files with a clock that has no object (#532)."""

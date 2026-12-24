@@ -3829,6 +3829,11 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **`-source` on the clock pin of a register (#533).** Base and fix give the same
+  four clock payloads, byte for byte: the SoC's SDC has no
+  generated clock. Build time is the
+  same within the noise (CPU, 11.6 · 12.2 · 10.2 · 10.9 s after).
+
   **A clock object that defines the clock on no net (#532).** Base and fix give
   the same four clock payloads, byte for byte: every clock of the SoC's SDC is on
   a `get_ports` object that names a port of its top.

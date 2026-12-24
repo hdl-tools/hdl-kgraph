@@ -199,6 +199,9 @@ So it does for one from before a clock object that defines the clock on no net w
 said (#532), if some SDC clock has an object that no net is bound to or that has an
 instance path. It parses the SDC files with a clock
 without one again, as that may have a name without a query.
+So it does for one from before the clock pin of a register named a clock as a
+`-source` (#533), if some `-source` object names no net or has an instance path. It
+parses the SDC files with such a pin again.
 
 ```bash
 hdl-kgraph update                  # re-parse only what changed, re-link, save

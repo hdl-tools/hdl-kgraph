@@ -166,6 +166,19 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`-source` on the clock pin of a register names its clock (#533).**
+  `create_generated_clock -divide_by 2 -source [get_pins div_reg/CK] [get_pins
+  div_reg/Q]`, the form that FPGA and ASIC tools write, matched no net, so the
+  clock had no master: `-include_generated_clocks` did not add it, and a
+  divide-by-1 clock stayed a domain of its own. The pin (`C`, `CK`, `CP`, `CLK`)
+  is now read as the net that clocks the register, in the copy its path names;
+  with several candidates it names none, and the warning stays. **Crossings
+  between the two clocks can now be declared asynchronous or drop out as the same
+  clock**, as with `-source [get_ports ca]`. `create_clock [get_pins div_reg/CK]`
+  is refused as before. A `-source` that matches no net is now always said, as a
+  warning and a `sdc_clock_source` entry of `unmatched_names`. An `update` of an
+  older database reads such SDC files again, once. No schema or IR version change.
+
 - **An SDC clock that is defined on no net is said (#532).** `create_clock` and
   `create_generated_clock` warned only when no net has the name of their object.
   Nothing was said when the object fits several copies (`[get_nets p/div]` with

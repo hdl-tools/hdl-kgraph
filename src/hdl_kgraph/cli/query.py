@@ -491,6 +491,8 @@ def _cdc_unmatched_note(payload: dict) -> str:
         + (
             f"SDC clock {r.get('clock')}"
             if r["source"] == "sdc_clock"
+            else f"-source of SDC generated clock {r.get('clock')}"
+            if r["source"] == "sdc_clock_source"
             else label.get(r["source"], r["source"])
         )
         + (f", {r['file']}:{r['line']}" if r.get("file") else "")

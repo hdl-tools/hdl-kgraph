@@ -138,21 +138,30 @@ def test_master_clock_and_an_unknown_chain(tmp_path: Path, fixtures_dir: Path) -
     payload, report = _payload(
         tmp_path / "m", fixtures_dir, f"{_DIR}/chain.sv", f"{_DIR}/master.sdc"
     )
-    # cdiv's -source matches nothing, but its -master_clock names ca: added.
+    # cdiv's -source matches nothing, which is said (#533), but its
+    # -master_clock names ca: added.
     # cdiv4's -master_clock names no clock: not added, and said.
     assert _listed(payload) == {"g_q": True, "h_q": False}
     assert payload["unmatched_names"] == [
+        {
+            "source": "sdc_clock_source",
+            "name": "nosuch",
+            "clock": "cdiv",
+            "file": "master.sdc",
+            "line": 4,
+        },
         {
             "source": "sdc_generated_clock",
             "name": "cdiv4",
             "file": "master.sdc",
             "line": 5,
             "reason": "master_clock",
-        }
+        },
     ]
     assert report.warnings == [
+        "SDC generated clock 'cdiv' -source object 'nosuch' (master.sdc:4) matches no net",
         "SDC generated clock 'cdiv4' (master.sdc:5): its -master_clock names no clock; "
-        "get_clocks -include_generated_clocks does not add it"
+        "get_clocks -include_generated_clocks does not add it",
     ]
 
 
@@ -169,7 +178,8 @@ def test_a_loop_adds_nothing(tmp_path: Path, fixtures_dir: Path) -> None:
 
 
 def test_no_flag_no_generated_clock_warning(tmp_path: Path, fixtures_dir: Path) -> None:
-    # An unknown chain is only said when some query asks for generated clocks.
+    # An unknown chain is only said when some query asks for generated clocks; a
+    # -source that names no net always is (#533).
     root = tmp_path / "q"
     root.mkdir()
     (root / "chain.sv").write_text((fixtures_dir / _DIR / "chain.sv").read_text())
@@ -177,7 +187,9 @@ def test_no_flag_no_generated_clock_warning(tmp_path: Path, fixtures_dir: Path) 
         (fixtures_dir / _DIR / "master.sdc").read_text().replace("-include_generated_clocks ", "")
     )
     report = run_build(root)
-    assert not [w for w in report.warnings if "generated clock" in w]
+    assert [w for w in report.warnings if "generated clock" in w] == [
+        "SDC generated clock 'cdiv' -source object 'nosuch' (c.sdc:4) matches no net"
+    ]
 
 
 def test_the_rdc_view_reads_the_generated_clocks(tmp_path: Path, fixtures_dir: Path) -> None:
