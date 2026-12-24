@@ -1711,10 +1711,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   ties only those copies (#296):
   `set_case_analysis 0 [get_nets u0/sel]` on a module instantiated twice
   expands it (#279) and hides `u0`'s crossing only, and `static_nets`
-  names the copy (`ctop.u0.sel`). A name without a query is a pin or port, as with
-  `get_pins`, in each way Tcl writes a word (#481): `u0/sel`, `{u0/sel}`,
-  `"u0/sel"`, `[list u0/sel u1/sel]`, `u0/sel\[0\]`; the value may be in braces or
-  quotes, too. <a id="sdc-tie-instances"></a>A tie goes
+  names the copy (`ctop.u0.sel`). <a id="sdc-tie-instances"></a>A tie goes
   through the ports of the instances on the tied net, and only of those
   (#657). With `bf u1(.i(a)); bf u2(.i(b));` and `a` tied, the crossing of `b`
   through `u2` is listed, whatever `u2` has there: another net, a part of one, an
@@ -1726,7 +1723,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   module has too many instances to analyse it per instance (4096 paths), a
   tie on some of them does not hold, and a warning says so (`... is one net with
   those of other instances, which are not analysed apart; it ties nothing`;
-  `not_apart: true` in the `unmatched_names` entry). The Quartus form `{u0:sel}` reads the
+  `not_apart: true` in the `unmatched_names` entry). A name without a query is a
+  pin or port, as with `get_pins`, in each way Tcl writes a word (#481): `u0/sel`, `{u0/sel}`,
+  `"u0/sel"`, `[list u0/sel u1/sel]`, `u0/sel\[0\]`; the value may be in braces or
+  quotes, too. The Quartus form `{u0:sel}` reads the
   same, and `{u:1:sel}` (or `{u[1]/sel}`, #388) on an instance array ties only element 1 (#387,
   [false paths](#sdc-async-groups)). The objects are `get_ports`, `get_pins`,
   `get_nets` or a bare name, resolved by name and then narrowed, so one
