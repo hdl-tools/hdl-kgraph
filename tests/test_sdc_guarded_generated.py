@@ -59,9 +59,14 @@ def _listed(payload: dict[str, Any]) -> dict[str, bool]:
 def test_the_issue_repro(tmp_path: Path, fixtures_dir: Path) -> None:
     payload, warnings = _payload(tmp_path / "r", fixtures_dir, _sdc(fixtures_dir, "off.sdc"))
     # The only flagged object is in the group the guard turns off: no
-    # generated-clock warning, no sdc_generated_clock entry.
-    assert warnings == [_GUARD_WARNING]
-    assert payload["unmatched_names"] == [_GUARD_ENTRY]
+    # generated-clock warning, no sdc_generated_clock entry. That the -source
+    # names no net is said for itself (#533).
+    assert warnings == [
+        "SDC generated clock 'cdiv' -source object 'clk_x' (c.sdc:3) matches no net",
+        _GUARD_WARNING,
+    ]
+    source = {"source": "sdc_clock_source", "name": "clk_x", "clock": "cdiv"}
+    assert payload["unmatched_names"] == [{**source, "file": "c.sdc", "line": 3}, _GUARD_ENTRY]
     assert _listed(payload) == {"a_q": True, "g_q": False}
 
 

@@ -1,0 +1,5 @@
+create_clock -name a -period 5 [get_ports ca]
+create_generated_clock -name g1 -divide_by 2 -source [get_ports nope] [get_pins p/div_reg/Q]
+create_generated_clock -name g2 -divide_by 2 -source {leaf/p/div_reg/Q} [get_pins v/div_reg/Q]
+create_generated_clock -name g3 -divide_by 4 -source [get_pins p/div_reg/D] [get_nets p/r]
+create_generated_clock -name g4 -divide_by 4 -source [get_nets div] [get_nets v/r]

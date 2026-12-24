@@ -178,9 +178,9 @@ def test_expanded_modules(
 def test_a_plain_name_of_the_shared_module_names_every_instance(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
-    """``d`` is dst's own net, read by name in both instances as before: it
+    """``-hierarchical d`` is dst's own net, read by name in both instances: it
     does not split dst, and is not undecided."""
-    payload = _built(tmp_path, fixtures_dir, "regs.sv", "-through [get_nets d]")
+    payload = _built(tmp_path, fixtures_dir, "regs.sv", "-through [get_nets -hierarchical d]")
     assert (payload["cdc_suspects"], payload["cdc_suppressed_count"]) == ([], 1)
     assert _said(payload) == []
 

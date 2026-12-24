@@ -3846,6 +3846,39 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **An SDC path through an instance with a `/` in its name (#529).** Base and fix
+  give the same four clock payloads, byte for byte: the SoC has no such instance.
+  Build time is the same within the noise (CPU, 10.8 · 11.5 · 9.4 · 10.1 s after).
+
+  **A flattened SDC name with the brackets of an index (#530).** Base and fix
+  give the same four clock payloads, byte for byte: the SoC's SDC names no
+  instance. Build time is the same within the noise (CPU, 11.3 · 11.8 · 10.0 ·
+  10.7 s after).
+
+  **`-source` on the clock pin of a register (#533).** Base and fix give the same
+  four clock payloads, byte for byte: the SoC's SDC has no generated clock.
+  Build time is the same within the noise (CPU, 11.6 · 12.2 · 10.2 · 10.9 s after).
+
+  **A clock object that defines the clock on no net (#532).** Base and fix give
+  the same four clock payloads, byte for byte: every clock of the SoC's SDC is on
+  a `get_ports` object that names a port of its top.
+
+  **Clock names in braces and quotes (#531).** Base and fix give the same four
+  clock payloads, byte for byte: the SoC's SDC writes its clock names bare, and
+  every `set_clock_groups` object of it names a clock. Build time is the same
+  within the noise (CPU, 10.6 · 11.4 · 9.6 · 11.0 s after).
+
+  **So is a register, pin or net name without a path (#582).** Base and fix
+  give the same four clock payloads, byte for byte (no SDC and the sky130 SDC, no
+  defines and `-D SYNTHESIS`): the objects of the SoC's SDC are `get_ports` ones,
+  or come from `get_nets -filter` and `-of_objects` queries in a procedure, which
+  are not read. Build time is the same within the noise (CPU, 10.7 · 11.4 · 9.5 ·
+  10.1 s after).
+
+  **A `get_cells` name without a path is one of the top level (#521).** Base and
+  fix give the same four clock payloads, byte for byte: the SoC's SDC names no
+  instance. Build time is the same within the noise.
+
   **A half false path through a net (#523).** Base and fix give the same four
   clock payloads, byte for byte: the SoC's SDC has no such half. Build time is
   the same within the noise (CPU, 10.7 · 11.2 · 9.6 · 10.3 s after).
