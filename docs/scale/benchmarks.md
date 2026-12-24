@@ -3995,6 +3995,20 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **A clock or reset that depends on an `` `ifdef `` (#639).** Base 9848e98 (with
+  #629), the four runs of #520: no instance of the SoC has such a connection, and
+  every node, edge, crossing and summary is the same, also on top of #641 (1a30b65). The
+  clock summary takes 3.9 s as before. Each other compile costs about one more summary.
+  With branches put around the clock connection of instances in `soc_top`, runs without
+  defines:
+
+  | Instances with a branch of their own | Other compiles | Clock summary | `build` |
+  | --- | --- | --- | --- |
+  | 0 | 0 | 3.9 s | 10 s |
+  | 1 | 1 | 8 s | |
+  | 3 | 7 | 34 s | |
+  | 9 | 8, the limit; the build warns | 40 s | 53 s |
+
   **Reset registers read as data (#641).** Every row, count, domain and RDC entry is the same
   in the four runs. So the rows that #213 saves here all come from the limit on what a reset
   net takes in, which stays.

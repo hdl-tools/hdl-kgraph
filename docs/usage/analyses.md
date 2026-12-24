@@ -1833,6 +1833,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   separate file: its arguments stay reads, as before, unless a clocked
   process inlines it, #284), a `pkg::f()` or `obj.f()` call (likewise), and
   pull gates (`pullup`/`pulldown` drive a constant).
+- **A clock or reset that depends on an `` `ifdef `` (#639).** Without defines, an
+  instance whose branches connect different clocks or resets is analysed once per
+  choice. A crossing that the compile without defines does not have carries
+  `only_with`, the defines it needs (`"X"`, `"X, !Y"`), last in its entry, in
+  `cdc_suspects` and in `rdc_crossings`; its confidence is 0.6 at most, and it counts
+  in every count. `ifdef_compiles` lists the choices that were analysed, and
+  `ifdef_compiles_left_out` (`count`, `with`, `instances`, `instance_count`) those past
+  the limit; both are present only when there are some. See
+  [build inputs](build-inputs.md#ifdef-clocks).
 - **User-defined primitives are gates, flops and latches (#629).** The table of a
   `primitive` is read for what it does at each change of an input, not for how it is
   written, so the rows that a cell library adds against pessimism, for a notifier

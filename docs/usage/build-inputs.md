@@ -497,10 +497,47 @@ cap u_cap(clk_b,
   , q);
 ```
 
-If the branches put two clocks on one port, by position or by name, only that of a
-compile without defines clocks the module: as one net, the two clocks would hide
-every crossing between them. The crossings that the module has on the other
-clock are not listed; pass the define for them.
+<a id="ifdef-clocks"></a>
+**Branches that connect another clock or reset (#639).** Two clocks on one port must
+not become one net: that would hide every crossing between them. So the clock and
+reset analysis runs once for the compile without defines, and once more for each
+other choice of clocks and resets that the branches allow:
+
+```systemverilog
+cap u_cap(
+`ifdef X
+  .c(ca),                        // with X: a crossing cb -> ca
+`else
+  .c(cb),                        // without X: none
+`endif
+  .d(b_q), .q(q));
+```
+
+`query cdc` and `query rdc` list what the compile without defines has, and what only
+the others have, marked `[ifdef: with X]` (`only_with` in JSON) and at 0.6 at most.
+A crossing that several of them have is listed once, with the fewest defines. The
+clock domains are those of the compile without defines. An SDC false path or clock
+group is read in each choice, so it waives there what it waives in that compile. The
+notes about SDC objects, the crossings and processes that are not analysed
+(`clock_capped_count`, `ambiguous_processes`) and `cdc_analysis` cover all choices.
+
+Each other compile costs about as much time as the clock summary of the design. At
+most 8 are analysed. With more, or with more than 6 conditions,
+the build warns, and names the instances and the defines that are left out:
+
+```text
+`ifdef branches change the clock or reset of top.u_cap: the crossings with M8; M9 are
+not analysed; build with -D to list them
+```
+
+This is for the connections of an instance, by position or by name. A clock that
+branches change in another way is **not** followed, and there is no warning: an
+`` `ifdef `` around `assign clk = ca;`, around two instances of a clock buffer, in
+`always @(posedge ...)`, or around the `` `define `` of the clock's name. Pass the
+define for the crossings of those.
+A branch inside the parentheses of a connection
+(`` .c(`ifdef X ca `else cb `endif) ``) does not parse; the build warns and reads the
+selected branch only.
 
 Four cases need more than that:
 

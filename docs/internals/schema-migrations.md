@@ -1383,6 +1383,17 @@ VHDL units again that hold a concurrent assignment that reads a net: no stored
 row tells which of them test an edge. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### The branches of a connection need no bump (#639)
+
+The derived READS and DRIVES edges of a connection in an `` `ifdef `` branch have a
+new attr `branches`: `[tests, ...]`, any of which makes the connection, each a list
+of `[condition, holds, default]` as in #579. It has several entries if branches
+connect the same net to the same port by position. Named connections have the attr
+too, and those of the branch that a compile without defines reads. The clock summary
+has the keys `ifdef_compiles`, `ifdef_compiles_left_out` and, in an entry,
+`only_with`, absent where there is no such connection. `update` rebuilds a database
+another version of the tool wrote (#526).
+
 ### Reset registers read as data need no bump (#641)
 
 #641 changes what the CDC view computes from the RESETS edges: no node, edge, attr, table or

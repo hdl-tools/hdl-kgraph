@@ -129,7 +129,7 @@ def _cdc_degraded_warning(payload: dict) -> str:
         return ""
     collapsed = sum(1 for d in payload.get("domains", []) if d.get("collapsed"))
     return (
-        f"warning: {collapsed} clock domain(s) COLLAPSED — a module instantiated on more "
+        f"warning: {collapsed or 'some'} clock domain(s) COLLAPSED — a module instantiated on more "
         "than one clock shares a single node per formal port, and the per-instance "
         "analysis could not separate these nets (e.g. a recursive instantiation). "
         "Crossings through those domains are invisible: the suspect count below is a lower "
@@ -784,8 +784,10 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             f"{s['signal_name']:24} {s['driver_domain']} -> {s['reader_domain']}{scope}"
             f"  read by {readers.get(s['reader_id'], s['reader_id'])}{where}"
             f"  {location}  confidence={s['confidence']:.1f}  {_sync_label(s)}"
-            f"{_branch_label(s)}" + ("  [SDC: declared async]" if s.get("declared_async") else "")
+            f"{_branch_label(s)}"
+            + ("  [SDC: declared async]" if s.get("declared_async") else "")
             # SDC declares the clocks asynchronous, yet no synchronizer (#276).
+            + (f"  [ifdef: with {s['only_with']}]" if s.get("only_with") else "")  # #639
         )
         if s.get("waived_launchers"):
             # A false path covers some of the launching registers only (#517).
@@ -863,6 +865,8 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
         mark = " AMBIGUOUS(multi-clock)" if e.get("ambiguous") else ""
         if e.get("declared_async"):  # SDC declares the clocks asynchronous (#276)
             mark += " [SDC: declared async]"
+        if e.get("only_with"):  # a clock or reset of an `ifdef branch (#639)
+            mark += f" [ifdef: with {e['only_with']}]"
         click.echo(
             f"UNSYNCHRONIZED({e['why']}){mark}  "
             f"{', '.join(e['launch_domains'])} -> {', '.join(e['reset_domains'])}"
