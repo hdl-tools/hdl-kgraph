@@ -1860,7 +1860,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
 - <a id="vector-bits"></a>**A row counts the bits that its reader takes (#632).** With `v[0]`
   written on `ca` and `v[1]` on `cb`, a flop on `cb` that reads `v[1]` is no crossing, and
   one that reads `v[0]` is one from `ca`. From the parts of the net that the reader names,
-  the bits are followed back through `assign`, `always_comb` and ports (part selects,
+  the bits are followed back through `assign`, `always_comb`, gates and ports (part selects,
   instance arrays, generate loops around an instance) to the registers that write them. **A
   row is dropped only if no register of its launching clock writes one of these bits**; a
   row that stays names a register that does. The CDC and the RDC view do the same, so a
@@ -1872,12 +1872,13 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     a procedural loop, a member of a `union`, a sum that may wrap (`v[1'b1 + 1'b1]`), a net
     with several declarations, and a port with other dimensions than the net on it.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
-    that the graph does not record: a black box, a hierarchical name. A
-    constant (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
+    that the graph does not record: a black box, a hierarchical name. A constant
+    (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
     declaration (`logic [1:0] v = 0;`) or in an `initial` block is no writer.
   - Not told apart yet (#664): VHDL, `assign v = {b, a};` and `assign v[1:0] = x[1:0];` (each
-    target bit takes all of the source), a concatenation on a port, a process in a generate loop that is on one
-    clock, and the members of a `struct` behind a port. Their false rows stay.
+    target bit takes all of the source), a concatenation on a port, a process in a generate
+    loop that is on one clock, the members of a `struct` behind a port, and two `` `ifdef ``
+    branches that connect two bits of one net to a port. Their false rows stay.
 - <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the
   instance (#520).** `sync u (.d(~a_q), ...);` lists what `assign t = ~a_q;`
   and `.d(t)` list, with the same verdict: logic (`&`, `?:`, a cast, a

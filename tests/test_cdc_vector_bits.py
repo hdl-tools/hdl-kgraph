@@ -126,6 +126,33 @@ def test_a_reset_vector(tmp_path: Path) -> None:
     assert (row["launch_domains"], row["reset_domains"]) == (["ca"], ["cb"])
 
 
+def test_the_bits_through_a_module_on_a_reset_and_on_data(tmp_path: Path) -> None:
+    """`bf` is analysed per instance (#651), and each bit is followed through its own."""
+    text = """
+module bf (input logic i, output logic o);
+  assign o = i;
+endmodule
+module top (input logic ca, cb, d, e, output logic x, y, z);
+  logic [2:0] v;
+  logic rst_n, w0, w1;
+  always_ff @(posedge ca) v[0] <= d;
+  always_ff @(posedge cb) v[1] <= d;
+  always_ff @(posedge cb) v[2] <= e;
+  bf u0 (.i(v[2]), .o(rst_n));
+  bf u1 (.i(v[0] & e), .o(w0));
+  bf u2 (.i(v[1] & e), .o(w1));
+  always_ff @(posedge cb or negedge rst_n) if (!rst_n) x <= 1'b0; else x <= d;
+  always_ff @(posedge cb) y <= w0;
+  always_ff @(posedge cb) z <= w1;
+endmodule
+"""
+    payload = _build(tmp_path, text)
+    (row,) = payload["cdc_suspects"]
+    line = {i: int(row[i].rpartition("@")[2]) for i in ("driver_id", "reader_id")}
+    assert line == {"driver_id": 8, "reader_id": 15}
+    assert payload.get("rdc_crossings", []) == []
+
+
 def test_a_false_path_still_waives_its_row(tmp_path: Path) -> None:
     (tmp_path / "t.sdc").write_text(
         "create_clock -name ca -period 10 [get_ports ca]\n"
