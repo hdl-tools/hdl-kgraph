@@ -1202,6 +1202,25 @@ class SqliteStore:
             ).fetchone()
             return row is not None
 
+    def has_untyped_signals(self) -> bool:
+        """Whether a database built before #514 holds a SystemVerilog/Verilog
+        signal declared by a type name alone (``byte_t q;``): the only SIGNAL
+        with neither a data type nor a net type."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM nodes WHERE kind = ? AND language IN (?, ?) "
+                "AND json_extract(attrs, '$.type_text') IS NULL "
+                "AND json_extract(attrs, '$.net_type') IS NULL "
+                "AND json_extract(attrs, '$.unresolved') IS NULL LIMIT 1",
+                (
+                    NodeKind.SIGNAL.value,
+                    Language.VERILOG.value,
+                    Language.SYSTEMVERILOG.value,
+                ),
+            ).fetchone()
+            return row is not None
+
     def has_conditional_positional_bindings(self) -> bool:
         """Whether a both-branches database built before #487 may bind a
         positional connection or parameter override as no build does now: it

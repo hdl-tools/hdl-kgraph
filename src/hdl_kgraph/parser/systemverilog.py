@@ -2711,19 +2711,18 @@ class _Walker(_WalkerBase[_Scope]):
         type_text = self._text(type_node) if type_node is not None else ""
         unpacked = "".join(self._text(d) for d in self._children(decl, "unpacked_dimension"))
         attributes = self._attribute_instances(node)
-        port_type = type_text
-        port_is_net: bool | None = is_net
+        declared_net: bool | None = is_net
         if is_net and type_node is None and net_type_node is None:
             # `my_t q;` / `bus_if b;`: the grammar reads a bare type name as
-            # a net declaration's leading identifier.
-            port_type, port_is_net = self._identifier(node), None
+            # a net declaration's leading identifier (#450, #514).
+            type_text, declared_net = self._identifier(node), None
         declared = _PortDecl(
             origin="body",
             conditional=self._origin(decl).ambiguous,
-            type_text=port_type,
+            type_text=type_text,
             net_type=net_type,
             unpacked_dims=unpacked,
-            is_net=port_is_net,
+            is_net=declared_net,
             attributes=attributes,
         )
         in_body = self._in_unit_body(node)
@@ -2739,7 +2738,7 @@ class _Walker(_WalkerBase[_Scope]):
             net_type=net_type or None,
             type_text=type_text or None,
             unpacked_dims=unpacked or None,
-            is_net=is_net,
+            is_net=declared_net,
             attributes=attributes,
         )
         if in_body:

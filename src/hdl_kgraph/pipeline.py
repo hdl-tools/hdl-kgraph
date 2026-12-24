@@ -321,15 +321,17 @@ INCLUDE_ORDER_META = "include_order"
 #: claimed up to date, and the next ``update`` rebuilds it.
 UPDATE_PENDING_META = "update_pending"
 
-#: ``meta`` key: how the stored parse results read port declarations. Absent
-#: from databases built before a port and its body redeclaration became one
-#: typed PORT (#450), ``"merged"`` before an ANSI port that continues the one
+#: ``meta`` key: how the stored parse results read the declarations of ports and
+#: signals. Absent from databases built before a port and its body redeclaration
+#: became one typed PORT (#450), ``"merged"`` before an ANSI port that continues the one
 #: before it got its type (#482), ``"inherited"`` before it continued no port of
-#: another `` `ifdef `` branch (#488). A change to the reading that an old parse
-#: result must not outlive takes a new value: ``update`` then rebuilds a
-#: database with another one, once, if it holds a port the change may concern.
+#: another `` `ifdef `` branch (#488), ``"per-branch"`` before a signal declared
+#: by a type name alone kept that name (#514). A change to the reading that an
+#: old parse result must not outlive takes a new value: ``update`` then rebuilds
+#: a database with another one, once, if it holds a port or signal the change may
+#: concern.
 PORT_DECLS_META = "port_declarations"
-PORT_DECLS_READING = "per-branch"
+PORT_DECLS_READING = "named-types"
 
 #: ``meta`` key: the stored parse results keep a VHDL extended identifier's
 #: case (#436). Absent from databases built before.
@@ -1874,7 +1876,8 @@ def _execute(
     # the ones whose position changes.
     store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
     # Every stored unit has the ports a parse reads now: `update` rebuilt an
-    # older database with any it would read differently (#450, #482, #488).
+    # older database with any it would read differently (#450, #482, #488), and
+    # the signals (#514).
     store.set_meta(PORT_DECLS_META, PORT_DECLS_READING)
     # And #436's extended identifiers, likewise.
     store.set_meta(VHDL_NAMES_META, "as written")
@@ -2074,7 +2077,13 @@ def run_update(
         return full_rebuild("build options changed (defines/incdirs/sources/libraries)")
 
     ports_as_read = meta.get(PORT_DECLS_META)
-    if ports_as_read != PORT_DECLS_READING and store.has_outdated_ports(ports_as_read):
+    if ports_as_read != PORT_DECLS_READING and store.has_untyped_signals():
+        # Built before #514: `byte_t q;` has no type, so it counts as one bit and
+        # a multi-bit crossing reads as synchronized. Only a re-parse mends that.
+        return full_rebuild("database predates signals declared by a type name")
+    if ports_as_read not in (PORT_DECLS_READING, "per-branch") and store.has_outdated_ports(
+        ports_as_read
+    ):
         # A stored unit lacks a port's width, so a multi-bit crossing can read
         # as synchronized, or has the wrong direction, so one can be missing.
         # Only a re-parse mends that.

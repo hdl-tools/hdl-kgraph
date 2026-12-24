@@ -974,7 +974,8 @@ declarations that every stored unit has.
 | absent | before #450 | it has no `type_text`, or one without a direction, or a SIGNAL has its name |
 | `merged` | from #450 to #482 | it has no `type_text`, or one without a direction |
 | `inherited` | from #482 to #488 | it is any port |
-| `per-branch` | since #488 | |
+| `per-branch` | from #488 to #514 | a SIGNAL has neither `type_text` nor `net_type` |
+| `named-types` | since #514 | |
 
 An `update` that finds another value than its own does a full rebuild once if
 the graph holds a port the older reading may have wrong, with or without a file
@@ -1114,6 +1115,19 @@ without defines, does a full rebuild once if the graph holds such an instance. A
 list without a blank is a false alarm that costs one rebuild. Other databases go
 on and get the new value with their next change. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
+
+### Signals declared by a type name need no bump, but one rebuild (#514)
+
+#514 makes pass 1 give the SIGNAL of `byte_t q;` the `type_text` `byte_t`, and
+leave out `is_net`, which was `true`. The grammar reads such a declaration as
+one of a net, with the type's name in front. Both attrs are existing ones, and
+no table, column or IR encoding changes. As for ports (#450), a stale IR blob is
+not conservative: its signal counts as one bit, so a multi-bit crossing reads as
+synchronized. `port_declarations` gets the value `named-types` (see the table
+under #482), and an `update` that finds another one rebuilds once if some
+SystemVerilog/Verilog SIGNAL has neither `type_text` nor `net_type`. No other
+declaration gives such a SIGNAL, so there is no needless rebuild. The rows above
+in that table apply as well. `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put.
 
 ### The width of unpacked arrays needs no bump, but new summaries (#509)
 
