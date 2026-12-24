@@ -7011,6 +7011,80 @@ def test_incremental_matches_full_pin_through(
     assert len(payload["cdc_suspects"]) == listed
 
 
+# -- #517: a crossing that several registers launch ------------------------
+
+
+def _edit_second_register(p: Path) -> None:
+    _replace(p, "base.sv", "assign m = a1_q;", "assign m = a1_q ^ a2_q;")
+
+
+def _edit_first_register_only(p: Path) -> None:
+    _replace(p, "base.sv", "assign m = a1_q ^ a2_q;", "assign m = a1_q;")
+
+
+def _edit_waive_the_other(p: Path) -> None:
+    _replace(p, "c.sdc", "a1_q_reg", "a2_q_reg")
+
+
+def test_incremental_matches_full_waived_launchers(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#517: update == build as the crossing loses and gains its second
+    register, and as the SDC waives the other one."""
+    src = fixtures_dir / "sdc_waive_launchers"
+    shutil.copy(src / "base.sv", tmp_path / "base.sv")
+    shutil.copy(src / "one.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, waived in (
+        (_edit_first_register_only, None),
+        (_edit_second_register, "top.always@4"),
+        (_edit_waive_the_other, "top.always@5"),
+        (_edit_unrelated, "top.always@5"),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        listed = json.loads(incremental or "{}")["cdc_suspects"]
+        assert [e["waived_launchers"] for e in listed] == ([[waived]] if waived else [])
+
+
+# -- #516: instances a shared module merges --------------------------------
+
+
+def _edit_one_instance(p: Path) -> None:
+    _replace(p, "base.sv", "  dst v (.cb(cb), .d(y), .q(q2));\n", "")
+
+
+def _edit_second_instance(p: Path) -> None:
+    _replace(p, "base.sv", ".q(q1));\n", ".q(q1));\n  dst v (.cb(cb), .d(y), .q(q2));\n")
+
+
+def _edit_name_the_other(p: Path) -> None:
+    _replace(p, "c.sdc", "[get_nets x]", "[get_nets y]")
+
+
+def test_incremental_matches_full_merged_instances(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#516: update == build as the second instance goes and comes back, and as
+    the SDC names the other one's net."""
+    src = fixtures_dir / "sdc_merged_instances"
+    shutil.copy(src / "base.sv", tmp_path / "base.sv")
+    shutil.copy(src / "net.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, listed in (
+        (_edit_one_instance, []),
+        (_edit_second_instance, ["y"]),
+        (_edit_name_the_other, ["x"]),
+        (_edit_unrelated, ["x"]),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        assert [e["signal_name"] for e in payload["cdc_suspects"]] == listed
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (
@@ -8767,6 +8841,43 @@ def _ce_box(p: Path) -> None:
     _replace(p, "top.sv", "  mid u_mid", "  other u_other (.clk(cb), .r(bus), .o());\n  mid u_mid")
 
 
+def _ce_other(text: str) -> Callable[[Path], None]:
+    """other.sv holds *text*: a file that nothing of the crossing is in."""
+
+    def edit(p: Path) -> None:
+        (p / "other.sv").write_text(text)
+
+    return edit
+
+
+_ce_reference = _ce_other(
+    "module other(input logic clk, output logic o);\n"
+    "  always_ff @(posedge clk) o <= top.u_launch.a_q[2];\nendmodule\n"
+)
+#: Of the port the register comes to; no node or edge but the module says so.
+_ce_function = _ce_other(
+    "module other;\n  function logic f();\n    return top.u_mid.r[2];\n  endfunction\nendmodule\n"
+)
+_ce_package = _ce_other(
+    "package other;\n  function logic f();\n    return top.bus[2];\n  endfunction\nendpackage\n"
+)
+_ce_emptied = _ce_other("package other;\nendpackage\n")
+
+
+def _ce_watch(value: str) -> Callable[[Path], None]:
+    def edit(p: Path) -> None:
+        (p / "watch.vhd").write_text(
+            "entity watch is port (o : out bit); end entity;\n"
+            f"architecture a of watch is begin\n  o <= {value};\nend architecture;\n"
+        )
+
+    return edit
+
+
+_ce_external = _ce_watch("<<signal .top.BUS : bit_vector(7 downto 0)>>(2)")
+_ce_no_external = _ce_watch("'0'")
+
+
 @pytest.mark.parametrize(
     ("start", "edit", "one_bit"),
     [
@@ -8784,6 +8895,15 @@ def _ce_box(p: Path) -> None:
         ((_ce_box,), _ce_whole_reader, False),
         ((_ce_whole_reader,), _ce_box, False),
         ((_ce_box, _ce_whole_reader), _ce_undefparam, False),
+        # A hierarchical reference in a file of its own.
+        ((), _ce_reference, False),
+        ((_ce_reference,), _ce_undefparam, True),
+        ((_ce_undefparam,), _ce_function, False),
+        ((_ce_function,), _ce_undefparam, True),
+        ((_ce_emptied,), _ce_package, False),
+        ((_ce_package,), _ce_emptied, True),
+        ((), _ce_external, False),
+        ((_ce_external,), _ce_no_external, True),
     ],
     ids=[
         "second_added",
@@ -8797,6 +8917,14 @@ def _ce_box(p: Path) -> None:
         "box_defined",
         "whole_reader_added",
         "whole_reader_loses_its_ports",
+        "reference_added",
+        "reference_removed",
+        "reference_in_a_function_added",
+        "reference_in_a_function_removed",
+        "reference_in_a_package_added",
+        "reference_in_a_package_removed",
+        "external_name_added",
+        "external_name_removed",
     ],
 )
 def test_incremental_matches_full_constant_element(

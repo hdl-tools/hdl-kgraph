@@ -371,13 +371,22 @@ UNDECLARED_NETS = "ambiguous"
 #: :data:`CDC_READINGS`, oldest first. Absent from databases built before the
 #: unpacked dimensions of a net counted for its width (#509); before
 #: ``through-pins`` a false path on a pin of an instance waived every crossing on
-#: the pin's net (#515); before ``elements`` no stored process said which one
-#: element of a net it reads (#548). ``update`` rebuilds a database from before
-#: that one once, if a process reads a net of several bits. For the others the
-#: graph is right as it is, so it recomputes the summaries once, if the database
-#: holds what they read otherwise (:func:`_outdated_reading`).
+#: the pin's net (#515); before ``every-launcher`` one from a register waived a
+#: crossing that others launch, too (#517); before ``merged-instances`` one on
+#: a net waived the crossings of other instances that share a module (#516);
+#: before ``elements`` no stored process said which one element of a net it reads
+#: (#548). ``update`` rebuilds a database from before that one once, if a process
+#: reads a net of several bits. For the others the graph is right as it is, so it
+#: recomputes the summaries once, if the database holds what they read otherwise
+#: (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
-CDC_READINGS = ("unpacked-dims", "through-pins", "elements")
+CDC_READINGS = (
+    "unpacked-dims",
+    "through-pins",
+    "every-launcher",
+    "merged-instances",
+    "elements",
+)
 CDC_READING = CDC_READINGS[-1]
 
 
@@ -400,6 +409,10 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "the width of unpacked arrays"
     if "through-pins" in later and store.has_false_path_pins():
         return "false paths that keep to the pin they name"
+    if "every-launcher" in later and store.has_false_path_objects():
+        return "false paths judged for every launching register"
+    if "merged-instances" in later and store.has_false_path_objects():
+        return "false paths that keep to the instance they name"
     return ""
 
 

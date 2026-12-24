@@ -300,6 +300,206 @@ def test_a_reader_the_graph_does_not_follow(tmp_path: Path, text: str) -> None:
     assert _build(tmp_path, text) == {_MANY}
 
 
+def test_references_from_other_modules_and_vhdl(tmp_path: Path, fixtures_dir: Path) -> None:
+    """The graph has no edge for a hierarchical reference; the name is noted."""
+    _copy(fixtures_dir, "unseen", tmp_path)
+    run_build(tmp_path)
+    assert _kinds(tmp_path) == {
+        "by_reference": {_MANY},
+        "by_copy": {_MANY},
+        "by_external_name": {_MANY},
+        "by_port": {_ONE},
+    }
+
+
+#: `sub u` hands over one bit of its register `q`, which `_SYNC` takes.
+def _sub(more: str = "", ports: str = "") -> str:
+    return (
+        f"module sub(input ca, input [7:0] d, output o{ports}); {_REG}\n"
+        f"assign o = q[1]; {more} endmodule\n"
+    )
+
+
+_SUB = f"wire w; sub u(.ca(ca), .d(d), .o(w)); {_SYNC}"
+_TAKE = "always_ff @(posedge cb) o[0] <= "
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _sub() + _top(f"{_SUB} {_TAKE}u.q[2];"),
+        _sub() + _top(f"{_SUB} {_TAKE}$root.top.u.q[2];"),
+        _sub() + _top(f"{_SUB} {_TAKE}u . \\q [2];"),
+        _sub() + _top(f"{_SUB} {_TAKE}u./* x */q[2];"),
+        "`define Q u.q\n" + _sub() + _top(f"{_SUB} {_TAKE}`Q[2];"),
+        _sub() + _top(f"{_SUB} wire v = u.q[2]; {_TAKE}v;"),
+        _KID + _sub() + _top(f"{_SUB} kid a(.clk(cb), .q({{7'd0, u.q[2]}}), .o(o[0]));"),
+        # The port connection of the review: `.d(p.q[2])`.
+        _KID.replace("[7:0] q", "q").replace("q[K]", "q")
+        + _sub()
+        + _top(f"{_SUB} kid a(.clk(cb), .q(u.q[2]), .o(o[0]));"),
+        _sub() + _top(f"{_SUB}\n`ifdef X\n {_TAKE}u.q[2];\n`endif"),
+        _sub() + _top(f"{_SUB} function f(); return u.q[2]; endfunction {_TAKE}f();"),
+        _sub() + _top(f"{_SUB} task k; o[0] <= u.q[2]; endtask always_ff @(posedge cb) k();"),
+        "function f(); return top.u.q[2]; endfunction\n" + _sub() + _top(f"{_SUB} {_TAKE}f();"),
+        "package p; function f(); return top.u.q[2]; endfunction endpackage\n"
+        + _sub()
+        + _top(f"{_SUB} {_TAKE}p::f();"),
+        # Upwards, from a child and from a module of its own.
+        "module cap(input clk, output logic o); always_ff @(posedge clk) o <= top.q[2]; endmodule\n"
+        + _top(f"{_W} cap a(.clk(cb), .o(o[0]));"),
+        _top(_W) + "module other(input clk, output logic o);"
+        " always_ff @(posedge clk) o <= top.q[2]; endmodule\n",
+        # The net its value gets to: through logic, a port, a select on one.
+        _sub("wire v; assign v = q[2];") + _top(f"{_SUB} {_TAKE}u.v;"),
+        "module kid(input [7:0] p); endmodule\n" + _top(f"{_W} kid a(.p(q)); {_TAKE}a.p[2];"),
+        "module kid(input p); endmodule\n" + _top(f"{_W} kid a(.p(q[2])); {_TAKE}a.p;"),
+        # A local of a named block, a function of the module that has the register.
+        _sub("always_comb begin : blk logic v; v = q[2]; end") + _top(f"{_SUB} {_TAKE}u.blk.v;"),
+        _sub("always_comb blk : begin logic v; v = q[2]; end") + _top(f"{_SUB} {_TAKE}u.blk.v;"),
+        _sub("function f(); return q[2]; endfunction") + _top(f"{_SUB} {_TAKE}u.f();"),
+        _top(f"for (genvar g = 0; g < 1; g++) begin : gg {_W} end {_TAKE}gg[0].q[2];"),
+    ],
+    ids=["below", "root", "escaped", "comment", "macro", "assign", "port_expression", "port",
+         "skipped_branch", "function", "task", "file_function", "package_function", "above",
+         "unrelated_module", "net_behind", "whole_port", "selected_port", "named_block",
+         "labelled_block", "function_of_the_module", "generate_block"],
+)  # fmt: skip
+def test_a_second_read_by_a_hierarchical_name(tmp_path: Path, text: str) -> None:
+    kinds = _build(tmp_path, text)
+    assert _MANY in kinds
+    assert _ONE not in kinds
+
+
+_BUS = "interface bus_if(input ca, cb, input [7:0] d); {}\n{} endinterface\n"
+_CAP = (
+    "module cap(input clk, bus_if bus, output logic o);"
+    " always_ff @(posedge clk) o <= bus.{}; endmodule\n"
+)
+_ON_BUS = "bus_if b(.ca, .cb, .d); cap a(.clk(cb), .bus(b), .o(o[0]));"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _BUS.format(_W, "") + _CAP.format("q[2]") + _top(_ON_BUS),
+        _BUS.format(_W, "modport m(input .x(q[2]));") + _CAP.format("x") + _top(_ON_BUS),
+        _top(f"{_W} clocking cbk @(posedge cb); input x = q[2]; endclocking {_TAKE}cbk.x;"),
+        _top(f"{_W} let x = q[2]; {_TAKE}x;"),
+        _top(f"{_W} logic x; initial force x = q[2]; {_TAKE}x;"),
+        _top(f"{_W} initial forever @(posedge cb) o[0] <= q[2];"),
+        "checker ck(logic x, c); logic y; always_ff @(posedge c) y <= x; endchecker\n"
+        + _top(f"{_W} ck a(q[2], cb);"),
+    ],
+    ids=["interface_member", "modport_expression", "clocking_block", "let", "force", "initial",
+         "checker"],
+)  # fmt: skip
+def test_a_second_read_in_a_construct_without_edges(tmp_path: Path, text: str) -> None:
+    assert _build(tmp_path, text) == {_MANY}
+
+
+def test_a_name_in_code_that_does_not_parse(tmp_path: Path) -> None:
+    (tmp_path / "t.sv").write_text(_sub() + _top(f"{_SUB} wire = ; {_TAKE}u.q[2];"))
+    assert run_build(tmp_path).parse_error_count == 1
+    assert _kinds(tmp_path)["sub"] == {_MANY}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # No reference: a string, a comment, a named connection, a member of that
+        # name in a skipped branch of another build, another name.
+        _sub() + _top(f'{_SUB} /* u.q[2] */ initial $display("u.q[2]"); // u.q[2]'),
+        "module kid(input q); endmodule\n" + _sub() + _top(f"{_SUB} kid a(.q(d[0]));"),
+        _sub("logic v; always_ff @(posedge ca) v <= d[0];") + _top(f"{_SUB} {_TAKE}u.v;"),
+        # What only a reference from outside would need.
+        _sub("function f(); return q[2]; endfunction") + _top(_SUB),
+        _sub("always_comb begin : blk logic v; v = q[2]; end") + _top(_SUB),
+        # An initial value is no read.
+        _sub("initial q = 0;") + _top(_SUB),
+    ],
+    ids=["string_and_comments", "named_connection", "another_net", "uncalled_function",
+         "unread_block", "initial_value"],
+)  # fmt: skip
+def test_no_second_read(tmp_path: Path, text: str) -> None:
+    kinds = _build(tmp_path, text)
+    assert _ONE in kinds
+    assert _MANY not in kinds
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "typedef struct packed {logic [7:0] q;} s_t;\n"
+        + _sub()
+        + _top(f"{_SUB} s_t s; always_ff @(posedge ca) s.q <= d;"),
+        _sub() + "class k; int q; function int f(); return this.q; endfunction endclass\n"
+        + _top(_SUB),
+    ],
+    ids=["struct_member", "class_member"],
+)  # fmt: skip
+def test_a_member_of_the_name_is_a_false_alarm(tmp_path: Path, text: str) -> None:
+    """Which object a dotted name is of is not looked up: the safe side."""
+    kinds = _build(tmp_path, text)
+    assert _MANY in kinds
+    assert _ONE not in kinds
+
+
+#: `q[1]` goes to the clock of `cell_a`, `q[2]` to that of `cell_b`; the module
+#: of the two is analysed per instance.
+_CELLS = (
+    "module sync2(input c, input p, output logic o); logic s; wire n = p;"
+    " if (1) begin : gg wire g = p; end if (1) begin wire h = p; end"
+    " always_ff @(posedge c) begin s <= p; o <= s; end endmodule\n"
+    + _top(
+        f"{_REG} wire v = q[1], w = q[2];"
+        " sync2 cell_a(.c(cb), .p(v), .o(o[0])); sync2 cell_b(.c(cc), .p(w), .o(o[1]));"
+    )
+    + "module watch(output v); assign v = REF; endmodule\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("reference", "kind"),
+    [
+        ("top.cell_c.p", {_ONE}),
+        ("top.cell_c.n", {_ONE}),
+        ("a_struct.n", {_ONE}),
+        # Its clock is not known: one of `cb` would take a second bit.
+        ("top.cell_b.p", {_ONE, _MANY}),
+        ("top.cell_b[0].p", {_ONE, _MANY}),
+        ("top.cell_b.n", {_ONE, _MANY}),
+        # In a block, the instance is not in front of the name.
+        ("top.cell_b.gg.g", {_MANY}),
+        ("top.cell_b.genblk2.h", {_MANY}),
+        # Both; upwards, by the module's name; what is before the dot is unknown.
+        ("top.cell_a.p + top.cell_b.p", {_MANY}),
+        ("sync2.p", {_MANY}),
+        ("`CELL.p", {_MANY}),
+    ],
+)
+def test_a_reference_keeps_to_its_instance(tmp_path: Path, reference: str, kind: set[str]) -> None:
+    """A testbench that looks into one synchronizer leaves the others alone."""
+    (tmp_path / "t.sv").write_text(_CELLS.replace("REF", reference))
+    run_build(tmp_path)
+    assert _kinds(tmp_path)["top"] == kind
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("a.b[1].c <= x.\\y+z .w;", {"a.b", "b.c", "x.y_z", "y_z.w"}),
+        ("m u (.a(b), .c, .d(e.f)); g(1.5e3, 2 . q);", {"e.f", ".q"}),
+        ('$display("a.b\\"c.d", e.f); // g.h\n/* i.j\n */ k.l', {"e.f", "k.l"}),
+        (r"\a//b .c \"x .d", {"a__b.c", "_x.d"}),
+        ("$root.top.u[f(a[1])] [2] . q + `M.r", {"$root.top", "top.u", "u.q", ".r"}),
+        ("p::q[2] + $unit::r", set()),
+    ],
+)
+def test_member_names(text: str, names: set[str]) -> None:
+    assert systemverilog._member_names(systemverilog._plain_code(text)) == names
+
+
 @pytest.mark.parametrize(
     "text",
     [

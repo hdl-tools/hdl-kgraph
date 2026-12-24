@@ -42,6 +42,7 @@ import networkx as nx
 from hdl_kgraph.graph import clocks, rdc, summary, synchronizers, uvm
 from hdl_kgraph.graph.cell_paths import sql_cell_paths
 from hdl_kgraph.graph.elements import (
+    UNSEEN_ATTRS,
     Decl,
     PortRead,
     decl_from,
@@ -1317,6 +1318,8 @@ def _declared_safe_crossings(
                     )
                     reg_via = _register_via(query, via, selects)
                     obj_roots = frozenset(objects.roots(dst, str(query or ""), obj[1], reg_via))
+                    if query != "ports" and objects.merged(obj_roots):
+                        elements.add(obj)  # #516
                     if state == clocks.PORT_WARNED:
                         unit = clocks.sub_top_of(top, (tc_id, obj[1], dst))
                         if unit is not None:
@@ -1350,7 +1353,7 @@ def _declared_safe_crossings(
                 box_roots = frozenset(objects.roots(box.net, box.query, box_pattern, box.via))
                 boxed = clocks.black_box_false_path_objects(attrs, box_pattern, box_roots)
                 found.extend((obj, False) for obj in boxed)
-                if clocks.undecided_box(objects, box):
+                if clocks.undecided_box(objects, box) or objects.merged(box_roots):
                     elements.update((role, box_pattern) for role, *_rest in boxed)  # #416
             paths.add(
                 tc_id,
@@ -1801,6 +1804,7 @@ def _sql_sdc_paths(
     objects: list[tuple[str, str, str]] = []
     elements: list[clocks.ElementSelect] = []
     chains: list[tuple[str, str, tuple[str, ...]]] = []
+    merging: set[tuple[str, bool]] = set()  # #516
     names = _Names(conn)
     included = functools.cache(lambda: _includes_generated(conn, inactive))
     for src, kind, src_attrs, dst, role, query, pattern, via, selects in conn.execute(
@@ -1830,11 +1834,15 @@ def _sql_sdc_paths(
             )  # #350, #373
             objects.append((str(dst), str(query or ""), path))
             chains += clocks.id_chain(str(dst), str(query or ""), _register_via(query, via))
+            if clocks.is_false_path(NodeKind(kind), attrs):
+                merging |= clocks.merging_net(
+                    str(dst), str(query or ""), path, {"via": _json(via), "query": query}
+                )
     # The instance objects of the false paths (#329), by name path (#343).
-    for src, dst, pattern, via, element, selects in conn.execute(
+    for src, dst, pattern, via, element, selects, role in conn.execute(
         "SELECT e.src, e.dst, json_extract(e.attrs, '$.pattern'), "
         "json_extract(e.attrs, '$.via'), json_extract(e.attrs, '$.element'), "
-        "json_extract(e.attrs, '$.selects') "
+        "json_extract(e.attrs, '$.selects'), json_extract(e.attrs, '$.role') "
         "FROM edges e JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
         "WHERE e.kind = ? AND dn.kind = ? AND sn.kind = ? "
         "AND json_extract(sn.attrs, '$.set_type') = 'false_path'",
@@ -1847,7 +1855,11 @@ def _sql_sdc_paths(
             path = clocks.cell_object_path(str(pattern or ""), obj, names.name)
             objects.append((str(dst), clocks.INSTANCE_QUERY, path))
             chains += clocks.cell_id_chain(str(pattern or ""), path, obj)  # #394
+            if role != "to":
+                merging |= {(port, False) for port in _output_ports(conn, str(dst))}
     black_box = _sql_black_box_nets(conn)
+    boxes = _sql_black_box_constraint_objects(conn, black_box, skip)
+    merging |= {(box.net, False) for _tc, _pattern, box in boxes}
     named, parts, ids = clocks.box_sdc_paths(
         [
             *_sql_black_box_objects(conn, black_box, skip),
@@ -1860,10 +1872,30 @@ def _sql_sdc_paths(
                 black_box,
                 "sources",
             ),
-            *_sql_black_box_constraint_objects(conn, black_box, skip),
+            *boxes,
         ]
     )
-    return clocks.sdc_paths([*objects, *named], names.name, [*elements, *parts], [*chains, *ids])
+    return clocks.sdc_paths(
+        [*objects, *named], names.name, [*elements, *parts], [*chains, *ids], merging
+    )
+
+
+def _output_ports(conn: sqlite3.Connection, inst: str) -> list[str]:
+    """SQL twin of :func:`hdl_kgraph.graph.clocks._graph_output_ports` (#516)."""
+    return [
+        str(port)
+        for (port,) in conn.execute(
+            "SELECT p.id FROM edges i JOIN edges d ON d.src = i.dst AND d.kind = ? "
+            "JOIN nodes p ON p.id = d.dst AND p.kind = ? WHERE i.kind = ? AND i.src = ? "
+            "AND COALESCE(json_extract(p.attrs, '$.direction'), '') != 'input'",
+            (
+                EdgeKind.DECLARES.value,
+                NodeKind.PORT.value,
+                EdgeKind.INSTANTIATES.value,
+                inst,
+            ),
+        )
+    ]
 
 
 def _clock_port_refs(conn: sqlite3.Connection, skip: Container[str] = ()) -> list[clocks.PortRef]:
@@ -1990,6 +2022,23 @@ def _cdc_suspects(
     facts.seed(index, raw + index.static)
     raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id)
     clocks.refine_static(index, facts)
+    # The joint false paths (#314) read each crossing's ends; those they
+    # cannot match are noted.
+    joint = bool(safe.paths.joint)
+    resets = (
+        clocks.reset_reads(view, _process_edges(conn, EdgeKind.RESETS))
+        if joint or safe.paths.hier_pins  # #391: a pin note's flop
+        else set()
+    )
+    undecided: set[str] = set()
+    raw, waived = clocks.timed_launchers(
+        index,
+        raw,
+        safe,
+        resets,
+        synchronizers.launch_cones(index, facts, clocks.base_id),
+        undecided,
+    )
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
     base = clocks.base_id
@@ -2100,15 +2149,6 @@ def _cdc_suspects(
     # A crossing between two domains of one `[cdc] same_clock` group (#248) is
     # not listed, unless declared safe: kept in the index, after the
     # classification above, so the others read as without the declaration.
-    # The joint false paths (#314) read each crossing's ends; those they
-    # cannot match are noted.
-    joint = bool(safe.paths.joint)
-    resets = (
-        clocks.reset_reads(view, _process_edges(conn, EdgeKind.RESETS))
-        if joint or safe.paths.hier_pins  # #391: a pin note's flop
-        else set()
-    )
-    undecided: set[str] = set()
     rows = []
     for row in zip(raw, syncs, unsyncs, branches, strict=True):
         sig, driver, root, proc, reader_root, _conf = row[0]
@@ -2201,6 +2241,11 @@ def _cdc_suspects(
             "site": sites.site(driver, proc, root, reader_root),
             "placement": sites.placement(driver, proc, root, reader_root),
             "declared_async": verdict[1],
+            "waived_launchers": tuple(
+                clocks.launcher_label(reg, names.qual, instance)
+                for reg in waived.get((sig, root, proc, reader_root), ())
+                if not verdict[0]
+            ),
         }
         for (sig, driver, root, proc, reader_root, conf), sync, unsync, branch, verdict in rows
     ]
@@ -2289,6 +2334,24 @@ class _SqlDesign:
             (NodeKind.SIGNAL.value, NodeKind.PORT.value),
         )
         return [nid for nid, held, name in rows.fetchall() if decl_scope(held, name) == scope]
+
+    def all_nets(self) -> Iterator[tuple[str, str, str]]:
+        yield from self._conn.execute(
+            "SELECT id, qualified_name, name FROM nodes WHERE kind IN (?, ?)",
+            (NodeKind.SIGNAL.value, NodeKind.PORT.value),
+        ).fetchall()
+
+    def unseen(self) -> Iterator[tuple[str, Any, Any, Any]]:
+        rows = self._conn.execute(
+            "SELECT qualified_name, attrs FROM nodes WHERE "
+            + " OR ".join("attrs LIKE ?" for _key in UNSEEN_ATTRS),
+            [f'%"{key}"%' for key in UNSEEN_ATTRS],
+        )
+        for qualified, raw in rows.fetchall():
+            attrs = json.loads(raw)
+            found = [attrs.get(key) for key in UNSEEN_ATTRS]
+            if any(found):
+                yield qualified, found[0], found[1], found[2]
 
     def uncertain(self) -> tuple[bool, bool]:
         def some(where: str, *args: str) -> bool:

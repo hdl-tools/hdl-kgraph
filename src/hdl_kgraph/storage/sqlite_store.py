@@ -1244,6 +1244,28 @@ class SqliteStore:
                 )
             ]
 
+    def has_false_path_objects(self) -> bool:
+        """Whether some ``set_false_path`` names a net, pin, port or cell, not
+        clocks only (#517), or has an object with a path, which may be a pin of
+        a black-box cell: that one has no edge (#516)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                "SELECT 1 FROM edges e JOIN nodes c ON c.id = e.src JOIN nodes o ON o.id = e.dst "
+                "WHERE e.kind = ? AND o.kind != ? "
+                "AND json_extract(c.attrs, '$.set_type') = 'false_path' LIMIT 1",
+                (EdgeKind.CONSTRAINS.value, NodeKind.CLOCK.value),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    'SELECT 1 FROM nodes c, json_each(\'["from", "through", "to"]\') role '
+                    "WHERE c.kind = ? AND json_extract(c.attrs, '$.set_type') = 'false_path' "
+                    "AND (json_extract(c.attrs, '$.' || role.value) LIKE '%/%' "
+                    "OR json_extract(c.attrs, '$.' || role.value) LIKE '%:%') LIMIT 1",
+                    (NodeKind.TIMING_CONSTRAINT.value,),
+                ).fetchone()
+            return row is not None
+
     def has_false_path_pins(self) -> bool:
         """Whether some ``set_false_path`` object names a port by
         ``get_pins``: a pin of a hierarchical instance (#515)."""

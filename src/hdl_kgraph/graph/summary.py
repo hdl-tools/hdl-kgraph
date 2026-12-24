@@ -394,7 +394,12 @@ def group_suspects(suspects: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     between the launching register and the crossing (``timer.assign@230``).
     An entry listed although an SDC domain-level declaration covers it,
     because it has no recognized synchronizer (#276), ends with
-    ``declared_async: true``.
+    ``declared_async: true``. One that a ``set_false_path`` waives for some of
+    its launching registers only (#517) ends with ``waived_launchers``, those
+    registers' processes (qualified name, and instance path of a per-instance
+    copy) in any occurrence, at most :data:`MAX_WAIVED_LAUNCHERS`, with
+    ``waived_launcher_count`` when there are more; ``driver_id`` is one whose
+    paths are timed.
     """
     return [entry for entry, _ in _grouped(suspects)]
 
@@ -488,6 +493,12 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
         # no recognized synchronizer. Present only when true.
         if first.get("declared_async"):
             entry["declared_async"] = True
+        # The launching registers whose paths a false path waives (#517).
+        waived = sorted({reg for m in members for reg in m.get("waived_launchers") or ()})
+        if waived:
+            entry["waived_launchers"] = waived[:MAX_WAIVED_LAUNCHERS]
+            if len(waived) > MAX_WAIVED_LAUNCHERS:
+                entry["waived_launcher_count"] = len(waived)
         configured = any((m.get("placement") or {}).get("configured") for m in members)
         out.append((entry, configured))
     return sorted(
@@ -590,6 +601,9 @@ def _listed_uses(members: list[dict[str, Any]]) -> tuple[list[str], bool]:
         rank[chosen] = min(rank.get(chosen, r), r)
     return clocks.diverse_paths(rank, MAX_GROUP_INSTANCES), len(rank) > MAX_GROUP_INSTANCES
 
+
+#: Cap on the ``waived_launchers`` a CDC entry names (#517).
+MAX_WAIVED_LAUNCHERS = 5
 
 #: Cap on the listed CDC entries (groups, #193); every count stays exact.
 MAX_CDC_ENTRIES = 50

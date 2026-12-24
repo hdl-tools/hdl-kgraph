@@ -458,6 +458,8 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         listed crossing between clocks SDC declares asynchronous
         (`set_clock_groups`, clock-to-clock `set_false_path`) that has no
         recognized synchronizer: only synchronized ones are suppressed.
+        `waived_launchers` (#517) names launching registers whose paths a
+        `set_false_path` waives; those from `driver_id` are still timed.
         A summary from an older build has no `synchronizer` keys: treat every
         suspect as unsynchronized until `hdl-kgraph update` refreshes it."""
         return ctx.run(lambda q: q.clock_domains())

@@ -145,6 +145,7 @@ from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
 from hdl_kgraph.graph.const_expr import split_array_dims
 from hdl_kgraph.graph.elements import (
+    UNSEEN_ATTRS,
     Decl,
     Design,
     ElementReads,
@@ -269,6 +270,10 @@ class CdcSuspect:
     #: covers it, because it has no recognized synchronizer (#276,
     #: :func:`sdc_verdict`); ``declared_safe`` is then ``False``.
     declared_async: bool = False
+    #: The other registers of the launch clock that reach the crossing and that
+    #: an SDC ``set_false_path`` waives (#517, :func:`timed_launchers`), named by
+    #: :func:`launcher_label`: only their paths are not timed.
+    waived_launchers: tuple[str, ...] = ()
 
 
 class _UnionFind:
@@ -1383,6 +1388,9 @@ class AliasView:
     #: module is expanded (#180), joined or not: :func:`clock_network` reads
     #: their terms to tell a clock term from an enable or a select (#227).
     gates: list[Gate] = field(default_factory=list)
+    #: The formal ports that still merge a net some ``set_false_path`` object
+    #: names with another instance's (:func:`still_merged`, #516).
+    merged: frozenset[str] = frozenset()
 
     def find(self, node_id: str) -> str:
         return self.uf.find(node_id)
@@ -1437,6 +1445,13 @@ class AliasView:
             return {self.uf.find(node_id)}
         return {self.uf.find(c) for c in ctx.copies(node_id)}
 
+    def copy_instances(self, node_id: str) -> list[tuple[str, str]]:
+        """``(alias-root, instance)`` of every copy of a real node: the last
+        instance of the copy's path, ``""`` for one that stands for them all."""
+        copies = [node_id] if self.contexts is None else self.contexts.copies(node_id)
+        paths = ((copy, ctx_path(copy)) for copy in copies)
+        return [(self.uf.find(c), step_id(path[-1]) if path else "") for c, path in paths]
+
 
 @dataclass(frozen=True)
 class SdcPaths:
@@ -1463,6 +1478,72 @@ class SdcPaths:
     #: do not tell apart (``g.u`` beside an instance array ``u``) is still
     #: expanded for.
     chains: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    #: ``(net id, plain)`` of the nets the ``set_false_path`` objects other
+    #: than ``get_ports`` ones name (#516): a net, a pin, a register's, a
+    #: black-box pin's, or an output port of a ``-from`` / ``-through``
+    #: instance object. *plain* for one with no instance path, which names
+    #: every instance of the unit declaring it. Read by
+    #: :func:`merging_formals`.
+    merging: tuple[tuple[str, bool], ...] = ()
+
+
+def merging_formals(
+    sdc: SdcPaths | None,
+    bindings: list[Binding],
+    uf: _UnionFind,
+    hierarchy: Callable[[], Hierarchy],
+    copies: Iterable[tuple[str, str]] = (),
+) -> dict[str, list[str]]:
+    """The formal ports that merge a net a ``set_false_path`` object names
+    with another instance's (#516), each with the modules declaring it.
+
+    ``dst u (.d(x))`` and ``dst v (.d(y))`` make ``x`` and ``y`` one net
+    through ``dst.d`` (:func:`alias_collapses`, #176, judged here for the
+    named nets, not for the clocks), so a false path on ``x``, or from the
+    register or instance driving it, reached the crossing on ``y``, too.
+    Analysed per instance path (#180), the two are told apart. Only nets that
+    can coexist in one elaboration count (:func:`coexisting_collapses`), and
+    not a formal of the unit whose net a plain name names: it names that net
+    in every instance. Port objects are left out: a net of the top level is
+    seldom merged by more than its own fan-out, and splitting for them costs
+    many modules (the reset and scan ports of a SoC). Shared by both
+    builders."""
+    if sdc is None or not sdc.merging:
+        return {}
+    named: dict[str, set[tuple[str, bool]]] = defaultdict(set)
+    for net, plain in sdc.merging:
+        named[uf.find(net)].add((net, plain))
+    pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
+    sites = alias_collapses(pairs, uf, named, copies)
+    if not sites:
+        return {}
+    h = hierarchy()
+    sites = coexisting_collapses(sites, bindings, h, copies)
+    formals = sorted({site.formal_id for found in sites.values() for site in found})
+    declarers = h.declarers(formals)
+    tops = _Tops(h)
+    out: dict[str, list[str]] = {}
+    for root, found in sorted(sites.items()):
+        units = {tops.unit_of_instance(net) if plain else "" for net, plain in named[root]}
+        for site in found:
+            modules = declarers.get(site.formal_id, [])
+            if any(unit not in modules for unit in units):
+                out[site.formal_id] = modules
+    return out
+
+
+def still_merged(
+    formals: Iterable[str], pairs: Iterable[tuple[str, str]], uf: _UnionFind
+) -> frozenset[str]:
+    """Those of *formals* (:func:`merging_formals`) that still join several
+    nets of the alias *pairs*: their module could not be analysed per
+    instance (:data:`MAX_CONTEXTS`). A false path on their net is undecided."""
+    wanted = set(formals)
+    if not wanted:
+        return frozenset()
+    pairs = list(pairs)
+    sites = alias_collapses(pairs, uf, {uf.find(formal) for formal in wanted})
+    return frozenset(s.formal_id for found in sites.values() for s in found) & wanted
 
 
 def sdc_expansion_roots(
@@ -1657,8 +1738,10 @@ def _resolve_aliases(
         collapses = coexisting_collapses(collapses, bindings, h, taken)
         if collapses:
             ctx = instance_contexts(collapses, bindings, h)
-    if sdc is not None and (sdc.objects or sdc.elements or sdc.chains):
+    merging = merging_formals(sdc, bindings, uf, hierarchy_once, taken)  # #516
+    if sdc is not None and (sdc.objects or sdc.elements or sdc.chains or merging):
         extra = sdc_expansion_roots(sdc, hierarchy_once(), ctx)
+        extra = sorted({*extra, *(m for modules in merging.values() for m in modules)})
         split = element_splits(sdc)  # #349
         if split:
             # Each split instance's module is expanded, so the instance is
@@ -1673,6 +1756,7 @@ def _resolve_aliases(
             collapses,
             copy_conf=_copy_conf(uf, local, taken),
             target_roots={uf.find(dst) for _src, dst in clocked},
+            merged=still_merged(merging, pairs, uf),
         )
     harmful = {site.formal_id for sites in collapses.values() for site in sites}
     pairs = ctx.pairs(bindings)
@@ -1686,7 +1770,14 @@ def _resolve_aliases(
         for root, sites in alias_collapses(pairs, uf, roots, taken).items()
         if (kept := [site for site in sites if site.formal_id in harmful])
     }
-    return AliasView(uf, remaining, ctx, _copy_conf(uf, local, taken), roots)
+    return AliasView(
+        uf,
+        remaining,
+        ctx,
+        _copy_conf(uf, local, taken),
+        roots,
+        merged=still_merged(merging, pairs, uf),
+    )
 
 
 def gate_sources(
@@ -3711,6 +3802,14 @@ class SdcObjects(_SdcChains):
             return ""
         return self._lookup()[1].unit_of_instance(obj.net)
 
+    def merged(self, roots: frozenset[str]) -> bool:
+        """Whether a net of *roots* stands for several instances' nets, only
+        some of them named, as their module could not be analysed per instance
+        (:attr:`AliasView.merged`, #516): a ``set_false_path`` object on it is
+        undecided."""
+        find = self._view.find
+        return bool(roots) and any(find(formal) in roots for formal in self._view.merged)
+
     def element_exact(self, target: str, via: tuple[str, ...]) -> bool:
         """Whether a register name bound through the instance chain *via*
         with keyed elements (#350, #349) names its element's flops exactly:
@@ -3946,6 +4045,7 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
     objects: list[tuple[str, str, str]] = []
     elements: list[ElementSelect] = []
     chains: list[tuple[str, str, tuple[str, ...]]] = []
+    merging: set[tuple[str, bool]] = set()  # #516
     for src, target, data in _edges(g, EdgeKind.CONSTRAINS):
         kind = g.nodes[target]["kind"]
         attrs = data["attrs"]
@@ -3957,6 +4057,8 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
                 path = cell_object_path(pattern, obj, lambda n: str(g.nodes[n]["name"]))
                 objects.append((target, INSTANCE_QUERY, path))  # #329, #343
                 chains += cell_id_chain(pattern, path, obj)  # #394
+                if attrs.get("role") != "to":
+                    merging |= {(port, False) for port in _graph_output_ports(g, target)}
             continue
         if kind not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
@@ -3970,9 +4072,13 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
             )  # #350, #373
             objects.append((target, str(attrs.get("query", "")), pattern))
             chains += id_chain(target, str(attrs.get("query", "")), register_via(attrs))
+            if is_false_path(g.nodes[src]["kind"], g.nodes[src]["attrs"]):
+                merging |= merging_net(target, str(attrs.get("query", "")), pattern, attrs)
     black_box = graph_black_box_nets(g)
     # Every black-box constraint object is a false-path endpoint or a
     # net-tying case analysis (:func:`has_black_box_candidate`).
+    boxes = graph_black_box_constraint_objects(g, black_box)
+    merging |= {(box.net, False) for _tc, _pattern, box in boxes}
     named, parts, ids = box_sdc_paths(
         [
             *graph_black_box_objects(g, black_box),
@@ -3985,12 +4091,41 @@ def graph_sdc_paths(g: nx.MultiDiGraph, inactive: SdcInactive | None = None) -> 
                 black_box,
                 "sources",
             ),
-            *graph_black_box_constraint_objects(g, black_box),
+            *boxes,
         ]
     )
     return sdc_paths(
-        [*objects, *named], lambda n: str(g.nodes[n]["name"]), [*elements, *parts], [*chains, *ids]
+        [*objects, *named],
+        lambda n: str(g.nodes[n]["name"]),
+        [*elements, *parts],
+        [*chains, *ids],
+        merging,
     )
+
+
+def _graph_output_ports(g: nx.MultiDiGraph, inst: str) -> set[str]:
+    """The ports of the units the INSTANCE *inst* instantiates that are no
+    input: what a path launched in it, or passing it, leaves by (#516)."""
+    return {
+        port
+        for _i, unit, d in g.out_edges(inst, data=True)
+        if d["kind"] is EdgeKind.INSTANTIATES
+        for _u, port, dd in g.out_edges(unit, data=True)
+        if dd["kind"] is EdgeKind.DECLARES
+        and g.nodes[port]["kind"] is NodeKind.PORT
+        and g.nodes[port]["attrs"].get("direction") != "input"
+    }
+
+
+def merging_net(
+    target: str, query: str, pattern: str, attrs: Mapping[str, Any]
+) -> set[tuple[str, bool]]:
+    """The :attr:`SdcPaths.merging` entry of the ``set_false_path`` net
+    object ``query pattern`` on *target*, its CONSTRAINS edge's *attrs*: none
+    for a ``get_ports`` one. Shared by both builders."""
+    if query == "ports":
+        return set()
+    return {(target, not object_path(query, pattern) and not register_via(attrs))}
 
 
 def via_elements(attrs: Mapping[str, Any]) -> list[ElementSelect]:
@@ -4034,14 +4169,16 @@ def sdc_paths(
     name_of: Callable[[str], str],
     elements: Iterable[ElementSelect] = (),
     chains: Iterable[tuple[str, str, tuple[str, ...]]] = (),
+    merging: Iterable[tuple[str, bool]] = (),
 ) -> SdcPaths | None:
     """The :class:`SdcPaths` of *objects* that have an instance path, of
-    the *elements* named (#349) and of the instance id *chains* (#394), or
-    ``None``."""
+    the *elements* named (#349), of the instance id *chains* (#394) and of
+    the *merging* nets (#516), or ``None``."""
     kept = tuple(sorted({obj for obj in objects if object_path(obj[1], obj[2])}))
     named = tuple(sorted(set(elements)))
     by_id = tuple(sorted(set(chains)))
-    return SdcPaths(kept, name_of, named, by_id) if kept or named or by_id else None
+    nets = tuple(sorted(set(merging)))
+    return SdcPaths(kept, name_of, named, by_id, nets) if kept or named or by_id or nets else None
 
 
 def id_chain(target: str, query: str, via: Iterable[str]) -> list[tuple[str, str, tuple[str, ...]]]:
@@ -6199,6 +6336,8 @@ def _declared_safe_crossings(
                     )
                     via = register_via(data["attrs"])
                     roots = frozenset(objects.roots(tgt, query, pattern, via))
+                    if query != "ports" and objects.merged(roots):
+                        elements.add((role, pattern))  # #516
                     if state == PORT_WARNED:
                         unit = sub_top_of(top, (tc_id, pattern, tgt))
                         if unit is not None:
@@ -6234,7 +6373,7 @@ def _declared_safe_crossings(
                 roots = frozenset(objects.roots(box.net, box.query, pattern, box.via))
                 boxed = black_box_false_path_objects(attrs, pattern, roots)
                 found.extend((obj, False) for obj in boxed)
-                if undecided_box(objects, box):
+                if undecided_box(objects, box) or objects.merged(roots):
                     elements.update((role, pattern) for role, *_rest in boxed)  # #416
             paths.add(
                 tc_id,
@@ -8457,6 +8596,12 @@ class CdcIndex:
     #: process -> the net roots it no longer reads under the ties: those only
     #: a tied select's unpicked operands read (:func:`tied_drops`, #236).
     static_drops: dict[str, set[str]] = field(default_factory=dict)
+    #: The net roots that hand no domain on (resets and tied nets) and those a
+    #: domain reaches through one combinational process at most (resets and the
+    #: clock network), as :func:`_bridge_combinational` read them (#517,
+    #: :func:`bridged_launchers`).
+    held_nets: set[str] = field(default_factory=set)
+    one_step_nets: set[str] = field(default_factory=set)
     #: The nets each ``[cdc] same_clock`` group resolves to (#248), with their
     #: pattern's instance path, one sorted list per canonical group
     #: (:func:`same_clock_nets`), so the RDC view can match its own roots.
@@ -8764,6 +8909,8 @@ def cdc_analysis(
         links=links,
         static_values=static_values,
         static_drops=drops,
+        held_nets=set(reset_nets) | static_roots,
+        one_step_nets=set(reset_nets) | set(network.carrying),
     )
     return crossings, index
 
@@ -9030,6 +9177,133 @@ def _keep_nearest(
         levels[conf] = (depth, driver)
         return True
     return False
+
+
+def bridged_launchers(index: CdcIndex, net: str) -> dict[str, dict[str, tuple[float, int]]]:
+    """Launch root -> each register whose domain :func:`_bridge_combinational`
+    carries to *net* -> the ``(bottleneck confidence, combinational
+    processes)`` of its best path (#517). The bridge keeps the best register
+    only; this is the same reduction walked back from one net: no net of
+    :attr:`CdcIndex.held_nets` is passed, and at most one process lies before
+    one of :attr:`CdcIndex.one_step_nets`."""
+    found: dict[str, dict[str, tuple[float, int]]] = {}
+    start = (net, 1 if net in index.one_step_nets else None)
+    # (net, processes still allowed before it) -> confidence -> fewest processes
+    levels: dict[tuple[str, int | None], dict[float, int]] = {start: {1.0: 0}}
+    todo = [(start, 1.0, 0)]
+    while todo:
+        (at, left), conf, depth = todo.pop()
+        if levels[at, left].get(conf) != depth:
+            continue  # a shorter way there was found since
+        for proc in index.drivers.get(at, ()):
+            driven = min(conf, max(c for r, c, _s in index.drives[proc] if r == at))
+            if proc in index.proc_domain:
+                root, clocked = index.proc_domain[proc]
+                got = (min(driven, clocked), depth)
+                regs = found.setdefault(root, {})
+                held = regs.get(proc)
+                if held is None or (-got[0], got[1]) < (-held[0], held[1]):
+                    regs[proc] = got
+                continue
+            if proc in index.ambiguous or left == 0:
+                continue
+            gone = index.static_drops.get(proc, ())
+            for read, rconf, _sig in index.reads.get(proc, ()):
+                if read in index.held_nets or read in gone:
+                    continue
+                allowed = None if left is None else left - 1
+                if read in index.one_step_nets:
+                    allowed = 1 if allowed is None else min(allowed, 1)
+                into = levels.setdefault((read, allowed), {})
+                level = min(driven, rconf)
+                if any(c >= level and d <= depth + 1 for c, d in into.items()):
+                    continue
+                into[level] = depth + 1
+                todo.append(((read, allowed), level, depth + 1))
+    return found
+
+
+def launcher_label(
+    proc: str, qual_of: Callable[[str], str], instance: Callable[[str], str | None]
+) -> str:
+    """How a payload names a launching register's process (#517): its
+    qualified name, with its instance path when it is a per-instance copy:
+    ``src.always@3 (top.u1)``. Shared by both builders."""
+    path = instance(proc)
+    return qual_of(base_id(proc)) + (f" ({path})" if path else "")
+
+
+def timed_launchers(
+    index: CdcIndex,
+    crossings: list[Crossing],
+    safe: DeclaredSafe,
+    resets: Container[tuple[str, str]],
+    launchers_of: Callable[[str], Mapping[str, Mapping[str, int]] | None],
+    undecided: set[str],
+) -> tuple[list[Crossing], dict[_Key, list[str]]]:
+    """*crossings* with, for one whose launching register the false paths of
+    *safe* waive while another of the same clock still reaches it, that other
+    one as its launcher (#517); and the waived registers of each crossing
+    left with one that is not, by :data:`_Key`.
+
+    A crossing stands for every register of its launch clock that reaches its
+    net, and names the nearest. A ``set_false_path -from`` one of them says
+    nothing about the paths of the others, so the crossing is as it would be
+    without the waived registers: gone when none is left (its launcher stays,
+    and :func:`sdc_verdict` waives it), else the nearest of the rest launches
+    it, at that path's confidence. The registers are those the bridge carries
+    (:func:`bridged_launchers`) and the assignment facts do not refute
+    (*launchers_of*, the cone walk of ``synchronizers.refine_crossings``).
+    *undecided* collects the false paths the graph cannot match, as in
+    :meth:`FalsePaths.waives`. Shared by both builders, before the crossings
+    are classified."""
+    covered, paths = safe.roots, safe.paths
+    taken: dict[_Key, list[str]] = {}
+    if not paths.joint:
+        return crossings, taken
+    out: list[Crossing] = []
+    reach: dict[str, dict[str, dict[str, tuple[float, int]]]] = {}
+    for crossing in crossings:
+        net, driver, root, proc, reader_root, conf = crossing
+        if net in covered:
+            out.append(crossing)
+            continue
+        if net not in reach:
+            bridged = bridged_launchers(index, net)
+            cone = launchers_of(net)
+            if cone is not None:
+                bridged = {
+                    r: {p: at for p, at in regs.items() if p in cone.get(r, {})}
+                    for r, regs in bridged.items()
+                }
+            reach[net] = bridged
+        regs = reach[net].get(root, {})
+        waived: set[str] = set()
+        if regs.keys() - {driver}:
+            for reg in sorted(regs.keys() | {driver}):
+                ends = crossing_ends(
+                    index,
+                    net,
+                    root,
+                    reader_root,
+                    reg,
+                    (proc,),
+                    (proc, net) in resets,
+                    paths.through,
+                )
+                if paths.through_cells:
+                    paths.passes(ends)  # #340
+                if paths.waives(ends, covered, undecided):
+                    waived.add(reg)
+        left = {reg: at for reg, at in regs.items() if reg not in waived}
+        if driver in waived and left:
+            level, _depth, driver = min((-c, depth, reg) for reg, (c, depth) in left.items())
+            read = max(c for r, c, _s in index.reads[proc] if r == net)
+            conf = min(-level, read, index.proc_domain[proc][1])
+        out.append((net, driver, root, proc, reader_root, conf))
+        if waived and driver not in waived:
+            taken[net, root, proc, reader_root] = sorted(waived)
+    return out, taken
 
 
 def capped_count(index: CdcIndex) -> int:
@@ -9912,6 +10186,7 @@ def element_reads(
         name_of,
         view.find,
         view.roots_of,
+        view.copy_instances,
         pairs,
         view.unlinked,
         lambda a, b: a == b or one_clock(classes, a, b),
@@ -9984,6 +10259,17 @@ class GraphDesign:
             if d["kind"] in (NodeKind.SIGNAL, NodeKind.PORT)
             and decl_scope(d["qualified_name"], d["name"]) == scope
         ]
+
+    def all_nets(self) -> Iterator[tuple[str, str, str]]:
+        for n, d in self._g.nodes(data=True):
+            if d["kind"] in (NodeKind.SIGNAL, NodeKind.PORT):
+                yield n, str(d["qualified_name"]), str(d["name"])
+
+    def unseen(self) -> Iterator[tuple[str, Any, Any, Any]]:
+        for _n, d in self._g.nodes(data=True):
+            found = [d["attrs"].get(key) for key in UNSEEN_ATTRS]
+            if any(found):
+                yield str(d["qualified_name"]), found[0], found[1], found[2]
 
     def uncertain(self) -> tuple[bool, bool]:
         nodes = [d for _n, d in self._g.nodes(data=True)]
@@ -10110,6 +10396,23 @@ def cdc_report(
     )
     crossings = synchronizers.refine_crossings(index, crossings, facts, base_id)
     refine_static(index, facts)
+    # The joint false paths (#314) read each crossing's ends; those they
+    # cannot match are noted.
+    joint = bool(safe.paths.joint)
+    resets = (
+        reset_reads(view, process_edges(EdgeKind.RESETS))
+        if joint or safe.paths.hier_pins  # #391: a pin note's flop
+        else set()
+    )
+    undecided: set[str] = set()
+    crossings, waived = timed_launchers(
+        index,
+        crossings,
+        safe,
+        resets,
+        synchronizers.launch_cones(index, facts, base_id),
+        undecided,
+    )
     sites = CrossingSites(view, qual_of, name_of, tops)
     declared = sdc_same_clock(
         graph_generated_objects(sdc, black_box),
@@ -10199,15 +10502,6 @@ def cdc_report(
     index.sdc_inactive = inactive
     index.generated_sources = sources
     index.sdc_top_ports = top
-    # The joint false paths (#314) read each crossing's ends; those they
-    # cannot match are noted.
-    joint = bool(safe.paths.joint)
-    resets = (
-        reset_reads(view, process_edges(EdgeKind.RESETS))
-        if joint or safe.paths.hier_pins  # #391: a pin note's flop
-        else set()
-    )
-    undecided: set[str] = set()
     suspects: list[CdcSuspect] = []
     for crossing, sync, unsync, branch in zip(crossings, syncs, unsyncs, branches, strict=True):
         sig, driver, root, proc, reader_root, conf = crossing
@@ -10266,6 +10560,11 @@ def cdc_report(
                 site=sites.site(driver, proc, root, reader_root),
                 placement=sites.placement(driver, proc, root, reader_root),
                 declared_async=declared_async,
+                waived_launchers=tuple(
+                    launcher_label(reg, qual_of, instance)
+                    for reg in waived.get((sig, root, proc, reader_root), ())
+                    if not declared_safe
+                ),
             )
         )
     path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())

@@ -147,7 +147,11 @@ the major version, and schema changes ship with a migration.
   the crossing wide. So does whatever the graph cannot decide: an element that is
   itself a vector, a type name that is not known to be one plain vector, a
   parameter whose value differs or is not known, a black box or a `bind` on the
-  net, another declaration in a skipped `` `ifdef `` branch. On the SoC only the four
+  net, another declaration in a skipped `` `ifdef `` branch. The graph has no edge
+  for a hierarchical reference (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL
+  external name), so such a name anywhere in the design leaves the nets it can
+  mean wide; so do an `initial` block, a `let`, a clocking block or a modport
+  expression that reads the register. On the SoC only the four
   crossings of #509 change back (`soc_top.pmu_cpu_iso_en` under four tops), so
   every count is the one from before #509 (`unsynchronized_count` 312 and 212
   with `-D SYNTHESIS`). With this, a queue or dynamic array (`logic q [$]`)
@@ -155,6 +159,47 @@ the major version, and schema changes ship with a migration.
   no register transfers, so its crossings read `unknown` as before. The first
   `update` of a database that has a process reading a multi-bit net rebuilds it
   once (`cdc_reading` is now `elements`). No schema or IR version change.
+
+- **`query subsystems` gives the same answer on every run (#557).** Several files
+  can define a module of the same name and include the same header in it. An
+  instance written in that header belongs to each of those modules, but its
+  relations went to only one of them, which could be another one on the next
+  `build` or `update`; and the SQL version of the summary (bounded `update`)
+  listed the instance under one of them only. Each module now has its subsystem
+  and its relations, in both. No other design's summary changes, and an older
+  database is corrected when its summaries are next computed. No schema or IR
+  version change.
+
+- **A false path on one instance's net no longer waives the crossing of another
+  instance of the same module (#516); hidden crossings are listed.** Two
+  instances on the same clocks (`dst u (.d(x))`, `dst v (.d(y))`) were analysed
+  once, and their ports merged `x` and `y`. `-through [get_nets x]`, `-from
+  [get_cells x_q_reg]`, `-from [get_pins s1/q]` or `-through [get_pins u/d]`
+  waived both crossings, with no warning. The modules that merge the named net
+  are now analysed per instance path (#180), so exactly the named instance's
+  crossing is waived; `-from [get_cells s2]`, which did nothing, waives its own.
+  Past the expansion limit the false path is undecided and both stay listed.
+  `get_ports` objects keep their reading. An `update` of an older database with
+  a false path on an object computes the summaries again, once. No schema or IR
+  version change.
+
+- **A false path from one of several launching registers no longer waives the
+  whole crossing (#517); hidden crossings are listed.** Registers of one clock
+  that reach a capturing process through common logic (`assign m = a1_q ^
+  a2_q;`) are one crossing, named after the nearest of them. `-from [get_cells
+  a1_q_reg]`, `-through [get_nets a1_q]` or `-from [get_cells u1]` waived it
+  when they named that register, though `a2_q`'s path is still timed, and did
+  nothing, silently, when they named another one. Now the crossing is waived
+  only when every register that reaches it is, by one command or several. Else
+  it stays listed under a register that is timed, and its entry ends with the
+  new `waived_launchers`, the processes of the waived ones (at most 5,
+  `waived_launcher_count` past that), which `query cdc` prints. The wrong note
+  that no crossing passes through `-through [get_cells u2]` is gone when a
+  register in `u2` launches one with others. The CDC entry of a reset net now
+  agrees with the RDC view, which kept the launchers apart. Counts of designs
+  without such a line do not change. An `update` of an older database with a
+  false path on an object computes the summaries again, once (new value of the
+  meta key `cdc_reading`). No schema or IR version change.
 
 - **A false path on a pin of an instance waives only the paths that pass that
   pin (#515); hidden crossings are listed.** `-through [get_pins u/d]` was read

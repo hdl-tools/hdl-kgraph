@@ -1350,6 +1350,13 @@ def _weakest(verdicts: Iterable[_Verdict]) -> _Verdict:
     return stages, status, conf
 
 
+def launch_cones(
+    index: Any, facts: Facts, base_id: Callable[[str], str]
+) -> Callable[[str], dict[str, dict[str, int]] | None]:
+    """:meth:`_Classifier.launchers` of *index* (#517)."""
+    return _Classifier(index, facts, base_id).launchers
+
+
 def refine_crossings(
     index: Any,
     crossings: Iterable[tuple[str, str, str, str, str, float]],
