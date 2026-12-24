@@ -33,6 +33,7 @@ from hdl_kgraph.pipeline import (
     MACRO_READING,
     MACRO_READING_META,
     PORT_DECLS_META,
+    TOOL_META,
     UNDECLARED_NETS_META,
     default_db_path,
     run_build,
@@ -7247,6 +7248,130 @@ def _fed_nets(root: Path) -> list[list[str]]:
     return [r["listed"] for r in rows if r["source"] == "sdc_pin_feed_through"]
 
 
+# -- #522: false paths on an inout pin, and before a reset ------------------
+
+
+def _edit_pad_drives(p: Path) -> None:
+    _replace(p, "io.sv", "  assign t = ~d;\n", "  assign d = q;\n  assign t = ~d;\n")
+
+
+def _edit_pad_reads(p: Path) -> None:
+    _replace(p, "io.sv", "  assign d = q;\n", "")
+
+
+def _edit_inout_to_input(p: Path) -> None:
+    _replace(p, "io.sv", "inout wire d", "input wire d")
+
+
+def _edit_from_the_pin(p: Path) -> None:
+    _replace(p, "c.sdc", "-to [get_pins u/d]", "-from [get_pins u/d]")
+
+
+def _edit_input_to_inout(p: Path) -> None:
+    _replace(p, "io.sv", "input wire d", "inout wire d")
+
+
+def test_incremental_matches_full_inout_pin(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#522: update == build as the pin becomes an input and an inout again,
+    and as the SDC names it in ``-from``."""
+    src = fixtures_dir / "sdc_inout_reset_pins"
+    shutil.copy(src / "io.sv", tmp_path / "io.sv")
+    shutil.copy(src / "to.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, waived, source in (
+        (_edit_pad_drives, 1, None),
+        (_edit_pad_reads, 1, None),
+        (_edit_inout_to_input, 1, None),
+        (_edit_from_the_pin, 0, "sdc_pin_direction"),
+        (_edit_input_to_inout, 0, "sdc_pin_feed_through"),
+        (_edit_unrelated, 0, "sdc_pin_feed_through"),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        assert payload["cdc_suppressed_count"] == waived
+        assert [r["source"] for r in payload.get("unmatched_names", [])] == (
+            [source] if source else []
+        )
+
+
+def _edit_reset_to_data(p: Path) -> None:
+    _replace(p, "rcap.sv", "@(posedge cb or posedge r) if (r)", "@(posedge cb) if (r)")
+
+
+def _edit_data_to_reset(p: Path) -> None:
+    _replace(p, "rcap.sv", "@(posedge cb) if (r)", "@(posedge cb or posedge r) if (r)")
+
+
+def test_incremental_matches_full_reset_past_a_pin(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#522: the note for a path into a reset goes and comes back as ``r``
+    becomes data."""
+    src = fixtures_dir / "sdc_inout_reset_pins"
+    shutil.copy(src / "rcap.sv", tmp_path / "rcap.sv")
+    shutil.copy(src / "reset.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert _fed_nets(tmp_path) == [["r"]]
+    for edit in (_edit_reset_to_data, _edit_data_to_reset, _edit_unrelated):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        assert _fed_nets(tmp_path) == ([] if edit is _edit_reset_to_data else [["r"]])
+
+
+# -- #523: a half false path through a net before logic ---------------------
+
+
+def _edit_half_direct(p: Path) -> None:
+    _replace(p, "half.sv", "  assign m = ~a_q;\n", "  assign m = a_q;\n")
+
+
+def _edit_half_other_register(p: Path) -> None:
+    _replace(p, "half.sv", "q <= m;", "q2 <= m;")
+    _replace(p, "half.sv", "output logic q, y", "output logic q2, y")
+
+
+def _edit_half_register_back(p: Path) -> None:
+    _replace(p, "half.sv", "q2 <= m;", "q <= m;")
+    _replace(p, "half.sv", "output logic q2, y", "output logic q, y")
+
+
+def _edit_half_second_reader(p: Path) -> None:
+    _replace(p, "half.sv", "endmodule\n\nmodule top(", "endmodule\n\nmodule top(output logic z, ")
+    _replace(p, "half.sv", "q <= m;", "q <= m;\n  always_ff @(posedge cb) z <= ~a_q;")
+
+
+def test_incremental_matches_full_half_through(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#523: the note for a half goes and comes with the crossings past logic."""
+    src = fixtures_dir / "sdc_half_through"
+    shutil.copy(src / "half.sv", tmp_path / "half.sv")
+    shutil.copy(src / "both.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    for edit, said in (
+        (_edit_unrelated, []),
+        (_edit_half_other_register, ["a_q"]),
+        (_edit_half_register_back, []),
+        (_edit_half_direct, []),
+        (_edit_half_second_reader, ["a_q"]),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        payload = json.loads(incremental or "{}")
+        halves = [
+            u["name"]
+            for u in payload.get("unmatched_names", [])
+            if u["source"] == "sdc_half_false_path"
+        ]
+        assert halves[-1:] == said
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (
@@ -11856,6 +11981,143 @@ _UH_CASES = {
         0,
         1,
     ),
+    # #534: the filelist names the header, so the database has a record of it
+    # (with no content) also while it is missing.
+    "listed-first-created": _Uh(
+        {"list.f": "list_first.f", "top.sv": "top_svh.sv"},
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(changed=["inc/body.svh"]),
+        {"inc/body.svh": "changed", "top.sv": "include 'body.svh' now resolvable"},
+        0,
+        1,
+    ),
+    "listed-last-created": _Uh(
+        {"list.f": "list_last.f", "top.sv": "top_svh.sv"},
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(changed=["inc/body.svh"]),
+        {"inc/body.svh": "changed", "top.sv": "include 'body.svh' now resolvable"},
+        0,
+        1,
+    ),
+    "listed-nested-created": _Uh(
+        {"list.f": "list_nested.f", "top.sv": "top_outer_svh.sv", "inc/outer.svh": "outer.svh"},
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(changed=["inc/body.svh"]),
+        {
+            "inc/body.svh": "changed",
+            "inc/outer.svh": "include 'body.svh' now resolvable",
+            "top.sv": "include 'body.svh' now resolvable",
+        },
+        0,
+        1,
+    ),
+    "listed-first-edited": _Uh(
+        {"list.f": "list_first.f", "top.sv": "top_svh.sv", "inc/body.svh": "sync.inc"},
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(changed=["inc/body.svh"]),
+        {"inc/body.svh": "changed", "top.sv": "includes inc/body.svh"},
+        0,
+        1,
+    ),
+    "listed-first-removed": _Uh(
+        {"list.f": "list_first.f", "top.sv": "top_svh.sv", "inc/body.svh": "flop.inc"},
+        {"inc/body.svh": None},
+        ChangeSet(removed=["inc/body.svh"]),
+        {"inc/body.svh": "removed", "top.sv": "includes inc/body.svh"},
+        1,
+        0,
+    ),
+    # #535: a new file is found before the one in use, and the include names it
+    # by a macro, which the include-aware order of files (#443) cannot read.
+    "macro-name-found-earlier": _Uh(
+        {"rtl/top.sv": "top_hdr.sv", "inc/body.svh": "sync.inc"},
+        {"rtl/body.svh": "flop.inc"},
+        ChangeSet(added=["rtl/body.svh"]),
+        {
+            "rtl/body.svh": "added",
+            "rtl/top.sv": "include 'body.svh' now reads rtl/body.svh",
+        },
+        0,
+        1,
+    ),
+    "macro-name-of-an-earlier-file": _Uh(
+        {
+            "rtl/a.sv": "define_hdr.sv",
+            "rtl/top.sv": "top_hdr_elsewhere.sv",
+            "inc/body.svh": "sync.inc",
+        },
+        {"rtl/body.svh": "flop.inc"},
+        ChangeSet(added=["rtl/body.svh"]),
+        {
+            "rtl/body.svh": "added",
+            "rtl/top.sv": "include 'body.svh' now reads rtl/body.svh",
+        },
+        0,
+        1,
+    ),
+    "macro-name-in-a-header": _Uh(
+        {
+            "rtl/top.sv": "top_hdr_outer.sv",
+            "outer/outer_hdr.svh": "outer_hdr.svh",
+            "vendor/body.svh": "sync.inc",
+        },
+        {"outer/body.svh": "flop.inc"},
+        ChangeSet(added=["outer/body.svh"]),
+        {
+            "outer/body.svh": "added",
+            "rtl/top.sv": "include 'body.svh' now reads outer/body.svh",
+            "vendor/body.svh": "no longer included",
+        },
+        0,
+        1,
+    ),
+    "macro-name-first-removed": _Uh(
+        {"rtl/top.sv": "top_hdr.sv", "rtl/body.svh": "flop.inc", "inc/body.svh": "sync.inc"},
+        {"rtl/body.svh": None},
+        ChangeSet(removed=["rtl/body.svh"]),
+        {"rtl/top.sv": "includes rtl/body.svh"},
+        1,
+        0,
+    ),
+    "macro-name-created": _Uh(
+        {"rtl/top.sv": "top_hdr.sv"},
+        {"rtl/body.svh": "flop.inc"},
+        ChangeSet(added=["rtl/body.svh"]),
+        {
+            "rtl/body.svh": "added",
+            "rtl/top.sv": "include 'body.svh' now resolvable",
+        },
+        0,
+        1,
+    ),
+    "macro-name-unrelated-added": _Uh(
+        {"rtl/top.sv": "top_hdr.sv", "inc/body.svh": "sync.inc"},
+        {"rtl/other.svh": "other.svh"},
+        ChangeSet(added=["rtl/other.svh"]),
+        {"rtl/other.svh": "added"},
+        0,
+        0,
+    ),
+    "macro-name-added-later-in-the-search": _Uh(
+        {"rtl/top.sv": "top_hdr.sv", "rtl/body.svh": "sync.inc"},
+        {"inc/body.svh": "flop.inc"},
+        ChangeSet(added=["inc/body.svh"]),
+        {"inc/body.svh": "added"},
+        0,
+        0,
+    ),
+    "literal-found-earlier": _Uh(  # the control
+        {"rtl/top.sv": "top_svh.sv", "inc/body.svh": "sync.inc"},
+        {"rtl/body.svh": "flop.inc"},
+        ChangeSet(added=["rtl/body.svh"]),
+        {
+            "inc/body.svh": "include order changed",
+            "rtl/body.svh": "added",
+            "rtl/top.sv": "includes inc/body.svh",
+        },
+        0,
+        1,
+    ),
 }
 
 
@@ -11888,6 +12150,24 @@ def test_incremental_matches_full_after_an_edit_of_an_unlisted_header(
     assert run_update(tmp_path, options=options()).up_to_date
     run_build(tmp_path, options=options())
     assert updated == _tables(tmp_path)
+
+
+def test_a_listed_header_that_is_removed_and_comes_back(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#534: after the ``update`` in between, the header is one never read."""
+    header = "inc/body.svh"
+    files = {"list.f": "list_first.f", "top.sv": "top_svh.sv", header: "flop.inc"}
+    _uh_write(tmp_path, fixtures_dir, dict(files))
+    options = BuildOptions(filelists=[tmp_path / "list.f"], bounded_link=_BOUNDED_LINK)
+    run_build(tmp_path, options=options)
+    built = _tables(tmp_path)
+    _uh_write(tmp_path, fixtures_dir, {header: None})
+    run_update(tmp_path, options=options)
+    assert _unsynchronized(tmp_path) == set()
+    _uh_write(tmp_path, fixtures_dir, {header: "flop.inc"})
+    report = run_update(tmp_path, options=options)
+    assert report.reparsed == {header: "changed", "top.sv": "include 'body.svh' now resolvable"}
+    assert len(_unsynchronized(tmp_path)) == 1
+    assert _tables(tmp_path) == built
 
 
 def test_update_of_a_header_outside_the_root(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -11965,3 +12245,40 @@ def test_update_with_a_macro_named_fallback(tmp_path: Path) -> None:
     updated = _tables(tmp_path)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+# -- #526: another version of the tool wrote the database ----------------------
+
+
+@pytest.mark.parametrize("version", ["0.0.1", None], ids=["version", "sources"])
+def test_update_after_an_upgrade_matches_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str | None
+) -> None:
+    """The old tool misses the clock `cb`, so it lists no crossing. No file
+    changes, and the graph is wrong too, not only the summary."""
+    (tmp_path / "top.sv").write_text(
+        "module top(input logic ca, cb, d, output logic q);\n  logic a_q;\n"
+        "  always_ff @(posedge ca) a_q <= d;\n  always_ff @(posedge cb) q <= a_q;\nendmodule\n"
+    )
+    real = SystemVerilogParser.parse
+
+    def old_parse(self: SystemVerilogParser, *args: Any, **kwargs: Any) -> Any:
+        ir = real(self, *args, **kwargs)
+        ir.unresolved_refs = [r for r in ir.unresolved_refs if r.target_name != "cb"]
+        return ir
+
+    with monkeypatch.context() as old:
+        old.setattr(SystemVerilogParser, "parse", old_parse)
+        run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    assert _update_report(tmp_path).up_to_date  # the same tool has nothing to do
+    store = SqliteStore(default_db_path(tmp_path))
+    store.set_meta(TOOL_META, "other sources")
+    if version is not None:
+        store.set_meta("tool_version", version)
+    assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
+    assert _listed_pairs(tmp_path) == ["ca -> cb"]
+    updated = _signature(_graph(tmp_path)), _summaries(tmp_path)
+    assert _update_report(tmp_path).up_to_date  # once
+    run_build(tmp_path)
+    assert updated == (_signature(_graph(tmp_path)), _summaries(tmp_path))

@@ -81,7 +81,11 @@ class GraphContext:
         return self._query
 
     def run(self, fn: Any) -> Any:
-        """Invoke ``fn(self.query)``, translating storage errors for the client."""
+        """Invoke ``fn(self.query)``, translating storage errors for the client.
+
+        The answer gets a ``database_warning`` when an ``update`` of the database
+        did not finish or is running, before or after the read (#524)."""
+        from hdl_kgraph.cli.render import with_database_warning
         from hdl_kgraph.storage.sqlite_store import SchemaVersionError
 
         try:
@@ -91,7 +95,10 @@ class GraphContext:
                 f"graph database not found: {self.db_path}; run `hdl-kgraph build` first"
             ) from None
         try:
-            return fn(self.query)
+            warn = self.query.unfinished_update_warning
+            warning = warn()
+            answer = fn(self.query)
+            return with_database_warning(answer, warning or warn())
         except SchemaVersionError as exc:
             raise self.error(str(exc)) from None
         except sqlite3.OperationalError as exc:
@@ -238,6 +245,7 @@ Unresolved references appear as stub nodes flagged `unresolved`. The server
 is read-only; rebuild the database with `hdl-kgraph build`/`update`.
 Start with mental_model() for a one-call overview of the design (read its
 `trust.warnings` first), then get_hierarchy() or find_module() to drill in.
+An answer with `database_warning` may be out of date: say so when you use it.
 """
 
 
