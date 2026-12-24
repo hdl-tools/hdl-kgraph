@@ -146,6 +146,20 @@ the major version, and schema changes ship with a migration.
   with a `get_pins` false path computes the summaries again, once. No schema
   or IR version change.
 
+- **`update` follows an included header that is no source file (#543); it no
+  longer hides a crossing.** A header with another suffix (`` `include
+  "body.inc" ``), one in a `+incdir+` directory that no filelist names, and one
+  that an `exclude` pattern matches had no recorded hash: after an edit
+  `update` said "up to date", and `query cdc` gave the old result, for example
+  a synchronizer that is gone. Every file now records what its includes
+  resolved to and the hash of what was read, and `update` and `detect-changes`
+  check both. That also covers a missing header that is created, one that is
+  removed, and one that now comes first in the search. `detect-changes` lists
+  the header, `watch` reacts to it. An older database has the files with an
+  include parsed again once (`included files not recorded`). Also fixed: with a
+  macro named `fallback` in an `` `ifdef `` every `update` failed with
+  `KeyError: 'fallback'`. No schema or IR version change.
+
 - **A false path to or from a pin that a path only passes is said (#518).**
   `set_false_path -to [get_pins u/d]` waives nothing on a path that enters `u`
   at `d`, leaves it again and ends in a flop of the parent, and neither does
@@ -225,6 +239,8 @@ the major version, and schema changes ship with a migration.
   undeclared net not recorded`). No schema or IR change; the SoC's graph is
   identical.
 
+
+
 - **An SDC path that fits instances of two different modules names nothing
   (#521); hidden crossings are listed.** With `leaf p` in `top` and `other p`
   in `top.w`, `set_false_path -to [get_cells {p/q_reg}]` waived the crossings
@@ -243,9 +259,11 @@ the major version, and schema changes ship with a migration.
   relations went to only one of them, which could be another one on the next
   `build` or `update`; and the SQL version of the summary (bounded `update`)
   listed the instance under one of them only. Each module now has its subsystem
-  and its relations, in both. No other design's summary changes, and an older
-  database is corrected when its summaries are next computed. No schema or IR
-  version change.
+  and its relations, in both. Of same-named instances of one top (the arms of an
+  `` `ifdef ``, or one in a header and one beside it) the first by id now keeps
+  the plain `top/instance`; before, it was the first one read, so `update` could
+  name another one than `build`, and swap their relations. An older database is
+  corrected when its summaries are next computed. No schema or IR version change.
 
 - **A false path on one instance's net no longer waives the crossing of another
   instance of the same module (#516); hidden crossings are listed.** Two

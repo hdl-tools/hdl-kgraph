@@ -181,3 +181,33 @@ def test_watch_sees_an_edit_made_during_the_initial_sync(tmp_path) -> None:
     thread.join(timeout=10)
     assert len(reports) >= 2
     assert reports[1].reparsed == {"a.sv": "changed"}
+
+
+def test_included_files_are_relevant_whatever_their_suffix(tmp_path) -> None:
+    """#543: ``body.inc`` is no source file, but an update reads it."""
+    from hdl_kgraph.pipeline import default_db_path, included_names, run_build
+
+    assert included_names(default_db_path(tmp_path)) == frozenset()
+    (tmp_path / "a.sv").write_text('`include "sub/body.inc"\n`include "no.txt"\n')
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "body.inc").write_text("module a;\nendmodule\n")
+    run_build(tmp_path)
+    names = included_names(default_db_path(tmp_path))
+    assert names == {"body.inc", "no.txt"}
+    assert is_watch_relevant("/p/sub/body.inc", names)
+    assert not is_watch_relevant("/p/sub/other.inc", names)
+    assert not is_watch_relevant("/p/.hdl-kgraph/body.inc", names)
+
+    events: queue.Queue = queue.Queue()
+    for path in ("/p/notes.md", "/p/sub/body.inc"):
+        events.put(path)
+    batches: list[set[str]] = []
+    asked: list[int] = []
+
+    def included() -> frozenset[str]:
+        asked.append(len(batches))
+        return names
+
+    watch_loop(events, batches.append, quiet_s=0.0, max_batches=1, included=included)
+    assert batches == [{"/p/sub/body.inc"}]
+    assert asked == [0, 1]
