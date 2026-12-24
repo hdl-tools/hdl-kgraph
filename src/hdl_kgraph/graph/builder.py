@@ -4034,9 +4034,11 @@ class _Linker:
                 for (here, _text), r in zip(connections, refs, strict=True)
                 if "compile" in r.attrs
             }
-            matches = bind_positional(
-                connections, declared_copies([k.attrs for k in kids]), compiles
-            )
+            declared: list[dict[str, Any]] = [k.attrs for k in kids]
+            if ref.edge_kind is EdgeKind.CONNECTS:
+                held = dict(self.node_obj[target].attrs.get("port_branches") or ())
+                declared = [{**a, "branches": held.get(a.get("index"))} for a in declared]
+            matches = bind_positional(connections, declared_copies(declared), compiles)
             by_ref = {
                 id(r): kids[at].id if at is not None else None
                 for r, at in zip(refs, matches, strict=True)

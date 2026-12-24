@@ -905,7 +905,7 @@ class _Walker(_WalkerBase[_Scope]):
         )
         try:
             self._visit_children(node)
-            self._note_copies()
+            self._note_copies(scope_node)
         finally:
             self.scopes.pop()
 
@@ -1236,11 +1236,12 @@ class _Walker(_WalkerBase[_Scope]):
         here = self._own_branches(node, self.scope.branches)
         self.scope.port_copies.append(_PortCopy(port, here, kept))
 
-    def _note_copies(self) -> None:
-        """Record on each port of the scope the `` `ifdef `` branches that declare
-        it (``branches``, #579), one ``[tests, place]`` per copy; not if every
-        compile has it. The place of the copy the node is made from is its ``index``;
-        that of another one is ``[index, n]``, the n-th in front of that index."""
+    def _note_copies(self, unit: Node) -> None:
+        """Record on *unit* the `` `ifdef `` branches that declare each of its ports
+        (``port_branches``, #579): ``[index, copies]`` with one ``[tests, place]`` per
+        copy, none for a port that every compile has. The place of the copy the node
+        is made from is its ``index``; that of another one is ``[index, n]``, the n-th
+        in front of that index."""
         copies: dict[str, list[list[Any]]] = {}
         index = self.scope.port_index
         for n, copy in reversed(list(enumerate(self.scope.port_copies))):
@@ -1249,10 +1250,13 @@ class _Walker(_WalkerBase[_Scope]):
             copies.setdefault(copy.port.id, []).insert(
                 0, [copy.branches, index if copy.kept else [index, n]]
             )
-        for port in self.scope.port_nodes:
-            found = copies[port.id]
-            if all(tests for tests, _place in found):
-                port.attrs["branches"] = found
+        branched = [
+            [port.attrs["index"], copies[port.id]]
+            for port in self.scope.port_nodes
+            if all(tests for tests, _place in copies[port.id])
+        ]
+        if branched:
+            unit.attrs["port_branches"] = branched
 
     def _replaces_port(self, name: str, node: TSNode) -> bool:
         """Whether the copy of port *name* at *node* replaces the ones before
