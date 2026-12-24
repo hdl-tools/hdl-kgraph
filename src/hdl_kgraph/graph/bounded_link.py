@@ -41,6 +41,7 @@ from hdl_kgraph.graph.builder import (
     RefRecord,
     _gc_orphan_stubs,
     _Linker,
+    _settle_implicit_nets,
 )
 from hdl_kgraph.graph.provenance import (
     EdgeKey,
@@ -216,6 +217,7 @@ def link_incremental_bounded(
         )
         _hydrate_groups(conn, linker.graph, group_srcs, removed, dirty_files, affected_srcs)
         _merge_stub_neighbourhood(conn, linker.graph, removed, dirty_files, affected_srcs)
+        _settle_implicit_nets(linker)
         # Resolution emits edges to clean targets without materialising them
         # (they live in the lazy node_obj, not the graph) — hydrate those bare
         # endpoints so no attribute-less node reaches _gc_orphan_stubs / the write.

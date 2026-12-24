@@ -142,11 +142,11 @@ _CASES = {
     ),
     # Before, the warning named `ifdef FAST: the other keeps no code.
     "macro_value.sv": (
-        {"top.u": _FAST, "top.u@12": _LEAF},
+        {"top.u": _FAST, "top.u@10": _LEAF},
         _note(
             "macro_value.sv",
-            "1 error(s): macro_value.sv:8: syntax error near `assign #( q = d;...`",
-            "`ifndef GATES at macro_value.sv:2",
+            "2 error(s): macro_value.sv:8: syntax error near `u`",
+            "`ifdef GATES at macro_value.sv:2",
         ),
     ),
     # The two GATES conditionals are suspects too, but needed only together.
@@ -171,6 +171,17 @@ def test_only_the_conditionals_that_break_the_text_fall_back(
     assert _instances(tmp_path) == instances
     assert report.preproc_warnings[-1] == warning
     assert report.parse_error_count == 0
+
+
+def test_a_macro_text_that_a_skipped_branch_replaces_does_not_fall_back(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """Its text broke the parse until a use got the text a compile without
+    defines has (#511)."""
+    _copy(fixtures_dir, tmp_path, "macro_replaced.sv")
+    report = run_build(tmp_path)
+    assert (report.parse_error_count, report.preproc_warnings) == (0, [])
+    assert _instances(tmp_path) == {"top.u": _FAST, "top.u@13": _LEAF}
 
 
 def test_the_balanced_localparam_keeps_its_alternative(tmp_path: Path, fixtures_dir: Path) -> None:

@@ -925,10 +925,31 @@ _FIXTURE_SETS = [
     ["unpacked_width/same.sv"],
     ["unpacked_width/element.sv"],
     ["unpacked_width/hier/sync.sv", "unpacked_width/hier/top.sv"],
+    # #548: one constant element of a wide register
+    ["constant_element/one_bit.sv"],
+    ["constant_element/wide.sv"],
+    [
+        "constant_element/hier/launch.sv",
+        "constant_element/hier/mid.sv",
+        "constant_element/hier/pick.sv",
+        "constant_element/hier/top.sv",
+    ],
+    ["constant_element/mixed/launch.vhd", "constant_element/mixed/pick.sv"],
+    ["constant_element/vhdl.vhd"],
+    ["constant_element/unseen/refs.sv", "constant_element/unseen/external.vhd"],
     # #514: signals declared by a type name.
     ["typedef_width/types.sv", "typedef_width/named.sv"],
     ["typedef_width/types.sv", "typedef_width/same.sv"],
     ["typedef_width/types.sv", "typedef_width/one_bit.sv"],
+    # #511: a skipped `ifdef branch gives a macro another text.
+    ["preproc_macro_text/hidden.sv"],
+    ["preproc_macro_text/same.sv"],
+    ["preproc_macro_text/files/a_config.sv", "preproc_macro_text/files/b_top.sv"],
+    # #510: task and function arguments of a skipped `ifdef branch.
+    ["subroutine_args/hidden.sv"],
+    ["subroutine_args/same.sv"],
+    ["subroutine_args/same_file.sv"],
+    ["subroutine_args/hier/pkg.sv", "subroutine_args/hier/tops.sv"],
     # #493: a macro that only a skipped `ifdef branch defines, tested in the
     # same file (either side, a file guard, an expression, an `elsif chain, the
     # text of a macro), in a later file and from a header; the control.
@@ -1160,6 +1181,13 @@ _FIXTURE_SETS = [
     ],
     # #496: a crossing on an undeclared net.
     ["update_undeclared_net/flop.sv", "update_undeclared_net/two_flops.sv"],
+    # #495: like-named modules share one undeclared net.
+    [
+        "update_undeclared_net/leaf.sv",
+        "update_undeclared_net/leaf_b.sv",
+        "update_undeclared_net/like_a.sv",
+        "update_undeclared_net/like_b.sv",
+    ],
 ]
 
 

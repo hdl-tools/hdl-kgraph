@@ -1,5 +1,4 @@
-// #509: one constant element, or one constant bit, crosses. Both count as the
-// whole net: the safe side.
+// #509, #548: one constant element, or one constant bit, crosses: one bit.
 module unpacked_element(
   input logic clk_a, input logic clk_b, input logic [1:0] d, output logic y);
   logic q [2];

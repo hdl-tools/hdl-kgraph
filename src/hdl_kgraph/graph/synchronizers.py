@@ -39,9 +39,10 @@ CLOCKED_BY / READS / DRIVES edges the chain rests on):
 * **Multi-bit n-flop** (``multi_bit_n_flop``): a multi-bit crossing (a packed
   range other than ``[k:k]``, more than one element of an unpacked array
   (#509), a parametric width, a non-scalar type) into an n-flop with no gray
-  evidence. One constant bit or element (``assign w = q[1];``) counts as the
-  whole net. Each bit is synchronized, but the bits can
-  resolve in different cycles, so this counts as **unsynchronized**
+  evidence. One constant bit of the net (``assign w = q[1];``) is an n-flop
+  where no other bit of it reaches the capture clock (#548,
+  :mod:`hdl_kgraph.graph.elements`). Each bit is synchronized, but the bits
+  can resolve in different cycles, so this counts as **unsynchronized**
   (:func:`is_unsynchronized`).
 
 Disqualified (``None``, no hint can override): the crossing net, or a register
@@ -104,8 +105,10 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+from hdl_kgraph.graph.elements import ElementReads
 
 #: Confidence cap for attribute- or name-only evidence.
 SYNC_HINT_CAP = 0.6
@@ -321,6 +324,9 @@ class ProcFacts:
     #: The names an edge-sensitive process assigns with a blocking assignment
     #: (``attrs["blocking"]``, #261); ``assigns`` already resolves its reads.
     blocking: frozenset[str] = frozenset()
+    #: name -> index texts, for a net the process reads only one
+    #: constant-looking element of (``attrs["elements"]``, #548).
+    elements: Mapping[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
 
 
 @dataclass(frozen=True)
@@ -356,6 +362,10 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
             for sel, value, names in attrs.get("select_drops") or ()
         ),
         blocking=frozenset(str(n) for n in attrs.get("blocking") or ()),
+        elements={
+            str(name): tuple(str(i) for i in indices)
+            for name, indices in (attrs.get("elements") or {}).items()
+        },
     )
 
 
@@ -470,8 +480,10 @@ class _Classifier:
         index: Any,  # clocks.CdcIndex (kept untyped: clocks imports this module)
         facts: Facts,
         base_id: Callable[[str], str],
+        elements: ElementReads | None = None,
     ) -> None:
         self._ix = index
+        self._elements = elements
         self._facts = facts
         self._base = base_id
         self._shapes: dict[str, _Shape | None] = {}
@@ -1169,10 +1181,10 @@ class _Classifier:
         the crossing, and that can glitch; the second item then says why
         (``logic_before_sync`` naming the offending process, or ``unknown``).
         """
+        self._linked = False
         if driver in self._ix.drivers.get(sig, []):
             return sig, None
         links: dict[str, tuple[str, str]] = getattr(self._ix, "links", {})
-        self._linked = False
         found: set[str] = set()
         frontier, seen = {sig}, {sig}
         for _ in range(4):
@@ -1233,7 +1245,7 @@ class _Classifier:
         self._stale = self._no_facts = self._fanout = False
         self.unsync = None
         stages, status, conf = self.stage(sig, proc, capture, 0, 0)
-        sync = self._classify(sig, driver, proc, stages, status, conf, cconf)
+        sync = self._classify(sig, driver, proc, capture, stages, status, conf, cconf)
         if sync is not None and not is_unsynchronized(sync) and sync.kind != "handshake":
             out = self.sync_out.setdefault((launch, capture), {})
             via = self.sync_via.setdefault((launch, capture), {})
@@ -1260,6 +1272,7 @@ class _Classifier:
         sig: str,
         driver: str,
         proc: str,
+        capture: str,
         stages: int,
         status: str,
         conf: float,
@@ -1284,7 +1297,8 @@ class _Classifier:
                 return Synchronizer("n_flop", stages, conf, "structure")
             gray = self.gray(sig, driver)
             if gray is None:
-                return Synchronizer("multi_bit_n_flop", stages, conf, "structure")
+                kind = "n_flop" if self._one_bit(src, capture) else "multi_bit_n_flop"
+                return Synchronizer(kind, stages, conf, "structure")
             evidence, gconf = gray
             return Synchronizer("gray", stages, min(conf, gconf), evidence)
         # A stale (pre-#190) SV IR anywhere on the walk: no hint either, so an
@@ -1301,9 +1315,23 @@ class _Classifier:
             self.unsync = Unsynchronized(reason)
             return None
         kind = "n_flop"
-        if wide:
-            kind = "gray" if self.gray(sig, driver) is not None else "multi_bit_n_flop"
+        if wide and self.gray(sig, driver) is not None:
+            kind = "gray"
+        elif wide and not self._one_bit(src, capture):
+            kind = "multi_bit_n_flop"
         return Synchronizer(kind, None, min(cconf, SYNC_HINT_CAP), hint)
+
+    def _one_bit(self, register: str, capture: str) -> bool:
+        """Whether all of the wide *register* that crosses into *capture* is
+        one constant element of one bit (#548). Not through a select link: a
+        port's own bits may be any of the bus's."""
+        if self._elements is None or self._linked:
+            return False
+        return self._elements.one_bit(register, capture, self._element)
+
+    def _element(self, proc: str, net: str) -> tuple[str, ...] | None:
+        facts, held = self._facts.proc(proc), self._facts.net(net)
+        return None if facts is None or held is None else facts.elements.get(held.name)
 
 
 def _with_conf(verdict: _Verdict, conf: float) -> _Verdict:
@@ -1398,11 +1426,14 @@ def classify_with_reasons(
     crossings: Iterable[tuple[str, str, str, str, str, float]],
     facts: Facts,
     base_id: Callable[[str], str],
+    elements: ElementReads | None = None,
 ) -> tuple[list[Synchronizer | None], list[Unsynchronized | None]]:
     """:func:`classify_crossings` plus, for each ``None``, why (#203): an
-    :class:`Unsynchronized` exactly where the synchronizer is ``None``."""
+    :class:`Unsynchronized` exactly where the synchronizer is ``None``.
+    *elements* tells a wide register only one bit of which crosses (#548);
+    without it every wide register counts whole."""
     crossings = list(crossings)
-    classifier = _Classifier(index, facts, base_id)
+    classifier = _Classifier(index, facts, base_id, elements)
     syncs: list[Synchronizer | None] = []
     reasons: list[Unsynchronized | None] = []
     for c in crossings:
