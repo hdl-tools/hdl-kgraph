@@ -202,12 +202,17 @@ def test_the_in_memory_link_skips_the_test_covers_refresh(
 # -- never after a version change, a migration or an interrupted refresh --------
 
 
-def test_another_tool_refreshes(
+def test_another_tool_rebuilds(
     project: Path, calls: Counter[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Not only the summaries: another tool may parse and link otherwise (#526)."""
     _edit(project, "top.sv", "// the capture side", "// c")
     monkeypatch.setattr(pipeline, "_tool_fingerprint", lambda: "another version")
-    assert _update(project, calls)[1] == _ALL
+    report, ran = _update(project, calls)
+    assert report.full_rebuild_reason is not None and ran == _NONE
+    assert "another version" in _summary_key(project)
+    _edit(project, "top.sv", "// c", "// d")
+    assert _update(project, calls)[0].full_rebuild_reason is None
 
 
 def test_the_tool_fingerprint_covers_the_sources(monkeypatch: pytest.MonkeyPatch) -> None:
