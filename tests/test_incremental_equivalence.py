@@ -38,6 +38,7 @@ from hdl_kgraph.pipeline import (
     run_update,
 )
 from hdl_kgraph.schema import EdgeKind, NodeKind
+from hdl_kgraph.storage import sqlite_store
 from hdl_kgraph.storage.sqlite_store import NOT_WAL_REASON, PARTIAL_GRAPH, SqliteStore
 
 # Every equivalence/fuzz case runs under BOTH link paths — the default in-memory
@@ -7086,6 +7087,48 @@ def test_incremental_matches_full_merged_instances(tmp_path: Path, fixtures_dir:
         assert [e["signal_name"] for e in payload["cdc_suspects"]] == listed
 
 
+# -- #521: an SDC path that fits instances of two modules --------------------
+
+
+def _edit_second_p(p: Path) -> None:
+    _replace(p, "no_top.sv", "  wrap w ", "  leaf p (.ca(ca), .cb(cb), .d(d), .q(q));\n  wrap w ")
+
+
+def _edit_full_path(p: Path) -> None:
+    _replace(p, "c.sdc", "{p/q_reg}", "{w/p/q_reg}")
+
+
+def _edit_module_of_p(p: Path) -> None:
+    _replace(p, "no_top.sv", "  other p ", "  leaf p ")
+
+
+def _edit_short_path(p: Path) -> None:
+    _replace(p, "c.sdc", "{w/p/q_reg}", "{p/q_reg}")
+
+
+def test_incremental_matches_full_ambiguous_modules(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#521: update == build as the design gets a second ``p``, the SDC says
+    which one, and the second becomes one of the same module."""
+    src = fixtures_dir / "sdc_ambiguous_modules"
+    shutil.copy(src / "no_top.sv", tmp_path / "no_top.sv")
+    shutil.copy(src / "regs.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    assert json.loads(_clock_summary(tmp_path) or "{}")["cdc_suppressed_count"] == 1
+    for edit, waived in (
+        (_edit_second_p, 0),
+        (_edit_full_path, 1),
+        (_edit_module_of_p, 1),
+        (_edit_short_path, 0),
+        (_edit_unrelated, 0),
+    ):
+        edit(tmp_path)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        assert json.loads(incremental or "{}").get("cdc_suppressed_count", 0) == waived
+
+
 # -- #423: SDC objects naming VHDL names in any case -------------------------
 
 _VHDL_CASE_SDC = (
@@ -11418,3 +11461,175 @@ def test_update_rates_the_undeclared_nets_of_an_older_database_again(
     assert report.full_rebuild_reason is None
     assert _tables(tmp_path) == built
     assert _update_report(tmp_path).up_to_date
+
+
+# -- #495: an undeclared net on a port that comes or goes ------------------------
+# The net is a stub without a file, declared by the module that names it. That
+# module's file is clean when only the port, its module or its file changes.
+
+
+def _un_nets(root: Path) -> list[tuple[str, str]]:
+    """``(module, net)`` of the DECLARES edges to undeclared nets."""
+    with contextlib.closing(sqlite3.connect(default_db_path(root))) as conn:
+        return sorted(
+            conn.execute(
+                "SELECT src, dst FROM edges WHERE kind = 'declares' "
+                "AND dst LIKE 'unresolved:signal:%'"
+            )
+        )
+
+
+def _un_check(root: Path, nets: list[tuple[str, str]]) -> None:
+    report = _update_report(root)
+    assert (report.full_rebuild_reason, report.up_to_date) == (None, False)
+    _assert_took_incremental_link(report)
+    assert _hp_dangling(root) == []
+    assert _un_nets(root) == nets
+    updated = _tables(root)
+    run_build(root)
+    assert _un_nets(root) == nets
+    assert updated == _tables(root)
+
+
+_UN_EDITS: dict[str, Callable[[str], str | None]] = {
+    "delete-file": lambda text: None,
+    "remove-port": lambda text: text.replace("input logic a, ", "").replace("= a", "= 1'b0"),
+    "rename-port": lambda text: text.replace("logic a", "logic a_i").replace("= a", "= a_i"),
+    "rename-module": lambda text: text.replace("module leaf", "module other"),
+}
+
+
+@pytest.mark.parametrize("edit", list(_UN_EDITS))
+@pytest.mark.parametrize("top", ["top", "top_out", "top_wild", "decl"])
+def test_incremental_matches_full_when_an_undeclared_nets_port_goes_or_comes(
+    tmp_path: Path, fixtures_dir: Path, top: str, edit: str
+) -> None:
+    """#495: the port, its module or its file goes, and comes back. It failed
+    with ``KeyError: 'kind'`` one way, and left the net's DECLARES edge out the
+    other. (`top_out` keeps its output port `y`, except with its module.)"""
+    _un_project(tmp_path, fixtures_dir, {"leaf.sv": "leaf.sv", "top.sv": f"{top}.sv"})
+    leaf = tmp_path / "leaf.sv"
+    text = leaf.read_text()
+    run_build(tmp_path)
+    name = {"decl": None, "top_wild": "a"}.get(top, "n")
+    nets = [("top.sv::module:top", f"unresolved:signal:top.{name}")] if name else []
+    assert _un_nets(tmp_path) == nets
+    gone = _UN_EDITS[edit](text)
+    if gone is None:
+        leaf.unlink()
+    else:
+        leaf.write_text(gone)
+    after = nets
+    if top == "top_wild" and edit == "rename-port":
+        after = [("top.sv::module:top", "unresolved:signal:top.a_i")]
+    elif top != "top_out" or edit in ("delete-file", "rename-module"):
+        after = []
+    _un_check(tmp_path, after)
+    leaf.write_text(text)
+    _un_check(tmp_path, nets)
+
+
+@pytest.mark.parametrize("like_named", [False, True], ids=["one-module", "like-named-modules"])
+def test_incremental_matches_full_when_one_of_two_ports_of_an_undeclared_net_goes(
+    tmp_path: Path, fixtures_dir: Path, like_named: bool
+) -> None:
+    """#495: the net stays while one port is left. Two files may define the
+    module: only the one with that port still declares it."""
+    files = {"leaf.sv": "leaf.sv", "leaf_b.sv": "leaf_b.sv"}
+    tops = {"a.sv": "like_a.sv", "b.sv": "like_b.sv"} if like_named else {"a.sv": "top_two.sv"}
+    _un_project(tmp_path, fixtures_dir, files | tops)
+    run_build(tmp_path)
+    net = "unresolved:signal:top.n"
+    both = [(f"{name}::module:top", net) for name in tops]
+    assert _un_nets(tmp_path) == both
+    first, second = tmp_path / "leaf.sv", tmp_path / "leaf_b.sv"
+    text, text_b = first.read_text(), second.read_text()
+    first.write_text(text.replace("logic a", "logic a_i").replace("= a", "= a_i"))
+    _un_check(tmp_path, both[1:] if like_named else both)
+    second.write_text(text_b.replace("logic a", "logic a_i").replace("= !a", "= !a_i"))
+    _un_check(tmp_path, [])
+    second.write_text(text_b)
+    _un_check(tmp_path, both[1:] if like_named else both)
+    first.write_text(text)
+    _un_check(tmp_path, both)
+
+
+def test_incremental_shows_the_crossing_an_undeclared_net_held_back(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#495: the failed update left the summaries of before the edit, where the
+    crossing was synchronized."""
+    _un_project(tmp_path, fixtures_dir, {"leaf.sv": "leaf_sync.sv", "top.sv": "cross.sv"})
+    run_build(tmp_path)
+    assert _unsynchronized(tmp_path) == set()
+    _un_project(tmp_path, fixtures_dir, {"leaf.sv": "leaf_flop.sv"})
+    _un_check(tmp_path, [])
+    assert _unsynchronized(tmp_path) == {"leaf.always@2"}
+
+
+def test_update_with_a_vhdl_file_drops_an_undeclared_net(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#495: the control: such a design is linked whole."""
+    _un_project(tmp_path, fixtures_dir, {"leaf.sv": "leaf.sv", "top.sv": "top.sv"})
+    (tmp_path / "e.vhd").write_text("entity e is end e;\narchitecture a of e is begin end a;\n")
+    run_build(tmp_path)
+    (tmp_path / "leaf.sv").unlink()
+    assert _update_report(tmp_path).full_rebuild_reason is None
+    assert _un_nets(tmp_path) == []
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_update_adds_the_edge_an_earlier_update_left_out(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    """#495: a database whose last update added the port lacks the net's edge.
+    The next update parses the file again, once; and any later one with a change
+    settles every such edge, whatever the change is."""
+    _un_project(
+        tmp_path, fixtures_dir, {"leaf.sv": "leaf.sv", "top.sv": "top.sv", "z.sv": "leaf_b.sv"}
+    )
+    run_build(tmp_path)
+    nets = _un_nets(tmp_path)
+    built = _tables(tmp_path)
+
+    def lose_edge() -> None:
+        with contextlib.closing(sqlite3.connect(default_db_path(tmp_path))) as conn, conn:
+            conn.execute(
+                "DELETE FROM edges WHERE dst LIKE 'unresolved:signal:%' AND kind = 'declares'"
+            )
+        assert _un_nets(tmp_path) == []
+
+    lose_edge()
+    SqliteStore(default_db_path(tmp_path)).set_meta(UNDECLARED_NETS_META, "ambiguous")
+    report = _update_report(tmp_path)
+    assert report.reparsed == {"top.sv": "module of an undeclared net not recorded"}
+    assert report.full_rebuild_reason is None
+    assert _tables(tmp_path) == built
+    assert _update_report(tmp_path).up_to_date
+    lose_edge()
+    (tmp_path / "z.sv").write_text((tmp_path / "z.sv").read_text() + "// c\n")
+    _un_check(tmp_path, nets)
+
+
+def test_update_rebuilds_instead_of_storing_a_dangling_edge(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#495: should a write leave an edge to a missing node all the same, it is
+    rolled back and the update rebuilds."""
+    _un_project(tmp_path, fixtures_dir, {"leaf.sv": "leaf.sv", "top.sv": "top.sv"})
+    run_build(tmp_path)
+    monkeypatch.setattr(sqlite_store, "_diff_stub_edges", lambda *args: ([], []))
+    (tmp_path / "leaf.sv").unlink()
+    report = _update_report(tmp_path)
+    assert report.full_rebuild_reason == (
+        "the update would leave a declares edge from top.sv::module:top "
+        "to the missing unresolved:signal:top.n"
+    )
+    assert _hp_dangling(tmp_path) == []
+    updated = _tables(tmp_path)
+    assert _update_report(tmp_path).up_to_date
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
