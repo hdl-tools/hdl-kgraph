@@ -135,7 +135,9 @@ def summarize(facts: SubsystemFacts) -> dict[str, Any]:
             by_instance[(tid, inst_id)].append((conf, target, inst_name))
     walker = _SubtreeWalker(facts.dag, facts.stubs)
     subsystems: list[dict[str, Any]] = []
-    sub_of: dict[str, str] = {}  # instance id -> subsystem id
+    # Instance id -> its subsystem ids: one per top that declares it. Several, if
+    # it is written in a header that several tops of one name include (#557).
+    subs_of: dict[str, list[str]] = defaultdict(list)
     top_of: dict[str, str] = {}  # subsystem id -> top label
     unit_of: dict[str, str] = {}  # subsystem id -> instantiated unit id
     for (tid, inst_id), cands in by_instance.items():
@@ -149,7 +151,7 @@ def summarize(facts: SubsystemFacts) -> dict[str, Any]:
         sid = f"{top_label[tid]}/{inst_name}"
         if sid in top_of:  # same-named instances (e.g. in two generate arms)
             sid = f"{sid}#{inst_id}"
-        sub_of[inst_id] = sid
+        subs_of[inst_id].append(sid)
         top_of[sid] = top_label[tid]
         unit_of[sid] = target
         unit_count, instance_count, depth = walker.stats(target)
@@ -170,7 +172,7 @@ def summarize(facts: SubsystemFacts) -> dict[str, Any]:
             }
         )
 
-    relations, skipped = _relations(facts, sub_of, top_of, unit_of)
+    relations, skipped = _relations(facts, subs_of, top_of, unit_of)
     degree: dict[str, int] = defaultdict(int)
     by_kind = dict.fromkeys(RELATION_KINDS, 0)
     for rel in relations:
@@ -251,7 +253,7 @@ class _SubtreeWalker:
 
 def _relations(
     facts: SubsystemFacts,
-    sub_of: dict[str, str],
+    subs_of: dict[str, list[str]],
     top_of: dict[str, str],
     unit_of: dict[str, str],
 ) -> tuple[list[dict[str, Any]], int]:
@@ -261,17 +263,15 @@ def _relations(
     groups: dict[tuple[str, str, str], dict[str, float]] = defaultdict(dict)
     label: dict[tuple[str, str, str], str] = {}
     for inst_id, net_id, net_name, conf, wildcard in facts.bindings:
-        sid = sub_of.get(inst_id)
-        if sid is None:
-            continue
         if wildcard:
             conf = min(conf, WILDCARD_CONFIDENCE)
         net_kind = facts.net_class.get(net_id)
         kind = {"clock": "shared_clock", "reset": "shared_reset"}.get(net_kind or "", "connected")
-        key = (top_of[sid], kind, net_id)
-        held = groups[key].get(sid)
-        groups[key][sid] = conf if held is None else max(held, conf)
-        label[key] = net_name
+        for sid in subs_of.get(inst_id, ()):
+            key = (top_of[sid], kind, net_id)
+            held = groups[key].get(sid)
+            groups[key][sid] = conf if held is None else max(held, conf)
+            label[key] = net_name
     for sid, unit in unit_of.items():
         for family, conf in facts.speaks.get(unit, {}).items():
             key = (top_of[sid], "shared_protocol", family)
