@@ -991,6 +991,22 @@ class SqliteStore:
                 )
             ]
 
+    def load_units_sharing_declarations(self) -> list[str]:
+        """The units that declare a node another scope declares too: they
+        splice one header into like-named modules (#497)."""
+        with self._connect() as conn:
+            self._check_version(conn)
+            return [
+                unit
+                for (unit,) in conn.execute(
+                    "SELECT DISTINCT e.unit FROM edges e JOIN file_irs f ON f.path = e.unit "
+                    "WHERE e.kind = ? AND e.dst IN (SELECT dst FROM edges "
+                    "WHERE kind = ? AND unit != '' GROUP BY dst HAVING COUNT(DISTINCT src) > 1) "
+                    "ORDER BY e.unit",
+                    (EdgeKind.DECLARES.value, EdgeKind.DECLARES.value),
+                )
+            ]
+
     def load_units_for(self, paths: set[str]) -> dict[str, StoredUnit]:
         """Full stored units (incl. the ``ir`` blob) for just *paths* — the
         dirty/affected units the bounded re-link actually decodes (#119)."""

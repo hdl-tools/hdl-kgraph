@@ -138,6 +138,24 @@ the major version, and schema changes ship with a migration.
   signal rebuilds it once (`port_declarations` is now `named-types`). No schema
   or IR version change.
 
+- **`update` resolves a header that like-named modules share in the module
+  `build` does (#497).** When two files define a module of the same name and
+  both include a header in it, the header's processes and instances are stored
+  once, and `build` resolves their names in the module compiled last. `update`
+  could take another file's: after a comment in `a.sv`, or in a module the
+  header instantiates, **a crossing in the last module was no longer listed**,
+  and one that `build` does not list could appear. The default path was
+  affected, and `--no-bounded-link` with three or more such files. Both now go
+  by compile order. Three more cases are fixed with it: on the default path, a
+  net that the header itself declares was not found in the last module; with
+  `--no-bounded-link`, the summaries lost a crossing between two such headers;
+  and the SDC pin of a black-box array in such a header was sized by one module
+  in memory and by another in SQL, so the default `update` could waive another
+  crossing than `build`. Files with such a header that an older version stored
+  are parsed again by the next `update`, once (`shared header's module not
+  recorded`). `build` still reads the header in one module only. No schema or
+  IR change; the SoC's graph is identical.
+
 - **An unpacked array counts as multi-bit (#509); unsafe crossings no longer
   pass as synchronized.** The multi-bit check read the packed range only, so
   `reg q [7:0]` or `logic q [8]` through a two-flop synchronizer was reported

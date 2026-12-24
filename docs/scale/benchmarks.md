@@ -3835,6 +3835,14 @@ Per task, median of 4 repetitions:
   crossing starts or ends at one, so `edges`, `files` and `summaries` are
   byte-identical in all four runs, and so is the clock-domains row.
 
+  **`update` resolves a shared header as `build` does (#497).** Base ce22bf2
+  (with #509), the whole repository, no defines and `-D SYNTHESIS`. No like-named
+  modules of the SoC share a header, so every row of every table is
+  byte-identical to the base's (17 904 / 82 859 · 17 705 / 81 247 nodes /
+  edges), and the first `update` of a base database parses nothing again. A
+  comment and a logic edit of `rtl/soc/axi4_crossbar.sv` re-parse one file and
+  give the build's rows, as before.
+
 **An earlier 3-task run reported 67.9%.** That set contained none of the
 questions grep wins. Adding one `port-map` task moved the headline from 67.9%
 to 51.6% — a 16-point swing from a single task. Treat any figure from this tier
