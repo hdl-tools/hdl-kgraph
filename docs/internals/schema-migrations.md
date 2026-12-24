@@ -952,6 +952,23 @@ or older and rebuilds once for v11 (same release). A v11 database built from
 an unreleased commit before #435 needs one `build`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### Macro names in strings need no bump (#485)
+
+#485 makes the preprocessor copy string literals as they are, which changes what a
+file with a macro name in one parses to, its `USES_MACRO` edges and its stored
+`macro_deps`, not how anything is stored. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put: the first `update` of a database that another version of the tool wrote
+reads every file again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+
+### Column suffixes in the other languages need no bump (#489)
+
+#489 gives the third and later same-named VHDL, C/C++ and SLN declarations on one
+line ids of their own, `@<line>:<column>[#<n>]`. They had the id of the second one,
+so one node was stored for all of them. No other id, and no table, column or IR
+encoding changes; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put. The first `update`
+of a database that another version of the tool wrote reads every file again
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+
 ### Positional bindings per branch need no bump, but one rebuild (#487)
 
 #487 makes pass 2 bind positional connections and parameter overrides with
@@ -1410,6 +1427,12 @@ another version of the tool wrote (#526).
 #641 changes what the CDC view computes from the RESETS edges: no node, edge, attr, table or
 metadata key changes. `update` rebuilds a database another version of the tool wrote (#526),
 and its stored summaries with it.
+
+### Increments and streaming targets need no bump (#660)
+
+#660 adds DRIVES and READS edges, and rows of the `assigns` and `blocking` attrs, for `s++`,
+`s--` and streaming targets, in the shape of those of any other assignment. `update` rebuilds a
+database another version of the tool wrote (#526); until then such a register has no driver.
 
 ### A module on a reset and on data needs no bump (#651)
 

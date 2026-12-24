@@ -124,7 +124,7 @@ from tree_sitter import Parser as TSParser
 from tree_sitter import Tree as TSTree
 
 from hdl_kgraph.graph import protocols
-from hdl_kgraph.ids import decl_node_id, file_node_id
+from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     FileIR,
@@ -252,7 +252,22 @@ _CONNECTION_TYPES = ("ordered_port_connection", "output_terminal", "input_termin
 _DATAFLOW_SCOPE_KINDS = frozenset({NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM})
 
 #: Procedural/continuous assignment node types (lvalue child + RHS).
-_ASSIGNMENT_TYPES = frozenset({"nonblocking_assignment", "operator_assignment", "net_assignment"})
+#: ``s++`` is one (#660), also inside an expression. A ``variable_assignment`` is
+#: one only in an ``assign`` (:meth:`_Walker._is_assignment`): the grammar has
+#: it for a streaming target there, and for the start of a ``for`` loop.
+_ASSIGNMENT_TYPES = frozenset(
+    {
+        "nonblocking_assignment",
+        "operator_assignment",
+        "inc_or_dec_expression",
+        "net_assignment",
+        "variable_assignment",
+    }
+)
+#: Those whose value a later statement of the same process sees.
+_BLOCKING_TYPES = frozenset({"operator_assignment", "inc_or_dec_expression"})
+
+_STEP_RE = re.compile(r"\+\+|--")
 
 #: What makes a process wait in its body (#631), as a testbench does.
 _WAIT_TYPES = frozenset({"event_control", "wait_statement", "procedural_timing_control_statement"})
@@ -840,18 +855,14 @@ class _Walker(_WalkerBase[_Scope]):
         """Create a node in the current scope and emit its DECLARES edge."""
         origin = self._origin(ts_node)
         qualified = self.scope.child_path(name)
-        node_id = decl_node_id(origin.file, kind, qualified)
-        if node_id in self._used_ids:
-            node_id = f"{node_id}@{origin.line}"
-            if node_id in self._used_ids:  # e.g. the same header spliced twice
-                # Only source positions: a row or column of the preprocessed
-                # text moves with edits to other files (#435).
-                node_id = f"{node_id}:{self._column(ts_node)}"
-            base, again = node_id, 1
-            while node_id in self._used_ids:  # e.g. one macro declares them all
-                again += 1
-                node_id = f"{base}#{again}"
-        self._used_ids.add(node_id)
+        # Only source positions: a row or column of the preprocessed text moves
+        # with edits to other files (#435).
+        node_id = unique_node_id(
+            decl_node_id(origin.file, kind, qualified),
+            self._used_ids,
+            origin.line,
+            lambda: self._column(ts_node),
+        )
         if origin.ambiguous:
             attrs["conditional"] = True
         node = Node(
@@ -984,7 +995,9 @@ class _Walker(_WalkerBase[_Scope]):
         noted = self._copies.process(proc, clocked, locals_)
 
         def texts(assignment: TSNode) -> tuple[str, str] | None:
-            lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+            lvalue = self._target(assignment)
+            if lvalue is not None and assignment.type == "inc_or_dec_expression":
+                return self._text(lvalue), f"{self._text(lvalue)} + 1"
             value = self._child(assignment, "expression")
             if lvalue is None or value is None:
                 return None
@@ -992,8 +1005,7 @@ class _Walker(_WalkerBase[_Scope]):
 
         noted.copies.extend(filter(None, map(texts, assignments)))
         for inline in inlines:
-            written: list[TSNode] = []
-            self._find_all(inline.body, _ASSIGNMENT_TYPES, written)
+            written = self._assignments(inline.body)
             own = {*inline.rename, *inline.locals_}
             for pair in filter(None, map(texts, written)):
                 if own.isdisjoint(_WORD_RE.findall(" ".join(pair))):
@@ -1102,16 +1114,9 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _procedural_reads(self, region: TSNode) -> set[str]:
         """The names *region* reads, not those it only assigns."""
-        assigned: list[TSNode] = []
-        assignments: list[TSNode] = []
-        self._find_all(region, _ASSIGNMENT_TYPES, assignments)
-        for assignment in assignments:
-            lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
-            if lvalue is not None:
-                self._lvalue_roots(lvalue, assigned)
+        _roots, written = self._only_written(self._assignments(region))
         idents: list[TSNode] = []
         self._collect_signal_idents(region, idents)
-        written = {n.id for n in assigned}
         return {self._hier_root(n) for n in idents if n.id not in written}
 
     def record_file_members(self, root: TSNode) -> None:
@@ -1926,7 +1931,8 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _expr_lvalue_roots(self, expr: TSNode, out: list[TSNode]) -> None:
         """Root identifiers an output actual drives: a (selected) name, or the
-        names of a concatenation; anything else drives nothing."""
+        names of a concatenation, a streaming one too; anything else drives
+        nothing."""
         node = self._strip_parens(expr)
         if node.type == "expression" and node.named_child_count == 1:
             node = node.named_children[0]
@@ -1939,6 +1945,10 @@ class _Walker(_WalkerBase[_Scope]):
             if concat is not None:
                 for inner in self._children(concat, "expression"):
                     self._expr_lvalue_roots(inner, out)
+                return
+            stream = self._child(node, "streaming_concatenation")
+            if stream is not None:
+                self._stream_roots(stream, out)
 
     def _call_flow(
         self, call: TSNode, sub: _Subroutine
@@ -1984,21 +1994,15 @@ class _Walker(_WalkerBase[_Scope]):
             assert body is not None
             exclude = {f.name for f in sub.formals} | self._local_decl_names(body)
             exclude.add(sub.name)
-            assignments: list[TSNode] = []
-            self._find_all(body, _ASSIGNMENT_TYPES, assignments)
-            driven: list[TSNode] = []
-            for assignment in assignments:
-                lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
-                if lvalue is not None:
-                    self._lvalue_roots(lvalue, driven)
+            driven, driven_ids = self._only_written(self._assignments(body))
             reads: set[str] = set()
             writes: set[str] = set()
             for call, callee in self._known_calls(body):
                 out_roots, _d, _i, c_reads, c_writes = self._call_flow(call, callee)
                 driven.extend(out_roots)
+                driven_ids.update(n.id for n in out_roots)
                 reads |= c_reads
                 writes |= c_writes
-            driven_ids = {n.id for n in driven}
             writes.update(
                 self._hier_root(n) if n.type == "hierarchical_identifier" else self._text(n)
                 for n in driven
@@ -2127,8 +2131,7 @@ class _Walker(_WalkerBase[_Scope]):
         self._find_all(body, _NO_INLINE_TYPES, blocked)
         if any(self._member_object(call) is None for call in blocked):
             return None
-        assignments: list[TSNode] = []
-        self._find_all(body, _ASSIGNMENT_TYPES, assignments)
+        assignments = self._assignments(body)
         roots: list[TSNode] = []
         nonblocking: set[str] = set()
         for assignment in assignments:
@@ -2138,9 +2141,9 @@ class _Walker(_WalkerBase[_Scope]):
             these: list[TSNode] = []
             self._lvalue_roots(lvalue, these)
             roots.extend(these)
-            if assignment.type != "operator_assignment":
+            if assignment.type not in _BLOCKING_TYPES:
                 nonblocking.update(self._root_name(n) for n in these)
-        root_ids = {n.id for n in roots}
+        root_ids = self._only_written(assignments)[1]
         writes = {self._root_name(n) for n in roots}
         idents: list[TSNode] = []
         self._collect_signal_idents(body, idents)
@@ -2167,10 +2170,8 @@ class _Walker(_WalkerBase[_Scope]):
     def _inline_cond_reads(self, inline: _Inline) -> set[str]:
         """Names an inlined task body reads outside its assignments (its
         conditions, case selectors), as the caller's nets."""
-        assignments: list[TSNode] = []
-        self._find_all(inline.body, _ASSIGNMENT_TYPES, assignments)
         in_assign: set[int] = set()
-        for assignment in assignments:
+        for assignment in self._statements(self._assignments(inline.body)):
             inner: list[TSNode] = []
             self._collect_signal_idents(assignment, inner)
             in_assign.update(n.id for n in inner)
@@ -2994,6 +2995,10 @@ class _Walker(_WalkerBase[_Scope]):
             for inner in nested:
                 self._lvalue_roots(inner, out)
             return
+        stream = self._child(lvalue, "streaming_concatenation")
+        if stream is not None:
+            self._stream_roots(stream, out)
+            return
         hier = self._child(lvalue, "hierarchical_identifier")
         if hier is not None:
             out.append(hier)
@@ -3002,11 +3007,79 @@ class _Walker(_WalkerBase[_Scope]):
         if ident is not None:
             out.append(ident)
 
+    def _stream_roots(self, stream: TSNode, out: list[TSNode]) -> None:
+        """What the streaming target *stream* (``{<<8{a, b[1]}}``) drives (#660)."""
+        for parts in self._children(stream, "stream_concatenation"):
+            for part in self._children(parts, "stream_expression"):
+                expr = self._child(part, "expression")
+                if expr is not None:
+                    self._expr_lvalue_roots(expr, out)
+
     def _find_all(self, node: TSNode, types: frozenset[str], out: list[TSNode]) -> None:
         if node.type in types:
             out.append(node)
         for child in node.children:
             self._find_all(child, types, out)
+
+    def _assignments(self, region: TSNode) -> list[TSNode]:
+        """The assignments under *region*, ``s++`` among them (#660)."""
+        found: list[TSNode] = []
+        self._find_all(region, _ASSIGNMENT_TYPES, found)
+        return [node for node in found if self._is_assignment(node)]
+
+    def _is_assignment(self, node: TSNode) -> bool:
+        """Whether *node*, of :data:`_ASSIGNMENT_TYPES`, writes a design signal:
+        not the start of a ``for`` loop, nor the ``i++`` of its variable."""
+        parent = node.parent
+        if node.type == "variable_assignment":
+            return (
+                parent is not None
+                and parent.parent is not None
+                and parent.parent.type == "continuous_assign"
+            )
+        if node.type != "inc_or_dec_expression" or parent is None or parent.type != "for_step":
+            return True
+        loop = parent.parent
+        start = self._child(loop, "for_initialization") if loop is not None else None
+        if start is None:
+            return True
+        begun: list[TSNode] = []
+        self._find_all(start, frozenset({"variable_assignment"}), begun)
+        variables, stepped = (
+            {name for a in group if (to := self._target(a)) for name in self._whole_targets(to)}
+            for group in (begun, [node])
+        )
+        return variables.isdisjoint(stepped)
+
+    def _target(self, assignment: TSNode) -> TSNode | None:
+        return self._child(assignment, "variable_lvalue", "net_lvalue")
+
+    def _only_written(self, assignments: Iterable[TSNode]) -> tuple[list[TSNode], set[int]]:
+        """The driven root nodes of *assignments* (:meth:`_lvalue_roots`), and
+        the ids of those that are not read, too, as the ``s`` of ``s++`` is."""
+        roots: list[TSNode] = []
+        written: set[int] = set()
+        for assignment in assignments:
+            lvalue = self._target(assignment)
+            if lvalue is None:
+                continue
+            these: list[TSNode] = []
+            self._lvalue_roots(lvalue, these)
+            roots.extend(these)
+            if assignment.type != "inc_or_dec_expression":
+                written.update(n.id for n in these)
+        return roots, written
+
+    @staticmethod
+    def _statements(assignments: Iterable[TSNode]) -> list[TSNode]:
+        """*assignments* without a ``s++`` inside an expression (``if (s++ > 3)``),
+        which that expression reads."""
+        return [
+            node
+            for node in assignments
+            if node.type != "inc_or_dec_expression"
+            or (node.parent is not None and node.parent.type in ("blocking_assignment", "for_step"))
+        ]
 
     def _local_decl_names(self, body: TSNode) -> set[str]:
         """Names declared inside a procedural body (for-loop variables,
@@ -3039,20 +3112,15 @@ class _Walker(_WalkerBase[_Scope]):
             self._call_extra = {}
 
     def _process_dataflow(self, proc: Node, body: TSNode, clocked: bool) -> set[str]:
-        assignments: list[TSNode] = []
-        self._find_all(body, _ASSIGNMENT_TYPES, assignments)
-        drive_nodes: list[TSNode] = []
-        for assignment in assignments:
-            lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
-            if lvalue is not None:
-                self._lvalue_roots(lvalue, drive_nodes)
+        assignments = self._assignments(body)
+        drive_nodes, drive_ids = self._only_written(assignments)
         # Calls to subroutines this unit declares (#239): an output/inout actual
         # is driven, and the callee's own reads/writes of unit signals are the
         # caller's.
         calls = [(call, *self._call_flow(call, sub)) for call, sub in self._known_calls(body)]
         call_driven = [n for c in calls for n in c[1]]
         drive_nodes.extend(call_driven)
-        drive_ids = {n.id for n in drive_nodes}
+        drive_ids |= {n.id for n in call_driven}
         # An inout actual is read as well as driven.
         drive_ids -= {
             n.id
@@ -3099,7 +3167,7 @@ class _Walker(_WalkerBase[_Scope]):
                 inline = self._inline_call(call, sub, locals_)
                 if inline is not None:
                     inlines[call.id] = inline
-        if clocked and (inlines or any(a.type == "operator_assignment" for a in assignments)):
+        if clocked and (inlines or any(a.type in _BLOCKING_TYPES for a in assignments)):
             # #261: a read after a blocking assignment sees its value, not a register.
             self._inlines, self._inline_blocking = inlines, set()
             try:
@@ -3109,7 +3177,7 @@ class _Walker(_WalkerBase[_Scope]):
             blocking = {
                 lhs
                 for a in assignments
-                if a.type == "operator_assignment"
+                if a.type in _BLOCKING_TYPES
                 for lhs, *_rest in self._assign_facts(a, locals_)
             } | self._inline_blocking
             if blocking:
@@ -3148,7 +3216,7 @@ class _Walker(_WalkerBase[_Scope]):
         # Names read outside every assignment: conditions, case selectors.
         in_assign: set[int] = set()
         for region in [
-            *assignments,
+            *self._statements(assignments),
             *(c[0] for c in calls if c[0].id in call_ids or c[0].id in inlines),
         ]:
             inner: list[TSNode] = []
@@ -3275,8 +3343,11 @@ class _Walker(_WalkerBase[_Scope]):
         *node*; *state* may be modified.
         """
         kind = node.type
-        if kind in _ASSIGNMENT_TYPES:
-            return self._blocking_assign(node, state, locals_, facts)
+        if kind in _ASSIGNMENT_TYPES and self._is_assignment(node):
+            state = self._blocking_assign(node, state, locals_, facts)
+            if kind == "inc_or_dec_expression" or _STEP_RE.search(self._text(node)) is None:
+                return state
+            return self._blocking_children(node, state, locals_, facts)  # ``q <= s++``
         inline = self._inlines.get(node.id) if kind in ("tf_call", "method_call_body") else None
         if inline is not None:  # #272: the task's body, in place of the call
             self._inline_frame = inline
@@ -3345,13 +3416,15 @@ class _Walker(_WalkerBase[_Scope]):
             (lhs, *_resolve_blocking(op, data, index, state)) for lhs, op, data, index in raw
         ]
         facts.update(resolved)
-        if assignment.type != "operator_assignment" or not resolved:
+        if assignment.type not in _BLOCKING_TYPES or not resolved:
             return state
         if frame is not None:
             self._inline_blocking.update(lhs for lhs, *_rest in resolved)
         lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
         op_node = self._child(assignment, "assignment_operator")
-        plain = op_node is None or self._text(op_node).strip() == "="
+        plain = assignment.type != "inc_or_dec_expression" and (
+            op_node is None or self._text(op_node).strip() == "="
+        )
         whole = self._whole_targets(lvalue) if lvalue is not None and plain else set()
         if frame is not None:
             whole = {frame.rename.get(n, n) for n in whole}
@@ -3429,11 +3502,17 @@ class _Walker(_WalkerBase[_Scope]):
             if child.type == "expression":
                 expr = child
         if expr is None:
-            return [(lhs, "logic", (), tuple(sorted(index - locals_))) for lhs in lhs_names]
+            held = assignment.type == "inc_or_dec_expression"  # ``s++`` loads what ``s`` holds
+            idx = tuple(sorted(index - locals_))
+            return [(lhs, "logic", (lhs,) if held else (), idx) for lhs in lhs_names]
         op, data_t, index_t = self._rhs_facts(expr)
         op_node = self._child(assignment, "assignment_operator")
         if op_node is not None and self._text(op_node).strip() != "=":
             op = "logic"  # ``x += y`` reads and combines
+        streams: list[TSNode] = []
+        self._find_all(lvalue, frozenset({"streaming_concatenation"}), streams)
+        if streams:
+            op = "logic"  # as on the right-hand side: the bits change places
         data = set(data_t) - locals_
         index = (index | set(index_t)) - locals_
         index.discard("")
@@ -4230,8 +4309,7 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _drives_a_net(self, body: TSNode) -> bool:
         """Whether *body* assigns anything, itself or by a call."""
-        assignments: list[TSNode] = []
-        self._find_all(body, _ASSIGNMENT_TYPES, assignments)
+        assignments = self._assignments(body)
         if assignments:
             return True
         flows = [self._call_flow(call, sub) for call, sub in self._known_calls(body)]

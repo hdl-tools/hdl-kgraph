@@ -1174,6 +1174,9 @@ _FIXTURE_SETS = [
     # design, comments that open and close around directives, a header that
     # leaves its comment open.
     ["preproc_comments/cdc.sv"],
+    # #485: a macro named in a string literal; the crossing stands behind it.
+    ["preproc_strings/cdc.sv"],
+    ["preproc_strings/tokens.sv"],
     ["preproc_comments/branches.sv"],
     ["preproc_comments/tail.sv"],
     ["preproc_comments/header.sv", "preproc_comments/open.svh"],
@@ -1329,6 +1332,9 @@ _FIXTURE_SETS = [
     ["node_id_column/macros.sv", "node_id_column/macros.svh"],
     ["node_id_column/spliced.sv", "node_id_column/spliced.svh"],
     ["node_id_column/plain.sv"],
+    # #489: the same in VHDL, with a crossing into the fourth process of a line.
+    ["node_id_column/processes.vhd"],
+    ["node_id_column/assigns.vhd"],
     # #497: a header in like-named modules of two files: which module's `N`
     # sizes its instance array must not depend on the builder.
     [
@@ -1351,6 +1357,8 @@ _FIXTURE_SETS = [
         "update_undeclared_net/like_a.sv",
         "update_undeclared_net/like_b.sv",
     ],
+    # #660: `s++`, `s--` and streaming targets are writes; loop variables are not.
+    ["increment_writes/writes.sv", "increment_writes/loops.sv"],
 ]
 
 

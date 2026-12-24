@@ -115,7 +115,7 @@ _EXPR_REST_RE = re.compile(
 _EXPR_PRECEDENCE = {"(": 0, "->": 1, "<->": 1, "||": 2, "&&": 3, "!": 4}
 #: The path after an `include: "file", <file> or a `MACRO (#422); see
 #: :func:`_include_token` for the macro's arguments.
-_INCLUDE_TOKEN_RE = re.compile(r'[ \t]*(?:"[^"]*"|<[^>]*>|(?P<macro>`\w+))')
+_INCLUDE_TOKEN_RE = re.compile(r'[ \t]*(?:(?P<macro_quote>`)?"[^"]*"|<[^>]*>|(?P<macro>`\w+))')
 #: Lexical tokens that matter when looking for directives inside a line: a
 #: string literal or an escaped identifier (skipped), a comment opener, or a
 #: backtick word (#422). An escaped identifier stops at a quote or a backtick,
@@ -127,6 +127,17 @@ _LINE_TOKEN_RE = re.compile(
 )
 #: The rest of a string literal continued from the line before (#434).
 _STRING_REST_RE = re.compile(r'(?:[^"\\]|\\.)*(?P<close>"?)')
+#: The quote of a macro text in which arguments and macros are substituted
+#: (IEEE 1800 22.5.1). :func:`_substitute` leaves it, so that it can be told
+#: from one of a string literal; :meth:`Preprocessor._expand` makes it plain.
+_MACRO_QUOTE = '`"'
+#: A string literal, and what may hold a quote that opens none (#485): a string
+#: in macro quotes, a comment, an escaped identifier.
+_LITERAL_RE = re.compile(
+    r'`"(?:(?!`").)*(?:`")?|/\*.*?(?:\*/|\Z)|//[^\n]*|(?<!`)\\[^\s`"]+'
+    r'|(?P<string>"(?:[^"\\]|\\.)*(?P<close>"?))',
+    re.DOTALL,
+)
 #: Whitespace and ``/* */`` comments, as between a directive and its argument
 #: (#434); an unterminated comment runs to the end.
 _BLANK_RE = re.compile(r"(?:\s|/\*.*?(?:\*/|\Z))*", re.DOTALL)
@@ -771,7 +782,8 @@ class Preprocessor:
                     base, at = len(expanded), used_at if names else width - len(raw) + pos
                     spans.append(ColumnSpan(base, at, fixed=bool(names)))
                     inner: list[ColumnSpan] | None = None if names else []
-                    expanded += self._expand(part, origin, names, carried=state, spans=inner)
+                    done = self._expand(part, origin, names, carried=state, spans=inner)
+                    expanded += done.replace(_MACRO_QUOTE, '"') if names else done
                     spans.extend(
                         ColumnSpan(base + s.at, at + s.column, s.fixed) for s in inner or ()
                     )
@@ -827,7 +839,7 @@ class Preprocessor:
                     return False
             elif name == "include":
                 code(start)
-                arg, end = _include_token(raw, end)
+                arg, end = _include_token(raw, end, in_macro=bool(reading))
                 if self._emitting():
                     emitted += self._emit_pieces(pieces, relpath, line, blank=True)
                     pieces = []
@@ -1223,7 +1235,9 @@ class Preprocessor:
     ) -> None:
         origin = LineOrigin(file=relpath, line=line, ambiguous=self._ambiguous())
         if "`" in arg:  # `include `MY_HEADER
-            arg = self._expand(arg, origin, stack=())
+            # Not the standard's reading, but `include "`DIR/x.svh" is in use,
+            # and the header would be missing.
+            arg = self._expand(arg, origin, stack=(), in_strings=True)
         match = _INCLUDE_ARG_RE.search(arg)
         if match is None:
             self._pp.warnings.append(f"{relpath}:{line}: malformed `include ignored")
@@ -1339,11 +1353,14 @@ class Preprocessor:
         stack: tuple[str, ...],
         carried: str = _CODE,
         spans: list[ColumnSpan] | None = None,
+        in_strings: bool = False,
     ) -> str:
         """Expand the macro uses of *text*, which starts inside *carried*.
 
         A ``/* */`` comment is copied as it is: a name in it is no use of the
-        macro, nor a dependency on it (#434). A directive in an expansion is
+        macro, nor a dependency on it (#434). So is a string literal, unless
+        *in_strings* (#485), but not one in macro quotes, which are left in the
+        result if *text* is that of a macro. A directive in an expansion is
         text here: :meth:`_process_segments` reads those that count (#433).
         A use behind ``//`` whose expansion has several lines is copied too,
         or all but the first of them would come out as code. *spans*, if given,
@@ -1360,17 +1377,20 @@ class Preprocessor:
                 spans.append(ColumnSpan(size + len(out[-1]), stop, fixed=False))
 
         pos = 0
-        scan = _scan(text, carried) if carried or "/*" in text or "//" in text else _PLAIN_SCAN
-        comments = scan.comments
+        special = carried or '"' in text or "/*" in text or "//" in text
+        scan = _scan(text, carried) if special else _PLAIN_SCAN
+        copied = list(scan.comments)
+        if special and not in_strings:
+            copied += _literals(text, scan)
         while True:
             match = _MACRO_USE_RE.search(text, pos)
             if match is None:
                 out.append(text[pos:])
                 break
-            comment_end = next((e for b, e in comments if b <= match.start() < e), None)
-            if comment_end is not None:
-                out.append(text[pos:comment_end])
-                pos = comment_end
+            end = next((e for b, e in copied if b <= match.start() < e), None)
+            if end is not None:
+                out.append(text[pos:end])
+                pos = end
                 continue
             out.append(text[pos : match.start()])
             name = match.group(1)
@@ -1406,7 +1426,11 @@ class Preprocessor:
                     f"{origin.file}:{origin.line}: macro expansion depth limit at `{name}"
                 )
             else:
-                replacement = self._expand(replacement, origin, stack=(*stack, name))
+                replacement = self._expand(
+                    replacement, origin, stack=(*stack, name), in_strings=in_strings
+                )
+            if not stack:
+                replacement = replacement.replace(_MACRO_QUOTE, '"')
             if "\n" in replacement and any(b <= match.start() < e for b, e in scan.remarks):
                 replacement = text[match.start() : pos]
             out.append(replacement)
@@ -1557,6 +1581,19 @@ def _scan(text: str, before: str = _CODE) -> _Scan:
             pos = len(text)
             after = _STRING
     return _Scan(before, start, False, words, comments, remarks, after)
+
+
+def _literals(text: str, scan: _Scan) -> list[tuple[int, int]]:
+    """The string literals of *text* (its *scan*), as column ranges: IEEE 1800
+    22.5.1 substitutes no macro there (#485).
+
+    Not a string in macro quotes, nor one that is not closed, as nothing says
+    where it ends; but one that goes on in the next line."""
+    found = [(0, scan.start)] if scan.before == _STRING else []
+    for token in _LITERAL_RE.finditer(text, scan.start):
+        if token["string"] is not None and (token["close"] or scan.after == _STRING):
+            found.append(token.span())
+    return found
 
 
 def _scan_lines(lines: Sequence[str]) -> list[_Scan]:
@@ -1754,14 +1791,17 @@ def _join_condition(lines: list[str], scans: list[_Scan], index: int) -> None:
         state = scans[at].after
 
 
-def _include_token(raw: str, pos: int) -> tuple[str, int]:
+def _include_token(raw: str, pos: int, in_macro: bool = False) -> tuple[str, int]:
     """What the `` `include `` ending at *pos* names, and where that ends: a
     path in its quotes or brackets, or a macro use with its arguments. Empty,
-    ending at *pos*, if nothing of the kind follows."""
+    ending at *pos*, if nothing of the kind follows. The text of a macro
+    (*in_macro*) may have the path in macro quotes, given as plain ones."""
     found = _INCLUDE_TOKEN_RE.match(raw, _blank_end(raw, pos))
-    if found is None:
+    if found is None or (found["macro_quote"] and not in_macro):
         return "", pos
     end = found.end()
+    if found["macro_quote"]:
+        return raw[found.start() : end].replace(_MACRO_QUOTE, '"'), end
     if found["macro"] is not None:
         rest = raw[end:].lstrip(" \t")
         if rest.startswith("(") and (used := _scan_parens(rest)[1]):
@@ -1875,8 +1915,10 @@ def _substitute(macro: MacroDef, text: str, pos: int) -> tuple[str | None, int, 
             # happens to contain another parameter's name is never re-expanded.
             pattern = re.compile("|".join(rf"\b{re.escape(p)}\b" for p in bindings))
             body = pattern.sub(lambda m: bindings[m.group(0)], body)
-    # Best-effort macro operators: stringification and token pasting.
-    body = body.replace('`\\`"', '\\"').replace('`"', '"').replace("``", "")
+    # Best-effort macro operators: stringification and token pasting. The macro
+    # quotes stay (_MACRO_QUOTE).
+    texts = body.replace('`\\`"', '\\"').split(_MACRO_QUOTE)
+    body = _MACRO_QUOTE.join(text.replace("``", "") for text in texts)
     return body, pos, problems
 
 

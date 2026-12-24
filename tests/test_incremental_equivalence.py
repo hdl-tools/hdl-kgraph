@@ -27,6 +27,7 @@ from hdl_kgraph import pipeline
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import bounded_link, builder
 from hdl_kgraph.incremental import ChangeSet
+from hdl_kgraph.parser import systemverilog
 from hdl_kgraph.parser.preprocessor import PreprocessedFile, Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.pipeline import (
@@ -8222,6 +8223,48 @@ def test_macro_named_in_a_comment_is_no_dependency(tmp_path: Path) -> None:
     _assert_incremental_matches_full(tmp_path, "macro named in a comment")
 
 
+# -- #485: a macro named in a string literal ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("", '`define URL "http://example.com"\n'),
+        ('`define URL "http://example.com"\n', ""),
+        ("`define URL a\n", '`define URL "http://example.com"\n'),
+    ],
+    ids=["defined", "removed", "changed"],
+)
+def test_macro_named_in_a_string_is_no_dependency(
+    tmp_path: Path, fixtures_dir: Path, before: str, after: str
+) -> None:
+    """update == build when the macro changes, and the file is not parsed again."""
+    design = (fixtures_dir / "preproc_strings" / "cdc.sv").read_text().splitlines(True)
+    (tmp_path / "b.sv").write_text("".join(line for line in design if "`define" not in line))
+    (tmp_path / "a.sv").write_text(f"{before}module a;\nendmodule\n")
+    run_build(tmp_path)
+    (tmp_path / "a.sv").write_text(f"{after}module a;\nendmodule\n")
+    report = run_update(tmp_path, options=BuildOptions(bounded_link=_BOUNDED_LINK))
+    assert report.reparsed == {"a.sv": "changed"}
+    _assert_incremental_matches_full(tmp_path, "macro named in a string")
+    suspects = json.loads(dict(_summaries(tmp_path))["clock_domains"])["cdc_suspects"]
+    assert [s["signal_name"] for s in suspects] == ["a_q"]
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["quoted", "back"])
+def test_incremental_matches_full_macro_use_moves_into_a_string(tmp_path: Path, back: bool) -> None:
+    """An edit puts a macro use into quotes, or takes the quotes away."""
+    texts = [
+        "module b;\n  initial $display(`MSG);\nendmodule\n",
+        'module b;\n  initial $display("`MSG");\nendmodule\n',
+    ]
+    (tmp_path / "a.sv").write_text('`define MSG "hello"\nmodule a;\nendmodule\n')
+    (tmp_path / "b.sv").write_text(texts[back])
+    run_build(tmp_path)
+    (tmp_path / "b.sv").write_text(texts[not back])
+    _assert_incremental_matches_full(tmp_path, "macro use in quotes")
+
+
 # -- #432: `define / `undef / `include behind code on a line ------------------------
 
 _MID_CFG = "module cfg(input logic a);\nendmodule\n"
@@ -10029,6 +10072,38 @@ def test_incremental_matches_full_source_column_ids(
     run_build(tmp_path)
     assert incremental == (_signature(_graph(tmp_path)), _clock_summary(tmp_path))
     assert json.loads(incremental[1] or "{}")["cdc_suspects"]
+
+
+# -- #489: the same in the other languages ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "end"),
+    [
+        ("processes.vhd", "end process; "),
+        ("assigns.vhd", "; "),
+        ("overloads.c", "); "),
+        ("overloads.cpp", "){} "),
+        ("actions.sln", "; } "),
+    ],
+)
+@pytest.mark.parametrize("joined", [False, True], ids=["split", "joined"])
+def test_incremental_matches_full_declarations_of_one_line(
+    tmp_path: Path, fixtures_dir: Path, name: str, end: str, joined: bool
+) -> None:
+    """update == build when the line of several same-named declarations is split,
+    and when the lines are joined."""
+    line = (fixtures_dir / "node_id_column" / name).read_text()
+    split = line.replace(end, f"{end.rstrip()}\n")
+    assert split.count("\n") >= line.count("\n") + 3
+    before, after = (split, line) if joined else (line, split)
+    (tmp_path / name).write_text(before)
+    run_build(tmp_path)
+    (tmp_path / name).write_text(after)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
 
 
 # -- #443: in discovery order, a header is parsed in its includer ---------------
@@ -14129,3 +14204,45 @@ def test_flattened_globs_are_matched_anew_by_each_link(tmp_path: Path) -> None:
     assert _summaries(tmp_path) != before
     top.write_text(rtl.replace("i < 2", "i < 4") + "// a comment\n")
     _assert_incremental_matches_full(tmp_path, "a comment edit")
+
+
+def test_an_increment_edited_in_and_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#660: ``s++`` is the only write of the register, so the edit decides
+    whether the crossing is listed. A database from before is built again."""
+    sub = (
+        "module count(input logic ck, output logic [3:0] s);\n"
+        "  always_ff @(posedge ck) s++;\n"
+        "endmodule\n"
+    )
+    top = (
+        "module top(input logic ca, input logic cb, output logic [3:0] y);\n"
+        "  logic [3:0] s;\n"
+        "  count u(.ck(ca), .s(s));\n"
+        "  always_ff @(posedge cb) y <= s;\n"
+        "endmodule\n"
+    )
+    count = tmp_path / "count.sv"
+    count.write_text(sub.replace("s++;", ";"))
+    (tmp_path / "top.sv").write_text(top)
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    for text, listed in (
+        (sub, ["ck -> cb"]),
+        (sub.replace("s++;", "for (int i = 0; i < 4; i++) ;"), []),
+        (sub.replace("s++;", "{<<{s}} <= 4'd3;"), ["ck -> cb"]),
+    ):
+        count.write_text(text)
+        _assert_incremental_matches_full(tmp_path, text)
+        assert _listed_pairs(tmp_path) == listed
+    count.write_text(sub)
+    with monkeypatch.context() as old:
+        old.setattr(
+            systemverilog,
+            "_ASSIGNMENT_TYPES",
+            frozenset({"nonblocking_assignment", "operator_assignment", "net_assignment"}),
+        )
+        run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
+    assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
+    assert _listed_pairs(tmp_path) == ["ck -> cb"]

@@ -205,6 +205,15 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A macro name in a string literal is no use of the macro (#485); code behind the
+  string is no longer lost.** `` $display("see `URL"); q <= a_q; `` was expanded inside
+  the string. With `` `define URL "http://..." `` the quote ended the string and the
+  `//` made a comment of the assignment: a parse error, and the crossing to `q` was not
+  listed. The string now stays as written (IEEE 1800 §22.5.1), without a `USES_MACRO`
+  edge, and `update` does not read the file again when that macro changes. Strings in
+  macro quotes (`` `" ``) and `` `include `` paths are expanded as before. The first
+  `update` by this version rebuilds the database (#526). No schema or IR version change.
+
 - **Two signals that `` `ifdef `` branches connect to one port are no longer one net
   (#640); false crossings are gone.** With `` `ifdef X .d(b_q), `else .d(a_q), `endif ``,
   a flop that reads `a_q` elsewhere was listed as a reader of `b_q`'s clock at 1.0, and a
@@ -215,6 +224,23 @@ the major version, and schema changes ship with a migration.
   or with those of other ports. A false path on one of the signals hid the crossing of the other,
   too; it no longer does. See [build inputs](docs/usage/build-inputs.md). The first
   `update` by this version rebuilds the database (#526). No schema or IR version change.
+
+- **Three or more same-named VHDL, C/C++ or SLN declarations on one line are nodes of
+  their own (#489); a hidden crossing is listed.** Unlabelled VHDL processes and
+  concurrent assignments are named after their line, so the third and all later ones on
+  a line were one node with the second one, which had the clocks and drives of all of
+  them. With several clocks it was skipped in the CDC report. The third C prototype, C++
+  overload or SLN action was lost, too. Their ids now end in `@<line>:<column>`, as in
+  SystemVerilog (#435); all other ids stay. The first `update` by this version rebuilds
+  the database (#526). No schema or IR version change.
+
+- **`s++`, `s--` and a streaming target write their operand (#660); hidden crossings are
+  listed.** A register that only `s++;`, `++s;`, `s--;` or `{<<{s}} <= x;` writes had no driver,
+  so the crossings it launches were missing, with no warning. They are writes now, `++` and `--`
+  also reads: of a member (`s.a++`), an element (`v[k]++`), in a condition or on a right-hand side
+  (`q <= s++`), in a task or function, in `{<<8{a, b}} = x` and `assign {<<{s}} = x`. The
+  variable that a `for` loop starts and steps is still no register. More crossings and lint
+  findings can be listed. No schema or IR version change.
 
 - **A module whose clock or asynchronous reset depends on an `` `ifdef `` branch is
   analysed on each of them (#639); hidden crossings are listed.** With

@@ -232,6 +232,16 @@ behind `//`, in a string literal or in an escaped identifier opens nothing.
   that opened it, in a header or in a source file:
   `open.svh:2: unterminated /* comment at end of file`.
 
+## Macro names in strings
+
+`` `NAME `` in a string literal is text, not a use of the macro (IEEE 1800
+§22.5.1, #485): `` $display("see `URL") `` stays as written, whatever `URL` is,
+also in the text of another macro and in a string that a `\` continues on the
+next line. In macro quotes (`` `"x is `N`" `` in a macro's text) arguments and
+macros are substituted. The path of an `` `include `` is the exception:
+`` `include "`DIR/defs.svh" `` is expanded, though the standard does not ask for
+it, as the header would be missing otherwise.
+
 ## Both-branches mode
 
 When no defines are given at all, conditionals on undefined names emit

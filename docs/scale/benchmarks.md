@@ -4007,6 +4007,10 @@ Per task, median of 4 repetitions:
   base's, the first `update` of a base database parses nothing again, and the
   comment and the logic edit give the build's rows.
 
+  **Macro names in strings (#485).** Base b9a748d (with #639), the four runs of #520: no
+  source there names a macro in a string literal, and every node, edge, crossing and
+  summary is the same.
+
   **A signal that depends on an `` `ifdef `` (#640).** Base d74ce84 (with #639), the
   four runs of #520: no instance of the SoC has such a connection either, so every
   node, edge, crossing and summary is the same (1256 and 802 crossings), no other
@@ -4018,6 +4022,14 @@ Per task, median of 4 repetitions:
   106 s (17 more analyses), and 56 s before. In random small designs with such branches,
   117 of 1176 were listed with a crossing that no compile has; now none of 3743 is, and
   none is missing. Designs past the limit can have some, marked as `a choice of`.
+
+  **Declarations of one line in the other languages (#489).** Base b9a748d (with #639),
+  the four runs of #520: no VHDL, C/C++ or SLN file there has three same-named
+  declarations on one line, and every node, edge, crossing and summary is the same.
+
+  **`++`, `--` and streaming targets as writes (#660).** Base b9a748d. The SoC steps only loop
+  variables and has no streaming target: every node, edge, row and summary is the same, with no
+  defines and with `-D SYNTHESIS`.
 
   **A clock or reset that depends on an `` `ifdef `` (#639).** Base 9848e98 (with
   #629), the four runs of #520: no instance of the SoC has such a connection, and

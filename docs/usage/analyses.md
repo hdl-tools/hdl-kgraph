@@ -1891,6 +1891,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   several recognized async FIFOs (an AXI bridge's address and data FIFOs
   feeding one crossbar) is `async_fifo` too, once each FIFO has a crossing
   recognized on its own.
+- **`s++`, `s--` and streaming targets are writes (#660).** `s++;` drives and
+  reads `s` as `s = s + 1;` does: a blocking assignment of logic, so it is no
+  synchronizer stage. The same holds for a member (`s.a++`), an element
+  (`v[k]++`, which reads `k`) and a step inside an expression (`q <= s++;`,
+  `if (s++ > 3)`). A streaming concatenation on the left side (`{<<8{a, b}} <=
+  x;`, also in an `assign` or as an output argument of a task) drives each of
+  its operands, as logic, since the bits change places. The variable that a
+  `for` loop starts and steps (`for (i = 0; i < 4; i++)`) gets no edge from its
+  step, also when the module declares it.
 - **Gate primitives, task outputs and subroutine bodies drive and read (#239).**
   A gate or switch primitive (`and`, `or`, `nand`, `nor`, `xor`, `xnor`,
   `not`, `buf`, `bufif0/1`, `notif0/1`, `nmos`/`pmos`/`rnmos`/`rpmos`,
