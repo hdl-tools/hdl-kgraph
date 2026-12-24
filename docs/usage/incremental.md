@@ -11,7 +11,9 @@ the synthetic 2000-file benchmark corpus updates in about 1.5 s (budget
 < 1.8 s). That corpus has no clocks. On a real SoC the time goes to the
 clock, CDC and RDC summaries, which cover the whole design: with 435 files,
 about 7 to 8 s for an edit that changes logic, and about 1 s for one that
-changes only comments. See
+changes only comments. SDC names with wildcards that may be flattened
+netlist names (`get_cells *a_b_reg*`) add to that, with the size of the
+hierarchy. See
 [where the update time goes](../scale/benchmarks.md#where-the-update-time-goes).
 
 The database write is scoped to the change too: when the pass-2 link is

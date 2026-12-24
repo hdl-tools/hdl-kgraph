@@ -122,6 +122,13 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`build` and `update` match wildcard `get_cells` names faster (#600).** A
+  name such as `*ex1a_ex1b_reg_q*` may be a flattened netlist name, so the
+  linker compares it with the flattened name of every instance chain of the
+  design. It built those names again for each such name; it now builds them
+  once per link, and matches a name that stands in several SDC files once. An
+  `update` after a comment-only edit of a real SoC with four such names went
+  from 8.5–9.5 s to 2.9–3.5 s. The results are the same.
 - **A VHDL register written as a concurrent assignment is clocked (#519); hidden
   crossings are listed.** `q <= a_q when rising_edge(clk_b);` was stored as
   combinational logic, so no crossing from or into `q` was found and its clock

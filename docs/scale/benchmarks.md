@@ -121,6 +121,23 @@ on a shared 4-core machine (compare the columns, not the exact seconds):
 against the budget includes the refresh, and then times a comment-only edit:
 1.2–1.6 s and 0.4–0.5 s in three runs.
 
+#### Real SoC with `pnr/`: wildcard SDC names (#600)
+
+The runs above leave out `pnr/`, `micro_p/` and `sim/`. The whole repository
+is 686 parsed files, 17,904 nodes and 82,859 edges. Two of its SDC files hold
+`get_cells -hierarchical {*ex1a_ex1b_reg_q*}` and `{*ex1c_ex1b_reg_q*}`, which
+may be flattened netlist names: each is compared with the flattened name of
+every instance chain. `hdl-kgraph update` after adding a comment to
+`dft/tessent/mbist/rtl/mbist_eval_top.sv`, on a shared 4-core machine:
+
+| | time |
+|---|---|
+| before: the names are built again for each wildcard | 8.5–9.5 s |
+| after: they are built once per link | **2.9–3.5 s** |
+
+The SDC names are resolved on every link, also when no SDC file changed.
+Designs without such names are as fast as before.
+
 #### Real SoC: an update without WAL (#494)
 
 The same SoC without the SDC and without WAL (SQLite's `unix-dotfile` VFS), a

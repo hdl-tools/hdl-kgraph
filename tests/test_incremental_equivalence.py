@@ -12282,3 +12282,34 @@ def test_update_after_an_upgrade_matches_full(
     assert _update_report(tmp_path).up_to_date  # once
     run_build(tmp_path)
     assert updated == (_signature(_graph(tmp_path)), _summaries(tmp_path))
+
+
+def test_flattened_globs_are_matched_anew_by_each_link(tmp_path: Path) -> None:
+    """#600: the flattened names kept during a link are not kept for the next:
+    an edit of a loop bound changes what ``g_[23]__u_s`` names."""
+    rtl = (
+        "module sync(input logic clk, input logic d, output logic q);\n"
+        "  always_ff @(posedge clk) q <= d;\n"
+        "endmodule\n"
+        "module top(input logic ca, input logic cb, input logic d, output logic [3:0] q);\n"
+        "  logic a;\n"
+        "  always_ff @(posedge ca) a <= d;\n"
+        "  for (genvar i = 0; i < 2; i++) begin : g\n"
+        "    sync u_s(.clk(cb), .d(a), .q(q[i]));\n"
+        "  end\n"
+        "endmodule\n"
+    )
+    top = tmp_path / "top.sv"
+    top.write_text(rtl)
+    (tmp_path / "c.sdc").write_text(
+        "set_false_path -to [get_cells {g_[23]__u_s}]\n"
+        "set_false_path -from [get_clocks x] -to [get_cells {g_[23]__u_s}]\n"
+        "set_false_path -to [get_cells g_*__u_nope]\n"
+    )
+    run_build(tmp_path)
+    before = _summaries(tmp_path)
+    top.write_text(rtl.replace("i < 2", "i < 4"))
+    _assert_incremental_matches_full(tmp_path, "a loop bound edit")
+    assert _summaries(tmp_path) != before
+    top.write_text(rtl.replace("i < 2", "i < 4") + "// a comment\n")
+    _assert_incremental_matches_full(tmp_path, "a comment edit")
