@@ -199,6 +199,20 @@ def test_an_output_expression_drives_what_it_names(
     assert _rows(payload) == _one(expected, "src.always")
 
 
+def test_a_run_time_index_of_an_output_crosses(tmp_path: Path, fixtures_dir: Path) -> None:
+    """The index decides which bit is driven, as in `always_comb`."""
+    read = " always_ff @(posedge cb) q <= w2[0];"
+    net = "logic [3:0] w2; logic t; "
+    found = _built(fixtures_dir, tmp_path / "a", f"{net}inv n (.d(en), .q(w2[a_q]));{read}")
+    control = _built(
+        fixtures_dir,
+        tmp_path / "b",
+        f"{net}inv n (.d(en), .q(t)); always_comb begin w2 = '0; w2[a_q] = t; end{read}",
+    )
+    assert _rows(control) == _one("logic_before_sync")
+    assert _rows(found) == _one("logic_before_sync")
+
+
 def test_an_index_of_an_output_is_not_driven(tmp_path: Path, fixtures_dir: Path) -> None:
     """`.q(w2[i])` reads `i`; a register of `cb` that reads `i` is no crossing."""
     body = (

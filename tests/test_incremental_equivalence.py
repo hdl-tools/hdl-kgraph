@@ -1321,11 +1321,11 @@ def _edit_param_to_signal(p: Path) -> None:
     ("edit", "any_c"),
     [
         # Followed as an expression (#520): the index is read too.
-        (_edit_select_dynamic, {"clk_a", "clk_b"}),
-        (_edit_select_constant, {"clk_b"}),
+        (_edit_select_dynamic, {"clk_a", "clk_i"}),
+        (_edit_select_constant, {"clk_i"}),
         (_edit_rename_sync_port, set()),
-        (_edit_param_to_signal, {"clk_b"}),
-        (_edit_unrelated, {"clk_b"}),
+        (_edit_param_to_signal, {"clk_i"}),
+        (_edit_unrelated, {"clk_i"}),
     ],
     ids=["dynamic", "constant", "rename-port", "param-to-signal", "unrelated"],
 )
@@ -1340,7 +1340,8 @@ def test_incremental_matches_full_bit_select_links(
     run_build(tmp_path)
     assert incremental == _clock_summary(tmp_path)
     entries = json.loads(incremental or "{}")["cdc_suspects"]
-    # x_any (logic of x read in clk_c) crosses only while the port drives x.
+    # x_any (logic of x read in clk_c) crosses only while the port drives x:
+    # from clk_b, which the summary names by the port `clk_i` of bs_sync.
     assert {e["driver_domain"] for e in entries if e["signal_name"] == "x_any"} == any_c
 
 
