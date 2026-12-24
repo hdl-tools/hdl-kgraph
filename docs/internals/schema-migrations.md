@@ -952,6 +952,23 @@ or older and rebuilds once for v11 (same release). A v11 database built from
 an unreleased commit before #435 needs one `build`. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### Macro names in strings need no bump (#485)
+
+#485 makes the preprocessor copy string literals as they are, which changes what a
+file with a macro name in one parses to, its `USES_MACRO` edges and its stored
+`macro_deps`, not how anything is stored. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put: the first `update` of a database that another version of the tool wrote
+reads every file again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+
+### Column suffixes in the other languages need no bump (#489)
+
+#489 gives the third and later same-named VHDL, C/C++ and SLN declarations on one
+line ids of their own, `@<line>:<column>[#<n>]`. They had the id of the second one,
+so one node was stored for all of them. No other id, and no table, column or IR
+encoding changes; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put. The first `update`
+of a database that another version of the tool wrote reads every file again
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+
 ### Positional bindings per branch need no bump, but one rebuild (#487)
 
 #487 makes pass 2 bind positional connections and parameter overrides with
@@ -1358,6 +1375,17 @@ with an older one, if an instance has such a name, parses the SDC files that hav
 a `/` again, once, so that they are linked. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+#647 names nothing for a path that starts further down than the top level, when the
+summaries are computed, and only what is at the top level for one that starts at
+both. A pin of a black-box cell has no CONSTRAINS edge to carry
+`hierarchical: true`, so the CLOCK or TIMING_CONSTRAINT node lists the paths asked
+with `-hierarchical` as `hierarchical_objects` (`[role, pattern]` pairs, present
+only then). `cdc_reading` gets the value `paths-from-top`: an `update` of a database
+with an older one parses the SDC files with such a query again, once, and otherwise
+computes the summaries again if some object of a clock, a `set_false_path` or a
+`set_case_analysis` has an instance path. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
+stay put.
+
 ### The tool that wrote the database needs no bump (#526)
 
 #526 adds one `meta` key, `tool_fingerprint`: the SHA-256 over the version and
@@ -1419,6 +1447,12 @@ and its stored summaries with it.
 #660 adds DRIVES and READS edges, and rows of the `assigns` and `blocking` attrs, for `s++`,
 `s--` and streaming targets, in the shape of those of any other assignment. `update` rebuilds a
 database another version of the tool wrote (#526); until then such a register has no driver.
+
+### A module on a reset and on data needs no bump (#651)
+
+#651 changes which modules the clock and reset-domain views analyse per instance: no node, edge,
+attr, table or metadata key changes. `clock_domains` can list more modules in
+`instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
 ### Classic VHDL clock edges need no bump (#646)
 

@@ -36,7 +36,7 @@ from tree_sitter import Language as TSLanguage
 from tree_sitter import Node as TSNode
 from tree_sitter import Parser as TSParser
 
-from hdl_kgraph.ids import decl_node_id, file_node_id
+from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.parser.base import (
     FileIR,
     _WalkerBase,
@@ -95,10 +95,12 @@ class _CWalker(_WalkerBase[_Scope]):
 
     def _new_node(self, kind: NodeKind, name: str, ts_node: TSNode, **attrs: object) -> Node:
         """Create a file-scoped node and emit its DECLARES edge."""
-        node_id = decl_node_id(self.relpath, kind, name)
-        if node_id in self._used_ids:
-            node_id = f"{node_id}@{ts_node.start_point[0] + 1}"
-        self._used_ids.add(node_id)
+        node_id = unique_node_id(
+            decl_node_id(self.relpath, kind, name),
+            self._used_ids,
+            ts_node.start_point[0] + 1,
+            lambda: self._column(ts_node),
+        )
         node = Node(
             id=node_id,
             kind=kind,

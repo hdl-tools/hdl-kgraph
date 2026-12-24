@@ -3846,6 +3846,18 @@ Per task, median of 4 repetitions:
   listed again. `rdc_count` stays 15, and the five signals are listed or
   suppressed as before.
 
+  **An SDC path starts at the top level (#647).** Base and fix give the same four
+  clock payloads, byte for byte (no SDC and the sky130 SDC, no defines and `-D
+  SYNTHESIS`): the SoC's SDC holds no path that is read. Build time is the same
+  within the noise (CPU, 14.5 · 13.9 · 17.1 · 14.8 s before, 14.8 · 12.2 · 14.5 ·
+  13.9 s after). To exercise the rule, four made-up waivers of paths into
+  `u_dft_ctrl` and `u_mbist`, which `soc_top` and three testbenches have: 58
+  crossings were waived, now the 14 of the testbenches, whose instances are at the
+  top level, and the 44 of `soc_top`, which other testbenches instantiate, are
+  listed, with a warning for each of the four waivers. With `[build].top` set to
+  `soc_top`, 58 as before, and no warning. That build takes 21 to
+  25 s of CPU instead of 18 to 19: the graph is read through a filtered view.
+
   **An SDC path through an instance with a `/` in its name (#529).** Base and fix
   give the same four clock payloads, byte for byte: the SoC has no such instance.
   Build time is the same within the noise (CPU, 10.8 · 11.5 · 9.4 · 10.1 s after).
@@ -4003,9 +4015,9 @@ Per task, median of 4 repetitions:
   instance arrays, concatenations and gates list the same 526 crossings as the same designs
   with one scalar per bit; of the 239 in the first 60 of them the base lists none.
 
-  **`++`, `--` and streaming targets as writes (#660).** Base b9a748d. The SoC steps only loop
-  variables and has no streaming target: every node, edge, row and summary is the same, with no
-  defines and with `-D SYNTHESIS`.
+  **Macro names in strings (#485).** Base b9a748d (with #639), the four runs of #520: no
+  source there names a macro in a string literal, and every node, edge, crossing and
+  summary is the same.
 
   **A signal that depends on an `` `ifdef `` (#640).** Base d74ce84 (with #639), the
   four runs of #520: no instance of the SoC has such a connection either, so every
@@ -4018,6 +4030,14 @@ Per task, median of 4 repetitions:
   106 s (17 more analyses), and 56 s before. In random small designs with such branches,
   117 of 1176 were listed with a crossing that no compile has; now none of 3743 is, and
   none is missing. Designs past the limit can have some, marked as `a choice of`.
+
+  **Declarations of one line in the other languages (#489).** Base b9a748d (with #639),
+  the four runs of #520: no VHDL, C/C++ or SLN file there has three same-named
+  declarations on one line, and every node, edge, crossing and summary is the same.
+
+  **`++`, `--` and streaming targets as writes (#660).** Base b9a748d. The SoC steps only loop
+  variables and has no streaming target: every node, edge, row and summary is the same, with no
+  defines and with `-D SYNTHESIS`.
 
   **A clock or reset that depends on an `` `ifdef `` (#639).** Base 9848e98 (with
   #629), the four runs of #520: no instance of the SoC has such a connection, and
@@ -4036,6 +4056,11 @@ Per task, median of 4 repetitions:
   **Reset registers read as data (#641).** Every row, count, domain and RDC entry is the same
   in the four runs. So the rows that #213 saves here all come from the limit on what a reset
   net takes in, which stays.
+
+  **A module on a reset and on data (#651).** Every row, count, domain and RDC entry is the same
+  in the four runs. Of the 15 or 16 ports that are a reset in one instance and data in another,
+  nearly all are in modules analysed per instance already, for their clocks. The clock-domains
+  summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
   **Classic VHDL clock edges (#646).** The SoC has no VHDL: every row, count, domain and RDC
   entry is the same.

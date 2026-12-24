@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NamedTuple
 
 import networkx as nx
@@ -28,12 +28,22 @@ from hdl_kgraph.graph.builder import (
     _Chain,
     _element_attrs,
     _every_copy,
+    _folds,
+    _has_glob,
     _is_glob_step,
     _Linker,
+    _pin_leaf,
     _Select,
     _Selects,
+    _shown_step,
 )
-from hdl_kgraph.graph.clocks import sdc_step_matches
+from hdl_kgraph.graph.clocks import (
+    REGISTER_QUERY,
+    object_separator,
+    register_cell,
+    sdc_step_matches,
+    split_sdc_path,
+)
 from hdl_kgraph.graph.provenance import declaring_scope
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.base import UnresolvedRef
@@ -135,6 +145,49 @@ class CellPaths:
             for inst, via, sels in found
             if inst in among
         ]
+
+    def flat_readings(self, pattern: str, query: str, is_start: Callable[[str], bool]) -> list[str]:
+        """The paths the SDC object *pattern* of a *query* also reads as, as a
+        flattened name, from an instance *is_start* is true for down (#647).
+        Pass 2 reads a name as written first (``u_v/r`` for ``r`` of an instance
+        ``u_v``), so it does not look for ``u/v/r`` where one is anywhere.
+        Sorted; none for a glob."""
+        linker = self._linker
+        sep = object_separator(pattern)
+        parts = split_sdc_path(pattern, sep)
+        if _has_glob(pattern):
+            return []
+        tail = ""  # what follows the net's name in the object
+        nets = None if query == "cells" else parts.pop()
+        if nets is not None:
+            if query == REGISTER_QUERY:
+                if (cell := register_cell(nets)) is None and parts:
+                    tail = f"/{nets}"
+                    cell = register_cell(nets := parts.pop())
+                name = cell["stem"] if cell is not None else nets
+            else:
+                name = _pin_leaf(nets)
+            tail = nets[len(name) :] + tail
+            nets = name
+        path = "/".join(parts)
+        folds = [("", nets)] if nets is None else [("", nets), *_folds(nets)]
+        kinds = _CONSTRAINS_QUERY_KINDS["pins" if query == "pins" else "nets"]
+        out: set[str] = set()
+        for head, leaf in folds:
+            whole = "/".join(filter(None, (path, head)))
+            if not whole:
+                continue
+            signals = [] if leaf is None else linker._leaf_signals(kinds, leaf)
+            for steps in [_cell_steps(whole) or [(whole, "")], *linker._flat_readings(whole)]:
+                chains = [
+                    (inst, via, sels)
+                    for inst, via, sels in linker._path_chains(steps)
+                    if is_start((*via, inst)[0])
+                ]
+                if chains and (leaf is None or linker._bind_register_chains(chains, signals)):
+                    shown = "/".join(_shown_step(*step) for step in steps)
+                    out.add(shown if leaf is None else f"{shown}/{leaf}{tail}")
+        return sorted(out - {pattern})
 
     def _spells(self, path: str, via: tuple[str, ...]) -> bool:
         """Whether the part of the flattened cell *path* before its first

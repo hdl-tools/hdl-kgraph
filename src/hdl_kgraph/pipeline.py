@@ -436,7 +436,8 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: a flattened name with an index in brackets was bound to no net, or to the
 #: register it names where no instance has the name (#530); before
 #: ``slash-names`` a path through an instance whose own name holds a ``/``
-#: (``\\m/u1``) named nothing (#529).
+#: (``\\m/u1``) named nothing (#529); before ``paths-from-top`` a path whose first
+#: step is further down than the top level named what it fits there (#647).
 #: ``update`` rebuilds a database from before ``elements`` once, if a process reads
 #: a net of several bits, and parses the SDC files with
 #: ``-hierarchical`` again in one from before ``top-level-names``, and those with such
@@ -444,7 +445,8 @@ UNDECLARED_NETS = "ambiguous, declared"
 #: from before ``clock-objects``, or a ``-source`` clock pin in one from before
 #: ``source-pins``, or a flattened name with an index in one from before
 #: ``flat-indexes``, or any with a path in one from before ``slash-names``, if an
-#: instance has such a name. For the others
+#: instance has such a name, or one with a path and ``-hierarchical`` in one from
+#: before ``paths-from-top``. For the others
 #: the graph is right as it is, so it recomputes the summaries once, if the
 #: database holds what they read otherwise (:func:`_outdated_reading`).
 CDC_READING_META = "cdc_reading"
@@ -465,6 +467,7 @@ CDC_READINGS = (
     "source-pins",
     "flat-indexes",
     "slash-names",
+    "paths-from-top",
 )
 CDC_READING = CDC_READINGS[-1]
 
@@ -510,12 +513,17 @@ def _outdated_reading(store: SqliteStore, reading: str | None) -> str:
         return "the warning for an SDC clock object that defines the clock on no net"
     if "source-pins" in later and store.has_clock_objects("sources"):
         return "the -source objects of SDC generated clocks"
+    if "paths-from-top" in later and store.has_object_paths():
+        return "SDC paths starting at the top level"
     return ""
 
 
 #: ``-hierarchical``, ``-hier`` or a shorter form in the text of an SDC file:
 #: one without needs no new parse for #521 and #582.
 _MAYBE_HIERARCHICAL_RE = re.compile(rb"-h(?!old\b)")
+#: The same with a path after it in the query (``-hier u_bb/A``), whatever the
+#: hierarchy separator (#647).
+_HIERARCHICAL_PATH_RE = re.compile(rb"-h(?!old\b)[^\]]*[/:|@^]")
 
 
 #: A clock or power domain named by a word that Tcl takes characters out of,
@@ -2649,6 +2657,12 @@ def _update(
         for path in store.load_units_with_sdc_objects():
             if b"/" in _text_of(base / path):
                 unknown.setdefault(path, "instance names with a / not read")
+    # And those from before #647 with a path and -hierarchical, which a pin of a
+    # black-box cell did not say.
+    if "paths-from-top" in _later_readings(meta.get(CDC_READING_META)):
+        for path in store.load_units_with_sdc_objects():
+            if _HIERARCHICAL_PATH_RE.search(_text_of(base / path)):
+                unknown.setdefault(path, "-hierarchical paths not recorded")
     reordered = _reordered(meta.get(FILELIST_ORDER_META), _filelist_order(discovered, inputs))
     if not changes and not cdc_changed and not outdated and not unknown and not reordered:
         report.up_to_date = True

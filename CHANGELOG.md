@@ -11,6 +11,45 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **An SDC path starts at the top level (#647). Waivers, clocks and ties of a
+  block's own SDC file can stop working, and some that did nothing take effect.**
+  `set_false_path -through [get_nets p/r]` waived the crossings of `x/p/r` and
+  `y/p/r`, though `top` has no `p`: a path was matched at any depth, without a
+  word. A timing tool matches nothing there. Now a path whose first step is only
+  further down names nothing, for `set_false_path`, `create_clock`,
+  `create_generated_clock` (with `-source`) and `set_case_analysis`, in each form
+  of a path (`p/r`, `p:r`, `p_r`, `g.p/r`, `p[0]/r_reg/Q`, black-box pins, VHDL in
+  any case), in the CDC and RDC reports. The build warns with what to write (`...
+  matches no net; it waives nothing; a path starts at the top level, and this one
+  fits only further down: write the full path (x/p/r, y/p/r), or set [build].top
+  to the unit the file is for`). The top level is `[build].top`, which wins, and
+  every unit that nothing instantiates, as for a name without a path. This
+  reverses the documented reading that a path one instance fits is right wherever
+  it stands.
+  Where the first step is at the top level and further down too (a `p` in `top`
+  and one in `top.y`), the path names the one at the top level only, without a
+  warning. That goes both ways. **Crossings can come back:** with both `p` of one
+  module that has no other instance, `p/r` waived both, and `set_case_analysis`
+  always tied both; now that of `y/p` is listed again. **Crossings can be waived
+  that were not:** with the two `p` of different modules, or of one that has other
+  instances, for `p:r` and `p_r`, or for a clock or its `-source`, `p/r` was
+  ambiguous, matched no net and did nothing; now it is that of `top.p`, which
+  reverses the documented rule that the instance at the top does not win (#521).
+  Where the two copies cannot be analysed apart (past the expansion limit),
+  nothing is waived, tied or clocked, and the build warns; before, both were
+  waived.
+  A path with `-hierarchical`, one that a glob starts (`*/p/r`) and the `[cdc]`
+  patterns of the config read as before, and so does a `p` of each of two units that
+  nothing instantiates. If one of two such units has the `p` at its top level and the
+  other only further down (a testbench of the block, and one of the chip), the path
+  names the first one's. The build warns, unless `[build].top` is set (`... names only
+  what the top level of unit_tb has: ... write the full path (u/p/r), or set
+  [build].top to the unit the file is for`; `unmatched_names` source
+  `sdc_other_top`). The `unmatched_names` entries carry
+  `below` / `below_count` / `top_units`, then `relative` and `flattened_name_of`,
+  last. An `update` of an older database brings its summary up to date, once. No
+  schema or IR version change.
+
 - **A register, pin or net named without a path is one of the top level only
   (#582). Waivers, clocks and ties can stop working.** `[get_cells a_q_reg]`,
   `[get_pins a_q_reg/Q]`, `[get_nets a_q]` and globs (`{*_q_reg}`) stood for the
@@ -184,13 +223,14 @@ the major version, and schema changes ship with a migration.
   crossing lies inside it: `set_false_path -from [get_cells {a/g[0].u/q_reg}]`, also with
   `-to`, `-through` and `set_case_analysis`.
 
-- **`s++`, `s--` and a streaming target write their operand (#660); hidden crossings are
-  listed.** A register that only `s++;`, `++s;`, `s--;` or `{<<{s}} <= x;` writes had no driver,
-  so the crossings it launches were missing, with no warning. They are writes now, `++` and `--`
-  also reads: of a member (`s.a++`), an element (`v[k]++`), in a condition or on a right-hand side
-  (`q <= s++`), in a task or function, in `{<<8{a, b}} = x` and `assign {<<{s}} = x`. The
-  variable that a `for` loop starts and steps is still no register. More crossings and lint
-  findings can be listed. No schema or IR version change.
+- **A macro name in a string literal is no use of the macro (#485); code behind the
+  string is no longer lost.** `` $display("see `URL"); q <= a_q; `` was expanded inside
+  the string. With `` `define URL "http://..." `` the quote ended the string and the
+  `//` made a comment of the assignment: a parse error, and the crossing to `q` was not
+  listed. The string now stays as written (IEEE 1800 §22.5.1), without a `USES_MACRO`
+  edge, and `update` does not read the file again when that macro changes. Strings in
+  macro quotes (`` `" ``) and `` `include `` paths are expanded as before. The first
+  `update` by this version rebuilds the database (#526). No schema or IR version change.
 
 - **Two signals that `` `ifdef `` branches connect to one port are no longer one net
   (#640); false crossings are gone.** With `` `ifdef X .d(b_q), `else .d(a_q), `endif ``,
@@ -202,6 +242,23 @@ the major version, and schema changes ship with a migration.
   or with those of other ports. A false path on one of the signals hid the crossing of the other,
   too; it no longer does. See [build inputs](docs/usage/build-inputs.md). The first
   `update` by this version rebuilds the database (#526). No schema or IR version change.
+
+- **Three or more same-named VHDL, C/C++ or SLN declarations on one line are nodes of
+  their own (#489); a hidden crossing is listed.** Unlabelled VHDL processes and
+  concurrent assignments are named after their line, so the third and all later ones on
+  a line were one node with the second one, which had the clocks and drives of all of
+  them. With several clocks it was skipped in the CDC report. The third C prototype, C++
+  overload or SLN action was lost, too. Their ids now end in `@<line>:<column>`, as in
+  SystemVerilog (#435); all other ids stay. The first `update` by this version rebuilds
+  the database (#526). No schema or IR version change.
+
+- **`s++`, `s--` and a streaming target write their operand (#660); hidden crossings are
+  listed.** A register that only `s++;`, `++s;`, `s--;` or `{<<{s}} <= x;` writes had no driver,
+  so the crossings it launches were missing, with no warning. They are writes now, `++` and `--`
+  also reads: of a member (`s.a++`), an element (`v[k]++`), in a condition or on a right-hand side
+  (`q <= s++`), in a task or function, in `{<<8{a, b}} = x` and `assign {<<{s}} = x`. The
+  variable that a `for` loop starts and steps is still no register. More crossings and lint
+  findings can be listed. No schema or IR version change.
 
 - **A module whose clock or asynchronous reset depends on an `` `ifdef `` branch is
   analysed on each of them (#639); hidden crossings are listed.** With
@@ -222,6 +279,13 @@ the major version, and schema changes ship with a migration.
   limit on what a reset net takes in stays, so reset trees stay out of the report. A
   `set_false_path -from` another register behind the same logic no longer waives such a
   crossing. More crossings can be listed. No schema or IR version change.
+
+- **A module on a reset in one instance and on data in another hides no crossing (#651).** With
+  `bf u1(.i(r_q), .o(rst_n)); bf u2(.i(x), .o(w));` the nets `rst_n` and `w` were one net, which
+  counted as a reset, so a crossing that reached `w` through logic was missing, without a
+  warning. Such a module is now analysed per instance, as one on two clocks is. Past the limit
+  of that analysis (4096 instance paths) the net counts as data: the crossing is listed, with
+  rows that may not be real. More crossings can be listed. No schema or IR version change.
 
 - **A VHDL process with a classic clock edge has a clock (#646).** `if clk'event and clk = '1'
   then`, `not clk'stable`, `wait until clk'event and clk = '1'` and `wait until clk = '1'` clock

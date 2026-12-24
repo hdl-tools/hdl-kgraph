@@ -1603,6 +1603,32 @@ class SqliteStore:
             ).fetchone()
             return row is not None
 
+    def has_object_paths(self) -> bool:
+        """Whether some object of an SDC clock, ``set_false_path`` or
+        ``set_case_analysis`` may be a hierarchical name: one with a path, or bound
+        through instances (``u_a_q``) (#647)."""
+        if self.has_clock_paths():
+            return True
+        with self._connect() as conn:
+            self._check_version(conn)
+            row = conn.execute(
+                'SELECT 1 FROM nodes c, json_each(\'["from", "through", "to"]\') role '
+                "WHERE c.kind = ? "
+                "AND json_extract(c.attrs, '$.set_type') IN ('false_path', 'case_analysis') "
+                "AND (json_extract(c.attrs, '$.' || role.value) LIKE '%/%' "
+                "OR json_extract(c.attrs, '$.' || role.value) LIKE '%:%') "
+                "UNION ALL SELECT 1 FROM edges e JOIN nodes c ON c.id = e.src "
+                "WHERE e.kind = ? AND c.kind = ? "
+                "AND json_extract(c.attrs, '$.set_type') IN ('false_path', 'case_analysis') "
+                "AND json_extract(e.attrs, '$.via') IS NOT NULL LIMIT 1",
+                (
+                    NodeKind.TIMING_CONSTRAINT.value,
+                    EdgeKind.CONSTRAINS.value,
+                    NodeKind.TIMING_CONSTRAINT.value,
+                ),
+            ).fetchone()
+            return row is not None
+
     def has_false_path_pins(self) -> bool:
         """Whether some ``set_false_path`` object names a port by
         ``get_pins``: a pin of a hierarchical instance (#515)."""

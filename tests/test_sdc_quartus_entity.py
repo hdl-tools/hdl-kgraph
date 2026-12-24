@@ -38,7 +38,7 @@ _Edge = tuple[str, str]
 
 
 def _built(
-    root: Path, design: Path, line: str, *edits: tuple[str, str]
+    root: Path, design: Path, line: str, *edits: tuple[str, str], tops: tuple[str, ...] = ()
 ) -> tuple[int, list[_Edge], list[str]]:
     """The number of crossings the constraint *line* waives in *design* with
     *edits*, its edges and the SDC warnings."""
@@ -50,13 +50,13 @@ def _built(
     (root / design.name).write_text(text)
     (root / "c.sdc").write_text(f"{_CLOCKS}{line}\n")
     at = 3 + line.count("\n")
-    report = run_build(root, options=BuildOptions())
+    report = run_build(root, options=BuildOptions(top=list(tops)))
     db = default_db_path(root)
     graph, _f, _m = SqliteStore(db).load()
-    payload = summary.clock_summary(graph)
+    payload = summary.clock_summary(graph, tops)
     assert json.loads(SqliteStore(db).load_summary("clock_domains") or "{}") == payload
     with SqliteStore(db)._connect() as conn:
-        assert clock_summary_sql(conn) == payload
+        assert clock_summary_sql(conn, tops) == payload
     edges = sorted(
         (
             str(graph.nodes[dst]["name"]),
@@ -67,6 +67,10 @@ def _built(
     )
     waived = int(payload.get("cdc_suppressed_count", 0))
     return waived, edges, [w for w in report.warnings if "SDC " in w]
+
+
+#: The unit of deep.sv that holds ``m`` and ``n``: a path starts at the top (#647).
+_WRAP = ("wrap",)
 
 
 def _false_path(obj: str) -> str:
@@ -208,7 +212,8 @@ def test_declared_separator(tmp_path: Path, fixtures_dir: Path) -> None:
         line = f"{sep}set_false_path -to [get_cells {{{name}}}]"
         assert _built(tmp_path / str(n), design, line) == (0, [], _no_match(f"|{name}", 4))
     line = f"{sep}set_false_path -to [get_cells {{m|leaf|s_reg}}]"
-    assert _built(tmp_path / "bar", design, line) == (1, [("s", "m/leaf")], [])
+    result = _built(tmp_path / "bar", design, line, tops=_WRAP)
+    assert result == (1, [("s", "m/leaf")], [])
 
 
 @pytest.mark.parametrize(
@@ -262,7 +267,8 @@ def test_other_commands(tmp_path: Path, fixtures_dir: Path, line: str) -> None:
 def test_names_the_register(
     tmp_path: Path, fixtures_dir: Path, design: str, obj: str, edges: list[_Edge]
 ) -> None:
-    result = _built(tmp_path, fixtures_dir / _DIR / design, _false_path(obj))
+    tops = _WRAP if design == "deep.sv" and "|w" not in obj else ()
+    result = _built(tmp_path, fixtures_dir / _DIR / design, _false_path(obj), tops=tops)
     assert result == (1, edges, [])
 
 
@@ -273,7 +279,8 @@ def test_without_either(tmp_path: Path, fixtures_dir: Path, obj: str) -> None:
     design = fixtures_dir / _DIR / "deep.sv"
     line = _false_path(obj)
     for n, name in enumerate(("leaf t_reg (", "clean s_reg (")):
-        result = _built(tmp_path / str(n), design, line, ("leaf s_reg (", name))
+        edit = ("leaf s_reg (", name)
+        result = _built(tmp_path / str(n), design, line, edit, tops=_WRAP)
         assert result == (1, [("s", "m/leaf")], [])
     result = _built(tmp_path / "x", design, line, ("other leaf (", "other x ("))
     assert result == (0, [], _no_match(obj))
