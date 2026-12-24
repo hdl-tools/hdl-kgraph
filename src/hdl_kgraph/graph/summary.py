@@ -29,7 +29,6 @@ from hdl_kgraph.graph.branch_compiles import (
     added_rows,
     shape_compiles,
 )
-from hdl_kgraph.schema import NodeKind
 
 
 def jsonable(value: Any) -> Any:
@@ -932,17 +931,14 @@ def clock_summary(
             clocks.expression_bindings(graph),
             clocks.assign_copies(graph),
             clocks.assign_gates(graph),
-            {
-                node: str(data["attrs"].get("direction", ""))
-                for node, data in graph.nodes(data=True)
-                if data["kind"] is NodeKind.PORT
-            },
+            clocks.graph_port_directions(graph),
             clocks.GraphHierarchy(graph),
         )
     for taken in compiles.others:
         other_view = clocks.clock_view(graph, inactive, taken)
         objs, other = clocks.cdc_report(graph, other_view, tops, static, groups, async_groups)
-        other_rows.append((taken.label, Sources(other_view.uf, flow), jsonable(objs)))
+        nets = Sources(other_view.uf, flow)
+        other_rows.append((taken, nets, jsonable(objs), clocks.row_launchers(other)))
         collapsed = collapsed or bool(other_view.collapses)
         found: list[tuple[clocks.AliasView, list[rdc.RdcCrossing]]] = []
         undecided: set[str] = set()
@@ -992,7 +988,7 @@ def clock_summary(
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
     clocks.note_fed_through(index, rdc_fed)  # #518
-    clocks.join_compiles(index, other_indexes)  # #639
+    clocks.join_compiles(index, other_indexes, compiles.others)  # #639
     ambiguous = clocks.shape_ambiguous(index, qual_of, name_of)
     return assemble_clock_payload(
         # Read this before the counts below: on a degraded result the crossing

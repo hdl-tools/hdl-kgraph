@@ -1834,8 +1834,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   process inlines it, #284), a `pkg::f()` or `obj.f()` call (likewise), and
   pull gates (`pullup`/`pulldown` drive a constant).
 - **A clock or reset that depends on an `` `ifdef `` (#639).** Without defines, an
-  instance whose branches connect different clocks or resets is analysed once per
-  choice. A crossing that the compile without defines does not have carries
+  instance whose branches connect different clocks, resets or signals (#640) is
+  analysed once per choice. A crossing that the compile without defines does not have carries
   `only_with`, the defines it needs (`"X"`, `"X, !Y"`), last in its entry, in
   `cdc_suspects` and in `rdc_crossings`; its confidence is 0.6 at most, and it counts
   in every count. `ifdef_compiles` lists the choices that were analysed, and
