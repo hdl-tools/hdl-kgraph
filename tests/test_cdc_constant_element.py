@@ -317,7 +317,7 @@ def test_a_reader_the_graph_does_not_follow(tmp_path: Path, text: str) -> None:
         _BYTE + _top(f"parameter type b_t = logic [3:0][1:0]; b_t q; {_USE}{_SYNC}"),
         _top(f"logic [7:0] q [$]; {_USE}{_SYNC}"),
         # Not even recorded before: a queue of single bits read as one bit.
-        _top(f"logic q [$]; always_ff @(posedge ca) q[i] <= d[0]; wire [1:0] w = q[0:1];"
+        _top("logic q [$]; always_ff @(posedge ca) q[i] <= d[0]; wire [1:0] w = q[0:1];"
              " logic [1:0] s, t; always_ff @(posedge cb) begin s <= w; t <= s; end"),
         _top(f"\n`ifdef X\n logic [3:0][1:0] q;\n`else\n logic [7:0] q;\n`endif\n{_USE}{_SYNC}"),
         "module kid(input clk,\n`ifdef X\n input [3:0][1:0] q,\n`else\n input [7:0] q,\n`endif\n"
