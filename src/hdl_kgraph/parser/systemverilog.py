@@ -173,6 +173,7 @@ from hdl_kgraph.parser.package_tasks import (
 )
 from hdl_kgraph.parser.positional import (
     Branches,
+    covers_every_compile,
     is_skipped,
     own_branches,
     stored_branches,
@@ -395,6 +396,10 @@ _PAUSE_TYPES = frozenset(
 )
 #: A ``for`` loop that sets a variable it does not declare.
 _SHARED_LOOP_RE = re.compile(r"\bfor\s*\(\s*\w+\s*=")
+#: System functions whose value the arguments alone give, for a constant index (#767).
+_PURE_FUNCTIONS = frozenset(
+    {"$bits", "$clog2", "$high", "$left", "$low", "$right", "$signed", "$size", "$unsigned"}
+)
 #: Nodes that hold their statements in the order they run in.
 _SEQUENCE_TYPES = frozenset({"seq_block", "function_body_declaration", "task_body_declaration"})
 #: Nodes around one statement.
@@ -5117,6 +5122,8 @@ class _Walker(_WalkerBase[_Scope]):
         proc.attrs["assigns"] = [
             [lhs, op, list(data), list(index)] for lhs, op, data, index in sorted(facts)
         ]
+        if clocked and (held := self._local_reads(assignments, calls, inlines, locals_)):
+            proc.attrs["local_reads"] = sorted(held)
         self._note_copies(proc, assignments, clocked, spelled, inlines)
         if shifts := {part for a in assignments if (part := self._shifted(a))}:
             proc.attrs["shifts"] = sorted(shifts)
@@ -5169,6 +5176,35 @@ class _Walker(_WalkerBase[_Scope]):
         self._record_select_drops(proc, picks, sites.reads, set(), spelled | called | only_other)
         self._record_elements(proc, body, reads - called, spelled)
         return reads
+
+    def _local_reads(
+        self,
+        assignments: list[TSNode],
+        calls: Sequence[tuple[TSNode, _Callee, _CallFlow]],
+        inlines: list[_Inline],
+        locals_: set[str],
+    ) -> set[str]:
+        """What the variables of a clocked process, and of the tasks written in place, are
+        made of: its facts name neither these nor where they go (#767)."""
+        out: set[str] = set()
+        own = locals_ - self._own_loops
+        frames: list[tuple[list[TSNode], set[str], Mapping[str, str], set[str]]]
+        frames = [(assignments, own, {}, set())]
+        for inline in inlines:
+            inner = self._assignments(inline.body)
+            frames.append((inner, set(inline.locals_), inline.rename, set(inline.locals_)))
+        for nodes, names, rename, hidden in frames:
+            for node in nodes:
+                roots = self._only_written([node])[0]
+                if names.isdisjoint(map(self._root_name, roots)):
+                    continue
+                written = {n.id for n in roots}
+                read = {self._hier_root(n) for n in self._names(node) if n.id not in written}
+                out |= {rename.get(n, n) for n in read - hidden} | self._call_reads(node)
+        for _call, _callee, flow in calls:
+            if not own.isdisjoint(self._root_name(n) for n in flow.driven):
+                out |= flow.data | flow.selects | flow.effects.reads
+        return out - locals_ - {""}
 
     # -- what the variables of a combinational process are made of (#767) ----
 
@@ -5696,9 +5732,182 @@ class _Walker(_WalkerBase[_Scope]):
         if data_t and assignment.parent is not None and assignment.parent.type == _FORCE_TYPE:
             op = "logic"  # it follows its value until the release: no stage of flops
         data = set(data_t) - locals_
-        index = (index | set(index_t)) - locals_
+        index |= set(index_t)
+        if index & locals_:
+            fixed = self._fixed_index(assignment, index & locals_, locals_)
+            if fixed is None and op in _MOVES:
+                op = "logic"  # a multiplexer (#767)
+            index |= fixed or set()
+        index -= locals_
         index.discard("")
         return [(lhs, op, tuple(sorted(data)), tuple(sorted(index))) for lhs in lhs_names]
+
+    # -- the variables of a process in an index (#767) -----------------------
+
+    def _fixed_index(
+        self, assignment: TSNode, names: set[str], locals_: set[str]
+    ) -> set[str] | None:
+        """Whether each of *names*, variables of the process in an index of
+        *assignment*, is the iteration of a loop or a constant there: the names it is
+        made of that pass 2 may know as a constant. ``None`` when that is not proven:
+        then the index is a run-time one."""
+        idents: list[TSNode] = []
+        self._collect_signal_idents(assignment, idents)
+        roots = {n.id for n in self._only_written([assignment])[0]}
+        out: set[str] = set()
+        for node in idents:
+            if node.id not in roots and (name := self._hier_root(node)) in names:
+                found = self._fixed_at(node, name, locals_)
+                if found is None:
+                    return None
+                out |= found
+        return out
+
+    def _fixed_at(self, mention: TSNode, name: str, locals_: set[str]) -> set[str] | None:
+        """:meth:`_fixed_index` of the variable *name* of the process at *mention*: what
+        gives it its value there is the head of a loop around it, or a plain assignment
+        in front of it, in the same block or one around it."""
+        out: set[str] = set()
+        maybe: list[Branches] = []
+        inner = mention
+        while (outer := inner.parent) is not None:
+            if outer.type in _UNIT_DECL_TYPES or outer.type == "par_block":
+                return None
+            if outer.type == "loop_statement":
+                start = self._child(outer, "for_initialization")
+                if start is not None and start.id != inner.id:
+                    head = self._loop_head(outer, name, locals_)
+                    if head is not None:
+                        return out | head
+                if self._writes_to(outer, name):
+                    return None  # of an earlier iteration
+            if outer.type in _SEQUENCE_TYPES:
+                before = [c for c in outer.children if c.end_byte <= inner.start_byte]
+                for statement in reversed(before):
+                    if not self._writes_to(statement, name):
+                        continue
+                    value = self._plain_value(statement, name, outer)
+                    found = None if value is None else self._fixed_names(value, locals_)
+                    if found is None:
+                        return None
+                    out |= found
+                    here, there = self._branches(mention), self._branches(statement)
+                    maybe.append(tuple(test for test in there if test not in here))
+                    if covers_every_compile(maybe):
+                        return out
+            inner = outer
+        return None
+
+    def _loop_head(self, loop: TSNode, name: str, locals_: set[str]) -> set[str] | None:
+        """The names that the variable *name* of the ``for`` statement *loop* is made of,
+        ``None`` unless only the head of the loop writes it, from constants."""
+        start, steps = self._child(loop, "for_initialization"), self._child(loop, "for_step")
+        if start is None or steps is None:
+            return None
+        out: set[str] = set()
+        begun = False
+        for node in self._writes_to(loop, name):
+            in_start = self._inside(node, [start])
+            if not in_start and not self._inside(node, [steps]):
+                return None
+            begun = begun or in_start
+            if node.type == "inc_or_dec_expression":
+                continue
+            value = self._child(node, "expression")
+            own = "" if in_start else name
+            found = None if value is None else self._fixed_names(value, locals_, own)
+            if found is None:
+                return None
+            out |= found
+        return out if begun else None
+
+    def _writes_to(self, region: TSNode, name: str) -> list[TSNode]:
+        """The assignments and declarations in *region* that write or hide the variable
+        *name* of the process, and the arguments of the calls that may."""
+        found: list[TSNode] = []
+        self._find_all(region, _ASSIGNMENT_TYPES, found)
+        out = [
+            node
+            for node in found
+            if any(self._root_name(n) == name for n in self._only_written([node])[0])
+        ]
+        found = []
+        self._find_all(
+            region, frozenset({"variable_decl_assignment", "for_variable_declaration"}), found
+        )
+        out += [
+            n
+            for n in found
+            if name in map(self._local_or_plain, self._children(n, *_IDENTIFIER_TYPES))
+        ]
+        found = []
+        self._find_all(region, frozenset({"list_of_arguments"}), found)
+        for node in found:
+            roots = [n for each in self._children(node, "expression") for n in self._outputs(each)]
+            if name in map(self._root_name, roots) and not self._is_pure(node.parent):
+                out.append(node)
+        return out
+
+    def _outputs(self, actual: TSNode) -> list[TSNode]:
+        out: list[TSNode] = []
+        self._expr_lvalue_roots(actual, out)
+        return out
+
+    def _is_pure(self, call: TSNode | None) -> bool:
+        """Whether *call* is of a system function that only its arguments matter to."""
+        name = None if call is None else self._child(call, "system_tf_identifier")
+        return name is not None and self._text(name) in _PURE_FUNCTIONS
+
+    def _plain_value(self, statement: TSNode, name: str, block: TSNode) -> TSNode | None:
+        """What *statement* of *block* gives the variable *name*, if that is all it does:
+        ``name = value;``, or its declaration with a value."""
+        writes = self._writes_to(statement, name)
+        if len(writes) != 1:
+            return None
+        node = writes[0]
+        value = self._child(node, "expression")
+        if node.type == "variable_decl_assignment":
+            # Without ``automatic`` it gets the value once, before all else.
+            each_time = self._text(statement).split(maxsplit=1)[0] == "automatic"
+            return value if each_time or len(self._writes_to(block, name)) == 1 else None
+        lvalue, op = self._target(node), self._child(node, "assignment_operator")
+        if node.type != "operator_assignment" or lvalue is None or op is None:
+            return None
+        at = node
+        while at.id != statement.id and at.parent is not None:
+            at = at.parent
+            if at.type not in _STATEMENT_TYPES and at.type != "blocking_assignment":
+                return None  # in a condition or a loop
+        plain = self._text(op).strip() == "=" and name.partition("#")[0] in self._whole_targets(
+            lvalue
+        )
+        return value if plain else None
+
+    def _fixed_names(self, value: TSNode, locals_: set[str], own: str = "") -> set[str] | None:
+        """The names in the expression *value* that pass 2 may know as a constant, where
+        all others are constants or iterations: ``None`` for a signal, or for a call
+        that may give another value each time. *own* is left out."""
+        doubt: list[TSNode] = []
+        self._find_all(value, _ASSIGNMENT_TYPES | {"tf_call", "system_tf_call"}, doubt)
+        if value.has_error or not all(map(self._is_pure, doubt)):
+            return None
+        idents: list[TSNode] = []
+        self._collect_signal_idents(value, idents)
+        out: set[str] = set()
+        for node in idents:
+            name = self._hier_root(node)
+            if name in locals_:
+                found = set() if name == own else self._fixed_at(node, name, locals_)
+                if found is None:
+                    return None
+                out |= found
+            elif name in self._unit_constants or name in self._loop_genvars(node):
+                continue
+            elif not name or name in self._unit_names or is_hier_name(name):
+                return None
+            else:
+                out.add(name)
+        return out
 
     def _rhs_facts(self, expr: TSNode) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
         """``(op, data roots, index roots)`` of a right-hand side (#190)."""

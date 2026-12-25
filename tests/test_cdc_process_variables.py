@@ -222,3 +222,93 @@ def test_the_verdict_behind_a_variable(tmp_path: Path, body: str, kind: str | No
     )
     (row,) = _payload(tmp_path, text)["cdc_suspects"]
     assert (row["synchronizer"] or {}).get("kind") == kind
+
+
+def _clocked(body: str, items: str = "") -> str:
+    """``a`` is of ``ca``; ``body`` stands in a process of ``cb``."""
+    return (
+        "module top(input logic ca, cb, x, input logic [3:0] d, output logic [3:0] o, m);\n"
+        f"  parameter K = 2;\n  logic [3:0] a, s; logic r;\n  {items}\n"
+        "  always_ff @(posedge ca) a <= d;\n"
+        f"  always_ff @(posedge cb) begin\n    {body}\n  end\nendmodule\n"
+    )
+
+
+def _kind(root: Path, text: str) -> str | None:
+    (row,) = _payload(root, text)["cdc_suspects"]
+    assert row["signal_name"] == "a"
+    return (row["synchronizer"] or {}).get("kind")
+
+
+_READ = "s[0] <= a[g]; o[0] <= s[0];"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "logic [1:0] g; g = d[1:0]; " + _READ,
+        "automatic logic [1:0] g = d[1:0]; " + _READ,
+        "integer g; g = d[1:0]; " + _READ,
+        "automatic int g, h; h = d[1:0]; g = h + 1; " + _READ,
+        "automatic int g; g = 0; if (x) g = 1; " + _READ,
+        "automatic int g; g = 0; for (int i = 0; i < 4; i++) if (d[i]) g = i; " + _READ,
+        "automatic int g; " + _READ + " g = 1;",
+        "automatic int g; g = d; m[g] <= a[g]; o <= m;",
+        "for (int i = 0; i < 4; i++) begin automatic int k = i ^ d; m[i] <= a[k]; end o <= m;",
+        "for (int i = d; i < 4; i++) m[i] <= a[i]; o <= m;",
+        "begin automatic int g; g = 1; m[g] <= a[g]; end "
+        "begin automatic int g; g = d; m[0] <= a[g]; end o <= m;",
+    ],
+)
+def test_a_run_time_index_in_a_variable_is_a_multiplexer(tmp_path: Path, body: str) -> None:
+    assert _kind(tmp_path, _clocked(body)) is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "automatic int g; g = 2; " + _READ,
+        "automatic int g = K; " + _READ,
+        "automatic int g; g = d; g = K + 1; " + _READ,
+        "for (int i = 0; i < 4; i++) m[i] <= a[i]; o <= m;",
+        "for (int i = 3; i >= 0; i--) begin automatic int k; k = 3 - i; m[i] <= a[k]; end o <= m;",
+        "for (int i = 0; i < 2; i++) for (int k = 0; k < 2; k++) m[2*i+k] <= a[2*i+k]; o <= m;",
+        "begin automatic int g; g = 1; m[g] <= a[g]; end "
+        "begin automatic int g; g = 2; m[g] <= a[g]; end o <= m;",
+    ],
+)
+def test_a_constant_or_an_iteration_in_a_variable_is_one_bit(tmp_path: Path, body: str) -> None:
+    assert _kind(tmp_path, _clocked(body)) == "multi_bit_n_flop"
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [
+        ("", "n_flop"),
+        ("t = r & x; m[0] <= t;", None),
+        ("t = r; if (t) m <= d;", None),
+        ("t = r; m[t] <= x;", None),
+        ("t = d[0]; m[0] <= t;", "n_flop"),
+        ("t = s[1] ^ x; m[0] <= t;", "n_flop"),
+    ],
+)
+def test_a_variable_that_taps_a_synchronizer(tmp_path: Path, body: str, kind: str | None) -> None:
+    text = (
+        "module top(input logic ca, cb, x, input logic [3:0] d, output logic [3:0] m);\n"
+        "  logic r; logic [1:0] s;\n  always_ff @(posedge ca) r <= x;\n"
+        "  always_ff @(posedge cb) begin\n    automatic logic t;\n"
+        f"    s[0] <= r; s[1] <= s[0]; {body}\n  end\nendmodule\n"
+    )
+    (row,) = _payload(tmp_path, text)["cdc_suspects"]
+    assert (row["synchronizer"] or {}).get("kind") == kind
+
+
+def test_a_task_in_place_with_a_variable_that_taps(tmp_path: Path) -> None:
+    text = (
+        "module top(input logic ca, cb, x, output logic q, m);\n  logic r, s;\n"
+        "  task automatic tap;\n    logic t;\n    t = r & x;\n    m <= t;\n  endtask\n"
+        "  always_ff @(posedge ca) r <= x;\n"
+        "  always_ff @(posedge cb) begin s <= r; q <= s; tap; end\nendmodule\n"
+    )
+    (row,) = _payload(tmp_path, text)["cdc_suspects"]
+    assert row["synchronizer"] is None

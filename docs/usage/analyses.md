@@ -2170,6 +2170,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     With `t = v[1]; y = t; z = v[2];` in an `always_comb` that declares `t`, `y` is of `v[1]` and `z`
     of `v[2]`. All that the process assigns to `t` anywhere counts, in whatever order. A net that the
     variable hides keeps its own sources outside of that block.
+    In a clocked process, what goes through a variable counts as logic: `t = s; q <= t;` is no
+    second flop. As an index, a variable picks one bit only if it is the variable of a `for` loop
+    over constants, or the last assignment in front of it, in the same block or one around it, sets
+    it to a constant or an iteration. Any other index is a multiplexer (`logic_in_chain`), and so is
+    the counter of a `repeat` or `while` loop.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
     that the graph does not record: a black box. A constant
     (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
