@@ -129,6 +129,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -147,7 +148,7 @@ from hdl_kgraph.graph import protocols
 from hdl_kgraph.graph.selects import SOME_BIT, is_part_copy, without_comments
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import HierStep, any_element, hier_name, hier_steps, is_hier_name
-from hdl_kgraph.parser import cut_statements
+from hdl_kgraph.parser import cut_statements, member_lists
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     SCOPED_KINDS,
@@ -1115,7 +1116,11 @@ class _Walker(_WalkerBase[_Scope]):
         # A node may come from a package task parsed from another file's
         # ``inline_source`` (#284), so read its own tree's text.
         text = node.text
-        return "" if text is None else text.decode(errors="replace")
+        return "" if text is None else _decoded(text)
+
+    def _text_before(self, inner: TSNode, outer: TSNode) -> str:
+        """The text of *outer* up to *inner*, a node in it."""
+        return _decoded((outer.text or b"")[: inner.start_byte - outer.start_byte])
 
     # -- small helpers -------------------------------------------------------
 
@@ -2438,7 +2443,7 @@ class _Walker(_WalkerBase[_Scope]):
     def _parsed_declaration(self, text: str) -> TSNode | None:
         """The only task or function of the package that *text* declares, None
         for text that does not parse."""
-        tree = _extern_parser().parse(text.encode())
+        _source, tree = _parsed(_extern_parser(), text.encode())
         self._extern_trees.append(tree)
         decls: list[TSNode] = []
         for pkg in self._children(tree.root_node, "package_declaration"):
@@ -3375,7 +3380,7 @@ class _Walker(_WalkerBase[_Scope]):
         for node in nodes:
             lo, hi = node.start_byte - start, node.end_byte - start
             text[lo:hi] = re.sub(rb"[^\n]", b" ", bytes(text[lo:hi]))
-        inner = text.decode(errors="replace")
+        inner = _decoded(bytes(text))
         found = self._parsed_declaration(f"package p;\n{inner}\nendpackage\n")
         if found is not None:
             self._foreign.add(found.id)
@@ -3956,7 +3961,7 @@ class _Walker(_WalkerBase[_Scope]):
                 and loop is not None
                 and loop.type == "loop_generate_construct"
             ):
-                head = self._text(loop)[: parent.start_byte - loop.start_byte]
+                head = self._text_before(parent, loop)
                 out.append(_loop_range(head))
             parent = parent.parent
         return out[::-1] if any(out) else None
@@ -3974,7 +3979,7 @@ class _Walker(_WalkerBase[_Scope]):
                 and loop is not None
                 and loop.type == "loop_generate_construct"
             ):
-                head = self._text(loop)[: parent.start_byte - loop.start_byte]
+                head = self._text_before(parent, loop)
                 out.append(_loop_expr(head))
             parent = parent.parent
         return out[::-1] if any(out) else None
@@ -4356,7 +4361,8 @@ class _Walker(_WalkerBase[_Scope]):
         text, unit = self._text(node), self._holder(node)
         key = unit.start_byte, text
         if key not in self._expressions:
-            tree = _extern_parser().parse(f"module m; assign x = {text}\n; endmodule".encode())
+            code = f"module m; assign x = {text}\n; endmodule".encode()
+            _source, tree = _parsed(_extern_parser(), code)
             expr = self._find_first(tree.root_node, "expression", max_depth=8)
             self._expressions[key] = expr
             if expr is not None:
@@ -7127,7 +7133,7 @@ class _Walker(_WalkerBase[_Scope]):
                 ident = self._child(init, *_IDENTIFIER_TYPES) if init is not None else None
                 names.append(self._text(ident).strip() if ident is not None else "")
                 body = parent.children[-1]
-                heads.append(self._text(parent)[: body.start_byte - parent.start_byte])
+                heads.append(self._text_before(body, parent))
             parent = parent.parent
         if not names:
             return None
@@ -7493,7 +7499,7 @@ class SystemVerilogParser:
         source = normalize_sv_source(text).encode()
         rows: Sequence[int] | None = None
         try:
-            source, tree = _fill_leading_blanks(self._parser, source)
+            source, tree = _parsed(self._parser, source)
             if line_map is not None:
                 source, tree = _separate_branches(self._parser, text, line_map, source, tree)
                 if tree.root_node.has_error:
@@ -7520,9 +7526,7 @@ class SystemVerilogParser:
         return ir
 
     def _read(self, text: str) -> tuple[bytes, TSTree]:
-        return _fill_leading_blanks(
-            self._parser, normalize_sv_source(blank_open_attributes(text)).encode()
-        )
+        return _parsed(self._parser, normalize_sv_source(blank_open_attributes(text)).encode())
 
     def _parses(self, text: str, kind: Kind) -> bool:
         """Whether *text* parses as code of the *kind* (:mod:`.branch_statements`)."""
@@ -7546,9 +7550,58 @@ def _rows_of(found: Sequence[tuple[int, int]], rows: Sequence[int]) -> Iterator[
     return (list(rows[first : last + 1] or rows[-1:]) for first, last in found)
 
 
-def _fill_leading_blanks(parser: TSParser, source: bytes) -> tuple[bytes, TSTree]:
-    """Parse *source* with :data:`_OPEN_CONNECTION` in the leading blank of each
-    positional connection list (``cap u(, clk, d)``, #508). Returns the text
+def _decoded(text: bytes) -> str:
+    """The *text* of a node, without what :mod:`.member_lists` put in."""
+    found = text.decode(errors="replace")
+    return member_lists.unmarked(found) if "\v" in found else found
+
+
+def _parsed(parser: TSParser, source: bytes) -> tuple[bytes, TSTree]:
+    """The tree of *source*, and the text that was parsed for it: *source* with what valid
+    code needs to get around faults of the grammar. A text without an error stays as it is."""
+    source, tree = _fill_leading_blanks(parser, source, parser.parse(source))
+    while tree.root_node.has_error:
+        better = _with_members(parser, source, tree)
+        if better is None:
+            break
+        source, tree = _fill_leading_blanks(parser, *better)
+    return source, tree
+
+
+#: How often :func:`_with_members` parses a text again for one step.
+_MAX_TRIES = 20
+
+
+def _with_members(parser: TSParser, source: bytes, tree: TSTree) -> tuple[bytes, TSTree] | None:
+    """*source* with the parentheses of :mod:`.member_lists`, and its tree, if that has fewer
+    errors than *tree* and each of them is where one was (#757). Tried for the lists at all
+    errors, for all lists, as an error can hide the next one, and for those at each error, as
+    another one may be a real one."""
+    lists = member_lists.member_lists(source)
+    if not lists:
+        return None
+    errors = _error_extents(tree.root_node)
+    tried = {source}
+    for some in (errors, [(0, len(source))], *([error] for error in sorted(errors))):
+        changed, added = member_lists.bracketed(source, lists, some)
+        if changed in tried:
+            continue
+        if len(tried) > _MAX_TRIES:
+            break
+        tried.add(changed)
+        new = parser.parse(changed)
+        left = _error_extents(new.root_node)
+        starts = [start - bisect_left(added, start) for start, _end in left]
+        if len(left) < len(errors) and all(
+            any(first <= start <= last for first, last in errors) for start in starts
+        ):
+            return changed, new
+    return None
+
+
+def _fill_leading_blanks(parser: TSParser, source: bytes, tree: TSTree) -> tuple[bytes, TSTree]:
+    """*source*, whose tree is *tree*, parsed with :data:`_OPEN_CONNECTION` in the leading
+    blank of each positional connection list (``cap u(, clk, d)``, #508). Returns the text
     parsed as well.
 
     The grammar has no rule for a list that starts with a blank. How it recovers
@@ -7558,7 +7611,6 @@ def _fill_leading_blanks(parser: TSParser, source: bytes) -> tuple[bytes, TSTree
     The name is inserted within its line, so the line map holds, and holds no
     comma, so :func:`original_column` tells it from the text.
     """
-    tree = parser.parse(source)
     # An insertion can uncover a list that the error before it had swallowed.
     while tree.root_node.has_error:
         blanks = [
@@ -7600,9 +7652,7 @@ def _separate_branches(
         if separated in (text, tried):
             continue
         tried = separated
-        parsed = _fill_leading_blanks(
-            parser, normalize_sv_source(blank_open_attributes(separated)).encode()
-        )
+        parsed = _parsed(parser, normalize_sv_source(blank_open_attributes(separated)).encode())
         found = _count_errors(parsed[1].root_node)
         if found < errors or (strict and found == errors):
             return parsed
@@ -7610,13 +7660,19 @@ def _separate_branches(
 
 
 def _count_errors(root: TSNode) -> int:
-    count, pending = 0, [root]
+    return len(_error_extents(root))
+
+
+def _error_extents(root: TSNode) -> list[tuple[int, int]]:
+    """The first byte, and the one behind the last, of each syntax error."""
+    found, pending = [], [root]
     while pending:
         node = pending.pop()
         if node.has_error:
-            count += node.is_error or node.is_missing
+            if node.is_error or node.is_missing:
+                found.append((node.start_byte, node.end_byte))
             pending.extend(node.children)
-    return count
+    return found
 
 
 def _opens_connections(root: TSNode, paren: int) -> bool:

@@ -2101,3 +2101,10 @@ Such a variable is gone from the attrs of the process that name what it reads (`
 `cond_reads`, `elements`), and `i++` in the head of a loop over it makes a DRIVES edge, as `i = i + 1`
 does. No table, column, metadata key or IR encoding changes. `update` rebuilds a database another
 version of the tool wrote (#526).
+
+### Lists with a struct member need no bump (#757)
+
+A statement with `({v[1], s.b} == 2'b11)` was a syntax error. It now has the nodes and edges that
+it has with `(s.b)` in its place, with the `expr_text` and the columns of the source. No attr,
+table, column, metadata key or IR encoding changes. `update` rebuilds a database another version of
+the tool wrote (#526); until then these statements are missing.
