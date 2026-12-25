@@ -89,7 +89,9 @@ def _labels(node: Node) -> list[str]:
 
 def _said(name: str) -> str:
     """*name* as a warning says it: ``<<.tb.u.q>>`` for an external name."""
-    return name if external_path(name) is None else name[1:-1].replace("\\\\", "\\")
+    if external_path(name) is None:
+        return name
+    return name[1:-1].replace("\\\\", "\\").replace("<<~", "<<")
 
 
 class HierNames:
@@ -152,10 +154,16 @@ class HierNames:
     # -- one unit ------------------------------------------------------------------
 
     def _look(
-        self, unit: str, steps: Sequence[HierStep], labels: list[str], blocks: Sequence[int]
+        self,
+        unit: str,
+        steps: Sequence[HierStep],
+        labels: list[str],
+        blocks: Sequence[int],
+        exact: bool = False,
     ) -> _Hits:
         """What *steps* mean in *unit*, from the generate blocks *blocks* of it with
-        the *labels*: the innermost of these that knows the first step decides."""
+        the *labels*: the innermost of these that knows the first step decides, or,
+        with *exact*, only the innermost of all."""
         hits = _Hits()
         #: Depth of the block -> what it holds, with the steps that are left.
         by_depth: dict[int, list[tuple[Node, Sequence[HierStep]]]] = defaultdict(list)
@@ -166,6 +174,7 @@ class HierNames:
                 own = list(child.attrs.get("blocks") or ())
                 if (
                     depth < 0
+                    or (exact and depth != len(labels))
                     or path[:depth] != labels[:depth]
                     or own[:depth] != list(blocks)[:depth]
                     or path[depth:] != [s.name for s in steps[:at]]
@@ -298,8 +307,8 @@ class HierNames:
         self._through = {self._unit_name(unit)}
         node = self._node(src)
         labels, blocks = _labels(node), tuple(node.attrs.get("blocks") or ())
-        if path.root:
-            blocks = ()  # means the same everywhere in the unit
+        if path.root or path.unit:
+            labels, blocks = [], ()  # means the same everywhere in the unit
         net, constant = self._external(unit, name, path, labels, blocks)
         if net is None and path.root and not constant:
             net = self._at_top(unit, path.steps, name)
@@ -331,7 +340,7 @@ class HierNames:
         if path.root and self._unit_name(unit) == path.steps[0].name:
             hits = self._look(unit, path.steps[1:], [], ())
         elif not path.root and here >= 0:
-            hits = self._look(unit, path.steps, labels[:here], blocks[:here])
+            hits = self._look(unit, path.steps, labels[:here], blocks[:here], exact=True)
         constant = hits.constant and not hits.nets
         for found in hits.nets:
             own = own or self._make(unit, name, blocks)
@@ -343,7 +352,7 @@ class HierNames:
                     continue
                 node = self._node(inst)
                 # The region that holds the instance is one up from the unit's own.
-                above = path if path.root else path._replace(up=-here - 1)
+                above = path if path.root else path._replace(up=-here - 1, unit=False)
                 around = () if path.root else tuple(node.attrs.get("blocks") or ())
                 net, other = self._external(
                     parent, external_name(above), above, _labels(node), around, seen | {unit}

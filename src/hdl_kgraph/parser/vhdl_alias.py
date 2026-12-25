@@ -13,7 +13,9 @@ of ``x`` replaced by ``v(1)``, on the same lines, and the walker reads that.
   declares ``v``, ``x(i)`` is read as ``v(i)``, and pass 2 warns if the ranges differ
   (:attr:`AliasReader.assumed`). With a type that this file does not say the range of,
   ``x(i)`` is read as all of what ``x`` names.
-* An alias of a type, a subprogram or an external name (``<<signal ...>>``) stays as it is.
+* An alias of a type or a subprogram stays as it is. An external name of a signal is an
+  extended identifier here (:func:`~hdl_kgraph.names.read_external_names`, #571), and
+  starts where the alias is declared, not where it is used.
 """
 
 from __future__ import annotations
@@ -26,7 +28,13 @@ from typing import Any, NamedTuple
 from tree_sitter import Node as TSNode
 
 from hdl_kgraph.graph.selects import closing, split_select, vhdl_select
-from hdl_kgraph.names import EXTENDED_ID, vhdl_identifiers, vhdl_name
+from hdl_kgraph.names import (
+    EXTENDED_ID,
+    external_name,
+    external_path,
+    vhdl_identifiers,
+    vhdl_name,
+)
 
 _ALIAS_RE = re.compile(rb"\balias\b", re.IGNORECASE)
 _COMMENT_RE = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
@@ -50,6 +58,15 @@ _REGIONS = frozenset(
         "process_statement",
         "subprogram_declaration",
         "subprogram_definition",
+    }
+)
+#: The statements that a path has a step for.
+_LABELLED = frozenset(
+    {
+        "block_statement",
+        "case_generate_statement",
+        "for_generate_statement",
+        "if_generate_statement",
     }
 )
 #: The units, which another one can extend.
@@ -416,6 +433,17 @@ class AliasReader:
         subtype = _child(node, "subtype_indication")
         region.names[vhdl_name(self._raw(parts[0]))] = self._alias(name, subtype, region)
 
+    def _around(self, node: TSNode) -> list[str]:
+        """The labels of the generate statements and blocks around *node*."""
+        out = []
+        above = node.parent
+        while above is not None:
+            if above.type in _LABELLED:
+                label = _child(_child(above, "label_declaration"), "label")
+                out.append(vhdl_name(self._raw(label)).strip() if label is not None else "")
+            above = above.parent
+        return out[::-1]
+
     def _alias(self, name: TSNode, subtype: TSNode | None, region: _Region) -> _Declared:
         other = _Object("other")
         root = next((c for c in name.children if c.is_named), None)
@@ -431,8 +459,11 @@ class AliasReader:
         if isinstance(head, _Object) and head.kind == "other":
             return other
         text = self._plain(name, region)
-        if _HEAD_RE.match(text) is None:
+        start = _HEAD_RE.match(text)
+        if start is None:
             return other  # an operator
+        if (path := external_path(start[1])) is not None:
+            text = external_name(path.of_alias(self._around(name))) + text[start.end() :]
         steps = [c for c in name.children if c.is_named and c.id != root.id]
         part_of, own, target = text, None, None
         whole = head if not steps else None

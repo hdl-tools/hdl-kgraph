@@ -190,7 +190,7 @@ _EXTERNAL_NAME_RE = re.compile(r"<<\s*(?:signal|constant|variable)\b([^:>]*)", r
 def _record_external_names(ir: FileIR, text: str) -> None:
     """Record the external names of *text* as ``member_names`` (``u.q`` for
     ``.tb.u.q``) of the file's first declaration (its FILE node, if it has
-    none): the graph has no edge for them (#548)."""
+    none), by which an element counts as read wherever the name stands (#548)."""
     names = set()
     for path in _EXTERNAL_NAME_RE.findall(text):
         before = ""

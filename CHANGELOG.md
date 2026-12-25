@@ -430,6 +430,15 @@ the major version, and schema changes ship with a migration.
   of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
 
+- **A crossing through an external name of VHDL is listed (#571).** `<<signal .tb.u.q :
+  std_logic>>`, `<<signal u.q : ...>>`, `<<signal ^.u.q : ...>>` and `<<signal @work.pk.v : ...>>`,
+  also by an alias, had no net, so a crossing through one was hidden without a warning. It now
+  counts as a SystemVerilog hierarchical name does, as an operand, a target, a clock, a reset or the
+  actual of a port, with the same rules for testbenches. **More crossings are listed.** A name
+  that leads to no signal gives a warning. A process that waits for an edge of a net it names in another unit does not
+  cross to its own clock. No schema or IR version change. See
+  [the rules](docs/usage/analyses.md#external-names).
+
 - **A crossing through a SystemVerilog hierarchical name is listed (#571).** `u.q`, `g.q` of a
   generate block, `top.a_q` from a unit below, `$root.top.u.q` and `b.q` of an interface
   that the unit holds had no net, so a crossing through one was hidden without a warning. Such a
@@ -440,7 +449,7 @@ the major version, and schema changes ship with a migration.
   a unit in `[build] top` counts as a reader. A name that leads to no net gives a warning. An
   `update` after an edit of a file with such a name, or of a unit that one leads through, links
   the whole design; other files are not parsed again. No schema or IR version change. Not yet
-  followed: a net of an interface port (#572) and VHDL external names. See
+  followed: a net of an interface port (#572). See
   [the rules](docs/usage/analyses.md#hierarchical-names).
 - **An element of an instance array or a generate loop is no longer reported as unresolved in
   `query power-domains` (#528).** `create_power_domain PD -elements {u1[0]}` found the array and still

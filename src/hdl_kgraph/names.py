@@ -196,11 +196,22 @@ class ExternalPath(NamedTuple):
     #: How many regions up it starts: the number of ``^.``.
     up: int
     steps: tuple[HierStep, ...]
+    #: From the architecture, wherever in it the name is used: that of an alias.
+    unit: bool = False
+
+    def of_alias(self, around: Iterable[str]) -> ExternalPath:
+        """The path as an alias has it that is declared in the generate statements and
+        blocks *around*: it starts there, not where the alias is used."""
+        if self.root or self.unit:
+            return self
+        labels = [HierStep(label) for label in around]
+        out = len(labels) - self.up
+        return ExternalPath(False, max(-out, 0), (*labels[: max(out, 0)], *self.steps), unit=True)
 
 
 _EXTERNAL_RE = re.compile(
     rf"""--[^\n]*|/\*.*?\*/|"[^"\n]*"|'.'|{EXTENDED_ID}"""
-    rf"""|<<\s*(?P<kind>signal|variable)\b(?P<path>(?:{EXTENDED_ID}|[^\\:>])*):"""
+    rf"""|<<\s*(?P<kind>signal|variable)\b(?P<path>(?:--[^\n]*|/\*.*?\*/|{EXTENDED_ID}|-(?!-)|/(?!\*)|[^\\:>/-])*):"""
     r"""[^<>"]*>>""",
     re.IGNORECASE | re.DOTALL,
 )
@@ -226,8 +237,9 @@ def _path_steps(text: str) -> tuple[HierStep, ...]:
 
 def external_name(path: ExternalPath) -> str:
     """How the graph stores the external name with *path*: as an extended identifier
-    (``\\<<.tb.u.q>>\\``), so that it is one name to all that reads VHDL."""
-    before = "." if path.root else "^." * path.up
+    (``\\<<.tb.u.q>>\\``), so that it is one name to all that reads VHDL. That of an
+    alias starts with a ``~``."""
+    before = "." if path.root else "~" * path.unit + "^." * path.up
     steps = ".".join(step.name + step.selects for step in path.steps)
     return "\\<<" + (before + steps).replace("\\", "\\\\") + ">>\\"
 
@@ -237,7 +249,8 @@ def external_path(name: str) -> ExternalPath | None:
     if not name.startswith("\\<<") or _STORED_RE.fullmatch(name) is None:
         return None
     text = name[3:-3].replace("\\\\", "\\")
-    return _read_path(re.sub(r"\[([^]]*)\]", r"(\1)", text))
+    path = _read_path(re.sub(r"\[([^]]*)\]", r"(\1)", text.removeprefix("~")))
+    return path._replace(unit=True) if path is not None and text[0] == "~" else path
 
 
 def _read_path(text: str) -> ExternalPath | None:
