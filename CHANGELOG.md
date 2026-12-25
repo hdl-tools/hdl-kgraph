@@ -19,6 +19,13 @@ the major version, and schema changes ship with a migration.
   such an instance directly in a `case` generate item or a loop without `begin`, a `bind` and a gate.
   No schema version change; needs a rebuild, which `update` does.
 
+- **A crossing behind a variable of a combinational process is no longer hidden (#767).** With
+  `automatic logic t; t = v[1]; y = t; z = v[2];` in an `always_comb`, the crossing on `y` was missing
+  without a warning, as `z` names the same net: nothing said what `t` is made of. Each output now
+  gets the nets behind the variables that it uses, also in an index, a condition or the argument of
+  a function or task. An output that does not use the variable no longer gets its nets. Variables of
+  the same name in two blocks are kept apart, and a net that a variable hides in one block is read
+  outside of it. No schema or IR version change; needs a rebuild, which `update` does.
 - **A crossing that only the compile of a skipped `` `ifdef `` branch has is listed again where the
   branches override a parameter with different values (#760, since #539).** With `` `ifdef X .I(0) `else
   .I(1) `endif `` and `q <= d[I]`, only `d[1]` counted as read, so a crossing on `d[0]` was missing
@@ -49,7 +56,12 @@ the major version, and schema changes ship with a migration.
   in the crossings, the resets and the waivers of an SDC file (`waived_launchers`). It needs a
   plain copy, `~` or a concatenation, with the same, known width on both sides; all else keeps
   every source. The members of a `typedef struct` behind a port are told apart as well.
-  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not yet: concatenations on a port, VHDL and
+  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Where an
+  `` `ifdef `` changes a part of the expression, the range or the parameter that says which bits
+  (`` {a, `ifdef X b, `endif c} ``), every source stays, too. So it does for an instance whose unit
+  or parameters are in such a branch, and where a macro with another text per branch is in there
+  (`` x[`IDX] ``). Such a macro in an index or an override hid the crossing of the other branch
+  before, too; it is listed now. Not yet: concatenations on a port, VHDL and
   `always_comb v = {b, a};`.
   See [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
 
@@ -612,6 +624,13 @@ the major version, and schema changes ship with a migration.
   behind an `output` were stored as outputs, so `lint` reported `output port 'b' is never driven`. They
   have no direction now, as the first port of a list has none. A port of a `typedef` (`output logic a, byte_t
   b`) keeps that of the port before it. No schema or IR version change.
+
+- **Two flops per bit written in place in a generate loop are a synchronizer (#749).** `m[g] <= w[g];
+  o[g] <= m[g];` read as `logic_in_chain`, because the genvar counted as a run-time index. It is
+  now `multi_bit_n_flop`, as without the loop, also through a net that the loop declares. The
+  crossing stays listed as unsynchronized; data that a synchronized request enables in such a
+  loop (`if (req_s) o[g] <= w[g];`) is a `handshake`. A run-time index, and a first flop that several
+  iterations read, stay `logic_in_chain`. No schema or IR version change.
 
 - **`power_domains` reads the same after an `update` as after a `build` (#592).** The keys of a
   strategy came in the order of the UPF parser after a build and sorted after an update. Now they

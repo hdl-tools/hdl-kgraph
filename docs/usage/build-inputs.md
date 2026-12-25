@@ -292,6 +292,10 @@ always_ff @(posedge `CAP_CLK) ... // clk_b
   there is no other to choose from.
 - So a problem that only the FPGA build has in shared code is found by building
   with `-D FPGA`. No warning points at it.
+- An index, range, width or parameter override that is written with such a macro
+  (`` w[`IDX] ``, `` #(.I(`IDX)) ``) counts as unknown when clock crossings are told apart
+  [bit by bit](analyses.md#vector-bits), so all bits are listed (#664). A macro that names a
+  whole net (`` q <= `SRC; ``) keeps the text of a compile without defines.
 
 A conditional may [share a line with
 code](#directives-that-share-a-line-with-code) or with other directives

@@ -127,7 +127,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hdl_kgraph.graph.bus_bits import BusBits
-from hdl_kgraph.graph.elements import ElementReads
+from hdl_kgraph.graph.elements import ElementReads, is_cut
 
 if TYPE_CHECKING:
     from hdl_kgraph.graph.bit_reach import BitReach
@@ -401,7 +401,14 @@ class NetFacts:
         return self.undeclared or multi_bit(self.type_text) or many_elements(self.unpacked_dims)
 
 
+#: What a process with ``attrs["cut"]`` (#664) says of one compile only.
+_OF_ONE_COMPILE = ("parts", "net_aliases", "moves", "part_copies")
+
+
 def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
+    if attrs.get("cut"):
+        gone = (*_OF_ONE_COMPILE, *(("elements",) if is_cut(attrs) else ()))
+        attrs = {key: value for key, value in attrs.items() if key not in gone}
     raw = attrs.get("assigns")
     assigns = (
         None
@@ -459,7 +466,7 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
         output=str(attrs.get("direction")).lower() in ("output", "out", "buffer"),
         inout=str(attrs.get("direction")).lower() == "inout",
         unpacked_dims=str(attrs.get("unpacked_dims") or ""),
-        undeclared=bool(attrs.get("undeclared")),
+        undeclared=bool(attrs.get("undeclared")) or is_cut(attrs),
         blocks=tuple(attrs.get("blocks") or ()),
     )
 

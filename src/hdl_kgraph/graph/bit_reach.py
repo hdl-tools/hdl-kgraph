@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from hdl_kgraph.graph import clocks
 from hdl_kgraph.graph.bits import BitFacts, PortRow, split_bit_id
-from hdl_kgraph.graph.elements import Decl
+from hdl_kgraph.graph.elements import Decl, is_cut
 from hdl_kgraph.graph.selects import (
     NetExpr,
     moved_parts,
@@ -222,11 +222,14 @@ class BitReach(Shapes):
         return self._members.get(root) or [root]
 
     def _is_even(self, root: str) -> bool:
-        """Whether every name of the net has the same, known, dimensions."""
+        """Whether every name of the net has the same, known, dimensions, and the bits
+        in the same places."""
         if root not in self._even:
             sizes = [self._sizes(net) for net in self._names_of(root)]
             shapes = {None if s is None else tuple(abs(a - b) for a, b in s) for s in sizes}
-            self._even[root] = len(shapes) == 1 and None not in shapes
+            known = len(shapes) == 1 and None not in shapes and not self._is_cut(root)
+            decls = (self._declared(clocks.base_id(net)) for net in self._names_of(root))
+            self._even[root] = known and all(d is None or self._decls.is_fixed(d) for d in decls)
         return self._even[root]
 
     def _is_struct(self, net: str) -> bool:
@@ -246,8 +249,20 @@ class BitReach(Shapes):
         that a member has the same bits in each."""
         if root not in self._alike:
             kinds = {self._decls.struct(clocks.base_id(net)) for net in self._names_of(root)}
-            self._alike[root] = len(kinds) == 1 and None not in kinds
+            self._alike[root] = len(kinds) == 1 and None not in kinds and not self._is_cut(root)
         return self._alike[root]
+
+    def _is_cut(self, root: str) -> bool:
+        """Whether an instance that lost an `ifdef branch (#664) hands on the net *root*:
+        in another compile it may be one of another unit, or connect other bits."""
+        formals = {clocks.base_id(net) for net in self._names_of(root)}
+        return any(is_cut(self._inst(row.inst)) for net in formals for row in self._formals(net))
+
+    def _inst(self, inst: str) -> dict[str, Any]:
+        """The attrs of an instance."""
+        if inst not in self._insts:
+            self._insts[inst] = self._read.attrs([inst]).get(inst, {})
+        return self._insts[inst]
 
     def _overlap(self, root: str, one: Part, other: Part) -> bool:
         """Whether two parts of the net *root* may have a bit in common."""
@@ -344,9 +359,9 @@ class BitReach(Shapes):
         select = self._select(row)
         if select is None:
             return {(): True}
-        if row.inst not in self._insts:
-            self._insts[row.inst] = self._read.attrs([row.inst]).get(row.inst, {})
-        attrs = self._insts[row.inst]
+        attrs = self._inst(row.inst)
+        if attrs.get("cut"):  # an `ifdef branch of it is not read (#664)
+            return {(): False}
         array = bool(attrs.get("array"))
         if not select and not array and (sizes := self._sizes(row.net)) and len(sizes) == 1:
             return {(("", min(sizes[0]), max(sizes[0])),): True}
@@ -605,6 +620,9 @@ class BitReach(Shapes):
                 continue
             sigs = nets.get(part[1], set())
             sig = next(iter(sigs), "")
+            decl = self._declared(clocks.base_id(sig)) if sig else None
+            if decl is not None and not self._decls.is_fixed(decl):
+                return None
             steps = self._steps(sig, part[2], env) if sig else ()
             if len(sigs) != 1 or len(steps) != len(split_select(part[2]) or ()):
                 return None
