@@ -1164,7 +1164,11 @@ class BitReach(Shapes):
         return False
 
     def _envs_onto(self, proc: str, root: str, want: Part) -> list[dict[str, int] | None] | None:
-        """The iterations of *proc* that may write a bit of *want*; ``None`` for all."""
+        """The iterations of *proc* that may write a bit of *want*; ``None`` for all, and
+        for a process in no loop: each net it reads has its own values of parameters."""
+        facts = None if proc in self._index.expressions else self._facts.proc(clocks.base_id(proc))
+        if facts is None or not facts.loops:
+            return None
         written = self._parts(proc).get("w", {})
         out: list[dict[str, int] | None] = []
         for held, _conf, sig in self._index.drives.get(proc, ()):
