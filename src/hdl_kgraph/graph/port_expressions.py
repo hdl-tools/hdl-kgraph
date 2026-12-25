@@ -91,7 +91,7 @@ def port_expressions(
     rows: Iterable[ExpressionRow], recorded: dict[tuple[str, str], dict[str, Any]]
 ) -> list[PortExpression]:
     """The expressions of *rows*, sorted; *recorded* are the ``expr_facts`` per
-    ``(instance, expression)``. Shared by both builders.
+    ``(instance, expression)``, with the ``cut`` of the instance. Shared by both builders.
 
     With facts only the names they list count: the linker's edges come from
     the words of the text, among them a member's (``s.valid``). Without them a
@@ -146,6 +146,7 @@ def _process_facts(facts: dict[str, Any], port: str, outward: bool, expr: str) -
     return proc_facts_from(
         "systemverilog",
         {
+            "cut": facts.get("cut"),  # of the instance (#664)
             "assigns": assigns,
             "copies": [[expr, port] if outward else [port, expr]],
             "elements": {} if outward else facts.get("elements"),
