@@ -16271,3 +16271,36 @@ def test_incremental_matches_full_generate_index(tmp_path: Path, step: int) -> N
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
     assert listed == [("w", "multi_bit_n_flop" if step else "logic_in_chain")]
+
+
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("({v[1], s.b} == 2'b11)", "({v[1], (s.b)} == 2'b11)"),
+        ("({v[1], s.b} == 2'b11)", "({v[1], s.b} == )"),
+        ("({v[1], s.b} == 2'b11)", "d"),
+        ("sub u_sub (.i(({d, s.a, s.b})), .o(u));", "sub u_sub (.i(({d, d, d})), .o(u));"),
+    ],
+    ids=["by_hand", "wrong", "no_list", "port"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_member_lists(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, back: bool
+) -> None:
+    """#757: a statement with a list that the grammar rejects comes or goes."""
+    text = (fixtures_dir / "member_lists" / "top.sv").read_text()
+    assert old in text
+    texts = [text, text.replace(old, new, 1)]
+    if back:
+        texts.reverse()
+    (tmp_path / "top.sv").write_text(texts[0])
+    run_build(tmp_path)
+    before = _tables(tmp_path)
+    (tmp_path / "top.sv").write_text(texts[1])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert updated != before
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)

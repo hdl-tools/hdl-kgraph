@@ -270,6 +270,12 @@ connection of a port or the value of a parameter. The analyses then take all bit
 with another text in a skipped branch (`MacroTable.varied`) the value is `"macro"`: the graph
 holds what a compile without defines reads, and the kind of a synchronizer goes by that.
 
+The grammar also rejects some valid lists with a struct member in the parentheses of an
+expression, such as `({v[1], s.b} == 2'b11)` and `({y, s.a, s.b})` (#757). If a text has syntax errors,
+`parser/member_lists.py` writes parentheses around these members, which means the same, and
+the new tree is taken if it has fewer errors and none at another place. What the graph says of
+the text (`expr_text`, columns, errors) is that of the source.
+
 An SDC object names a SIGNAL in a block by its blocks (`gg.a_q`, `u/gg/a_q`), which
 `graph/block_paths.py` reads before the other readers look for nets outside any block. A glob
 in the bits or the `_reg` of a register (`v_reg[?]`, `ab_reg*`, #705) is read by

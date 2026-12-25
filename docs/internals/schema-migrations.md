@@ -2132,3 +2132,11 @@ index of its `assigns` and not in a form that #749 knows: `nets`, the selects of
 assignments read or write, and the `loops` around them (as in the attr of that name). No table,
 column, metadata key or IR encoding changes. `update` rebuilds a database another version of the
 tool wrote (#526), and until then the old facts read as logic, the strict side.
+
+
+### Lists with a struct member need no bump (#757)
+
+A statement with `({v[1], s.b} == 2'b11)` was a syntax error. It now has the nodes and edges that
+it has with `(s.b)` in its place, with the `expr_text` and the columns of the source. No attr,
+table, column, metadata key or IR encoding changes. `update` rebuilds a database another version of
+the tool wrote (#526); until then these statements are missing.

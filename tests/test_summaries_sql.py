@@ -985,6 +985,8 @@ _FIXTURE_SETS = [
     ["false_path_bits/top.sv", "false_path_bits/paths.sdc"],
     # #767: what a process moves through its own variables.
     ["cdc_process_variables/top.sv"],
+    # #757: lists with a struct member, in parentheses.
+    ["member_lists/top.sv"],
     # #760: a crossing of the compile of a skipped branch only, by an override.
     ["cdc_override_branches/top.sv"],
     # #753: instances that select different bits by a parameter.

@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A list with a struct member in the parentheses of an expression is no longer a syntax error
+  (#757). Crossings that were hidden come back.** `assign y = ({v[1], s.b} == 2'b11);`, `({y, s.a,
+  s.b})`, `(d ? {v[1], s.b} : 2'b0)` and the same in an `always` block, a port connection or an
+  assertion are valid, but the grammar rejects them. The whole statement was lost, and `query cdc`
+  did not say so. It is now read as with `(s.b)` in place of `s.b`. The text and the columns in the
+  graph stay those of the source, and a real syntax error is reported as before. No schema or IR
+  version change; needs a rebuild, which `update` does.
+
 - **`` `ifdef `` branches in front of the ports of an instance are followed (#763). Crossings that
   were hidden come back.** With `` `ifdef FAST fast u ( `else slow u ( `endif .c(cb), .d(a)); ``, or
   only the module, `#(...)`, instance name or range in the branches, the build without defines read
