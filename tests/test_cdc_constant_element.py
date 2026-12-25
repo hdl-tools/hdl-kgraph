@@ -18,6 +18,7 @@ import pytest
 
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import summary
+from hdl_kgraph.graph.bus_bits import BusBits
 from hdl_kgraph.graph.elements import bit_dimensions
 from hdl_kgraph.parser import systemverilog
 from hdl_kgraph.pipeline import (
@@ -636,8 +637,10 @@ def test_bit_dimensions(type_text: str, unpacked: str, dims: tuple[list[str], st
 
 def _build_before(root: Path, reading: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
     """Build *root* as a version before #548 did: no unit says which element
-    a process reads."""
+    a process reads. The rule of #752, that finds the bit from the read parts, is of
+    a later version still, so it is off here, too."""
     with monkeypatch.context() as patched:
+        patched.setattr(BusBits, "one_bit", lambda *_args: False)
         patched.setattr(systemverilog._Walker, "_record_elements", lambda *_args: None)
         run_build(root)
     with closing(sqlite3.connect(default_db_path(root))) as conn, conn:
@@ -657,7 +660,9 @@ def test_update_does_not_keep_an_older_verdict(
 ) -> None:
     _copy(fixtures_dir, "hier", tmp_path)
     _build_before(tmp_path, reading, monkeypatch)
-    assert set.union(*_kinds(tmp_path).values()) == {_MANY}
+    with monkeypatch.context() as patched:  # the older version reads it, too
+        patched.setattr(BusBits, "one_bit", lambda *_args: False)
+        assert set.union(*_kinds(tmp_path).values()) == {_MANY}
     if edited:
         with (tmp_path / "top.sv").open("a") as f:
             f.write("// edited\n")

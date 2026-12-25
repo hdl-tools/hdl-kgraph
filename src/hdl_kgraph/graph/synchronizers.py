@@ -1887,10 +1887,16 @@ class _Classifier:
         one constant element of one bit (#548), or one bit through copies, part
         selects and ports with known bounds (#752)."""
         self._readers(register)
-        if self._buses is not None and self._buses.one_bit(register, launch, capture):
+        if self._elements is None:
+            return False
+        if (
+            self._buses is not None
+            and self._buses.one_bit(register, launch, capture)
+            and self._elements.sees_all(register, capture)
+        ):
             return True
         # Not through a select link: a port's own bits may be any of the bus's.
-        if self._elements is None or self._linked:
+        if self._linked:
             return False
         return self._elements.one_bit(register, capture, self._element)
 

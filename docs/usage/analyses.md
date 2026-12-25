@@ -1581,7 +1581,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   branch holds a parameter or an override, or anywhere by `defparam`, a VHDL
   process as a reader, or a black box on the net. One bit that comes through a part
   select, a copy or a port with [known places](#vector-bits) is one bit, too (#752): `assign
-  t = w[1:1];`, or `rx u (cb, w[2:1], r);` where `rx` reads `v[0]` only.
+  t = w[1:1];`, or `rx u (cb, w[2:1], r);` where `rx` reads `v[0]` only. Not when a net
+  on the way goes to a black box, an instance array or an expression on a port, or a
+  hierarchical name may read it.
   A hierarchical reference (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL
   external name) [can be a crossing of its own](#hierarchical-names), and it
   counts here, too: every net it can mean by its name, wherever the reference stands

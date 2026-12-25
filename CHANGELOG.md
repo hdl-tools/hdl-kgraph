@@ -48,7 +48,8 @@ the major version, and schema changes ship with a migration.
 - **One bit that crosses through a part select is no bus (#752). Fewer false alarms.** `assign t =
   w[1:1];` in front of two flops, and `rx u (cb, w[2:1], r);` where `rx` synchronizes `v[0]` only,
   were `multi_bit_n_flop`, and so was another read of the same bit. Now they are `n_flop`. Two
-  bits that cross are still a bus. No schema or IR version change.
+  bits that cross are still a bus, and so is a net on the way that something not known may read:
+  a black box, a hierarchical name, an instance array, an expression on a port. No schema or IR version change.
 
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
   `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to

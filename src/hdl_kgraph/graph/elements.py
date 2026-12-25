@@ -768,11 +768,7 @@ class ElementReads(Declarations):
         self._follow_ports()
         if self._lost or root in self._hidden or root in self._split:
             return False
-        self._launch = frozenset(
-            self._ix.proc_domain[p][0]
-            for p in self._ix.drivers.get(root, ())
-            if p in self._ix.proc_domain
-        )
+        self._launch = self._launches(root)
         if any(self._arrives(port, capture) for port in self._flows.get((root, None), ())):
             return False
         found: set[_Element] = set()
@@ -804,6 +800,47 @@ class ElementReads(Declarations):
         dims = {tuple(shape[1]) for shape in shapes.values() if shape is not None}
         return len(nets) == 1 or (
             len(dims) == 1 and not _NAME_RE.search(" ".join(next(iter(dims))))
+        )
+
+    def sees_all(self, root: str, capture: str) -> bool:
+        """Whether the graph shows all that reads the register *root* on its way into the
+        clock *capture* (#752): :meth:`one_bit` without the question which bits these
+        readers take. No net on the way is read where the graph does not follow, by the
+        elements of an instance array, by an expression on a port, as a clock, by a process
+        on several clocks or on another clock that is declared the same."""
+        self._follow_ports()
+        if self._lost:
+            return False
+        self._launch = self._launches(root)
+        seen, frontier = {root}, [root]
+        while frontier:
+            net = frontier.pop()
+            if net in self._hidden or net in self._split or net in self._clocks:
+                return False
+            if any(self._arrives(port, capture) for port in self._flows.get((net, None), ())):
+                return False
+            for proc in self._ix.readers.get(net, ()):
+                if not self._reaches(proc, capture):
+                    continue
+                if proc in self._ix.proc_domain:
+                    if self._ix.proc_domain[proc][0] != capture:
+                        return False  # another clock that is declared the same
+                    continue
+                onward = self._driven(proc)
+                if proc in self._ix.ambiguous or proc in self._ix.expressions:
+                    return False
+                if any(gate is not None for _net, gate in onward):
+                    return False
+                frontier += sorted({held for held, _gate in onward} - seen)
+                seen.update(held for held, _gate in onward)
+        return True
+
+    def _launches(self, root: str) -> frozenset[str]:
+        """The clocks that the net *root* is written on."""
+        return frozenset(
+            self._ix.proc_domain[p][0]
+            for p in self._ix.drivers.get(root, ())
+            if p in self._ix.proc_domain
         )
 
     def is_bit(self, net: str, element: tuple[str, ...]) -> bool:

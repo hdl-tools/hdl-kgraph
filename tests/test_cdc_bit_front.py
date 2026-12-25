@@ -113,6 +113,11 @@ module top (input logic ca, cb, input logic [3:0] d, output logic [1:0] q);
   always_ff @(posedge ca) w <= d;
   always_ff @(posedge ca) n <= d;
 """
+_SPY = """module spy (input logic c);
+  logic s;
+  always_ff @(posedge c) s <= top.w[3];
+endmodule
+"""
 _T = " always_ff @(posedge cb) begin m <= t; q[0] <= m; end"
 
 
@@ -125,7 +130,14 @@ _T = " always_ff @(posedge cb) begin m <= t; q[0] <= m; end"
         ("assign t = n[1][0];" + _T, "n_flop"),
         ("always_ff @(posedge cb) begin m <= x[0]; q[0] <= m; end assign x = w[3:2];", "n_flop"),
         ("rx u (cb, w[2:1], q[0]);", "n_flop"),
-        ("rx u (cb, {w[2], w[0]}, q[0]);", "n_flop"),
+        # Not followed: an expression on a port, and what the graph does not see read.
+        ("rx u (cb, {w[2], w[0]}, q[0]);", "multi_bit_n_flop"),
+        ("rx u (cb, w[2:1], q[0]); nobox v (.c(cb), .d(w[3]));", "multi_bit_n_flop"),
+        ("rx u (cb, w[2:1], q[0]); sy v (.c(cb), .no_such(w[3]));", "multi_bit_n_flop"),
+        ("rx u (cb, w[2:1], q[0]); logic k; assign k = w[1]; always_ff @(posedge k) q[1] <= d[0];",
+         "multi_bit_n_flop"),
+        # Another bit as a clock is no data of cb, as with `sy u (cb, w[1], q[0]);`.
+        ("rx u (cb, w[2:1], q[0]); always_ff @(posedge w[3]) q[1] <= d[0];", "n_flop"),
         ("rx u0 (cb, w[2:1], q[0]); sy u1 (cb, w[1], q[1]);", "n_flop"),
         ("rx u0 (cb, w[2:1], q[0]); sy u1 (cb, w[2], q[1]);", "multi_bit_n_flop"),
         ("rx u0 (cb, w[2:1], q[0]); rx u1 (cb, w[3:2], q[1]);", "multi_bit_n_flop"),
@@ -142,6 +154,12 @@ def test_one_bit_of_a_bus(tmp_path: Path, body: str, kind: str) -> None:
     """``rx`` takes ``v[0]`` only, so of ``w[2:1]`` one bit crosses (#752)."""
     found = _build(tmp_path, f"{_BUS}  {body}\nendmodule\n")
     assert found and set(found) == {kind}
+
+
+def test_a_hierarchical_reference_may_read_another_bit(tmp_path: Path) -> None:
+    body = "rx u (cb, w[2:1], q[0]); spy v (cb);"
+    found = _build(tmp_path, f"{_SPY}{_BUS}  {body}\nendmodule\n")
+    assert sorted(found) == ["multi_bit_n_flop", "no_synchronizer"]
 
 
 def test_two_bits_that_cross_are_a_bus(tmp_path: Path) -> None:
