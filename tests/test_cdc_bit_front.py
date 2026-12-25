@@ -168,6 +168,43 @@ def test_two_bits_that_cross_are_a_bus(tmp_path: Path) -> None:
     assert _verdicts(tmp_path, body, "cb") == ["n_flop"]
 
 
+_TWO_BITS = """module buf1 (input logic x, output logic y);
+  assign y = ~x;
+endmodule
+module top (input logic ca, cb, d, output logic [1:0] q);
+  logic a, b, c;
+  logic [1:0] m, e, f, g, h;
+  logic [2:0] w;
+  always_ff @(posedge ca) begin a <= d; end
+  always_ff @(posedge ca) begin b <= d; end
+  always_ff @(posedge cb) c <= d;
+  assign w[2] = c;
+  assign w[0] = a;
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("assign w[1] = a;", "n_flop"),
+        ("buf1 u (.x(a), .y(w[1]));", "n_flop"),
+        ("assign w[1] = b;", "logic_before_sync"),
+        # Through a module, and from farther away than is looked at: no weaker verdict.
+        ("buf1 u (.x(b), .y(w[1]));", "logic_before_sync"),
+        (
+            "assign e[1] = b; assign f[1] = e[1]; assign g[1] = f[1]; assign h[1] = g[1]; "
+            "assign w[1] = h[1];",
+            "logic_before_sync",
+        ),
+    ],
+)
+def test_a_second_register_on_the_other_bit_that_is_taken(
+    tmp_path: Path, body: str, expected: str
+) -> None:
+    readers = "always_ff @(posedge cb) m <= w[1:0]; always_ff @(posedge cb) q <= m;"
+    assert _build(tmp_path, f"{_TWO_BITS}  {body}\n  {readers}\nendmodule\n") == [expected]
+
+
 def test_update_gives_what_a_build_gives(tmp_path: Path) -> None:
     body = "sy u (cb, w[0], q[0]);"
     assert _verdicts(tmp_path, body, "cb") == ["n_flop"]
