@@ -43,7 +43,9 @@ M3 — VHDL and mixed-language linking:
   configuration. Without a binding, default binding applies: a like-named
   entity, then the cross-language fallback. Direct-entity instantiation
   resolves normally; configuration instantiation resolves to the named
-  CONFIGURATION's configured entity (``attrs["via_configuration"]``).
+  CONFIGURATION's configured entity (``attrs["via_configuration"]``). A
+  configuration specification in the architecture binds as well (#686):
+  :mod:`hdl_kgraph.graph.vhdl_bindings` has the rules.
 * CONNECTS/PARAMETERIZES port and generic names match case-insensitively
   when either side is VHDL.
 
@@ -131,6 +133,7 @@ from hdl_kgraph.graph.provenance import (
 )
 from hdl_kgraph.graph.synchronizers import multi_bit
 from hdl_kgraph.graph.uvm import derive_test_covers
+from hdl_kgraph.graph.vhdl_bindings import Binding, Target, covered, governing
 from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
 from hdl_kgraph.names import (
     EXTENDED_ID,
@@ -215,8 +218,9 @@ _SCOPED_REF_KINDS = frozenset(
 
 #: What a ref tells the link alone, and no edge: what a positional one binds to
 #: (#579; the edges that derive from it have the branches, #639), and the
-#: generate blocks that a called subroutine's names are looked up from (#476).
-_LINK_ONLY = frozenset({"branches", "compile", "blocks", "call_blocks", "net_bits"})
+#: generate blocks that a called subroutine's names are looked up from (#476), and
+#: the component configuration around a binding (#686).
+_LINK_ONLY = frozenset({"branches", "compile", "blocks", "call_blocks", "net_bits", "outer"})
 
 #: Unit kinds that own the port/signal namespace scoped refs resolve in.
 _SCOPED_UNIT_KINDS = frozenset(
@@ -1004,11 +1008,11 @@ class _Linker:
         self.parent: dict[str, str] = {}  # child id -> declaring scope id
         self.node_file: dict[str, str] = {}
         self.node_obj: dict[str, Node] = {}
-        # (entity, architecture | None, component) -> configuration bindings,
-        # recorded while resolving BINDS refs (which run first).
-        self.bindings: defaultdict[tuple[str, str | None, str], list[dict[str, Any]]] = defaultdict(
-            list
-        )
+        # (library, entity, component) -> the bindings of that component in the
+        # architectures of the entity, recorded from the BINDS refs (which run
+        # first), and the memo of _bindings_of.
+        self.bindings: defaultdict[tuple[str, str, str], list[Binding]] = defaultdict(list)
+        self._bound: dict[str, list[tuple[Binding, Target] | None]] = {}
         # The same header spliced into several compilation units duplicates
         # its refs across IRs; emitted-edge identity keeps one of each.
         self._emitted: set[tuple[str, str, EdgeKind, float, tuple[tuple[str, str], ...]]] = set()
@@ -1130,6 +1134,7 @@ class _Linker:
         # BINDS first: configuration bindings must be on record before the
         # component instantiations they override resolve.
         deferred: list[UnresolvedRef] = []
+        inner: list[UnresolvedRef] = []
         for ir in file_irs:
             for ref in ir.unresolved_refs:
                 if ref.edge_kind is EdgeKind.USES_PACKAGE:
@@ -1149,10 +1154,19 @@ class _Linker:
                         scoped=ref.edge_kind in _SCOPED_REF_KINDS,
                     )
                 )
-                if ref.edge_kind is EdgeKind.BINDS:
-                    self._resolve(ref)
-                else:
+                if ref.edge_kind is not EdgeKind.BINDS:
                     deferred.append(ref)
+                    continue
+                self._resolve(ref)
+                if ref.attrs.get("role") == "binding":
+                    if "outer" in ref.attrs:
+                        inner.append(ref)
+                    else:
+                        self._record_binding(ref)
+        # Those inside the configuration of an instance (#686) are for the unit it
+        # is bound to, which the others may decide.
+        for ref in inner:
+            self._record_binding(ref)
         for ref in deferred:
             self._resolve(ref)
         for src, by_pat in self.flat_ambiguous.items():
@@ -1201,19 +1215,28 @@ class _Linker:
 
     # -- target resolution ---------------------------------------------------
 
+    def _resolutions(
+        self, ref: UnresolvedRef
+    ) -> list[tuple[list[str], float, dict[str, Any], list[list[Any]] | None]]:
+        """:meth:`_resolve_target` of *ref*, once per unit that the instance it is of
+        may be bound to, each with the port map of the binding (#686)."""
+        src = self.node_obj.get(ref.src_id)
+        if (
+            src is not None
+            and src.kind is NodeKind.INSTANCE
+            and src.language is Language.VHDL
+            and ref.edge_kind in (EdgeKind.INSTANTIATES, EdgeKind.CONNECTS, EdgeKind.PARAMETERIZES)
+        ):
+            return self._resolve_vhdl_instance(ref, src)
+        return [(*self._resolve_target(ref), None)]
+
     def _resolve_target(self, ref: UnresolvedRef) -> tuple[list[str], float, dict[str, Any]]:
         """Return (target ids, confidence, extra edge attrs); stubs if unresolved."""
         src = self.node_obj.get(ref.src_id)
         src_lang = src.language if src is not None else Language.UNKNOWN
-        if (
-            src is not None
-            and src.kind is NodeKind.INSTANCE
-            and src_lang is Language.VHDL
-            and ref.edge_kind in (EdgeKind.INSTANTIATES, EdgeKind.CONNECTS, EdgeKind.PARAMETERIZES)
-        ):
-            return self._resolve_vhdl_instance(ref, src)
-
         same_kinds, cross_kinds = _REF_TARGET_KINDS[ref.edge_kind]
+        if ref.attrs.get("aspect") == "configuration":  # ``use configuration`` (#686)
+            same_kinds, cross_kinds = (NodeKind.CONFIGURATION,), ()
         if src_lang is Language.VHDL and cross_kinds:
             same_kinds, cross_kinds = _VHDL_INSTANTIABLE, _SV_INSTANTIABLE
 
@@ -1235,6 +1258,9 @@ class _Linker:
         cross = self._cross_language(cross_kinds, ref.target_name)
         if cross is not None:
             return (*cross, {})
+        if NodeKind.CONFIGURATION in same_kinds:
+            name = ref.target_name
+            return [self._ensure_stub(NodeKind.CONFIGURATION, name, name)], CONFIDENCE_RESOLVED, {}
         return [self._stub(ref)], CONFIDENCE_RESOLVED, {}
 
     def _score(self, candidates: list[str], src_id: str) -> tuple[list[str], float]:
@@ -1276,22 +1302,36 @@ class _Linker:
 
     def _resolve_vhdl_instance(
         self, ref: UnresolvedRef, inst: Node
-    ) -> tuple[list[str], float, dict[str, Any]]:
+    ) -> list[tuple[list[str], float, dict[str, Any], list[list[Any]] | None]]:
         style = inst.attrs.get("style", "component")
         library = inst.attrs.get("library")
         if style == "configuration":
-            return self._resolve_via_configuration(ref, library)
-        if style == "component":
-            binding = self._binding_for(inst)
-            if binding is not None:
-                targets, confidence = self._resolve_entity_name(
-                    str(binding["target"]), ref, binding.get("library")
-                )
-                return targets, confidence, {"bound_by": binding["config"]}
-        # Direct entity instantiation, or a component's default binding:
-        # a like-named entity, then the cross-language fallback.
-        targets, confidence = self._resolve_entity_name(ref.target_name, ref, library)
-        return targets, confidence, {}
+            return [(*self._resolve_via_configuration(ref, library), None)]
+        if style != "component":
+            return [(*self._resolve_entity_name(ref.target_name, ref, library), {}, None)]
+        out: list[tuple[list[str], float, dict[str, Any], list[list[Any]] | None]] = []
+        for found in self._bindings_of(inst):
+            if found is None:
+                # A component's default binding: a like-named entity, then the
+                # cross-language fallback.
+                out.append((*self._resolve_entity_name(ref.target_name, ref, library), {}, None))
+                continue
+            binding, target = found
+            extra: dict[str, Any] = {"bound_by": binding.by}
+            if target.missing is not None:
+                kind = NodeKind.CONFIGURATION if target.missing != "open" else NodeKind.ENTITY
+                stub = self._ensure_stub(kind, target.name, target.name)
+                out.append(([stub], CONFIDENCE_RESOLVED, extra, None))
+                continue
+            if target.architecture is not None:
+                extra["architecture"] = target.architecture
+            if target.via is not None:
+                extra["via_configuration"] = target.via
+            ids, confidence = self._resolve_entity_name(target.name, ref, target.library)
+            out.append((ids, confidence, extra, binding.port_map))
+        if len({unit for ids, _c, _e, _m in out for unit in ids}) > 1:
+            out = [(ids, min(c, CONFIDENCE_AMBIGUOUS), e, m) for ids, c, e, m in out]
+        return out
 
     def _resolve_entity_name(
         self, name: str, ref: UnresolvedRef, library: str | None
@@ -1325,56 +1365,115 @@ class _Linker:
         stub = self._ensure_stub(NodeKind.CONFIGURATION, ref.target_name, ref.target_name)
         return [stub], CONFIDENCE_RESOLVED, {}
 
-    def _binding_for(self, inst: Node) -> dict[str, Any] | None:
-        """The configuration binding governing *inst*, if any.
+    def _bindings_of(self, inst: Node) -> list[tuple[Binding, Target] | None]:
+        """What binds the component instance *inst* (:func:`governing`): a binding
+        and what it binds to, ``None`` for the default binding."""
+        found = self._bound.get(inst.id)
+        if found is None:
+            arch = self.node_obj.get(self.parent.get(inst.id, ""))
+            component = str(inst.attrs.get("target") or "")
+            rows: list[Binding] = []
+            if arch is not None and arch.kind is NodeKind.ARCHITECTURE:
+                unit = self._library_unit(str(arch.attrs.get("of_entity") or ""), None, arch.id)
+                rows = [
+                    row
+                    for row in self.bindings.get((*unit, component), ())
+                    if row.block in (arch.name, None)
+                ]
+            default = self.definitions.get((NodeKind.ENTITY, component)) or self._cross_language(
+                _SV_INSTANTIABLE, component
+            )
+            found = governing(inst, rows, bool(default)) if rows else [None]
+            self._bound[inst.id] = found
+        return found
 
-        Looks up the instance's enclosing architecture (and its entity), then
-        matches component bindings: a specific label beats ``all`` beats
-        ``others``.
-        """
-        arch = self.node_obj.get(self.parent.get(inst.id, ""))
-        if arch is None or arch.kind is not NodeKind.ARCHITECTURE:
-            return None
-        entity = str(arch.attrs.get("of_entity", ""))
-        component = str(inst.attrs.get("target", ""))
-        if not entity or not component:
-            return None
-        rows: list[dict[str, Any]] = []
-        for block in (arch.name, None):
-            rows.extend(self.bindings.get((entity, block, component), ()))
-        by_rank: dict[int, dict[str, Any]] = {}
-        for row in rows:
-            instances = row["instances"]
-            if isinstance(instances, list) and inst.name in instances:
-                rank = 0
-            elif instances == "all":
-                rank = 1
-            elif instances == "others":
-                rank = 2
-            else:
-                continue
-            by_rank.setdefault(rank, row)
-        for rank in (0, 1, 2):
-            if rank in by_rank:
-                return by_rank[rank]
-        return None
+    def _library_unit(self, entity: str, library: str | None, src_id: str) -> tuple[str, str]:
+        """``(library, entity)`` of the entity that the node *src_id* names so. A
+        library that holds no such entity counts as the one that does, if there is
+        one: the files of a library that no option maps are in ``work``."""
+        if library is None or library == _VHDL_DEFAULT_LIBRARY:
+            library = self._referrer_library(src_id)
+        held = {
+            str(self.node_obj[e].attrs.get("library", library))
+            for e in self.definitions.get((NodeKind.ENTITY, entity), ())
+        }
+        return (library if library in held or len(held) != 1 else held.pop()), entity
+
+    def _targets_of(self, attrs: Mapping[str, Any], name: str, src_id: str) -> tuple[Target, ...]:
+        """What a binding of *src_id* with the attrs *attrs* binds to, by *name*."""
+        aspect = attrs.get("aspect")
+        library = attrs.get("library")
+        if aspect == "open":
+            return (Target(name, missing="open"),)
+        if aspect is None:
+            library, name = self._library_unit(name, library, src_id)
+            return (Target(name, library, attrs.get("architecture")),)
+        configs = list(self.definitions.get((NodeKind.CONFIGURATION, name), ()))
+        out: list[Target] = []
+        for config in self._filter_library(configs, library, src_id):
+            held = self.node_obj[config].attrs
+            if held.get("of_entity"):
+                lib, entity = self._library_unit(str(held["of_entity"]), None, config)
+                out.append(Target(entity, lib, held.get("of_architecture"), via=config))
+        return tuple(out) or (Target(name, missing="configuration"),)
+
+    def _units_bound(self, attrs: Mapping[str, Any], src_id: str) -> list[tuple[str, str]]:
+        """``(library, entity)`` of the units whose architectures the binding *attrs*
+        is for: that of its configuration, or of the instances it is inside the
+        configuration of (its ``outer``)."""
+        outer = attrs.get("outer")
+        if outer is None:
+            entity = str(attrs.get("of_entity") or "")
+            return [self._library_unit(entity, attrs.get("of_library"), src_id)]
+        found: dict[tuple[str, str], None] = {}
+        if "target" in outer:
+            targets = self._targets_of(outer, str(outer["target"]), src_id)
+            return [(str(t.library), t.name) for t in targets if t.missing is None]
+        units = self._units_bound(outer, src_id)
+        row = self._binding(outer, (), src_id)
+        for _key, ids in _definition_items(self.definitions, {NodeKind.INSTANCE}):
+            for inst_id in ids:
+                inst = self.node_obj[inst_id]
+                arch = self.node_obj.get(self.parent.get(inst_id, ""))
+                if (
+                    inst.attrs.get("style", "component") != "component"
+                    or inst.attrs.get("target") != outer["component"]
+                    or arch is None
+                    or arch.name != row.block
+                    or row.rank(inst) is None
+                    or covered(row, inst, len(inst.attrs.get("generate") or ())) is None
+                ):
+                    continue
+                unit = self._library_unit(str(arch.attrs.get("of_entity") or ""), None, arch.id)
+                if unit not in units:
+                    continue
+                for bound in self._bindings_of(inst):
+                    if bound is None:
+                        found[self._library_unit(str(outer["component"]), None, inst_id)] = None
+                    elif bound[1].missing is None:
+                        found[(str(bound[1].library), bound[1].name)] = None
+        return list(found)
+
+    def _binding(
+        self, attrs: Mapping[str, Any], targets: tuple[Target, ...], src_id: str
+    ) -> Binding:
+        specification = self.node_obj[src_id].kind is NodeKind.ARCHITECTURE
+        return Binding(
+            by=src_id,
+            instances=attrs["instances"],
+            block=attrs.get("block"),
+            scopes=tuple((label, index) for label, index in attrs.get("scopes") or ()),
+            blocks=tuple(attrs.get("blocks") or ()) if specification else None,
+            targets=targets,
+            port_map=attrs.get("port_map"),
+        )
 
     def _record_binding(self, ref: UnresolvedRef) -> None:
-        entity = ref.attrs.get("of_entity")
-        component = ref.attrs.get("component")
-        if not entity or not component:
-            return
-        block = ref.attrs.get("block")
-        key = (str(entity), str(block) if block is not None else None, str(component))
-        self.bindings[key].append(
-            {
-                "instances": ref.attrs.get("instances", "all"),
-                "target": ref.target_name,
-                "library": ref.attrs.get("library"),
-                "architecture": ref.attrs.get("architecture"),
-                "config": ref.src_id,
-            }
-        )
+        targets = self._targets_of(ref.attrs, ref.target_name, ref.src_id)
+        binding = self._binding(ref.attrs, targets, ref.src_id)
+        for unit in self._units_bound(ref.attrs, ref.src_id):
+            self.bindings[(*unit, str(ref.attrs["component"]))].append(binding)
+        self._bound.clear()
 
     def _stub(self, ref: UnresolvedRef) -> str:
         kind = _STUB_KIND[ref.edge_kind]
@@ -1976,7 +2075,10 @@ class _Linker:
 
     def _instantiates(self, inst: str, entity: str) -> bool:
         """Whether the SDC step *entity* matches the unit of INSTANCE *inst*."""
-        return sdc_step_matches(self._bound_unit(self.node_obj[inst]), entity, self._is_vhdl(inst))
+        return any(
+            sdc_step_matches(unit, entity, self._is_vhdl(inst))
+            for unit in self._bound_units(self.node_obj[inst])
+        )
 
     def _scope_readings(
         self, steps: list[tuple[str, str]], path: str
@@ -2123,10 +2225,10 @@ class _Linker:
         """:meth:`_bind_register_chains` for signals :meth:`_by_unit` sorted."""
         pairs: list[_NetPair] = []
         for inst, via, sels in found[:MAX_CELL_PATHS]:
-            target = self._bound_unit(self.node_obj[inst])  # #480
-            for sig, unit, vhdl in units.get(vhdl_name(target), ()):
-                if vhdl or unit == target:
-                    pairs.append((sig, inst, via, sels))
+            for target in self._bound_units(self.node_obj[inst]):  # #480
+                for sig, unit, vhdl in units.get(vhdl_name(target), ()):
+                    if vhdl or unit == target:
+                        pairs.append((sig, inst, via, sels))
         return pairs
 
     def _resolve_folded_register(
@@ -2427,28 +2529,35 @@ class _Linker:
             named(inst, last) for unit in units for inst in self._instances_bound_to(*unit)
         )
 
-    def _bound_unit(self, inst: Node) -> str:
-        """The name of the unit INSTANCE *inst* instantiates: its ``target``,
-        or the entity a VHDL configuration binds it to."""
+    def _bound_units(self, inst: Node) -> tuple[str, ...]:
+        """The name of the unit INSTANCE *inst* instantiates: its ``target``, or the
+        entity a VHDL configuration binds it to, one per binding (#686); none for a
+        component that is left open."""
         target = str(inst.attrs.get("target") or "")
         if inst.language is not Language.VHDL:
-            return target
+            return (target,)
         if inst.attrs.get("style") == "configuration":
             configs = self.definitions.get((NodeKind.CONFIGURATION, target), ())
             entities = [str(self.node_obj[c].attrs.get("of_entity") or "") for c in configs]
-            return next(filter(None, entities), target)
-        binding = self._binding_for(inst)
-        return str(binding["target"]) if binding is not None else target
+            return (next(filter(None, entities), target),)
+        if inst.attrs.get("style", "component") != "component":
+            return (target,)
+        names = (
+            target if found is None else found[1].name
+            for found in self._bindings_of(inst)
+            if found is None or found[1].missing != "open"
+        )
+        return tuple(dict.fromkeys(names))
 
     def _instances_bound_to(self, unit: str, vhdl: bool) -> list[str]:
         """The INSTANCE ids that instantiate the unit named *unit*, a VHDL
-        one or a VHDL instance's in any case (:meth:`_bound_unit`)."""
+        one or a VHDL instance's in any case (:meth:`_bound_units`)."""
         if self._insts_by_unit is None:
             self._insts_by_unit = defaultdict(list)
             for _key, ids in _definition_items(self.definitions, {NodeKind.INSTANCE}):
                 for inst in ids:
-                    bound = self._bound_unit(self.node_obj[inst])
-                    self._insts_by_unit[vhdl_name(bound)].append((inst, bound))
+                    for bound in self._bound_units(self.node_obj[inst]):
+                        self._insts_by_unit[vhdl_name(bound)].append((inst, bound))
         return [
             inst
             for inst, bound in self._insts_by_unit.get(vhdl_name(unit), ())
@@ -2457,9 +2566,9 @@ class _Linker:
 
     def _is_black_box(self, inst: str) -> bool:
         """Whether no unit the INSTANCE *inst* may instantiate is parsed."""
-        unit = vhdl_name(self._bound_unit(self.node_obj[inst]))
+        units = [vhdl_name(unit) for unit in self._bound_units(self.node_obj[inst])]
         kinds = (*_SV_INSTANTIABLE, *_VHDL_INSTANTIABLE)
-        return not any(self.definitions_ci.get((kind, unit)) for kind in kinds)
+        return not any(self.definitions_ci.get((kind, u)) for u in units for kind in kinds)
 
     def _names_nothing(
         self, ref: UnresolvedRef, inst_path: str, steps: list[tuple[str, str]]
@@ -2882,8 +2991,8 @@ class _Linker:
             return [((), ())]
         found: list[tuple[tuple[str, ...], _Selects]] = []
         for parent in self._instances_at(steps[j]):
-            target = self._bound_unit(self.node_obj[parent])  # #480
-            same = target == unit or (vhdl and vhdl_name(target) == vhdl_name(unit))
+            targets = self._bound_units(self.node_obj[parent])  # #480
+            same = unit in targets or (vhdl and vhdl_name(unit) in map(vhdl_name, targets))
             if not unit or not same:
                 continue
             for via, above in self._cell_chains(parent, steps, j):
@@ -4366,16 +4475,41 @@ class _Linker:
         if ref.edge_kind in _SCOPED_REF_KINDS:
             self._resolve_scoped(ref)
             return
-        if ref.edge_kind is EdgeKind.BINDS and ref.attrs.get("role") == "binding":
-            self._record_binding(ref)
-        targets, confidence, extra = self._resolve_target(ref)
-        if ref.edge_kind in (EdgeKind.CONNECTS, EdgeKind.PARAMETERIZES):
+        if ref.attrs.get("aspect") == "open":
+            return  # a configuration's ``use open`` names no unit (#686)
+        for targets, confidence, extra, port_map in self._resolutions(ref):
+            if ref.edge_kind not in (EdgeKind.CONNECTS, EdgeKind.PARAMETERIZES):
+                for target in targets:
+                    self._emit(ref, target, confidence, extra=extra)
+                continue
             child_kind = NodeKind.PORT if ref.edge_kind is EdgeKind.CONNECTS else NodeKind.PARAMETER
             for target in targets:
-                self._resolve_binding(ref, target, confidence, child_kind, extra)
-        else:
-            for target in targets:
-                self._emit(ref, target, confidence, extra=extra)
+                for bound in self._mapped(ref, target, port_map):
+                    self._resolve_binding(bound, target, confidence, child_kind, extra)
+
+    def _mapped(
+        self, ref: UnresolvedRef, target: str, port_map: list[list[Any]] | None
+    ) -> list[UnresolvedRef]:
+        """The connection *ref* of a component's port as those of the ports of
+        *target* that the *port_map* of the binding maps it to (#686)."""
+        name = ref.attrs.get("port_name")
+        if ref.edge_kind is not EdgeKind.CONNECTS or not port_map or name is None:
+            return [ref]
+        kids = [n for n in self.children.get(target, ()) if n.kind is NodeKind.PORT]
+        kids.sort(key=lambda n: n.attrs.get("index", 0))
+        by_name = {vhdl_name(kid.name): kid.name for kid in kids}
+        ports: dict[str, None] = {}
+        for formal, names in port_map:
+            if name not in names:
+                continue
+            if isinstance(formal, int):
+                formal = [kids[formal].name] if formal < len(kids) else []
+            port = next((by_name[f] for f in map(vhdl_name, formal) if f in by_name), None)
+            if port is not None:
+                ports[port] = None
+        if not ports:  # the port is left out: no port of the entity has the net
+            self._emit(ref, target, CONFIDENCE_AMBIGUOUS)
+        return [replace(ref, attrs={**ref.attrs, "port_name": port}) for port in ports]
 
     def _resolve_binding(
         self,
