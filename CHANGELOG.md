@@ -47,6 +47,16 @@ the major version, and schema changes ship with a migration.
   binding (#480). See [analyses](docs/usage/analyses.md#vhdl-component-bindings). No schema
   or IR version change.
 
+- **A synchronizer whose output is one bit of a vector is judged by what reads that bit
+  (#685). More crossings can count as unsynchronized.** With `at u(.d(a), .q(ov[0]));
+  at u2(.d(b), .q(ov[1]));` and an `ASYNC_REG` flop in the cell, `u` read `n_flop` although
+  `ov[0] & en` follows its first flop. So did any `ASYNC_REG` flop (or one named `*sync*`)
+  that feeds a further flop and logic in two processes. Both are `logic_in_chain` now. Without the
+  attribute the right one, `u2`, read `logic_in_chain`, and is `n_flop` now. Data loaded
+  under `ov[1]` with one flop no longer reads `handshake` because another bit of the vector is
+  synchronized. If the bit is not known, the stricter verdict holds. No schema or IR version
+  change.
+
 - **A `set_case_analysis` value goes on through plain copies and inversions (#428). More
   crossings can be hidden.** With `scan_mode` tied, `assign func_mode = ~scan_mode;` left
   `func_mode` a free select, so the crossing that its mux does not pick stayed listed. The value

@@ -1497,7 +1497,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   attribute (`(* ASYNC_REG = "TRUE" *)`, any `*sync*`/`*cdc*` attribute) on
   a first-stage register, else a `*sync*` / `*meta*` / `*_ffN` name — are
   used only when the structure is *inconclusive* (a first stage fanning out
-  to several flops; a VHDL process, for which no register-transfer facts are
+  to several flops, none of which uses it in logic (#685); a VHDL process, for which no register-transfer facts are
   recorded), never against a disqualifying structure, and are capped at
   **0.6** with `stages: null`. Not recognized: a FIFO memory whose pointers
   are not both `gray` (binary pointers synchronized bit by bit stay
@@ -1506,6 +1506,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   pointer belongs to, is `null` too), pulse/toggle synchronizers as such
   (their single-bit leg is an `n_flop`), and a negedge/posedge pair of one
   clock is treated as one domain.
+
+  <a id="cdc-synchronizer-bits"></a>**A synchronizer on one bit of a vector (#685).** With
+  `at u(.d(a), .q(ov[0])); at u2(.d(b), .q(ov[1]));` only what reads `ov[0]` is behind `u`,
+  so each bit has the verdict it has on a net of its own. A bit is known as
+  [below](#vector-bits). If it is not (`ov[i]` with a run-time index), or if one process
+  reads both bits, the readers of all of them count: logic behind any gives
+  `logic_in_chain`, and no attribute or name overrides it. For a `handshake`, too, the
+  enable has to read a synchronized bit: `ov[1]` with one flop is no request because
+  `ov[0]` has two, and `ov[i]` is one only if both have.
 
   **One constant bit of a wide net (#548).** `q[1]`, `q[K]` or `q[1][2]` through
   two flops is an `n_flop` when it is certain that one bit crosses: every read
@@ -1552,7 +1561,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
 
   | `why` (reason) | case |
   |---|---|
-  | `logic_in_chain` | the reader uses the crossing net in logic, a mux select or a condition; or a register before the second stage feeds logic, or fans out to several processes with no attribute/name hint to rescue it |
+  | `logic_in_chain` | the reader uses the crossing net in logic, a mux select or a condition; or a register before the second stage feeds logic, or fans out to several processes with no attribute/name hint to rescue it (none does if one of them uses it in logic) |
   | `logic_before_sync` | the capture side may be fine, but the crossing net is not a plain copy of the launching register: logic, a mux or a second register drives it, and that can glitch (`assign irq_o = en & pend;` in front of a 2-flop synchronizer; registering `irq_o` gives `n_flop`). [An inverter alone](#cdc-inverters) is not such logic. `via` is that process's qualified name (`timer.assign@230`) |
   | `no_synchronizer` | no second register stage follows the capture (a single flop, or the net is not registered at all) |
   | `unknown` | the walk reached a process without register-transfer facts (an IR built before #190, or VHDL with no hint), so no verdict can be given; rebuild, or read the RTL |

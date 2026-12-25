@@ -90,6 +90,7 @@ class BitReach(Shapes):
         self._drivers: dict[str, list[str]] = {}
         self._written: dict[Demand, bool] = {}
         self._inputs: dict[str, bool] = {}
+        self._met: dict[tuple[str, str, str], bool] = {}
         self._found: dict[tuple[str, frozenset[Demand]], Reached | None] = {}
 
     # -- parts of nets --------------------------------------------------------- #
@@ -473,6 +474,31 @@ class BitReach(Shapes):
                 or not facts.initial
             ]
         return self._drivers[root]
+
+    def meets(self, writer: str, root: str, reader: str) -> bool:
+        """Whether *reader* may read a bit of the net *root* that *writer* drives."""
+        key = writer, root, reader
+        if key not in self._met:
+            if reader in self._index.links:
+                src = self._nets[reader][0]
+                parts = {
+                    (src, end.steps if end.actual == src else ())
+                    for end in self._connections(reader)
+                }
+            else:
+                parts = {part for _root, part in self._demands(reader, root)}
+            self._met[key] = not parts or any(self._writes(writer, root, p) for p in parts)
+        return self._met[key]
+
+    def sources(self, root: str, reader: str) -> list[str]:
+        """What drives a bit of *root* that *reader* may read, without a constant in
+        the declaration, and without a copy between two names of the net."""
+        return [
+            writer
+            for writer in self._writers(root)
+            if {held for held, _conf, _sig in self._index.reads.get(writer, ())} != {root}
+            and self.meets(writer, root, reader)
+        ]
 
     def _writes(self, proc: str, root: str, want: Part) -> bool:
         """Whether *proc* may write a bit of *want*."""

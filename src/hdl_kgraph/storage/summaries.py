@@ -2761,7 +2761,7 @@ def _cdc_suspects(
         views.bit_facts.design, index, view, names.name, classes, masters, facts
     )
     syncs, unsyncs = synchronizers.classify_with_reasons(
-        index, raw, facts, clocks.base_id, elements, settled.joined
+        index, raw, facts, clocks.base_id, elements, settled.joined, found.bits
     )
     branches = synchronizers.branch_alternatives(raw, syncs, facts, clocks.base_id)
     clock_ambiguous: dict[clocks.ClockDecl, list[str]] = {}
