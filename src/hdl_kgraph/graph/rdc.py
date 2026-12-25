@@ -893,11 +893,7 @@ def graph_rdc_keys(
         return [(u, v, d) for u, v, d in g.edges(data=True) if d["kind"] is kind]
 
     def process_edges(kind: EdgeKind) -> list[tuple[str, str, float]]:
-        return [
-            (u, v, d["confidence"])
-            for u, v, d in edges(kind)
-            if g.nodes[u]["kind"] is NodeKind.PROCESS
-        ]
+        return [(u, v, d["confidence"]) for u, v, d in clocks.process_edges(g, kind)]
 
     resets = edges(EdgeKind.RESETS)
     taken = taken or clocks.graph_compiles(g).default
