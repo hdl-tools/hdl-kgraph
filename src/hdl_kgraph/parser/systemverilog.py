@@ -213,8 +213,8 @@ _HEADER_TYPES = frozenset(
 _IDENTIFIER_TYPES = ("simple_identifier", "escaped_identifier")
 #: What stands before a name of a package: ``pk::`` of ``pk::v`` (#573).
 _SCOPE_TYPES = ("package_scope", "class_qualifier")
-#: What a name is declared in, for :meth:`_Walker._declared_around`: a hierarchical
-#: name does not start at it, whatever the block or subroutine (#571).
+#: What a name is declared in, for :meth:`_Walker._names_of`: a hierarchical name does
+#: not start at it (#571).
 _NAMING_TYPES = frozenset(
     {
         "ansi_port_declaration",
@@ -246,6 +246,30 @@ _NAMING_TYPES = frozenset(
 )
 #: Those of them in which the names of types stand as well: the last one counts.
 _LAST_NAME_TYPES = frozenset({"ansi_port_declaration", "package_import_item", "tf_port_item"})
+#: Those with a name that a hierarchical name may start at.
+_PATH_TYPES = frozenset({"name_of_instance", "generate_block", "seq_block", "par_block"})
+#: What the names declared in it are seen in, and nowhere else.
+_NAME_SCOPES = frozenset(
+    {
+        "class_declaration",
+        "clocking_declaration",
+        "covergroup_declaration",
+        "function_body_declaration",
+        "generate_block",
+        "loop_generate_construct",
+        "loop_statement",
+        "par_block",
+        "property_declaration",
+        "seq_block",
+        "sequence_declaration",
+        "struct_union_member",
+        "task_body_declaration",
+    }
+)
+#: The first and last byte of one of these, ``None`` for the unit itself.
+_Extent = tuple[int, int] | None
+#: Name -> where it is declared, each with whether a hierarchical name may start at it.
+_Declared = dict[str, dict[_Extent, bool]]
 #: What :data:`_NAMING_TYPES` are looked for in.
 _HOLDER_TYPES = frozenset(
     {
@@ -934,9 +958,9 @@ class _Walker(_WalkerBase[_Scope]):
         self._file_subs: dict[str, list[_Subroutine]] | None = None
         #: Port and net/variable names the current design unit declares (#239).
         self._unit_names: frozenset[str] = frozenset()
-        #: Its name, and :meth:`_declared_around` by the text it is of (#571).
+        #: Its name, and :meth:`_names_of` by the text it is of (#571).
         self._unit_name = ""
-        self._declared_in: dict[int, tuple[TSNode, frozenset[str]]] = {}
+        self._declared_in: dict[int, tuple[TSNode, _Declared]] = {}
         #: Those of them that a generate block declares (#476).
         self._block_nets: frozenset[str] = frozenset()
         #: Name -> where the process walked last reads it: ``None`` for its own
@@ -3792,7 +3816,11 @@ class _Walker(_WalkerBase[_Scope]):
             self._expressions[key] = expr
             if expr is not None:
                 holder = self._holder(expr)
-                self._declared_in[holder.id] = holder, self._declared_around(unit)
+                seen: _Declared = {}
+                for name in self._names_of(unit):
+                    if (where := self._seen(unit, name)) is not None:
+                        seen[name] = {None: where[1]}
+                self._declared_in[holder.id] = holder, seen
         return self._expressions[key]
 
     def _connection_ref(
@@ -3895,30 +3923,43 @@ class _Walker(_WalkerBase[_Scope]):
         """The net the reference *node* names: the first name of a (possibly
         dotted) hierarchical_identifier where the unit declares it (``s`` of
         ``s.a``), else all of the hierarchical name (``p.q``, #571), or ``pk::v``
-        (#573)."""
+        (#573). In an index the grammar takes ``.q[0]`` of ``p.q[0]`` for a select."""
         if node.type == "method_call":
             return self._package_item(node) or self._called_path(node)
         ident = self._child(node, *_IDENTIFIER_TYPES)
         if ident is None:
             return ""
         root = self._in_package(node, self._text(ident))
-        if root != self._text(ident) or self._child(node, ".") is None:
+        if root != self._text(ident):
             return root
-        return self._path(node) or root
+        behind, whole = node.next_sibling, node.parent
+        if node.type == "constant_primary":  # ``assign w[p.q] = d;``, ``m[p.q].x``
+            behind, whole = self._child(node, "constant_select"), node
+        if (
+            whole is not None
+            and behind is not None
+            and behind.type in ("select", "constant_select")
+            and self._child(behind, ".") is not None
+        ):
+            return self._path(whole) or root
+        return root if self._child(node, ".") is None else self._path(node) or root
 
     def _path(self, node: TSNode) -> str:
         """The hierarchical name that *node* writes, as pass 1 stores it, without
         ``$root`` and the name of the unit it is in: ``top.a`` in ``top`` is ``a``.
-        ``""`` if it starts at something that is no scope: a variable, a parameter,
-        an argument, a clocking block."""
+        The first name alone if that is no scope but a variable, a parameter, an
+        argument, a clocking block: the innermost that *node* sees decides."""
         steps = hier_steps(without_comments(self._text(node)).strip().removeprefix("$root."))
-        declared = self._declared_around(node)
-        while len(steps) > 1 and steps[0].name == self._unit_name and not steps[0].selects:
-            if steps[0].name in declared:
-                break
+        if not steps:
+            return ""
+        own = steps[0].name == self._unit_name and not steps[0].selects and len(steps) > 1
+        if own and self._seen(node, steps[0].name) is None:
+            seen = self._seen(node, steps[1].name)
+            if seen is not None and seen[0] is not None:
+                return hier_name(steps)  # a block around has another one: the link knows
             steps = steps[1:]
-        if not steps or (len(steps) > 1 and steps[0].name in declared):
-            return steps[0].name if steps else ""
+        if len(steps) > 1 and (seen := self._seen(node, steps[0].name)) and not seen[1]:
+            return steps[0].name
         return hier_name(steps)
 
     def _called_path(self, node: TSNode) -> str:
@@ -3928,28 +3969,62 @@ class _Walker(_WalkerBase[_Scope]):
         if self._child(node, ".") is None or not self._bare_method(node):
             return ""
         path = self._path(node)
-        return path if is_hier_name(path) else ""
+        first = self._child(node, "primary", "class_type")
+        if is_hier_name(path) or not path or first is None:
+            return path if is_hier_name(path) else ""
+        steps = hier_steps(without_comments(self._text(first)).strip().removeprefix("$root."))
+        return path if steps and steps[0].name == self._unit_name else ""  # ``top.a_q`` in ``top``
 
-    def _declared_around(self, node: TSNode) -> frozenset[str]:
-        """The names declared in the design unit or package of *node*, or in the file
-        outside of these, that no hierarchical name of a net starts at."""
+    def _seen(self, node: TSNode, name: str) -> tuple[_Extent, bool] | None:
+        """The innermost declaration of *name* that *node* sees in its design unit or
+        package, or in the file outside of these: where that is, and whether a
+        hierarchical name may start at it. A member of a struct is none, nor is what
+        another block or subroutine declares."""
+        around = [
+            (where, path)
+            for where, path in self._names_of(node).get(name, {}).items()
+            if where is None or where[0] <= node.start_byte < where[1]
+        ]
+        return max(around, key=lambda held: held[0] or (-1, 0), default=None)
+
+    def _names_of(self, node: TSNode) -> _Declared:
+        """What the design unit or package of *node* declares, or the file outside."""
         holder = self._holder(node)
         if holder.id not in self._declared_in:
-            names: set[str] = set()
-            todo = list(holder.children)
+            names: _Declared = {}
+            todo: list[tuple[TSNode, _Extent]] = [(child, None) for child in holder.children]
             while todo:
-                at = todo.pop()
+                at, where = todo.pop()
                 if at.type in _HOLDER_TYPES:
                     continue
-                todo += at.children
-                if at.type in _NAMING_TYPES and not self._may_be_bus(at):
-                    idents = self._children(at, *_IDENTIFIER_TYPES)
-                    if at.type in _LAST_NAME_TYPES:  # behind the name of its type
-                        idents = idents[-1:]
-                    names.update(map(self._text, idents))
+                inside = (at.start_byte, at.end_byte) if at.type in _NAME_SCOPES else where
+                todo += [(child, inside) for child in at.children]
+                path = at.type in _PATH_TYPES
+                if at.type not in _NAMING_TYPES and not path:
+                    continue
+                idents = self._children(at, *_IDENTIFIER_TYPES)
+                if at.type in _LAST_NAME_TYPES:  # behind the name of its type
+                    idents = idents[-1:]
+                loop = at.parent if at.type == "generate_block" else None
+                if loop is not None and loop.type == "loop_generate_construct":
+                    where = self._extent_around(loop)  # the label is seen outside the loop
+                path = path or self._may_be_bus(at)
+                for ident in idents:
+                    held = names.setdefault(self._text(ident), {})
+                    held[where] = held.get(where, False) or path
             # With the node, whose id another one may get when it goes.
-            self._declared_in[holder.id] = holder, frozenset(names)
+            self._declared_in[holder.id] = holder, names
         return self._declared_in[holder.id][1]
+
+    @staticmethod
+    def _extent_around(node: TSNode) -> _Extent:
+        """The extent of the innermost of :data:`_NAME_SCOPES` around *node*."""
+        parent = node.parent
+        while parent is not None and parent.type not in _HOLDER_TYPES:
+            if parent.type in _NAME_SCOPES:
+                return parent.start_byte, parent.end_byte
+            parent = parent.parent
+        return None
 
     def _may_be_bus(self, port: TSNode) -> bool:
         """Whether the declaration *port* may be of an interface port (#572): it has a
@@ -4043,6 +4118,8 @@ class _Walker(_WalkerBase[_Scope]):
                 node = node.children[-1]  # the arguments of ``pk::s.f(x)``
             elif self._called_path(node):
                 out.append(node)
+                for child in self._children(node, "primary"):  # ``b`` of ``top.m[b].x``
+                    self._collect_method_index(child, out)
                 return
             on_object = self._child(node, ".") is not None  # else ``pkg::``
             for child in node.children:
@@ -4051,6 +4128,15 @@ class _Walker(_WalkerBase[_Scope]):
             return
         for child in node.children:
             self._collect_signal_idents(child, out, skip)
+
+    def _collect_method_index(self, whole: TSNode, out: list[TSNode]) -> None:
+        """The names in the indices of *whole*, what a method is called on."""
+        for child in whole.children:
+            if child.type == "select":
+                self._collect_signal_idents(child, out)
+            elif child.type == "hierarchical_identifier":
+                for index in self._children(child, "constant_bit_select"):
+                    self._collect_index_idents(index, out)
 
     def _collect_index_idents(self, node: TSNode, out: list[TSNode]) -> None:
         """The names in the select *node* of an ``assign`` target (``w[i]``) or
@@ -4448,7 +4534,12 @@ class _Walker(_WalkerBase[_Scope]):
             return ""
         name = self._root_name(at)
         text = "".join(without_comments(self._text(whole)).split())
-        return text[len(name) :] if text.startswith(name) else ""
+        text = text.removeprefix("$root.")
+        for before in ("", f"{self._unit_name}."):  # ``top.a_q[0]`` in ``top``
+            part = text[len(before + name) :]
+            if text.startswith(before + name) and part[:1] in ("", "[", "."):
+                return part
+        return ""
 
     def _add_part(
         self, parts: _Parts, name: str, node: TSNode | None, variable: Container[str] = ()

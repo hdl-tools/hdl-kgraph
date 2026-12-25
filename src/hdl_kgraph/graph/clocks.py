@@ -4064,6 +4064,22 @@ def register_cell(leaf: str) -> re.Match[str] | None:
     return _REGISTER_CELL_RE.match(leaf)
 
 
+def names_register_pin(leaf: str) -> bool:
+    """Whether the last step *leaf* of the path of an object that names a register is
+    its pin (``D``, ``[dD]``), not its cell (``a_q_reg``, ``a*``, #705): no pin is
+    as long as the ``x_reg`` of a cell."""
+    return register_cell(leaf) is None and bool(register_pin_name(leaf))
+
+
+def register_of_vector(match: re.Match[str]) -> bool:
+    """Whether a :func:`register_cell` *match* names flops of vectors only: with Design
+    Compiler's bits, and with an index behind a glob, as a one-bit register that
+    ``*_reg[0]`` or ``*_reg[*]`` would name has no index (#705)."""
+    indexed = match.end() > match.end("reg")
+    glob = any(ch in without_indexes(match["stem"]) for ch in "*?[")
+    return bool(match["dc"]) or (indexed and glob)
+
+
 def register_any_case(match: re.Match[str]) -> bool:
     """Whether the :func:`register_cell` *match* spells its ``_reg`` suffix
     in another case (``N_REG``): the cell of a VHDL signal named in any case
@@ -4084,20 +4100,28 @@ def register_net(query: str, pattern: str, role: str, sep: str = "/") -> str | N
     passes a net, not a cell, so a ``-through`` names a register by its output
     pin only. The roles of :data:`REGISTER_OUTPUT_ROLES` (a
     ``set_case_analysis`` or clock object, #403) read their pins the same way."""
-    pins = REGISTER_PINS.get(role, REGISTER_OUTPUT_ROLES.get(role))
-    if pins is None or query not in ("cells", "pins"):
-        return None
-    if query == "cells" and role not in ("from", "to"):
-        return None  # a -through, case analysis or clock names a pin (#403)
-    parts = split_sdc_path(pattern, sep)
-    if query == "pins":
-        if len(parts) < 2 or register_pin_name(parts[-1]) not in pins:
-            return None
-        parts = parts[:-1]
-    match = register_cell(parts[-1])
+    parts = register_cell_path(query, pattern, role, sep)
+    match = register_cell(parts[-1]) if parts else None
     if match is None:
         return None
     return "/".join([*parts[:-1], match["stem"]])
+
+
+def register_cell_path(query: str, pattern: str, role: str, sep: str = "/") -> list[str]:
+    """The path *pattern* down to the cell that would be a register's in an object of
+    *query* and *role*, less its pin; ``[]`` where such an object names none
+    (:func:`register_net`)."""
+    pins = REGISTER_PINS.get(role, REGISTER_OUTPUT_ROLES.get(role))
+    if pins is None or query not in ("cells", "pins"):
+        return []
+    if query == "cells" and role not in ("from", "to"):
+        return []  # a -through, case analysis or clock names a pin (#403)
+    parts = split_sdc_path(pattern, sep)
+    if query == "pins":
+        if len(parts) < 2 or register_pin_name(parts[-1]) not in pins:
+            return []
+        parts = parts[:-1]
+    return parts
 
 
 #: The register pins a net-tying ``set_case_analysis`` object (#403) may
@@ -4260,7 +4284,8 @@ def register_pin(pattern: str, sep: str = "/") -> str:
     parts = split_sdc_path(pattern, sep)
     if len(parts) >= 2:
         leaf = parts[-1]
-        return "" if register_cell(leaf) is not None else register_pin_name(leaf) or leaf
+        cell = register_cell(leaf) is not None or any(ch in leaf for ch in "*?[")
+        return register_pin_name(leaf) or ("" if cell else leaf)
     # Non-default separator (e.g. `u_top|u_sync|q_reg|D` from [sdc]): split
     # at the rightmost non-identifier, non-bracket character.
     for i in range(len(pattern) - 1, 0, -1):
@@ -4287,8 +4312,8 @@ def object_path(query: str, pattern: str) -> list[str]:
         return pattern.split("/")[:-2]
     if query == REGISTER_QUERY:
         parts = pattern.split("/")
-        if register_cell(parts[-1]) is None:
-            parts = parts[:-1]  # a pin
+        if names_register_pin(parts[-1]):
+            parts = parts[:-1]
         return parts[:-1]
     return []
 
@@ -4333,7 +4358,7 @@ def quartus_register_path(query: str, pattern: str) -> list[str]:
     if query != REGISTER_QUERY:
         return []
     parts = split_sdc_path(pattern)
-    cell = -1 if register_cell(parts[-1]) is not None else -2
+    cell = -2 if names_register_pin(parts[-1]) else -1
     path = parts[:cell]
     head = "/".join(path)
     return path if head and pattern.startswith(head) and ":" in pattern[len(head) :] else []
@@ -4933,9 +4958,7 @@ def _every_element_step(query: str, pattern: str) -> bool:
     an instance folded into the name (``m_u[*]_a_q``, #530)."""
     parts = split_sdc_path(pattern)
     tail = 1
-    if query == BLACK_BOX_CELL_QUERY or (
-        query == REGISTER_QUERY and register_cell(parts[-1]) is None
-    ):
+    if query == BLACK_BOX_CELL_QUERY or (query == REGISTER_QUERY and names_register_pin(parts[-1])):
         tail = 2  # a pin: ``u_arr[*]/q_reg/D``, ``g1.u/u_bb[*]/A``
     steps = [*parts[:-tail], *map(drop_bit_select, parts[-tail:])]
     return any("[*]" in part or "(*)" in part for part in steps)
@@ -4967,10 +4990,10 @@ def register_via_pattern(
     parts = split_sdc_path(pattern)
     if query != REGISTER_QUERY:
         return "/".join([*names, parts[-1]])
-    if register_cell(parts[-1]) is not None:
-        cell = parts[-1]
-    elif len(parts) >= 2:
+    if len(parts) >= 2 and names_register_pin(parts[-1]):
         cell = "/".join(parts[-2:])
+    elif len(parts) >= 2 or register_cell(parts[-1]) is not None:
+        cell = parts[-1]
     else:
         cell = "r_reg"
     return "/".join([*names, cell])
@@ -5346,7 +5369,7 @@ class SdcObjects(_SdcChains):
             chains: list[InstancePath] = []
             for inst in h.instances_of([unit]).get(unit, []):
                 self._up((inst,), MAX_CONTEXT_DEPTH, chains)
-            n = 2 if query == REGISTER_QUERY and register_cell(parts[-1]) is None else 1
+            n = 2 if query == REGISTER_QUERY and names_register_pin(parts[-1]) else 1
             leaf = parts[-n:]
             if len(parts) - n < len(path):  # a flattened name: one net it stands for
                 name = self._name_of(target)
@@ -7084,8 +7107,8 @@ def object_start(attrs: Mapping[str, Any]) -> ObjectStart | None:
     if query in (BLOCK_NET_QUERY, BLOCK_REGISTER_QUERY):
         return ObjectStart()  # its blocks are those of a top-level unit, with a glob too
     parts = split_sdc_path(pattern)
-    if query == REGISTER_QUERY and register_cell(parts[-1]) is None:
-        parts = parts[:-1]  # the register's pin
+    if query == REGISTER_QUERY and names_register_pin(parts[-1]):
+        parts = parts[:-1]
     if query == "cells" or len(parts) == 1:
         return ObjectStart(path=False)
     if starts_with_glob(pattern):
@@ -8271,6 +8294,9 @@ def _pins_fed_through(
 OptionState = tuple[int, list[tuple[str, str]], int, list[tuple[str, str]]]
 
 
+_NO_NETS: Mapping[str, Container[str]] = MappingProxyType({})
+
+
 @dataclass(frozen=True)
 class JointFalsePath:
     """A ``set_false_path`` whose objects span several options and include a
@@ -8359,7 +8385,7 @@ class JointFalsePath:
             state, hits = self._option_state(i, ends)
             if state == NO_MATCH:
                 return None
-            some = {pattern for held, pattern in self.bits if held == role}
+            some = {pattern: nets for (held, pattern), nets in self.bits.items() if held == role}
             out.append(
                 (state, hits, *(self._option_state(i, ends, some) if some else (state, hits)))
             )
@@ -8417,12 +8443,13 @@ class JointFalsePath:
         return best, hits
 
     def _option_state(
-        self, i: int, ends: CrossingEnds, without: Container[str] = ()
+        self, i: int, ends: CrossingEnds, without: Mapping[str, Container[str]] = _NO_NETS
     ) -> tuple[int, list[tuple[str, str]]]:
         """``(state, hits)`` of the *i*-th option for the crossing with *ends*:
         :data:`MATCH` / :data:`UNDECIDED` / :data:`NO_MATCH`, and the ``(role,
-        pattern)`` of its objects that match or may. The objects *without* are
-        left out."""
+        pattern)`` of its objects that match or may. The nets that a pattern in
+        *without* has there are left out: one glob may name some bits of a net and
+        the whole of another (#705)."""
         role, objs = self.options[i]
         insts = self.instances[i] if self.instances else ()
         clock = _clock_end(role, ends)
@@ -8433,7 +8460,9 @@ class JointFalsePath:
         nets = [
             (p, roots)
             for p, roots, is_clock in objs
-            if not is_clock and not (role == "to" and p in skip) and p not in without
+            if not is_clock
+            and not (role == "to" and p in skip)
+            and not any(root in without.get(p, ()) for root in roots)
         ]
         on_net = [(p, r) for p, r in nets if p in self.on_net]
         nets = [(p, r) for p, r in nets if p not in self.on_net]
@@ -8446,7 +8475,11 @@ class JointFalsePath:
         if any(ends.net in roots for _p, roots in on_net):
             best = MATCH
         # The paths that pass a hierarchical pin (#429, #515).
-        passed = [(p, pin) for r, p, pin in self.pin_paths if r == role and p not in without]
+        passed = [
+            (p, pin)
+            for r, p, pin in self.pin_paths
+            if r == role and pin.root not in without.get(p, ())
+        ]
         state_at = self._pins_state(role, passed, ends, nets)
         best = max(best, state_at)
         # An instance stands for the flops under it (#329).

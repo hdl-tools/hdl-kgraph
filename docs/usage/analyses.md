@@ -50,12 +50,12 @@ constraint has one of four effects on a crossing:
 | `create_generated_clock`, any other ratio | Its own domain; a master for `get_clocks -include_generated_clocks` (`-master_clock`, else `-source`, chained across SDC files) | [generated clocks](#sdc-generated-clocks) |
 | `set_clock_groups -asynchronous` / `-logically_exclusive` / `-physically_exclusive` (also the bare form: every clock) | declared_async; `[cdc] async_groups = "all"` makes it suppress | [clock groups](#sdc-async-groups) |
 | `set_false_path` naming only clocks: `-from` and `-to`, or one side only (the other side is every SDC clock) | declared_async, as clock groups | [clock groups](#sdc-async-groups) |
-| `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `a_q_reg_3_`, `a_*_reg`; `get_pins a_q_reg/D`, `/CE`, `/CLR`, `-through a_q_reg/Q`, the pin in any case, #437) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
+| `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `a_q_reg_3_`, `a_*_reg`, `a_q_reg*`; `get_pins a_q_reg/D`, `/CE`, `/CLR`, `-through a_q_reg/Q`, the pin in any case, #437) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` on a hierarchical instance (`get_cells u_sync`, a path `u_top/u_sync`, `gen_blk[0].u_sync`, or a flattened netlist name `gen_blk_0__u_sync`, #343, #351), alone or with other options | suppress the crossings whose capturing (`-to`) or launching (`-from`) flop is under the instance, in CDC and RDC alike (one element of an array or loop: that element's copy, #349); `-through` an instance suppresses the crossings whose paths pass through its pins (one end under it, or every combinational path through a process under it), and is a `sdc_undecided_false_path` entry when only some paths do; an instance with no flop under it (`-from` / `-to`), or no crossing passes through (`-through`), is a `set_false_path` entry | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
 | `set_false_path -through` a net on the combinational path (assigns, combinational `always`) from the launching flop to the crossing net, in one option or several | suppress when every path from the launching flop passes through the option's nets; when only some do, or the path cannot be followed, the crossing stays listed and the command is a `sdc_undecided_false_path` entry | [false paths](#sdc-async-groups) |
 | `set_false_path` on a pin of a hierarchical instance (`get_pins u/d`, a module port), alone or with other options | suppress only the crossings whose paths pass that pin, not every one on its net: those that go on into `u` (an input pin) or come out of it (an output pin) (#515); a `get_nets` object (`get_nets u/d`) names the whole net | [false paths](#sdc-async-groups) |
-| `set_false_path` on some bits of a vector (`get_nets {w[3:0]}`, `get_cells {w_reg[0]}`, `get_cells w_reg_0_`) | suppress only the crossings whose bits are all named, by one command or by several; one that also takes another bit, or whose bits are not known, stays listed, and the command is a `sdc_partial_false_path` or `sdc_undecided_false_path` entry (#692) | [bits](#false-path-bits) |
+| `set_false_path` on some bits of a vector (`get_nets {w[3:0]}`, `get_cells {w_reg[0]}`, `get_cells w_reg_0_`), with a glob too (`{w_reg[1?]}`, #705) | suppress only the crossings whose bits are all named, by one command or by several; one that also takes another bit, or whose bits are not known, stays listed, and the command is a `sdc_partial_false_path` or `sdc_undecided_false_path` entry (#692) | [bits](#false-path-bits) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
 | `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`) on a net, port, pin or a register's output pin (`get_pins sel_reg/Q`, `/q`, #403, #437); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
 | `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
@@ -527,6 +527,25 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `get_pins q*_reg/D`): every flop whose signal matches the stem. A
     cell glob also matches the instances it names, as before; one that
     matches no flop and no instance is said;
+  - <a id="sdc-register-globs"></a>a glob anywhere else in the cell's name (#705:
+    `ab_reg*`, `u/a*`, `{v_reg[?]}`, `v_reg_*_`, `get_pins {v_r*/Q}`). **It counts as the list
+    of the names that it fits.** A register `v` has the name `v_reg`, which is all of it, and as
+    a vector `v_reg[3]` and `v_reg_3_` for each bit; an array of vectors has an index for each
+    dimension.
+    - `{w_reg[1?]}` of `logic [15:0] w` names the bits 10 to 15, and a crossing of another bit
+      stays listed ([bits](#false-path-bits)). `{k_reg[?]}` with fewer indexes than `k` has
+      dimensions names whole words, as `{k_reg[1]}` does. Which bits a glob fits is not known if
+      the width is not; one that fits `v_reg` itself (`v_reg*`, `v*`) always names all of it.
+    - `ab_reg*` names a register `ab_reg2` too, `a*` every one that starts with an `a`, and both
+      name the instances that they fit, too. A `*` does not cross a `/`.
+    - Brackets with digits, `?` and `*` behind the `_reg` or at the end are an index, not a
+      class of characters. `v_reg_[12]_` is a class: the bits 1 and 2. An index behind a glob
+      (`*_reg[0]`, `*_reg[*]`) names no register of one bit, as its flop has none.
+    - In the flattened name of an instance only a glob for the bits is looked for (`u_v_reg*`,
+      `{u_v_reg[1?]}`), not `u_v*`.
+    - A `set_case_analysis` on `get_pins {s_reg*/Q}` reads it so, too. `get_nets {v[?]}` and
+      `get_ports {v[?]}` name bits of a net in both commands, `get_nets v_?_` in a false path.
+      A clock is on the whole register, so its object takes only a glob that fits all of it;
   - an enable or reset pin in `-to`: `CE` (`E`, `EN`) covers what `D`
     does (in RTL the enable is part of the logic into `D`), and a set,
     reset, clear or preset pin (`R`, `RN`, `RST`, `RSTN`, `CLR`, `CLRN`,
@@ -2317,6 +2336,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   the unit or of `$unit`, and lead into a VHDL entity. Each instance has a net of its own, and an upward
   name means the net of the parent that the instance has. The indices of a path are not told
   apart: `g[1].q` is `q` of every `g`.
+  - If something else has the first name, too, the innermost declaration that the reference sees
+    decides: `p.q` is a member of a struct `p` of its own block, before it is a net of the instance
+    `p` of the module. A `p` in another block, function or struct says nothing. `top.p.q` in `top` skips
+    what the blocks around it declare.
   - **A testbench leaves the rows of the design alone.** What only looks is no part of the
     design: an `always`, an `assign` or a monitor on `u_dut.u_sync.m`, in a unit that nothing
     instantiates and that is not in `[build] top`, does not break the synchronizer. The row
