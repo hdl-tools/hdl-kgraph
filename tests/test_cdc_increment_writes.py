@@ -2,7 +2,8 @@
 
 They were not read as assignments, so a register written in no other way had
 no driver and the crossing it launches was not listed, without a word. The
-variable of a loop (`i++` in a `for`) is no such register.
+variable of a loop (`i++` in a `for`) is no such register: its process sets it
+before it reads it (#750).
 """
 
 from __future__ import annotations
@@ -111,7 +112,7 @@ def test_a_loop_variable_is_no_register(tmp_path: Path, fixtures_dir: Path) -> N
         for _src, dst, data in graph.edges(data=True)
         if data["kind"] is EdgeKind.DRIVES
     }
-    assert driven == {"s", "y"}
+    assert driven == {"s", "y", "i", "j"}  # those of the module are written (#750)
 
 
 @pytest.mark.parametrize(
