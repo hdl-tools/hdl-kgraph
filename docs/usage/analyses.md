@@ -2163,9 +2163,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     selects in all instances of its module (#753).** `rx #(.K(2)) u0` and `rx #(.K(3)) u1` read
     `w[2]` and `w[3]` through `w[K]`: no crossing if both are written on the clock of the reader.
     One instance with `K = 1` keeps the row, which stands for all instances. The values must
-    all be known: an override by a genvar (`#(.K(g))`), by `defparam`, or one that differs
-    between `` `ifdef `` branches makes the select read the whole net, as do more than 64
-    combinations of values and a sum with a sized value (`w[K + 1]` with `K = 2'd3`).
+    all be known: an override by a genvar (`#(.K(g))`) or by `defparam` makes the select read the
+    whole net, as do more than 64 combinations of values and a sum with a sized value (`w[K + 1]`
+    with `K = 2'd3`). Named overrides in `` `ifdef `` branches count with [the values of all
+    branches](build-inputs.md#ifdef-parameters) (#760), those by position as not known.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
     that the graph does not record: a black box. A constant
     (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
