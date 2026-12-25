@@ -1908,13 +1908,14 @@ class _Walker(_WalkerBase[_Scope]):
             return
         data_type = self._child(node, "data_type")
         kind = NodeKind.TYPEDEF
-        fields = None
+        fields = members = None
         if data_type is not None:
             if self._child(data_type, "enum") is not None:
                 kind = NodeKind.ENUM
             elif (keyword := self._child(data_type, "struct_union")) is not None:
                 kind = NodeKind.STRUCT
-                fields = "struct" if self._text(keyword).strip() == "struct" else None
+                if self._text(keyword).strip() == "struct":
+                    fields, members = "struct", self._members_of(data_type)
         # What it names, for the width of one element of a variable (#548).
         typed = data_type if kind is NodeKind.TYPEDEF else None
         dims = "".join(self._text(d) for d in self._children(node, *_UNPACKED_DIMS))
@@ -1926,6 +1927,7 @@ class _Walker(_WalkerBase[_Scope]):
             unpacked_dims=(dims or None) if typed is not None else None,
             # Its members are apart, unlike those of a union (#632).
             fields=fields,
+            members=members,
         )
         if kind is NodeKind.ENUM and data_type is not None:
             self.scopes.append(_Scope(node_id=type_node.id, path=type_node.qualified_name))
@@ -1950,6 +1952,18 @@ class _Walker(_WalkerBase[_Scope]):
                     step += 1
             finally:
                 self.scopes.pop()
+
+    def _members_of(self, data_type: TSNode) -> list[list[str]]:
+        """``[name, type, unpacked dimensions]`` of each member of a ``struct``, in the order
+        of the text: the last one has the lowest bits (#765)."""
+        out: list[list[str]] = []
+        for member in self._children(data_type, "struct_union_member"):
+            held = self._child(member, "data_type_or_void")
+            names = self._child(member, "list_of_variable_decl_assignments")
+            for one in self._children(names, "variable_decl_assignment") if names else ():
+                dims = "".join(self._text(d) for d in self._children(one, *_UNPACKED_DIMS))
+                out.append([self._identifier(one) or "", self._text(held) if held else "", dims])
+        return out
 
     def _on_type_parameters(self, node: TSNode, is_localparam: bool = False) -> None:
         """``parameter type b_t = logic``: parameters like others, at a place among

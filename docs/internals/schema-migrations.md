@@ -1995,6 +1995,14 @@ that have several texts, and uses. No table, column, metadata key, payload key o
 changes. The first `update` since the tool changed parses the files again
 ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
 
+### The bits of a struct need no bump (#765)
+
+The STRUCT node of a `typedef struct` has the new attr `members`, `[[name, type, unpacked
+dimensions], ...]` in the order of the text. The verdicts of some rows of the `clock_domains`
+payload change, and there are fewer rows. No table, column, metadata key, payload key or IR
+encoding changes. The first `update` since the tool changed parses the files again
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+
 ### A false path on some bits of a vector needs no bump (#692)
 
 #692 reads which bits a `set_false_path` names from the pattern on its CONSTRAINS edge, and

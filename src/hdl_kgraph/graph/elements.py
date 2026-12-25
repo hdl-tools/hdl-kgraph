@@ -50,6 +50,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from hdl_kgraph.graph.const_expr import eval_const_int, may_wrap, split_array_dims
+from hdl_kgraph.graph.layout import Layout
 from hdl_kgraph.graph.selects import range_bounds
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.positional import covers_every_compile, is_skipped, read_branches
@@ -460,6 +461,61 @@ class Declarations:
         if found is None or is_cut(found.attrs) or found.attrs.get("fields") != "struct":
             return None
         return found.id
+
+    def layout(self, net: str) -> Layout | None:
+        """How the bits of the net *net* lie, of a ``typedef struct`` (:meth:`struct`)."""
+        if self.struct(net) is None:
+            return None
+        decl = next(d for d in self.lookup(self._name_of(net)) if d.id == net)
+        return self._layout_of(str(decl.attrs.get("type_text") or ""), "", decl, 0)
+
+    def _fields(self, struct: Decl, depth: int) -> tuple[tuple[str, Layout], ...] | None:
+        """The members of *struct*, those with the lowest bits first; ``None`` when the
+        width of one is not known, or not the same in every compile (#765)."""
+        members = struct.attrs.get("members")
+        if not members or struct.attrs.get("cut") or struct.attrs.get("fields") != "struct":
+            return None
+        out: list[tuple[str, Layout]] = []
+        for name, type_text, dims in reversed(members):
+            held = self._layout_of(type_text, dims, struct, depth)
+            if held is None or not name:
+                return None
+            out.append((name, held))
+        return tuple(out)
+
+    def _layout_of(self, type_text: str, unpacked: str, user: Decl, depth: int) -> Layout | None:
+        """The layout of what *user* declares with this type."""
+        found = bit_dimensions(type_text, unpacked)
+        if found is None or depth >= _MAX_DEPTH:
+            return None
+        ranges = [self._bounds(user.scope, text) for text in found[0]]
+        dims = tuple(held for held in ranges if held is not None)
+        if len(dims) != len(ranges):
+            return None
+        if not found[1]:
+            return Layout(dims)
+        if inner := self._typedef(found[1], user):
+            if inner.attrs.get("cut"):
+                return None
+            below = self._layout_of(
+                str(inner.attrs.get("type_text") or ""),
+                str(inner.attrs.get("unpacked_dims") or ""),
+                inner,
+                depth + 1,
+            )
+            return None if below is None else Layout(dims + below.dims, below.fields)
+        struct = self._typedef(found[1], user, NodeKind.STRUCT)
+        fields = self._fields(struct, depth + 1) if struct is not None else None
+        return None if fields is None else Layout(dims, fields)
+
+    def _bounds(self, scope: str, text: str) -> tuple[int, int] | None:
+        """``(left, right)`` of a dimension of *scope*: ``[4]`` is ``[0:3]``."""
+        left, _op, right = range_bounds(f"[{text}]")
+        ends = [self.values(scope, end) for end in ((left, right) if right else (left,))]
+        if any(end is None or len(end) != 1 for end in ends):
+            return None
+        found = [next(iter(end)) for end in ends if end]
+        return (found[0], found[1]) if right else (0, found[0] - 1)
 
     def is_package(self, scope: str) -> bool:
         """Whether a package of the design has the name *scope*."""

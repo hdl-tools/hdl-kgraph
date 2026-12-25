@@ -1135,13 +1135,20 @@ class _Classifier:
         parts: list[dict[str, float]] = []
         for drv in drivers:
             part: dict[str, float] = {}
+            # The enable is one of the parts, not a function of all: each has to be one (#765).
+            each = self._bits is not None and self._bits.is_unplaced_copy(drv, net, reader)
             for src, comb_left, regs_left in self._before_enable(
                 net, reader, drv, domain, comb, regs
             ):
                 late = behind or regs_left < regs
+                one: dict[str, float] = {}
                 self._enable_sources(
-                    src, drv, domain, qualifiers, bits, by, late, part, comb_left, regs_left, seen
+                    src, drv, domain, qualifiers, bits, by, late, one, comb_left, regs_left, seen
                 )
+                if each and not one:
+                    part.clear()
+                    break
+                part.update({held: max(conf, part.get(held, 0.0)) for held, conf in one.items()})
             parts.append(part)
         if self._bits is not None and not all(parts):
             return  # *reader* may read the bit of a driver without a request (#685)

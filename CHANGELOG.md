@@ -24,6 +24,14 @@ the major version, and schema changes ship with a migration.
   of `K`, so a bit of another clock that no instance reads was a crossing. The select now stands for
   the bits of all known values. The rows of a module still stand for all its instances. No schema or
   IR version change.
+- **An enable that is one part of a concatenation is judged by that part, also beside a `struct`
+  (#765).** With `assign w = {s, y.a, y.b};`, a synchronized request `s` and an enable `w[1]`, the
+  crossing that `w[1]` guards was a `handshake`, although `w[1]` is `y.a`. It is
+  `UNSYNCHRONIZED(no_synchronizer)` now, as with one `assign` per bit. The members of a `typedef
+  struct` are followed through copies and concatenations for that, which also removes the false
+  crossings of these forms. Behind a copy whose bits are not known (a `union`, a `struct` without a
+  `typedef`), every net in it has to be a synchronized request; that can be a false alarm. No schema
+  or IR version change.
 - **An unsafe crossing behind a copied vector no longer passes as synchronized (#664).** With
   `assign w = v;` (or `~v`, `{v[1], v[0]}`, a module between them), all bits of `w` counted as
   one. New rows appear, as `UNSYNCHRONIZED(no_synchronizer)`:
@@ -32,8 +40,8 @@ the major version, and schema changes ship with a migration.
   - `if (w[1]) q <= data;` with the synchronizer on `v[0]`: the enable was a `handshake`,
     although `w[1]` has nothing to do with the request.
 
-  Behind an assignment that is not followed bit by bit (a whole
-  `struct`, a cast), the enable is a `handshake` only if every bit of the
+  Behind an assignment that is not followed bit by bit (a `union`,
+  a cast), the enable is a `handshake` only if every bit of the
   synchronized net that the assignment reads has a synchronizer. That can be a false alarm.
 - **A crossing follows a copied vector bit by bit (#664). Fewer false alarms.** Behind `assign
   v = {b, a};`, `assign w = v;`, `assign {y, x} = v;`, `assign v[1:0] = ~x[1:0];`, or the same in a

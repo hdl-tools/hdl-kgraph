@@ -2202,17 +2202,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `no_synchronizer`, not `n_flop`. An enable `w[1]` is no `handshake` through that
     synchronizer either. Behind an assignment that is not followed bit by bit, the enable counts
     as a `handshake` only if every bit that the assignment reads of the synchronized net has a
-    synchronizer; the other nets it reads are not looked at, as with `en = ack & valid;`.
+    synchronizer. If it is a copy or a concatenation all the same (`{ack, u.v}` with a union
+    `u`), every net in it has to be such a request (#765), as the enable may be any of them;
+    with an operator (`en = ack & valid;`) one of them is enough.
     What stands in front of a synchronizer is judged for the bits it takes, too (#751): with
     `sy u (cb, w[0], q);`, a flop on another clock or logic that makes `w[1]` is no
     `logic_before_sync`. One process that makes several bits of a net is judged as a whole.
   - The members of a `typedef struct` are told apart behind a port, too, when both sides have
-    this one type. Those of a `union` are not.
+    this one type, and in a copy or a concatenation (#765): behind `assign w = {s, y};` or
+    `assign w = {s, y.a, y.b};`, `w[1]` is the member `a`. It needs a known width of every member
+    of the type. A `union` and a `struct` without a `typedef` are not followed.
   - A process in a generate loop reads and writes the bits of each of its iterations (#664):
     `for (genvar g = 0; g < 2; g++) always_ff @(posedge ca) v[g] <= d[g];` writes `v[0]` and
     `v[1]`, no other bit. A bound may be a parameter, an `if (g > 1)` around the process counts.
     A net declared in the loop is one net for all iterations.
-  - Not told apart yet (#664): VHDL, a copy of a `struct` as a whole (`assign t = s;`), a
+  - Not told apart yet (#664): VHDL, a `union` or a `struct` without a `typedef` in a copy, a
     port range with a parameter on its right side (`[W:1]`), and two `` `ifdef `` branches that
     connect two bits of one net to a port. Their false rows stay.
 - <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the
