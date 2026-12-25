@@ -4161,9 +4161,9 @@ Per task, median of 4 repetitions:
   **Macros whose text a branch overrides (#771).** Base b05c432 (#755), on the whole repository of the design:
   every summary, node and edge is the same with and without `SYNTHESIS`, as the design has no such macro. A
   build takes 60.6 to 62.1 and 52.3 to 54.2 s of CPU time (59.3 to 61.9 and 52.4 to 53.7 s before; 2 runs side by
-  side on a busy machine). Of the 983 crossings that the real compiles of 520 random designs have, with macros
-  of several texts in indexes, ranges, widths and overrides, all are listed; before, 26 were not. 57 rows stand
-  for no compile (127 before).
+  side on a busy machine). Of the 1,202 crossings that the real compiles of 650 random designs have, with macros
+  of several texts in indexes, ranges, widths and overrides, all are listed; before, 31 were not. 72 rows stand
+  for no compile (157 before).
 
   **Macros that not every compile has (#755).** Base 7f3b2ec (#737, #664 and the changes joined with them), on
   the whole repository of the design: every summary, node and edge is the same with and without `SYNTHESIS`,
