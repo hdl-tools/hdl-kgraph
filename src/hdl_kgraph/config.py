@@ -103,6 +103,7 @@ class LintWaiver:
     ``check`` is an exact check name; ``name``/``module``/``file`` are glob
     patterns (at least one is required — disabling a whole check is what
     ``lint --check`` is for). ``reason`` is the reviewable justification.
+    An index in ``name`` or ``module`` (``u1[0]``) is no character class (#527).
     """
 
     check: str

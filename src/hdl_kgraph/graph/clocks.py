@@ -4053,7 +4053,7 @@ def without_indexes(name: str) -> str:
 
 
 @functools.lru_cache(maxsize=4096)
-def _literal_indexes(pattern: str) -> str:
+def literal_indexes(pattern: str) -> str:
     """The glob *pattern* with the brackets of its indexes as plain text, so
     ``u1[0]`` matches the name ``u1[0]`` and not ``u10`` (#474)."""
     return _INDEX_RE.sub(lambda m: m["keep"] or m[0].replace("[", "[[]", 1), pattern)
@@ -4794,7 +4794,7 @@ def sdc_step_matches(name: str, pattern: str, vhdl: bool) -> bool:
     it, such as the SV escaped name ``\\u1[0]``, whose backslash is no part
     of the name (IEEE 1800 §5.6.1). Shared by pass 2 and the analyses of both
     builders."""
-    if "[" in pattern and (literal := _literal_indexes(pattern)) != pattern:
+    if "[" in pattern and (literal := literal_indexes(pattern)) != pattern:
         pattern = literal
         if not vhdl and name[:1] == "\\" and fnmatch.fnmatchcase(name[1:], pattern):
             return True
@@ -4810,7 +4810,7 @@ def sdc_flat_name_matches(names: Sequence[str], vhdl: Sequence[bool], pattern: s
     *vhdl* saying which are declared in VHDL."""
     if len(set(vhdl)) == 1:
         return sdc_step_matches("_".join(names), pattern, vhdl[0])
-    return mixed_name_matches(zip(names, vhdl, strict=True), _literal_indexes(pattern))
+    return mixed_name_matches(zip(names, vhdl, strict=True), literal_indexes(pattern))
 
 
 class _SdcChains:

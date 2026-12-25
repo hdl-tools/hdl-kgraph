@@ -3533,9 +3533,18 @@ reason = "status outputs unused" # covers every instantiation
 - `check` plus at least one of `name`/`module`/`file` is required; all
   given criteria must match. `reason` is mandatory — a waiver is a
   reviewed decision, not a mute button.
-- `name` and `module` are case-sensitive globs (like `query search`); a
+- `name` and `module` are case-sensitive globs (like `tools search-nodes`); a
   dotted `name` pattern matches the qualified name, a plain one the last
   segment. `file` globs the root-relative path, like `[build].exclude`.
+- An index in a `name` or `module` pattern is no character class (#527), as
+  in an SDC name: `u1[0]`, `u1[*]` and `u1[3:0]` do not match `u10`. A finding
+  carries no index (`top.u2` stands for every element of `leaf u2 [1:0]`), so
+  such a waiver matches nothing and is reported stale; write `top.u2`. Only an
+  escaped name that holds the brackets (`\u1[0]`) matches. `[0-9]`, `[!9]` and
+  `[ab]` stay classes, and so do two or more digits with more of the same step
+  behind them (`u[12]_rx`) and one digit between two `_` (`u_[1]_rx`). At the
+  end of a step write `u[1-2]`, as `u[12]` is element 12.
+  In a `file` pattern each bracket is a class.
 - Waived findings are dropped from the report; the footer counts them
   (`3 finding(s), 2 waived`) and `--show-waived` lists them with reasons.
   `--json` returns `{"findings", "waived", "unused_waivers", "counts"}`.
