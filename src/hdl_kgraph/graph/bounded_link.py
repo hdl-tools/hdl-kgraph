@@ -50,6 +50,7 @@ from hdl_kgraph.graph.provenance import (
     node_unit,
     plan_provenance,
 )
+from hdl_kgraph.ids import is_named, is_placeholder
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
@@ -185,6 +186,7 @@ def link_incremental_bounded(
         for ir in file_irs:
             for node in ir.nodes:
                 linker.node_file.setdefault(node.id, ir.path)
+        linker.note_packages(file_irs)
 
         _splice_plan(linker, plan, file_irs, dirty_files)
 
@@ -216,6 +218,7 @@ def link_incremental_bounded(
             | _contested_edge_srcs(conn, dirty_files)
         )
         _hydrate_groups(conn, linker.graph, group_srcs, removed, dirty_files, affected_srcs)
+        linker.warn_missing_packages()
         _merge_stub_neighbourhood(conn, linker.graph, removed, dirty_files, affected_srcs)
         _settle_implicit_nets(linker)
         # Resolution emits edges to clean targets without materialising them
@@ -299,7 +302,7 @@ def _splice_plan(
         known = node_id in linker.node_obj  # a clean unit's stored copy
         builder._add_node(linker.graph, node, unit)
         linker.node_obj[node_id] = node
-        if not known:
+        if not known and is_named(node.attrs):
             linker.definitions[(node.kind, node.name)].append(node_id)
             linker.definitions_ci[(node.kind, vhdl_name(node.name))].append(node_id)
     for ir in file_irs:
@@ -388,7 +391,7 @@ def _hydrate_groups(
 
 
 def _is_stub(graph: nx.MultiDiGraph, node_id: str) -> bool:
-    return bool(graph.nodes[node_id].get("attrs", {}).get("unresolved"))
+    return is_placeholder(graph.nodes[node_id].get("attrs", {}))
 
 
 def _has_unit_edge(graph: nx.MultiDiGraph, s: str, d: str, kind: EdgeKind) -> bool:
@@ -425,7 +428,8 @@ def _merge_stub_neighbourhood(
     dirty_files: set[str],
     affected_srcs: set[str],
 ) -> None:
-    """Add every prior unresolved stub and its **surviving** incident edges.
+    """Add every prior unresolved stub, and net that stands for ``pk::v`` in a unit
+    (#573), and their **surviving** incident edges.
 
     Surviving = not a TEST_COVERS edge, not an affected src's pass-2 edge, and not
     incident to a dirty/removed node. TEST_COVERS is dropped here and re-derived
@@ -439,7 +443,8 @@ def _merge_stub_neighbourhood(
     still is)."""
     stub_ids: list[str] = []
     for row in conn.execute(
-        f"SELECT {_NODE_UNIT_COLUMNS} FROM nodes WHERE json_extract(attrs, '$.unresolved') = 1"
+        f"SELECT {_NODE_UNIT_COLUMNS} FROM nodes WHERE json_extract(attrs, '$.unresolved') = 1 "
+        "OR json_extract(attrs, '$.refers_to') IS NOT NULL"
     ):
         if row[0] in removed:
             continue  # a dirty-file stub was removed with its file
@@ -664,7 +669,7 @@ class _LazyDefs:
                 continue  # a VHDL extended name in another case (#436)
             if _owned(unit, file, self._dirty):
                 continue
-            if json.loads(attrs).get("unresolved"):
+            if not is_named(json.loads(attrs)):
                 continue  # definitions are parsed nodes only, never stubs
             ids.append(nid)
         self._cache[key] = ids
@@ -689,7 +694,7 @@ class _LazyDefs:
                 f"WHERE kind IN ({placeholders})",
                 tuple(k.value for k in kinds),
             ):
-                if _owned(unit, file, self._dirty) or json.loads(attrs).get("unresolved"):
+                if _owned(unit, file, self._dirty) or not is_named(json.loads(attrs)):
                     continue
                 base[(NodeKind(kind), vhdl_name(name) if self._ci else name)].append(nid)
             self._kind_cache[cache_key] = base

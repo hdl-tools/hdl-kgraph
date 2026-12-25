@@ -40,7 +40,8 @@ rebuild. Paths are POSIX-style and relative to the build root.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from hdl_kgraph.schema import NodeKind
 
@@ -114,6 +115,28 @@ def stub_node_id(kind: NodeKind, name: str) -> str:
 def elab_node_id(kind: NodeKind, hier_path: str) -> str:
     """Id of an elaboration-derived node (M7), keyed by hierarchical path."""
     return f"elab:{kind.value}:{hier_path}"
+
+
+#: Starts the id of a :func:`package_net_id`.
+PACKAGE_NET = "~net:"
+
+
+def package_net_id(unit_id: str, name: str) -> str:
+    """Id of the net that stands for ``pk::v`` (*name*) in the unit *unit_id* (#573)."""
+    return f"{PACKAGE_NET}{unit_id}.{name}"
+
+
+def is_placeholder(attrs: Mapping[str, Any]) -> bool:
+    """Whether the node with *attrs* is one that the link made for a reference and no
+    declaration: the stub of an unresolved name, or a :func:`package_net_id`."""
+    return bool(attrs.get("unresolved") or attrs.get("refers_to"))
+
+
+def is_named(attrs: Mapping[str, Any]) -> bool:
+    """Whether the node with *attrs* can be found by its name alone: no
+    :func:`is_placeholder`, no net of a package or of ``$unit`` (#573), which has no
+    place in the hierarchy."""
+    return not is_placeholder(attrs) and not attrs.get("shared")
 
 
 def parse_node_id(node_id: str) -> tuple[NodeKind, str] | None:

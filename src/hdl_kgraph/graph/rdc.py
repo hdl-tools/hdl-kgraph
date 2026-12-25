@@ -87,6 +87,7 @@ Not modelled: the `` `ifdef`` alternative marking of #193.
 
 from __future__ import annotations
 
+import functools
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -98,6 +99,8 @@ from hdl_kgraph.graph.bit_reach import BitReach
 from hdl_kgraph.graph.bits import BitFacts, ClockBits
 from hdl_kgraph.graph.branch_compiles import Compile, NetFlow, covers, same_sources
 from hdl_kgraph.graph.port_expressions import PortExpression
+from hdl_kgraph.graph.shapes import Shapes
+from hdl_kgraph.graph.tie_bits import constant_reads
 from hdl_kgraph.graph.tie_copies import carry_ties
 
 #: The reasons a reset-domain crossing is reported, in precedence order.
@@ -398,6 +401,7 @@ def rdc_crossings(
     values, reads, _nets = carry_ties(
         view, held, static_nets, index.reads, index.drives, index.readers, index.drivers, facts
     )
+    constant, true = constant_reads(held, bits, index.readers, index.drivers)
     drops = clocks.tied_drops(
         index.reads,
         index.readers,
@@ -406,15 +410,17 @@ def rdc_crossings(
         index.expressions,
         reads,
         index.proc_domain.keys() | index.ambiguous,
+        constant,
+        true,
     )
-    # The flops on a tied pin (#657), which the reset does not reach.
+    # The flops on a tied pin (#657) or bit (#693), which the reset does not reach.
     behind = {
         (view.find(net), proc)
         for proc, net, _conf in (
             view.expand_edges([*async_resets, *sync_resets]) if held.reads else ()
         )
         if net in held.reads
-    }
+    } | {(root, proc) for proc, roots in constant.items() for root in roots}
     # A flop reading a synchronous reset only where a tied select does not
     # pick it (#236) is not reset by it: like the CDC bridge's reader.
     by_sync = per_reset(
@@ -937,8 +943,14 @@ def graph_rdc_keys(
         if g.nodes[u]["kind"] is NodeKind.PROCESS
     ]
     tops_of = clocks.elaboration_tops(clocks.GraphHierarchy(g))
+    design = clocks.GraphBitFacts(g)
     safe = clocks._declared_safe_crossings(
-        g, view, sdc_inactive, sources=generated_sources or {}, top=top_ports
+        g,
+        view,
+        sdc_inactive,
+        sources=generated_sources or {},
+        top=top_ports,
+        shapes=functools.cache(lambda: Shapes(design.design, design.names)),
     )
     keys = finish_rdc(
         index,
@@ -960,7 +972,7 @@ def graph_rdc_keys(
         found_in=found,
         others=others,
         flow=flow,
-        design=clocks.GraphBitFacts(g),
+        design=design,
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -1006,7 +1018,7 @@ def finish_rdc(
     :func:`static_hidden`), present only when non-zero; the caller moves
     that key among the other ``same_clock`` keys. *design* tells the bits of a reset
     vector apart (:class:`~hdl_kgraph.graph.bit_reach.BitReach`, #632)."""
-    bits = None if design is None else BitReach(design, index, view, facts)
+    bits = safe.paths.reach = None if design is None else BitReach(design, index, view, facts)
     async_resets = [(p, n, c) for p, n, c, flag in resets if flag]
     sync_resets = [(p, n, c) for p, n, c, flag in resets if not flag]
     if not isinstance(static_nets, Mapping):

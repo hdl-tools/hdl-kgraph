@@ -527,7 +527,9 @@ cap u_cap(
 A net that branches drive differently is such a choice, too, if a clock or a reset comes
 over it (#689): `assign k = ca;` in one branch and `assign k = cb;` in the other, also with
 clock gates, dividers, declarations (`wire k = ca;`), gate primitives and instances, on
-bits of a vector, and with copies, gates or buffers behind the net. Not seen are branches
+bits of a vector, and with copies, gates or buffers behind the net. Branches that all give
+it the same clock are none: a clock gate that is written once for each library, as an
+`assign` or as an instance, costs no further analysis. Not seen are branches
 inside one assignment, different declarations of one module, and a driver that is a
 black box, as nothing says what it drives: build with `-D` for these.
 

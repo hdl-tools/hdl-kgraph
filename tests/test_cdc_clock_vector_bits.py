@@ -96,7 +96,7 @@ _LISTED: dict[str, dict[str, set[tuple[str, ...]]]] = {
     },
     "unknown.sv": {},
     "branches.sv": {
-        "leaf": {("d", "ck[0]", "ck[1]", "MORE")},
+        "leaf": {("d", "c", "ck[1]", "MORE")},  # without MORE, ck[0] is c
         "other": {("d", "ck[0]", "c")},
         "pair": {("m", "ca", "cb", "MORE")},
     },

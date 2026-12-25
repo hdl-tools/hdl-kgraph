@@ -340,6 +340,7 @@ class ProcFacts:
     conditional: bool = False
     #: ``(select, value, names)``: the names the process no longer reads when
     #: the net *select* is tied to *value* (``attrs["select_drops"]``, #236).
+    #: The value may be :data:`~hdl_kgraph.graph.selects.SOME_BIT` (#693).
     select_drops: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
     #: The names an edge-sensitive process assigns with a blocking assignment
     #: (``attrs["blocking"]``, #261); ``assigns`` already resolves its reads.
@@ -376,14 +377,18 @@ class NetFacts:
     port: bool = False
     #: An output port: nothing outside its unit drives it.
     output: bool = False
+    #: An ``inout`` port: driven from both sides.
+    inout: bool = False
     unpacked_dims: str = ""
     #: The numbers of the generate blocks it is declared in (#476).
     blocks: tuple[int, ...] = ()
+    #: No declaration was found, and it is no implicit net, which has one bit (#573).
+    undeclared: bool = False
 
     @property
     def wide(self) -> bool:
         """Whether the net has more than one bit (unknown counts as wide)."""
-        return multi_bit(self.type_text) or many_elements(self.unpacked_dims)
+        return self.undeclared or multi_bit(self.type_text) or many_elements(self.unpacked_dims)
 
 
 def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
@@ -438,7 +443,9 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
         conditional=bool(attrs.get("conditional")),
         port=attrs.get("direction") is not None,
         output=str(attrs.get("direction")).lower() in ("output", "out", "buffer"),
+        inout=str(attrs.get("direction")).lower() == "inout",
         unpacked_dims=str(attrs.get("unpacked_dims") or ""),
+        undeclared=bool(attrs.get("undeclared")),
         blocks=tuple(attrs.get("blocks") or ()),
     )
 
@@ -1852,12 +1859,15 @@ def refine_crossings(
 
     *bits* does the same for the bits of the net that the reader names (#632),
     first: no register of the launch domain writes one of them, or another one does.
+    A reader that takes only bits of the net that are clocks reads no data (#688).
     """
     classifier = _Classifier(index, facts, base_id)
     cones: dict[str, dict[str, dict[str, int]] | None] = {}
     out: list[tuple[str, str, str, str, str, float]] = []
     for sig, driver, root, proc, reader_root, conf in crossings:
-        held = None if bits is None else bits.reached(proc, sig)
+        if sig in index.clock_parts and (bits is None or not bits.reads_data(proc, sig)):
+            continue
+        held = None if bits is None else bits.reached(proc, sig, data=True)
         if held is not None:
             if root not in held:
                 continue

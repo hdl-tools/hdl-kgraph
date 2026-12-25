@@ -19,6 +19,8 @@ full rebuild upstream.
 
 from __future__ import annotations
 
+import json
+import sqlite3
 import subprocess
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
@@ -122,6 +124,46 @@ def shared_ref_srcs(
         if ir.path in dirty_files:
             dirty.update(ref.src_id for ref in ir.unresolved_refs)
     return clean & dirty
+
+
+def _shares_nets(kind: str, attrs: Mapping[str, Any]) -> bool:
+    """Whether a node is a variable of a package, or a package that exports what it
+    imports: what a unit of any file can mean by a name (#573)."""
+    if kind == NodeKind.SIGNAL.value:
+        return attrs.get("shared") == "package"
+    return kind == NodeKind.PACKAGE.value and bool(attrs.get("exports"))
+
+
+def package_nets_edited(
+    conn: sqlite3.Connection, file_irs: Iterable[FileIR], dirty_files: set[str]
+) -> bool:
+    """Whether a file in *dirty_files* declares variables of a package, or did when
+    the database behind *conn* was written (#573).
+
+    Every unit that uses the package may then mean another net by the same name, or
+    one of another width. The ref index does not tell which units those are, so the
+    design is linked as a whole."""
+    if any(
+        _shares_nets(node.kind.value, node.attrs)
+        for ir in file_irs
+        if ir.path in dirty_files
+        for node in ir.nodes
+    ):
+        return True
+    ordered = sorted(dirty_files)
+    for at in range(0, len(ordered), 400):
+        some = ordered[at : at + 400]
+        marks = ", ".join("?" for _ in some)
+        for kind, attrs in conn.execute(
+            f"SELECT kind, attrs FROM nodes WHERE (unit IN ({marks}) OR file IN ({marks})) "
+            "AND kind IN (?, ?)",
+            (*some, *some, NodeKind.SIGNAL.value, NodeKind.PACKAGE.value),
+        ):
+            if ('"shared"' in attrs or '"exports"' in attrs) and _shares_nets(
+                kind, json.loads(attrs)
+            ):
+                return True
+    return False
 
 
 def incremental_link_safe(enrich: bool, has_vhdl: bool, has_binds: bool) -> str | None:

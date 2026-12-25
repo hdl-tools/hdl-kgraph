@@ -65,9 +65,11 @@ def test_a_bit_names_what_the_bracket_form_does(
 ) -> None:
     bits, warned = _built(tmp_path / "bits", fixtures_dir, f"set_false_path {form % net}")
     same, _w = _built(tmp_path / "same", fixtures_dir, f"set_false_path {bracket % net}")
-    assert _waived(bits) == _waived(same) == [(net, ["btop.u0"])]
+    # Only `mem_q` has two dimensions, and it has no element 3 (#692).
+    there = (net == "mem_q") == ("_1__2_" in form)
+    assert _waived(bits) == _waived(same) == ([(net, ["btop.u0"])] if there else [])
     assert _waived(bits, "cdc_suspects") == _waived(same, "cdc_suspects")
-    assert warned == []
+    assert (warned == []) == there
 
 
 @pytest.mark.parametrize(

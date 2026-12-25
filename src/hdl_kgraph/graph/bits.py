@@ -160,6 +160,12 @@ class ClockBits:
     )
     #: A net with bits that are clocks -> the select text of each -> its id.
     nets: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: A net of which only bits are clocks, all known -> the select text of each
+    #: (#688). The other bits of it are data.
+    parts: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: The replaced connections of such nets, ``(instance, formal, actual, confidence,
+    #: whether the port drives the net)``: their other bits are still connected (#688).
+    data: list[tuple[str, str, str, float, bool]] = field(default_factory=list)
     #: ``(node, net name, select)`` of each clock pin on a bit that is not known:
     #: all of the net is one clock there. And ``(instance, "", expression)`` of
     #: each clock port whose elements are not known: they are one. And ``(net, "",
@@ -1011,8 +1017,7 @@ class _Walk(Shapes):
                     wanted.append((net, key))
         self._want(wanted)
         self._merge(merged)
-        # As a net that data is read from, these are clocks (``AliasView.bit_nets``).
-        direct = {net for _node, net in self._clocked}
+        parts = self._clock_parts()
         ids: dict[Bit, str] = {}
         for net in sorted(self._wanted):
             if not self._wanted[net]:
@@ -1021,7 +1026,7 @@ class _Walk(Shapes):
                 ids.update({(net, key): net for key in self._wanted[net]})
                 continue
             first = self._classes(net)
-            if len(set(first.values())) == 1 and (net in direct or self._is_whole(net, first)):
+            if len(set(first.values())) == 1 and (net not in parts or self._is_whole(net, first)):
                 ids.update({(net, key): net for key in first})
             else:
                 named = {key: bit_id(net, key_label(k)) for key, k in first.items()}
@@ -1030,6 +1035,7 @@ class _Walk(Shapes):
             # A bit that is no clock pin's must not name the clock of another.
             if net not in out.nets and any(key[1] for key in first):
                 out.nets[net] = {key[1]: net for key in first if not key[0]}
+        out.parts = parts
         self._emit_clocked(out, pins, ids)
         for bit in sorted(ids):
             if bit[0] not in self._merged:
@@ -1038,8 +1044,21 @@ class _Walk(Shapes):
         out.assigns = sorted(set(out.assigns))
         out.gates = sorted(set(out.gates))
         out.net_gates = sorted(set(out.net_gates))
+        out.data = sorted(set(out.data))
         self._join_elements(out)
         out.undecided = sorted(self._undecided)
+        return out
+
+    def _clock_parts(self) -> dict[str, tuple[str, ...]]:
+        """:attr:`ClockBits.parts`. In a net that a generate loop declares, a bit is
+        a clock when it is one in each of its blocks."""
+        found: dict[str, dict[tuple[str, ...], set[str]]] = defaultdict(lambda: defaultdict(set))
+        for net, (loops, select) in self._clocks:
+            found[net][loops].add(select)
+        out = {}
+        for net, blocks in sorted(found.items()):
+            if net not in self._merged and all("" not in held for held in blocks.values()):
+                out[net] = tuple(sorted(set.intersection(*blocks.values())))
         return out
 
     def _emit_clocked(self, out: ClockBits, pins: Any, ids: dict[Bit, str]) -> None:
@@ -1136,6 +1155,8 @@ class _Walk(Shapes):
         """The binding of *formal* to *actual* in one iteration of the instance."""
         if (formal, actual) != nets:
             out.replaced.add((use.inst, *nets))
+            if self._bare(use) and nets[0] in out.parts and nets[1] in out.parts:
+                out.data.append((use.inst, *nets, source.conf, use.outward))
         if source.env:
             valid = tuple(tuple(env.values()) for env in self._use_envs(use) or ())
             ranges = tuple((min(v), max(v)) for v in zip(*valid, strict=True))
