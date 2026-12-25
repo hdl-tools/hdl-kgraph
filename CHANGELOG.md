@@ -11,6 +11,19 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A crossing that only the compile of a skipped `` `ifdef `` branch has is listed again where the
+  branches override a parameter with different values (#760, since #539).** With `` `ifdef X .I(0) `else
+  .I(1) `endif `` and `q <= d[I]`, only `d[1]` counted as read, so a crossing on `d[0]` was missing
+  without a warning. The bits that a unit reads or writes are now those of the values of all branches,
+  and of the default if a compile may give no override. An instance that a hierarchical name or an
+  SDC object picks by such a value (`u[K].r`, `u[0]` of `u[K:0]`) no longer hides a row, either.
+  Whether a synchronizer takes one bit is still judged by the compile without defines. No schema or
+  IR version change.
+- **Instances that select different bits by a parameter read only these bits (#753). Fewer false
+  alarms.** `s <= w[K]` counted as a read of all of `w` as soon as two instances had different values
+  of `K`, so a bit of another clock that no instance reads was a crossing. The select now stands for
+  the bits of all known values. The rows of a module still stand for all its instances. No schema or
+  IR version change.
 - **An unsafe crossing behind a copied vector no longer passes as synchronized (#664).** With
   `assign w = v;` (or `~v`, `{v[1], v[0]}`, a module between them), all bits of `w` counted as
   one. New rows appear, as `UNSYNCHRONIZED(no_synchronizer)`:
@@ -30,7 +43,12 @@ the major version, and schema changes ship with a migration.
   every source. The members of a `typedef struct` behind a port are told apart as well.
   A process on one clock in a generate loop (`v[g] <= d[g];`) writes and reads the bits of its
   iterations only.
-  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not yet: VHDL.
+  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Where an
+  `` `ifdef `` changes a part of the expression, the range or the parameter that says which bits
+  (`` {a, `ifdef X b, `endif c} ``), every source stays, too. So it does for an instance whose unit
+  or parameters are in such a branch, and where a macro with another text per branch is in there
+  (`` x[`IDX] ``). Such a macro in an index or an override hid the crossing of the other branch
+  before, too; it is listed now. Not yet: VHDL.
   See [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
 
 - **A loop variable that several processes share is no crossing (#750). Fewer false alarms.** With
@@ -48,7 +66,24 @@ the major version, and schema changes ship with a migration.
 - **One bit that crosses through a part select is no bus (#752). Fewer false alarms.** `assign t =
   w[1:1];` in front of two flops, and `rx u (cb, w[2:1], r);` where `rx` synchronizes `v[0]` only,
   were `multi_bit_n_flop`, and so was another read of the same bit. Now they are `n_flop`. Two
-  bits that cross are still a bus. No schema or IR version change.
+  bits that cross are still a bus, and so is a net on the way that something not known may read:
+  a black box, a hierarchical name, an instance array, an expression on a port. No schema or IR version change.
+
+- **`` `ifdef `` branches inside a statement are followed (#737). Crossings that were hidden come
+  back.** The build without defines dropped a skipped branch that is only a part of an expression, a
+  condition, the event of a process, the inside of a port connection, or the only statement of a
+  process, and its crossings with it: `` always_ff @(posedge cb) q <= `ifdef X a `else d `endif ; ``.
+  Each statement is now read once per branch, with `` `ifndef ``, `` `elsif ``, nested and several
+  conditionals, also where a branch tests its own macro again (through a header). Such a crossing is
+  at 0.6, or has `only_with` if the branch is in an `assign` or a connection. What is still not
+  followed (an instance header split between branches, more than 8 choices) gives the warning that
+  both branches do not parse, which now names the signals and clocks that the branch reads. No schema version change; needs a rebuild, which `update` does.
+
+- **A crossing between two `` `ifdef `` branches that no compile has together is no longer listed
+  (#737).** With one flop in the `` `ifdef X `` branch and the other in the `` `else ``, each pair of
+  flops had false rows at 0.6, also where the branches hold whole processes. The same goes for reset
+  crossings (`query rdc`). The row stays if another register launches it, if a source defines or
+  undefines `X`, or if a header is not found.
 
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
   `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to
@@ -1385,7 +1420,6 @@ the major version, and schema changes ship with a migration.
   older database without such an edge parses the file again, once (`module of an
   undeclared net not recorded`). No schema or IR change; the SoC's graph is
   identical.
-
 
 
 - **An SDC path that fits instances of two different modules names nothing

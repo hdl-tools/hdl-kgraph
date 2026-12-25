@@ -981,6 +981,10 @@ _FIXTURE_SETS = [
     ["tie_bits/top.sv", "tie_bits/ties.sdc"],
     # #692: false paths on some bits of a vector.
     ["false_path_bits/top.sv", "false_path_bits/paths.sdc"],
+    # #760: a crossing of the compile of a skipped branch only, by an override.
+    ["cdc_override_branches/top.sv"],
+    # #753: instances that select different bits by a parameter.
+    ["cdc_parameter_values/top.sv"],
     # #705: globs in the bits, and in or behind the `_reg`, of register names.
     ["sdc_name_globs/top.sv", "sdc_name_globs/paths.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
@@ -1476,6 +1480,8 @@ _FIXTURE_SETS = [
     ["include_in_branch/x.svh", "include_in_branch/a.sv", "include_in_branch/b.sv"],
     # #539: a named parameter override per branch decides what an array element reads.
     ["override_branches/top.sv"],
+    # #737: `ifdef branches inside a statement, and processes that no compile has together.
+    ["branch_in_statement/top.sv"],
     # #661: clock pins on bits of vectors, through ports, loops, gates and branches.
     ["clock_vector_bits/bits.sv"],
     ["clock_vector_bits/gated.sv", "clock_vector_bits/unknown.sv"],

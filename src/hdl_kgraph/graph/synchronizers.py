@@ -127,7 +127,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hdl_kgraph.graph.bus_bits import BusBits
-from hdl_kgraph.graph.elements import ElementReads
+from hdl_kgraph.graph.elements import ElementReads, is_cut
 
 if TYPE_CHECKING:
     from hdl_kgraph.graph.bit_reach import BitReach
@@ -402,7 +402,14 @@ class NetFacts:
         return self.undeclared or multi_bit(self.type_text) or many_elements(self.unpacked_dims)
 
 
+#: What a process with ``attrs["cut"]`` (#664) says of one compile only.
+_OF_ONE_COMPILE = ("parts", "net_aliases", "moves", "part_copies", "copies", "index_loops")
+
+
 def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
+    if attrs.get("cut"):
+        gone = (*_OF_ONE_COMPILE, *(("elements",) if is_cut(attrs) else ()))
+        attrs = {key: value for key, value in attrs.items() if key not in gone}
     raw = attrs.get("assigns")
     assigns = (
         None
@@ -463,7 +470,7 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
         output=str(attrs.get("direction")).lower() in ("output", "out", "buffer"),
         inout=str(attrs.get("direction")).lower() == "inout",
         unpacked_dims=str(attrs.get("unpacked_dims") or ""),
-        undeclared=bool(attrs.get("undeclared")),
+        undeclared=bool(attrs.get("undeclared")) or is_cut(attrs),
         blocks=tuple(attrs.get("blocks") or ()),
     )
 
@@ -1887,10 +1894,16 @@ class _Classifier:
         one constant element of one bit (#548), or one bit through copies, part
         selects and ports with known bounds (#752)."""
         self._readers(register)
-        if self._buses is not None and self._buses.one_bit(register, launch, capture):
+        if self._elements is None:
+            return False
+        if (
+            self._buses is not None
+            and self._buses.one_bit(register, launch, capture)
+            and self._elements.sees_all(register, capture)
+        ):
             return True
         # Not through a select link: a port's own bits may be any of the bus's.
-        if self._elements is None or self._linked:
+        if self._linked:
             return False
         return self._elements.one_bit(register, capture, self._element)
 

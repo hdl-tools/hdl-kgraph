@@ -1980,14 +1980,20 @@ again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VER
 
 ### The bits of a copied vector need no bump (#664)
 
-#664 reads the attrs `net_aliases`, `part_copies`, `moves` and `assigns` that a PROCESS node
-has already, and the `typedef struct` of a port. The PROCESS of an `always_comb` or `always @*`
-that copies parts of nets has the new attr `copies`, `[[lhs, rhs], ...]`: `always_comb v = {b,
-a};`. A process in a generate loop whose clock does not name the variable of the loop has
-the new attr `index_loops`, with the keys of `loops` (#661), when its body does. The `expr_text`
-of a connection says what a concatenation on a port copies. Fewer rows in the `clock_domains` payload, and other `waived_launchers`; no table, column,
-metadata key, payload key or IR encoding changes. The first `update` since the tool changed
-parses the files again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
+#664 reads the attrs `net_aliases`, `part_copies`, `moves` and `assigns` that a PROCESS node has
+already, and the `typedef struct` of a port. The PROCESS of an `always_comb` or `always @*` that
+copies parts of nets has the new attr `copies`, `[[lhs, rhs], ...]`: `always_comb v = {b, a};`.
+A process in a generate loop whose clock does not name the variable of the loop has the new attr
+`index_loops`, with the keys of `loops` (#661), when its body does. The `expr_text` of a
+connection says what a concatenation on a port copies. Fewer rows in the `clock_domains`
+payload, and other `waived_launchers`. A PROCESS, INSTANCE, PORT, SIGNAL, PARAMETER, TYPEDEF,
+STRUCT, ENUM or ENUM_MEMBER node has the new attr `cut: true` when a compile may read another
+part of its statement than the graph holds (an `` `ifdef `` in it that is not read once per
+branch), or `cut: "macro"` when a macro in it has another text in some compile. The `macro_deps`
+of a unit have the new key `varied` for that: what the unit found of the macros that it sets or
+that have several texts, and uses. No table, column, metadata key, payload key or IR encoding
+changes. The first `update` since the tool changed parses the files again
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
 
 ### A false path on some bits of a vector needs no bump (#692)
 
@@ -2043,6 +2049,15 @@ keeps its keys; rows may split into one per instance. No attr, table, column,
 metadata key or IR encoding changes. `update` rebuilds a database another version
 of the tool wrote (#526); until then its summary may waive too much.
 
+### Branches inside a statement need no bump (#737)
+
+#737 stores the processes, statements and connections of a skipped branch that were left out
+before, with the attrs that a branch around them gives. A FILE node gains the attr `undefines`:
+the macros that the unit undefines, sorted, `"*"` for an `` `undefineall ``; it is there only if the
+unit has one. The `clock_domains` payload loses the crossings between two processes that no compile
+has together. No table, column, metadata key or IR encoding changes. `update` rebuilds a database
+another version of the tool wrote (#526).
+
 ### Named overrides in branches need no bump (#539)
 
 #539 gives a named parameter override in an `` `ifdef `` branch the third element that
@@ -2050,6 +2065,19 @@ one by position has in the INSTANCE attr `param_overrides`: its branches
 (`[["W", "4", [...]], ["V", "2"]]`). Its ref in a skipped branch has the confidence 0.6. No
 table, column, metadata key or IR encoding changes. `update` rebuilds a database another
 version of the tool wrote (#526); until then both overrides stay at 1.0.
+
+### Overrides that differ per branch need no bump (#760)
+
+#760 lists crossings again that #539 dropped, so the stored `clock_domains` payload may have more
+rows, and a hierarchical name with an index that differs per branch may have more READS edges. No
+attr, table, column, metadata key or IR encoding changes. `update` rebuilds a database another version
+of the tool wrote (#526); until then these rows are missing.
+
+### Bits that a parameter selects need no bump (#753)
+
+#753 reads `w[K]` as the bits that the instances of the module select, so the stored
+`clock_domains` payload has fewer rows. No attr, table, column, metadata key or IR encoding changes.
+`update` rebuilds a database another version of the tool wrote (#526).
 
 ### Shared loop variables need no bump (#750)
 

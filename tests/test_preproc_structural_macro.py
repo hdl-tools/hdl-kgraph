@@ -11,6 +11,7 @@ it reads the expanded text, where the parser finds the keywords.
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 
@@ -30,6 +31,12 @@ from hdl_kgraph.storage.sqlite_store import SqliteStore
 
 _DIR = "preproc_structural_macro"
 _DEFINES = "pass the compile's defines (-D NAME or +define+NAME)"
+
+
+def _but_signals(warning: str) -> str:
+    """*warning* without the signals of the dropped branches (#737), which
+    test_branch_in_statement.py covers."""
+    return re.sub(r"crossings over signals of the skipped .*?; (?=pass the)", "", warning)
 
 
 def _warning(file: str, line: int, directive: str, what: str) -> str:
@@ -122,7 +129,7 @@ def test_a_branch_that_closes_its_module_through_a_macro_warns(
     _copy(fixtures_dir, tmp_path, design)
     report = run_build(tmp_path)
     instances, warnings, errors = _CASES[design]
-    assert report.preproc_warnings == warnings
+    assert [_but_signals(w) for w in report.preproc_warnings] == warnings
     assert report.parse_error_count == errors
     graph, _f, _m = SqliteStore(default_db_path(tmp_path)).load()
     assert instances == sorted(
@@ -150,7 +157,9 @@ def test_the_search_starts_from_that_branch(
     text = text.replace(stub, "  assign q = d;\n`END_STUB\n")
     (tmp_path / "top.sv").write_text("`define END_STUB endmodule\n" + text)
     report = run_build(tmp_path, options=BuildOptions(jobs=1))
-    assert "selects instead (`ifdef TB_STUB at top.sv:14); pass" in report.preproc_warnings[-1]
+    assert "selects instead (`ifdef TB_STUB at top.sv:14); pass" in _but_signals(
+        report.preproc_warnings[-1]
+    )
     assert parsed.count("top.sv") == 3
 
 
