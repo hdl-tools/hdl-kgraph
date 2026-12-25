@@ -309,7 +309,10 @@ _LATCH = "logic held; always_latch if (!{c}) held = e;\nassign k = {c} & held;"
         ("assign k = ck[0] & e;", "assign k = ck[1] & e;", True),
         ("bufm u(.i(ca), .o(k));", "assign k = cb;", True),
         ("icg u(.c(ca), .en(e), .g(k));", "assign k = ca;", True),
-        ("stub u(.c(ca), .en(e), .g(k));", _LATCH.format(c="ca"), True),  # not known
+        ("stub u(.c(ca), .en(e), .g(k));", _LATCH.format(c="ca"), False),
+        ("stub u(.c(cb), .en(e), .g(k));", _LATCH.format(c="ca"), True),
+        ("stub u(.c(ca), .en(e), .g(k));", "stub u(.c(cb), .en(e), .g(k));", True),
+        ("stub u(.c(ca), .en(e), .g(k2)); bufm b(.i(k2), .o(k));", _LATCH.format(c="ca"), False),
     ],
     ids=[
         "gate",
@@ -323,6 +326,9 @@ _LATCH = "logic held; always_latch if (!{c}) held = e;\nassign k = {c} & held;"
         "buffer of another clock",
         "no gate",
         "black box",
+        "black box of another clock",
+        "two black boxes",
+        "black box and buffer",
     ],
 )
 def test_the_same_clock_from_each_branch_is_no_choice(
@@ -332,6 +338,103 @@ def test_the_same_clock_from_each_branch_is_no_choice(
     body = _either(one, other) + "always_ff @(posedge ca) p <= d;\n" + _READ.format(k="k")
     payload = _payload(tmp_path, _GATES + _CELLS + _TOP.format(body=body))
     assert ("ifdef_compiles" in payload) is choice
+
+
+_PORTS = "(input wire c, input wire en, output wire g);"
+_STUBS = {
+    "ports": f"module lib_icg {_PORTS} endmodule\n",
+    "attribute": f"(* blackbox *)\nmodule lib_icg {_PORTS} endmodule\n",
+    "parameters": f"module lib_icg {_PORTS} parameter W = 2; localparam V = W; endmodule\n",
+    "specify": f"module lib_icg {_PORTS} specify (c => g) = 1; endspecify endmodule\n",
+    "old ports": "module lib_icg (c, en, g); input c; input en; output g; endmodule\n",
+    "tied": f"module lib_icg {_PORTS} assign g = 1'b0; endmodule\n",
+    "enable": f"module lib_icg {_PORTS} wire n; assign n = ~en; assign g = n; endmodule\n",
+}
+_MODEL = f"module lib_icg {_PORTS}\nreg h; always @* if (!c) h = en; assign g = c & h;\nendmodule\n"
+_USE = "lib_icg u(.c({c}), .en(e), .g(k));"
+
+
+def _files(root: Path, files: dict[str, str], c: str) -> dict[str, Any]:
+    root.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (root / name).write_text(text)
+    body = _either(_USE.format(c=c), _LATCH.format(c="ca"))
+    body += "always_ff @(posedge ca) p <= d;\n" + _READ.format(k="k")
+    return _payload(root, _TOP.format(body=body))
+
+
+@pytest.mark.parametrize("form", sorted(_STUBS))
+def test_a_cell_without_contents_is_no_choice(tmp_path: Path, form: str) -> None:
+    """Whatever stands for the gate, in either order of the files, the rows are those of
+    the compile that has its own gate."""
+    stub = _STUBS[form]
+    keys = ("signal_name", "driver_id", "reader_id", "synchronizer")
+    alone = _files(tmp_path / "none", {}, "ca")["cdc_suspects"]
+    assert [s["signal_name"] for s in alone] == ["a"]
+    for name, files in {
+        "stub": {"a.v": stub},
+        "model": {"a.v": _MODEL},
+        "stub first": {"a.v": stub, "z.v": _MODEL},
+        "model first": {"a.v": _MODEL, "z.v": stub},
+        "two stubs": {"a.v": stub, "b.v": _STUBS["ports"], "z.v": _MODEL},
+    }.items():
+        payload = _files(tmp_path / name, files, "ca")
+        assert "ifdef_compiles" not in payload, name
+        rows = [[s[key] for key in keys] for s in payload["cdc_suspects"]]
+        assert rows == [[s[key] for key in keys] for s in alone], name
+
+
+@pytest.mark.parametrize("order", ["ports", "stub first", "model first", "model"])
+def test_a_cell_without_contents_on_another_clock(tmp_path: Path, order: str) -> None:
+    stub = _STUBS["ports"]
+    files = {
+        "ports": {"a.v": stub},
+        "stub first": {"a.v": stub, "z.v": _MODEL},
+        "model first": {"a.v": _MODEL, "z.v": stub},
+        "model": {"a.v": _MODEL},
+    }[order]
+    assert _files(tmp_path, files, "cb")["ifdef_compiles"] == ["X"]
+
+
+@pytest.mark.parametrize("first", ["stub", "model"])
+def test_a_clock_through_a_cell_of_two_declarations(tmp_path: Path, first: str) -> None:
+    """A gate and a buffer behind it, each a stub in one file and a model in another: the
+    two declarations of one instance are no two drivers of the net between them."""
+    ports = "module lib_buf (input wire i, output wire o);"
+    texts = {
+        "stub": f"{_STUBS['ports']}{ports} endmodule\n",
+        "model": f"{_MODEL}{ports} assign o = i; endmodule\n",
+    }
+    (tmp_path / "a.v").write_text(texts.pop(first))
+    (tmp_path / "z.v").write_text(*texts.values())
+    cell = "logic n; lib_icg u(.c(ca), .en(e), .g(n)); lib_buf b(.i(n), .o(k));"
+    body = _either(cell, _LATCH.format(c="ca"))
+    body += "always_ff @(posedge ca) p <= d;\n" + _READ.format(k="k")
+    payload = _payload(tmp_path, _TOP.format(body=body))
+    assert "ifdef_compiles" not in payload
+    assert [s["signal_name"] for s in payload["cdc_suspects"]] == ["a"]
+
+
+def test_a_mux_without_contents(tmp_path: Path) -> None:
+    """Its model tells which clocks come through; without one, any that goes in may."""
+    ports = "module lib_mux (input wire x, input wire y, output wire o);"
+    body = _either("lib_mux u(.x(ca), .y(cb), .o(k));", "assign k = ca;")
+    body += "always_ff @(posedge ca) p <= d;\n" + _READ.format(k="k")
+    (tmp_path / "a.v").write_text(f"{ports} endmodule\n")
+    text = _TOP.format(body=body)
+    assert "ifdef_compiles" not in _payload(tmp_path, text)
+    (tmp_path / "z.v").write_text(f"{ports} assign o = y; endmodule\n")
+    assert _payload(tmp_path, text)["ifdef_compiles"] == ["X"]
+
+
+def test_logic_in_a_loop_ahead_of_a_clock(tmp_path: Path) -> None:
+    """What is not followed in a loop, or along many ways at once, costs no time."""
+    chain = "".join(
+        f"logic n{i}; assign n{i} = (n{i - 1} & d) | (n{i - 1} & e);\n" for i in range(1, 40)
+    )
+    body = f"logic v, w, n0; assign v = w & ca; assign w = v | e; assign n0 = v;\n{chain}"
+    body += _either("assign k = n39;", "assign k = cb & e;") + _READ.format(k="k")
+    assert _payload(tmp_path, _TOP.format(body=body))["ifdef_compiles"] == ["X"]
 
 
 _DIVIDERS = """always_ff @(posedge ca) r1 <= ~r1;

@@ -19,7 +19,8 @@ the major version, and schema changes ship with a migration.
   two branches that put different clocks on one net made one clock of them, and hid every
   crossing between the two in the whole design, and so did a gate in one branch and an
   assign in the other. Branches that give the net the same clock, such as a clock gate per
-  library, cost no second analysis. No schema version change; needs a rebuild, which
+  library, cost no second analysis; nor does a cell without contents (a stub with ports
+  only) that gets the clock of the other branch. No schema version change; needs a rebuild, which
   `update` does.
 
 - **A crossing that an instance has only with a define is listed beside the one that

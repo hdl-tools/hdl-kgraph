@@ -25,6 +25,7 @@ from functools import cache, cached_property, partial
 from itertools import product
 from typing import TYPE_CHECKING, Any
 
+from hdl_kgraph.graph.branch_drivers import port_name
 from hdl_kgraph.parser.positional import Branches, read_branches
 from hdl_kgraph.schema import CONFIDENCE_AMBIGUOUS
 
@@ -192,7 +193,12 @@ def branch_compiles(
     driven: dict[str, dict[Connection, set[Branches]]] = defaultdict(lambda: defaultdict(set))
     for connection, held_in in drivers:
         driven[connection[2]][connection] |= set(held_in)
-    contested = {net for net, held in driven.items() if len(held) > 1}
+    # Two declarations of the cell of one instance are one driver.
+    contested = {
+        net
+        for net, held in driven.items()
+        if len({(src, port_name(port)) for src, port, _net in held}) > 1
+    }
     if not several and not contested:
         return NO_COMPILES
     clocked = on_clock({formal for _inst, formal in several} | contested)

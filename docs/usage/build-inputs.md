@@ -581,8 +581,11 @@ the compile without defines has is read, for clocks as for data:
   `` `ifdef X b = a; `else b = d; `endif ``.
 
 Nor does the analysis follow a clock that branches change through the `` `define `` of its
-name or through two declarations of one module, or a driver that is a black box, as nothing
-says what it drives. Pass the define (`-D`) for the crossings of all these.
+name or through two declarations of one module. Nothing says what a cell without contents
+does with its clocks (a stub with ports only, or a cell that is not declared). Between it and
+the other branches there is a choice only if none of their clocks goes into it. If another
+file declares the cell with contents, these tell which clocks come through. Pass the define
+(`-D`) for the crossings of all these.
 
 Four cases need more than that:
 

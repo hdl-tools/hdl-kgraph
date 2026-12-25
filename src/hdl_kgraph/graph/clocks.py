@@ -3427,6 +3427,7 @@ def net_drivers(
     """:class:`~hdl_kgraph.graph.branch_drivers.Drivers` of a design (#689): *clocked*
     are the CLOCKED_BY edges of its processes, *pins* all such edges and the RESETS
     edges. Shared by both builders."""
+    clocked = list(clocked)
     links = [(f, a, outward) for _i, f, a, _c, outward in selects]
     links += [(e.formal, net, e.outward) for e in expressions for net, _c in (*e.nets, *e.index)]
     return Drivers(
@@ -3436,6 +3437,7 @@ def net_drivers(
         functools.cache(writers),
         {proc for proc, _net in clocked},
         {net for _src, net in pins},
+        {net for _proc, net in clocked},
         [(lhs, rhs) for _p, lhs, rhs, _c in copies],
     )
 
