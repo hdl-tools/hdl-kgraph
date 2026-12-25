@@ -108,6 +108,7 @@ class _Token(NamedTuple):
     column: int
     branches: tuple[BranchTest, ...]
     silent: bool  # an attribute, which is no part of the statement
+    dead: bool = False  # no compile reads it: in the `else of an `ifdef X inside of X
 
 
 class _Split(Exception):
@@ -168,7 +169,10 @@ class Split(NamedTuple):
 
 def split_statements(text: str, line_map: Sequence[LineOrigin], parses: Parses) -> Split | None:
     """*text* with each statement that has `` `ifdef `` branches in it, and does not parse
-    for that, written once per choice; None if there is none."""
+    for that, written once per choice; None if there is none.
+
+    Code that no compile reads, as its branch excludes one around it, is left out, but for
+    whole statements beside others, which stay like those of any branch."""
     lines = text.split("\n")
     tokens = list(_tokens(text, line_map))
     if not any(token.branches for token in tokens):
@@ -178,7 +182,11 @@ def split_statements(text: str, line_map: Sequence[LineOrigin], parses: Parses) 
         pieces = reader.whole()
     except (_Unreadable, _Split, RecursionError):
         return None
-    return _write(lines, line_map, tokens, pieces) if pieces else None
+    for at in reader.gone:
+        token = tokens[at]
+        line, end = lines[token.row], token.column + len(token.text)
+        lines[token.row] = line[: token.column] + " " * len(token.text) + line[end:]
+    return _write(lines, line_map, tokens, pieces) if pieces or reader.gone else None
 
 
 def _tokens(text: str, line_map: Sequence[LineOrigin]) -> Iterator[_Token]:
@@ -199,7 +207,24 @@ def _tokens(text: str, line_map: Sequence[LineOrigin]) -> Iterator[_Token]:
             if part.strip():
                 start = column if not offset else len(part) - len(part.lstrip())
                 branches = origin.branches_at(column)
-                yield _Token(part.strip(), here + offset, start, branches, bool(match["attribute"]))
+                yield _Token(
+                    part.strip(),
+                    here + offset,
+                    start,
+                    branches,
+                    bool(match["attribute"]),
+                    _contradict(branches),
+                )
+
+
+def _contradict(branches: Sequence[BranchTest]) -> bool:
+    """Whether no compile reads the code of *branches*."""
+    held: dict[str, bool] = {}
+    return any(
+        test.holds
+        != (held.setdefault(test.condition, test.holds) if test.condition else test.default)
+        for test in branches
+    )
 
 
 def _directive(text: str, at: int) -> str:
@@ -237,6 +262,7 @@ class _Reader:
         self.tokens = tokens
         self.parses = parses
         self.now = _Choice(())
+        self.gone: set[int] = set()  # dead tokens between statements to leave out
         self.steps = 100 * len(tokens) + 10_000  # nested choices take their product
 
     def whole(self) -> list[_Piece]:
@@ -252,7 +278,7 @@ class _Reader:
             self.steps -= 1
             if self.steps < 0:
                 raise _Unreadable
-            if not self.tokens[at].silent:
+            if not self.tokens[at].silent and not self.tokens[at].dead:
                 reads = _reads(self.now.known, self.tokens[at])
                 if reads is not False:
                     return at, reads
@@ -310,7 +336,9 @@ class _Reader:
         self.now.inner.append(inner)
         at = inner.start
         while True:
+            behind = at
             at, reads = self.ahead(at)
+            self.pass_dead(behind, at, inner.kind)
             if at == len(self.tokens):
                 if inner.ends or inner.kind == "only":
                     raise _Unreadable
@@ -327,6 +355,15 @@ class _Reader:
                 at += 1
                 continue
             at = self.element(at, reads, inner.kind)
+
+    def pass_dead(self, start: int, end: int, kind: Kind) -> None:
+        """Note the dead tokens in front of a statement if they are none themselves, or
+        connections."""
+        dead = {at for at in range(start, end) if self.tokens[at].dead}
+        if dead and (
+            kind in ("only", "connection") or not self.parses(self.outline(dead, ()), kind)
+        ):
+            self.gone |= dead
 
     def element(self, at: int, reads: bool | BranchTest, kind: Kind) -> int:
         """The place behind the statement at *at*. If branches are in it, it is noted
@@ -346,7 +383,7 @@ class _Reader:
             except _TooMany:
                 choices, whole = [self.selected(at, known, kind)], False
             end = max(choice.end for choice in choices)
-            within = self.tokens[at:end]
+            within = [token for token in self.tokens[at:end] if not token.dead]
             if all(token.branches[:depth] == first[:depth] for token in within):
                 break
         self.now = outer
@@ -607,7 +644,9 @@ class _Reader:
                 at = inner
                 continue
             token = self.tokens[at]
-            if not token.silent and all(_reads(c.known, token) is False for c in choices):
+            if token.dead or (
+                not token.silent and all(_reads(c.known, token) is False for c in choices)
+            ):
                 found.add(at)
             at += 1
         return found
@@ -723,7 +762,7 @@ def _chosen(
                 at = inner[at].end
                 continue
             token = tokens[at]
-            if _reads(choice.known, token) is not False:
+            if not token.dead and _reads(choice.known, token) is not False:
                 rest = (t for t in token.branches if t.condition and t.condition not in held)
                 yield token, (*choice.known, *rest)
             at += 1

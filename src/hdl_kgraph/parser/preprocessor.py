@@ -500,11 +500,6 @@ def macro_signature(macro: MacroDef) -> str:
     return hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:16]
 
 
-def _branch_test(directive: str, decided: bool, holds: bool, default: bool) -> BranchTest:
-    """The test of a *directive*, as warnings name it (`` `ifdef NAME``)."""
-    return BranchTest("" if decided else directive.partition(" ")[2], holds, default)
-
-
 def _names_directive(macro: MacroDef) -> bool:
     """True if the text of *macro* names a preprocessor directive, or takes
     the name behind a backtick from a parameter (#433)."""
@@ -1156,7 +1151,7 @@ class Preprocessor:
                     directive=directive,
                     branch_line=line,
                     row=len(self._out),
-                    tests=(_branch_test(directive, decided, name == "ifdef", true),),
+                    tests=(self._branch_test(directive, decided, name == "ifdef", true),),
                 )
             )
             return
@@ -1178,7 +1173,7 @@ class Preprocessor:
                 decided or frame.dead or frame.resolved
             )
             frame.never = decided and not true
-            frame.tests += (_branch_test(frame.branch, decided, True, true),)
+            frame.tests += (self._branch_test(frame.branch, decided, True, true),)
             frame.branch_line = line
         elif name == "else":
             frame.selected = not frame.ever_selected
@@ -1187,6 +1182,17 @@ class Preprocessor:
             frame.branch, frame.branch_line = "`else", line
         else:  # endif
             self._close(self._cond.pop())
+
+    def _branch_test(self, directive: str, decided: bool, holds: bool, default: bool) -> BranchTest:
+        """The test of a *directive*, as warnings name it (`` `ifdef NAME``). It is decided
+        also if the skipped branches open here set every macro in it (#737): behind an
+        `` `undef X`` in the branch of `` `ifdef X``, X is not what the branch tests."""
+        condition = directive.partition(" ")[2]
+        names = _NAME_RE.findall(condition)
+        decided = decided or (
+            bool(names) and all(any(name in f.macros for f in self._cond) for name in names)
+        )
+        return BranchTest("" if decided else condition, holds, default)
 
     def _test(
         self, name: str, arg: str, relpath: str, line: int, dead: bool

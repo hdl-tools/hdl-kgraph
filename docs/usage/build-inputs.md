@@ -621,6 +621,12 @@ to 8 choices of a statement whose text does not parse with all of them. A crossi
 `assign` or a connection has the mark (`only_with`); one over what only a skipped branch of a
 process reads, or over its clock, is listed at 0.6 without it, as between `begin` and `end`.
 
+A branch may test the macro of a branch around it again, for example through a header that is
+included there. The part that no compile reads (the inner `` `else `` of `` `ifdef X `ifdef X a
+`else b `endif `endif ``) is left out of a statement. Whole statements in it, beside others, are
+read like those of any branch. Behind an `` `undef X `` in the branch, the inner `` `else `` is the
+part that a compile reads.
+
 **A crossing that no compile has is not listed (#737).** If one flop is in the `` `ifdef X ``
 branch and the other in the `` `else ``, no compile has both, whether the branch holds the clock of
 the event or the whole process. The crossing is left out if that holds for every register that
