@@ -168,7 +168,7 @@ def test_the_parameters_of_a_module(tmp_path: Path, one: str, other: str, packag
     ("one", "other", "expected"),
     [
         ("16", ".W(32)", [(None, "16", 0.6), ("W", "32", 1.0)]),
-        (".W(16)", "32", [(None, "32", 1.0), ("W", "16", 1.0)]),
+        (".W(16)", "32", [(None, "32", 1.0), ("W", "16", 0.6)]),
         ("2 * 8", "32", [(None, "2 * 8", 0.6), (None, "32", 1.0)]),
     ],
 )
