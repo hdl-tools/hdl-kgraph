@@ -42,6 +42,10 @@
   whether it leads into it (`down`) or out of it. `b.q` of an interface port `b` is one, tied
   to `bus.q` for each instance with `.b(bus)` (#572). An external name of VHDL is one, too: before the
   file is parsed, `<<signal .tb.u.q : t>>` becomes the extended identifier `\<<.tb.u.q>>\`
+- **An index in a name (#727):** the edge for `g[1].u.q` has `elem: "[1]"` (`[1][*]` if an index
+  is not known), beside `inst`, and the net has `inst_elements`, the elements of `u`. Where the
+  elements cannot differ, neither is written. `g[1].r` of a net that the loop declares gets an edge with
+  `apart`: the analysis takes it for a net of its own
 - **Calls through a path (#721):** in `b.put(x)` and `u.f()` the caller gets edges to `b.d`, the net of the
   body behind the path, as if it had named it. What a `TASK` or `FUNCTION` of a module or an
   interface uses of its unit is on its node (`of_unit`, `shared_use`) for callers in other files. A
