@@ -27,6 +27,9 @@ hdl-kgraph build --exclude 'vendor/*' --max-file-size 2048
   directory (default library is `work`).
 - `--exclude GLOB` (repeatable) and `--max-file-size KB` keep generated
   netlists and vendored IP out of the graph.
+- A directory `.hdl-kgraph/`, `.git/`, `.hg/` or `.svn/` below the build root is never searched
+  for sources (#758). To read a file there, name it in a filelist or in a `sources` glob
+  (`".hdl-kgraph/keep/*.sv"`).
 
 ## Auto-discovered include directories
 
