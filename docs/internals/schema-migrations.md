@@ -1922,6 +1922,13 @@ unit depends on no earlier macro (`macro_deps`), except that a macro of the
 command line is recorded as tested. No table, column or metadata key changes;
 `update` rebuilds a database another version of the tool wrote (#526).
 
+### Genvars in the assignment facts need no bump (#749)
+
+#749 leaves the variable of a generate loop out of the index names in the `assigns`
+facts of a PROCESS where each iteration reads a part of its own. No table, column or
+metadata key changes; `update` rebuilds a database another version of the tool wrote
+(#526), and until then the old facts read as logic, the strict side.
+
 ### Inverters in the assignment facts need no bump (#606)
 
 #606 gives the `assigns` facts of a PROCESS and the `expr_facts` of a CONNECTS
@@ -2062,6 +2069,14 @@ one by position has in the INSTANCE attr `param_overrides`: its branches
 (`[["W", "4", [...]], ["V", "2"]]`). Its ref in a skipped branch has the confidence 0.6. No
 table, column, metadata key or IR encoding changes. `update` rebuilds a database another
 version of the tool wrote (#526); until then both overrides stay at 1.0.
+
+### Variables of a process need no bump (#767)
+
+#767 changes only the values of the pass-1 `assigns`, `cond_reads`, `moves` and `parts` attrs of a
+combinational process with variables of its own, and adds the READS and DRIVES edges of a net that
+one of them hides in another block. No attr, table, column, metadata key or IR encoding changes.
+`update` rebuilds a database another version of the tool wrote (#526); until then these crossings
+are missing.
 
 ### Overrides that differ per branch need no bump (#760)
 
