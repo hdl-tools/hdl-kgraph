@@ -510,7 +510,8 @@ cap u_cap(clk_b,
 **Parameter overrides (#539).** An override of a skipped branch is at 0.6, by name
 (`.W(4)`) as by position, and gives the parameter no value: that comes from the override
 that a compile without defines reads, or else from the default. Only a parameter that
-is itself declared in a skipped branch takes it.
+is itself declared in a skipped branch takes it. The bit that a synchronizer module picks
+by a parameter (`s <= d[K]`) is judged by that value, too.
 
 <a id="ifdef-clocks"></a>
 **Branches that connect another net (#639, #640).** Two clocks on one port must not

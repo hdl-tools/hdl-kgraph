@@ -146,6 +146,69 @@ def test_redundant_override_has_the_confidence_of_the_override(
     assert found("`ifdef WIDE\n    .W(1),\n`endif\n    .V(2)\n") == [0.6]
 
 
+_PICK = """\
+module pick #(parameter W = 1, K = 2, V = 3)(input logic c, input logic [7:0] d, output logic q);
+  logic s;
+  always_ff @(posedge c) begin s <= d[K]; q <= s; end
+endmodule
+module top(input logic ca, cb, input logic [7:0] d, output logic [1:0] q);
+  logic [7:0] a;
+  always_ff @(posedge ca) a <= d;
+%s
+endmodule
+"""
+
+
+def _kinds(root: Path, *overrides: str, define: str = "") -> set[str]:
+    """The synchronizer kinds of the crossings of ``a``, of which an instance per item of
+    *overrides* reads the bit ``K``."""
+    instances = (
+        f"  pick #(\n{text}\n  ) u{n} (.c(cb), .d(a), .q(q[{n}]));"
+        for n, text in enumerate(overrides)
+    )
+    graph = _build(root, _PICK % "\n".join(instances), *([define] if define else []))
+    suspects = summary.clock_summary(graph)["cdc_suspects"]
+    assert suspects
+    return {str((row["synchronizer"] or {}).get("kind")) for row in suspects}
+
+
+def _branches(selected: str, skipped: str = "") -> str:
+    return f"`ifndef X\n{selected}\n`else\n{skipped}\n`endif"
+
+
+_ONE_BIT = {
+    "no_branch": ".K(6), .V(4)",
+    "another_in_both": ".K(6),\n" + _branches(".V(4)", ".V(5)"),
+    "another_in_one": ".K(6),\n" + _branches("", ".V(5),") + "\n.W(1)",
+    "another_in_one_and_the_default": _branches("", ".V(5),") + "\n.W(1)",
+    "in_both": _branches(".K(6)", ".K(1)"),
+    "in_one": _branches("", ".K(1),") + "\n.V(4)",
+    "the_same_in_both": _branches(".K(6)", ".K(6)"),
+}
+
+
+@pytest.mark.parametrize("override", _ONE_BIT.values(), ids=_ONE_BIT)
+def test_one_bit_by_a_parameter_is_synchronized(tmp_path: Path, override: str) -> None:
+    """Each compile reads one bit of ``a``, by the value that it gives ``K``."""
+    assert _kinds(tmp_path, override) == {"n_flop"}
+    assert _kinds(tmp_path, override, define="X") == {"n_flop"}
+
+
+@pytest.mark.parametrize("override", _ONE_BIT.values(), ids=_ONE_BIT)
+def test_two_bits_by_a_parameter_stay_a_bus(tmp_path: Path, override: str) -> None:
+    """The other instance reads another bit in the compile without defines."""
+    assert _kinds(tmp_path, override, ".K(0)") == {"multi_bit_n_flop"}
+    assert _kinds(tmp_path, override, _branches(".K(0)", ".K(6)")) == {"multi_bit_n_flop"}
+
+
+def test_a_variable_override_of_the_selected_branch_is_not_known(tmp_path: Path) -> None:
+    text = _branches(".K(J)", ".K(6)")
+    source = _PICK.replace("module top(", "module top #(parameter J = 6)(")
+    graph = _build(tmp_path, source % f"  pick #(\n{text}\n) u (.c(cb), .d(a), .q(q[0]));")
+    (row,) = summary.clock_summary(graph)["cdc_suspects"]
+    assert row["synchronizer"]["kind"] == "multi_bit_n_flop"
+
+
 def _dump(root: Path) -> tuple[list[str], list[str]]:
     graph = _load(root)
     nodes = sorted(

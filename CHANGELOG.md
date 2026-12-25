@@ -16,7 +16,9 @@ the major version, and schema changes ship with a migration.
   design followed the last one, whichever branch it is in. The one of the selected code now has
   1.0 and gives the value, as an override by position and a port connection by name do. An
   override that only a skipped branch has, by name or by position, no longer gives a value: the
-  compile without defines has the default. A `redundant-override` finding has the confidence of
+  compile without defines has the default. The bit that a synchronizer module picks by a
+  parameter (`s <= d[K]`) is judged by that value: `n_flop` instead of `multi_bit_n_flop` where
+  the override of `K` is in both branches. A `redundant-override` finding has the confidence of
   its override. No schema version change; needs a rebuild, which `update` does.
 
 - **A bus through one synchronizer module per bit is no longer `n_flop` (#570). More crossings read
