@@ -29,6 +29,7 @@ from hdl_kgraph.parser.positional import Branches, read_branches
 from hdl_kgraph.schema import CONFIDENCE_AMBIGUOUS
 
 if TYPE_CHECKING:
+    from hdl_kgraph.graph.branch_drivers import Drivers
     from hdl_kgraph.graph.clocks import AliasView
     from hdl_kgraph.graph.port_expressions import PortExpression
 
@@ -155,6 +156,7 @@ def branch_compiles(
     on_clock: Callable[..., set[str]],
     flows: Callable[[], Flows] = lambda: Flows(),
     drivers: Iterable[tuple[Connection, Iterable[Branches]]] = (),
+    follow: Callable[[], Drivers] | None = None,
 ) -> Compiles:
     """The compiles of a design, from the connections *rows* ``(instance, formal,
     actual, branches, expression)`` (any of the *branches* makes it; none: always there) of the
@@ -163,7 +165,8 @@ def branch_compiles(
     which get their value from a clock, *flows* how the design is connected (only called
     past the limits). *drivers* is what drives the nets that something in a branch drives,
     each with the branches it is in: which of several drives a clock net is a choice, too
-    (#689)."""
+    (#689), unless they are all alike, as *follow* tells
+    (:class:`~hdl_kgraph.graph.branch_drivers.Drivers`)."""
     tests: dict[Connection, set[Branches]] = defaultdict(set)
     texts: dict[Connection, dict[str, set[Branches]]] = defaultdict(lambda: defaultdict(set))
     for inst, formal, actual, stored, *text in rows:
@@ -187,7 +190,16 @@ def branch_compiles(
     clocked = on_clock({formal for _inst, formal in several} | contested)
     # Clocks that two instances put on one net would be one clock, whoever reads the net.
     beside = {net for net in contested - clocked if any(port for _i, port, _n in driven[net])}
-    made = contested & clocked | (on_clock(beside, behind=True) if beside else set())
+    made: set[str] = set()
+    if follow is not None and (ours := contested & clocked | beside):
+        origins = follow()
+        # Not one that only enables a clock, whatever its branches say.
+        made = origins.on_pins(contested & clocked) | on_clock(ours, behind=True)
+        made = {
+            net
+            for net in made
+            if not (_always(driven[net].values()) and origins.alike(driven[net], contested))
+        }
     taken_ports = {port for port in several if port[1] in clocked}
     several -= of_parts - taken_ports
     parts = {c: held for c, held in parts.items() if (c[0], c[1]) in taken_ports}
@@ -305,6 +317,15 @@ def _holds(alternatives: Iterable[Branches], assumed: Mapping[str, bool]) -> boo
     return any(
         all(assumed.get(t.condition, t.default) == t.holds for t in branches)
         for branches in alternatives
+    )
+
+
+def _always(drivers: Iterable[set[Branches]]) -> bool:
+    """Whether a net has one of its *drivers* in every compile."""
+    held = list(drivers)
+    names = {t.condition for each in held for branches in each for t in branches if t.condition}
+    return len(names) <= MAX_CONDITIONS and all(
+        any(_holds(each, way) for each in held) for way in ({}, *_combinations(names))
     )
 
 
@@ -740,17 +761,32 @@ def moving_nets(
     are ``(connection, from, to)``, the connection None for an assign: what a choice
     drives moves, and what that drives; the nets it takes from do not."""
     onward: dict[str, set[str]] = defaultdict(set)
+    back: dict[str, set[str]] = defaultdict(set)
     seen: set[str] = set()
+    driven = {c for each in (compiles.default, *compiles.others) for c in each.drivers if c[1]}
+    insts = {inst for inst, _port, _net in driven}
+    pins: set[str] = set()
     for connection, src, dst in flows:
         if connection in compiles.choices or connection in compiles.loose:
             seen.add(dst)
+        elif connection is not None and connection[0] in insts:
+            pins.add(dst)  # an input of an instance that is not in every compile
         onward[src].add(dst)
+        back[dst].add(src)
     pending = list(seen)
     while pending:
         fresh = onward.get(pending.pop(), set()) - seen
         seen |= fresh
         pending.extend(fresh)
-    return seen
+    # Nor is a net inside of such an instance the same in each (#689).
+    inside: set[str] = set()
+    pending = [port for _inst, port, _net in driven]
+    while pending:
+        net = pending.pop()
+        if net not in inside and net not in pins:
+            inside.add(net)
+            pending.extend(back.get(net, ()))
+    return seen | inside
 
 
 def shape_compiles(compiles: Compiles, qual_of: Callable[[str], str]) -> dict[str, Any]:

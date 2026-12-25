@@ -177,6 +177,7 @@ from hdl_kgraph.graph.branch_compiles import (
     moving_nets,
     upstream,
 )
+from hdl_kgraph.graph.branch_drivers import Drivers, Writer, is_target
 from hdl_kgraph.graph.const_expr import split_array_dims
 from hdl_kgraph.graph.elements import (
     UNSEEN_ATTRS,
@@ -3013,7 +3014,41 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
             process_edges(EdgeKind.DRIVES),
         ),
         _branch_drivers(g),
+        lambda: net_drivers(
+            alias_bindings(g),
+            select_bindings(g),
+            expression_bindings(g),
+            graph_port_directions(g),
+            functools.partial(_net_writers, g),
+            process_edges(EdgeKind.CLOCKED_BY),
+            [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY, EdgeKind.RESETS)],
+            [*assign_copies(g), *assign_copies(g, skipped=True)],
+        ),
     )
+
+
+def _net_writers(g: nx.MultiDiGraph, net: str) -> list[Writer]:
+    """The processes that drive *net*, in the order of their ids (#689). SQL twin:
+    ``storage.summaries._net_writers``."""
+    procs = sorted(
+        {
+            u
+            for u, _v, d in g.in_edges(net, data=True)
+            if d["kind"] is EdgeKind.DRIVES and g.nodes[u]["kind"] is NodeKind.PROCESS
+        }
+    )
+    return [
+        (
+            proc,
+            g.nodes[proc]["attrs"],
+            [
+                (d["kind"], v, g.nodes[v]["name"], d["confidence"])
+                for _, v, d in g.out_edges(proc, data=True)
+                if d["kind"] in (EdgeKind.DRIVES, EdgeKind.READS)
+            ],
+        )
+        for proc in procs
+    ]
 
 
 def _branch_drivers(g: nx.MultiDiGraph) -> Iterator[tuple[Connection, list[Branches]]]:
@@ -3025,7 +3060,8 @@ def _branch_drivers(g: nx.MultiDiGraph) -> Iterator[tuple[Connection, list[Branc
     around = {u: g.nodes[u]["attrs"].get("in_branches") for u, _v, _d in drives}
     nets = {v for u, v, _d in drives if around[u]}
     for node, net, data in drives:
-        if net not in nets:
+        text = data["attrs"].get("expr_text")
+        if net not in nets or not is_target(str(g.nodes[net]["name"]), text):
             continue
         port, ways = str(data["attrs"].get("via_port", "")), data["attrs"].get("branches")
         is_inst = g.nodes[node]["kind"] is NodeKind.INSTANCE
@@ -3070,6 +3106,32 @@ def on_clock(
         reads, drives, targets = drives, reads, [net for _src, net in clocked]
     found = upstream(targets, uf.find, {src for src, _net in clocked}, reads, drives)
     return {formal for formal in formals if uf.find(formal) in found}
+
+
+def net_drivers(
+    bindings: Iterable[Binding],
+    selects: Iterable[SelectBinding],
+    expressions: Iterable[PortExpression],
+    directions: Mapping[str, str],
+    writers: Callable[[str], list[Writer]],
+    clocked: Iterable[tuple[str, str]],
+    pins: Iterable[tuple[str, str]],
+    copies: Iterable[Copy],
+) -> Drivers:
+    """:class:`~hdl_kgraph.graph.branch_drivers.Drivers` of a design (#689): *clocked*
+    are the CLOCKED_BY edges of its processes, *pins* all such edges and the RESETS
+    edges. Shared by both builders."""
+    links = [(f, a, outward) for _i, f, a, _c, outward in selects]
+    links += [(e.formal, net, e.outward) for e in expressions for net, _c in (*e.nets, *e.index)]
+    return Drivers(
+        bindings,
+        links,
+        directions,
+        functools.cache(writers),
+        {proc for proc, _net in clocked},
+        {net for _src, net in pins},
+        [(lhs, rhs) for _p, lhs, rhs, _c in copies],
+    )
 
 
 def _binding_flows(

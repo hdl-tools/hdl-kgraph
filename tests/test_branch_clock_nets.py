@@ -43,6 +43,15 @@ endmodule
 _READ = "always_ff @(posedge {k}) a <= d;\nalways_ff @(posedge cb) z <= a;"
 
 
+_GATES = """
+module icg(input logic c, en, output logic g);
+  logic held; always_latch if (!c) held = en; assign g = c & held;
+endmodule
+module mux(input logic x, y, s, output logic o); assign o = s ? y : x; endmodule
+module stub(input logic c, en, output logic g); endmodule
+"""
+
+
 def _either(one: str, other: str, macro: str = "X") -> str:
     return f"`ifdef {macro}\n{one}\n`else\n{other}\n`endif\n"
 
@@ -282,6 +291,68 @@ def test_past_the_limits_the_net_is_named(tmp_path: Path) -> None:
     )
     payload = _payload(tmp_path, _cells(body) + _TOP.format(body=body))
     assert payload["ifdef_compiles_left_out"]["instances"] == [f"top.k{m}" for m in sorted(macros)]
+
+
+_LATCH = "logic held; always_latch if (!{c}) held = e;\nassign k = {c} & held;"
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "choice"),
+    [
+        ("icg u(.c(ca), .en(e), .g(k));", _LATCH.format(c="ca"), False),
+        ("icg u(.c(ca), .en(e), .g(k2)); bufm b(.i(k2), .o(k));", _LATCH.format(c="ca"), False),
+        ("mux u(.x(ca), .y(cc), .s(e), .o(k));", "assign k = e ? cc : ca;", False),
+        ("bufm u(.i(ca), .o(k));", "assign k = ca;", False),
+        ("icg u(.c(ca), .en(e), .g(k));", _LATCH.format(c="cb"), True),
+        ("mux u(.x(ca), .y(cb), .s(e), .o(k));", "assign k = e ? ca : cb;", True),
+        ("assign k = ck[0];", "assign k = ck[1];", True),
+        ("assign k = ck[0] & e;", "assign k = ck[1] & e;", True),
+        ("bufm u(.i(ca), .o(k));", "assign k = cb;", True),
+        ("icg u(.c(ca), .en(e), .g(k));", "assign k = ca;", True),
+        ("stub u(.c(ca), .en(e), .g(k));", _LATCH.format(c="ca"), True),  # not known
+    ],
+    ids=[
+        "gate",
+        "gate and buffer",
+        "mux",
+        "buffer",
+        "gate of another clock",
+        "mux the other way round",
+        "bits",
+        "gates of bits",
+        "buffer of another clock",
+        "no gate",
+        "black box",
+    ],
+)
+def test_the_same_clock_from_each_branch_is_no_choice(
+    tmp_path: Path, one: str, other: str, choice: bool
+) -> None:
+    """A clock gate per library costs no second analysis."""
+    body = _either(one, other) + "always_ff @(posedge ca) p <= d;\n" + _READ.format(k="k")
+    payload = _payload(tmp_path, _GATES + _CELLS + _TOP.format(body=body))
+    assert ("ifdef_compiles" in payload) is choice
+
+
+def test_a_clock_that_some_compile_does_not_drive(tmp_path: Path) -> None:
+    body = "`ifdef X\nassign k = ca;\n`elsif Y\nassign k = ca;\n`endif\n" + _READ.format(k="k")
+    body += "\nalways_ff @(posedge ca) p <= a;"
+    payload = _payload(tmp_path, _TOP.format(body=body))
+    assert payload["ifdef_compiles"] == ["X", "Y"]
+
+
+def test_a_net_that_enables_a_clock_is_no_choice(tmp_path: Path) -> None:
+    body = _either("assign k2 = 1'b1;", "assign k2 = e;") + "icg u(.c(ca), .en(k2), .g(k));\n"
+    payload = _payload(tmp_path, _GATES + _TOP.format(body=body + _READ.format(k="k")))
+    assert "ifdef_compiles" not in payload
+
+
+def test_a_clock_made_inside_of_an_instance_is_one_clock(tmp_path: Path) -> None:
+    """``k`` is a clock of its own in both compiles, whatever makes it."""
+    body = _either("mux u(.x(ca), .y(cb), .s(e), .o(k));", "assign k = e ? ca : cb;")
+    payload = _payload(tmp_path, _GATES + _TOP.format(body=body + _READ.format(k="k")))
+    assert len(payload["cdc_suspects"]) == 1
+    assert payload["ifdef_compiles"] == ["X"]
 
 
 def test_the_fixture(tmp_path: Path) -> None:

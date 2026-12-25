@@ -60,6 +60,7 @@ from hdl_kgraph.graph.branch_compiles import (
     driver_branches,
     shape_compiles,
 )
+from hdl_kgraph.graph.branch_drivers import Writer, is_target
 from hdl_kgraph.graph.cell_paths import sql_cell_paths
 from hdl_kgraph.graph.elements import (
     UNSEEN_ATTRS,
@@ -750,13 +751,15 @@ def _branch_drivers(
         )
         SELECT n.id, n.kind, json_extract(n.attrs,'$.in_branches'), e.dst,
                COALESCE(json_extract(e.attrs,'$.via_port'), ''),
-               json_extract(e.attrs,'$.branches')
+               json_extract(e.attrs,'$.branches'), m.name, json_extract(e.attrs,'$.expr_text')
         FROM nets
+        JOIN nodes m ON m.id=nets.dst
         JOIN edges e ON e.dst=nets.dst AND e.kind=?
         JOIN nodes n ON n.id=e.src AND n.kind IN (?, ?)
         """,
         (EdgeKind.DRIVES.value, process, instance, EdgeKind.DRIVES.value, process, instance),
     ).fetchall()
+    drives = [row[:6] for row in drives if is_target(str(row[6]), row[7])]
     formals: dict[tuple[str, str], list[str]] = {}
     for inst, port in sorted(
         {(node, via) for node, kind, _b, _n, via, _w in drives if kind == instance}
@@ -788,6 +791,31 @@ def _branch_drivers(
         )
         for node, kind, around, net, via, ways in drives
         for formal in (formals[node, via] if kind == instance else [""])
+    ]
+
+
+def _net_writers(conn: sqlite3.Connection, net: str) -> list[Writer]:
+    """SQL twin of ``clocks._net_writers`` (#689)."""
+    drives, reads = EdgeKind.DRIVES.value, EdgeKind.READS.value
+    procs = conn.execute(
+        "SELECT DISTINCT n.id, n.attrs FROM edges e JOIN nodes n ON n.id = e.src "
+        "WHERE e.dst = ? AND e.kind = ? AND n.kind = ? ORDER BY n.id",
+        (net, drives, NodeKind.PROCESS.value),
+    ).fetchall()
+    return [
+        (
+            proc,
+            json.loads(attrs),
+            [
+                (EdgeKind(kind), dst, name, conf)
+                for kind, dst, name, conf in conn.execute(
+                    "SELECT e.kind, e.dst, n.name, e.confidence FROM edges e "
+                    "JOIN nodes n ON n.id = e.dst WHERE e.src = ? AND e.kind IN (?, ?)",
+                    (proc, drives, reads),
+                )
+            ],
+        )
+        for proc, attrs in procs
     ]
 
 
@@ -1489,6 +1517,19 @@ class SharedViews:
                 [(p, n) for p, n, _c in _process_edges(conn, EdgeKind.DRIVES)],
             ),
             _branch_drivers(conn),
+            lambda: clocks.net_drivers(
+                self.bindings,
+                self.selects,
+                self.expressions,
+                self.directions,
+                functools.partial(_net_writers, conn),
+                [(p, n) for p, n, _c in _process_edges(conn, EdgeKind.CLOCKED_BY)],
+                [
+                    *_edge_pairs(conn, EdgeKind.CLOCKED_BY),
+                    *_edge_pairs(conn, EdgeKind.RESETS),
+                ],
+                [*self.copies, *self.skipped_copies],
+            ),
         )
 
     @functools.cached_property
