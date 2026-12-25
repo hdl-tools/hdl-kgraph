@@ -1786,6 +1786,11 @@ class _Linker:
             return self._of_nets(nets) if nets else ([], 0.0)
         if nets := self._shared_nets(unit_id, name):
             return self._of_nets(nets)
+        called = (ref.attrs.get("expr_facts") or {}).get("called", ())
+        if (ref.attrs.get("role") == "call" or name in called) and not self._misses_a_package(
+            unit_id
+        ):
+            return [], 0.0  # a constant that a subroutine reads (#704)
         return [self._stub_child(unit_id, NodeKind.SIGNAL, name)], CONFIDENCE_AMBIGUOUS
 
     # -- nets of packages and of $unit (#573) ------------------------------------
@@ -1909,10 +1914,7 @@ class _Linker:
         if unit.language is Language.VHDL:
             return self._used_nets(unit_id, name)
         file_scope = file_node_id(self.node_file.get(unit_id, ""))
-        scopes = [unit_id]
-        while (above := self.parent.get(scopes[-1])) is not None and above not in scopes:
-            scopes.append(above)
-        for scope in [s for s in scopes if s != file_scope] + [file_scope]:
+        for scope in self._import_scopes(unit_id):
             if scope == file_scope and (nets := self._file_nets(unit_id, name)):
                 return nets
             held = self._imports.get(scope, ())
@@ -1926,6 +1928,22 @@ class _Linker:
                 if items:
                     return list(items.values())
         return []
+
+    def _import_scopes(self, unit_id: str) -> list[str]:
+        """Where the SV unit *unit_id* may import: itself, what is around it, its file."""
+        file_scope = file_node_id(self.node_file.get(unit_id, ""))
+        scopes = [unit_id]
+        while (above := self.parent.get(scopes[-1])) is not None and above not in scopes:
+            scopes.append(above)
+        return [s for s in scopes if s != file_scope] + [file_scope]
+
+    def _misses_a_package(self, unit_id: str) -> bool:
+        """Whether *unit_id* imports a package that is not in the build."""
+        return any(
+            not self.definitions.get((NodeKind.PACKAGE, package))
+            for scope in self._import_scopes(unit_id)
+            for package, _symbol in self._imports.get(scope, ())
+        )
 
     def _used_nets(self, unit_id: str, name: str) -> list[Node]:
         """The signals called *name* of the packages that the VHDL unit *unit_id*, or

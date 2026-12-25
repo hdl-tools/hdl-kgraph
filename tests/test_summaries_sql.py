@@ -322,6 +322,7 @@ _FIXTURE_SETS = [
     ["package_nets/pkg.sv", "package_nets/units.sv"],
     ["package_nets/unit.sv", "package_nets/unit.svh"],
     ["package_nets/pkg.vhd", "package_nets/units.vhd"],
+    ["package_subroutines/pkg.sv", "package_subroutines/top.sv"],
     ["hier_names/design.sv"],
     # #658: one buffer module on a clock and on data, without a plain net there.
     ["cdc_shared_clock_buffer/top.sv"],

@@ -2286,9 +2286,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   gives a warning (`package 'pk' (of `pk::v`) is not in the build`), and a crossing
   through `pk::v` is not listed; a bare `v` imported from it is an undeclared net,
   whose width is not known, so two flops on it read `multi_bit_n_flop` (an implicit
-  net of a connection or an `assign` has one bit). Not followed: a bare `v` in the body of
-  a function or task, or any variable that a subroutine of a package uses (`pk::v` in a
-  subroutine of the module itself is followed), a static
+  net of a connection or an `assign` has one bit). The body of a function or task may use
+  the variable, too (#704): one of the module sees what the module sees, one of a package
+  the package's own variables and what the package imports, each also what its own body
+  imports, and the process, `assign`,
+  declaration, gate or port expression that calls it reads or writes them, also through
+  other subroutines and other files. What a package's function reads is logic, as
+  that of any function is. Not followed: a variable
+  of `$unit` that a package's subroutine uses, for a call in another file; a
+  variable that such a subroutine gives to an output argument of one in another file; a static
   member of a class (`cls::v`), and an SDC object (`get_nets v` names a net of the
   hierarchy). `lint` says nothing of such a variable, as classes use them, too. If two
   testbenches that are never run together use one variable, a crossing between them is
@@ -2299,7 +2305,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   beside the unit or further up), from the top (`$root.top.u.q`, `glbl.g`), into a generate
   block (`g.q`) and into an interface that the unit holds (`b.q`, `b.m.q`). It may be an
   operand, a target, a clock, a reset, the actual of a port, or stand in a function or task of
-  the unit, and lead into a VHDL entity. Each instance has a net of its own, and an upward
+  the unit or of `$unit`, and lead into a VHDL entity. Each instance has a net of its own, and an upward
   name means the net of the parent that the instance has. The indices of a path are not told
   apart: `g[1].q` is `q` of every `g`.
   - **A testbench leaves the rows of the design alone.** What only looks is no part of the
