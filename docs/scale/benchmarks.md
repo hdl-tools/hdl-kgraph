@@ -4168,8 +4168,8 @@ Per task, median of 4 repetitions:
 
   **Registers of another instance as drivers (#723).** Base 694e0ac (#735 and the changes joined with it),
   on the whole repository of the design: the clock summary is the same with and without `SYNTHESIS`. A build
-  takes 55.6 to 61.1 and 49.7 to 52.0 s of CPU time (54.3 to 65.4 and 49.2 to 49.4 s before; 2 runs beside
-  each other on a busy machine), with the same memory. 5,797 small random designs have no crossing that they
+  takes 52.3 to 60.0 and 45.7 s of CPU time (52.8 to 55.9 and 46.6 s before, on a busy machine), 1.5 s of
+  it for looking at the ways into each crossing, with the same memory. 5,797 small random designs have no crossing that they
   do not have (35 before), and every crossing listed before that they do have is still listed.
 
   **Branches inside a statement (#737).** Base e1ef76e, on the whole repository of the design: every
