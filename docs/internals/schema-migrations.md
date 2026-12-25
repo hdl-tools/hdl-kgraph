@@ -2056,6 +2056,14 @@ one by position has in the INSTANCE attr `param_overrides`: its branches
 table, column, metadata key or IR encoding changes. `update` rebuilds a database another
 version of the tool wrote (#526); until then both overrides stay at 1.0.
 
+### Variables of a process need no bump (#767)
+
+#767 changes only the values of the pass-1 `assigns`, `cond_reads`, `moves` and `parts` attrs of a
+combinational process with variables of its own, and adds the READS and DRIVES edges of a net that
+one of them hides in another block. No attr, table, column, metadata key or IR encoding changes.
+`update` rebuilds a database another version of the tool wrote (#526); until then these crossings
+are missing.
+
 ### Overrides that differ per branch need no bump (#760)
 
 #760 lists crossings again that #539 dropped, so the stored `clock_domains` payload may have more

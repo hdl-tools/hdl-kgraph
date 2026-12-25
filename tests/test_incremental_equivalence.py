@@ -16104,3 +16104,34 @@ def test_incremental_matches_full_override_branches(
     assert crosses() is back
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "crosses"),
+    [
+        ("t = v[1];", "t = v[2];", False),
+        ("y = t;", "y = v[1];", True),
+        ("    automatic logic t;\n", "", None),
+    ],
+    ids=["value", "in_place", "undeclared"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_process_variables(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, crosses: bool | None, back: bool
+) -> None:
+    """#767: the variable of a process gets another value, or goes."""
+    text = (fixtures_dir / "cdc_process_variables" / "top.sv").read_text()
+    assert old in text
+    texts = [text, text.replace(old, new)]
+    if back:
+        texts.reverse()
+    (tmp_path / "top.sv").write_text(texts[0])
+    run_build(tmp_path)
+    (tmp_path / "top.sv").write_text(texts[1])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    rows = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+    if back or crosses is not None:
+        assert bool(rows) is (back or crosses)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
