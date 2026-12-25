@@ -4057,8 +4057,6 @@ class _Walker(_WalkerBase[_Scope]):
         ordered: list[TSNode] = []
         comma: TSNode | None = None  # between two branches
         for child in children:
-            if child.type in _COMMENT_TYPES:
-                continue
             if child.type == "," and self._stands_between_branches(child):
                 comma = child
                 continue
