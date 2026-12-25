@@ -15376,3 +15376,62 @@ def test_incremental_matches_full_interface_calls(
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
     assert [n for n, _why in listed] == (["a_q", "d", "d", "d"] if back else rows)
+
+
+_INDEX_FILES = {
+    "leaf.sv": "module leaf(input c, d); logic r; always_ff @(posedge c) r <= d; endmodule\n",
+    "bif.sv": "interface bif(); logic d; endinterface\n",
+    "mid.sv": "module mid #(parameter K = 1, parameter N = 2)\n"
+    "(input ca, cb, x, output logic q, p);\n"
+    "logic [2:0] k; assign k = {ca, cb, ca}; localparam L = 1;\n"
+    "for (genvar j = 0; j < N; j++) begin : g leaf u(.c(k[j]), .d(x)); end\n"
+    "bif i[2](); always_ff @(posedge ca) i[0].d <= x; always_ff @(posedge cb) i[1].d <= x;\n"
+    "always_ff @(posedge cb) q <= g[K].u.r; always_ff @(posedge cb) p <= i[L].d;\nendmodule\n",
+    "sub.sv": "module sub #(parameter M = 1) (input ca, cb, x); mid #(.K(M)) y(.ca, .cb, .x);"
+    " endmodule\n",
+    "top.sv": "module top(input ca, cb, x); sub #(.M(1)) z(.ca, .cb, .x); endmodule\n",
+}
+
+
+@pytest.mark.parametrize("back", [False, True])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "rows"),
+    [
+        ("top.sv", ".M(1)", ".M(0)", ["r"]),
+        ("top.sv", ".M(1)", ".M(x)", ["r"]),
+        ("sub.sv", ".K(M)", ".K(1 - M)", ["r"]),
+        ("mid.sv", "g[K]", "g[0]", ["r"]),
+        ("mid.sv", "g[K]", "g[$bits(x)]", ["r"]),
+        ("mid.sv", "L = 1", "L = 0", ["d"]),
+        ("mid.sv", "L = 1", "L = $bits(x)", ["d"]),
+        ("mid.sv", "i[0].d", "i[1 - 1].d", []),
+        ("mid.sv", "i[2]", "i[1]", []),
+        ("mid.sv", "k[j]", "k[1 - j]", ["r"]),
+        ("mid.sv", "N = 2", "N = 1", []),
+        ("mid.sv", "N = 2", "N = 3", []),
+        ("bif.sv", "logic d;", "logic d, e;", []),
+        ("leaf.sv", None, None, []),
+    ],
+)
+def test_incremental_matches_full_path_index(
+    tmp_path: Path, file: str, old: str | None, new: str | None, rows: list[str], back: bool
+) -> None:
+    """The element that a name means follows the parameters, those of a unit above, too."""
+    for name, text in _INDEX_FILES.items():
+        (tmp_path / name).write_text(text)
+    path, text = tmp_path / file, _INDEX_FILES[file]
+    run_build(tmp_path)
+    assert _package_crossings(tmp_path) == []
+    if old is None or new is None:
+        path.unlink()
+    else:
+        assert text.count(old) == 1
+        path.write_text(text.replace(old, new))
+    if back:
+        _update(tmp_path)
+        path.write_text(text)
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+    assert [n for n, _why in listed] == ([] if back else rows)

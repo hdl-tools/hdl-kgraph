@@ -144,7 +144,7 @@ from tree_sitter import Tree as TSTree
 from hdl_kgraph.graph import protocols
 from hdl_kgraph.graph.selects import SOME_BIT, is_part_copy, without_comments
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
-from hdl_kgraph.names import hier_name, hier_steps, is_hier_name
+from hdl_kgraph.names import HierStep, any_element, hier_name, hier_steps, is_hier_name
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     SCOPED_KINDS,
@@ -852,6 +852,14 @@ def _plain_code(text: str) -> str:
     return _OPAQUE_RE.sub(plain, text)
 
 
+def _behind(path: str, name: str) -> str:
+    """The *name* of a net or a path in the unit at *path*, for the unit that *path*
+    starts in."""
+    if not path or not name:
+        return path or name
+    return f"{path}.{any_element(name)}"
+
+
 def _member_names(code: str) -> set[str]:
     """The names behind a dot in *code* (:func:`_plain_code`), each with the one
     before the dot (``u.q`` of ``top.u[0].q[2]``, ``.q`` if it is no plain name):
@@ -1026,6 +1034,8 @@ class _Walker(_WalkerBase[_Scope]):
         #: Unit -> each call through a path whose unit this file does not hold (#721),
         #: with the names of that unit: none for one through several instances.
         self._outer_calls: dict[str, dict[str, list[str]]] = {}
+        #: Unit -> the names in an index of a path that are no constants of the unit (#727).
+        self._index_locals: dict[str, set[str]] = {}
         self._held_instances: dict[int, tuple[TSNode, list[_Instance]]] = {}
         #: Design unit of this file -> its subroutines, as calls from outside see them.
         self._units_here: dict[str, dict[str, list[_Subroutine]]] | None = None
@@ -1417,6 +1427,8 @@ class _Walker(_WalkerBase[_Scope]):
         for unit in self.ir.nodes:
             if unit.kind in _DATAFLOW_SCOPE_KINDS and unit.name in self._outer_calls:
                 unit.attrs["outer_calls"] = dict(sorted(self._outer_calls[unit.name].items()))
+            if unit.kind in _DATAFLOW_SCOPE_KINDS and unit.name in self._index_locals:
+                unit.attrs["index_locals"] = sorted(self._index_locals[unit.name])
         members: set[str] = set()
         for child in root.children:
             if child.type not in _UNIT_DECL_TYPES or child.type == "bind_directive":
@@ -2428,6 +2440,7 @@ class _Walker(_WalkerBase[_Scope]):
             steps = steps[1:] if seen is None else steps
         if not steps:
             return None
+        self._note_indices(call, steps)
         *path, last = steps
         if not path:
             return last.name, "", frozenset({self._unit_name})
@@ -2877,9 +2890,12 @@ class _Walker(_WalkerBase[_Scope]):
             seen[here] = sure
             held = self._own_use(each)
             for into, names in zip(use if sure else use[:2], held[:4], strict=False):
-                into.update(at + name if name[0] == "." else name for name in names)
+                into.update(
+                    name if name[0] != "." else at + (any_element(name) if at else name)
+                    for name in names
+                )
             todo += [
-                (callee, sure and always, f"{at}.{callee.path}" if callee.path else at)
+                (callee, sure and always, _behind(at, callee.path))
                 for callee, always in each.local_calls
             ]
             for call, always in held.calls:
@@ -2889,7 +2905,7 @@ class _Walker(_WalkerBase[_Scope]):
                     (
                         callee,
                         sure and always and same_compile((), branches),
-                        f"{at}.{path}" if path else at,
+                        _behind(at, path),
                     )
                     for callee, branches in self._extern_sub(key)
                 ]
@@ -2914,15 +2930,15 @@ class _Walker(_WalkerBase[_Scope]):
             seen[here] = sure
             held = self._own_use(each)
             for into, names in zip(use if sure else use[:2], held[:4], strict=False):
-                into.update(at + n for n in names if n[0] == ".")
+                into.update(at + any_element(n) for n in names if n[0] == ".")
                 into.update(n for n in names if not (n.startswith("$unit::") or is_hier_name(n)))
             for call, always in held.calls:
                 path, _bar, key = call.rpartition(CALL_PATH_SEP)
-                if path := f"{at}.{path}" if path else at:
+                if path := _behind(at, any_element(path)):
                     key = f"{path.removeprefix('.')}{CALL_PATH_SEP}{key}"
                 calls[key] = calls.get(key, False) or (sure and always)
             todo += [
-                (callee, sure and always, f"{at}.{callee.path}" if callee.path else at)
+                (callee, sure and always, _behind(at, callee.path))
                 for callee, always in each.local_calls
             ]
         reads, writes, sure_reads, sure_writes = (tuple(sorted(names)) for names in use)
@@ -3125,8 +3141,8 @@ class _Walker(_WalkerBase[_Scope]):
         rename = {formal: self._bare_name(expr) for formal, expr in actuals.items()}
         rename.update(imported)
         if sub.path:  # the nets of its own unit (#721)
-            rename.update({name: f"{sub.path}.{name}" for name in free})
-            free = {f"{sub.path}.{name}" for name in free}
+            rename.update({name: _behind(sub.path, name) for name in free})
+            free = {_behind(sub.path, name) for name in free}
         if not all(rename.values()) or free & locals_:
             return None
         directions = {name: way for name, way in sub.directions.items() if name in rename}
@@ -4256,6 +4272,7 @@ class _Walker(_WalkerBase[_Scope]):
         steps = hier_steps(without_comments(self._text(node)).strip().removeprefix("$root."))
         if not steps:
             return ""
+        self._note_indices(node, steps)
         own = steps[0].name == self._unit_name and not steps[0].selects and len(steps) > 1
         if own and self._seen(node, steps[0].name) is None:
             seen = self._seen(node, steps[1].name)
@@ -4265,6 +4282,13 @@ class _Walker(_WalkerBase[_Scope]):
         if len(steps) > 1 and (seen := self._seen(node, steps[0].name)) and not seen[1]:
             return steps[0].name
         return hier_name(steps)
+
+    def _note_indices(self, node: TSNode, steps: Sequence[HierStep]) -> None:
+        """Note the names in the indices of *steps* that a block, a loop or a subroutine
+        around *node* declares: a parameter of the unit with that name is not meant."""
+        for name in _WORD_RE.findall(" ".join(step.selects for step in steps)):
+            if (seen := self._seen(node, name)) is not None and seen[0] is not None:
+                self._index_locals.setdefault(self._unit_name, set()).add(name)
 
     def _called_path(self, node: TSNode) -> str:
         """The hierarchical name that the grammar reads as the call of a method:
@@ -6165,7 +6189,7 @@ class _Walker(_WalkerBase[_Scope]):
             for block in (blocks or {}).get(name, ()):
                 found.update(self._own_event(block, depth + 1))
             self._unit_name = own
-        return sorted((edge, f"{path}.{term}" if path else term) for edge, term in found)
+        return sorted((edge, _behind(path, term) if path else term) for edge, term in found)
 
     def _own_event(self, block: TSNode, depth: int = 0) -> list[tuple[str, str]]:
         """The edges ``(edge, net)`` of the event of the clocking block *block*."""

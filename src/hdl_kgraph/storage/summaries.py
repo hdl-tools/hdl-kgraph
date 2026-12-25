@@ -606,6 +606,7 @@ def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
             "SELECT src, dst, attrs, confidence FROM edges WHERE kind = ?",
             (EdgeKind.REFERS_TO.value,),
         )
+        if not json.loads(attrs).get("apart")
     ]
     return (
         names
@@ -1395,7 +1396,16 @@ def _sql_looks(conn: sqlite3.Connection) -> clocks.Looks:
         )
         for unit in json.loads(units)
     }
-    return clocks.Looks(frozenset(held), outside, frozenset(ports), frozenset(buses))
+    elements = clocks.named_elements(
+        json.loads(found)
+        for (found,) in conn.execute(
+            "SELECT json_extract(attrs, '$.inst_elements') FROM nodes "
+            "WHERE kind = ? AND json_extract(attrs, '$.hier') "
+            "AND json_extract(attrs, '$.inst_elements') IS NOT NULL ORDER BY id",
+            (NodeKind.SIGNAL.value,),
+        )
+    )
+    return clocks.Looks(frozenset(held), outside, frozenset(ports), frozenset(buses), elements)
 
 
 def clock_view_sql(

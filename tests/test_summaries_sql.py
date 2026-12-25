@@ -329,6 +329,8 @@ _FIXTURE_SETS = [
     ["bind/design.sv"],
     # #721: subroutines and clocking blocks of an interface and a module.
     [f"interface_calls/{n}" for n in ("bif.sv", "design.sv")],
+    # #727: an index of a hierarchical name, constant or not.
+    [f"path_index/{n}" for n in ("bif.sv", "design.sv")],
     # #658: one buffer module on a clock and on data, without a plain net there.
     ["cdc_shared_clock_buffer/top.sv"],
     ["cdc_shared_clock_buffer/top.vhd"],
