@@ -198,6 +198,23 @@ def test_no_crossing_between_branches_that_exclude_each_other(tmp_path: Path) ->
         assert _crossings(tmp_path / name, f"{head}{body}endmodule\n") == []
 
 
+def test_no_reset_crossing_between_branches_that_exclude_each_other(tmp_path: Path) -> None:
+    clock = _either("cb", "ca")
+    launch = "always_ff @(posedge {}) rst_q <= rst_n;\n"
+    use = "always_ff @(posedge {} or negedge rst_q) if (!rst_q) q <= 0; else q <= d;\n"
+    both = [launch, use]
+    bodies = {
+        "events": ("".join(p.format(clock) for p in both), None),
+        "whole": ("".join(_either(p.format("cb"), p.format("ca")) for p in both), None),
+        "changed": ("".join(p.format(clock) for p in both) + "`undef X\n", 2),
+        "real": (launch.format("ca") + use.format(clock), 1),
+    }
+    head = "module top(input logic ca, cb, d, rst_n, output logic q);\n  logic rst_q;\n"
+    for name, (body, count) in bodies.items():
+        _report, found = _build(tmp_path / name, {"t.sv": f"{head}{body}endmodule\n"})
+        assert found.get("rdc_count") == count, name
+
+
 _M0 = "module m0(input logic ca, cb, d, output logic q);\n{}endmodule\n".format(
     _either(_FLOP.format("cb", "q", "d"), _FLOP.format("ca", "q", "d"))
 )

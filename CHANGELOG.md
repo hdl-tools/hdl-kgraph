@@ -23,7 +23,8 @@ the major version, and schema changes ship with a migration.
 
 - **A crossing between two `` `ifdef `` branches that no compile has together is no longer listed
   (#737).** With one flop in the `` `ifdef X `` branch and the other in the `` `else ``, each pair of
-  flops had false rows at 0.6, also where the branches hold whole processes. The row stays if another
+  flops had false rows at 0.6, also where the branches hold whole processes. The same goes for reset
+  crossings (`query rdc`). The row stays if another
   register launches it, if a source defines or undefines `X`, or if a header is not found.
 
 - **A header that a skipped `` `ifdef `` branch includes keeps the confidence 1.0 where the

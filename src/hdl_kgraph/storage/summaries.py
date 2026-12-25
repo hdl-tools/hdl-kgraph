@@ -758,7 +758,7 @@ def _assign_gates(conn: sqlite3.Connection) -> list[clocks.Gate]:
 
 
 def _process_branches(conn: sqlite3.Connection) -> dict[str, Branches]:
-    """SQL twin of ``clocks.process_branches`` (#737)."""
+    """SQL twin of ``clocks._process_branches`` (#737)."""
     rows = conn.execute(
         "SELECT id, json_extract(attrs,'$.in_branches') FROM nodes "
         "WHERE kind=? AND json_extract(attrs,'$.in_branches') IS NOT NULL",
@@ -768,7 +768,7 @@ def _process_branches(conn: sqlite3.Connection) -> dict[str, Branches]:
 
 
 def _changed_macros(conn: sqlite3.Connection) -> set[str]:
-    """SQL twin of ``clocks.changed_macros`` (#737)."""
+    """SQL twin of ``clocks._changed_macros`` (#737)."""
     found: set[str] = set()
     for kind, name, unresolved, undefines in conn.execute(
         "SELECT kind, name, json_extract(attrs,'$.unresolved'), "
@@ -782,6 +782,11 @@ def _changed_macros(conn: sqlite3.Connection) -> set[str]:
         elif undefines:
             found.update(json.loads(undefines))
     return found
+
+
+def _apart_branches(conn: sqlite3.Connection) -> clocks.ApartBranches:
+    """SQL twin of ``clocks.apart_branches`` (#737)."""
+    return clocks.ApartBranches(_process_branches(conn), lambda: _changed_macros(conn))
 
 
 def _branch_drivers(
@@ -1441,6 +1446,7 @@ def _rdc_keys(
         others,
         flow,
         design,
+        _apart_branches(conn),
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -2990,7 +2996,7 @@ def _cdc_suspects(
     undecided = clocks.UnsettledPaths()
     cones = synchronizers.launch_cones(index, facts, clocks.base_id)
     raw, waived = clocks.timed_launchers(index, raw, safe, resets, cones, undecided, found.bits)
-    raw = clocks.in_one_compile(index, raw, _process_branches(conn), lambda: _changed_macros(conn))
+    raw = clocks.in_one_compile(index, raw, _apart_branches(conn))
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
     base = clocks.base_id

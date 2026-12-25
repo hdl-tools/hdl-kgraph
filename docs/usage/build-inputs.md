@@ -624,7 +624,7 @@ process reads, or over its clock, is listed at 0.6 without it, as between `begin
 **A crossing that no compile has is not listed (#737).** If one flop is in the `` `ifdef X ``
 branch and the other in the `` `else ``, no compile has both, whether the branch holds the clock of
 the event or the whole process. The crossing is left out if that holds for every register that
-launches it. It stays if a source of the build defines or undefines `X` or has an `` `undefineall ``,
+launches it, and so is a reset crossing (`query rdc`). It stays if a source of the build defines or undefines `X` or has an `` `undefineall ``,
 or if an included header is not found: then `X` may be another in each file. The branches of a net
 between the two flops, or inside one of the processes, do not count, so some crossings that no
 compile has stay, at 0.6.

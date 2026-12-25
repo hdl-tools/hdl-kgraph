@@ -13489,48 +13489,54 @@ def timed_launchers(
 _MACRO_RE = re.compile(r"[A-Za-z_]\w*")
 
 
+class ApartBranches:
+    """Which processes no compile has together (#737): one stands in an `` `ifdef ``
+    branch of X, the other in one of a compile without X. *around* has the branches of
+    the processes, by id without instance path, and *changed* the macros that the sources
+    define or undefine: X may then be another in each file. Shared by both builders."""
+
+    def __init__(
+        self, around: Mapping[str, Branches], changed: Callable[[], Container[str]]
+    ) -> None:
+        self.around = around
+        self.changed = functools.cache(changed)
+        self.same = functools.cache(self._same)
+
+    def _same(self, condition: str) -> bool:
+        """Whether *condition* is the same in every file."""
+        known = self.changed()
+        return not any(name in known for name in ("*", *_MACRO_RE.findall(condition)))
+
+    def __call__(self, one: str, other: str) -> bool:
+        first = self.around.get(base_id(one))
+        second = self.around.get(base_id(other)) if first else None
+        if not first or not second:
+            return False
+        held = {test.condition: test.holds for test in first if test.condition}
+        return any(
+            held.get(test.condition, test.holds) != test.holds and self.same(test.condition)
+            for test in second
+        )
+
+
 def in_one_compile(
-    index: CdcIndex,
-    crossings: list[Crossing],
-    around: Mapping[str, Branches],
-    changed: Callable[[], Container[str]],
+    index: CdcIndex, crossings: list[Crossing], apart: ApartBranches
 ) -> list[Crossing]:
     """*crossings* without those of which no compile has both ends (#737): the process
-    that reads the net stands in an `` `ifdef `` branch of X, and each that launches the
-    crossing in one of a compile without X. *around* has the branches of the processes, by
-    id without instance path, and *changed* the macros that the sources define or undefine:
-    X may then be another in each file. Shared by both builders."""
-    if not around:
-        return crossings
-    settled: dict[str, bool] = {}
+    that reads the net and any that launches the crossing are *apart*."""
 
-    def excluded(one: Branches, other: Branches) -> bool:
-        held = {test.condition: test.holds for test in one if test.condition}
-        for test in other:
-            name = test.condition
-            if held.get(name, test.holds) != test.holds:
-                if name not in settled:
-                    known = changed()
-                    settled[name] = not any(m in known for m in ("*", *_MACRO_RE.findall(name)))
-                if settled[name]:
-                    return True
-        return False
-
-    out: list[Crossing] = []
-    for crossing in crossings:
+    def has(crossing: Crossing) -> bool:
         net, driver, root, proc, _reader_root, _conf = crossing
-        here = around.get(base_id(proc), ())
-        if here and excluded(here, around.get(base_id(driver), ())):
-            launchers = bridged_launchers(index, net).get(root, {}).keys() | {driver}
-            if all(excluded(here, around.get(base_id(reg), ())) for reg in launchers):
-                continue
-        out.append(crossing)
-    return out
+        return not apart(driver, proc) or not all(
+            apart(reg, proc) for reg in bridged_launchers(index, net).get(root, ())
+        )
+
+    return [crossing for crossing in crossings if has(crossing)] if apart.around else crossings
 
 
-def process_branches(g: nx.MultiDiGraph) -> dict[str, Branches]:
+def _process_branches(g: nx.MultiDiGraph) -> dict[str, Branches]:
     """The `` `ifdef `` branches of the processes that stand in one, for
-    :func:`in_one_compile`. SQL twin: ``storage.summaries._process_branches``."""
+    :class:`ApartBranches`. SQL twin: ``storage.summaries._process_branches``."""
     return {
         node: read_branches(data["attrs"]["in_branches"])
         for node, data in g.nodes(data=True)
@@ -13538,7 +13544,7 @@ def process_branches(g: nx.MultiDiGraph) -> dict[str, Branches]:
     }
 
 
-def changed_macros(g: nx.MultiDiGraph) -> set[str]:
+def _changed_macros(g: nx.MultiDiGraph) -> set[str]:
     """The macros that the sources define or undefine; ``"*"``: maybe any, as an
     `` `undefineall `` or a header that is not found. SQL twin:
     ``storage.summaries._changed_macros``."""
@@ -13552,6 +13558,11 @@ def changed_macros(g: nx.MultiDiGraph) -> set[str]:
         elif kind is NodeKind.FILE:
             found.update(data["attrs"].get("undefines") or ())
     return found
+
+
+def apart_branches(g: nx.MultiDiGraph) -> ApartBranches:
+    """SQL twin: ``storage.summaries._apart_branches``."""
+    return ApartBranches(_process_branches(g), lambda: _changed_macros(g))
 
 
 def waived_by_ports(
@@ -14964,7 +14975,7 @@ def cdc_report(
     crossings, waived = timed_launchers(
         index, crossings, safe, resets, cones, undecided, found.bits
     )
-    crossings = in_one_compile(index, crossings, process_branches(g), lambda: changed_macros(g))
+    crossings = in_one_compile(index, crossings, apart_branches(g))
     sites = CrossingSites(view, qual_of, name_of, tops)
     generated = graph_generated_objects(sdc, black_box)
     declared = sdc_same_clock(
