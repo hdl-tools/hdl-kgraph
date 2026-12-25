@@ -1460,6 +1460,8 @@ _FIXTURE_SETS = [
     ],
     # #660: `s++`, `s--` and streaming targets are writes; loop variables are not.
     ["increment_writes/writes.sv", "increment_writes/loops.sv"],
+    # #539: a named parameter override per branch decides what an array element reads.
+    ["override_branches/top.sv"],
     # #661: clock pins on bits of vectors, through ports, loops, gates and branches.
     ["clock_vector_bits/bits.sv"],
     ["clock_vector_bits/gated.sv", "clock_vector_bits/unknown.sv"],

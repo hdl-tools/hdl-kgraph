@@ -1972,3 +1972,11 @@ instance, as for #583 below.
 keeps its keys; rows may split into one per instance. No attr, table, column,
 metadata key or IR encoding changes. `update` rebuilds a database another version
 of the tool wrote (#526); until then its summary may waive too much.
+
+### Named overrides in branches need no bump (#539)
+
+#539 gives a named parameter override in an `` `ifdef `` branch the third element that
+one by position has in the INSTANCE attr `param_overrides`: its branches
+(`[["W", "4", [...]], ["V", "2"]]`). Its ref in a skipped branch has the confidence 0.6. No
+table, column, metadata key or IR encoding changes. `update` rebuilds a database another
+version of the tool wrote (#526); until then both overrides stay at 1.0.

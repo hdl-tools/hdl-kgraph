@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A named parameter override in a skipped `` `ifdef `` branch has the confidence 0.6 (#539).**
+  `` `ifdef S .W(4), `else .W(8), `endif `` gave `W` two values at 1.0, and the widths in the
+  design followed the last one, whichever branch it is in. The one of the selected code now has
+  1.0 and gives the value, as an override by position and a port connection by name do. An
+  override that only a skipped branch has, by name or by position, no longer gives a value: the
+  compile without defines has the default. A `redundant-override` finding has the confidence of
+  its override. No schema version change; needs a rebuild, which `update` does.
+
 - **A bus through one synchronizer module per bit is no longer `n_flop` (#570). More crossings read
   unsynchronized.** A generate loop, an instance array or instances by hand that give each bit
   of a register a synchronizer of one bit were judged by the width of its port. The bits that get

@@ -51,6 +51,7 @@ from typing import Any, Protocol
 
 from hdl_kgraph.graph.const_expr import eval_const_int, may_wrap, split_array_dims
 from hdl_kgraph.names import vhdl_name
+from hdl_kgraph.parser.positional import is_skipped, read_branches
 from hdl_kgraph.schema import Language, NodeKind
 
 _NAME_RE = re.compile(r"(?<![\w$'])[A-Za-z_]\w*")
@@ -465,7 +466,8 @@ class Declarations:
         values: set[int] = set()
         instances = self._design.overrides(scope)
         for entries in instances:
-            if any(len(e) != 2 or e[0] is None for e in entries):
+            held_in = [read_branches(e[2]) if len(e) > 2 else () for e in entries]
+            if any(e[0] is None for e in entries) or any(map(is_skipped, held_in)):
                 return None  # by position, or in a skipped `ifdef branch
             given = [str(e[1]) for e in entries if e[0] == name]
             if len(given) > 1 or (given and _NAME_RE.search(given[0])):
