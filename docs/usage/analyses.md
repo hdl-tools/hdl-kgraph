@@ -1741,13 +1741,25 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   net itself is still a crossing and stays listed — the control is still
   launched in one domain and sampled in another, and it changes when the
   chip enters or leaves test mode; declare that one safe with
-  `set_false_path -from` on the net if it is reviewed. Ties apply per module
-  net, in every instance path, except that a path naming some instances of
-  a module analysed per instance path ties only those copies (#296):
+  `set_false_path -from` on the net if it is reviewed. A net in a module
+  is tied in every instance of it, except that a path naming some instances
+  ties only those copies (#296):
   `set_case_analysis 0 [get_nets u0/sel]` on a module instantiated twice
   expands it (#279) and hides `u0`'s crossing only, and `static_nets`
-  names the copy (`ctop.u0.sel`). A name without a query is a pin or port, as with
-  `get_pins`, in each way Tcl writes a word (#481): `u0/sel`, `{u0/sel}`,
+  names the copy (`ctop.u0.sel`). <a id="sdc-tie-instances"></a>A tie goes
+  through the ports of the instances on the tied net, and only of those
+  (#657). With `bf u1(.i(a)); bf u2(.i(b));` and `a` tied, the crossing of `b`
+  through `u2` is listed, whatever `u2` has there: another net, a part of one, an
+  expression, a constant or nothing. The module is analysed per instance
+  for it. An input pin (`[get_pins v/en]`) is tied behind the pin only: the
+  net in front of it, and another instance `w` on that net, are not (#657). An
+  output pin, and any `get_nets` or `[cdc] static` name, is the whole net. So is an
+  input pin of a black box, as the direction of its pins is not known. If a
+  module has too many instances to analyse it per instance (4096 paths), a
+  tie on some of them does not hold, and a warning says so (`... is one net with
+  those of other instances, which are not analysed apart; it ties nothing`;
+  `not_apart: true` in the `unmatched_names` entry). A name without a query is a
+  pin or port, as with `get_pins`, in each way Tcl writes a word (#481): `u0/sel`, `{u0/sel}`,
   `"u0/sel"`, `[list u0/sel u1/sel]`, `u0/sel\[0\]`; the value may be in braces or
   quotes, too. The Quartus form `{u0:sel}` reads the
   same, and `{u:1:sel}` (or `{u[1]/sel}`, #388) on an instance array ties only element 1 (#387,
@@ -1840,6 +1852,23 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   operand `~s` (sized to the other operand before it is inverted), constants
   carried through logic (a net an AND makes 0 is not itself a tie), a
   `casez`/`casex`, and a select that is a bit of a bus.
+
+  <a id="sdc-tie-copies"></a>A plain copy or inversion of a tied net has its value, too (#428): with
+  `set_case_analysis 0` on `scan_mode`, `assign func_mode = ~scan_mode;` ties
+  `func_mode` to 1 for the muxes it selects. Followed, in chains and through
+  the ports of a buffer or inverter cell, are an `assign` or a declaration of a
+  bare name behind any number of `~` / `!`, a combinational `always` that
+  assigns the net once and under no condition, `buf`, `not` and a user-defined
+  primitive that does the same. `static_derived` names the nets
+  (`static_derived_count` counts them). Not followed: any
+  other logic, a net or source of more than one bit (or of a named type, whose
+  width is not known), as one tied bit says nothing of a copy of the vector, a
+  net with another driver, a copy in an `if`/`case` generate block or in one
+  `` `ifdef `` branch, an inversion in the connection of a port or gate (`.sel(~e)`), and `[cdc] static` nets, which have no value. A
+  net with a tie of its own keeps it. An input port that several instances
+  connect to different nets does not hand such a value on, unless the module is
+  analysed per instance: the crossings behind it stay listed. Tie that port
+  itself (`[get_pins u_mux/sel]`) to hide them.
 - <a id="reset-domain-crossings"></a>**Reset-domain crossings are a separate view (#225), not CDC suspects.**
   `query rdc` (and the `rdc_*` keys of the `clock_domains` payload) walks
   each **asynchronous** reset back through combinational logic of any depth

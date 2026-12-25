@@ -162,6 +162,10 @@ def _cdc_static_note(payload: dict) -> str:
         return ""
     more = payload.get("static_net_count", len(nets)) - len(nets)
     named = ", ".join(nets) + (f", +{more} more" if more > 0 else "")
+    if carried := payload.get("static_derived", []):  # #428
+        more = payload["static_derived_count"] - len(carried)
+        named += "; and, by plain copies and inversions of them, " + ", ".join(carried)
+        named += f", +{more} more" if more > 0 else ""
     hidden = payload.get("static_suppressed_count", 0)
     if not hidden:
         return (
