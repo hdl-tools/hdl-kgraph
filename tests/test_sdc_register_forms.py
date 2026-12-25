@@ -194,7 +194,7 @@ def test_register_forms(
         ("-from [get_cells zz_*_reg]", "zz_*_reg"),
         ("-from [get_cells d*_reg]", "d*_reg"),
         # Still not register names.
-        ("-from [get_cells a_q_reg*]", "a_q_reg*"),
+        ("-from [get_cells a_q_reg*x]", "a_q_reg*x"),
         ("-from [get_cells a_q_reg_3]", "a_q_reg_3"),
         # A path passes a register's output, not its cell or its input.
         ("-through [get_cells a_q_reg]", "a_q_reg"),
