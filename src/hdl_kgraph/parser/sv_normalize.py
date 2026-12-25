@@ -65,8 +65,9 @@ def original_column(original: str, before: str) -> int:
     """The column of the line *original* that follows *before*, the start of
     the same line as :func:`normalize_sv_source` returned it (#435).
 
-    That only inserts ``(`` before a function call and ``)`` behind it, so a
-    character that does not match the original is an inserted one.
+    That only inserts ``(`` before a function call and ``)`` behind it, and
+    :mod:`.member_lists` its parentheses around a member (#757), so a character
+    that does not match the original is an inserted one.
     """
     column = 0
     for char in before:
