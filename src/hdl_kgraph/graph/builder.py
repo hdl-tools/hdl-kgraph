@@ -108,6 +108,7 @@ from hdl_kgraph.graph.clocks import (
     register_any_case,
     register_cell,
     register_net,
+    register_of_vector,
     register_pin_first,
     register_role,
     sdc_flat_name_matches,
@@ -126,6 +127,13 @@ from hdl_kgraph.graph.const_expr import (
 )
 from hdl_kgraph.graph.header_copies import split_header_copies
 from hdl_kgraph.graph.hier_names import HierNames, NamesElsewhere, link_names
+from hdl_kgraph.graph.name_globs import (
+    CellGlob,
+    every_bit,
+    every_dc_bit,
+    register_glob,
+    without_any_bit,
+)
 from hdl_kgraph.graph.provenance import (
     EdgeKey,
     ProvenancePlan,
@@ -406,10 +414,11 @@ _NET_BITS_RE = re.compile(r"(?<=[A-Za-z0-9$*?\]])((?:_\d+_)+)$")
 
 def _net_bits(pattern: str) -> str | None:
     """The ``get_nets`` name *pattern* with its Design Compiler bits as selects
-    (``u/mem_1__2_`` -> ``u/mem[1][2]``, #589), or ``None`` without any."""
+    (``u/mem_1__2_`` -> ``u/mem[1][2]``, #589; ``v_?_`` -> ``v[*]``, #705), or ``None``
+    without any."""
     match = _NET_BITS_RE.search(pattern)
     if match is None:
-        return None
+        return every_dc_bit(pattern)
     selects = "".join(f"[{bit}]" for bit in re.findall(r"\d+", match[1]))
     return pattern[: match.start()] + selects
 
@@ -2284,7 +2293,7 @@ class _Linker:
         sep = self._ref_sep(ref)
         net = register_net(query, ref.target_name, role, sep=sep)
         if net is None:
-            return False
+            return self._resolve_register_glob(ref, query, role, sep)
         parts = split_sdc_path(ref.target_name, sep)
         above = parts[: -1 if query == "cells" else -2]
         cell = parts[len(above)]
@@ -2350,6 +2359,62 @@ class _Linker:
         for target in candidates:
             self._emit(ref, target, confidence, extra={"query": REGISTER_QUERY})
         return not both
+
+    def _resolve_register_glob(self, ref: UnresolvedRef, query: str, role: str, sep: str) -> bool:
+        """Resolve a ``set_false_path``, clock or ``set_case_analysis`` object whose
+        register cell is a glob that :func:`register_net` does not read (``ab_reg*``,
+        ``u/a*``, ``v_reg_*_/Q``, #705) to the nets of which some flop may have a name
+        that fits; the analyses read which bits do (:mod:`name_globs`). A clock is on
+        the whole register, so its object names only one that fits as a whole.
+
+        A glob also names what it named before, so this returns True only when
+        nothing else is to be looked for: ``u_v_reg*`` that is the register ``v`` of
+        ``u`` in a flattened netlist."""
+        glob = register_glob(query, ref.target_name, role, sep)
+        if glob is None:
+            return False
+        parts = split_sdc_path(ref.target_name, sep)
+        pin = parts.pop() if query == "pins" else ""
+        cell_path = ref.target_name[: -len(pin) - 1] if pin else ref.target_name
+        cell, above = parts[-1], parts[:-1]
+        if pin and not register_pin_first(pin) and self._names_real_pin(ref, cell_path, pin, sep):
+            return False  # as a glob path does (#437)
+        if self._ends_in_slash_name(cell_path):
+            return False  # an instance ``\\m/s_reg`` (#529)
+        candidates = self._unscoped(self._registers_fitting(glob))
+        short = without_any_bit(cell)
+        if not candidates:
+            match = register_cell(short) if short else None
+            if short is None or match is None:
+                return False
+            path = cell_path[: -len(cell)] + short
+            return bool(self._resolve_folded_register(ref, query, path, short, match, sep=sep))
+        if self._names_entity_instance(cell_path, cell, sep):
+            return False  # Quartus's name of an instance (#412, #478)
+        by_path = self._resolve_register_path(ref, query, cell, candidates, sep=sep)
+        slash_path = not above or ((sep == "/" or sep not in cell_path) and ":" not in cell_path)
+        if by_path is False and slash_path:
+            single = len(candidates) == 1
+            confidence = CONFIDENCE_UNIQUE_MATCH if single else CONFIDENCE_AMBIGUOUS
+            for target in candidates:
+                self._emit(ref, target, confidence, extra={"query": REGISTER_QUERY})
+        return False
+
+    def _registers_fitting(self, glob: CellGlob) -> list[str]:
+        """The nets of whose register *glob* may fit a flop."""
+        out: list[str] = []
+        for (_kind, name), ids in _definition_items(self.definitions, set(_SIGNAL_KINDS)):
+            # The name decides for most nets, so each is only asked for those that may fit.
+            whole = {vhdl: glob.fits(f"{name}_reg", vhdl) for vhdl in (False, True)}
+            bits = {vhdl: glob.may_fit_bits(name, vhdl) for vhdl in (False, True)}
+            if any(whole.values()) or any(bits.values()):
+                out.extend(
+                    net
+                    for net in ids
+                    if whole[vhdl := self._is_vhdl(net)]
+                    or (bits[vhdl] and _is_vector(self.node_obj[net].attrs))
+                )
+        return out
 
     def _cells_called(self, cell: str) -> list[str]:
         """The instances the register cell name *cell* (its last path step)
@@ -2582,10 +2647,10 @@ class _Linker:
 
     def _register_signals(self, leaf: str, match: re.Match[str], role: str | None) -> list[str]:
         """The nets a register cell *match* (:func:`register_cell`) of the
-        signal *leaf* can name: a vector for Design Compiler's bits (#328),
+        signal *leaf* can name: a vector for some bits (:func:`register_of_vector`, #328),
         a VHDL net for a ``_REG`` suffix in another case (#423)."""
         signals = self._leaf_signals(_SIGNAL_KINDS, leaf)
-        if match["dc"]:
+        if register_of_vector(match):
             signals = [t for t in signals if _is_vector(self.node_obj[t].attrs, role)]
         if register_any_case(match):
             signals = [t for t in signals if self._is_vhdl(t)]
@@ -4539,8 +4604,19 @@ class _Linker:
         """Resolve a CONSTRAINS ref (an SDC object query) to design nodes, as
         :meth:`_resolve_object` reads it. A false path's ``get_nets`` name that names
         nothing and ends in Design Compiler's bits (``a_q_3_``) is read once more as the
-        bit of a vector or an array (``a_q[3]``, #589), as ``a_q_reg_3_`` is."""
+        bit of a vector or an array (``a_q[3]``, #589), as ``a_q_reg_3_`` is. Bits with a
+        glob (``a_q[1?]``, ``a_q_reg_?_``, #705) are read as ``[*]``; the analyses read
+        from the command which ones they are."""
         self._object_edges = []
+        query = str(ref.attrs.get("query") or "")
+        role = self._object_role(ref) if query in ("cells", "pins", "nets", "ports") else None
+        if role in ("from", "through", "to", CASE_ROLE):
+            name = every_bit(query, ref.target_name, str(role), self._ref_sep(ref))
+            if name is not None:
+                self._resolve_object(
+                    replace(ref, target_name=name, attrs={**ref.attrs, "net_bits": ref.target_name})
+                )
+                return
         self._resolve_object(ref)
         name = _net_bits(ref.target_name) if ref.attrs.get("query") == "nets" else None
         if name is None or self._object_role(ref) not in ("from", "through", "to"):
@@ -5243,7 +5319,8 @@ class _Linker:
     ) -> None:
         # Whether this one follows the path of an SDC object, not its leaf name.
         self._object_edges.append(bool(extra and ("via" in extra or "query" in extra)))
-        if ref.attrs.get("net_bits") and not _is_vector(self.node_obj[dst].attrs):
+        node = self.node_obj[dst]
+        if ref.attrs.get("net_bits") and node.kind in _SIGNAL_KINDS and not _is_vector(node.attrs):
             return  # ``a_q_3_`` names no bit of a one-bit net (#589)
         attrs: dict[str, object] = {
             k: v for k, v in ref.attrs.items() if v is not None and k not in _LINK_ONLY

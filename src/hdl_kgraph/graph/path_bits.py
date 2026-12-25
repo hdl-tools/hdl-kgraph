@@ -22,6 +22,7 @@ from math import prod
 from typing import TYPE_CHECKING, NamedTuple
 
 from hdl_kgraph.graph import clocks
+from hdl_kgraph.graph.name_globs import IndexBox, glob_bits
 from hdl_kgraph.graph.selects import range_bounds, split_select
 from hdl_kgraph.graph.tie_bits import named_select
 
@@ -76,6 +77,8 @@ class Path(NamedTuple):
 def named_bits(query: str, pattern: str, net: str, shapes: Callable[[], Shapes]) -> Named | bool:
     """The bits of the net *net* that the object *pattern* names: ``True`` for all,
     ``False`` for none, as every index is out of range."""
+    if (fit := glob_bits(query, pattern, net, shapes)) is not None:
+        return True if fit.whole else _named_places(net, fit.boxes, shapes)
     if not _SELECT_RE.search(pattern):
         return True
     select = named_select(query, pattern, shapes().net_name(net))
@@ -103,6 +106,23 @@ def named_bits(query: str, pattern: str, net: str, shapes: Callable[[], Shapes])
         ends = sorted((abs(low - right), abs(high - right)))
         box.append((ends[0], ends[1]))
     return every or Named(net, (tuple(box),))
+
+
+def _named_places(
+    net: str, boxes: tuple[IndexBox, ...] | None, shapes: Callable[[], Shapes]
+) -> Named | bool:
+    """The bits *boxes* of the net *net* that a glob fits (#705); ``False`` for none."""
+    dims = shapes().dimensions(net)
+    if boxes is None or dims is None:
+        return Named(net, None)
+    out: list[Box] = []
+    for box in boxes:
+        ends = [
+            sorted((abs(low - (right or 0)), abs(high - (right or 0))))
+            for (low, high), (_left, right) in zip(box, dims, strict=True)
+        ]
+        out.append(tuple((low, high) for low, high in ends))
+    return bool(out) and Named(net, tuple(sorted(out)))
 
 
 class ObjectBits:

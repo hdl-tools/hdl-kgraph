@@ -1494,6 +1494,13 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### Globs in the bits and the `_reg` of a register name need no bump (#705)
+
+`ab_reg*`, `v_reg[?]`, `v_reg_*_`, `u/a*` and `v[?]` get CONSTRAINS edges to nets that they did
+not name, with the pattern as it is written and `query: "registers"` for a register. The analyses
+read from the pattern which bits it fits. No attr, table, column or IR encoding changes; `update`
+rebuilds a database another version of the tool wrote (#526).
+
 ### Design Compiler's bits of arrays, named types and nets need no bump (#589)
 
 `a_q_reg_3_` and `a_q_3_` get CONSTRAINS edges to nets that they did not name. No attr, table,
