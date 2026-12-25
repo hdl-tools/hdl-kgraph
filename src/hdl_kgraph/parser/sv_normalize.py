@@ -21,6 +21,9 @@ The grammar also has no attribute without a connection behind it, as in
 ``cap u (clk, (* keep *), q);`` (IEEE 1800 §23.3.2.1: an ordered port connection
 is ``{ attribute_instance } [ expression ]``). :func:`blank_open_attributes`
 writes blanks for one, so the list parses like ``cap u (clk, , q);`` (#577).
+
+The grammar puts the comments of the text among the nodes of the code, between any two
+tokens. The walker needs none of them, so :func:`blank_comments` takes them out (#588).
 """
 
 from __future__ import annotations
@@ -42,6 +45,9 @@ _TOKEN_RE = re.compile(
     rf"|{_STRING}|\\\S+|[\w$]+|.",
     re.DOTALL,
 )
+
+#: A comment, or what may hold the start of one.
+_COMMENT_RE = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"|\\\S+', re.DOTALL)
 
 _IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
 
@@ -71,6 +77,21 @@ def original_column(original: str, before: str) -> int:
 def without_attributes(text: str) -> str:
     """*text* with blanks for its attributes; every line keeps its length."""
     return _ATTRIBUTE_RE.sub(_blanked, text)
+
+
+def blank_comments(text: str) -> str:
+    """*text* without its line comments and with blanks for the others (#588), but not
+    for what looks like one in a string or an escaped name. What is left keeps its line
+    and column."""
+    if "//" not in text and "/*" not in text:
+        return text
+
+    def blank(held: re.Match[str]) -> str:
+        if held[0].startswith("//"):
+            return ""
+        return _blanked(held) if held[0].startswith("/*") else held[0]
+
+    return _COMMENT_RE.sub(blank, text)
 
 
 def _blanked(match: re.Match[str]) -> str:

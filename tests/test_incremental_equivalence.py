@@ -15602,3 +15602,31 @@ def test_incremental_matches_full_interface_calls(
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
     assert [n for n, _why in listed] == (["a_q", "d", "d", "d"] if back else rows)
+
+
+def test_incremental_matches_full_comments(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#588: a comment that comes or goes in an expression changes nothing."""
+
+    def crossings() -> list[tuple[str, str]]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return sorted(
+            (e["signal_name"], (e["synchronizer"] or {"kind": e["why"]})["kind"])
+            for e in payload["cdc_suspects"]
+        )
+
+    shutil.copy(fixtures_dir / "cdc_comments" / "top.sv", tmp_path)
+    run_build(tmp_path)
+    before = crossings()
+    assert {kind for _name, kind in before} == {"gray", "n_flop"}
+    for old, new in (
+        ("b ^ /* gray */ (b", "b ^ (b"),
+        ("b ^  // gray\n", "b ^\n"),
+        ("*)  // first stage\n", "*) // no reset // here\n"),
+        ("b ^ (b", "b /* and */ ^ (b"),
+    ):
+        _replace(tmp_path, "top.sv", old, new)
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        assert crossings() == before
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), new

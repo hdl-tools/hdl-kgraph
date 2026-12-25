@@ -1494,6 +1494,13 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### SystemVerilog comments are gone before the parse, no bump (#588)
+
+Texts of the code that the graph keeps (a parameter's `default`, a connection's `expr_text`) no
+longer hold the comments within them, and the facts of a process are those of the same code without
+comments. No attr, table, column or IR encoding changes; `update` rebuilds a database another
+version of the tool wrote (#526).
+
 ### A bus through one synchronizer per bit needs no bump (#570)
 
 #570 changes the verdict on crossings, `n_flop` to `multi_bit_n_flop` or `gray`, from facts that
