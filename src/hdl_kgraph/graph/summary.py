@@ -24,6 +24,7 @@ import networkx as nx
 from hdl_kgraph.graph import clocks, power, protocols, rdc, subsystems, synchronizers, uvm
 from hdl_kgraph.graph.bits import shape_undecided
 from hdl_kgraph.graph.branch_compiles import (
+    Compiles,
     NetFlow,
     OtherRows,
     added_rows,
@@ -900,6 +901,7 @@ def clock_summary(
     static: Iterable[str] = (),
     same_clock: Iterable[Iterable[str]] = (),
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
+    compiles: Compiles | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload: domains plus CDC suspects.
 
@@ -915,11 +917,13 @@ def clock_summary(
     # An SDC object under a failed guard (#283) expands nothing (#296).
     tops, static = list(tops), list(static)
     inactive = clocks.graph_sdc_inactive(graph, tops)
-    compiles = clocks.graph_compiles(graph)  # #639
+    compiles = compiles or clocks.graph_compiles(graph)  # #639
     view = clocks.clock_view(graph, inactive, compiles.default)
     others = compiles.beside(view)
     groups = clocks.same_clock_groups(same_clock)
-    suspect_objs, index = clocks.cdc_report(graph, view, tops, static, groups, async_groups)
+    suspect_objs, index = clocks.cdc_report(
+        graph, view, tops, static, groups, async_groups, compiles.default
+    )
     view = index.view or view  # with the shared cells apart (#656)
     domain_objs = clocks.clock_domains(graph, view)
 
@@ -1259,7 +1263,7 @@ def uvm_summary(graph: nx.MultiDiGraph) -> dict[str, Any]:
 
 
 #: name -> builder, the single registry the build iterates and the reader keys on.
-BUILDERS = {
+BUILDERS: dict[str, Callable[..., dict[str, Any]]] = {
     "clock_domains": clock_summary,
     "power_domains": power_summary,
     "protocols": protocol_summary,
@@ -1292,11 +1296,12 @@ def build_summaries(
     tops = tuple(tops)
     static = tuple(static)
     groups = clocks.same_clock_groups(same_clock)
+    compiles = clocks.graph_compiles(graph)
+    shared: dict[str, Callable[[], dict[str, Any]]] = {
+        "clock_domains": lambda: clock_summary(graph, tops, static, groups, async_groups, compiles),
+        "subsystems": lambda: subsystems.subsystem_summary(graph, compiles),
+    }
     return {
-        name: jsonable(
-            clock_summary(graph, tops, static, groups, async_groups)
-            if name == "clock_domains"
-            else builder(graph)
-        )
+        name: jsonable(shared[name]() if name in shared else builder(graph))
         for name, builder in BUILDERS.items()
     }

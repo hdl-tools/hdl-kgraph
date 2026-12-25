@@ -3278,6 +3278,12 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
         for formal in _formal_ports(g, inst, str(attrs.get("via_port", "")))
     ]
 
+    # Each is read once, and only if a choice asks for it.
+    bindings = functools.cache(lambda: alias_bindings(g))
+    selects = functools.cache(lambda: select_bindings(g))
+    expressions = functools.cache(lambda: expression_bindings(g))
+
+    @functools.cache
     def process_edges(kind: EdgeKind) -> list[tuple[str, str]]:
         return [(u, v) for u, v, _d in _edges(g, kind) if g.nodes[u]["kind"] is NodeKind.PROCESS]
 
@@ -3285,9 +3291,9 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
         rows,
         lambda nets, behind=False: on_clock(
             nets,
-            alias_bindings(g),
-            select_bindings(g),
-            expression_bindings(g),
+            bindings(),
+            selects(),
+            expressions(),
             [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
             [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
             process_edges(EdgeKind.READS),
@@ -3295,9 +3301,9 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
             behind,
         ),
         lambda: process_flows(
-            alias_bindings(g),
-            select_bindings(g),
-            expression_bindings(g),
+            bindings(),
+            selects(),
+            expressions(),
             graph_port_directions(g),
             process_edges(EdgeKind.CLOCKED_BY),
             process_edges(EdgeKind.READS),
@@ -3305,9 +3311,9 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
         ),
         _branch_drivers(g),
         lambda: net_drivers(
-            alias_bindings(g),
-            select_bindings(g),
-            expression_bindings(g),
+            bindings(),
+            selects(),
+            expressions(),
             graph_port_directions(g),
             functools.partial(_net_writers, g),
             process_edges(EdgeKind.CLOCKED_BY),
@@ -12365,7 +12371,7 @@ def clock_domains(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[Clo
     )
 
 
-def reset_view(g: nx.MultiDiGraph) -> AliasView:
+def reset_view(g: nx.MultiDiGraph, taken: Compile | None = None) -> AliasView:
     """:func:`alias_view` with the RESETS targets as roots (#201).
 
     The same machinery as :func:`clock_view`: collapse detection (#176), the
@@ -12373,9 +12379,11 @@ def reset_view(g: nx.MultiDiGraph) -> AliasView:
     whole-net assigns that lie on a *reset* path (#198), with the same
     ``if``/``case`` generate and `` `ifdef `` exclusions. Clock and reset
     aliasing are separate views: a copy on a reset path never merges clocks.
+    *taken* is as for :func:`clock_view`.
     """
+    taken = taken or graph_compiles(g).default
     return alias_view(
-        graph_compiles(g).default.bindings(alias_bindings(g)),
+        taken.bindings(alias_bindings(g)),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
         lambda: GraphHierarchy(g),
         assign_copies(g),

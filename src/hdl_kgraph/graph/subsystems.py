@@ -56,6 +56,7 @@ from typing import Any
 import networkx as nx
 
 from hdl_kgraph.graph import clocks
+from hdl_kgraph.graph.branch_compiles import Compiles
 from hdl_kgraph.schema import CONFIDENCE_UNIQUE_MATCH, EdgeKind, NodeKind
 
 #: Instantiated unit kinds that make a subsystem (interfaces, programs and
@@ -322,8 +323,10 @@ def _out(g: nx.MultiDiGraph, node_id: str, kind: EdgeKind) -> Iterable[tuple[str
     return ((v, d) for _u, v, d in g.out_edges(node_id, data=True) if d["kind"] is kind)
 
 
-def facts_from_graph(g: nx.MultiDiGraph) -> SubsystemFacts:
-    """Fill :class:`SubsystemFacts` from an in-memory graph (the build path)."""
+def facts_from_graph(g: nx.MultiDiGraph, compiles: Compiles | None = None) -> SubsystemFacts:
+    """Fill :class:`SubsystemFacts` from an in-memory graph (the build path). *compiles*
+    are those of the design, if they are known."""
+    taken = (compiles or clocks.graph_compiles(g)).default
     facts = SubsystemFacts()
     implements: dict[str, list[str]] = defaultdict(list)  # entity -> architectures
     arch_entities: dict[str, list[str]] = defaultdict(list)  # architecture -> entities
@@ -402,7 +405,9 @@ def facts_from_graph(g: nx.MultiDiGraph) -> SubsystemFacts:
     ]
 
     facts.net_class = classify_nets(
-        {b[1] for b in facts.bindings}, clocks.clock_view(g), clocks.reset_view(g)
+        {b[1] for b in facts.bindings},
+        clocks.clock_view(g, taken=taken),
+        clocks.reset_view(g, taken),
     )
 
     for unit in {c[3] for c in facts.children}:
@@ -439,6 +444,6 @@ def add_speaks(speaks: dict[str, dict[str, float]], unit: str, family: str, conf
     families[family] = max(conf, families.get(family, 0.0))
 
 
-def subsystem_summary(g: nx.MultiDiGraph) -> dict[str, Any]:
+def subsystem_summary(g: nx.MultiDiGraph, compiles: Compiles | None = None) -> dict[str, Any]:
     """The ``subsystems`` payload from an in-memory graph (the build path)."""
-    return summarize(facts_from_graph(g))
+    return summarize(facts_from_graph(g, compiles))
