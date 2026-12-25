@@ -17,9 +17,9 @@ the major version, and schema changes ship with a migration.
   process, and its crossings with it: `` always_ff @(posedge cb) q <= `ifdef X a `else d `endif ; ``.
   Each statement is now read once per branch, with `` `ifndef ``, `` `elsif ``, nested and several
   conditionals, also where a branch tests its own macro again (through a header). Such a crossing is
-  at 0.6, or has `only_with` if the branch is in an `assign` or a connection. What is still not followed (an instance header split between branches, more than 8
-  choices) gives the warning that both branches do not parse, which now names the signals and clocks
-  that the branch reads. No schema version change; needs a rebuild, which `update` does.
+  at 0.6, or has `only_with` if the branch is in an `assign` or a connection. What is still not
+  followed (an instance header split between branches, more than 8 choices) gives the warning that
+  both branches do not parse, which now names the signals and clocks that the branch reads. No schema version change; needs a rebuild, which `update` does.
 
 - **A crossing between two `` `ifdef `` branches that no compile has together is no longer listed
   (#737).** With one flop in the `` `ifdef X `` branch and the other in the `` `else ``, each pair of
