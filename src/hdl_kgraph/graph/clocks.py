@@ -3788,7 +3788,8 @@ def register_net(query: str, pattern: str, role: str, sep: str = "/") -> str | N
     with optional bit selects, Vivado's or Design Compiler's (#328), as
     ``<path>/<signal>`` (``u0/a_q_reg[3]/D``, ``u0/a_q_reg_3_/D`` -> ``u0/a_q``;
     a glob stem stays a glob, ``a_*_reg`` -> ``a_*``). The bits of a bus
-    register name the whole net, as a ``get_nets`` bit does (#281). A path
+    register find the whole net, as a ``get_nets`` bit does (#281); which ones they
+    are is read from *pattern* again (``tie_bits.named_select``). A path
     passes a net, not a cell, so a ``-through`` names a register by its output
     pin only. The roles of :data:`REGISTER_OUTPUT_ROLES` (a
     ``set_case_analysis`` or clock object, #403) read their pins the same way."""
