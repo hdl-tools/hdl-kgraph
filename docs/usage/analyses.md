@@ -1706,13 +1706,25 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   net itself is still a crossing and stays listed — the control is still
   launched in one domain and sampled in another, and it changes when the
   chip enters or leaves test mode; declare that one safe with
-  `set_false_path -from` on the net if it is reviewed. Ties apply per module
-  net, in every instance path, except that a path naming some instances of
-  a module analysed per instance path ties only those copies (#296):
+  `set_false_path -from` on the net if it is reviewed. A net in a module
+  is tied in every instance of it, except that a path naming some instances
+  ties only those copies (#296):
   `set_case_analysis 0 [get_nets u0/sel]` on a module instantiated twice
   expands it (#279) and hides `u0`'s crossing only, and `static_nets`
-  names the copy (`ctop.u0.sel`). A name without a query is a pin or port, as with
-  `get_pins`, in each way Tcl writes a word (#481): `u0/sel`, `{u0/sel}`,
+  names the copy (`ctop.u0.sel`). <a id="sdc-tie-instances"></a>A tie goes
+  through the ports of the instances on the tied net, and only of those
+  (#657). With `bf u1(.i(a)); bf u2(.i(b));` and `a` tied, the crossing of `b`
+  through `u2` is listed, whatever `u2` has there: another net, a part of one, an
+  expression, a constant or nothing. The module is analysed per instance
+  for it. An input pin (`[get_pins v/en]`) is tied behind the pin only: the
+  net in front of it, and another instance `w` on that net, are not (#657). An
+  output pin, and any `get_nets` or `[cdc] static` name, is the whole net. So is an
+  input pin of a black box, as the direction of its pins is not known. If a
+  module has too many instances to analyse it per instance (4096 paths), a
+  tie on some of them does not hold, and a warning says so (`... is one net with
+  those of other instances, which are not analysed apart; it ties nothing`;
+  `not_apart: true` in the `unmatched_names` entry). A name without a query is a
+  pin or port, as with `get_pins`, in each way Tcl writes a word (#481): `u0/sel`, `{u0/sel}`,
   `"u0/sel"`, `[list u0/sel u1/sel]`, `u0/sel\[0\]`; the value may be in braces or
   quotes, too. The Quartus form `{u0:sel}` reads the
   same, and `{u:1:sel}` (or `{u[1]/sel}`, #388) on an instance array ties only element 1 (#387,

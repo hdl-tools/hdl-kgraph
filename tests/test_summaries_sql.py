@@ -321,6 +321,9 @@ _FIXTURE_SETS = [
     # #658: one buffer module on a clock and on data, without a plain net there.
     ["cdc_shared_clock_buffer/top.sv"],
     ["cdc_shared_clock_buffer/top.vhd"],
+    # #657: a tied net on one instance of a module, and a tied pin.
+    ["cdc_tie_instances/top.sv", "cdc_tie_instances/top.sdc"],
+    ["cdc_tie_instances/top.vhd", "cdc_tie_instances/top.sdc"],
     # #579: connections of `ifdef branches that stand for each other.
     ["positional_branches/top.sv"],
     ["positional_branches/commas.sv"],

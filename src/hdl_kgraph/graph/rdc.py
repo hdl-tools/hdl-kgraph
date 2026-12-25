@@ -93,7 +93,7 @@ from dataclasses import dataclass, replace
 from functools import cache
 from typing import Any
 
-from hdl_kgraph.graph import clocks, synchronizers
+from hdl_kgraph.graph import clocks, synchronizers, ties
 from hdl_kgraph.graph.bit_reach import BitReach
 from hdl_kgraph.graph.bits import BitFacts, ClockBits
 from hdl_kgraph.graph.branch_compiles import Compile, NetFlow, same_sources
@@ -203,10 +203,11 @@ def rdc_view(
     expressions: Iterable[PortExpression] = (),
     reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
     bits: ClockBits | None = None,
+    apart: Iterable[str] = (),
 ) -> clocks.AliasView:
     """The aliasing the RDC analysis reads: clock *and* reset targets as roots,
     expanded like the clock view where an SDC object names one instance
-    (*sdc*, #279)."""
+    (*sdc*, #279), and the modules *apart*, too."""
     clocked = list(clocked)
     resets = list(resets)
     return clocks.alias_view(
@@ -223,6 +224,7 @@ def rdc_view(
         reads=reads,
         bits=bits,
         resets=resets,
+        apart=apart,
     )
 
 
@@ -380,18 +382,36 @@ def rdc_crossings(
     sync_resets = list(sync_resets)
     groups = grouped(async_resets)
     by_reset = per_reset(groups)
-    tied: set[str] = set().union(*(view.roots_of(n) for n in sorted(set(static_nets))))
-    drops: dict[str, set[str]] = {}
-    if isinstance(static_nets, Mapping) and any(static_nets.values()):
-        values = clocks.tied_values(view, static_nets)
-        drops = clocks.tied_drops(index.reads, index.readers, values, facts, index.expressions)
+    held = ties.held(view, static_nets)
+    tied = held.roots
+    drops = clocks.tied_drops(
+        index.reads,
+        index.readers,
+        tied,
+        facts,
+        index.expressions,
+        held.reads,
+        index.proc_domain.keys() | index.ambiguous,
+    )
+    # The flops on a tied pin (#657), which the reset does not reach.
+    behind = {
+        (view.find(net), proc)
+        for proc, net, _conf in (
+            view.expand_edges([*async_resets, *sync_resets]) if held.reads else ()
+        )
+        if net in held.reads
+    }
     # A flop reading a synchronous reset only where a tied select does not
     # pick it (#236) is not reset by it: like the CDC bridge's reader.
     by_sync = per_reset(
         {
             key: kept
             for key, flops in grouped(sync_resets).items()
-            if (kept := {p for p in flops if key[0] not in drops.get(p, ())})
+            if (
+                kept := {
+                    p for p in flops if key[0] not in drops.get(p, ()) and (key[0], p) not in behind
+                }
+            )
         }
     )
     sources = {
@@ -465,7 +485,7 @@ def rdc_crossings(
     for reset, launch in sorted(candidates.items()):
         by_domain = launchers_by_domain(reset)
         for domain, flops in sorted(by_reset[reset].items()):
-            raw = sorted(p for p in flops if not is_sync(p))
+            raw = sorted(p for p in flops if not is_sync(p) and (reset, p) not in behind)
             for src_domain in sorted(launch - {domain}):
                 for reg in by_domain[src_domain]:
                     # A shared formal can merge the resets of several tops
@@ -877,6 +897,7 @@ def graph_rdc_keys(
         taken.expressions(clocks.expression_bindings(g)),
         lambda: [*process_edges(EdgeKind.READS), *process_edges(EdgeKind.RESETS)],
         clocks.graph_clock_bits(g, taken),
+        ties.modules_of(static_nets),
     )
     view.has = taken.has
     index = rdc_index(

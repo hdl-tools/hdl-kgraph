@@ -4130,6 +4130,11 @@ Per task, median of 4 repetitions:
   instead of 6.7 s. One cell used 2000 times takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s
   instead of 0.6 s.
 
+  **Ties per instance (#657).** Base a5f97ed (with #658): the clock summary is byte-identical in
+  the four runs. With the SDC, 11 nets are tied. The five modules with a tied port on some instances
+  only are analysed per instance already. Finding them takes 0.01 s of a summary of about 12 s, and
+  there is no further pass.
+
   **A module on a clock and on data (#658).** Base 4b37429 (with #656 and #476): the clock
   summary is byte-identical in the four runs, and takes the same CPU time within the noise.
 

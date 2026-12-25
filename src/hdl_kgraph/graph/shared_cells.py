@@ -48,6 +48,8 @@ class Analysis:
     matched: set[tuple[str, str]]
     case_ambiguous: dict[tuple[str, str], list[str]]
     bits: BitReach
+    #: The ties that do not hold (:func:`~hdl_kgraph.graph.ties.not_held`, #657).
+    unheld: set[tuple[str, str]]
 
 
 @dataclass
