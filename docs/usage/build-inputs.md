@@ -507,6 +507,26 @@ cap u_cap(clk_b,
   , q);
 ```
 
+The same holds for the last connection of the list, whatever it ends with, and for branches
+that write their connections differently (#735): one by name, one with `.*`, one by position.
+Each connection has the port it has in the compile that reads it. The ports and the
+parameters in the header of a module, interface or program, and parameter overrides
+(`#(...)`), may have such branches, too:
+
+```systemverilog
+cap u_cap(
+`ifdef X
+  .c(ca), .*                     // this crossing is listed, `only_with` X
+`else
+  cb, b_q, q
+`endif
+  );
+```
+
+In other lists, such as the arguments of a function or its header, each branch needs a comma of
+its own. Without one the file does not parse with all branches, and the build warns that
+it read this list as a compile without defines does.
+
 <a id="ifdef-clocks"></a>
 **Branches that connect another net (#639, #640).** Two clocks on one port must not
 become one net: that would hide every crossing between them. Nor must two signals:

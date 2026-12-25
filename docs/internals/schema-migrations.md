@@ -1776,6 +1776,15 @@ gives every connection of an `` `ifdef `` branch its `branches`, also if no othe
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is
 a full build anyway (#526).
 
+### Branches of a list without a comma between them need no bump (#735)
+
+An instance whose `` `ifdef `` branches connect by name in one and by position in another has
+CONNECTS edges of both kinds: those by name have a `port_name`, the others a `position`, which
+counts the connections by position only. Each has its `branches`. The nodes and edges of files that
+fell back to the branches of a compile without defines are now those of all branches.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is
+a full build anyway (#526).
+
 ### Calls into an interface or a module need no bump (#721)
 
 A `TASK` or `FUNCTION` of a design unit that uses nets of the unit gets `of_unit: true` and the attrs

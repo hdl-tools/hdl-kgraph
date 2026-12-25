@@ -14296,6 +14296,48 @@ def test_incremental_matches_full_connection_attributes(
     assert updated == _tables(tmp_path)
 
 
+# -- #735: `ifdef branches of a list that end without a comma ------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new"),
+    [
+        ("top.sv", ".c(ca), .q, .d\n", ".c(ca), .d, .q(q)\n"),
+        ("top.sv", ".c(ca), .q, .d\n", ".c(ca), .*\n"),
+        ("top.sv", ".c(ca), .q, .d\n", "1'b0, ca, d, q\n"),
+        ("top.sv", ".c(ca), .q, .d\n", ".c(ca), .q, .d,\n"),
+        ("top.sv", "    c, d, q\n", "    .*\n"),
+        ("dst.sv", "input logic t, input logic c\n", "input logic t, c\n"),
+    ],
+    ids=["paren", "wildcard", "ordered", "comma", "other", "header"],
+)
+def test_incremental_matches_full_branch_ends(
+    tmp_path: Path, fixtures_dir: Path, file: str, old: str, new: str, back: bool
+) -> None:
+    """The crossing is listed before and after a change of the last connection."""
+    dst, top = (fixtures_dir / "branch_ends" / "top.sv").read_text().split("module top")
+    texts = {"dst.sv": dst, "top.sv": "module top" + top}
+    for name, text in texts.items():
+        (tmp_path / name).write_text(text)
+    assert texts[file].count(old) == 1
+    versions = [texts[file], texts[file].replace(old, new)]
+    if back:
+        versions.reverse()
+    for number, text in enumerate(versions):
+        (tmp_path / file).write_text(text)
+        if number:
+            _update(tmp_path)
+        else:
+            run_build(tmp_path)
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        if ".q, .d,\n" not in text:  # a comma too many is no valid list
+            assert [e.get("only_with") for e in payload["cdc_suspects"]] == ["X"]
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #579: positional connections of `ifdef branches ---------------------------
 
 
