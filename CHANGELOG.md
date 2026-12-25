@@ -470,6 +470,11 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A port of an interface has no direction behind another port either (#542).** `bus_if.m b` and `bus_if b`
+  behind an `output` were stored as outputs, so `lint` reported `output port 'b' is never driven`. They
+  have no direction now, as the first port of a list has none. A port of a `typedef` (`output logic a, byte_t
+  b`) keeps that of the port before it. No schema or IR version change.
+
 - **`power_domains` reads the same after an `update` as after a `build` (#592).** The keys of a
   strategy came in the order of the UPF parser after a build and sorted after an update. Now they
   have one order in both. No schema or IR version change.

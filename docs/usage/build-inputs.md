@@ -463,6 +463,10 @@ in a skipped branch that starts without a direction the port before the
 conditional. Conditions are compared as written, so two conditionals on `DBG`
 go together, but not one on `(!DBG)` with the `` `else `` of one on `DBG`.
 
+A port of an interface (`bus_if.m b`, `bus_if b`) has no direction and continues none (#542), nor
+does a name behind it (`bus_if.m a, b`). `bus_if b` alone reads like a port of a `typedef`, which does
+continue the direction: it is of an interface if the build has an interface of that name.
+
 A port that only a skipped branch lists stays `conditional` at 0.6. It takes an
 `index`, so the ports behind it have a higher one than a compile without defines
 gives them. `index` is only the order of the list: an instance connected by

@@ -1282,6 +1282,7 @@ class _Linker:
         if self._any_alias:
             self._unalias_processes()
         self._set_generics()
+        self._drop_bus_directions()
         for ref in deferred:
             self._resolve(ref)
         for node in list(self.node_obj.values()):
@@ -5059,6 +5060,19 @@ class _Linker:
                 package = node.name if node.kind is NodeKind.VHDL_PACKAGE else None
                 return max(seen, key=lambda held: len(held["blocks"])), package
         return None
+
+    def _drop_bus_directions(self) -> None:
+        """Take from each port of an interface type (``bif b``) the direction that pass 1
+        gave it from the port before it, as it does for a ``typedef`` (#542). The IR keeps it."""
+        for (kind, _name), ids in list(self.definitions.items()):
+            for port_id in ids if kind is NodeKind.PORT else ():
+                port = self.node_obj[port_id]
+                if "inherited_direction" not in port.attrs:
+                    continue
+                if (NodeKind.INTERFACE, str(port.attrs["type_text"])) in self.definitions:
+                    attrs = {k: v for k, v in port.attrs.items() if k != "direction"}
+                    self.node_obj[port_id] = replace(port, attrs=attrs)
+                    self.graph.nodes[port_id]["attrs"] = attrs
 
     def _set_generics(self) -> None:
         """Give each VHDL instance the generics of the unit it is bound to (#697): its
