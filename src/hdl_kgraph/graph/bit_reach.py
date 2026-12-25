@@ -224,8 +224,9 @@ class BitReach(Shapes):
         if root not in self._even:
             sizes = [self._sizes(net) for net in self._names_of(root)]
             shapes = {None if s is None else tuple(abs(a - b) for a, b in s) for s in sizes}
-            known = len(shapes) == 1 and None not in shapes
-            self._even[root] = known and not self._is_cut(root)
+            known = len(shapes) == 1 and None not in shapes and not self._is_cut(root)
+            decls = (self._declared(clocks.base_id(net)) for net in self._names_of(root))
+            self._even[root] = known and all(d is None or self._decls.is_fixed(d) for d in decls)
         return self._even[root]
 
     def _is_struct(self, net: str) -> bool:
@@ -603,7 +604,7 @@ class BitReach(Shapes):
             sigs = nets.get(part[1], set())
             sig = next(iter(sigs), "")
             decl = self._declared(clocks.base_id(sig)) if sig else None
-            if decl is not None and decl.attrs.get("cut"):  # another width in some compile
+            if decl is not None and not self._decls.is_fixed(decl):
                 return None
             steps = self._steps(sig, part[2], env) if sig else ()
             if len(sigs) != 1 or len(steps) != len(split_select(part[2]) or ()):
