@@ -2198,7 +2198,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - **A copy is followed bit by bit (#664)**: `assign v = {b, a};`, `assign {y, x} = v;`,
     `assign v = x;`, `assign v[1:0] = ~x[2:1];`, the same in a generate loop (`assign v[g] =
     x[g];`), and in an `always_comb` or `always @*` without `if`, `case`, a loop, a call or a
-    local variable in the copy. The places count from the right end, whatever the
+    local variable in the copy. A concatenation on a port (`.d({b, a})`, `.q({y, x})`) is
+    such a copy too, but not on an instance array. The places count from the right end, whatever the
     ranges (`[0:3]`, `[7:4]`). It takes nets, parts with constant bounds, constants with a size,
     `~` and concatenations of these, and both sides must have the same, known width. Else each
     bit of the target takes all of the source, as before: an operator, `!`, a cast, a
@@ -2225,7 +2226,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     synchronizer; the other nets it reads are not looked at, as with `en = ack & valid;`.
   - The members of a `typedef struct` are told apart behind a port, too, when both sides have
     this one type. Those of a `union` are not.
-  - Not told apart yet (#664): VHDL, a concatenation on a port, a copy of a `struct` as a whole
+  - Not told apart yet (#664): VHDL, a copy of a `struct` as a whole
     (`assign t = s;`), a process on one clock in a generate loop, a
     port range with a parameter on its right side (`[W:1]`), and two `` `ifdef `` branches that
     connect two bits of one net to a port. Their false rows stay.

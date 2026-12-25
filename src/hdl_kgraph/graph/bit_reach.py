@@ -722,9 +722,10 @@ class BitReach(Shapes):
     def _moves(self, proc: str) -> list[tuple[NetExpr, NetExpr]]:
         """What *proc* copies, inverted or not: ``(target, source)``, without a target
         that it also makes in another way."""
-        proc = clocks.base_id(proc)
+        expressions = self._index.expressions
+        proc = proc if proc in expressions else clocks.base_id(proc)
         if proc not in self._moved:
-            facts = self._facts.proc(proc)
+            facts = expressions[proc] if proc in expressions else self._facts.proc(proc)
             out: list[tuple[NetExpr, NetExpr]] = []
             # The names each target is made of; ``!v`` is one bit made of all of ``v``.
             made: dict[str, set[str]] = defaultdict(set)
@@ -769,11 +770,17 @@ class BitReach(Shapes):
         if asked is None or not onto or not made.issuperset(here):
             return None
         low, high = asked
+        envs = self._envs(proc, min(onto))
+        if proc in self._index.expressions:  # of an instance, maybe in a loop
+            attrs = self._inst(clocks.base_id(proc))
+            outward = proc.split(clocks.EXPR_SEP)[2] == "o"
+            net = min(onto) if outward else min(set().union(*reads.values()))
+            envs = [None] if attrs.get("array") else self._elements(attrs, net) or [None]
         out: set[Demand] = set()
         for to, of in self._moves(proc):
             if of[0] == "constant" or here.isdisjoint(name for name, _select in nets_in(to)):
                 continue
-            for env in self._envs(proc, min(onto)):
+            for env in envs:
                 left, right = self._laid_out(to, drives, env), self._laid_out(of, reads, env)
                 if left is None or right is None:
                     return None

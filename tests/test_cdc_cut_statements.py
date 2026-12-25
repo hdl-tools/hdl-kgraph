@@ -77,6 +77,9 @@ _FORMS = {
     "always_comb": f"logic e; always_ff @(posedge cb) e <= d;\n"
     f"logic [2:0] w; always_comb w = {{{_if('a,')}{_if('b,', name='Y')}e}};"
     + _READS.replace("w[1]", "w[2]").replace("w[0]", "w[1]"),
+    "optional part of a port": "logic [2:0] w; logic e; always_ff @(posedge cb) e <= d;\n"
+    f"copy #(.W(3)) u (.d({{{_if('a,')}{_if('b,', name='Y')}e}}), .q(w));"
+    + _READS.replace("w[1]", "w[2]").replace("w[0]", "w[1]"),
     "optional part of a parameter": f"localparam K = 0 {_if('+ 1')};\n"
     f"{_VECTORS}assign w = {{x[K], x[1-K]}};{_READS}",
     "input of a buf": f"{_VECTORS}buf u (w[0], {_if('x[0]', 'x[1]')}); assign w[1] = a;{_READS}",
