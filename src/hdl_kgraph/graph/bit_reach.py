@@ -639,6 +639,25 @@ class BitReach(Shapes):
                 out.add((held, (sig, tuple(steps))))
         return out if len(sources) == 1 else set()
 
+    def is_shared_out(self, root: str) -> bool:
+        """Whether an instance array has a port of one bit that is a name of the net
+        *root*, and another name of it has more bits or a type that is not known: its
+        elements take a bit each, although no select says so (``t q; sync u [3:0] (.d(q));``
+        with a type ``t``)."""
+        names = set(self._names_of(root))
+        nets = {clocks.base_id(name) for name in names}
+        if all(self._sizes(name) == [] for name in names):
+            return False
+        for formal in sorted(nets):
+            held = self._facts.net(formal)
+            if held is None or not held.port or held.wide:
+                continue
+            rows = [r for r in self._formals(formal) if not r.outward and r.net in nets]
+            attrs = self._read.attrs([r.inst for r in rows]) if rows else {}
+            if any(attrs.get(r.inst, {}).get("array") for r in rows):
+                return True
+        return False
+
     def link_element(self, link: str) -> tuple[str, ...] | None:
         """The indexes of the one element that the select link *link* takes of its net, or
         ``None``."""

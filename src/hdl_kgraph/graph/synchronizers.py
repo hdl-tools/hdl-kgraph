@@ -1779,7 +1779,9 @@ class _Classifier:
         narrowed = self._through if self._inverting else self._linked
         net = self._facts.net(self._base(sig if narrowed else src))
         sig = src
-        wide = net is None or net.wide or (narrowed and self._is_bus(src, launch, capture))
+        wide = net is None or net.wide
+        if not wide and (narrowed or (self._bits is not None and self._bits.is_shared_out(src))):
+            wide = self._is_bus(src, launch, capture)
         if status == "ok":
             if not wide:
                 return Synchronizer("n_flop", stages, conf, "structure")

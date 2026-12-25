@@ -100,8 +100,10 @@ def _top(body: str, params: str = "", before: str = "") -> str:
 
 
 _PACKAGE = (
-    "package p; typedef logic [3:0] w_t; typedef struct packed {logic irq, ack;} s_t; endpackage\n"
+    "package p; typedef logic b_t; typedef logic [3:0] w_t;"
+    " typedef struct packed {logic irq, ack;} s_t; endpackage\n"
 )
+_ARRAY = "sync1_wrap u [3:0] (.clk(cb), .d(q), .q(r));"
 _SOURCE = (
     "module src (input logic ca, input logic [3:0] d);"
     " logic [3:0] q; always_ff @(posedge ca) q <= d; endmodule\n"
@@ -133,6 +135,11 @@ _ID = _WHOLE.replace("own (", "own #(parameter ID) (").format("ID")
          _MANY),
         (_top(f"{_REG} logic [3:0] w; assign w = q; sync1 u (.clk(cb), .d(w[1]), .q(r[0]));"
               " sync1 v (.clk(cb), .d(q[1]), .q(r[1]));"), _ONE),
+        # An array on a register of a named type: no select says that the bits go apart.
+        (_top(f"p::w_t q; always_ff @(posedge ca) q <= d; {_ARRAY}",
+              before=_PACKAGE), _MANY),
+        (_top(f"p::b_t q; always_ff @(posedge ca) q <= d[0]; {_ARRAY}",
+              before=_PACKAGE), _ONE),
         # By hierarchical names (#571).
         (_top("src s (.ca, .d); sync1 u (.clk(cb), .d(s.q[2]), .q(r[0]));", before=_SOURCE), _ONE),
         (_top("src s (.ca, .d); " + _TWO.format("s.q[2]", "cb", "s.q[2]"), before=_SOURCE), _ONE),
@@ -158,7 +165,9 @@ _ID = _WHOLE.replace("own (", "own #(parameter ID) (").format("ID")
         (_top(f"{_REG} logic [3:0] n; assign n = ~q; " + _LOOP.format(4).replace("q[g]", "n[g]")),
          _MANY),
     ],
-    ids=["status_bits", "members", "typedef", "unpacked", "modules", "modules_one_bit", "wire", "wire_one_bit", "hierarchical", "hierarchical_twice", "hierarchical_two", "hierarchical_loop",
+    ids=["status_bits", "members", "typedef", "unpacked", "modules", "modules_one_bit", "wire",
+         "wire_one_bit", "typed_array", "one_bit_typed_array", "hierarchical", "hierarchical_twice",
+         "hierarchical_two", "hierarchical_loop",
          "two_clocks", "one_step", "bounds_unknown", "index_unknown", "index_unknown_twice",
          "two_unknown", "in_place_same", "in_place_other", "inverted"],
 )  # fmt: skip
