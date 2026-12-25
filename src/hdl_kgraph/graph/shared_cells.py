@@ -36,6 +36,7 @@ from typing import Any
 
 from hdl_kgraph.graph import clocks, synchronizers
 from hdl_kgraph.graph.bit_reach import BitReach
+from hdl_kgraph.graph.port_expressions import EXPR_SEP
 
 #: How many ways into a crossing are looked at one by one. With more, the instances of
 #: the modules on them are told apart unseen, whether a wrong driver is there or not.
@@ -74,12 +75,15 @@ class Settled:
 
 
 def _asked(found: Analysis, facts: Any, joined: _JoinedNets) -> set[synchronizers.Question]:
-    """What the verdicts on the crossings *found* rest on, and the drivers that some of
-    them have only because *joined* are one net for all instances (#723)."""
+    """What the verdicts on the crossings *found* rest on, what the crossings do that
+    exist through a port that joins nets of *joined*, only, and the drivers that some of
+    them have only because these are one net for all instances (#723)."""
     classifier = synchronizers._Classifier(found.index, facts, clocks.base_id, bits=found.bits)
     classifier.asked = set()
     open_: list[clocks.Crossing] = []
     for crossing in found.crossings:
+        if not joined.crosses(*crossing[:2], crossing[3]):
+            classifier.launchers(crossing[0])
         classifier.asked |= joined.strangers(crossing)
         sync = classifier.classify(crossing)
         if sync is None or synchronizers.is_unsynchronized(sync):
@@ -152,10 +156,16 @@ class _JoinedNets:
         self._walked: set[tuple[str, str]] = set()  # by :meth:`strangers`
         #: By :meth:`strangers`: net -> its pieces that such a driver is on.
         self._foreign: dict[str, set[str]] = defaultdict(set)
-        self._launching: dict[tuple[str, str], bool] = {}
+        self._launching: dict[tuple[str, str], set[str]] = {}
         #: net -> the ports several instances are connected to it, or to a part
         #: of it (#685), with
         self.feeds: dict[str, set[str]] = defaultdict(set)
+        #: ``(source, target, outward)`` of the links of a part of a net -> their instances
+        self._linking: dict[tuple[str, str, bool], set[str]] = defaultdict(set)
+        for out in (False, True):
+            ends = [(inst, formal, net, conf) for inst, formal, net, conf, o in linked if o is out]
+            for inst, formal, net, _conf in ends if ctx is None else ctx.bindings(ends):
+                self._linking[(formal, net, True) if out else (net, formal, False)].add(inst)
         parts = [(inst, formal, net, conf) for inst, formal, net, conf, out in linked if not out]
         for inst, formal, actual, _conf in parts if ctx is None else ctx.bindings(parts):
             takers[formal, actual].add(inst)
@@ -277,6 +287,19 @@ class _JoinedNets:
             if where & outside or self._pieces.find(formal) in linked
         }
 
+    def crosses(self, sig: str, driver: str, reader: str) -> bool:
+        """Whether *driver* reaches *reader* on *sig* whatever ports join, or
+        *reader* is behind such a port, and so on the nets of every instance.
+        Behind the output of a shared buffer it gets the data of one of them."""
+        ports = self.ports.get(sig)
+        if not ports:
+            return True
+        find = self._pieces.find
+        real = {find(formal) for formal, _outside in ports}
+        real |= {find(n) for root, _c, n in self._index.drives.get(driver, ()) if root == sig}
+        nets = (n for root, _c, n in self._index.reads.get(reader, ()) if root == sig)
+        return not real.isdisjoint(map(find, nets))
+
     def _between(self, name: str) -> set[str]:
         """The ports that join a driver which :meth:`strangers` found on the net *name*
         with nets that it does not reach (#723)."""
@@ -309,21 +332,22 @@ class _JoinedNets:
     def strangers(self, crossing: clocks.Crossing) -> set[synchronizers.Question]:
         """The nets on the way into *crossing* that have a driver which does not get
         there in any instance: what it brings is of another one (#723). It counts only if
-        it can launch a crossing: no constant, and nothing behind inputs of the design.
+        that is a register which could be named instead of the right ones: no constant, no
+        input of the design, and no register that gets there on another way.
         A way leaves a module by the instance it came in by. With more than
         :data:`MAX_WAYS` of them the instances are left out, and every net on the way is
         asked for."""
         sig, _driver, _launch, reader, domain, _conf = crossing
         index, find = self._index, self._pieces.find
-        reads = [(sig, find(n)) for root, _c, n in index.reads.get(reader, ()) if root == sig]
-        todo: list[tuple[str, str, tuple[str, ...]]] = []
-        for name, net in reads:
-            if (net, domain) not in self._walked:
-                self._walked.add((net, domain))
-                todo.append((name, net, ()))
+        reads = {find(n) for root, _c, n in index.reads.get(reader, ()) if root == sig}
+        if all((net, domain) in self._walked for net in reads):
+            return set()
+        self._walked |= {(net, domain) for net in reads}
+        todo: list[tuple[str, str, tuple[str, ...]]] = [(sig, net, ()) for net in reads]
         seen = set(todo)
         depth = clocks.MAX_CONTEXT_DEPTH
         met: dict[str, set[str]] = defaultdict(set)  # net -> its pieces on the way
+        passed: set[str] = set()  # the drivers on the way that are no registers
         while todo:
             name, net, path = todo.pop()
             met[name].add(net)
@@ -334,8 +358,11 @@ class _JoinedNets:
                 continue
             ways: list[tuple[str, str, tuple[str, ...]]] = []
             for proc in index.drivers.get(name, ()):
-                if proc not in index.proc_domain and net in self._driven(proc, name):
-                    ways += [(root, find(n), path) for root, _c, n in index.reads.get(proc, ())]
+                if proc in index.proc_domain or net not in self._driven(proc, name):
+                    continue
+                for beyond in self._over(proc, path, depth):
+                    passed.add(proc)
+                    ways += [(root, find(n), beyond) for root, _c, n in index.reads.get(proc, ())]
             for port in self._ends.get(net, ()):
                 used = self._used[port]
                 if find(port) == net:
@@ -351,35 +378,64 @@ class _JoinedNets:
             fresh = set(ways) - seen
             seen |= fresh
             todo += fresh
-        found: set[synchronizers.Question] = set()
+        # Registers that a stranger brings are no reason if they get there in any case.
+        right: set[str] = set()
+        strange: list[tuple[str, str]] = []
         for name, nets in met.items():
-            if name not in self.ports:
-                continue
             for proc in index.drivers.get(name, ()):
-                driven = self._driven(proc, name)
-                if (not depth or nets.isdisjoint(driven)) and self._launches(proc, domain):
-                    self._foreign[name] |= driven
-                    found.add((name, "launch"))
+                register = proc in index.proc_domain
+                reached = register and not nets.isdisjoint(self._driven(proc, name))
+                if depth and (reached or proc in passed):
+                    right |= {proc} if register else set()
+                elif name in self.ports:
+                    strange.append((name, proc))
+        found: set[synchronizers.Question] = set()
+        for name, proc in strange:
+            if self._launchers(proc, domain) - right:
+                self._foreign[name] |= self._driven(proc, name)
+                found.add((name, "launch"))
         return found
 
-    def _launches(self, proc: str, domain: str) -> bool:
-        """Whether *proc* is a register on another clock than *domain*, or gets the value
-        of one through logic and any port."""
+    def _over(self, proc: str, path: tuple[str, ...], depth: int) -> list[tuple[str, ...]]:
+        """The instances that a way is in behind *proc*. An expression or a part of a net on
+        a port is outside of its instance for an input, and inside for an output."""
+        inward = False
+        insts: set[str] = set()
+        if EXPR_SEP in proc:
+            inst, _formal, side, *_rest = proc.split(EXPR_SEP)
+            inward, insts = side == "o", {inst}
+        elif clocks.LINK_SEP in proc:
+            target, source = proc.split(clocks.LINK_SEP, 1)
+            inward = (source, target, True) in self._linking
+            insts = self._linking.get((source, target, inward), set())
+        if not depth or not insts:
+            return [path]
+        if inward:
+            return [(*path, inst) for inst in insts] if len(path) < depth else []
+        if not path:
+            return [path]
+        same = clocks.step_id(path[-1]) in {clocks.step_id(inst) for inst in insts}
+        return [path[:-1]] if same else []
+
+    def _launchers(self, proc: str, domain: str) -> set[str]:
+        """*proc* if it is a register on another clock than *domain*, or those that it gets
+        the value of through logic and any port."""
         index = self._index
         if (proc, domain) not in self._launching:
             seen, todo = {proc}, [proc]
-            launches = False
-            while todo and not launches:
+            found: set[str] = set()
+            while todo:
                 at = todo.pop()
                 if at in index.proc_domain:
-                    launches = index.proc_domain[at][0] != domain
+                    if index.proc_domain[at][0] != domain:
+                        found.add(at)
                     continue
                 before = {
                     p for net, _c, _n in index.reads.get(at, ()) for p in index.drivers.get(net, ())
                 }
                 todo += before - seen
                 seen |= before
-            self._launching[proc, domain] = launches
+            self._launching[proc, domain] = found
         return self._launching[proc, domain]
 
     def _driven(self, proc: str, name: str) -> set[str]:

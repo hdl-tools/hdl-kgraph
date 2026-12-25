@@ -173,10 +173,11 @@ endmodule
         ("  assign w = e;", []),
         ("  logic v; assign v = e & d; assign w = ~v;", []),
         ("  always_ff @(posedge cb) w <= d;", []),  # on the reader's clock
+        ("  assign w = a & e;", []),  # the right register once more
         ("  always_ff @(posedge ca) w <= d;", ["buff"]),
         ("  logic v; always_ff @(posedge ca) v <= d; assign w = v & e;", ["buff"]),
     ],
-    ids=["open", "tied", "input", "logic", "reader", "register", "behind logic"],
+    ids=["open", "tied", "input", "logic", "reader", "same", "register", "behind logic"],
 )
 def test_only_a_register_that_can_launch_tells_apart(
     tmp_path: Path, drive: str, apart: list[str]
