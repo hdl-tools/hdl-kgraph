@@ -2177,6 +2177,9 @@ def _execute(
         files_meta.extend(_filelist_meta(fl, base, seen_meta))
     if vhdl_file_libs:
         irs.append(_library_ir(vhdl_file_libs, options.vhdl_libraries))
+    elif dirty_files is not None:
+        # The last VHDL file may be gone, and its library with it (#595).
+        dirty_files = dirty_files | {_VHDL_LIBRARIES}
 
     progress(f"pass 2: linking {len(irs)} unit(s) into the graph")
     _t_link = time.perf_counter()
@@ -3050,6 +3053,10 @@ def _library_for(path: Path, libraries: dict[str, Path]) -> str:
     return best
 
 
+#: The unit of the LIBRARY nodes, which belong to no file.
+_VHDL_LIBRARIES = "<vhdl-libraries>"
+
+
 def _library_ir(file_libs: dict[str, str], libraries: dict[str, Path]) -> FileIR:
     """LIBRARY nodes + LIBRARY->FILE DECLARES edges for the VHDL files seen.
 
@@ -3057,7 +3064,7 @@ def _library_ir(file_libs: dict[str, str], libraries: dict[str, Path]) -> FileIR
     nodes win the linker's first-occurrence dedupe, so the minimal FILE
     stubs here only matter if a file somehow failed to parse.
     """
-    ir = FileIR(path="<vhdl-libraries>")
+    ir = FileIR(path=_VHDL_LIBRARIES)
     seen: set[str] = set()
     for relpath, library in file_libs.items():
         lib_id = library_node_id(library)
