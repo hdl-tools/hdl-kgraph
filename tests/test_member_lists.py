@@ -132,6 +132,73 @@ def test_a_statement_with_a_list(tmp_path: Path, statement: str) -> None:
     assert _domains(found) == {("ca", "cb")}
 
 
+#: Version 0.5.0 of the grammar takes these for a target, too, without parentheses around the
+#: list (#775).
+_IN_LISTS = [
+    "{{v[1], s.b}, d}",
+    "{d, {v[1], s.b}}",
+    "{{{v[1], s.b}, d}, d}",
+    "{{v[1], pk::K}, d}",
+    "{{v[1], pk::K, s.b}, {v[0], pk::K}}",
+    "{{d, v[pk::K]}, d}",
+    "{(d + v[pk::K]), d}",
+    "{(d ? v[pk::K] : d), d}",
+    "{(d + m[pk::K][pk::K +: 1]), d}",
+    "{(v[1] && n.w[pk::K]), d}",
+    "m[d & v[pk::K]]",
+    "m[({v[1], s.b})]",
+    "m[{v[1], cl#(1)::K}]",
+    "{{v[1], cl#(1)::K}, d}",
+    "f({v[1], pk::f(v[pk::K])})",
+    "{{v[1], pk::t'(d)}, d}",
+]
+
+
+@pytest.mark.parametrize("use", ["{}", "({} == 3'b11)", "(d ? {} : 3'b0)"])
+@pytest.mark.parametrize("items", _IN_LISTS)
+def test_a_list_in_a_list(tmp_path: Path, items: str, use: str) -> None:
+    """Of these, nothing in the graph says that they were read with more parentheses."""
+    package = (
+        "package pk; localparam K = 1; typedef logic t;\n"
+        "  function automatic logic f(input logic i); return i; endfunction\n"
+        "endpackage\n"
+        "class cl #(int W = 1); localparam K = W; endclass\n"
+    )
+    text = f"{package}{_HEAD}  assign x = {use.format(items)};{_X}{_TAIL}"
+    report, found = _build(tmp_path, text)
+    assert report.parse_error_count == 0
+    assert _domains(found) == {("ca", "cb")}
+    dump = _dump(tmp_path)
+    assert "(pk::K)" not in dump and "\\u000b" not in dump
+    assert "K" not in {e["signal_name"] for e in found["cdc_suspects"]}
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("x = {{a, s.b}, c};", ["s.b"]),
+        ("x = {a, s.b};", []),
+        ("{{a, s.b}, c} = x;", []),
+        ("; {{a, s.b}, c} = x;", []),
+        ("two u (.o({y, s.b}));", []),
+        ("{{a, s.b}, c} <= x;", []),
+        ("x = {a, v[p::K]};", ["p::K"]),
+        ("x = {{a, p::f(b)}, s.w[p::K]};", ["p::K", "p::f(b)"]),
+        ("x = v[p::K];", []),
+        ("x = {{a, p::t'(b)}, c};", ["p::t'(b)"]),
+        ("x = {{a, p::t'{a, b}}, c};", ["p::t'{a, b}"]),
+        ("x = {{a, c#(1)::K, 2'(b)}, c};", ["c#(1)::K"]),
+        ("x = {{a, c#(1)}, c};", []),
+        ("x = m[{a, s.b}];", ["s.b"]),
+        ("m[{a, s.b}] = x;", ["s.b"]),
+        ("{v[p::K], a} = x;", ["p::K"]),
+    ],
+)
+def test_the_members_of_a_text(text: str, found: list[str]) -> None:
+    lists = member_lists.member_lists(text.encode())
+    assert [text[a:b] for _extent, members in lists for a, b in members] == found
+
+
 @pytest.mark.parametrize(
     "target",
     [

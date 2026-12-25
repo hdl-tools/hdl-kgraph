@@ -11,6 +11,13 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **The SystemVerilog grammar is `tree-sitter-systemverilog` 0.5 (#775), up from 0.3.** The members
+  of a struct are told apart in more places: of `(s.b & c)`, `{s.b, c}` and `.i({s.b, c})`, only
+  `s.b` counts as read now, not all of `s`, so a false crossing over another member goes. The count
+  of `{N{x}}` is no longer read as data. A net named by way of its own module (`top.a`) counts as
+  that net in `assign y = top.a;`. The few valid lists that 0.5 rejects and 0.3 did not, such as
+  `{{a, pk::K}, c}`, are read all the same. No schema or IR version change; needs a rebuild, which
+  `update` does.
 - **A statement that the parser cannot read is named where crossings are reported (#774).** Such a
   statement is dropped, and the crossings over the nets that it writes were missing without a word:
   `query cdc` said `no CDC suspects found`. Now the build warns `top.sv: a statement with a syntax

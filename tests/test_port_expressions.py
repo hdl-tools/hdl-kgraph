@@ -449,8 +449,14 @@ def test_a_vhdl_member_is_not_the_net_of_its_name(tmp_path: Path, fixtures_dir: 
             },
         ),
         ("a.f", {"op": "copy", "data": ["a"], "index": [], "parts": {"r": {"a": [".f"]}}}),
-        ("(a.f)", {"op": "copy", "data": ["a"], "index": []}),
+        ("(a.f)", {"op": "copy", "data": ["a"], "index": [], "parts": {"r": {"a": [".f"]}}}),
         ("(a.f())", {"op": "logic", "data": ["a"], "index": []}),
+        (
+            "{a.f, b}",
+            {"op": "copy", "data": ["a", "b"], "index": [], "parts": {"r": {"a": [".f"]}}},
+        ),
+        ("{4{b}}", {"op": "copy", "data": ["b"], "index": []}),
+        ("{pk::N{b}}", {"op": "copy", "data": ["b"], "index": []}),
     ],
 )
 def test_the_facts_of_a_connection(expr: str, facts: dict[str, Any] | None) -> None:

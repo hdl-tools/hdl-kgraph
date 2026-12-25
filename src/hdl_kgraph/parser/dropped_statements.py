@@ -216,6 +216,7 @@ def warning(
         )
 
     found: dict[str, None] = {}
+    told: set[tuple[int, str, str]] = set()
     for error in errors:
         tokens = _tokens(error.item_text, error.item_row)
         if not tokens:
@@ -240,7 +241,9 @@ def warning(
             lost = edges and one and not any(is_clocked(t.row) for t in nets)
             names = [t.text for t in nets if lost or missing(t)]
         names = list(dict.fromkeys(names))
-        if names:
+        this = (error.item_row, error.item_text, ",".join(names))
+        if names and this not in told:  # one item can have several errors
+            told.add(this)
             at = origin(error.row)
             more = f" and {len(names) - MAX_NAMED} more" if len(names) > MAX_NAMED else ""
             found[f"{', '.join(names[:MAX_NAMED])}{more} ({at.file}:{at.line})"] = None

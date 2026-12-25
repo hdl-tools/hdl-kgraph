@@ -1,7 +1,7 @@
 """Source-level workarounds for ``tree-sitter-systemverilog`` grammar gaps.
 
-The bundled grammar (gmlarumbe ``tree-sitter-systemverilog`` 0.3.1, the latest
-release as of writing) rejects a *function call* used as the casting type of a
+The bundled grammar (gmlarumbe ``tree-sitter-systemverilog``, up to 0.5.0, the
+latest release as of writing) rejects a *function call* used as the casting type of a
 size cast — for example ``$clog2(QDEPTH)'(1)`` — even though the IEEE 1800 BNF
 permits a ``constant_function_call`` there (``casting_type ::=
 ... | constant_primary | ...``). The construct is common in RTL that sizes a
