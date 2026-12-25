@@ -935,6 +935,10 @@ _FIXTURE_SETS = [
     ["sdc_net_bits/top.sv", "sdc_net_bits/bits.sdc"],
     # #428: selects that are copies and inversions of a tied net.
     ["tie_copies/top.sv", "tie_copies/ties.sdc"],
+    # #693: ties on some bits of a vector, and on one that it does not have.
+    ["tie_bits/top.sv", "tie_bits/ties.sdc"],
+    # #692: false paths on some bits of a vector.
+    ["false_path_bits/top.sv", "false_path_bits/paths.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],

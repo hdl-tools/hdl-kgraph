@@ -3829,8 +3829,13 @@ def _edit_register_rename_y(p: Path) -> None:
 
 
 def _edit_register_sdc_capture(p: Path) -> None:
-    # -to qb_reg becomes -to qc_reg: a_q -> cb listed again, a_q -> cc waived.
-    _replace(p, "c.sdc", "-to [get_cells qb_reg]", "-to [get_cells qc_reg]")
+    # a_q[0] -> qb becomes a_q[1] -> qc: a_q -> cb listed again, a_q -> cc waived.
+    _replace(
+        p,
+        "c.sdc",
+        "-from [get_cells {a_q_reg[0]}] -to [get_cells qb_reg]",
+        "-from [get_cells {a_q_reg[1]}] -to [get_cells qc_reg]",
+    )
 
 
 @pytest.mark.parametrize(
@@ -3890,8 +3895,8 @@ def _edit_forms_reset_pin_to_data(p: Path) -> None:
 
 
 def _edit_inst_to_array(p: Path) -> None:
-    # w_reg becomes an instance array: w_reg[0] names its element, w listed
-    # again and the object said.
+    # w_reg becomes an instance array: w_reg[0] and w_reg[1] name its elements, w is
+    # listed again and the objects said, with the bits of w that are left (#692).
     _replace(p, "inst.sv", "output logic o, qv", "output logic [1:0] o, output logic qv")
     _replace(p, "inst.sv", "sub w_reg(.i(d[0]), .o(o));", "sub w_reg[1:0](.i(d[1:0]), .o(o));")
 
@@ -3902,7 +3907,13 @@ def _edit_inst_to_array(p: Path) -> None:
         ("forms", _edit_forms_scalar_to_vector, {"b_q"}, 0, ["zz_*_reg"]),
         ("forms", _edit_forms_reset_pin_to_data, {"r"}, 1, ["b_q_reg_0_", "zz_*_reg"]),
         ("forms", _edit_unrelated, {"b_q"}, 0, ["b_q_reg_0_", "zz_*_reg"]),
-        ("inst", _edit_inst_to_array, {"v", "w"}, 0, ["v_reg[1]", "w_reg[0]"]),
+        (
+            "inst",
+            _edit_inst_to_array,
+            {"v", "w"},
+            0,
+            ["v_reg[1]", "w_reg[0]", "w_reg[1]", "w_reg[0] w_reg[1] w_reg[2] w_reg[3]"],
+        ),
         ("inst", _edit_unrelated, {"v"}, 0, ["v_reg[1]"]),
     ],
     ids=["dc-scalar-to-vector", "reset-pin-to-data", "forms-unrelated", "to-array", "unrelated"],
@@ -7806,16 +7817,17 @@ def test_incremental_matches_full_source_clock_pin(
 
 
 def test_incremental_matches_full_flat_name_index(tmp_path: Path, fixtures_dir: Path) -> None:
-    """#530: update == build as HDL edits make ``m_s_reg[0]`` of a clean SDC file
-    a bit of the register ``s``, the instance ``s_reg[0]``, and a bit again."""
+    """#530: update == build as HDL edits make ``m_s_reg[0]`` and its three
+    neighbours in a clean SDC file the bits of the register ``s``, two of them
+    instances ``s_reg``, and all bits again."""
     text = (fixtures_dir / "sdc_flat_name_index" / "shadow.sv").read_text()
     leaf, mid, top = text.split("\nmodule ")[-3:]
     (tmp_path / "leaf.sv").write_text(f"module {leaf}")
     (tmp_path / "mid.sv").write_text(f"module {mid}\n".replace("leaf s_reg ", "leaf v "))
     (tmp_path / "top.sv").write_text(f"module {top}")
-    (tmp_path / "c.sdc").write_text(
-        (fixtures_dir / "sdc_flat_name_index" / "shadow.sdc").read_text()
-    )
+    sdc = (fixtures_dir / "sdc_flat_name_index" / "shadow.sdc").read_text()
+    names = " ".join(f"m_s_reg[{bit}]" for bit in range(4))
+    (tmp_path / "c.sdc").write_text(sdc.replace("m_s_reg[0]", names))
 
     def waived() -> list[str]:
         payload = json.loads(_clock_summary(tmp_path) or "{}")
@@ -7828,7 +7840,7 @@ def test_incremental_matches_full_flat_name_index(tmp_path: Path, fixtures_dir: 
     run_build(tmp_path)
     assert waived() == ["b_q"]
     for old, new, names in (
-        ("leaf v ", "leaf s_reg ", ["mid.s_reg[0]"]),
+        ("leaf v ", "leaf s_reg ", ["mid.s_reg[0]", "mid.s_reg[1]"]),
         ("leaf s_reg ", "leaf v ", ["b_q"]),
     ):
         _replace(tmp_path, "mid.sv", old, new)
@@ -11038,9 +11050,9 @@ def test_incremental_matches_full_dc_bit_instance(
     tmp_path: Path, fixtures_dir: Path, obj: str
 ) -> None:
     """#475: update == build when an HDL edit adds the instance array ``s_reg``
-    beside the register ``s``, puts index 0 past its bounds and removes it: the
-    object of a clean SDC file names the register, the element or nothing, and
-    the register again."""
+    beside the register ``s``, puts its indexes past 0 and 1 and removes it: the
+    objects of a clean SDC file name the register's two bits, the elements or
+    nothing, and the bits again."""
     src = fixtures_dir / "sdc_dc_bit_instance"
     text = (src / "mid.sv").read_text()
     leaf, mid, top = text.rsplit("\nmodule ", 2)
@@ -11049,6 +11061,7 @@ def test_incremental_matches_full_dc_bit_instance(
     (tmp_path / "mid.sv").write_text(f"module {mid.replace(array, '')}\n")
     (tmp_path / "top.sv").write_text(f"module {top}")
     line = f"set_false_path -to [get_{obj}]\n"
+    line += line.replace("_0_", "_1_")  # both bits of the register (#692)
     (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
 
     def check(waived: list[str]) -> None:
@@ -11062,8 +11075,8 @@ def test_incremental_matches_full_dc_bit_instance(
 
     run_build(tmp_path)
     check(["a_q"])
-    element = [] if obj.startswith("pins") else ["mid.s_reg[0]"]
-    past = array.replace("[1:0]", "[2:1]")
+    element = [] if obj.startswith("pins") else ["mid.s_reg[0]", "mid.s_reg[1]"]
+    past = array.replace("[1:0]", "[3:2]")
     for old, new, waived in (
         ("endmodule", array + "endmodule", element),
         (array, past, ["a_q"]),

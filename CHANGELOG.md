@@ -57,12 +57,38 @@ the major version, and schema changes ship with a migration.
   synchronized. If the bit is not known, the stricter verdict holds. No schema or IR version
   change.
 
+- **A `set_false_path` on some bits of a vector waives those bits only (#692). Crossings that were
+  hidden come back.** `-through [get_nets {w[0]}]`, `-from [get_cells {w_reg[0]}]` and the
+  synthesis names `w_reg_0_` and `w_0_` waived the crossings of every bit of `w`, with no note.
+  Now a crossing is waived when every bit that crosses is named, by one command or by several;
+  naming all bits (`{w[*]}`, `{w[1:0]}`, a loop) still equals naming `w`. A crossing that also
+  takes another bit stays listed, and the new `sdc_partial_false_path` entry in `unmatched_names`,
+  a build warning and a note name the command. Where the bits are not known the command is a
+  `sdc_undecided_false_path` entry. An index outside the range of the net matches no net. No
+  schema or IR version change.
+
+- **A `set_case_analysis` on one bit of a vector ties that bit only (#693). Crossings that were
+  hidden come back.** `set_case_analysis 0 [get_nets {s[3]}]` tied all of `s`: `s ? a_q : e` was
+  read as `s == 0`, and with 0 on `v[0]` the crossing of `v[1]` was hidden as well. Now a vector
+  is false as a condition only when every bit is tied to 0, by one command or by several, and
+  true as soon as one bit is tied to 1; what reads another bit stays a crossing. `[cdc] static`
+  with a bit does the same. A tie whose bits are not known (an index out of range, a net whose
+  width is not known) ties nothing and says so (`bits_unknown: true` in `unmatched_names`). A
+  vector that is not 0 no longer counts as `s == 1'b1`, nor as `~s == 0`. No schema or IR
+  version change.
+
+- **Bits of an array of vectors on a port are read in the right order (#632). Crossings that were
+  hidden come back.** For `logic [3:0] a [0:3]` the vector's range was taken for the first index
+  of `a[1][2]`. With such an array on a port `logic [3:0] v [3:0]`, the crossing of the element
+  that is read was hidden, and one that is not read was listed. No schema or IR version change.
+
 - **A `set_case_analysis` value goes on through plain copies and inversions (#428). More
   crossings can be hidden.** With `scan_mode` tied, `assign func_mode = ~scan_mode;` left
   `func_mode` a free select, so the crossing that its mux does not pick stayed listed. The value
   now goes on through an `assign`, an `always_comb` that assigns the net once and under no
   condition, `buf` / `not` and buffer or inverter cells, in chains, but through no other logic and
-  no net of more than one bit. The crossings are counted in `static_suppressed_count` (and
+  no net of more than one bit, nor one on a pin of an instance without source, which may drive
+  it. The crossings are counted in `static_suppressed_count` (and
   `rdc_static_suppressed_count`), and `static_derived` names the nets. No schema or IR version change.
 
 - **A Design Compiler bit names a bit of an unpacked array or a named type, and of a net (#589).

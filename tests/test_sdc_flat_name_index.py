@@ -139,13 +139,16 @@ def test_an_index_no_element_has_names_nothing(
 
 
 def test_a_register_bit_is_still_one(tmp_path: Path, fixtures_dir: Path) -> None:
-    """Without an instance called ``s_reg``, ``m_s_reg[0]`` is a bit of ``s``."""
+    """Without an instance called ``s_reg``, ``m_s_reg[0]`` is a bit of ``s``: its four
+    are ``s``, one leaves the crossing listed for the others (#692)."""
     text = (fixtures_dir / _DIR / "shadow.sv").read_text().replace("leaf s_reg ", "leaf v ")
     (tmp_path / "d.sv").write_text(text)
-    (tmp_path / "c.sdc").write_text(f"{_CLOCKS}set_false_path -to [get_cells {{m_s_reg[0]}}]\n")
-    report = run_build(tmp_path)
-    assert _waived(_payload(tmp_path)) == ["b_q"]
-    assert not [w for w in report.warnings if "SDC" in w]
+    for bits, waived in ((range(4), ["b_q"]), (range(1), [])):
+        names = " ".join(f"m_s_reg[{bit}]" for bit in bits)
+        (tmp_path / "c.sdc").write_text(f"{_CLOCKS}set_false_path -to [get_cells {{{names}}}]\n")
+        report = run_build(tmp_path)
+        assert _waived(_payload(tmp_path)) == waived
+        assert not [w for w in report.warnings if "SDC" in w]
 
 
 def test_a_name_with_two_readings_names_neither(tmp_path: Path, fixtures_dir: Path) -> None:
