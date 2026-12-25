@@ -313,3 +313,109 @@ def test_mental_model_section(db: Path) -> None:
     assert section["protocols"]["count"] == 3
     assert section["protocols"]["truncated"] is True
     assert set(section["protocols"]["items"][0]) == {"unit", "name", "family", "role", "confidence"}
+
+
+# -- #541: a name of a modport continues no direction of a skipped `ifdef branch ------
+
+
+_TAIL = "tvalid, tdata, input tready);"
+
+
+def _modport(root: Path, ports: str, defines: tuple[str, ...]) -> tuple[Any, list[Any], str]:
+    """The roles of the modport in ``query protocols``, its ``ports`` as ``(name, direction)``
+    and those that are ``conditional``."""
+    text = (
+        "interface axis_if;\n logic tvalid, tready, tlast, dbg;\n logic [7:0] tdata;\n"
+        f" modport master ({ports}\nendinterface\n"
+    )
+    (root / "t.sv").write_text(text)
+    report = run_build(root, options=BuildOptions(defines=dict.fromkeys(defines)))
+    assert report.parse_error_count == 0
+    graph, _files, _meta = SqliteStore(default_db_path(root)).load()
+    (held,) = (
+        data["attrs"]["ports"]
+        for _id, data in graph.nodes(data=True)
+        if data["kind"] is NodeKind.MODPORT
+    )
+    (group,) = summary.protocol_summary(graph)["protocols"]
+    return (
+        group["modports"],
+        [(port["name"], port["direction"][:3]) for port in held],
+        " ".join(port["name"] for port in held if port.get("conditional")),
+    )
+
+
+@pytest.mark.parametrize("defines", [(), ("OTHER",)])
+@pytest.mark.parametrize(
+    "ports",
+    [
+        "output tlast,\n`ifdef S\n input dbg,\n`endif\n",
+        "output tlast,\n`ifndef S\n`else\n input dbg,\n`endif\n",
+        "output tlast, `ifdef S input dbg, `endif ",
+        "`ifdef S\n input dbg,\n`endif\n output tlast, ",
+        "output tlast,\n`ifdef S\n input dbg,\n`else\n output dbg,\n`endif\n",
+        "output tlast,\n`ifdef S\n input dbg,\n`ifdef T\n tlast,\n`endif\n`endif\n",
+    ],
+    ids=["ifdef", "else", "line", "first", "both", "nested"],
+)
+def test_a_modport_name_behind_a_skipped_branch(
+    tmp_path: Path, ports: str, defines: tuple[str, ...]
+) -> None:
+    roles, held, _conditional = _modport(tmp_path, ports + _TAIL, defines)
+    assert roles == {"master": "source"}
+    ways = dict(held)
+    assert len(ways) == len(held)  # no name twice
+    assert (ways["tvalid"], ways["tdata"], ways["tready"]) == ("out", "out", "inp")
+
+
+def test_a_modport_name_continues_what_its_compile_reads(tmp_path: Path) -> None:
+    ports = "output tlast,\n`ifdef S\n input dbg,\n`endif\n" + _TAIL
+    assert _modport(tmp_path, ports, ("S",)) == (
+        {},
+        [("tlast", "out"), ("dbg", "inp"), ("tvalid", "inp"), ("tdata", "inp"), ("tready", "inp")],
+        "",
+    )
+    assert _modport(tmp_path, ports, ())[2] == "dbg"
+    assert "dbg" not in dict(_modport(tmp_path, ports, ("OTHER",))[1])
+
+
+@pytest.mark.parametrize(("defines", "way"), [((), "out"), (("S",), "inp"), (("OTHER",), "out")])
+def test_a_modport_name_in_both_branches(
+    tmp_path: Path, defines: tuple[str, ...], way: str
+) -> None:
+    ports = "output tlast,\n`ifdef S\n input tvalid,\n`else\n output tvalid,\n`endif\n"
+    _roles, held, conditional = _modport(tmp_path, f"{ports} tdata, input tready);", defines)
+    assert held == [("tlast", "out"), ("tvalid", way), ("tdata", way), ("tready", "inp")]
+    assert not conditional
+
+
+def test_a_modport_in_a_skipped_branch_is_as_written(tmp_path: Path) -> None:
+    """Its names are read together, so none of them is ``conditional``."""
+    text = "interface i; logic a, b, c;\n`ifdef S\nmodport m(output a, b, input c);\n`endif\n"
+    (tmp_path / "t.sv").write_text(text + "endinterface\n")
+    run_build(tmp_path)
+    graph, _files, _meta = SqliteStore(default_db_path(tmp_path)).load()
+    nodes = [data for _id, data in graph.nodes(data=True) if data["kind"] is NodeKind.MODPORT]
+    (ports,) = (data["attrs"]["ports"] for data in nodes)
+    assert ports == [
+        {"name": "a", "direction": "output"},
+        {"name": "b", "direction": "output"},
+        {"name": "c", "direction": "input"},
+    ]
+
+
+@pytest.mark.parametrize(("defines", "net"), [((), "b"), (("S",), "a")])
+def test_the_net_of_a_modport_name_in_both_branches(
+    tmp_path: Path, defines: tuple[str, ...], net: str
+) -> None:
+    """``.x(a)`` of the skipped branch is not the net that ``b.x`` reads."""
+    (tmp_path / "t.sv").write_text(
+        "interface bif; logic a, b;\n modport m(\n`ifdef S\n input .x(a),\n`else\n input .x(b),\n"
+        "`endif\n input a);\nendinterface\n"
+        "module rx(bif.m p, input c, output logic q); always_ff @(posedge c) q <= p.x; endmodule\n"
+        "module top(input ca, cb, d, output logic q); bif i(); rx u(.p(i), .c(cb), .q);\n"
+        " always_ff @(posedge ca) i.b <= d; always_ff @(posedge cb) i.a <= d;\nendmodule\n"
+    )
+    run_build(tmp_path, options=BuildOptions(defines=dict.fromkeys(defines)))
+    graph, _files, _meta = SqliteStore(default_db_path(tmp_path)).load()
+    assert len(summary.clock_summary(graph)["cdc_suspects"]) == (net == "b")

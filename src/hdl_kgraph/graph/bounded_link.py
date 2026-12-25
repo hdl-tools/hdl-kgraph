@@ -46,9 +46,12 @@ from hdl_kgraph.graph.builder import (
 from hdl_kgraph.graph.provenance import (
     EdgeKey,
     ProvenancePlan,
+    best_producers,
     declaring_scope,
     node_unit,
+    node_weakness,
     plan_provenance,
+    superseded_refs,
 )
 from hdl_kgraph.ids import is_named, is_placeholder
 from hdl_kgraph.names import vhdl_name
@@ -57,6 +60,8 @@ from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import NODE_COLUMNS, PARTIAL_GRAPH, UNIT_COLUMN
 
 #: A node row with its producing unit appended (#446).
+#: Whether a node is of an `ifdef branch that a compile without defines skips (#537).
+_SKIPPED = "json_extract(attrs, '$.conditional')"
 _NODE_UNIT_COLUMNS = f"{NODE_COLUMNS}, {UNIT_COLUMN}"
 
 
@@ -80,41 +85,46 @@ def plan_bounded(
     try:
         sql, params = _dirty_node_sql(dirty_files)
         removed = {row[0] for row in conn.execute(sql, params)}
-        contested_nodes: dict[str, tuple[str, str]] = {}
-        contested_edges: dict[EdgeKey, tuple[str, str]] = {}
+        contested_nodes: dict[str, tuple[str, float, str]] = {}
+        contested_edges: dict[EdgeKey, tuple[str, float, str]] = {}
         if dirty_files:
             ph = ", ".join("?" for _ in dirty_files)
-            for nid, unit, file in conn.execute(
-                f"SELECT id, unit, file FROM nodes WHERE unit IN ({ph})", tuple(dirty_files)
+            for nid, unit, file, skipped in conn.execute(
+                f"SELECT id, unit, file, {_SKIPPED} FROM nodes WHERE unit IN ({ph})",
+                tuple(dirty_files),
             ):
-                contested_nodes[nid] = (unit, file)
-            for src, dst, kind, unit, file in conn.execute(
-                "SELECT e.src, e.dst, e.kind, e.unit, COALESCE(n.file, '') FROM edges e "
+                weak = node_weakness({"conditional": skipped})
+                contested_nodes[nid] = (unit, weak, file)
+            for src, dst, kind, unit, confidence, file in conn.execute(
+                "SELECT e.src, e.dst, e.kind, e.unit, e.confidence, COALESCE(n.file, '') "
+                "FROM edges e "
                 f"LEFT JOIN nodes n ON n.id = e.src WHERE e.unit IN ({ph})",
                 tuple(dirty_files),
             ):
-                contested_edges[(src, dst, EdgeKind(kind))] = (unit, file)
+                contested_edges[(src, dst, EdgeKind(kind))] = (unit, -confidence, file)
 
-        def stored_owner(ids: set[str]) -> dict[str, str]:
-            owners: dict[str, str] = {}
+        def stored_owner(ids: set[str]) -> dict[str, tuple[str, float]]:
+            owners: dict[str, tuple[str, float]] = {}
             for chunk in _chunks(ids):
                 ph = ", ".join("?" for _ in chunk)
-                owners.update(
-                    conn.execute(f"SELECT id, unit FROM nodes WHERE id IN ({ph})", tuple(chunk))
-                )
+                for nid, unit, skipped in conn.execute(
+                    f"SELECT id, unit, {_SKIPPED} FROM nodes WHERE id IN ({ph})", tuple(chunk)
+                ):
+                    owners[nid] = (unit, node_weakness({"conditional": skipped}))
             return owners
 
-        def stored_edge_owner(keys: set[EdgeKey]) -> dict[EdgeKey, str]:
-            owners: dict[EdgeKey, str] = {}
+        def stored_edge_owner(keys: set[EdgeKey]) -> dict[EdgeKey, tuple[str, float]]:
+            owners: dict[EdgeKey, tuple[str, float]] = {}
             for chunk in _chunks({src for src, _, _ in keys}):
                 ph = ", ".join("?" for _ in chunk)
-                for src, dst, kind, unit in conn.execute(
-                    f"SELECT src, dst, kind, unit FROM edges WHERE src IN ({ph}) AND unit != ''",
+                for src, dst, kind, unit, confidence in conn.execute(
+                    "SELECT src, dst, kind, unit, confidence FROM edges "
+                    f"WHERE src IN ({ph}) AND unit != ''",
                     tuple(chunk),
                 ):
                     key = (src, dst, EdgeKind(kind))
                     if key in keys:
-                        owners.setdefault(key, unit)
+                        owners.setdefault(key, (unit, -confidence))
             return owners
 
         by_path = {ir.path: ir for ir in file_irs}
@@ -181,11 +191,10 @@ def link_incremental_bounded(
         linker.parent = _LazyParent(conn, dirty_files, plan.order)  # type: ignore[assignment]
 
         # node_file maps a ref's src to its owning compilation unit (read by
-        # _score/_referrer_library) — first occurrence across the IR set, exactly
+        # _score/_referrer_library) — the best occurrence across the IR set, exactly
         # as _Linker.__init__/link_incremental do.
-        for ir in file_irs:
-            for node in ir.nodes:
-                linker.node_file.setdefault(node.id, ir.path)
+        for node_id, (ir, _node) in best_producers(file_irs).items():
+            linker.node_file.setdefault(node_id, ir.path)
         linker.note_packages(file_irs)
 
         _splice_plan(linker, plan, file_irs, dirty_files)
@@ -193,6 +202,7 @@ def link_incremental_bounded(
         # Record every ref for the ref_index; re-resolve only the live ones
         # (dirty unit or affected src) — identical to link_incremental step 3.
         linker.note_positional(file_irs)
+        superseded = superseded_refs(file_irs)
         for ir in file_irs:
             live_unit = ir.path in dirty_files
             for ref in ir.unresolved_refs:
@@ -205,6 +215,8 @@ def link_incremental_bounded(
                         scoped=ref.edge_kind in _SCOPED_REF_KINDS,
                     )
                 )
+                if id(ref) in superseded:
+                    continue
                 if live_unit or ref.src_id in affected_srcs:
                     linker._resolve(ref)
 

@@ -13620,7 +13620,7 @@ def test_incremental_matches_full_port_expressions(
 def test_incremental_matches_full_package_constant_select(
     tmp_path: Path, fixtures_dir: Path, back: bool
 ) -> None:
-    """#520: `v[sel_pkg::BIT]` is wiring, for an update as for a build."""
+    """#520: `v[sel_pkg::BIT]` is wiring, of one bit (#587), for an update as for a build."""
 
     def verdicts() -> list[str]:
         payload = json.loads(_clock_summary(tmp_path) or "{}")
@@ -13629,7 +13629,7 @@ def test_incremental_matches_full_package_constant_select(
     for source in ("cells.sv", "top.sv"):
         shutil.copy(fixtures_dir / "port_expression" / source, tmp_path)
     edits = [_PORT_SV, "sync u (cb, v[sel_pkg::BIT], q);"]
-    expected = [["no_synchronizer"], ["multi_bit_n_flop"]]
+    expected = [["no_synchronizer"], ["n_flop"]]
     if back:
         _replace(tmp_path, "top.sv", *edits)
         edits.reverse()
@@ -14292,6 +14292,48 @@ def test_incremental_matches_full_connection_attributes(
     _update(tmp_path)
     updated = _tables(tmp_path)
     assert crossing() is expected[1]
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+# -- #735: `ifdef branches of a list that end without a comma ------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new"),
+    [
+        ("top.sv", ".c(ca), .q, .d\n", ".c(ca), .d, .q(q)\n"),
+        ("top.sv", ".c(ca), .q, .d\n", ".c(ca), .*\n"),
+        ("top.sv", ".c(ca), .q, .d\n", "1'b0, ca, d, q\n"),
+        ("top.sv", ".c(ca), .q, .d\n", ".c(ca), .q, .d,\n"),
+        ("top.sv", "    c, d, q\n", "    .*\n"),
+        ("dst.sv", "input logic t, input logic c\n", "input logic t, c\n"),
+    ],
+    ids=["paren", "wildcard", "ordered", "comma", "other", "header"],
+)
+def test_incremental_matches_full_branch_ends(
+    tmp_path: Path, fixtures_dir: Path, file: str, old: str, new: str, back: bool
+) -> None:
+    """The crossing is listed before and after a change of the last connection."""
+    dst, top = (fixtures_dir / "branch_ends" / "top.sv").read_text().split("module top")
+    texts = {"dst.sv": dst, "top.sv": "module top" + top}
+    for name, text in texts.items():
+        (tmp_path / name).write_text(text)
+    assert texts[file].count(old) == 1
+    versions = [texts[file], texts[file].replace(old, new)]
+    if back:
+        versions.reverse()
+    for number, text in enumerate(versions):
+        (tmp_path / file).write_text(text)
+        if number:
+            _update(tmp_path)
+        else:
+            run_build(tmp_path)
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        if ".q, .d,\n" not in text:  # a comma too many is no valid list
+            assert [e.get("only_with") for e in payload["cdc_suspects"]] == ["X"]
+    updated = _tables(tmp_path)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
 
@@ -15640,3 +15682,287 @@ def test_incremental_matches_full_interface_calls(
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
     assert [n for n, _why in listed] == (["a_q", "d", "d", "d"] if back else rows)
+
+
+_INDEX_FILES = {
+    "leaf.sv": "module leaf(input c, d); logic r; always_ff @(posedge c) r <= d; endmodule\n",
+    "bif.sv": "interface bif(); logic d; endinterface\n",
+    "mid.sv": "module mid #(parameter K = 1, parameter N = 2)\n"
+    "(input ca, cb, x, output logic q, p);\n"
+    "logic [2:0] k; assign k = {ca, cb, ca}; localparam L = 1;\n"
+    "for (genvar j = 0; j < N; j++) begin : g leaf u(.c(k[j]), .d(x)); end\n"
+    "bif i[2](); always_ff @(posedge ca) i[0].d <= x; always_ff @(posedge cb) i[1].d <= x;\n"
+    "always_ff @(posedge cb) q <= g[K].u.r; always_ff @(posedge cb) p <= i[L].d;\nendmodule\n",
+    "sub.sv": "module sub #(parameter M = 1) (input ca, cb, x); mid #(.K(M)) y(.ca, .cb, .x);"
+    " endmodule\n",
+    "top.sv": "module top(input ca, cb, x); sub #(.M(1)) z(.ca, .cb, .x); endmodule\n",
+}
+
+
+@pytest.mark.parametrize("back", [False, True])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "rows"),
+    [
+        ("top.sv", ".M(1)", ".M(0)", ["r"]),
+        ("top.sv", ".M(1)", ".M(x)", ["r"]),
+        ("sub.sv", ".K(M)", ".K(1 - M)", ["r"]),
+        ("mid.sv", "g[K]", "g[0]", ["r"]),
+        ("mid.sv", "g[K]", "g[$bits(x)]", ["r"]),
+        ("mid.sv", "L = 1", "L = 0", ["d"]),
+        ("mid.sv", "L = 1", "L = $bits(x)", ["d"]),
+        ("mid.sv", "i[0].d", "i[1 - 1].d", []),
+        ("mid.sv", "i[2]", "i[1]", []),
+        ("mid.sv", "k[j]", "k[1 - j]", ["r"]),
+        ("mid.sv", "N = 2", "N = 1", []),
+        ("mid.sv", "N = 2", "N = 3", []),
+        ("bif.sv", "logic d;", "logic d, e;", []),
+        ("leaf.sv", None, None, []),
+    ],
+)
+def test_incremental_matches_full_path_index(
+    tmp_path: Path, file: str, old: str | None, new: str | None, rows: list[str], back: bool
+) -> None:
+    """The element that a name means follows the parameters, those of a unit above, too."""
+    for name, text in _INDEX_FILES.items():
+        (tmp_path / name).write_text(text)
+    path, text = tmp_path / file, _INDEX_FILES[file]
+    run_build(tmp_path)
+    assert _package_crossings(tmp_path) == []
+    if old is None or new is None:
+        path.unlink()
+    else:
+        assert text.count(old) == 1
+        path.write_text(text.replace(old, new))
+    if back:
+        _update(tmp_path)
+        path.write_text(text)
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+    assert [n for n, _why in listed] == ([] if back else rows)
+
+
+@pytest.mark.parametrize("inside", [True, False], ids=["leaves", "enters"])
+def test_incremental_matches_full_modport_branch(tmp_path: Path, inside: bool) -> None:
+    """An entry of a modport that moves into a branch or out of one (#541)."""
+
+    def text(branch: bool) -> str:
+        entry = "`ifdef S\n input dbg,\n`endif\n" if branch else " input dbg,\n"
+        return (
+            "interface axis_if; logic tvalid, tready, dbg; logic [7:0] tdata;\n"
+            f"modport master (output\n tvalid,\n{entry} tdata, input tready);\nendinterface\n"
+        )
+
+    path = tmp_path / "bus.sv"
+    path.write_text(text(inside))
+    (tmp_path / "top.sv").write_text("module top; axis_if b(); endmodule\n")
+    run_build(tmp_path)
+    path.write_text(text(not inside))
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize("back", [False, True])
+@pytest.mark.parametrize(
+    ("file", "text", "way"),
+    [
+        ("bus.sv", None, "output"),
+        ("bus.sv", "typedef logic bus_if;\n", "output"),
+        ("bus.sv", "interface bus_if; logic v, w; endinterface\n", None),
+        (
+            "c.sv",
+            "module c(output logic q, input logic i, bus_if b); assign q = 0; endmodule\n",
+            None,
+        ),
+        ("c.sv", "module c(output logic q, logic b); assign q = 0; endmodule\n", "output"),
+        ("top.sv", "module top; endmodule\n", None),
+        ("new.sv", "interface bus_if; endinterface\n", None),
+    ],
+)
+def test_incremental_matches_full_interface_port_direction(
+    tmp_path: Path, file: str, text: str | None, way: str | None, back: bool
+) -> None:
+    """The direction of ``bus_if b`` follows what ``bus_if`` is (#542)."""
+    files = {
+        "bus.sv": "interface bus_if; logic v; endinterface\n",
+        "c.sv": "module c(output logic q, bus_if b); assign q = 0; endmodule\n",
+        "top.sv": "module top; bus_if i(); logic q; c u(.q, .b(i)); endmodule\n",
+    }
+    for name, held in files.items():
+        (tmp_path / name).write_text(held)
+    run_build(tmp_path)
+    path = tmp_path / file
+    if text is None:
+        path.unlink()
+    else:
+        path.write_text(text)
+    if back:
+        _update(tmp_path)
+        if file in files:
+            path.write_text(files[file])
+        else:
+            path.unlink()
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    graph, _files, _meta = SqliteStore(default_db_path(tmp_path)).load()
+    (port,) = (d for _n, d in graph.nodes(data=True) if d["qualified_name"] == "c.b")
+    assert port["attrs"].get("direction") == (None if back else way)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+# -- #587: constants of packages as indices -----------------------------------
+
+_SHARED_K = "  parameter int K = 2;\n"
+
+
+@pytest.mark.parametrize(
+    ("file", "old", "new", "before", "after", "whole"),
+    [
+        # The value alone needs no link of the whole design.
+        ("pk.sv", "ZERO = 0", "ZERO = 1", "n_flop", "multi_bit_n_flop", False),
+        ("pk.sv", "ZERO = 0", "ONE = 1", "n_flop", "multi_bit_n_flop", True),
+        ("pk.sv", _SHARED_K, _SHARED_K + "  int U;\n", "n_flop", "n_flop", True),
+        (
+            "pk.sv",
+            "  parameter int ZERO = 0;\n",
+            "  int ZERO;\n",
+            "n_flop",
+            "multi_bit_n_flop",
+            True,
+        ),
+        ("top.sv", "import pk::ZERO;", "import other::*;", "n_flop", "multi_bit_n_flop", False),
+        ("pk.sv", None, None, "n_flop", "multi_bit_n_flop", True),
+    ],
+    ids=["value", "name", "more", "variable", "import", "file"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_shared_constants(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    file: str,
+    old: str | None,
+    new: str | None,
+    before: str,
+    after: str,
+    whole: bool,
+    back: bool,
+) -> None:
+    """update == build when what an index means changes in another file."""
+
+    def verdicts() -> set[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return {
+            (e["synchronizer"] or {"kind": e["why"]})["kind"]
+            for e in payload["cdc_suspects"]
+            if ".two_places." in f".{e['driver_id'].split(':')[-1]}"
+        }
+
+    for name in ("again.sv", "pk.sv", "top.sv"):
+        shutil.copy(fixtures_dir / "cdc_shared_constants" / name, tmp_path)
+    path = tmp_path / file
+    text = path.read_text()
+
+    def edit(there: bool) -> None:
+        if not there:
+            path.write_text(text)
+        elif old is None or new is None:
+            path.unlink()
+        else:
+            _replace(tmp_path, file, old, new)
+
+    edit(back)
+    run_build(tmp_path)
+    assert (after if back else before) in verdicts()
+    edit(not back)
+    report = _update_report(tmp_path)
+    assert report.build is not None
+    if not back:
+        assert report.build.incremental_link is not whole
+    updated = _tables(tmp_path)
+    assert (before if back else after) in verdicts()
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_edits_of_shared_constants(tmp_path: Path, seed: int) -> None:
+    """Each update of a random sequence of edits is as a fresh build."""
+    rng = random.Random(587 + seed)
+    rows = [
+        "parameter int {} = {};",
+        "typedef enum {{Z{0}, {0}}} e_{0};",
+        "int {};",
+        "logic [7:0] {};",
+        "",
+        "export pk::{};",
+    ]
+
+    def package(name: str) -> str:
+        items = [rng.choice(rows).format(n, rng.randint(0, 3)) for n in "KL"]
+        return f"package {name}; import pk::*; {' '.join(items)} endpackage\n"
+
+    def unit(name: str) -> str:
+        index = rng.choice(["K", "L", "K + 1", "pk::K", "pj::L", "$unit::K", "M"])
+        head = rng.choice(["", "localparam int K = 1;\n", "localparam int M = 2;\n"])
+        imports = rng.choice(
+            ["import pk::*;", "import pj::*;", "import pk::K;", "", "import gone::*;"]
+        )
+        return (
+            f"{head}module {name} (input logic ca, cb, input logic [7:0] d, output logic r, t);\n"
+            f"  {imports} logic [7:0] q; logic s, u; always_ff @(posedge ca) q <= d;\n"
+            f"  always_ff @(posedge cb) begin s <= q[{index}]; r <= s; end\n"
+            f"  always_ff @(posedge cb) begin u <= q[1]; t <= u; end\nendmodule\n"
+        )
+
+    makers = {
+        "pk.sv": lambda: package("pk").replace("import pk::*; ", "").replace("export pk", "// "),
+        "pj.sv": lambda: package("pj"),
+        "a.sv": lambda: unit("a"),
+        "b.sv": lambda: unit("b"),
+    }
+    for name, make in makers.items():
+        (tmp_path / name).write_text(make())
+    run_build(tmp_path)
+    for step in range(6):
+        name = rng.choice(sorted(makers))
+        path = tmp_path / name
+        if path.exists() and rng.random() < 0.2:
+            path.unlink()
+        else:
+            path.write_text(makers[name]())
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), (step, name)
+
+
+def test_incremental_matches_full_comments(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#588: a comment that comes or goes in an expression changes nothing."""
+
+    def crossings() -> list[tuple[str, str]]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return sorted(
+            (e["signal_name"], (e["synchronizer"] or {"kind": e["why"]})["kind"])
+            for e in payload["cdc_suspects"]
+        )
+
+    shutil.copy(fixtures_dir / "cdc_comments" / "top.sv", tmp_path)
+    run_build(tmp_path)
+    before = crossings()
+    assert {kind for _name, kind in before} == {"gray", "n_flop"}
+    for old, new in (
+        ("b ^ /* gray */ (b", "b ^ (b"),
+        ("b ^  // gray\n", "b ^\n"),
+        ("*)  // first stage\n", "*) // no reset // here\n"),
+        ("b ^ (b", "b /* and */ ^ (b"),
+    ):
+        _replace(tmp_path, "top.sv", old, new)
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        assert crossings() == before
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), new

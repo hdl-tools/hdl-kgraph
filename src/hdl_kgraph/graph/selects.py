@@ -110,10 +110,13 @@ def vhdl_select(text: str) -> str:
 
 def range_bounds(step: str) -> tuple[str, str, str]:
     """``(left, operator, right)`` of an index step: ``[7:0]`` -> ``("7", ":",
-    "0")``, ``[i +: 2]`` -> ``("i", "+:", "2")``, ``[3]`` -> ``("3", "", "")``."""
+    "0")``, ``[i +: 2]`` -> ``("i", "+:", "2")``, ``[3]`` -> ``("3", "", "")``.
+    The ``::`` of ``pk::K`` is no operator."""
     inner, depth = step[1:-1], 0
     for i, ch in enumerate(inner):
         depth += (ch in "[({") - (ch in "])}")
+        if ch == ":" and "::" in (inner[i : i + 2], inner[max(i - 1, 0) : i + 1]):
+            continue
         if depth == 0 and ch == ":" and "?" not in inner[:i]:
             signed = i > 0 and inner[i - 1] in "+-"
             return inner[: i - signed], inner[i - signed : i + 1], inner[i + 1 :]

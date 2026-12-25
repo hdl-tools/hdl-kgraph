@@ -267,9 +267,9 @@ def _count(monkeypatch: pytest.MonkeyPatch, fail_at: int = 0) -> list[str]:
 #: One balanced conditional, then one whose stub branch closes the module.
 _BALANCED = "module m{0};\n`ifdef F{0}\n  fast u ();\n`else\n  leaf u ();\n`endif\nendmodule\n"
 _STUB = "module s{0};\n`ifdef S{0}\nendmodule\n`else\n  leaf u ();\nendmodule\n`endif\n"
-_PORTS = (
-    "module p{0}(\n`ifdef P{0}\n  output logic a\n`else\n  output logic a,\n  output logic b\n"
-    "`endif\n);\nendmodule\n"
+_ARGUMENTS = (
+    "module p{0};\n  function automatic logic f(\n`ifdef P{0}\n  input logic a\n`else\n"
+    "  input logic a,\n  input logic b\n`endif\n);\n    return a;\n  endfunction\nendmodule\n"
 )
 
 
@@ -354,7 +354,7 @@ def test_the_result_is_the_same_with_parse_workers(tmp_path: Path, fixtures_dir:
 _PARTS = {
     "balanced": _BALANCED,
     "stub": _STUB,
-    "ports": _PORTS,
+    "arguments": _ARGUMENTS,
     "error": "module e{0};\n  assign = ;\nendmodule\n",
     "header": "`ifdef H{0}\nmodule h{0}(input a);\n`else\nmodule h{0}(input b);\n`endif\n"
     "  leaf u ();\nendmodule\n",
@@ -398,8 +398,8 @@ def test_never_worse_than_resolving_every_conditional(
     if better(whole, both):
         assert reparse.as_good_as(new.ir, new.pp.line_map, whole.ir, whole.pp.line_map)
     # What is resolved is what the parts call for: a stub, two headers or two
-    # port lists. A balanced part keeps both of its instances.
-    breaking = {"stub": "S", "ports": "P", "header": "H"}
+    # argument lists. A balanced part keeps both of its instances.
+    breaking = {"stub": "S", "arguments": "P", "header": "H"}
     assert [directive for _, _, directive in result.conditionals] == [
         f"`ifdef {breaking[name]}{i}" for i, name in enumerate(parts) if name in breaking
     ]

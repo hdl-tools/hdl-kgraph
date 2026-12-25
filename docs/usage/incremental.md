@@ -34,7 +34,11 @@ A node declared in a header that a file `` `include``s belongs to that file
 pass-1 edge records that unit (`unit` in `nodes` / `edges`), and `update`
 re-links a re-parsed file by it: a header's nodes go with a file that stops
 including it, or come back as another includer's, exactly as a full build
-keeps them (the first includer in compile order owns them).
+keeps them (the first includer in compile order owns them). An includer in an
+`` `ifdef `` branch that a compile without defines skips comes after all others
+(#537): the header's code is in that compile, so it keeps the confidence 1.0. A
+module that one file gets twice that way, in two branches or in a branch and outside
+of it, is there once.
 
 Several files can define a module of the same name and include the same header
 in it. Each of these modules has its own copy of what the header declares (#512),

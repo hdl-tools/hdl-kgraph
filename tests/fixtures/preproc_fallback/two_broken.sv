@@ -1,5 +1,5 @@
-// #440: two conditionals break the text, one with a stub branch, one with port
-// lists that end differently, and the one between them does not.
+// #440: two conditionals break the text, one with a stub branch, one with
+// arguments that end differently, and the one between them does not.
 module top(input logic ca, cb, d, output logic q);
 `ifdef TB_STUB
   assign q = d;
@@ -17,14 +17,14 @@ module middle(input logic ca, cb, d, output logic q);
 `endif
 endmodule
 
-module last(
-  input logic ca, cb, d,
+module last(input logic ca, cb, d, output logic q);
+  function automatic logic f(
 `ifdef SYNTHESIS
-  output logic q
+    input logic a
 `else
-  output logic q,
-  output logic dbg
+    input logic a,
+    input logic b
 `endif
-);
+  ); return a; endfunction
   leaf w (.ca(ca), .cb(cb), .d(d), .q(q));
 endmodule
