@@ -1985,6 +1985,18 @@ an unnamed `begin` / `end` that holds only an `if` or `case`, or in an `if` or `
 again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### The texts of a macro need no bump (#771)
+
+#771 keeps for each macro that a conditional sets the texts that it may have, with the tests of
+the branches that set them (`parser/macro_texts.py`). The stored `macro_events` have two new optional
+keys: `where`, the tests around a directive (`[["S", false]]`; `["?", true]` for one whose macro has
+changed since, `["", true]` for code that no compile reads), and `again` behind another change of the
+macro in the same branch. In `macro_deps`, `varied` now has these texts: a list of
+`[tests, signature]` per macro. An include guard's macros are recorded there as well, as it is one
+only if no source has defined them before. A database of another version of the tool is rebuilt by
+`update` ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
 ### The bits of a copied vector need no bump (#664)
 
 #664 reads the attrs `net_aliases`, `part_copies`, `moves` and `assigns` that a PROCESS node has
@@ -2065,6 +2077,27 @@ unit has one. The `clock_domains` payload loses the crossings between two proces
 has together. No table, column, metadata key or IR encoding changes. `update` rebuilds a database
 another version of the tool wrote (#526).
 
+The same goes for an instance with branches in front of its ports (#763): it is stored as the
+instances of all branches, as where each branch holds the whole instance.
+
+### Macros that not every compile has need no bump (#755)
+
+#755 keeps both sides of a test of a macro that another compile may not have. Two stored columns
+gain optional values:
+
+- a `macro_events` entry of a `` `define ``, `` `undef `` or `` `undefineall `` that a compile
+  without defines reads, but another may not, has `under`: what the branches around it test
+  (`[["X", false]]`). Three new ops have `names`. Behind a conditional, `settle` stands if every
+  compile has these macros there, and `open` if one may have them undefined; `loosen` stands at an
+  `` `else `` of what looked like an include guard. A replay gives the table a build has;
+- a name in the `tested` part of `macro_deps` can be a string, the conditions under which the
+  macro is defined, as a unit that tests it under the same ones reads one side only.
+
+A FILE node gains the attr `retested`: the macros that the unit sets behind a test of them, sorted,
+`"*"` for any; it is there only if there is one. No table, column, metadata key or IR encoding
+changes, so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put. A stored unit of an older database may
+lack a side; `update` rebuilds a database another version of the tool wrote (#526).
+
 ### Named overrides in branches need no bump (#539)
 
 #539 gives a named parameter override in an `` `ifdef `` branch the third element that
@@ -2080,6 +2113,10 @@ combinational process with variables of its own, and adds the READS and DRIVES e
 one of them hides in another block. No attr, table, column, metadata key or IR encoding changes.
 `update` rebuilds a database another version of the tool wrote (#526); until then these crossings
 are missing.
+
+A clocked process gets the optional PROCESS attr `local_reads`, what its own variables are made of,
+and the `op` of an entry in `assigns` is `logic` where such a variable is a run-time index. A
+database without them keeps the verdicts of before.
 
 ### Overrides that differ per branch need no bump (#760)
 
@@ -2102,3 +2139,19 @@ Such a variable is gone from the attrs of the process that name what it reads (`
 `cond_reads`, `elements`), and `i++` in the head of a loop over it makes a DRIVES edge, as `i = i + 1`
 does. No table, column, metadata key or IR encoding changes. `update` rebuilds a database another
 version of the tool wrote (#526).
+
+### Indexes of a generate loop need no bump (#773)
+
+#773 gives a PROCESS the attr `loop_parts`, only where the variable of a generate loop is in an
+index of its `assigns` and not in a form that #749 knows: `nets`, the selects of each net that the
+assignments read or write, and the `loops` around them (as in the attr of that name). No table,
+column, metadata key or IR encoding changes. `update` rebuilds a database another version of the
+tool wrote (#526), and until then the old facts read as logic, the strict side.
+
+
+### Lists with a struct member need no bump (#757)
+
+A statement with `({v[1], s.b} == 2'b11)` was a syntax error. It now has the nodes and edges that
+it has with `(s.b)` in its place, with the `expr_text` and the columns of the source. No attr,
+table, column, metadata key or IR encoding changes. `update` rebuilds a database another version of
+the tool wrote (#526); until then these statements are missing.

@@ -351,14 +351,16 @@ def test_a_launcher_that_is_not_excluded_keeps_the_row(tmp_path: Path) -> None:
 
 
 _CUT = {
-    "header": "`ifdef X\n  dst u (.c(cb),\n`else\n  dst u (.c(ca),\n`endif\n    .d(a), .q(q));",
-    "module": "`ifdef X\n  dst\n`else\n  other\n`endif\n  u (.c(cb), .d(a), .q(q));",
+    "header": "  case (1) 1:\n`ifdef X\n  dst u (.c(cb),\n`else\n  dst u (.c(ca),\n`endif\n"
+    "    .d(a), .q(q)); endcase",
+    "module": "  case (1) 1:\n`ifdef X\n  dst\n`else\n  other\n`endif\n"
+    "  u (.c(cb), .d(a), .q(q)); endcase",
     "range": "  logic [\n`ifdef X\n 3\n`else\n 1\n`endif\n :0] v; assign q = b;",
 }
 
 
 @pytest.mark.parametrize(
-    ("form", "named"), [("header", "cb (`ifdef X at t.sv:7)"), ("module", ""), ("range", "")]
+    ("form", "named"), [("header", "cb (`ifdef X at t.sv:8)"), ("module", ""), ("range", "")]
 )
 def test_a_branch_that_is_not_followed_is_said(tmp_path: Path, form: str, named: str) -> None:
     """With the signals it names, not the port of a connection, nor constants."""
