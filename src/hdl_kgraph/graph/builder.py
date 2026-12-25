@@ -1078,6 +1078,8 @@ class _Linker:
         self._any_alias = any(
             "aliases" in n.attrs or "alias_ranges" in n.attrs for ir in file_irs for n in ir.nodes
         )
+        #: VHDL instance -> the ports of its component in order (#696), if known.
+        self._ports_of: dict[str, list[str] | None] = {}
         #: VHDL unit -> ``(package, library, symbol)`` of its ``use`` clauses.
         self._used_packages: defaultdict[str, list[tuple[str, str | None, str]]] = defaultdict(list)
 
@@ -4603,6 +4605,7 @@ class _Linker:
             return
         if ref.attrs.get("aspect") == "open":
             return  # a configuration's ``use open`` names no unit (#686)
+        named = self._by_component(ref)
         for targets, confidence, extra, port_map in self._resolutions(ref):
             if ref.edge_kind not in (EdgeKind.CONNECTS, EdgeKind.PARAMETERIZES):
                 for target in targets:
@@ -4610,20 +4613,74 @@ class _Linker:
                 continue
             child_kind = NodeKind.PORT if ref.edge_kind is EdgeKind.CONNECTS else NodeKind.PARAMETER
             for target in targets:
-                for bound in self._mapped(ref, target, port_map):
+                for bound in self._mapped(ref, named, target, port_map):
                     self._resolve_binding(bound, target, confidence, child_kind, extra)
 
+    def _component_ports(self, inst: Node) -> list[str] | None:
+        """The ports of the component that *inst* names, in the order of its
+        declaration (#696): the innermost in its architecture, then that of the entity,
+        then one of a package it names or uses. ``None`` if the build holds none."""
+        name = str(inst.attrs.get("target") or "")
+        unit_id = self._enclosing_unit_id(inst.id)
+        if inst.attrs.get("style", "component") != "component" or unit_id is None:
+            return None
+        if (named := inst.attrs.get("component_package")) is not None:
+            library, package = named
+            found = list(self.definitions.get((NodeKind.VHDL_PACKAGE, package), ()))
+            scopes = self._filter_library(found, library, unit_id)
+        else:
+            scopes = [*self._vhdl_scopes(unit_id), *self._packages_with(unit_id, name)]
+        blocks = list(inst.attrs.get("blocks") or ())
+        for scope in scopes:
+            seen = [
+                held
+                for held in (self.node_obj[scope].attrs.get("components") or {}).get(name, ())
+                if held["blocks"] == blocks[: len(held["blocks"])]
+            ]
+            if seen:
+                return list(max(seen, key=lambda held: len(held["blocks"]))["ports"])
+        return None
+
+    def _by_component(self, ref: UnresolvedRef) -> UnresolvedRef:
+        """The connection *ref* of a VHDL component by position as one by the name of the
+        component's port, whose order counts, not that of the entity (#696)."""
+        position = ref.attrs.get("position")
+        inst = self.node_obj.get(ref.src_id)
+        if (
+            ref.edge_kind is not EdgeKind.CONNECTS
+            or position is None
+            or inst is None
+            or inst.language is not Language.VHDL
+        ):
+            return ref
+        if inst.id not in self._ports_of:
+            self._ports_of[inst.id] = self._component_ports(inst)
+        ports = self._ports_of[inst.id]
+        if ports is None or position >= len(ports):
+            return ref
+        return replace(ref, attrs={**ref.attrs, "port_name": ports[position], "position": None})
+
     def _mapped(
-        self, ref: UnresolvedRef, target: str, port_map: list[list[Any]] | None
+        self,
+        ref: UnresolvedRef,
+        named: UnresolvedRef,
+        target: str,
+        port_map: list[list[Any]] | None,
     ) -> list[UnresolvedRef]:
-        """The connection *ref* of a component's port as those of the ports of
-        *target* that the *port_map* of the binding maps it to (#686)."""
-        name = ref.attrs.get("port_name")
-        if ref.edge_kind is not EdgeKind.CONNECTS or not port_map or name is None:
+        """The connection *ref* of a component's port, *named* by it (:meth:`_by_component`),
+        as those of the ports of *target* that the *port_map* of the binding maps it to
+        (#686), or that has its name."""
+        name = named.attrs.get("port_name")
+        if ref.edge_kind is not EdgeKind.CONNECTS or name is None:
+            return [ref]
+        if not port_map and named is ref:
             return [ref]
         kids = [n for n in self.children.get(target, ()) if n.kind is NodeKind.PORT]
         kids.sort(key=lambda n: n.attrs.get("index", 0))
         by_name = {vhdl_name(kid.name): kid.name for kid in kids}
+        if not port_map:
+            return [named if name in by_name else ref]
+        ref = named
         ports: dict[str, None] = {}
         for formal, names in port_map:
             if name not in names:

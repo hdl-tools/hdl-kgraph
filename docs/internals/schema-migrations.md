@@ -1505,6 +1505,15 @@ SDC names get CONSTRAINS edges, with `via`, through the instances that a configu
 as through other instances. No attr, table, column or IR encoding changes; `update` rebuilds a
 database another version of the tool wrote (#526).
 
+### VHDL component ports need no bump (#696)
+
+#696 records the ports of each component declaration, in order, in the optional attr
+`components` of the ARCHITECTURE, ENTITY or VHDL_PACKAGE that holds it: per name a list of
+`{"blocks": [...], "ports": [...]}`. An INSTANCE of `work.pk.c` has `component_package`. The
+CONNECTS edge of a connection by position has the name of the port instead of a position where
+the component is known. No table, column or IR encoding changes; `update` rebuilds a database
+another version of the tool wrote (#526).
+
 ### VHDL object aliases need no bump (#691)
 
 #691 replaces an object alias by what it names before the facts of a file are taken. New

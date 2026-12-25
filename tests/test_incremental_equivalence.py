@@ -14574,3 +14574,43 @@ def test_a_vhdl_object_alias_edited(tmp_path: Path) -> None:
         (tmp_path / file).write_text(text)
         _assert_incremental_matches_full(tmp_path, f"{file}: {text}")
         assert _listed_pairs(tmp_path) == listed, text
+
+
+def test_a_vhdl_component_port_order_edited(tmp_path: Path) -> None:
+    """#696: only the declaration of the component changes, in the architecture or in
+    a package of another file."""
+    head = "library ieee; use ieee.std_logic_1164.all;\n"
+
+    def component(ports: str) -> str:
+        return f"component ea is port ({ports} : in std_logic; q : out std_logic); end component;"
+
+    def top(decl: str = "") -> str:
+        return (
+            f"{head}use work.pk.all;\n"
+            "entity top is port (ca, cb, d : in std_logic; q : out std_logic); end;\n"
+            f"architecture rtl of top is signal a : std_logic; {decl}\nbegin\n"
+            "  process (ca) begin if rising_edge(ca) then a <= d; end if; end process;\n"
+            "  u : ea port map (a, cb, q);\nend;\n"
+        )
+
+    (tmp_path / "ea.vhd").write_text(
+        f"{head}entity ea is port (ck, d : in std_logic; q : out std_logic); end;\n"
+        "architecture rtl of ea is begin\n"
+        "  process (ck) begin if rising_edge(ck) then q <= d; end if; end process;\nend;\n"
+    )
+    (tmp_path / "pk.vhd").write_text("")
+    (tmp_path / "top.vhd").write_text(top())
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    for file, text, listed in (
+        ("pk.vhd", f"package pk is {component('d, ck')} end;\n", ["ca -> ck"]),
+        ("pk.vhd", f"package pk is {component('ck, d')} end;\n", []),
+        ("top.vhd", top(component("d, ck")), ["ca -> ck"]),
+        ("top.vhd", top(component("ck, d")), []),
+        ("pk.vhd", f"package pk is {component('d, ck')} end;\n", []),
+        ("top.vhd", top(), ["ca -> ck"]),
+        ("pk.vhd", "", []),
+    ):
+        (tmp_path / file).write_text(text)
+        _assert_incremental_matches_full(tmp_path, f"{file}: {text}")
+        assert _listed_pairs(tmp_path) == listed, text

@@ -1657,9 +1657,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (`for g(k)`) may leave iterations out, unless it is the range of the loop as written there.
   An instance that nothing binds, or `use open` leaves open, is a black box, as an
   instance of a SystemVerilog module without a source: the build counts it, its unit and ports,
-  under `unresolved`, and `hdl-kgraph query unresolved` lists it. Two things are not read: a
-  `generic map` in a binding, and the order of a component's ports where it is not
-  that of the entity's and the instance connects by position.
+  under `unresolved`, and `hdl-kgraph query unresolved` lists it. A connection by position goes
+  by the order of the component's ports, then by name or by the `port map` of the binding
+  (#696); by the order of the entity's if the build does not hold the component. A `generic map`
+  in a binding is not read.
 - <a id="vhdl-object-aliases"></a>**VHDL object aliases (#691).** With `alias x : std_logic is
   q;`, `x` is read as `q`: a crossing, a clock and an SDC path have the name `q`, and no net `x`
   is listed. An alias of a part is that part, in its own numbering: with `alias x :

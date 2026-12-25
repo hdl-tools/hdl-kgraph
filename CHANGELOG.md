@@ -11,6 +11,16 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A VHDL instance that connects by position goes by the ports of its component (#696). More
+  crossings are listed.** With `component ea is port (d, ck : ...)` and `u : ea port map (a, cb,
+  q)`, the order of the entity counted: where that is `(ck, d, q)`, `cb` ended at `d` and the
+  clock was `a`, so the crossing was missing without a warning. Now the position gives the port
+  of the component, and its name, or the `port map` of the binding, that of the entity or
+  SystemVerilog module. The component may be in the architecture, a block, the entity or a
+  package that is used or named (`work.pk.ea`). If the build does not hold it, the order of the
+  entity counts as before. A `use` clause inside an architecture is of that unit; it was taken
+  for the next one. No schema or IR version change.
+
 - **A VHDL object alias is a second name of its object (#691). More crossings are listed.**
   With `alias x : std_logic is q;`, `x` was a net of its own: a register written as `q` and
   read as `x`, or the other way round, had no reader, and its crossing was missing without a
