@@ -150,6 +150,9 @@ class _JoinedNets:
                 self._ends[net].add(formal)
         self._views: dict[tuple[str, str], frozenset[str]] = {}
         self._walked: set[tuple[str, str]] = set()  # by :meth:`strangers`
+        #: By :meth:`strangers`: net -> its pieces that such a driver is on.
+        self._foreign: dict[str, set[str]] = defaultdict(set)
+        self._launching: dict[tuple[str, str], bool] = {}
         #: net -> the ports several instances are connected to it, or to a part
         #: of it (#685), with
         self.feeds: dict[str, set[str]] = defaultdict(set)
@@ -248,6 +251,8 @@ class _JoinedNets:
         if question == "fanout":
             return self.feeds.get(name, set()) | self._on_shared(name, question)
         ports = self.ports.get(name, [])
+        if question == "launch":
+            return self._between(name) or self.mixing(name, "drivers")
         if question == "net":
             return {formal for formal, _outside in ports}
         shared = self._on_shared(name, question)
@@ -266,24 +271,20 @@ class _JoinedNets:
                 if root == name:
                     (linked if proc in pseudo else where).add(self._pieces.find(net))
         where |= linked
-        mixed = {
+        return shared | {
             formal
             for formal, outside in ports
             if where & outside or self._pieces.find(formal) in linked
         }
-        if not mixed and question == "drivers" and where:
-            mixed = self._between(name, where)
-        return shared | mixed
 
-    def _between(self, name: str, where: set[str]) -> set[str]:
-        """The ports of *name* whose instances are connected to different ones of the
-        nets *where*, or only some to one, over nets that only pass them on: a
-        hierarchical name that means another net in each instance, or an input of the
-        design beside a register behind an output port (#723)."""
+    def _between(self, name: str) -> set[str]:
+        """The ports that join a driver which :meth:`strangers` found on the net *name*
+        with nets that it does not reach (#723)."""
+        foreign = self._foreign[name]
         return {
             formal
-            for formal, outside in self.ports[name]
-            if len({frozenset(where & self._seen_from(net, formal)) for net in outside}) > 1
+            for formal, outside in self.ports.get(name, ())
+            if len({frozenset(foreign & self._seen_from(net, formal)) for net in outside}) > 1
         }
 
     def _seen_from(self, net: str, by: str = "") -> frozenset[str]:
@@ -307,9 +308,11 @@ class _JoinedNets:
 
     def strangers(self, crossing: clocks.Crossing) -> set[synchronizers.Question]:
         """The nets on the way into *crossing* that have a driver which does not get
-        there in any instance: what it brings is of another one (#723). A way leaves a
-        module by the instance it came in by. With more than :data:`MAX_WAYS` of them the
-        instances are left out, and every net on the way is asked for."""
+        there in any instance: what it brings is of another one (#723). It counts only if
+        it can launch a crossing: no constant, and nothing behind inputs of the design.
+        A way leaves a module by the instance it came in by. With more than
+        :data:`MAX_WAYS` of them the instances are left out, and every net on the way is
+        asked for."""
         sig, _driver, _launch, reader, domain, _conf = crossing
         index, find = self._index, self._pieces.find
         reads = [(sig, find(n)) for root, _c, n in index.reads.get(reader, ()) if root == sig]
@@ -348,16 +351,36 @@ class _JoinedNets:
             fresh = set(ways) - seen
             seen |= fresh
             todo += fresh
-        if not depth:
-            return {(name, "drivers") for name in met}
-        return {
-            (name, "drivers")
-            for name, nets in met.items()
-            if name in self.ports
-            for proc in index.drivers.get(name, ())
-            if index.proc_domain.get(proc, ("",))[0] != domain
-            and nets.isdisjoint(self._driven(proc, name))
-        }
+        found: set[synchronizers.Question] = set()
+        for name, nets in met.items():
+            if name not in self.ports:
+                continue
+            for proc in index.drivers.get(name, ()):
+                driven = self._driven(proc, name)
+                if (not depth or nets.isdisjoint(driven)) and self._launches(proc, domain):
+                    self._foreign[name] |= driven
+                    found.add((name, "launch"))
+        return found
+
+    def _launches(self, proc: str, domain: str) -> bool:
+        """Whether *proc* is a register on another clock than *domain*, or gets the value
+        of one through logic and any port."""
+        index = self._index
+        if (proc, domain) not in self._launching:
+            seen, todo = {proc}, [proc]
+            launches = False
+            while todo and not launches:
+                at = todo.pop()
+                if at in index.proc_domain:
+                    launches = index.proc_domain[at][0] != domain
+                    continue
+                before = {
+                    p for net, _c, _n in index.reads.get(at, ()) for p in index.drivers.get(net, ())
+                }
+                todo += before - seen
+                seen |= before
+            self._launching[proc, domain] = launches
+        return self._launching[proc, domain]
 
     def _driven(self, proc: str, name: str) -> set[str]:
         """The pieces of the net *name* that *proc* drives."""
@@ -365,7 +388,7 @@ class _JoinedNets:
         return {self._pieces.find(n) for root, _c, n in rows if root == name}
 
     def questions(self) -> Iterable[tuple[str, str]]:
-        """Every question about the joined nets."""
+        """Every question about the joined nets but that for a wrong launching register."""
         for net in self.ports:
             yield net, "drivers"
             yield net, "readers"
@@ -401,7 +424,7 @@ def settle(
         cells = view.contexts.paths.keys() - known if view.contexts is not None else ()
         settled = Settled(view, found, frozenset(cells), apart=frozenset(apart))
         joined = _JoinedNets(view, found.index, bindings, linked, hierarchy)
-        if not any(joined.mixing(*question) for question in joined.questions()):
+        if not joined.ports and not any(joined.mixing(*q) for q in joined.questions()):
             return settled
         asked = _asked(found, facts, joined)
         mixed = {q: mixing for q in asked if (mixing := joined.mixing(*q))}
@@ -411,7 +434,9 @@ def settle(
         units = hierarchy().implemented(sorted(modules))
         modules = {m for unit in modules for m in units.get(unit, [unit])}
         if modules <= apart:
-            settled.joined = frozenset(mixed)
+            settled.joined = frozenset(
+                (net, "drivers" if question == "launch" else question) for net, question in mixed
+            )
             return settled
         apart |= modules
         del found, settled, joined  # large, and not needed beside the next ones
