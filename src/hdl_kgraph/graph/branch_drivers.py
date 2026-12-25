@@ -39,7 +39,7 @@ _IN = ("input", "in")
 _ASSIGNS = ("continuous_assign", "gate")
 #: Instances one in the other that are followed.
 _MAX_DEPTH = 8
-#: What no clock comes through: a register, or a latch such as that of a clock gate.
+#: An input of logic that is no clock: a register, or the latch of a clock gate.
 _HELD: Hashable = ("held",)
 
 
@@ -96,14 +96,18 @@ class Drivers:
         self._clocked = clocked
         self._pins = pins
         self._ends: Container[str] = ()
+        self._one_net: Callable[[str], str] | None = None
+        self._clock_nets: set[str] = set()
 
     def on_pins(self, nets: Iterable[str]) -> set[str]:
         """Those of *nets* that are one net with a clock or a reset pin in some compile."""
-        from hdl_kgraph.graph.clocks import alias_uf
+        if self._one_net is None:
+            from hdl_kgraph.graph.clocks import alias_uf
 
-        find = alias_uf(self._pairs).find
-        found = {find(pin) for pin in self._pins}
-        return {net for net in nets if find(net) in found}
+            self._one_net = alias_uf(self._pairs).find
+            self._clock_nets = set(map(self._one_net, self._pins))
+        find = self._one_net
+        return {net for net in nets if find(net) in self._clock_nets}
 
     def alike(self, drivers: Iterable[Connection], ends: Container[str]) -> bool:
         """Whether a net has the same clock from each of its *drivers*. *ends* are
@@ -158,7 +162,7 @@ class Drivers:
         """What the process *writer* gives *net*."""
         proc, attrs, refs = writer
         if proc in self._clocked:
-            return frozenset({("register",)})
+            raise _Unknown  # a divided clock: of which clock, and which register
         written = [name for kind, dst, name, _c in refs if kind is EdgeKind.DRIVES and dst == net]
         assigns = [a for a in attrs.get("assigns") or () if a[0] in written]
         if (
@@ -178,13 +182,16 @@ class Drivers:
                 nets[name].add(dst)
         _lhs, how, reads, *_rest = assigns[0]
 
-        def origin(name: str) -> Origin:
+        def read(name: str) -> str:
             if len(nets[name]) != 1:
                 raise _Unknown
-            return self._input(next(iter(nets[name])), path)
+            return next(iter(nets[name]))
+
+        def origin(name: str) -> Origin:
+            return self._input(read(name), path)
 
         if how == "copy" and [written[0], *reads] in (attrs.get("net_aliases") or ()):
-            return origin(reads[0])
+            return self._net(read(reads[0]), path)
         if how != "logic" or not reads:
             raise _Unknown
         # Which input lets the others pass matters where a constraint ties it.
@@ -195,9 +202,9 @@ class Drivers:
         return frozenset({("logic", frozenset(map(origin, reads)), drops)})
 
     def _input(self, net: str, path: tuple[str, ...]) -> Origin:
-        """The origins of a net that an assign reads."""
+        """The origins of a net that the logic of an assign reads."""
         writers = self._writers(net)
-        if writers and not self._outputs.get(net) and net not in self._pins:
+        if writers and not self._outputs.get(net) and not self.on_pins((net,)):
             styles = {w[1].get("style") for w in writers if w[0] not in self._clocked}
             if styles.isdisjoint(_ASSIGNS):
                 return frozenset({_HELD})

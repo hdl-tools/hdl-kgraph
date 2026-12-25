@@ -334,6 +334,34 @@ def test_the_same_clock_from_each_branch_is_no_choice(
     assert ("ifdef_compiles" in payload) is choice
 
 
+_DIVIDERS = """always_ff @(posedge ca) r1 <= ~r1;
+always_ff @(posedge cb) r2 <= ~r2;
+always_ff @(posedge r2) p <= a;
+"""
+
+
+@pytest.mark.parametrize("pin", ["", "bufm bp(.i(r1), .o(w)); always_ff @(posedge w) v <= d;\n"])
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("assign k = r1;", "assign k = r2;"),
+        ("bufm b(.i(r1), .o(k));", "bufm b(.i(r2), .o(k));"),
+        ("bufm b(.i(r1), .o(k));", "assign k = r2;"),
+    ],
+    ids=["assigns", "buffers", "buffer and assign"],
+)
+def test_two_divided_clocks_are_not_the_same(
+    tmp_path: Path, one: str, other: str, pin: str
+) -> None:
+    """``a`` is written on ``r1`` and read on ``r2`` in one of the compiles only."""
+    decl = "logic r1, r2, w, v;\n"
+    body = decl + _DIVIDERS + pin + _either(one, other) + _READ.format(k="k")
+    payload = _payload(tmp_path, _CELLS + _TOP.format(body=body))
+    assert payload["ifdef_compiles"] == ["X"]
+    rows = [s for s in payload["cdc_suspects"] if s.get("only_with") == "X"]
+    assert "k" in {s["reader_domain"] for s in rows if s["signal_name"] == "a"}
+
+
 def test_a_clock_that_some_compile_does_not_drive(tmp_path: Path) -> None:
     body = "`ifdef X\nassign k = ca;\n`elsif Y\nassign k = ca;\n`endif\n" + _READ.format(k="k")
     body += "\nalways_ff @(posedge ca) p <= a;"
