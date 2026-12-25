@@ -273,7 +273,7 @@ endmodule
 def test_update_sees_another_text_in_an_earlier_file(tmp_path: Path) -> None:
     """The file that uses the macro is the same, and so is the text that it reads."""
     plain = "`define IDX 1\n"
-    other = _if("`define IDX 0") + "\n" + plain
+    other = plain + _if("`undef IDX\n`define IDX 0")
     text = f"{_UNITS}{_VECTORS}assign w = {{x[`IDX], x[1-`IDX]}};{_READS}endmodule\n"
     (tmp_path / "defs.sv").write_text(plain)
     one = _build(tmp_path, text)
