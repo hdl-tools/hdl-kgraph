@@ -837,6 +837,19 @@ class BitReach(Shapes):
         found = [self._copied(proc, root, part) for part in self.demands(reader, root)]
         return None if None in found else {net for held in found for net, _part in held or ()}
 
+    def sources_of(self, root: str, parts: Iterable[Part]) -> dict[str, dict[str, set[Part]]]:
+        """What writes the bits *parts* of the net *root*, each with the bits that it makes
+        them of, by net; none of them for a register."""
+        out: dict[str, dict[str, set[Part]]] = {}
+        for writer in self._writers(root):
+            for want in parts:
+                if self._writes(writer, root, want):
+                    behind = out.setdefault(writer, defaultdict(set))
+                    if writer not in self._index.proc_domain:
+                        for net, part in self._before(writer, root, want):
+                            behind[net].add(part)
+        return out
+
     def is_shared_out(self, root: str) -> bool:
         """Whether an instance array has a port of one bit that is a name of the net
         *root*, and another name of it has more bits or a type that is not known: its

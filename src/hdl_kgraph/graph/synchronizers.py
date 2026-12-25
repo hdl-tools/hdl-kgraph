@@ -1509,8 +1509,11 @@ class _Classifier:
             return "name"
         return None
 
-    def source(self, sig: str, driver: str) -> tuple[str | None, Unsynchronized | None]:
-        """The net *driver* registers that *sig* is a plain buffered copy of.
+    def source(
+        self, sig: str, driver: str, reader: str | None = None
+    ) -> tuple[str | None, Unsynchronized | None]:
+        """The net *driver* registers that *sig* is a plain buffered copy of, as far
+        as the bits go that *reader* takes (#751).
 
         A crossing reported on a combinational buffer of the launching
         register (``assign stage0_d = d_i``) carries that register's width
@@ -1528,11 +1531,24 @@ class _Classifier:
         found: set[str] = set()
         chain, links_met = True, False
         frontier, seen = {sig}, {sig}
+        bits = self._bits if reader is not None else None
+        wanted: dict[str, set[Any]] = defaultdict(set)
+        judged: dict[str, set[Any]] = {}
+        if bits is not None and reader is not None:
+            wanted[sig] = bits.demands(reader, sig)
         for _ in range(4):
             nxt: set[str] = set()
             chain = chain and len(frontier) == 1
             for net in sorted(frontier):
+                # What drives another bit of a vector is not in front of this one (#751).
+                made = bits.sources_of(net, wanted[net]) if bits and wanted[net] else None
+                judged[net] = set(wanted[net])
                 for proc in self._drivers(net):
+                    if made is not None and proc != driver:
+                        if proc not in made:
+                            continue
+                        for source, parts in made[proc].items():
+                            wanted[source] |= parts
                     if proc == driver:
                         found.add(net)
                         continue
@@ -1556,9 +1572,11 @@ class _Classifier:
                         return None, Unsynchronized("unknown")
                     if net in shape.logic_lhs or shape.cond:
                         return None, Unsynchronized("logic_before_sync", self._base(proc))
-                    nxt |= shape.copy_srcs.get(net, set()) - seen
+                    copied = shape.copy_srcs.get(net, set()) - seen
+                    nxt |= copied if made is None else copied.intersection(made[proc])
             seen |= nxt
-            frontier = nxt
+            # A net that a second way asks for more bits of is judged again.
+            frontier = nxt | {net for net in judged if wanted[net] - judged[net]}
         if len(found) == 1:
             return next(iter(found)), None
         # Several launching nets reach it, or none within the bound.
@@ -1605,7 +1623,7 @@ class _Classifier:
                     via[net] = proc
                 out[net] = max(out.get(net, 0.0), sync.confidence)
         if sync is not None and sync.kind == "gray":
-            src, _why = self.source(sig, driver)
+            src, _why = self.source(sig, driver, proc)
             if src is not None:
                 ptrs = self.gray_src.setdefault((launch, capture), {})
                 ptrs[src] = max(ptrs.get(src, 0.0), sync.confidence)
@@ -1802,7 +1820,7 @@ class _Classifier:
         if status == "logic":
             self.unsync = Unsynchronized("logic_in_chain")
             return None
-        src, why = self.source(sig, driver)
+        src, why = self.source(sig, driver, proc)
         if src is None:
             # Combinational logic between the launching register and the
             # synchronizer can glitch: not a clean synchronizer.

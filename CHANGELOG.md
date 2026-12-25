@@ -31,6 +31,11 @@ the major version, and schema changes ship with a migration.
   yet: VHDL. See
   [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
 
+- **A synchronizer on one bit of a vector is judged by what makes that bit (#751). Fewer false
+  alarms.** `sy u (cb, w[0], q);` was `logic_before_sync` when a flop of another clock or logic
+  makes `w[1]`, or with one `assign` per bit in front of it. Now it is `n_flop`. Logic in front of
+  `w[0]` itself still counts. No schema or IR version change.
+
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
   `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to
   nothing. `T` is a PARAMETER node now, with `is_type`, and `K` is 3. The same goes for parameters

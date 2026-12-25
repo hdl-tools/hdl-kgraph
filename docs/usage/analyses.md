@@ -2168,6 +2168,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `no_synchronizer`, not `n_flop`. An enable `w[1]` is no `handshake` through that
     synchronizer either. An enable behind an assignment that is not followed bit by bit counts
     as a `handshake` only if every register behind it is synchronized.
+    What stands in front of a synchronizer is judged for the bits it takes, too (#751): with
+    `sy u (cb, w[0], q);`, a flop on another clock or logic that makes `w[1]` is no
+    `logic_before_sync`. One process that makes several bits of a net is judged as a whole.
   - The members of a `typedef struct` are told apart behind a port, too, when both sides have
     this one type. Those of a `union` are not.
   - A process in a generate loop reads and writes the bits of each of its iterations (#664):
