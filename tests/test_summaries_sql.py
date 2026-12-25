@@ -324,6 +324,7 @@ _FIXTURE_SETS = [
     # #587
     [f"cdc_shared_constants/{name}.sv" for name in ("again", "pk", "top")],
     ["cdc_comments/top.sv"],  # #588
+    ["cdc_shared_loop_variable/top.sv"],  # #750
     # Variables of a package and of $unit (#573).
     ["package_nets/pkg.sv", "package_nets/units.sv"],
     ["package_nets/unit.sv", "package_nets/unit.svh"],
