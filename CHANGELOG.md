@@ -31,6 +31,13 @@ the major version, and schema changes ship with a migration.
   `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not yet: concatenations on a port, and VHDL.
   See [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
 
+- **A loop variable that several processes share is no crossing (#750). Fewer false alarms.** With
+  `integer i;` in the module and `for (i = 0; ...; i = i + 1)` in processes on two clocks, `i` was
+  listed from each clock to the other, and a synchronizer in such a loop read as logic. A loop sets
+  `i` before its process reads it, so it is read like the `i` of `for (int i = 0; ...)`. `i` stays
+  listed where a process may read what another left in it, now with `i++`, too, which was no write
+  of `i`. No schema or IR version change.
+
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
   `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to
   nothing. `T` is a PARAMETER node now, with `is_type`, and `K` is 3. The same goes for parameters
