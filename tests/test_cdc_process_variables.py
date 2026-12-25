@@ -253,6 +253,9 @@ _READ = "s[0] <= a[g]; o[0] <= s[0];"
         "automatic int g; g = 0; if (x) g = 1; " + _READ,
         "automatic int g; g = 0; for (int i = 0; i < 4; i++) if (d[i]) g = i; " + _READ,
         "automatic int g; " + _READ + " g = 1;",
+        # A flop of the process: it holds what the last clock edge gave it.
+        "int g; if (x) g <= 1; else g <= 2; " + _READ,
+        "int g; g <= 1; " + _READ + " if (x) g <= d;",
         "automatic int g; g = d; m[g] <= a[g]; o <= m;",
         "for (int i = 0; i < 4; i++) begin automatic int k = i ^ d; m[i] <= a[k]; end o <= m;",
         "for (int i = d; i < 4; i++) m[i] <= a[i]; o <= m;",

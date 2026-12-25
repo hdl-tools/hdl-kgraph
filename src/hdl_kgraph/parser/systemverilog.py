@@ -5091,7 +5091,8 @@ class _Walker(_WalkerBase[_Scope]):
             if blocking:
                 proc.attrs["blocking"] = sorted(blocking)
         else:
-            made = self._made_of(body, assignments, calls, locals_, variable)
+            if not clocked:  # there, a condition does not make all that it guards logic
+                made = self._made_of(body, assignments, calls, locals_, variable)
             for assignment in assignments:
                 facts.update(self._facts_through(assignment, locals_, made))
         # A call's outputs (and the callee's writes) depend on its inputs and
