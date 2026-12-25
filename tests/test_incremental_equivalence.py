@@ -712,6 +712,45 @@ def test_flow_design_with_vhdl_still_falls_back(flow_project: Path) -> None:
     assert inc == _signature(_graph(flow_project))
 
 
+@pytest.mark.parametrize(
+    ("mapped", "gone", "left"),
+    [
+        (False, ["e.vhd"], []),
+        (True, ["lib/f.vhd"], ["work"]),
+        (True, ["e.vhd"], ["lib_f"]),
+        (True, ["e.vhd", "lib/f.vhd"], []),
+    ],
+    ids=["work", "mapped", "work-beside-mapped", "both"],
+)
+@pytest.mark.parametrize("edited", [False, True], ids=["", "sv-edit"])
+def test_a_library_goes_with_its_last_file(
+    tmp_path: Path, mapped: bool, gone: list[str], left: list[str], edited: bool
+) -> None:
+    """#595: the node of a VHDL library has no file, so none that is removed took it."""
+    unit = "entity {0} is end entity;\narchitecture a of {0} is begin end architecture;\n"
+    (tmp_path / "t.sv").write_text("module t; endmodule\n")
+    (tmp_path / "e.vhd").write_text(unit.format("e"))
+    libraries = {}
+    if mapped:
+        (tmp_path / "lib").mkdir()
+        (tmp_path / "lib" / "f.vhd").write_text(unit.format("f"))
+        libraries["lib_f"] = tmp_path / "lib"
+    options = BuildOptions(bounded_link=_BOUNDED_LINK, vhdl_libraries=libraries)
+    run_build(tmp_path, options=options)
+    for name in gone:
+        (tmp_path / name).unlink()
+    if edited:
+        (tmp_path / "t.sv").write_text("module t; wire w; endmodule\n")
+    report = run_update(tmp_path, options=options)
+    assert report.full_rebuild_reason is None and report.build is not None
+    assert not report.build.warnings
+    updated = _graph(tmp_path)
+    nodes = updated.nodes.values()
+    assert [node["name"] for node in nodes if node["kind"] is NodeKind.LIBRARY] == left
+    run_build(tmp_path, options=options)
+    assert _signature(updated) == _signature(_graph(tmp_path))
+
+
 # -- #180: the per-instance clock analysis survives incremental update --------
 #
 # The clock summary is refreshed out-of-core on the bounded path and from the

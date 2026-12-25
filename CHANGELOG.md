@@ -521,6 +521,10 @@ the major version, and schema changes ship with a migration.
   the interface does not have gives a warning. No schema or IR version change. See
   [the rules](docs/usage/analyses.md#interface-ports).
 
+- **The VHDL library goes with its last file (#595).** After the last VHDL file of a design was
+  removed, `update --no-bounded-link` kept the node `library:work`, and a stub of the file with a
+  warning about a dangling edge. A fresh build has neither. No schema or IR version change.
+
 - **Whoever forces a net is no longer listed as its reader (#571).** `a <= force d;` and
   `a <= release;` in VHDL, `force u.a = d;`, `release u.a;` and the `assign` and `deassign` of a process
   in SystemVerilog counted as reads of `a`, so a testbench that forces a register of another
