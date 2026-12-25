@@ -535,10 +535,10 @@ the major version, and schema changes ship with a migration.
 
 - **A lint waiver with an index no longer waives another instance (#527). Findings that were hidden
   come back.** `name = "top.u1[0]*"` was read as a character class, so it waived `top.u10`, and
-  `module = "leaf[0]"` waived `leaf0`. As in an SDC name, `[0]`, `[*]` and `[3:0]` are now an index.
-  No finding carries one, so such a waiver matches nothing and is reported stale: name the array
-  (`top.u2`). Write a class of digits at the end of a name as `[0-1]`; `[01]` is element 1 there.
-  `file` patterns are unchanged. No schema or IR version change.
+  `module = "leaf[0]"` waived `leaf0`. Brackets that hold only a number, a range or `*` (`[0]`, `[10]`,
+  `[3:0]`, `[*]`) are now an index. No finding carries one, so such a waiver matches nothing and is
+  reported stale: name the array (`top.u2`). Write a class of digits as `u[1-2]_rx`; `u[12]_rx` is an
+  index here, other than in an SDC name. `file` patterns are unchanged. No schema or IR version change.
 
 - **A name of a modport continues no direction of a skipped `` `ifdef `` branch (#541).** In `modport
   master (output tlast,` then `` `ifdef S `` with `input dbg,`, then `tvalid, tdata, ...)` the names behind the
