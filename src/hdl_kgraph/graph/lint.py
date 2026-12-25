@@ -36,6 +36,7 @@ import networkx as nx
 
 from hdl_kgraph.config import LintWaiver
 from hdl_kgraph.graph.analysis import find_top_modules
+from hdl_kgraph.graph.clocks import literal_indexes
 from hdl_kgraph.ids import is_named
 from hdl_kgraph.schema import (
     CONFIDENCE_HEURISTIC,
@@ -338,12 +339,20 @@ class WaiverResult:
     unknown: list[int]  # waiver indices naming a check that does not exist
 
 
+def _glob_matches(name: str, pattern: str) -> bool:
+    """Whether *name* matches the glob *pattern* of a waiver. An index in it
+    (``u1[0]``) is no character class, so it does not waive ``u10`` (#527): it
+    matches only a name that holds it (``\\u1[0]``), and no finding names a
+    single element of an array."""
+    return fnmatchcase(name, literal_indexes(pattern))
+
+
 def _name_matches(pattern: str, qualified: str) -> bool:
     # search_nodes convention: a dotted pattern matches the qualified name,
     # a plain one matches the last segment; identifiers are case-sensitive.
     if "." in pattern:
-        return fnmatchcase(qualified, pattern)
-    return fnmatchcase(qualified.rsplit(".", 1)[-1], pattern)
+        return _glob_matches(qualified, pattern)
+    return _glob_matches(qualified.rsplit(".", 1)[-1], pattern)
 
 
 def _waiver_matches(waiver: LintWaiver, finding: LintFinding) -> bool:
@@ -351,7 +360,7 @@ def _waiver_matches(waiver: LintWaiver, finding: LintFinding) -> bool:
         return False
     if waiver.name is not None and not _name_matches(waiver.name, finding.name):
         return False
-    if waiver.module is not None and not fnmatchcase(finding.unit, waiver.module):
+    if waiver.module is not None and not _glob_matches(finding.unit, waiver.module):
         return False
     if waiver.file is not None and not fnmatch(finding.file, waiver.file):
         return False
