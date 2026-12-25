@@ -96,6 +96,9 @@ def _launches(payload: dict[str, Any]) -> set[str]:
         _V + "g : for i in {0} to {0} generate u1 : entity work.cap port map (ca, v(i), x);"
         " end generate;",
         _V + "g : for i in {0} to {0} generate" + _reg("ca", "x <= v(i);") + " end generate;",
+        _V + "u1 : entity work.pick generic map ({}) port map (ca, v, x);",
+        _V + "u1 : entity work.pick generic map ({}) port map (ca, v(1) & v(0), x);",
+        _V + "u1 : entity work.pick generic map (1 - {}) port map (ca, (v(0), v(1)), x);",
         # Copies, bit by bit.
         _V + "w <= v;" + _reg("ca", "x <= w({});"),
         _V + "w <= v after 1 ns;" + _reg("ca", "x <= w({});"),
@@ -163,7 +166,6 @@ def test_fields_and_elements_are_told_apart(tmp_path: Path, one: str, other: str
         "w <= (1 => v(1), 0 => v(0));" + _reg("ca", "x <= w(0);"),
         "a <= v(0) when v(1) = '1' else i0;" + _reg("ca", "x <= a;"),
         "with v(1) select a <= v(0) when '1', i0 when others;" + _reg("ca", "x <= a;"),
-        "u1 : entity work.pick port map (c => ca, d => v(1) & v(0), q => x);",
     ],
 )
 def test_what_is_not_known_stays_listed(tmp_path: Path, body: str) -> None:

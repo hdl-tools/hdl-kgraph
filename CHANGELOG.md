@@ -11,6 +11,13 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A VHDL port map that connects a port by its elements or through a conversion is followed
+  (#789). Crossings that were hidden come back.** `port map (d(0) => a, d(1) => b)`, `d.x => a`
+  for a record and `std_logic_vector(q) => v` named no port for the tool, so the nets were
+  connected to nothing and `query cdc` said `no CDC suspects found`. The elements of a port now
+  make one connection (`b & a`), and are told apart as bits. The value of a generic by position
+  (`entity work.x generic map (1)`) is known now, too. No schema or IR version change; needs a
+  rebuild, which `update` does.
 - **The bits and record fields of VHDL nets are told apart (#664).** A process that reads `v(0)` got
   a crossing from the clock of `v(1)`, too; so did one that reads `r.a` of a record with `r.b` on
   another clock. Such false rows are gone, in processes, concurrent assignments and port maps, and

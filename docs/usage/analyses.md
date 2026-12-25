@@ -2248,7 +2248,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     SystemVerilog: `v(0)`, `v(3 downto 2)`, `m(1, 0)`, `r.a` and `r.w(1)` in a process, a
     concurrent assignment or a port map, also in a `for ... generate` and with a generic as index.
     A copy (`w <= b & a;`, `w <= (b, a);`, `w <= v;`) is followed bit by bit, from the left end of
-    both sides. The whole net counts behind a `constant` as index (it has no node in the graph), a
+    both sides, on a port as well (`d => b & a`).
+    The whole net counts behind a `constant` as index (it has no node in the graph), a
     variable, the parameter of a `for ... loop`, an attribute (`v'low`), a based literal
     (`16#1#`) and in an aggregate with names (`(1 => b, 0 => a)`), and for a record that is copied
     as a whole.
@@ -2267,6 +2268,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   names in it the confidence is at most 0.6. In VHDL (`d => not a_q`, `d =>
   r.a`, `d => to_x01(a_q)`) the graph does not say what such an expression does, or
   how wide it is, so nothing behind it reads as synchronized: the verdict is `unknown`.
+  <a id="vhdl-port-pieces"></a>A VHDL port that is connected by its elements or fields (`d(0) => a,
+  d(1) => b`, `d.x => a`) is one connection of the port to all of them (#789), `b & a` in the order
+  of its bits; if the order is not known, as for fields or a port of a named type, each bit
+  counts as read of all. A conversion of the port (`std_logic_vector(q) => v`, `to_x(q) => v`)
+  connects it like the port alone.
   <a id="vhdl-port-selects"></a>Only a static part of a declared VHDL net is known
   to be a copy (#574): behind `d => v(1)` two flops are `n_flop`, and different
   bits through a synchronizer each, a slice `v(2 downto 1)`, `v(i)` in a `for ...

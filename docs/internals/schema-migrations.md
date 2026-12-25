@@ -2173,3 +2173,13 @@ part as SystemVerilog writes it (`v[2:1]`); those of a record field have no `op`
 READS edge to a variable of its own or to the parameter of a loop any more, and no undeclared net
 stands for one. No table, column, metadata key or IR encoding changes. `update` rebuilds a
 database another version of the tool wrote (#526).
+
+### VHDL port maps by element need no bump (#789)
+
+The IR has one CONNECTS ref for all elements of a port (`d(0) => a, d(1) => b`), with their selects
+and actuals in the attr `pieces`. In the graph it is one CONNECTS edge to the port with the
+`expr_text` `b & a`, in place of one edge per element to the entity, and READS / DRIVES edges come
+with it. The `expr_facts` of a connection to nets side by side hold `data`, `parts` and `text`
+(`{b,a[1]}`), without an `op`. An instance of an entity with generics by position has their names in
+`param_overrides`. No table, column, metadata key or IR encoding changes. `update` rebuilds a
+database another version of the tool wrote (#526); until then these crossings are missing.

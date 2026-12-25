@@ -1455,6 +1455,8 @@ class _Walker(_WalkerBase[_Scope]):
         value_key = "expr_text" if kind is EdgeKind.CONNECTS else "value_text"
         position = 0
         genvars = self._loop_vars(node) if kind is EdgeKind.CONNECTS else set()
+        pieces: dict[str, list[list[str]]] = {}
+        found: list[tuple[TSNode, dict[str, Any]]] = []
         for element in self._children(assoc_list, "association_element"):
             # Named ``formal => actual`` has a direct ``name`` child for the
             # formal; a positional actual's expression is the only child.
@@ -1469,11 +1471,43 @@ class _Walker(_WalkerBase[_Scope]):
                 attrs["position"] = position
                 position += 1
             if kind is EdgeKind.CONNECTS:
+                port, select = self._formal(formal) if formal is not None else ("", "")
+                if select:  # one connection for all pieces of a port (#789)
+                    attrs[name_key] = port
+                    if port in pieces:
+                        pieces[port].append([select, attrs[value_key]])
+                        continue
+                    attrs["pieces"] = pieces[port] = [[select, attrs[value_key]]]
+                elif port:
+                    attrs[name_key] = port
                 attrs["wildcard"] = False
-                used = genvars.intersection(map(vhdl_name, vhdl_identifiers(attrs["expr_text"])))
-                if used:
-                    attrs["genvars"] = sorted(used)
+            found.append((element, attrs))
+        for element, attrs in found:
+            if kind is EdgeKind.CONNECTS:
+                texts = [attrs["expr_text"], *(actual for _at, actual in attrs.get("pieces", ()))]
+                used = {vhdl_name(word) for text in texts for word in vhdl_identifiers(text)}
+                if used & genvars:
+                    attrs["genvars"] = sorted(used & genvars)
             self._ref(kind, inst.id, target, element, **attrs)
+
+    def _formal(self, formal: TSNode) -> tuple[str, str]:
+        """``(name, what stands behind it)`` of a formal in a port map (#789): ``("d",
+        "(0)")`` of ``d(0)``, and of ``std_logic_vector(d(0))``, too. ``to_x(q)`` with a
+        function of the design looks like an element, so the link tells them apart."""
+        first = next((c for c in formal.children if c.is_named), None)
+        while first is not None and is_library_name(first):
+            names: list[tuple[str, TSNode]] = []
+            for child in formal.children:
+                if child.is_named and child.id != first.id:
+                    self._collect_names(child, names)
+            if len(names) != 1:
+                return "", ""
+            formal = names[0][1]
+            first = next((c for c in formal.children if c.is_named), None)
+        if first is None:
+            return "", ""
+        name = vhdl_name(self._text(first))
+        return name, self._select_text(formal, "")
 
     # -- configurations ------------------------------------------------------------
 

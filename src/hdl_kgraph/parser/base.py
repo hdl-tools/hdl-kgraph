@@ -274,7 +274,8 @@ class UnresolvedRef:
     ``CONNECTS``      INSTANCE node / target module  ``port_name: str | None``,
       (per binding)                                  ``position: int | None``,
                                                      ``wildcard: bool``, ``expr_text: str``,
-                                                     ``expr_facts: dict`` (an expression)
+                                                     ``expr_facts: dict`` (an expression),
+                                                     ``pieces: list`` (VHDL ``d(0) => a``)
     ``PARAMETERIZES`` INSTANCE node / target module  ``param_name: str | None``,
       (per override)                                 ``position: int | None``,
                                                      ``value_text: str``
