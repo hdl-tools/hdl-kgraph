@@ -71,6 +71,8 @@ _FORMS = {
     "element that is optional": f"logic e; always_ff @(posedge cb) e <= d;\n"
     f"logic [2:0] w; assign w = {{{_if('a,')}{_if('b,', name='Y')}e}};"
     + _READS.replace("w[1]", "w[2]").replace("w[0]", "w[1]"),
+    "two ranges": f"logic {_if('[0:1]', '[1:0]')} w; logic [1:0] x; assign x = {{a, b}};\n"
+    + f"assign w = x;{_READS}",
     "optional part of a parameter": f"localparam K = 0 {_if('+ 1')};\n"
     f"{_VECTORS}assign w = {{x[K], x[1-K]}};{_READS}",
     "optional part of an index": f"{_VECTORS}assign w = {{x[0 {_if('+ 1')}], x[1 {_if('- 1')}]}};"

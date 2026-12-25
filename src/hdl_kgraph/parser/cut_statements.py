@@ -74,6 +74,8 @@ class _Statement:
     values: bool = False
     #: Some compile does not read all of an expression whose bits count.
     partial: bool = False
+    #: It has a value, or anything else in brackets than dimensions.
+    more: bool = False
 
     def is_open_at(self, row: int) -> bool:
         return self.first < row <= self.last
@@ -112,6 +114,9 @@ def _statements(tokens: Iterable[Token]) -> list[_Statement]:
         if around and around[-1][0]:
             here.partial |= branches != around[-1][1]
         here.partial |= here.values and branches != base
+        # `[3:0]` in one branch and `[0:3]` in the other read as two dimensions.
+        here.partial |= word == "[" and not here.more and branches != base
+        here.more |= word in ("=", "(", "{")
         if word in ("(", "[", "{"):
             counts = (
                 bool(around and around[-1][0])
