@@ -4168,7 +4168,8 @@ Per task, median of 4 repetitions:
   summary is the same with and without `SYNTHESIS`, as no statement of the design has a branch inside. A
   build takes 56.6 and 52.1 s of CPU time (56.8 and 49.8 s before, side by side on a busy machine). Of the
   1587 crossings that the real compiles of 700 random designs have, 10 are not listed; before, 307 were not.
-  The 10 need a macro that a source defines only without another one.
+  The 10 need a macro that a source defines only without another one. Of the 1160 crossings of 980 designs
+  whose branches test the same macro again, all are listed; before, 417 were not.
 
   **Branches of a list without a comma between them (#735).** Base 7b3a41d, on the whole repository of the
   design: the clock summary is the same with and without `SYNTHESIS`. Without it, one file less is read

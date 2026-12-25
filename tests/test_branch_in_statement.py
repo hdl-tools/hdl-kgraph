@@ -140,6 +140,70 @@ def test_conditionals_of_every_form(tmp_path: Path, form: str) -> None:
     assert _crossings(tmp_path / "x", text, defines={"X": None}) == [("a", "ca", "cb", 1.0)]
 
 
+#: Conditionals that test X again: "%s" is what a compile with X reads, "b" is read by none.
+_AGAIN = {
+    "ifdef": "`ifdef X\n `ifdef X\n %s\n `else\n {b}\n `endif\n`else\n {d}\n`endif",
+    "ifndef": "`ifdef X\n `ifndef X\n {b}\n `else\n %s\n `endif\n`else\n {d}\n`endif",
+    "elsif": "`ifdef X\n %s\n`elsif X\n {b}\n`else\n {d}\n`endif",
+    "else": "`ifndef X\n {d}\n`else\n `ifndef X\n {b}\n `endif\n `ifdef X\n %s\n `endif\n`endif",
+    "header": '`ifdef X\n `include "h.svh"\n`else\n {d}\n`endif',
+}
+_AGAIN_IN = {
+    "right side": ("  always_ff @(posedge cb) q <= d ^", "{}", ";"),
+    "event": ("  always_ff @(posedge cb) b <= d;\n  always_ff @(posedge", "{}", ") q <= a;"),
+    "only statement": ("  always_ff @(posedge cb)", "q <= {};", ""),
+    "statement beside others": ("  always_ff @(posedge cb) begin b <= d;", "q <= {};", "end"),
+    "actual": ("  dst u (.c(cb), .d(", "{}", "), .q(q));"),
+    "ordered actual": ("  dst u (cb,", "{}", ", q);"),
+    "named connection": ("  dst u (.c(cb), .q(q),", ".d({})", ");"),
+}
+
+
+@pytest.mark.parametrize("form", _AGAIN)
+@pytest.mark.parametrize("place", _AGAIN_IN)
+def test_a_macro_tested_again_inside_of_its_branch(tmp_path: Path, form: str, place: str) -> None:
+    """No file falls back for a branch that no compile reads, whatever stands in it."""
+    before, wanted, behind = _AGAIN_IN[place]
+    names = ("cb", "cb", "ca") if place == "event" else ("a", "b", "d")
+    read, dead, other = (wanted.format(name) for name in names)
+    text = _AGAIN[form].format(b=dead, d=other)
+    header = f"`ifdef X\n {read}\n`else\n {dead}\n`endif\n"
+    if "%s" in text:
+        text = text % read
+    # Beside it a statement that does not parse with both branches.
+    beside = f"  logic w; always_ff @(posedge {_either('cb', 'ca')}) w <= d;"
+    text = _TOP % f"{beside}\n{before}\n{text}\n{behind}"
+    files = {"t.sv": text, "h.svh": header} if form == "header" else {"t.sv": text}
+    report, found = _build(tmp_path, files)
+    # The header is read on its own, too, where it is no whole text.
+    assert not [w for w in report.preproc_warnings if w.startswith("t.sv: both-branches")]
+    assert report.parse_error_count == 0 or form == "header"
+    (row,) = found["cdc_suspects"]
+    assert row["signal_name"] == ("a" if "always_ff" in before else "d")
+    assert (row["driver_domain"], row["reader_domain"]) in {("ca", "cb"), ("ca", "c")}
+
+
+def test_whole_statements_in_a_branch_that_no_compile_reads(tmp_path: Path) -> None:
+    """They keep their file from resolving a conditional that loses a crossing."""
+    again = _AGAIN["ifdef"].format(b="q <= b;", d="q <= d;") % "q <= a;"
+    text = _TOP % (
+        f"  always_ff @(posedge {_either('cb', 'ca')}) b <= d;\n"
+        f"  always_ff @(posedge cb) begin\n{again}\n  end"
+    )
+    assert ("a", "ca", "cb", 0.6) in _crossings(tmp_path, text)
+
+
+@pytest.mark.parametrize("test", ["X", "(X)"])
+def test_a_branch_that_undefines_its_macro(tmp_path: Path, test: str) -> None:
+    """What it tests behind that is false, so a compile with X reads the `else."""
+    inner = f"`undef X\n`ifdef {test}\n a\n`else\n b\n`endif"
+    text = _TOP.replace("a <= d;", "begin a <= d; b <= d; end") % (
+        f"  always_ff @(posedge cb) q <= d ^\n`ifdef {test}\n{inner}\n`else\n en\n`endif\n;"
+    )
+    assert _crossings(tmp_path / "all", text) == [("b", "ca", "cb", 0.6)]
+    assert _crossings(tmp_path / "x", text, defines={"X": None}) == [("b", "ca", "cb", 1.0)]
+
+
 @pytest.mark.parametrize("conditionals", [3, 6])
 def test_a_statement_that_parses_with_all_branches(tmp_path: Path, conditionals: int) -> None:
     """It needs no choices."""

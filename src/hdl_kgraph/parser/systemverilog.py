@@ -7279,7 +7279,8 @@ class SystemVerilogParser:
 _WITHIN: dict[Kind, str] = {
     "item": "module m;{}\nendmodule",
     "statement": "module m; initial begin{}\nend endmodule",
-    "only": "module m; initial{}\nendmodule",
+    # Not at the end of a process: a `case` behind the statement would be an item.
+    "only": "module m; initial do{}\nwhile (1); endmodule",
     "case item": "module m; case (1){}\nendcase endmodule",
     "case statement": "module m; initial case (1){}\nendcase endmodule",
     "connection": "module m; m m({}\n); endmodule",
