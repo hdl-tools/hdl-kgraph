@@ -2165,8 +2165,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - The verdict on a synchronizer follows the same bits. With `assign w = v;`, a flop that
     reads `w[1]` is no second stage of a synchronizer that ends in `v[0]`: the crossing is
     `no_synchronizer`, not `n_flop`. An enable `w[1]` is no `handshake` through that
-    synchronizer either. An enable behind an assignment that is not followed bit by bit counts
-    as a `handshake` only if every register behind it is synchronized.
+    synchronizer either. Behind an assignment that is not followed bit by bit, the enable counts
+    as a `handshake` only if every bit that the assignment reads of the synchronized net has a
+    synchronizer; the other nets it reads are not looked at, as with `en = ack & valid;`.
   - The members of a `typedef struct` are told apart behind a port, too, when both sides have
     this one type. Those of a `union` are not.
   - Not told apart yet (#664): VHDL, a concatenation on a port, a copy of a `struct` as a whole
