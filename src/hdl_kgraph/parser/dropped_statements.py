@@ -29,62 +29,20 @@ from hdl_kgraph.schema import EdgeKind, Node, NodeKind
 NOTE = "a statement with a syntax error is not read, so crossings over these nets may be missing: "
 #: How many errors of a file, and nets of each, the warning names.
 MAX_NAMED = 3
-#: Words behind which a statement starts.
-_STARTS = frozenset(
-    [
-        ";",
-        "begin",
-        "end",
-        "else",
-        "assign",
-        "always",
-        "always_comb",
-        "always_latch",
-        "initial",
-        "final",
-        "do",
-        "fork",
-        "generate",
-        "endgenerate",
-        "endcase",
-        "endmodule",
-        "endfunction",
-        "endtask",
-        "join",
-        "join_any",
-        "join_none",
-    ]
-)
-#: Words behind which no name of a module or an instance stands.
-_KEYWORDS = _STARTS | {"if", "case", "casez", "casex", "posedge", "negedge", "or", "and", "iff"}
+_BLOCKS = """begin end else assign always always_comb always_latch initial final do fork join
+join_any join_none generate endgenerate endcase endmodule endfunction endtask"""
+#: What stands before a statement.
+_STARTS = frozenset({";", *_BLOCKS.split()})
 #: Words that start a declaration of nets, whose names are no use of them.
-_DECLARES = frozenset(
-    [
-        "logic",
-        "wire",
-        "reg",
-        "bit",
-        "input",
-        "output",
-        "inout",
-        "parameter",
-        "localparam",
-        "typedef",
-        "genvar",
-        "integer",
-        "int",
-        "tri",
-        "wand",
-        "wor",
-        "byte",
-        "shortint",
-        "longint",
-        "var",
-        "function",
-        "task",
-        "import",
-    ]
-)
+_NETS = """logic wire reg bit input output inout parameter localparam typedef genvar integer int
+tri wand wor byte shortint longint var function task import"""
+_DECLARES = frozenset(_NETS.split())
+_OTHERS = """always_ff if case casez casex casexz inside default for foreach forever while repeat
+posedge negedge edge or and iff unique unique0 priority disable return break continue module
+macromodule interface program package endinterface endprogram endpackage signed unsigned struct
+packed union enum string real assert assume cover property wait force release deassign"""
+#: No names of nets, modules or instances.
+_RESERVED = _STARTS | _DECLARES | frozenset(_OTHERS.split())
 _EDGES = frozenset({"posedge", "negedge"})
 _OPENING = {"(": ")", "[": "]", "{": "}"}
 _SIGNALS = frozenset({NodeKind.SIGNAL, NodeKind.PORT})
@@ -121,7 +79,8 @@ def _text(tokens: list[_Token], at: int) -> str:
 
 
 def _is_name(token: _Token) -> bool:
-    return token.text[0].isalpha() or token.text[0] in "_\\"
+    first = token.text[0]
+    return (first.isalpha() or first in "_\\") and token.text not in _RESERVED
 
 
 def _behind(tokens: list[_Token], at: int) -> int:
@@ -201,11 +160,7 @@ def _connected(tokens: list[_Token]) -> Iterator[tuple[str, list[_Token]]]:
         nets = [token for token in held if _is_name(token)]
         if first.text == ".":
             yield f".{second.text}", nets
-        elif (
-            _is_name(first)
-            and not {first.text, second.text} & _KEYWORDS
-            and all(token.text != "." for token in held)
-        ):
+        elif _is_name(first) and all(token.text != "." for token in held):
             yield second.text, nets
 
 
