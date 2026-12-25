@@ -69,6 +69,9 @@ class _Statement:
 
     first: int
     last: int
+    #: The row of the last word that is its own: not the `)` behind a header, which may
+    #: share its row with the next declaration.
+    own: int = -1
     #: The row of the end of the block that it opens, else :attr:`last`.
     end: int = -1
     #: The statement whose condition it depends on, too: the ``if`` of an ``else``; for a
@@ -83,6 +86,10 @@ class _Statement:
     loops: bool = False
     #: It has a value, or anything else in brackets than dimensions.
     more: bool = False
+
+    @property
+    def rows_end(self) -> int:
+        return self.last if self.own < 0 else self.own
 
     def is_open_at(self, row: int) -> bool:
         return self.first < row <= self.last
@@ -116,7 +123,7 @@ def _statements(tokens: Iterable[Token], line_map: Sequence[LineOrigin]) -> list
             if word == "else":
                 here.after = before[-1]
             out.append(here)
-        here.last = max(here.last, row)
+        own, here.last = here.last, max(here.last, row)
         here.varied |= line_map[row].varied
         here.loops |= word == "for"
         words += 1
@@ -147,6 +154,7 @@ def _statements(tokens: Iterable[Token], line_map: Sequence[LineOrigin]) -> list
                 or (word == "," and inside == 1)
                 or (word in (")", ";") and not inside)
             ):
+                here.own = own
                 header = word != ";"
                 before[-1] = here
                 here = None
@@ -200,8 +208,8 @@ def _cut_rows(
             if id(statement.after) in cut:
                 cut.add(id(statement))
     return (
-        [(s.first, max(s.last, s.end)) for s in statements if id(s) in cut],
-        [(s.first, max(s.last, s.end if s.loops else 0)) for s in statements if s.varied],
+        [(s.first, max(s.rows_end, s.end)) for s in statements if id(s) in cut],
+        [(s.first, max(s.rows_end, s.end if s.loops else 0)) for s in statements if s.varied],
     )
 
 
