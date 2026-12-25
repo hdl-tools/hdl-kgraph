@@ -32,6 +32,10 @@
 - **Perl codegen scripts (M10):** `open()` of an HDL path → `REFERENCES_FILE`
   (read/write); a Verilog-emitting generator → `GENERATED_FROM` from the file it
   writes (see below)
+- **Package and `$unit` variables (#573):** a `SIGNAL` each, a child of the `PACKAGE` or
+  the `FILE` (`attrs["shared"]`: `package` or `unit`). `pk::v` in a unit is a `SIGNAL` of
+  that name without a file, a child of the unit, with a `REFERS_TO` edge to the
+  variable; a bare `v` that an import brings is the variable itself
 - **Interfaces / protocols (#170):** SV `modport`s → `MODPORT` nodes
   (`attrs["ports"]`: name + direction); per-unit port groups matching the
   `axi`/`axi-lite`/`apb`/`ahb`/`valid-ready` name families → `PROTOCOL` nodes
@@ -291,8 +295,10 @@ dead-end silently. Ambiguous matches render as `[~0.6]`.
 
 VHDL names are case-insensitive (normalized to lowercase, original casing
 kept in attrs); `tree` and `query` cross the language boundary in both
-directions, and a VHDL configuration overriding a component's default
-binding is honored. Cross-language matches are by name at confidence ≤0.8 —
+directions, and a VHDL configuration or configuration specification overriding a
+component's default binding is honored
+([how](../usage/analyses.md#vhdl-component-bindings)). An object alias is read as the
+object ([how](../usage/analyses.md#vhdl-object-aliases)). Cross-language matches are by name at confidence ≤0.8 —
 never 1.0 — because vendor tools may bind differently (case folding,
 library prefixes, extended/escaped identifiers, generic-dependent
 wrappers); the score is the honest contract.
