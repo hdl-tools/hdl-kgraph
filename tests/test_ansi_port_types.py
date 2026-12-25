@@ -200,10 +200,12 @@ def test_a_one_bit_crossing_through_a_2_flop_stays_synchronized(
 
 
 def test_a_register_bit_name_waives_the_crossing(tmp_path: Path, fixtures_dir: Path) -> None:
-    """``q_reg_3_`` names a bit of a vector register only (#328)."""
+    """``q_reg_3_`` names a bit of a vector register only (#328), so all eight are the
+    register (#692)."""
     root = _multibit(tmp_path, fixtures_dir, _BARE, _BARE)
     with (root / "c.sdc").open("a") as sdc:
-        sdc.write("set_false_path -from [get_cells q_reg_3_]\n")
+        bits = " ".join(f"q_reg_{bit}_" for bit in range(8))
+        sdc.write(f"set_false_path -from [get_cells {{{bits}}}]\n")
     payload = summary.clock_summary(_graph(root))
     assert payload["cdc_suspects"] == []
     assert payload.get("unmatched_names", []) == []

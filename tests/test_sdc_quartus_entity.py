@@ -252,9 +252,8 @@ def test_other_commands(tmp_path: Path, fixtures_dir: Path, line: str) -> None:
         ("deep.sv", "cells|w_m_leaf:s_reg", [("s", "w/m/leaf")]),
         # The instance itself, by its path.
         ("deep.sv", "cells|m:s_reg", [("s_reg", "m")]),
-        # s_reg outside the block, or not in the array.
+        # s_reg outside the block.
         ("scopes.sv", "cells|ap:g:leaf:s_reg", [("s", "ap/leaf")]),
-        ("arrays.sv", "cells|ar:leaf:s_reg[7]", [("s", "ar/leaf")]),
         ("scopes.sv", "cells|inner/in:leaf:s_reg", [("s", "inner/in/leaf")]),
         ("scopes.sv", "cells|c:leaf:s_reg", [("s", "c/leaf")]),
         ("folded.sv", "cells|k:leaf:u_s_reg", [("s", "k/leaf/u")]),
@@ -270,6 +269,13 @@ def test_names_the_register(
     tops = _WRAP if design == "deep.sv" and "|w" not in obj else ()
     result = _built(tmp_path, fixtures_dir / _DIR / design, _false_path(obj), tops=tops)
     assert result == (1, edges, [])
+
+
+def test_an_index_past_the_array(tmp_path: Path, fixtures_dir: Path) -> None:
+    """It names the register, which has no such bit either (#692)."""
+    obj = "cells|ar:leaf:s_reg[7]"
+    result = _built(tmp_path, fixtures_dir / _DIR / "arrays.sv", _false_path(obj))
+    assert result == (0, [("s", "ar/leaf")], _no_match(obj))
 
 
 @pytest.mark.parametrize("obj", ["cells|m:leaf:s_reg", "pins|m:leaf:s_reg:D"])
