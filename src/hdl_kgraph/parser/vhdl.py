@@ -35,6 +35,8 @@ Implementation notes:
   configuration specification in an architecture, block or generate
   statement is a BINDS ref of ``role="binding"``. Which instances it binds is
   decided in pass 2 (:mod:`hdl_kgraph.graph.vhdl_bindings`).
+* Object aliases (#691) are replaced by what they name before the walk
+  (:mod:`hdl_kgraph.parser.vhdl_alias`).
 * Library/work mapping happens in the pipeline: :meth:`VhdlParser.parse`
   takes the file's library name and stamps it on every design-unit node as
   ``attrs["library"]``.
@@ -90,6 +92,7 @@ from hdl_kgraph.parser.base import (
     loop_nets,
     validate_grammar,
 )
+from hdl_kgraph.parser.vhdl_alias import without_aliases
 from hdl_kgraph.parser.vhdl_register import CLOCK_NAME_RE as _CLOCK_NAME_RE
 from hdl_kgraph.parser.vhdl_register import (
     ClockedAssignment,
@@ -232,6 +235,9 @@ class _Walker(_WalkerBase[_Scope]):
         #: The number of each generate arm and block met so far in the
         #: architecture that starts at a byte (:meth:`_add_scope`, #476).
         self._block_numbers: dict[int, dict[tuple[int, int], int]] = defaultdict(dict)
+        #: The object aliases of the entities and packages of the file (#691).
+        self.aliases: dict[int, dict[str, dict[str, Any]]] = {}
+        self.assumed_ranges: dict[int, list[list[str]]] = {}
 
     # -- small helpers -------------------------------------------------------
 
@@ -376,7 +382,15 @@ class _Walker(_WalkerBase[_Scope]):
         if not name:
             self._visit_children(node)
             return
-        entity = self._new_node(NodeKind.ENTITY, name, node, library=self.library)
+        row = node.start_point[0]
+        entity = self._new_node(
+            NodeKind.ENTITY,
+            name,
+            node,
+            library=self.library,
+            aliases=self.aliases.get(row),
+            alias_ranges=self.assumed_ranges.get(row),
+        )
         self._flush_uses(entity, node)
         self._visit_in_scope(node, entity)
 
@@ -393,6 +407,7 @@ class _Walker(_WalkerBase[_Scope]):
             node,
             library=self.library,
             of_entity=of_entity or None,
+            alias_ranges=self.assumed_ranges.get(node.start_point[0]),
         )
         self._flush_uses(arch, node)
         if of_entity:
@@ -411,7 +426,11 @@ class _Walker(_WalkerBase[_Scope]):
             self._visit_children(node)
             return
         kind = NodeKind.PACKAGE_BODY if is_body else NodeKind.VHDL_PACKAGE
-        attrs: dict[str, object] = {"library": self.library}
+        attrs: dict[str, object] = {
+            "library": self.library,
+            "aliases": self.aliases.get(node.start_point[0]),
+            "alias_ranges": self.assumed_ranges.get(node.start_point[0]),
+        }
         if is_body:
             attrs["of_package"] = vhdl_name(name)
         pkg = self._new_node(kind, name, node, **attrs)
@@ -1485,7 +1504,15 @@ class VhdlParser:
         source = text.encode()
         try:
             tree = self._parser.parse(source)
+            source, aliases = without_aliases(tree.root_node, source)
+            if aliases is not None and aliases.edits:  # read ``x`` as ``v(1)`` (#691)
+                tree = self._parser.parse(source)
             walker = _Walker(ir, relpath, source, library)
+            if aliases is not None:
+                walker.aliases = aliases.shared
+                walker.assumed_ranges = aliases.assumed
+                for (line, _name), message in sorted(aliases.warnings.items()):
+                    ir.warnings.append(f"{relpath}:{line}: {message}")
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
             _record_external_names(ir, text)

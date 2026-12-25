@@ -11,6 +11,17 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A VHDL object alias is a second name of its object (#691). More crossings are listed.**
+  With `alias x : std_logic is q;`, `x` was a net of its own: a register written as `q` and
+  read as `x`, or the other way round, had no reader, and its crossing was missing without a
+  warning. Now `x` is read as `q`, in every declarative region, also for ports, clocks and
+  resets, for a part of a net (`v(1)`, `v(6 downto 3)` with a numbering of its own), for an
+  alias of an alias, and for an alias of an entity or package in another file. A crossing that
+  was listed as `x` is listed as `q`, and an SDC path has to name `q`. New warnings say where
+  the elements of an alias are not certain. Aliases of types, subprograms and external names
+  are as before. See [analyses](docs/usage/analyses.md#vhdl-object-aliases). No schema or IR
+  version change.
+
 - **Every way to bind a VHDL component to an entity is read (#686). More crossings are
   listed.** With `for all : leaf_c use entity work.leaf_e;` in the architecture, a block
   configuration `for g` inside that of the architecture, or `use configuration work.cl`, the

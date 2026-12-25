@@ -915,6 +915,8 @@ _FIXTURE_SETS = [
     + ["sdc_vhdl_configuration/paths.sdc"],
     # #686: every kind of binding of a VHDL component, two of them on one instance.
     [f"vhdl_component_bindings/{n}" for n in ("leaf.vhd", "top.vhd", "cfg.vhd", "clocks.sdc")],
+    # #691: aliases of nets, of parts of them and of clocks, in three files.
+    [f"vhdl_object_aliases/{n}" for n in ("pk.vhd", "ent.vhd", "top.vhd", "clocks.sdc")],
     # #481: names of set_case_analysis in braces, quotes and lists.
     ["sdc_case_spellings/top.sv", "sdc_case_spellings/ties.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a

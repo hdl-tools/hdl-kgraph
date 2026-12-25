@@ -14528,3 +14528,49 @@ def test_a_vhdl_component_binding_edited(tmp_path: Path) -> None:
         (tmp_path / file).write_text(text)
         _assert_incremental_matches_full(tmp_path, text)
         assert _listed_pairs(tmp_path) == listed
+
+
+def test_a_vhdl_object_alias_edited(tmp_path: Path) -> None:
+    """#691: an alias that comes, goes or names another object, in the file that uses it
+    and in that of the entity or of a package alone."""
+    head = "library ieee; use ieee.std_logic_1164.all;\n"
+
+    def ent(alias: str = "") -> str:
+        return (
+            f"{head}use work.pk.all;\nentity top is port (cks : in std_logic_vector(1 downto 0);\n"
+            f"  d, n : in std_logic; o : out std_logic); {alias} end;\n"
+        )
+
+    def pkg(alias: str = "") -> str:
+        return f"{head}package pk is signal ps, pt : std_logic; {alias} end;\n"
+
+    def arch(alias: str = "", read: str = "q") -> str:
+        return (
+            f"{head}architecture rtl of top is\n  signal q, r : std_logic; {alias}\nbegin\n"
+            "  process (cks) begin if rising_edge(cks(0)) then q <= d; ps <= d; end if;"
+            " end process;\n"
+            f"  process (cks) begin if rising_edge(cks(1)) then o <= {read}; end if;"
+            " end process;\nend;\n"
+        )
+
+    files = {"a_top.vhd": arch(read="x"), "ent.vhd": ent(), "pk.vhd": pkg()}
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    crossing = ["cks[0] -> cks[1]"]
+    for file, text, listed in (
+        ("a_top.vhd", arch("alias x is q;", "x"), crossing),
+        ("a_top.vhd", arch("alias x is r;", "x"), []),
+        ("a_top.vhd", arch(read="x"), []),
+        ("pk.vhd", pkg("alias x is ps;"), crossing),
+        ("pk.vhd", pkg("alias x is pt;"), []),
+        ("ent.vhd", ent("alias x is ps;"), crossing),
+        ("ent.vhd", ent("alias x is n;"), []),
+        ("ent.vhd", ent("alias y : std_logic_vector(0 to 1) is cks;"), []),
+        ("a_top.vhd", arch(read="q").replace("cks(1)", "y(0)"), crossing),
+        ("ent.vhd", ent("alias y : std_logic_vector(1 downto 0) is cks;"), []),
+    ):
+        (tmp_path / file).write_text(text)
+        _assert_incremental_matches_full(tmp_path, f"{file}: {text}")
+        assert _listed_pairs(tmp_path) == listed, text

@@ -91,6 +91,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import product, repeat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
@@ -131,6 +132,7 @@ from hdl_kgraph.graph.provenance import (
     node_unit,
     plan_provenance,
 )
+from hdl_kgraph.graph.selects import vhdl_select
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.graph.vhdl_bindings import Binding, Target, covered, governing
 from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
@@ -148,6 +150,13 @@ from hdl_kgraph.parser.positional import (
     is_skipped,
     read_branches,
     stored_branches,
+)
+from hdl_kgraph.parser.vhdl_alias import (
+    alias_net,
+    chained,
+    index_range,
+    unaliased,
+    unaliased_facts,
 )
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
@@ -817,6 +826,10 @@ def _vhdl_select(expr_text: str) -> tuple[str, str] | None:
     return (head.group(1), rest) if depth == 0 else None
 
 
+#: The units whose object aliases pass 1 may have read with a range it did not know.
+_WITH_ALIASES = (NodeKind.ENTITY, NodeKind.VHDL_PACKAGE, NodeKind.ARCHITECTURE)
+
+
 def _lex_identifiers(expr_text: str, vhdl: bool = False) -> list[str]:
     """Identifier-shaped tokens of an actual expression, in order, deduped. A
     VHDL extended identifier is one token (#436)."""
@@ -1034,6 +1047,10 @@ class _Linker:
         self._meant_in: dict[str, set[Branches]] = {}
         # One record per pass-2 ref, keyed by owning unit, for the ref_index.
         self.ref_records: list[RefRecord] = []
+        #: Whether an object alias of VHDL is of interest to another file (#691).
+        self._any_alias = any(
+            "aliases" in n.attrs or "alias_ranges" in n.attrs for ir in file_irs for n in ir.nodes
+        )
         #: VHDL unit -> ``(package, library, symbol)`` of its ``use`` clauses.
         self._used_packages: defaultdict[str, list[tuple[str, str | None, str]]] = defaultdict(list)
 
@@ -1140,8 +1157,11 @@ class _Linker:
         # is bound to, which the others may decide.
         for ref in inner:
             self._record_binding(ref)
+        if self._any_alias:
+            self._unalias_processes()
         for ref in deferred:
             self._resolve(ref)
+        self.check_alias_ranges()
         for src, by_pat in self.flat_ambiguous.items():
             if src in self.graph:
                 self.graph.nodes[src]["attrs"]["flat_ambiguous"] = dict(sorted(by_pat.items()))
@@ -1657,6 +1677,12 @@ class _Linker:
         unit_id = self._enclosing_unit_id(ref.src_id)
         if unit_id is None:
             return  # e.g. a covergroup in a class: no design-unit namespace
+        if self._any_alias and (alias := self._alias_of(unit_id, ref.target_name)):
+            net = alias_net(alias)
+            part = vhdl_select(str(alias["text"])[len(net) :])
+            if part and ref.edge_kind is EdgeKind.CLOCKED_BY:
+                self._add_clock_part(ref.src_id, net, part)
+            ref = replace(ref, target_name=net)
         if ref.edge_kind is EdgeKind.ASSERTS_ON:
             matches = self._scope_index_for(unit_id).get(ref.target_name, [])
             assertables = [n for n in matches if n.kind in _ASSERTABLE_KINDS]
@@ -1673,6 +1699,116 @@ class _Linker:
         for target in targets:
             self._emit(ref, target, confidence)
 
+    def _alias_of(
+        self, unit_id: str, name: str, seen: frozenset[str] = frozenset()
+    ) -> dict[str, Any] | None:
+        """The object alias *name* of the entity of *unit_id*, or of a package that either
+        uses, which another file declares (#691): pass 1 has replaced those it sees."""
+        declared = self._scope_index_for(unit_id)
+        if name in declared or name in seen:
+            return None
+        for scope in (*self._vhdl_scopes(unit_id), *self._packages_with(unit_id, name)):
+            package = self.node_obj[scope]
+            found = (package.attrs.get("aliases") or {}).get(name)
+            if found is None:
+                continue
+            net = alias_net(found)
+            if any(n.name == net for n in self.children.get(scope, ())) and (
+                package.kind is NodeKind.VHDL_PACKAGE
+                and (net in declared or scope not in self._packages_with(unit_id, net))
+            ):
+                # The name alone means another net here, or none: as pass 1 writes it.
+                before = f"work.{package.name}."
+                return {**found, **{k: before + found[k] for k in ("text", "part_of")}}
+            # It may be an alias of one that a third file declares.
+            inner = self._alias_of(unit_id, net, seen | {name})
+            return dict(found) if inner is None else chained(found, inner)
+        return None
+
+    def _unalias_processes(self) -> None:
+        """Name the nets in the facts of each VHDL process that knows one by an alias of
+        another file (#691). The IR keeps what the file says."""
+        for (kind, _name), ids in self.definitions.items():
+            for proc_id in ids if kind is NodeKind.PROCESS else ():
+                proc = self.node_obj[proc_id]
+                unit_id = self._enclosing_unit_id(proc_id)
+                if proc.language is not Language.VHDL or unit_id is None:
+                    continue
+                attrs = unaliased_facts(proc.attrs, partial(self._alias_of, unit_id))
+                if attrs != proc.attrs:
+                    self.node_obj[proc_id] = replace(proc, attrs=attrs)
+                    self.graph.nodes[proc_id]["attrs"] = attrs
+
+    def _add_clock_part(self, proc_id: str, net: str, part: str) -> None:
+        """Say in ``parts`` (#661) that the process waits for an edge of *part* of *net*,
+        if it does not say which."""
+        proc = self.node_obj[proc_id]
+        parts = proc.attrs.get("parts") or {}
+        clocks = {net: [part], **(parts.get("c") or {})}
+        attrs = {**proc.attrs, "parts": {**parts, "c": dict(sorted(clocks.items()))}}
+        self.node_obj[proc_id] = replace(proc, attrs=attrs)
+        self.graph.nodes[proc_id]["attrs"] = attrs
+
+    def _unaliased(self, ref: UnresolvedRef) -> UnresolvedRef:
+        """The VHDL connection *ref* with each alias of another file (#691) in it replaced
+        by what it names."""
+        unit_id = self._enclosing_unit_id(ref.src_id)
+        text = str(ref.attrs.get("expr_text") or "")
+        if unit_id is None or self._src_language(ref) is not Language.VHDL:
+            return ref
+        genvars = ref.attrs.get("genvars") or ()
+        out = unaliased(text, lambda n: None if n in genvars else self._alias_of(unit_id, n))
+        return ref if out == text else replace(ref, attrs={**ref.attrs, "expr_text": out})
+
+    def check_alias_ranges(self) -> None:
+        """Warn of the elements of an alias that may be others: pass 1 takes the range of
+        an alias for that of its object where another file declares that (#691)."""
+        if not self._any_alias:
+            return
+        for (kind, _name), ids in self.definitions.items():
+            for unit_id in ids if kind in _WITH_ALIASES else ():
+                unit = self.node_obj[unit_id]
+                for net, taken in unit.attrs.get("alias_ranges") or ():
+                    if (alias := self._alias_of(unit_id, net)) is not None:
+                        ranges = {" ".join(alias.get("range") or ())}
+                    else:
+                        nets = self._scope_index_for(unit_id).get(net) or [
+                            child
+                            for package in self._packages_with(unit_id, net)
+                            for child in self.children.get(package, ())
+                            if child.name == net and child.kind is NodeKind.SIGNAL
+                        ]
+                        ranges = {index_range(str(n.attrs.get("type_text"))) or "" for n in nets}
+                    if ranges and ranges != {taken}:
+                        self.warnings.append(
+                            f"{unit.file}: an alias of `{net}` is `({taken})`, but the object "
+                            f"has {' or '.join(sorted(ranges - {''})) or 'an unknown range'}: "
+                            "its elements may be others"
+                        )
+
+    def _vhdl_scopes(self, unit_id: str) -> list[str]:
+        """The VHDL unit *unit_id*, and the entity of an architecture."""
+        unit = self.node_obj[unit_id]
+        if unit.kind is not NodeKind.ARCHITECTURE:
+            return [unit_id]
+        entities = self.definitions.get((NodeKind.ENTITY, str(unit.attrs.get("of_entity"))), ())
+        return [
+            unit_id,
+            *self._filter_library(list(entities), unit.attrs.get("library"), unit_id),
+        ]
+
+    def _packages_with(self, unit_id: str, name: str) -> list[str]:
+        """The packages that make *name* visible in *unit_id*, if they declare it."""
+        return [
+            found
+            for used in self._vhdl_scopes(unit_id)
+            for package, library, symbol in self._used_packages.get(used, ())
+            if symbol in ("all", name)
+            for found in self._filter_library(
+                list(self.definitions.get((NodeKind.VHDL_PACKAGE, package), ())), library, used
+            )
+        ]
+
     def _declares_net(self, unit_id: str, name: str) -> bool:
         """Whether the VHDL unit *unit_id* sees a declared net called *name*,
         which is a word of a standard library as well (#624): one of its own,
@@ -1680,19 +1816,9 @@ class _Linker:
         matches = self._scope_index_for(unit_id).get(name)
         if matches:
             return any(n.kind in _SIGNAL_KINDS for n in matches)
-        units = [unit_id]
-        unit = self.node_obj[unit_id]
-        if unit.kind is NodeKind.ARCHITECTURE:
-            entities = self.definitions.get((NodeKind.ENTITY, str(unit.attrs.get("of_entity"))), ())
-            units += self._filter_library(list(entities), unit.attrs.get("library"), unit_id)
         return any(
             child.kind is NodeKind.SIGNAL and child.name == name
-            for used in units
-            for package, library, symbol in self._used_packages.get(used, ())
-            if symbol in ("all", name)
-            for found in self._filter_library(
-                list(self.definitions.get((NodeKind.VHDL_PACKAGE, package), ())), library, used
-            )
+            for found in self._packages_with(unit_id, name)
             for child in self.children.get(found, [])
         )
 
@@ -4508,6 +4634,8 @@ class _Linker:
             # mismatch stays visible in the graph.
             self._emit(ref, target, min(confidence, CONFIDENCE_AMBIGUOUS), extra=extra)
         else:
+            if self._any_alias and ref.edge_kind is EdgeKind.CONNECTS:
+                ref = self._unaliased(ref)
             if facts := self._vhdl_select_facts(ref):
                 extra = {**(extra or {}), "expr_facts": facts}
             self._emit(ref, dst, confidence, extra=extra)

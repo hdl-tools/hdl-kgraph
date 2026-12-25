@@ -1493,6 +1493,15 @@ SDC names get CONSTRAINS edges, with `via`, through the instances that a configu
 as through other instances. No attr, table, column or IR encoding changes; `update` rebuilds a
 database another version of the tool wrote (#526).
 
+### VHDL object aliases need no bump (#691)
+
+#691 replaces an object alias by what it names before the facts of a file are taken. New
+optional attrs, only where a file has such an alias: `aliases` of an ENTITY or VHDL_PACKAGE,
+which another file may use, and `alias_ranges` of an ENTITY, VHDL_PACKAGE or ARCHITECTURE, for
+the check of a range that another file declares. The facts of a PROCESS in the graph name the
+nets; in the IR, an alias of another file stays. No table, column or IR encoding changes;
+`update` rebuilds a database another version of the tool wrote (#526).
+
 ### VHDL component bindings need no bump (#686)
 
 #686 records more BINDS refs of `role: "binding"`. Their source is an ARCHITECTURE for a
