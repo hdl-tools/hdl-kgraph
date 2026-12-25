@@ -291,14 +291,21 @@ def test_update_sees_another_text_in_an_earlier_file(tmp_path: Path) -> None:
     assert counts == [2, 4, 2, 4]
 
 
-@pytest.mark.parametrize("own_text", ["`define IDX 0\n", _if("`define IDX 0", name="Y")])
+@pytest.mark.parametrize(
+    "own_text",
+    [
+        "`undef IDX\n`define IDX 0\n",
+        "`undef IDX\n" + _if("`define IDX 0", name="Y"),
+        "`undefineall\n" + _if("`define IDX 0", name="Y"),
+    ],
+)
 def test_a_macro_that_the_file_sets_itself_is_certain(tmp_path: Path, own_text: str) -> None:
     """Whatever an earlier file says, ``own.sv`` reads the ``IDX`` that it sets, and is not
     parsed again. ``top.sv``, behind it, sets none."""
     earlier = ["", "`define IDX 0\n", _if("`define IDX 1", "`define IDX 0"), _if("`define IDX 1")]
     text = f"{_UNITS}{_VECTORS}assign w = {{x[`IDX], x[1-`IDX]}};{_READS}endmodule\n"
     own = re.sub(r"\b(low|high|pick|copy|top)\b", r"own_\1", text)
-    (tmp_path / "b_own.sv").write_text(f"`undef IDX\n{own_text}{own}")
+    (tmp_path / "b_own.sv").write_text(f"{own_text}{own}")
 
     (tmp_path / "top.sv").write_text(text)
 
@@ -317,6 +324,44 @@ def test_a_macro_that_the_file_sets_itself_is_certain(tmp_path: Path, own_text: 
         run_build(tmp_path)
         assert updated == state()
         assert not any("own_" in name for name in updated[1])
+
+
+def test_updates_behind_undefineall_match_a_build(tmp_path: Path) -> None:
+    """One `update` after the other, each compared to a build elsewhere: another macro in
+    the earlier file, in the file itself, and with and without the `undefineall."""
+    use = f"{_UNITS}{_VECTORS}assign w = {{x[`IDX], x[1-`IDX]}};{_READS}endmodule\n"
+    one, zero = "`ifndef IDX\n`define IDX 1\n`endif\n", "`ifndef IDX\n`define IDX 0\n`endif\n"
+    two = _if("`define IDX 0", "`define IDX 1")
+    texts = {"a_defs.sv": "", "top.sv": f"`undefineall\n{one}{use}"}
+    edits = [
+        ("a_defs.sv", two),
+        ("a_defs.sv", "`define IDX 0\n"),
+        ("top.sv", f"`undefineall\n{zero}{use}"),
+        ("a_defs.sv", two),
+        ("top.sv", f"{zero}{use}"),
+        ("a_defs.sv", "`define IDX 1\n"),
+        ("a_defs.sv", two),
+        ("top.sv", f"`undefineall\n{one}{use}"),
+        ("a_defs.sv", ""),
+        ("top.sv", f"{one}{use}"),
+        ("a_defs.sv", two),
+    ]
+
+    def state(root: Path) -> tuple[Any, ...]:
+        graph, _, _ = SqliteStore(default_db_path(root)).load()
+        edges = [(a, b, repr(sorted(d.items()))) for a, b, d in graph.edges(data=True)]
+        nodes = [(name, repr(sorted(node.items()))) for name, node in graph.nodes(data=True)]
+        return sorted(nodes), sorted(edges), _payload(root)
+
+    for step, (name, text) in enumerate([("a_defs.sv", ""), *edits]):
+        texts[name] = text
+        for root in (tmp_path / "updated", tmp_path / f"built{step}"):
+            root.mkdir(exist_ok=True)
+            for file, content in texts.items():
+                (root / file).write_text(content)
+        (run_update if step else run_build)(tmp_path / "updated")
+        run_build(tmp_path / f"built{step}")
+        assert state(tmp_path / "updated") == state(tmp_path / f"built{step}"), step
 
 
 @pytest.mark.parametrize("typed", [False, True])
