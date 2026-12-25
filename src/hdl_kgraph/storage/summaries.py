@@ -3274,14 +3274,22 @@ class _SqlDesign:
         # Every kind, for the (kind, name) index.
         kinds = [k.value for k in NodeKind]
         rows = self._conn.execute(
-            "SELECT id, kind, name, qualified_name, file, language, attrs FROM nodes "
+            "SELECT id, kind, name, qualified_name, file, language, attrs, unit FROM nodes "
             f"WHERE kind IN ({', '.join('?' for _ in kinds)}) AND name = ?",
             (*kinds, name),
         )
         return [
-            decl_from(nid, kind, held, qualified, file, language, json.loads(attrs))
-            for nid, kind, held, qualified, file, language, attrs in rows.fetchall()
+            decl_from(nid, kind, held, qualified, file, language, json.loads(attrs), unit or file)
+            for nid, kind, held, qualified, file, language, attrs, unit in rows.fetchall()
         ]
+
+    def imports(self, scope: str) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT p.name, json_extract(e.attrs, '$.symbol') "
+            "FROM edges e JOIN nodes p ON p.id = e.dst WHERE e.src = ? AND e.kind = ?",
+            (scope, EdgeKind.IMPORTS.value),
+        )
+        return [(package, symbol or "*") for package, symbol in rows.fetchall()]
 
     def instances(self, unit: str) -> list[str]:
         if unit not in self._instances:  # a scan: no index on the name

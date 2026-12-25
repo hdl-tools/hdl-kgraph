@@ -320,6 +320,8 @@ _FIXTURE_SETS = [
     ["cdc_shared_synchronizer/blocks.sv"],
     ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/top.sv"],
     ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/fifo.sv"],
+    # #587
+    [f"cdc_shared_constants/{name}.sv" for name in ("again", "pk", "top")],
     # Variables of a package and of $unit (#573).
     ["package_nets/pkg.sv", "package_nets/units.sv"],
     ["package_nets/unit.sv", "package_nets/unit.svh"],

@@ -29,6 +29,15 @@ the major version, and schema changes ship with a migration.
   the override of `K` is in both branches. A `redundant-override` finding has the confidence of
   its override. No schema version change; needs a rebuild, which `update` does.
 
+- **A bit that a constant of a package or of `$unit` selects is one bit (#587). Fewer false
+  alarms.** `s <= q[K];` with `import pk::*;` read as a multiplexer (`logic_in_chain`), as `K` was
+  taken for a net that nothing declares, and `q[pk::K]` as all of `q` (`multi_bit_n_flop`). Both are
+  `n_flop` now, as with a `K` of the module. `K` may be a parameter, a localparam or an enum member,
+  also one of the module, and part of an expression, a loop bound or a range. Nets, names that no
+  package of the build has and names that two packages have read as before. `q[1]` in one process
+  and `q[K]` in another are one bit if `K` is 1. An `update` after a package lost
+  a constant, or got one that another file uses, links the whole design. No schema or IR version change.
+
 - **A bus through one synchronizer module per bit is no longer `n_flop` (#570). More crossings read
   unsynchronized.** A generate loop, an instance array or instances by hand that give each bit
   of a register a synchronizer of one bit were judged by the width of its port. The bits that get

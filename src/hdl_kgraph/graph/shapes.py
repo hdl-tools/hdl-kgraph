@@ -91,7 +91,8 @@ class Shapes:
         """The values *text* has in the instances of the unit of *net*."""
 
         def number(word: re.Match[str]) -> str:
-            return f"({env[word[0]]})" if word[0] in env else word[0]
+            scoped = word.string[: word.start()].endswith("::")  # the ``i`` of ``pk::i``
+            return f"({env[word[0]]})" if word[0] in env and not scoped else word[0]
 
         decl = self._declared(net)
         vhdl = decl is not None and decl.language is Language.VHDL

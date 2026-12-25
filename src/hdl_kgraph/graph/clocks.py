@@ -14591,9 +14591,17 @@ class GraphDesign:
                         d["file"],
                         d["language"].value,
                         d["attrs"],
+                        d.get("unit") or d["file"],
                     )
                 )
         return self._by_name.get(name, [])
+
+    def imports(self, scope: str) -> list[tuple[str, str]]:
+        return [
+            (str(self._g.nodes[package]["name"]), str(d["attrs"].get("symbol") or "*"))
+            for _u, package, d in self._g.out_edges(scope, data=True)
+            if d["kind"] is EdgeKind.IMPORTS
+        ]
 
     def instances(self, unit: str) -> set[str]:
         g = self._g

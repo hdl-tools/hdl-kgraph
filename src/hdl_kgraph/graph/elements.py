@@ -50,11 +50,19 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from hdl_kgraph.graph.const_expr import eval_const_int, may_wrap, split_array_dims
+from hdl_kgraph.graph.selects import range_bounds
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.positional import is_skipped, read_branches
 from hdl_kgraph.schema import Language, NodeKind
 
 _NAME_RE = re.compile(r"(?<![\w$'])[A-Za-z_]\w*")
+#: A name of an expression with the package it is said to be of (``pk::K``).
+_ITEM_RE = re.compile(r"(?<![\w$'])(?<!::)(?:(?:\$unit|[A-Za-z_]\w*)::)?[A-Za-z_]\w*")
+#: ``@`` and a file: the scope of what its ``$unit`` holds.
+_FILE_SCOPE = "@"
+#: ``pk::K``, the same in every scope.
+_PACKAGE_ITEM_RE = re.compile(r"(?<![\w$'])(?<!::)[A-Za-z_]\w*::[A-Za-z_]\w*")
+_CONSTANTS = frozenset({NodeKind.PARAMETER, NodeKind.ENUM_MEMBER})
 #: Words of a declared type that say nothing about its width.
 _MODIFIERS = frozenset(
     {"input", "output", "inout", "ref", "var", "signed", "unsigned"}
@@ -97,6 +105,8 @@ class Decl:
     file: str
     language: Language
     attrs: dict[str, Any] = field(hash=False)
+    #: The file it is compiled with, another one than :attr:`file` in a header.
+    unit: str = ""
 
     def beside(self, other: Decl) -> bool:
         """Whether *other* is declared in the same generate block of the same
@@ -123,6 +133,10 @@ class Design(Protocol):
 
     def named(self, name: str) -> list[Decl]:
         """Every declaration called *name*."""
+
+    def imports(self, scope: str) -> list[tuple[str, str]]:
+        """``(package, symbol)`` of each import in the unit or file with the id
+        *scope*; ``*`` for all symbols."""
 
     def overrides(self, unit: str) -> list[list[Any]]:
         """Per instance of the design unit *unit* (its dotted path), the
@@ -163,11 +177,18 @@ def decl_scope(qualified: str, name: str) -> str:
 
 
 def decl_from(
-    node_id: str, kind: str, name: str, qualified: str, file: str, language: str, attrs: Any
+    node_id: str,
+    kind: str,
+    name: str,
+    qualified: str,
+    file: str,
+    language: str,
+    attrs: Any,
+    unit: str,
 ) -> Decl:
     """The :class:`Decl` of one node's columns."""
     scope = decl_scope(qualified, name)
-    return Decl(node_id, NodeKind(kind), name, scope, file, Language(language), attrs)
+    return Decl(node_id, NodeKind(kind), name, scope, file, Language(language), attrs, unit)
 
 
 def port_read_from(
@@ -348,7 +369,7 @@ class Declarations:
             return None
         if shared or decl.kind is NodeKind.PORT:
             for dim in dims:
-                msb, colon, lsb = dim.partition(":")
+                _msb, colon, lsb = range_bounds(f"[{dim}]")
                 if colon and lsb.strip() != "0" and _NAME_RE.search(dim):
                     return None
         return decl.scope, dims
@@ -407,9 +428,6 @@ class Declarations:
         )
 
     # -- constants ----------------------------------------------------------- #
-    def _constant(self, scope: str, text: str, depth: int = 0) -> bool:
-        return self.value(scope, text, depth) is not None
-
     def value(self, scope: str, text: str, depth: int = 0) -> int | None:
         """The value of the constant expression *text* in the unit *scope*, the
         same in every instance of it; ``None`` when that is not known."""
@@ -419,7 +437,7 @@ class Declarations:
     def values(self, scope: str, text: str, depth: int = 0) -> frozenset[int] | None:
         """The values the constant expression *text* has in the instances of the
         unit *scope*, and maybe others; ``None`` when they are not known."""
-        names = sorted(set(_NAME_RE.findall(text)))
+        names = sorted(set(_ITEM_RE.findall(text)))
         choices: list[frozenset[int]] = []
         total = 1
         for name in names:
@@ -430,10 +448,13 @@ class Declarations:
             total *= len(held)
         if total > _MAX_CHOICES:
             return None
+        plain = {name: f"x{at}" for at, name in enumerate(names)}
+        text = _ITEM_RE.sub(lambda name: plain[name[0]], text)
         if may_wrap(text, any((scope, name) in self._sized for name in names)):
             return None
         found = {
-            eval_const_int(text, dict(zip(names, each, strict=True))) for each in product(*choices)
+            eval_const_int(text, dict(zip(plain.values(), each, strict=True)))
+            for each in product(*choices)
         }
         known = frozenset(value for value in found if value is not None)
         return known if len(known) == len(found) else None
@@ -448,18 +469,28 @@ class Declarations:
 
     def _parameter_value(self, scope: str, name: str, depth: int) -> frozenset[int] | None:
         key = (scope, name)
-        here = self._in_scope(name, scope)
+        here = self._held_by(scope, name)
         if not here:
+            outside = self._from_outside(scope, name)
+            if outside is None or len(outside) > 1:
+                return None
+            if outside:
+                return self._default(outside[0], depth, key)
             # A package's, when only one of the design has the name.
             decls = [d for d in self.lookup(name) if d.scope]
             packaged = [d for d in decls if d.kind is NodeKind.PARAMETER and self._in_package(d)]
             if len(packaged) != 1 or any(not d.scope for d in self.lookup(name)):
                 return None
             return self._default(packaged[0], depth, key)
-        if len(here) != 1 or here[0].kind is not NodeKind.PARAMETER:
+        if len(here) != 1 or here[0].kind not in _CONSTANTS:
             return None
         decl = here[0]
-        if decl.attrs.get("is_localparam") or self._in_package(decl):
+        if (
+            decl.attrs.get("is_localparam")
+            or decl.kind is NodeKind.ENUM_MEMBER
+            or scope[:1] == _FILE_SCOPE
+            or self._in_package(decl)
+        ):
             return self._default(decl, depth, key)
         if self._doubts()[0]:
             return None
@@ -469,7 +500,7 @@ class Declarations:
             if any(e[0] is None for e in entries):
                 return None  # by position
             given = [str(e[1]) for e in entries if e[0] == name and self._counts(e, decl)]
-            if len(given) > 1 or (given and _NAME_RE.search(given[0])):
+            if len(given) > 1 or (given and _NAME_RE.search(_PACKAGE_ITEM_RE.sub("", given[0]))):
                 return None
             if given and "'" in given[0]:
                 self._sized.add(key)
@@ -486,14 +517,118 @@ class Declarations:
         skipped = len(entry) > 2 and is_skipped(read_branches(entry[2]))
         return not skipped or bool(decl.attrs.get("conditional"))
 
-    def _default(self, decl: Decl, depth: int, key: tuple[str, str]) -> frozenset[int] | None:
-        """The values of the default of *decl*, the parameter *key* reads."""
-        default = decl.attrs.get("default")
-        if default is None:
+    # -- constants of packages and of $unit (#587) ------------------------------ #
+    @staticmethod
+    def _home(decl: Decl) -> str:
+        """The scope that the text of the constant *decl* is read in."""
+        scope = decl.scope
+        if decl.kind is NodeKind.ENUM_MEMBER:
+            scope = scope.rpartition(".")[0]
+        return scope or f"{_FILE_SCOPE}{decl.unit}"
+
+    def _held_by(self, scope: str, name: str) -> list[Decl]:
+        """What the unit *scope* declares under *name*, the members of its enums too."""
+        return [
+            d
+            for d in self.lookup(name)
+            if d.scope == scope
+            or (d.kind is NodeKind.ENUM_MEMBER or scope[:1] == _FILE_SCOPE)
+            and d.language is not Language.VHDL
+            and self._home(d) == scope
+        ]
+
+    def _from_outside(self, scope: str, name: str) -> list[Decl] | None:
+        """What *name*, which *scope* does not declare, means there: an item of the
+        package it is said to be of, else of one that is imported, or one of ``$unit``.
+        The innermost scope decides, an import of the name before one of all. ``None``
+        when that is not known, ``[]`` when nothing has the name."""
+        package, _sep, item = name.rpartition("::")
+        if package and package != "$unit":
+            return self._item(package, item)
+        if scope[:1] == _FILE_SCOPE:
+            if package:
+                return self._held_by(scope, item)
+            return self._imported(f"file:{scope[1:]}", name)
+        path, _dot, last = scope.rpartition(".")
+        units = [d for d in self._in_scope(last, path) if d.kind in _UNITS]
+        found: dict[str, Decl] = {}
+        for unit in units:
+            held = self._seen_in_unit(unit, item, bool(package))
+            if held is None or (found and set(found) != {d.id for d in held}):
+                return None
+            found = {d.id: d for d in held}
+        return list(found.values())
+
+    def _seen_in_unit(self, unit: Decl, name: str, of_file: bool) -> list[Decl] | None:
+        """:meth:`_from_outside` for one *unit*, or ``$unit::name`` in it."""
+        above: Decl | None = unit
+        while above is not None and not of_file:
+            found = self._imported(above.id, name)
+            if found is None or found:
+                return found
+            path, _dot, last = above.scope.rpartition(".")
+            above = next((d for d in self._in_scope(last, path) if d.kind in _UNITS), None)
+            if above is not None and (held := self._held_by(self._path(above), name)):
+                return held
+        file = f"{_FILE_SCOPE}{unit.unit}"
+        return self._held_by(file, name) or (
+            [] if of_file else self._imported(f"file:{unit.unit}", name)
+        )
+
+    @staticmethod
+    def _path(unit: Decl) -> str:
+        return f"{unit.scope}.{unit.name}" if unit.scope else unit.name
+
+    def _imported(self, scope: str, name: str) -> list[Decl] | None:
+        """What the imports of the unit or file with the id *scope* have under *name*."""
+        imports = self._design.imports(scope)
+        for wanted in (name, "*"):
+            found: dict[str, Decl] = {}
+            missing = False
+            for package in sorted({package for package, symbol in imports if symbol == wanted}):
+                items = self._item(package, name)
+                missing = missing or items is None
+                found.update((d.id, d) for d in items or ())
+            if found or missing:
+                return list(found.values()) or None
+        return []
+
+    def _item(
+        self, package: str, name: str, seen: frozenset[str] = frozenset()
+    ) -> list[Decl] | None:
+        """What *package* has under *name*: its own, else what it exports; ``None``
+        when it is not in the design."""
+        packages = [
+            d
+            for d in self.lookup(package)
+            if d.kind is NodeKind.PACKAGE and not d.attrs.get("unresolved")
+        ]
+        if not packages:
             return None
-        found = self.values(decl.scope, str(default), depth + 1)
-        names = _NAME_RE.findall(str(default))
-        if "'" in str(default) or any((decl.scope, name) in self._sized for name in names):
+        if (own := self._held_by(package, name)) or package in seen:
+            return own
+        found: dict[str, Decl] = {}
+        for other, symbol in [e for d in packages for e in d.attrs.get("exports") or ()]:
+            if symbol in ("*", name):
+                items = self._item(other, name, seen | {package})
+                if items is None:
+                    return None
+                found.update((d.id, d) for d in items)
+        return list(found.values())
+
+    def _default(self, decl: Decl, depth: int, key: tuple[str, str]) -> frozenset[int] | None:
+        """The values of the default of *decl*, the constant *key* reads."""
+        default = decl.attrs.get("default")
+        if default is None or decl.kind not in _CONSTANTS:
+            return None
+        scope = self._home(decl)
+        found = self.values(scope, str(default), depth + 1)
+        names = _ITEM_RE.findall(str(default))
+        if (
+            "'" in str(default)
+            or decl.kind is NodeKind.ENUM_MEMBER  # of the width of its enum
+            or any((scope, name) in self._sized for name in names)
+        ):
             self._sized.add(key)
         return found
 
@@ -608,21 +743,18 @@ class ElementReads(Declarations):
             return False
         nets = {net for net, _element in found}
         shapes = {net: self.shape(net, len(copies) > 1) for net in nets}
+        elements: set[tuple[int | None, ...]] = set()
         for net, element in found:
             shape = shapes[net]
             if shape is None or len(shape[1]) != len(element):
                 return False
-            if any(not self._constant(shape[0], text) for text in element):
-                return False
-        if len(found) == 1:
-            return True
+            elements.add(tuple(self.value(shape[0], text) for text in element))
+        if len(elements) != 1 or None in next(iter(elements)):
+            return False
         # Read under several names: the same place in the same shape.
-        elements = {element for _net, element in found}
         dims = {tuple(shape[1]) for shape in shapes.values() if shape is not None}
-        return (
-            len(elements) == 1
-            and len(dims) == 1
-            and not _NAME_RE.search(" ".join([*next(iter(elements)), *next(iter(dims))]))
+        return len(nets) == 1 or (
+            len(dims) == 1 and not _NAME_RE.search(" ".join(next(iter(dims))))
         )
 
     def is_bit(self, net: str, element: tuple[str, ...]) -> bool:
