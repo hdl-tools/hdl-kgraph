@@ -2043,6 +2043,15 @@ keeps its keys; rows may split into one per instance. No attr, table, column,
 metadata key or IR encoding changes. `update` rebuilds a database another version
 of the tool wrote (#526); until then its summary may waive too much.
 
+### Branches inside a statement need no bump (#737)
+
+#737 stores the processes, statements and connections of a skipped branch that were left out
+before, with the attrs that a branch around them gives. A FILE node gains the attr `undefines`:
+the macros that the unit undefines, sorted, `"*"` for an `` `undefineall ``; it is there only if the
+unit has one. The `clock_domains` payload loses the crossings between two processes that no compile
+has together. No table, column, metadata key or IR encoding changes. `update` rebuilds a database
+another version of the tool wrote (#526).
+
 ### Named overrides in branches need no bump (#539)
 
 #539 gives a named parameter override in an `` `ifdef `` branch the third element that
