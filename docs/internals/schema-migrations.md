@@ -1505,6 +1505,16 @@ SDC names get CONSTRAINS edges, with `via`, through the instances that a configu
 as through other instances. No attr, table, column or IR encoding changes; `update` rebuilds a
 database another version of the tool wrote (#526).
 
+### VHDL component bindings need no bump (#686)
+
+#686 records more BINDS refs of `role: "binding"`. Their source is an ARCHITECTURE for a
+configuration specification. New optional attrs of a ref and its edge: `aspect`
+(`"configuration"`, `"open"`), `scopes` (the blocks of a block configuration), `of_library` and
+`port_map`; `blocks` and `outer` are in the IR only. A CONFIGURATION has `of_architecture`, an
+INSTANCE in a labelled arm of a generate statement `arms`, and the INSTANTIATES edge of a bound
+instance the `architecture` it is bound to. No table, column or IR encoding changes; `update`
+rebuilds a database another version of the tool wrote (#526).
+
 ### Spellings of `set_case_analysis` names need no bump (#481)
 
 A name in braces, quotes or a list gets CONSTRAINS edges with `query: "pins"`, like the bare
