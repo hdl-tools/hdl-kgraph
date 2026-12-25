@@ -430,6 +430,16 @@ the major version, and schema changes ship with a migration.
   of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
 
+- **A crossing through an interface port is listed (#572).** `b.q` of a port `bif b`, `bif.m b` or
+  `interface b` lost the `q`, and a connection `.b(bus)` said nothing about what is behind it, so
+  a crossing between two modules on one interface was hidden without a warning. `b.q` now is a port
+  of its own, connected to `bus.q` in each instance: as an operand, a target, a clock, a reset or
+  the actual of a port, through a modport and its expressions (`.x(q)`), an array, and a port that
+  is handed on. Each instance of an interface has nets of its own. **More crossings are listed**, and a
+  synchronizer on `b.q` is recognised. An instance in an interface is now in the graph. A name that
+  the interface does not have gives a warning. No schema or IR version change. See
+  [the rules](docs/usage/analyses.md#interface-ports).
+
 - **Whoever forces a net is no longer listed as its reader (#571).** `a <= force d;` and
   `a <= release;` in VHDL, `force u.a = d;`, `release u.a;` and the `assign` and `deassign` of a process
   in SystemVerilog counted as reads of `a`, so a testbench that forces a register of another
@@ -455,8 +465,7 @@ the major version, and schema changes ship with a migration.
   a synchronizer does not break it: the entry names the testbench in `read_by_name`, and only
   a unit in `[build] top` counts as a reader. A name that leads to no net gives a warning. An
   `update` after an edit of a file with such a name, or of a unit that one leads through, links
-  the whole design; other files are not parsed again. No schema or IR version change. Not yet
-  followed: a net of an interface port (#572). See
+  the whole design; other files are not parsed again. No schema or IR version change. See
   [the rules](docs/usage/analyses.md#hierarchical-names).
 - **An element of an instance array or a generate loop is no longer reported as unresolved in
   `query power-domains` (#528).** `create_power_domain PD -elements {u1[0]}` found the array and still
