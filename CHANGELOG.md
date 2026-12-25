@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A header that a skipped `` `ifdef `` branch includes keeps the confidence 1.0 where the
+  build without defines reads it, too (#537).** With the `` `include `` in a branch of a file
+  that compiles first, its modules, connections and crossings were at 0.6, although a later
+  file includes it for real, and a filter on the confidence dropped them. Now the copy of the
+  selected code counts, whichever comes first. A file that includes a header twice, in two
+  branches or in a branch and outside of it, had each module and each crossing twice; now it
+  has them once. No schema version change; needs a rebuild, which `update` does.
+
 - **A bus through one synchronizer module per bit is no longer `n_flop` (#570). More crossings read
   unsynchronized.** A generate loop, an instance array or instances by hand that give each bit
   of a register a synchronizer of one bit were judged by the width of its port. The bits that get

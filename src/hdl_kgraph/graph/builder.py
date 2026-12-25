@@ -138,9 +138,13 @@ from hdl_kgraph.graph.name_globs import (
 from hdl_kgraph.graph.provenance import (
     EdgeKey,
     ProvenancePlan,
+    best_edges,
+    best_producers,
     declaring_scope,
     node_unit,
+    node_weakness,
     plan_provenance,
+    superseded_refs,
 )
 from hdl_kgraph.graph.selects import vhdl_select
 from hdl_kgraph.graph.synchronizers import multi_bit
@@ -1151,33 +1155,25 @@ class _Linker:
         self._waiting: list[Callable[[HierNames], None]] | None = None
         #: The packages that are not in the build -> the first ``pk::x`` that needs it.
         self._missing_packages: dict[str, str] = {}
-        seen_local: set[tuple[str, str, EdgeKind]] = set()
-        for ir in file_irs:
-            for node in ir.nodes:
-                if node.id in self.node_obj:
-                    # The same header spliced into several compilation units
-                    # (or a FILE node emitted by both the parser and the
-                    # preprocessor/filelist adapters): first occurrence wins.
-                    continue
-                _add_node(self.graph, node, node_unit(node, ir.path))
-                self.node_obj[node.id] = node
-                self.node_file[node.id] = ir.path
-                if node.attrs.get("shared"):
-                    continue
-                self.definitions[(node.kind, node.name)].append(node.id)
-                self.definitions_ci[(node.kind, vhdl_name(node.name))].append(node.id)
-        for ir in file_irs:
-            for edge in ir.local_edges:
-                key = (edge.src, edge.dst, edge.kind)
-                if key in seen_local:
-                    continue
-                seen_local.add(key)
-                self._ensure_endpoint(edge.src, edge.kind, edge.dst, ir.path)
-                self._ensure_endpoint(edge.dst, edge.kind, edge.src, ir.path)
-                _add_edge(self.graph, edge, ir.path)
-                if edge.kind is EdgeKind.DECLARES:
-                    self.children[edge.src].append(self.node_obj[edge.dst])
-                    self.parent[edge.dst] = edge.src
+        # The same header spliced into several compilation units (or a FILE node
+        # emitted by both the parser and the preprocessor/filelist adapters): the
+        # first occurrence wins, but one of selected code over one of a skipped
+        # branch (#537).
+        for ir, node in best_producers(file_irs).values():
+            _add_node(self.graph, node, node_unit(node, ir.path))
+            self.node_obj[node.id] = node
+            self.node_file[node.id] = ir.path
+            if node.attrs.get("shared"):
+                continue
+            self.definitions[(node.kind, node.name)].append(node.id)
+            self.definitions_ci[(node.kind, vhdl_name(node.name))].append(node.id)
+        for ir, edge in best_edges(file_irs).values():
+            self._ensure_endpoint(edge.src, edge.kind, edge.dst, ir.path)
+            self._ensure_endpoint(edge.dst, edge.kind, edge.src, ir.path)
+            _add_edge(self.graph, edge, ir.path)
+            if edge.kind is EdgeKind.DECLARES:
+                self.children[edge.src].append(self.node_obj[edge.dst])
+                self.parent[edge.dst] = edge.src
 
     def _ensure_endpoint(
         self, node_id: str, edge_kind: EdgeKind, other: str, source: str = ""
@@ -1253,6 +1249,7 @@ class _Linker:
         # component instantiations they override resolve.
         deferred: list[UnresolvedRef] = []
         inner: list[UnresolvedRef] = []
+        superseded = superseded_refs(file_irs)
         for ir in file_irs:
             for ref in ir.unresolved_refs:
                 self.ref_records.append(
@@ -1264,6 +1261,8 @@ class _Linker:
                         scoped=ref.edge_kind in _SCOPED_REF_KINDS,
                     )
                 )
+                if id(ref) in superseded:
+                    continue
                 if ref.edge_kind is not EdgeKind.BINDS:
                     deferred.append(ref)
                     continue
@@ -5574,12 +5573,11 @@ def link_incremental(
     # node_file maps a ref's src to its *owning compilation unit* (ir.path),
     # which _score()/_referrer_library() read for same-file/library context —
     # not the node's own `file` attr, which differs for a node declared in a
-    # spliced include. Reconstruct it by first occurrence over the full IR set,
-    # exactly as _Linker.__init__ does, so re-resolved refs match a full build
+    # spliced include. Reconstruct it over the full IR set, exactly as
+    # _Linker.__init__ does, so re-resolved refs match a full build
     # even when their src lives in an included header (#99 review).
-    for ir in file_irs:
-        for node in ir.nodes:
-            linker.node_file.setdefault(node.id, ir.path)
+    for node_id, (ir, _node) in best_producers(file_irs).items():
+        linker.node_file.setdefault(node_id, ir.path)
 
     # 2b. Splice the planned pass-1 edges in (replacing a copy another unit
     #     produced before), then the clean ones the removed nodes took along.
@@ -5619,6 +5617,7 @@ def link_incremental(
             prior_graph.nodes[src]["attrs"].pop("flat_ambiguous", None)
     linker.note_positional(file_irs)
     linker.note_packages(file_irs)
+    superseded = superseded_refs(file_irs)
     for ir in file_irs:
         live_unit = ir.path in dirty_files
         for ref in ir.unresolved_refs:
@@ -5631,6 +5630,8 @@ def link_incremental(
                     scoped=ref.edge_kind in _SCOPED_REF_KINDS,
                 )
             )
+            if id(ref) in superseded:
+                continue
             if live_unit or ref.src_id in affected_srcs:
                 linker._resolve(ref)
     for src, by_pat in linker.flat_ambiguous.items():
@@ -5667,39 +5668,41 @@ def _plan_in_memory(
     edges to a removed node from one that stays: a process in one header may
     read a signal another header declares, which a dirty unit splices too."""
     removed: list[str] = []
-    contested_nodes: dict[str, tuple[str, str]] = {}
+    contested_nodes: dict[str, tuple[str, float, str]] = {}
     for node_id, data in prior_graph.nodes(data=True):
         unit = data.get("unit", "")
         file = data.get("file", "")
         if unit in dirty_files or (not unit and file in dirty_files):
             removed.append(node_id)
             if unit:
-                contested_nodes[node_id] = (unit, file)
+                contested_nodes[node_id] = (unit, node_weakness(data["attrs"]), file)
     removed_set = set(removed)
-    contested_edges: dict[EdgeKey, tuple[str, str]] = {}
+    contested_edges: dict[EdgeKey, tuple[str, float, str]] = {}
     dirty_edges: list[tuple[str, str, int]] = []
     kept_edges: list[tuple[str, str, dict]] = []
     kept_refs: list[tuple[str, str, dict]] = []
     for u, v, k, data in prior_graph.edges(keys=True, data=True):
         unit = data.get("unit", "")
         if unit in dirty_files:
-            contested_edges[(u, v, data["kind"])] = (unit, prior_graph.nodes[u].get("file", ""))
+            file = prior_graph.nodes[u].get("file", "")
+            contested_edges[(u, v, data["kind"])] = (unit, -data["confidence"], file)
             dirty_edges.append((u, v, k))
         elif unit and (u in removed_set or v in removed_set):
             kept_edges.append((u, v, dict(data)))
         elif v in removed_set and u not in removed_set and data["kind"] in _SCOPED_REF_KINDS:
             kept_refs.append((u, v, dict(data)))
 
-    def stored_owner(ids: set[str]) -> dict[str, str]:
-        return {i: prior_graph.nodes[i].get("unit", "") for i in ids if i in prior_graph}
+    def stored_owner(ids: set[str]) -> dict[str, tuple[str, float]]:
+        found = {i: prior_graph.nodes[i] for i in ids if i in prior_graph}
+        return {i: (d.get("unit", ""), node_weakness(d["attrs"])) for i, d in found.items()}
 
-    def stored_edge_owner(keys: set[EdgeKey]) -> dict[EdgeKey, str]:
-        owners: dict[EdgeKey, str] = {}
+    def stored_edge_owner(keys: set[EdgeKey]) -> dict[EdgeKey, tuple[str, float]]:
+        owners: dict[EdgeKey, tuple[str, float]] = {}
         for src, dst, kind in keys:
             if prior_graph.has_edge(src, dst):
                 for data in prior_graph[src][dst].values():
                     if data["kind"] is kind and data.get("unit"):
-                        owners[(src, dst, kind)] = data["unit"]
+                        owners[(src, dst, kind)] = (data["unit"], -data["confidence"])
                         break
         return owners
 

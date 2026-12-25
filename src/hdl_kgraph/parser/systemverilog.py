@@ -468,6 +468,17 @@ _UNIT_DECL_TYPES = frozenset(
 #: no scope (§27.3). Anything else (a generate block, a ``begin``/``end``) is.
 _UNIT_ITEM_TYPES = frozenset({"module_item", "interface_item", "program_item", "generate_region"})
 
+#: What a header declares outside of any scope, that has names of its own inside.
+_REPEATED_TYPES = frozenset(
+    {
+        "module_declaration",
+        "interface_declaration",
+        "program_declaration",
+        "package_declaration",
+        "class_declaration",
+        "udp_declaration",
+    }
+)
 #: Generate constructs (IEEE 1800 §27.6 numbers them per scope, #393).
 _GENERATE_CONSTRUCTS = frozenset({"loop_generate_construct", "conditional_generate_construct"})
 
@@ -1044,6 +1055,8 @@ class _Walker(_WalkerBase[_Scope]):
         self._block_numbers: dict[int, dict[tuple[int, int], int]] = defaultdict(dict)
         #: The ``bind`` being walked: the attrs of the BINDS ref of its instances (#578).
         self._bind: dict[str, Any] | None = None
+        #: What :meth:`note_repeated` leaves out, by node id.
+        self._repeated: set[int] = set()
         #: :meth:`_as_expression` by text (#569).
         self._expressions: dict[tuple[int, str], TSNode | None] = {}
 
@@ -1192,6 +1205,29 @@ class _Walker(_WalkerBase[_Scope]):
         if last > first and node.end_point[1] == 0:  # it ends with a line break
             last -= 1
         self.ir.record_parse_error(f"{origin.file}:{origin.line}: {message}", rows=(first, last))
+
+    def visit(self, node: TSNode) -> None:
+        if node.id not in self._repeated:
+            super().visit(node)
+
+    def note_repeated(self, root: TSNode) -> None:
+        """Leave out what the text holds twice because a header is included twice, in a
+        skipped `` `ifdef `` branch and elsewhere (#537): a design unit, package or class
+        of the same place and with the same text as another. That of selected code stays,
+        or else the first. Two of selected code both stay."""
+        copies: defaultdict[tuple[str, int, int, str], list[TSNode]] = defaultdict(list)
+        for node in root.children:
+            if node.type not in _REPEATED_TYPES:
+                continue
+            origin = self._origin(node)
+            if origin.file != self.relpath:
+                place = (origin.file, origin.line, self._column(node), self._text(node))
+                copies[place].append(node)
+        for nodes in copies.values():
+            skipped = [node for node in nodes if self._origin(node).ambiguous]
+            if len(skipped) == len(nodes):
+                del skipped[0]
+            self._repeated.update(node.id for node in skipped)
 
     def _visit_in_scope(self, node: TSNode, scope_node: Node) -> None:
         self.scopes.append(
@@ -6901,6 +6937,7 @@ class SystemVerilogParser:
                 source, tree = _separate_branches(self._parser, text, line_map, source, tree)
             walker = _Walker(ir, relpath, language, source, line_map, extern_tasks, text)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
+            walker.note_repeated(tree.root_node)
             walker.visit(tree.root_node)
             walker.record_file_members(tree.root_node)
             # #170: recognise protocol port groups from the unit's own ports.
