@@ -19,6 +19,58 @@ the major version, and schema changes ship with a migration.
   around it. In return, two flops of one module that stand in opposite branches of a macro give no
   row any more if a source defines the macro in front of the module, not only if none does. No
   schema or IR version change; needs a rebuild, which `update` does.
+- **A crossing behind a variable of a combinational process is no longer hidden (#767).** With
+  `automatic logic t; t = v[1]; y = t; z = v[2];` in an `always_comb`, the crossing on `y` was missing
+  without a warning, as `z` names the same net: nothing said what `t` is made of. Each output now
+  gets the nets behind the variables that it uses, also in an index, a condition or the argument of
+  a function or task. An output that does not use the variable no longer gets its nets. Variables of
+  the same name in two blocks are kept apart, and a net that a variable hides in one block is read
+  outside of it. No schema or IR version change; needs a rebuild, which `update` does.
+- **A crossing that only the compile of a skipped `` `ifdef `` branch has is listed again where the
+  branches override a parameter with different values (#760, since #539).** With `` `ifdef X .I(0) `else
+  .I(1) `endif `` and `q <= d[I]`, only `d[1]` counted as read, so a crossing on `d[0]` was missing
+  without a warning. The bits that a unit reads or writes are now those of the values of all branches,
+  and of the default if a compile may give no override. An instance that a hierarchical name or an
+  SDC object picks by such a value (`u[K].r`, `u[0]` of `u[K:0]`) no longer hides a row, either.
+  Whether a synchronizer takes one bit is still judged by the compile without defines. No schema or
+  IR version change.
+- **Instances that select different bits by a parameter read only these bits (#753). Fewer false
+  alarms.** `s <= w[K]` counted as a read of all of `w` as soon as two instances had different values
+  of `K`, so a bit of another clock that no instance reads was a crossing. The select now stands for
+  the bits of all known values. The rows of a module still stand for all its instances. No schema or
+  IR version change.
+- **An unsafe crossing behind a copied vector no longer passes as synchronized (#664).** With
+  `assign w = v;` (or `~v`, `{v[1], v[0]}`, a module between them), all bits of `w` counted as
+  one. New rows appear, as `UNSYNCHRONIZED(no_synchronizer)`:
+  - `always_ff @(posedge cb) v[0] <= a;` and `q <= w[1];`: the flop on the other bit was the
+    second stage (`n_flop`), although `v[0]` has none.
+  - `if (w[1]) q <= data;` with the synchronizer on `v[0]`: the enable was a `handshake`,
+    although `w[1]` has nothing to do with the request.
+
+  Behind an assignment that is not followed bit by bit (`always_comb
+  w = {v[1], v[0]};`, a whole `struct`, a concatenation on a port), the enable is a `handshake` only if every bit of the
+  synchronized net that the assignment reads has a synchronizer. That can be a false alarm.
+- **A crossing follows a copied vector bit by bit (#664). Fewer false alarms.** Behind `assign
+  v = {b, a};`, `assign w = v;`, `assign {y, x} = v;`, `assign v[1:0] = ~x[1:0];`, or the same in a
+  generate loop, each bit took the clocks of the whole source. Now `v[0]` is `a` only,
+  in the crossings, the resets and the waivers of an SDC file (`waived_launchers`). It needs a
+  plain copy, `~` or a concatenation, with the same, known width on both sides; all else keeps
+  every source. The members of a `typedef struct` behind a port are told apart as well.
+  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Where an
+  `` `ifdef `` changes a part of the expression, the range or the parameter that says which bits
+  (`` {a, `ifdef X b, `endif c} ``), every source stays, too. So it does for an instance whose unit
+  or parameters are in such a branch, and where a macro with another text per branch is in there
+  (`` x[`IDX] ``). Such a macro in an index or an override hid the crossing of the other branch
+  before, too; it is listed now. Not yet: concatenations on a port, VHDL and
+  `always_comb v = {b, a};`.
+  See [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
+
+- **A loop variable that several processes share is no crossing (#750). Fewer false alarms.** With
+  `integer i;` in the module and `for (i = 0; ...; i = i + 1)` in processes on two clocks, `i` was
+  listed from each clock to the other, and a synchronizer in such a loop read as logic. A loop sets
+  `i` before its process reads it, so it is read like the `i` of `for (int i = 0; ...)`. `i` stays
+  listed where a process may read what another left in it, now with `i++`, too, which was no write
+  of `i`. No schema or IR version change.
 
 - **`` `ifdef `` branches inside a statement are followed (#737). Crossings that were hidden come
   back.** The build without defines dropped a skipped branch that is only a part of an expression, a
@@ -94,6 +146,13 @@ the major version, and schema changes ship with a migration.
   open. Where the connection by name is in an `` `ifdef `` branch, the `.*` connects the port
   in the compiles without it, and the crossings of each are listed (`only_with`). No schema or IR
   version change.
+
+- **A crossing no longer has the register of another instance as its driver (#723). A few rows
+  change or go.** Instances of a module on one clock share the nets at its ports, so a register could
+  be listed as the launching one of a net that it reaches in no instance, or two registers of
+  one clock domain could make a crossing. The modules on the way are now analysed per instance, as they
+  are for two clocks, and the rows of each instance have its own drivers. Uses of a module that are all
+  right about their driver stay one entry. No schema or IR version change.
 
 - **`` `ifdef `` branches of a port list may end without a comma, whatever they end with (#735).
   Crossings that were hidden come back.** Where a branch ended in `.name`, `.*` or a plain
@@ -548,10 +607,10 @@ the major version, and schema changes ship with a migration.
 
 - **A lint waiver with an index no longer waives another instance (#527). Findings that were hidden
   come back.** `name = "top.u1[0]*"` was read as a character class, so it waived `top.u10`, and
-  `module = "leaf[0]"` waived `leaf0`. As in an SDC name, `[0]`, `[*]` and `[3:0]` are now an index.
-  No finding carries one, so such a waiver matches nothing and is reported stale: name the array
-  (`top.u2`). Write a class of digits at the end of a name as `[0-1]`; `[01]` is element 1 there.
-  `file` patterns are unchanged. No schema or IR version change.
+  `module = "leaf[0]"` waived `leaf0`. Brackets that hold only a number, a range or `*` (`[0]`, `[10]`,
+  `[3:0]`, `[*]`) are now an index. No finding carries one, so such a waiver matches nothing and is
+  reported stale: name the array (`top.u2`). Write a class of digits as `u[1-2]_rx`; `u[12]_rx` is an
+  index here, other than in an SDC name. `file` patterns are unchanged. No schema or IR version change.
 
 - **A name of a modport continues no direction of a skipped `` `ifdef `` branch (#541).** In `modport
   master (output tlast,` then `` `ifdef S `` with `input dbg,`, then `tvalid, tdata, ...)` the names behind the
@@ -565,6 +624,13 @@ the major version, and schema changes ship with a migration.
   behind an `output` were stored as outputs, so `lint` reported `output port 'b' is never driven`. They
   have no direction now, as the first port of a list has none. A port of a `typedef` (`output logic a, byte_t
   b`) keeps that of the port before it. No schema or IR version change.
+
+- **Two flops per bit written in place in a generate loop are a synchronizer (#749).** `m[g] <= w[g];
+  o[g] <= m[g];` read as `logic_in_chain`, because the genvar counted as a run-time index. It is
+  now `multi_bit_n_flop`, as without the loop, also through a net that the loop declares. The
+  crossing stays listed as unsynchronized; data that a synchronized request enables in such a
+  loop (`if (req_s) o[g] <= w[g];`) is a `handshake`. A run-time index, and a first flop that several
+  iterations read, stay `logic_in_chain`. No schema or IR version change.
 
 - **`power_domains` reads the same after an `update` as after a `build` (#592).** The keys of a
   strategy came in the order of the UPF parser after a build and sorted after an update. Now they

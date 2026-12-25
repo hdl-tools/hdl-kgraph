@@ -247,6 +247,13 @@ def _waived_by(findings: list[lint.LintFinding], **criteria: str) -> list[str]:
         "u2[*]",
         "u2[ 0 ]",
         "u*[0]",
+        "u1[10]*",
+        "top.u1[10]*",
+        "u1[11]*",
+        "u1[ 10 ]*",
+        "u1[1:0]*",
+        "u[12]0",
+        "u[1]*",
     ],
 )
 def test_waiver_name_with_an_index_waives_nothing(indexed_findings, pattern) -> None:
@@ -266,7 +273,8 @@ def test_waiver_module_with_an_index_waives_nothing(indexed_findings, pattern) -
         ("top.l", ["top.l"]),
         ("u1[!9]", ["top.u10", "top.u11"]),
         ("u1[0-1]", ["top.u10", "top.u11"]),
-        ("u[12]0", ["top.u10", "top.u20"]),  # digits inside a step (#298)
+        ("u[1-2]0", ["top.u10", "top.u20"]),
+        ("u[1a]0", ["top.u10"]),
         ("u?0", ["top.u10", "top.u20", "top.u30"]),
         ("top.u1*", ["top.u10", "top.u11"]),
     ],

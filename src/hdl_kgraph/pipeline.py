@@ -119,7 +119,7 @@ from hdl_kgraph.incremental import (
     package_nets_edited,
     shared_ref_srcs,
 )
-from hdl_kgraph.parser import fallback, reparse
+from hdl_kgraph.parser import cut_statements, fallback, reparse
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.parser.c import CParser, CppParser
 from hdl_kgraph.parser.filelist import (
@@ -949,17 +949,21 @@ def _select_fallback(
     """
 
     def expand(conditionals: Sequence[Conditional] | None) -> PreprocessedFile:
-        return preprocessor.selecting(macros.copy(), conditionals).preprocess(found.path)
+        reader = preprocessor.selecting(macros.copy(), conditionals)
+        reader.varied = pp.varied  # what a branch dropped here defines counts, too (#664)
+        return reader.preprocess(found.path)
 
     def parse(text: PreprocessedFile) -> FileIR:
         return _parse_sv_task(found.relpath, text.text, text.line_map)
 
     result = fallback.resolve(fallback.Reading(pp, ir), expand, parse)
     tests, expands = dict(pp.macro_tests), dict(pp.macro_expands)
+    states = dict(pp.macro_states)
     hashes = dict(pp.header_hashes)
     for text in result.expanded:
         tests = {**text.macro_tests, **tests}
         expands = {**text.macro_expands, **expands}
+        states = {**text.macro_states, **states}
         hashes = {**text.header_hashes, **hashes}
     known = {_include_key(event) for event in pp.includes}
     others = {_include_key(e): e for text in result.expanded for e in text.includes}
@@ -969,6 +973,7 @@ def _select_fallback(
         macro_expands=expands,
         fallback_includes=[event for key, event in others.items() if key not in known],
         header_hashes=hashes,
+        macro_states=states,
     )
     count = ir.parse_error_count
     if result.reading is None:
@@ -980,6 +985,8 @@ def _select_fallback(
         )
         return ir, replace(pp, warnings=[*pp.warnings, note])
     new, text = result.reading.ir, result.reading.pp
+    rows = [(a, b) for a, b, known in text.resolved_rows if known in result.conditionals]
+    cut_statements.mark(new.nodes, text.text, text.line_map, rows)
     named = ", ".join(f"{d} at {f}:{line}" for f, line, d in result.conditionals[:3])
     if len(result.conditionals) > 3:
         named += f" and {len(result.conditionals) - 3} more"

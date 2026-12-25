@@ -319,6 +319,10 @@ always_ff @(posedge `CAP_CLK) ... // clk_b
   there is no other to choose from.
 - So a problem that only the FPGA build has in shared code is found by building
   with `-D FPGA`. No warning points at it.
+- An index, range, width or parameter override that is written with such a macro
+  (`` w[`IDX] ``, `` #(.I(`IDX)) ``) counts as unknown when clock crossings are told apart
+  [bit by bit](analyses.md#vector-bits), so all bits are listed (#664). A macro that names a
+  whole net (`` q <= `SRC; ``) keeps the text of a compile without defines.
 
 A conditional may [share a line with
 code](#directives-that-share-a-line-with-code) or with other directives
@@ -543,11 +547,15 @@ cap u_cap(clk_b,
   , q);
 ```
 
-**Parameter overrides (#539).** An override of a skipped branch is at 0.6, by name
+<a id="ifdef-parameters"></a>**Parameter overrides (#539).** An override of a skipped branch is at 0.6, by name
 (`.W(4)`) as by position, and gives the parameter no value: that comes from the override
 that a compile without defines reads, or else from the default. Only a parameter that
-is itself declared in a skipped branch takes it. The bit that a synchronizer module picks
-by a parameter (`s <= d[K]`) is judged by that value, too.
+is itself declared in a skipped branch takes it. Whether the bit that a synchronizer module
+picks by a parameter (`s <= d[K]`) is one bit (`n_flop`) is judged by that value, too.
+**Which bits a unit reads or writes is judged by the values of all branches (#760)**, and by the
+default if a compile may give no override. So a crossing that only the compile with the define has is
+listed. Where such a value picks an element by a hierarchical name (`u[K].r`), or sets the range of an
+instance array or generate loop that an SDC object names, it counts as not known.
 
 <a id="ifdef-lists"></a>The same holds for the last connection of the list, whatever it ends with, and for branches
 that write their connections differently (#735): one by name, one with `.*`, one by position.

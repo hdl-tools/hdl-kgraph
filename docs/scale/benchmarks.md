@@ -4165,6 +4165,20 @@ Per task, median of 4 repetitions:
   `` `define `` directives keep apart, 67 for the branches of one macro in two modules, 7 for others.
   20 000 random texts keep all code that a compile reads; before, 51 of 1500 did not.
 
+  **Copies of vectors bit by bit (#664).** Base 5b593a4 (#723, #586 and the changes joined with them), on the
+  whole repository of the design: the clock summary is the same with and without `SYNTHESIS`, with its
+  uncapped rows and all counts. A build with the summary takes 53.1 and 43.5 s of CPU time (52.3 and 43.3 s
+  before; 1 run beside each other on a busy machine), with the same memory. 1,000 small random designs with
+  copies, concatenations and copies through ports have 3,810 real crossings, as a netlist of the same designs
+  shows them: none is missing, and the false ones are 859 (1,477 before; 122 with one `assign` per bit in
+  place of the copies).
+
+  **Registers of another instance as drivers (#723).** Base 694e0ac (#735 and the changes joined with it),
+  on the whole repository of the design: the clock summary is the same with and without `SYNTHESIS`. A build
+  takes 52.3 to 60.0 and 45.7 s of CPU time (52.8 to 55.9 and 46.6 s before, on a busy machine), 1.5 s of
+  it for looking at the ways into each crossing, with the same memory. 5,797 small random designs have no crossing that they
+  do not have (35 before), and every crossing listed before that they do have is still listed.
+
   **Branches inside a statement (#737).** Base e1ef76e, on the whole repository of the design: every
   summary is the same with and without `SYNTHESIS`, as no statement of the design has a branch inside. A
   build takes 56.6 and 52.1 s of CPU time (56.8 and 49.8 s before, side by side on a busy machine). Of the

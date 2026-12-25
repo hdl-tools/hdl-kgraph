@@ -51,9 +51,9 @@ import json
 import os
 import re
 from collections.abc import Container, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from hdl_kgraph.ids import decl_node_id, file_node_id, stub_node_id
 from hdl_kgraph.parser.base import FileIR, within_root
@@ -219,6 +219,8 @@ class LineOrigin:
     # selected ones included (#488). Not compared either: it follows from
     # where in the text the line is.
     branches: tuple[BranchTest, ...] = field(default=(), compare=False)
+    # It has the text of a macro that is another one in some compile (#664).
+    varied: bool = field(default=False, compare=False)
 
     def branches_at(self, column: int) -> tuple[BranchTest, ...]:
         """*branches* for the character at *column* of the output line."""
@@ -255,7 +257,7 @@ class MacroDef:
 #: What the branches around a `` `define `` test, as ``(condition, holds)``, sorted (#755).
 Under = tuple[tuple[str, bool], ...]
 #: What a test of a macro finds: :meth:`MacroTable.tested`.
-MacroState = bool | str | None
+TestResult = bool | str | None
 
 
 @dataclass
@@ -330,11 +332,20 @@ class PreprocessedFile:
     #: The conditionals :meth:`Preprocessor.selecting` was to resolve that are
     #: not in a branch this text drops, in order (#440).
     resolved_conditionals: list[Conditional] = field(default_factory=list)
+    #: ``(row of the first directive, row of the `endif, conditional)`` of each of them in
+    #: the output text (#664).
+    resolved_rows: list[tuple[int, int, Conditional]] = field(default_factory=list)
     #: ``(name, last definition before, MacroTable.plain's before)`` per table
     #: mutation, in order: undoing them gives the table this unit started
     #: from (#408), with MacroTable.optional as it was (#755).
     prior_macros: list[tuple[str, MacroDef | None, MacroDef | None]] = field(default_factory=list)
     prior_optional: dict[str, tuple[Under, ...]] = field(default_factory=dict)
+    #: :attr:`MacroTable.varied` when the unit started and when it ended (#664), and
+    #: :func:`state_signature` when it started, of the macros in it or set here that
+    #: the unit uses.
+    prior_varied: frozenset[str] = frozenset()
+    varied: frozenset[str] = frozenset()
+    macro_states: dict[str, list[Any]] = field(default_factory=dict)
     #: #446: the macro state this unit read but did not set itself, so an
     #: earlier unit set it (or left it unset). ``tested``: name ->
     #: :meth:`MacroTable.tested` when the unit started, per
@@ -342,7 +353,7 @@ class PreprocessedFile:
     #: every name of an expression whatever the others decide (#453);
     #: ``expanded``: name -> :func:`macro_signature` (None: undefined), per use.
     #: ``update`` re-parses a stored unit whose recorded state no longer holds.
-    macro_tests: dict[str, MacroState] = field(default_factory=dict)
+    macro_tests: dict[str, TestResult] = field(default_factory=dict)
     #: The macros set behind a test of them, so that two tests of one may differ in
     #: a compile; ``"*"``: maybe any, by an `` `undefineall `` or a header that is
     #: not read (#755).
@@ -362,6 +373,8 @@ class PreprocessedFile:
         ``includes``: file -> name as written -> what it resolved to, and
         ``headers``: the hashes of what was read (#543)."""
         deps: dict[str, object] = {"expanded": self.macro_expands, "tested": self.macro_tests}
+        if self.macro_states:
+            deps["varied"] = self.macro_states
         if self.fallback_includes is not None:
             events = self.fallback_includes
             deps["fallback"] = {
@@ -410,6 +423,9 @@ class MacroTable:
         #: skipped branch stays until selected code sets it. While there is
         #: none, no expansion holds one and no line is looked at for it.
         self.directive_names: set[str] = set()
+        #: The macros that have another text in a compile that reads a skipped
+        #: branch (#664). One stays here for the next units, whatever sets it later.
+        self.varied: set[str] = set()
         #: The macros of the command line (`-D`, `+define+`, config): what an
         #: `` `undefineall `` of the source leaves defined (#538).
         self.options = {
@@ -422,6 +438,10 @@ class MacroTable:
     def define(self, macro: MacroDef, *, skipped: bool = False, under: Under | None = None) -> None:
         """Define *macro*, in a *skipped* branch, or *under* conditions: in one that a
         compile without defines reads and another may not."""
+        last, plain = self._defs.get(macro.name), self.plain.get(macro.name)
+        before = [plain, last] if skipped else [last] if last is not plain else []
+        if any(m and (m.params, m.body) != (macro.params, macro.body) for m in before):
+            self.varied.add(macro.name)
         self._forget(macro.name)
         if not skipped:
             if under is None:
@@ -533,7 +553,7 @@ class MacroTable:
     def defined(self, name: str) -> bool:
         return name in self._defs
 
-    def tested(self, name: str) -> MacroState:
+    def tested(self, name: str) -> TestResult:
         """What a test of *name* finds (#493): True if it is defined, whatever
         the undefined names are; None if a compile without defines defines it
         but a skipped branch undefines it, or another compile need not read the
@@ -567,11 +587,20 @@ class MacroTable:
                 if now is False:
                     return f"`{name} no longer defined"
                 return f"`{name} {'now defined' if before is False else 'changed'}"
+        for name, before in sorted(deps.get("varied", {}).items()):
+            if state_signature(self.state(name)) != before:
+                return f"`{name} changed"
         for name, signature in sorted(deps.get("expanded", {}).items()):
             macro = self.get(name)
-            if (None if macro is None else macro_signature(macro)) != signature:
+            varied = name in self.varied and name not in deps.get("varied", {})
+            if varied or (None if macro is None else macro_signature(macro)) != signature:
                 return f"`{name} changed"
         return None
+
+    def state(self, name: str) -> MacroState:
+        """What :attr:`varied` depends on for *name*: whether it is in it, and the two
+        definitions that the next one is compared to."""
+        return name in self.varied, self._defs.get(name), self.plain.get(name)
 
     def copy(self) -> MacroTable:
         table = MacroTable()
@@ -581,6 +610,7 @@ class MacroTable:
         table._conditions = set(self._conditions)
         table.undone = set(self.undone)
         table.directive_names = set(self.directive_names)
+        table.varied = set(self.varied)
         table.options = self.options
         return table
 
@@ -606,7 +636,17 @@ class MacroTable:
             for name in _names(test)
         }
         table.undone.clear()  # nothing is, between two units
+        table.varied = set(pp.prior_varied)
         return table
+
+
+#: :meth:`MacroTable.state`.
+MacroState = tuple[bool, MacroDef | None, MacroDef | None]
+
+
+def state_signature(state: MacroState) -> list[Any]:
+    """*state* as :meth:`PreprocessedFile.macro_deps_json` has it."""
+    return [state[0], *(None if m is None else macro_signature(m) for m in state[1:])]
 
 
 def macro_signature(macro: MacroDef) -> str:
@@ -707,6 +747,8 @@ class Preprocessor:
         # The conditionals read in select mode whatever the mode, and recorded
         # as such; None is all of them (#440).
         self._resolved: frozenset[Conditional] | None = frozenset()
+        # More macros that count as those of MacroTable.varied (#664).
+        self.varied: frozenset[str] = frozenset()
         self.max_include_depth = max_include_depth
         self.max_expansion_depth = max_expansion_depth
         # Memoize resolution so a header included from many files is stat'd once.
@@ -747,9 +789,16 @@ class Preprocessor:
         # The names this unit defined or undefined, and what a test and a use
         # of each found before; those it did so in code a compile without
         # defines reads (#493).
-        self._touched: dict[str, tuple[MacroState, MacroDef | None]] = {}
+        self._touched: dict[str, tuple[TestResult, MacroDef | None]] = {}
         pp.prior_optional = dict(self.macros.optional)
         self._settled: set[str] = set()
+        #: What MacroTable.state had of the names this unit set, ``None`` for one that
+        #: code which every compile reads has set since, and whether the line read now
+        #: uses a macro of MacroTable.varied (#664).
+        self._states: dict[str, MacroState | None] = {}
+        self._varied = False
+        self._varied_before: set[str] = set()
+        pp.prior_varied = frozenset(self.macros.varied)
         # ... and whether that code undefined all but the command line's (#538).
         self._all_settled = False
         # The same for code that every compile reads, not only that one (#755).
@@ -762,6 +811,8 @@ class Preprocessor:
             while self._cond:
                 self._close(self._cond.pop())
         pp.text = "\n".join(self._out) + ("\n" if self._out else "")
+        pp.varied = frozenset(self.macros.varied)
+        self.macros.varied |= self._varied_before
         return pp
 
     # -- the line loop ---------------------------------------------------------
@@ -779,6 +830,7 @@ class Preprocessor:
             if scans[i].words:
                 _join_condition(lines, scans, i)
             raw, scan = lines[i], scans[i]
+            self._varied = False
             carried = scan.before
             if hidden:
                 if scan.whole:
@@ -1060,6 +1112,8 @@ class Preprocessor:
         """Write *text*, whose runs come from *spans* (#435), as output lines."""
         lines = text.split("\n")
         self._out += lines
+        if self._varied:
+            origin = replace(origin, varied=True)
         if not spans:
             self._pp.line_map += [origin] * len(lines)
             return len(lines)
@@ -1067,7 +1121,14 @@ class Preprocessor:
         for out_line in lines:
             columns = ColumnMap(spans, start)
             self._pp.line_map.append(
-                LineOrigin(origin.file, origin.line, origin.ambiguous, columns, origin.branches)
+                LineOrigin(
+                    origin.file,
+                    origin.line,
+                    origin.ambiguous,
+                    columns,
+                    origin.branches,
+                    origin.varied,
+                )
             )
             start += len(out_line) + 1
         return len(lines)
@@ -1113,16 +1174,23 @@ class Preprocessor:
 
     def _note_expand(self, name: str) -> None:
         """Record a use of a name whose definition an earlier unit set, or
-        could set (#446)."""
+        could set (#446), and whether another compile has another (#664)."""
+        if self._setting(name) is None:
+            varied = name in self.macros.varied or name in self.varied
+            if name in self._states or varied:
+                state = self._states.get(name, self.macros.state(name))
+                if state is not None and name not in self._pp.macro_states:
+                    self._pp.macro_states[name] = state_signature(state)
+                self._varied = self._varied or varied
         if self._is_settled(name) or self._setting(name) is not None:
             return
         macro = self.macros.get(name)
         if name in self._touched:
             # Only this unit's skipped branches set it: their text is found
             # here unless a compile without defines has one from before (#511).
-            state, macro = self._touched[name]
-            self._pp.macro_tests.setdefault(name, state)
-            if state is False:
+            tested, macro = self._touched[name]
+            self._pp.macro_tests.setdefault(name, tested)
+            if tested is False:
                 return
         self._pp.macro_expands.setdefault(name, None if macro is None else macro_signature(macro))
 
@@ -1148,6 +1216,14 @@ class Preprocessor:
         macros = self.macros
         self._touched.setdefault(name, (macros.tested(name), macros.get(name)))
         self._pp.prior_macros.append((name, macros.last(name), macros.plain.get(name)))
+        if any(f.ambiguous or (f.resolved and self.varied) for f in self._cond):
+            self._states.setdefault(name, macros.state(name))
+        else:  # every compile reads this: nothing from before counts in this unit
+            self._states[name] = None
+            macros.set(name, macro)
+            if name in macros.varied:
+                macros.varied.discard(name)
+                self._varied_before.add(name)
         if name in self._tested:
             self._pp.retested.add(name)
         if self._cond and by_name:
@@ -1433,6 +1509,9 @@ class Preprocessor:
             frame.never = False
             frame.branch, frame.branch_line = "`else", line
         else:  # endif
+            if frame.resolved and not frame.dead:
+                known = (frame.file, frame.line, frame.directive)
+                self._pp.resolved_rows.append((frame.row, len(self._out), known))
             self._close(self._cond.pop())
 
     def _branch_test(self, directive: str, decided: bool, holds: bool, default: bool) -> BranchTest:

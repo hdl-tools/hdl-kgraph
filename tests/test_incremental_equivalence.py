@@ -14351,6 +14351,44 @@ def test_incremental_matches_full_branch_ends(
     assert updated == _tables(tmp_path)
 
 
+# -- #723: registers of one instance on the nets of another --------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("name", "old", "new"),
+    [
+        ("extra.sv", ".i1(b), .ra(a)", ".i1(a), .ra(a)"),
+        ("extra.sv", ".i0(i0), .i1(o)", ".i0(o), .i1(i0)"),
+        ("names.sv", "  m2 u2 (.c(cb), .d(d));\n", ""),
+        ("names.sv", "s <= u1.rb", "s <= u0.rb"),
+    ],
+    ids=["port", "swapped", "instance", "name"],
+)
+def test_incremental_matches_full_joined_drivers(
+    tmp_path: Path, fixtures_dir: Path, name: str, old: str, new: str, back: bool
+) -> None:
+    text = (fixtures_dir / "joined_instance_drivers" / name).read_text()
+    assert text.count(old) == 1
+    # A file per module, of which one changes.
+    versions = [
+        {f"{part.split()[1]}.sv": part for part in re.split(r"^(?=module )", v, flags=re.M)[1:]}
+        for v in (text, text.replace(old, new))
+    ]
+    if back:
+        versions.reverse()
+    for file, part in versions[0].items():
+        (tmp_path / file).write_text(part)
+    run_build(tmp_path)
+    for file, part in versions[1].items():
+        if part != versions[0][file]:
+            (tmp_path / file).write_text(part)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #579: positional connections of `ifdef branches ---------------------------
 
 
@@ -15972,3 +16010,169 @@ def test_incremental_matches_full_type_parameters(
     assert updated != before
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "listed"),
+    [
+        ("o[i] <= d[i+2];", "begin o[i] <= d[i+2]; #1; end", True),
+        ("for (i = 0; i < 2; i = i + 1) o[i]", "for (; i < 2; i = i + 1) o[i]", True),
+        ("i = i + 1) o[i]", "i++) o[i]", False),
+    ],
+)
+@pytest.mark.parametrize("back", [False, True])
+def test_incremental_matches_full_shared_loop_variable(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, listed: bool, back: bool
+) -> None:
+    """`i` of two loops becomes a crossing, or none, with an edit of one loop (#750)."""
+
+    def crosses() -> bool:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return any(":two_loops.i" in e["signal_id"] for e in payload["cdc_suspects"])
+
+    shutil.copy(fixtures_dir / "cdc_shared_loop_variable" / "top.sv", tmp_path)
+    if back:
+        _replace(tmp_path, "top.sv", old, new)
+        old, new = new, old
+    run_build(tmp_path)
+    assert crosses() is (listed and back)
+    _replace(tmp_path, "top.sv", old, new)
+    run_update(tmp_path)
+    updated = _tables(tmp_path)
+    assert crosses() is (listed and not back)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "listed"),
+    [
+        (".K(2)", ".K(1)", True),
+        ("  rx #(.K(3)) u1 (cb, w, q[1]);", "", False),
+        (".K(3)", ".K(d)", True),
+        ("endmodule", "  defparam u1.K = 1;\nendmodule", True),
+    ],
+    ids=["value", "one", "unknown", "defparam"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_parameter_values(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, listed: bool, back: bool
+) -> None:
+    """#753: the select stands in a file that the edit of an instance does not touch."""
+
+    def crosses() -> bool:
+        return bool(json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"])
+
+    text = (fixtures_dir / "cdc_parameter_values" / "top.sv").read_text()
+    unit, top = text.split("endmodule\n", 1)
+    (tmp_path / "rx.sv").write_text(unit + "endmodule\n")
+    (tmp_path / "top.sv").write_text(top)
+    if back:
+        _replace(tmp_path, "top.sv", old, new)
+        old, new = new, old
+    run_build(tmp_path)
+    assert crosses() is (listed and back)
+    if old:
+        _replace(tmp_path, "top.sv", old, new)
+    else:
+        (tmp_path / "top.sv").write_text(top)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert crosses() is (listed and not back)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (".I(0)", ".I(1)"),
+        ("    .I(0)\n", ""),
+        ("`ifdef X\n    .I(0)\n`else\n    .I(1)\n`endif\n", ""),
+    ],
+    ids=["value", "default", "none"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_override_branches(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, back: bool
+) -> None:
+    """#760: the override of a skipped branch stands in another file than the select."""
+
+    def crosses() -> bool:
+        return bool(json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"])
+
+    text = (fixtures_dir / "cdc_override_branches" / "top.sv").read_text()
+    unit, top = text.split("endmodule\n", 1)
+    assert old in top
+    tops = [top, top.replace(old, new)]
+    if back:
+        tops.reverse()
+    (tmp_path / "w.sv").write_text(unit + "endmodule\n")
+    (tmp_path / "top.sv").write_text(tops[0])
+    run_build(tmp_path)
+    assert crosses() is not back
+    (tmp_path / "top.sv").write_text(tops[1])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert crosses() is back
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "crosses"),
+    [
+        ("t = v[1];", "t = v[2];", False),
+        ("y = t;", "y = v[1];", True),
+        ("    automatic logic t;\n", "", None),
+    ],
+    ids=["value", "in_place", "undeclared"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_process_variables(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, crosses: bool | None, back: bool
+) -> None:
+    """#767: the variable of a process gets another value, or goes."""
+    text = (fixtures_dir / "cdc_process_variables" / "top.sv").read_text()
+    assert old in text
+    texts = [text, text.replace(old, new)]
+    if back:
+        texts.reverse()
+    (tmp_path / "top.sv").write_text(texts[0])
+    run_build(tmp_path)
+    (tmp_path / "top.sv").write_text(texts[1])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    rows = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+    if back or crosses is not None:
+        assert bool(rows) is (back or crosses)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_incremental_matches_full_generate_stages(tmp_path: Path, back: bool) -> None:
+    """A stage in a generate loop follows an edit of its index (#749)."""
+    path = tmp_path / "top.sv"
+    text = (
+        "module top(input logic ca, cb, input logic [1:0] s, input logic [3:0] d,\n"
+        "           output logic [3:0] o);\n"
+        "  logic [3:0] w, m;\n"
+        "  always_ff @(posedge ca) w <= d;\n"
+        "  for (genvar g = 0; g < 4; g++) begin : l\n"
+        "    always_ff @(posedge cb) begin m[g] <= w[g]; o[g] <= m[g]; end\n"
+        "  end\n"
+        "endmodule\n"
+    )
+    path.write_text(text)
+    run_build(tmp_path)
+    assert _package_crossings(tmp_path) == [("w", "multi_bit_n_flop")]
+    path.write_text(text.replace("w[g]", "w[s]"))
+    if back:
+        _update(tmp_path)
+        path.write_text(text)
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+    assert listed == [("w", "multi_bit_n_flop" if back else "logic_in_chain")]

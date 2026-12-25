@@ -69,6 +69,7 @@ from hdl_kgraph.graph.elements import (
     decl_from,
     decl_scope,
     odd_connection,
+    overrides_of,
     port_read_from,
 )
 from hdl_kgraph.graph.path_bits import ObjectBits
@@ -3340,18 +3341,20 @@ class _SqlDesign:
 
     def overrides(self, unit: str) -> list[list[Any]]:
         rows = self._conn.execute(
-            "SELECT DISTINCT i.id, json_extract(i.attrs, '$.param_overrides') "
+            "SELECT DISTINCT i.id, json_extract(i.attrs, '$.param_overrides'), "
+            "json_extract(i.attrs, '$.cut') "
             "FROM nodes u JOIN edges e ON e.dst = u.id AND e.kind = ? "
             "JOIN nodes i ON i.id = e.src "
             "WHERE u.qualified_name = ? AND i.id NOT LIKE 'elab:%'",
             (EdgeKind.INSTANTIATES.value, unit),
         )
-        return [json.loads(raw) if raw else [] for _id, raw in rows.fetchall()]
+        return [overrides_of(json.loads(raw or "[]"), cut) for _id, raw, cut in rows.fetchall()]
 
     def port_reads(self) -> Iterator[PortRead]:
         rows = self._conn.execute(
             "SELECT e.src, p.id, e.dst, n.name, json_extract(e.attrs, '$.expr_text'), "
-            "json_extract(e.attrs, '$.select'), json_extract(i.attrs, '$.array') "
+            "json_extract(e.attrs, '$.select'), json_extract(i.attrs, '$.array'), "
+            "json_extract(i.attrs, '$.cut') "
             "FROM edges e JOIN nodes n ON n.id = e.dst JOIN nodes i ON i.id = e.src "
             "JOIN edges u ON u.src = e.src AND u.kind = ? "
             "JOIN edges d ON d.src = u.dst AND d.kind = ? "
@@ -3497,7 +3500,8 @@ def _process_edges(
     conn: sqlite3.Connection, kind: EdgeKind, whole: bool = False
 ) -> Iterator[tuple[str, str, float]]:
     """``(src, dst, confidence)`` for edges of *kind* whose src is a PROCESS node;
-    *whole*: not those to a part of a net only (``part``, #622).
+    *whole*: not those to a part of a net only (``part``, #622). SQL twin of
+    ``clocks.process_edges``, which leaves the same reads out (#750).
 
     Pushes the ``kind='process'`` filter into SQL (a join), so the oracle's
     ``if g.nodes[proc]["kind"] is not PROCESS: continue`` never needs every
@@ -3506,7 +3510,8 @@ def _process_edges(
     yield from conn.execute(
         "SELECT e.src, e.dst, e.confidence FROM edges e JOIN nodes n ON n.id = e.src "
         "WHERE e.kind = ? AND n.kind = ?"
-        + (" AND json_extract(e.attrs, '$.part') IS NULL" if whole else ""),
+        + (" AND json_extract(e.attrs, '$.part') IS NULL" if whole else "")
+        + (" AND json_extract(e.attrs, '$.role') IS NOT 'loop'" if kind is EdgeKind.READS else ""),
         (kind.value, NodeKind.PROCESS.value),
     )
 

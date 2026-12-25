@@ -188,6 +188,7 @@ from hdl_kgraph.graph.elements import (
     decl_from,
     decl_scope,
     odd_connection,
+    overrides_of,
     port_read_from,
 )
 from hdl_kgraph.graph.pin_flops import PinNote, pin_direction_notes, pin_hint
@@ -372,6 +373,17 @@ class _UnionFind:
 def _edges(g: nx.MultiDiGraph, *kinds: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
     wanted = set(kinds)
     return [(u, v, d) for u, v, d in g.edges(data=True) if d["kind"] in wanted]
+
+
+def process_edges(g: nx.MultiDiGraph, *kinds: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
+    """The edges of *kinds* from a process, without the reads of a variable that its own
+    loop always sets first (``role: "loop"``, #750): no value reaches it over them. SQL
+    twin: ``storage.summaries._process_edges``."""
+    return [
+        (u, v, d)
+        for u, v, d in _edges(g, *kinds)
+        if g.nodes[u]["kind"] is NodeKind.PROCESS and d["attrs"].get("role") != "loop"
+    ]
 
 
 #: The key of the :class:`SdcInactive` in the ``graph`` attrs of the view
@@ -3221,9 +3233,7 @@ def clock_view(
         graph_sdc_paths(g, inactive),
         taken.expressions(expression_bindings(g)),
         reads=lambda: [
-            (u, v, d["confidence"])
-            for u, v, d in _edges(g, EdgeKind.READS, EdgeKind.RESETS)
-            if g.nodes[u]["kind"] is NodeKind.PROCESS
+            (u, v, d["confidence"]) for u, v, d in process_edges(g, EdgeKind.READS, EdgeKind.RESETS)
         ],
         bits=graph_clock_bits(g, taken),
         resets=[
@@ -3330,8 +3340,8 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
     expressions = functools.cache(lambda: expression_bindings(g))
 
     @functools.cache
-    def process_edges(kind: EdgeKind) -> list[tuple[str, str]]:
-        return [(u, v) for u, v, _d in _edges(g, kind) if g.nodes[u]["kind"] is NodeKind.PROCESS]
+    def pairs(kind: EdgeKind) -> list[tuple[str, str]]:
+        return [(u, v) for u, v, _d in process_edges(g, kind)]
 
     return branch_compiles(
         rows,
@@ -3342,8 +3352,8 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
             expressions(),
             [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
             [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
-            process_edges(EdgeKind.READS),
-            process_edges(EdgeKind.DRIVES),
+            pairs(EdgeKind.READS),
+            pairs(EdgeKind.DRIVES),
             behind,
         ),
         lambda: process_flows(
@@ -3351,9 +3361,9 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
             selects(),
             expressions(),
             graph_port_directions(g),
-            process_edges(EdgeKind.CLOCKED_BY),
-            process_edges(EdgeKind.READS),
-            process_edges(EdgeKind.DRIVES),
+            pairs(EdgeKind.CLOCKED_BY),
+            pairs(EdgeKind.READS),
+            pairs(EdgeKind.DRIVES),
         ),
         _branch_drivers(g),
         lambda: net_drivers(
@@ -3362,7 +3372,7 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
             expressions(),
             graph_port_directions(g),
             functools.partial(_net_writers, g),
-            process_edges(EdgeKind.CLOCKED_BY),
+            pairs(EdgeKind.CLOCKED_BY),
             [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY, EdgeKind.RESETS)],
             [*assign_copies(g), *assign_copies(g, skipped=True)],
         ),
@@ -4053,7 +4063,7 @@ def without_indexes(name: str) -> str:
 
 
 @functools.lru_cache(maxsize=4096)
-def literal_indexes(pattern: str) -> str:
+def _literal_indexes(pattern: str) -> str:
     """The glob *pattern* with the brackets of its indexes as plain text, so
     ``u1[0]`` matches the name ``u1[0]`` and not ``u10`` (#474)."""
     return _INDEX_RE.sub(lambda m: m["keep"] or m[0].replace("[", "[[]", 1), pattern)
@@ -4794,7 +4804,7 @@ def sdc_step_matches(name: str, pattern: str, vhdl: bool) -> bool:
     it, such as the SV escaped name ``\\u1[0]``, whose backslash is no part
     of the name (IEEE 1800 §5.6.1). Shared by pass 2 and the analyses of both
     builders."""
-    if "[" in pattern and (literal := literal_indexes(pattern)) != pattern:
+    if "[" in pattern and (literal := _literal_indexes(pattern)) != pattern:
         pattern = literal
         if not vhdl and name[:1] == "\\" and fnmatch.fnmatchcase(name[1:], pattern):
             return True
@@ -4810,7 +4820,7 @@ def sdc_flat_name_matches(names: Sequence[str], vhdl: Sequence[bool], pattern: s
     *vhdl* saying which are declared in VHDL."""
     if len(set(vhdl)) == 1:
         return sdc_step_matches("_".join(names), pattern, vhdl[0])
-    return mixed_name_matches(zip(names, vhdl, strict=True), literal_indexes(pattern))
+    return mixed_name_matches(zip(names, vhdl, strict=True), _literal_indexes(pattern))
 
 
 class _SdcChains:
@@ -14703,20 +14713,18 @@ class GraphDesign:
         }
 
     def overrides(self, unit: str) -> list[list[Any]]:
-        return [
-            list(self._g.nodes[u]["attrs"].get("param_overrides") or ())
-            for u in self.instances(unit)
-        ]
+        held = [self._g.nodes[u]["attrs"] for u in self.instances(unit)]
+        return [overrides_of(attrs.get("param_overrides"), attrs.get("cut")) for attrs in held]
 
     def port_reads(self) -> Iterator[PortRead]:
         for inst, net, d in _edges(self._g, EdgeKind.READS):
             attrs = d["attrs"]
             if attrs.get("derived") == "connects":
-                array = self._g.nodes[inst]["attrs"].get("array")
+                held = self._g.nodes[inst]["attrs"]
                 name = str(self._g.nodes[net]["name"])
-                rest = (attrs.get("expr_text"), attrs.get("select"), array)
+                rest = (attrs.get("expr_text"), attrs.get("select"), held.get("array"))
                 for formal in _formal_ports(self._g, inst, str(attrs.get("via_port", ""))):
-                    yield port_read_from(inst, formal, net, name, *rest)
+                    yield port_read_from(inst, formal, net, name, *rest, held.get("cut"))
 
     def odd_connections(self) -> Iterator[tuple[str, str]]:
         for inst, port, d in _edges(self._g, EdgeKind.CONNECTS):
@@ -14833,11 +14841,11 @@ def cdc_report(
     )
     black_box = graph_black_box_nets(g, inactive)
 
-    def process_edges(kind: EdgeKind, whole: bool = False) -> list[tuple[str, str, float]]:
+    def rows(kind: EdgeKind, whole: bool = False) -> list[tuple[str, str, float]]:
         return [
             (u, v, d["confidence"])
-            for u, v, d in _edges(g, kind)
-            if g.nodes[u]["kind"] is NodeKind.PROCESS and not (whole and d["attrs"].get("part"))
+            for u, v, d in process_edges(g, kind)
+            if not (whole and d["attrs"].get("part"))
         ]
 
     def name_of(node_id: str) -> str:
@@ -14864,10 +14872,10 @@ def cdc_report(
         lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
     )
     in_blocks = functools.cache(lambda: graph_block_nets(g, name_of, tops))
-    clocked = process_edges(EdgeKind.CLOCKED_BY)
-    reads = process_edges(EdgeKind.READS)
-    drives = process_edges(EdgeKind.DRIVES)
-    resets_whole = process_edges(EdgeKind.RESETS, whole=True)
+    clocked = rows(EdgeKind.CLOCKED_BY)
+    reads = rows(EdgeKind.READS)
+    drives = rows(EdgeKind.DRIVES)
+    resets_whole = rows(EdgeKind.RESETS, whole=True)
     case_refs = graph_case_analysis_refs(sdc, black_box) + (
         config_case_refs(static, graph_nets_named(g), black_box=black_box, blocks=in_blocks)
         if static
@@ -14981,7 +14989,7 @@ def cdc_report(
     # cannot match are noted.
     joint = bool(safe.paths.joint)
     resets = (
-        reset_reads(view, process_edges(EdgeKind.RESETS))
+        reset_reads(view, rows(EdgeKind.RESETS))
         if joint or safe.paths.hier_pins  # #391: a pin note's flop
         else set()
     )
