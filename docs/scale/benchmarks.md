@@ -4115,6 +4115,13 @@ Per task, median of 4 repetitions:
   no such value; 70 of 226 that have one stay listed, behind an input port that instances of a
   module connect to different nets.
 
+  **Unnamed blocks around one block (#690).** The clock summary is byte-identical in the four
+  runs. In 300 small random modules with nested `if`, `case` and `for` blocks, named and not,
+  with and without `begin` / `end`, up to five deep (1110 nets), a false path with the name
+  that IEEE 1800 §27.5 and §27.6 give waives that net's crossing, and one with a level left
+  out or added waives nothing. Without the change 42 of the 203 nets of the first 60 modules
+  differ, and 6 of the 203 wrong names waive.
+
   **Design Compiler's bits of arrays, named types and nets (#589).** The clock summary is
   byte-identical in the four runs, as the SDC has no such name. In 600 small random designs (4317
   crossings, eleven kinds of declaration, up to three levels of instances, some registers in
@@ -4151,6 +4158,13 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
+  **SystemVerilog hierarchical names (#571).** Base d39d0b0 (#573): the clock summary and the RDC
+  entries are the same in the four runs, and there is no new warning. The design has 19 such nets, in
+  the clock switch, the FIFO and testbenches. The build takes 36.4 to 43.0 s of CPU time (35.0 to 46.2 s
+  before), the clock summary 24.3 to 25.4 s from the graph (22.3 to 27.7 s before) and 20.0 to 22.4 s from the
+  database (18.8 to 24.4 s before; 3 alternating runs on a busy machine). Small random designs list the
+  same crossings as the same design with ports.
+
   **SDC clocks on cells (#411).** Base 4c6a45b (#476): the clock summary is
   byte-identical in the four runs, as the SDC puts no clock on a cell, and the builds take the same
   CPU time (18 to 28 s before, 19 to 24 s now).
@@ -4167,6 +4181,10 @@ Per task, median of 4 repetitions:
   verdicts rest on, once in each pass. Without that file nothing is split, and it takes 7.1 s
   instead of 6.7 s. One cell used 2000 times takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s
   instead of 0.6 s.
+
+  **The clock bits of a register (#688).** Base 5cdb34c (with #685): the clock summary and all
+  rows are byte-identical in the four runs. No clock pin of the design is on a bit of a vector.
+  There is no further pass: the bits that are clocks are known since #661.
 
   **Synchronizers on the bits of a vector (#685).** Base 19ef35b (with #657): the clock summary
   and all rows are byte-identical in the four runs. Twelve summaries each, in turns on a busy

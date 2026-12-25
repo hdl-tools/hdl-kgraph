@@ -1042,7 +1042,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   to an instance has: `u/gg.a_q`, `u/gg/a_q`, `u:gg:a_q`, `u_gg_a_q`,
   `u/gg.a_q_reg`, `u/gg.a_q_reg/Q`, and `gt.t_q` for a block of the top level.
   Every block is named, outermost first (`gt.nn.n_q`), an unnamed one by its
-  `genblk<n>` name; VHDL in any case. A path of blocks alone starts at the top
+  `genblk<n>` name, also when it holds only the next block (`genblk1.gg.a_q` in `if (1)
+  begin if (1) begin : gg`, #690); VHDL in any case. A path of blocks alone starts at the top
   level, also with a glob (`*/a_q`); `-hierarchical gg.a_q` finds the block at
   every level.
 
@@ -1549,9 +1550,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   lead to one plain packed vector or one-bit type, a parameter that instances
   give different values, that is overridden by position or anywhere by
   `defparam`, a VHDL process as a reader, a black box or `bind` on the net.
-  A hierarchical reference has no edge in the graph and is no crossing of its
-  own (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL external name), but it
-  counts here: every net it can mean by its name, wherever the reference stands
+  A hierarchical reference (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL
+  external name) [can be a crossing of its own](#hierarchical-names), and it
+  counts here, too: every net it can mean by its name, wherever the reference stands
   (a skipped branch, a function nobody calls), is taken to be read in any clock.
   The name before the dot is used only where a module is analysed per instance
   (`u_a.d` leaves the net `d` of `u_b` alone), so a struct or class member of the
@@ -1689,8 +1690,12 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   instance of a SystemVerilog module without a source: the build counts it, its unit and ports,
   under `unresolved`, and `hdl-kgraph query unresolved` lists it. A connection by position goes
   by the order of the component's ports, then by name or by the `port map` of the binding
-  (#696); by the order of the entity's if the build does not hold the component. A `generic map`
-  in a binding is not read.
+  (#696); by the order of the entity's if the build does not hold the component.
+  <a id="vhdl-component-generics"></a>A generic has the value of the binding's `generic map`,
+  else that of the instance, else the default of the component, else that of the entity (#697).
+  This decides how long a generate loop is, so which iterations a waiver leaves. A value that is
+  not known (no declaration of the component in the build, a constant of a package) makes the
+  length unknown: a waiver of one iteration then waives no other one.
 - <a id="vhdl-object-aliases"></a>**VHDL object aliases (#691).** With `alias x : std_logic is
   q;`, `x` is read as `q`: a crossing, a clock and an SDC path have the name `q`, and no net `x`
   is listed. An alias of a part is that part, in its own numbering: with `alias x :
@@ -2042,6 +2047,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   or of a register (a divider) have no source in common, so they are apart. An instance in a
   loop is then analysed per element where the elements are on different clocks, and a
   process in a loop per clock.
+  - <a id="clock-register-bit"></a>**Only the bits that are clocks count as clocks (#688).** With
+    `always_ff @(posedge g[1]) z <= g[2];`, `g[2]` is data, and its crossing from the clock
+    of `g` to `g[1]` is listed, also through ports. Reading the clock bit itself as data lists
+    nothing, as for a clock register of its own. A bit counter is the usual case: `g[2]` read
+    on `g[1]` is a crossing, unless SDC says that they are one clock. An index that is not
+    known (`g[i]`) may be another bit, so it is listed. If the bit on the clock pin is not
+    known, all of `g` counts as one clock (`undecided_clock_bits`). A bit that is a clock only
+    behind a port is data in all other places.
   - In VHDL, `ck(0)`, `ck <= cb & ca;`, `ck <= (others => clk);` and `gck(i) <= clk and en(i);`
     are read the same way. A concurrent assignment of whole scalar signals (`clk2 <= clk;`) is
     not: as before, both are domains.
@@ -2068,7 +2081,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     a procedural loop, a member of a `union`, a sum that may wrap (`v[1'b1 + 1'b1]`), a net
     with several declarations, and a port with other dimensions than the net on it.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
-    that the graph does not record: a black box, a hierarchical name. A constant
+    that the graph does not record: a black box, a VHDL external name. A constant
     (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
     declaration (`logic [1:0] v = 0;`) or in an `initial` block is no writer.
   - Not told apart yet (#664): VHDL, `assign v = {b, a};`, `assign v = x;` and `assign v[1:0] =
@@ -2258,7 +2271,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   it first. When one process says a name for two nets (its own, and one a
   function it calls reads), neither gets a synchronizer from it. All nets of
   the name count in a module with a syntax error, and for a name that no block
-  around it declares. A hierarchical name (`gg.a_q`) is not followed.
+  around it declares. For `gg.a_q`, see [hierarchical names](#hierarchical-names).
 - **Variables of a package and of `$unit` (#573).** `logic v;` in a package, or
   outside of any module, is one net for the whole design. A crossing through it is
   listed whether the units say `pk::v`, `v` after an `import` (`pk::*` or `pk::v`, in
@@ -2280,6 +2293,31 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   hierarchy). `lint` says nothing of such a variable, as classes use them, too. If two
   testbenches that are never run together use one variable, a crossing between them is
   listed.
+- <a id="hierarchical-names"></a>**SystemVerilog hierarchical names (#571).** A name that
+  leads to a net of another unit is read as a port that the unit does not declare:
+  downwards (`u.q`, `u.v.q`, `g[0].u.q`), upwards (`top.a_q`, or `p.q` of an instance `p`
+  beside the unit or further up), from the top (`$root.top.u.q`, `glbl.g`), into a generate
+  block (`g.q`) and into an interface that the unit holds (`b.q`, `b.m.q`). It may be an
+  operand, a target, a clock, a reset, the actual of a port, or stand in a function or task of
+  the unit, and lead into a VHDL entity. Each instance has a net of its own, and an upward
+  name means the net of the parent that the instance has. The indices of a path are not told
+  apart: `g[1].q` is `q` of every `g`.
+  - **A testbench leaves the rows of the design alone.** What only looks is no part of the
+    design: an `always`, an `assign` or a monitor on `u_dut.u_sync.m`, in a unit that nothing
+    instantiates and that is not in `[build] top`, does not break the synchronizer. The row
+    names the unit in `read_by_name` (at most 5, with `read_by_name_count` past that), and
+    `query cdc` says `[first stage also read by tb by name]`. Within the design such a read
+    counts as any other. A flop of the testbench that reads a net of another clock by name has
+    a row of its own.
+  - A net that somebody waits for by name (`@(posedge u_dut.q)`) or puts on a clock pin of a
+    testbench is a clock there; that does not make it a clock of the design.
+  - A name that leads to no net gives one warning per unit (`` `p.zz` in `top`: no such net in
+    the design; a crossing through it is not listed ``): a typing error, a black box, a file
+    that is not in the build. Parameters and functions are no nets, and give none.
+  - Not followed: a net of an interface *port* (`bus.q`, #572), a VHDL external name, and a name
+    through a class or a `virtual interface`. An SDC object names the net of the instance
+    (`u/q`), not the name in the code. One bit of a wide register that is read by name
+    (`u.w[3]`) counts as the whole register, so its synchronizer reads `multi_bit_n_flop`.
 - **A synchronizer in a package task of another file (#284).** The same
   inlining covers a package task called as `pkg::t()` or by the name an
   `import pkg::*` / `import pkg::t` (in the module or at file scope)
@@ -3098,7 +3136,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     SDC object names has its own step, `top.g[0].u`, as before (#349). An
     unnamed block reads by its IEEE 1800 §27.6 name, `genblk<n>`, `<n>`
     being the position of its generate construct among those of its scope
-    (an `else if` chain or a `case` is one construct; leading zeros when the
+    (an `else if` chain or a `case` is one construct, with an `if` or `case` that is in it
+    without `begin` / `end`; leading zeros when the
     scope declares that name): `top.genblk1[*].u`, `top.genblk2.u`,
     `top.o.genblk1[0].genblk1.u`. An element an SDC object names through an
     unnamed block reads the block's own name too (`{genblk*[0].u}` reads

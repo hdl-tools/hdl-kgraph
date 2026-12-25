@@ -11,6 +11,35 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **The generics of the unit behind a VHDL component are read (#697). More crossings are listed
+  where SDC names one iteration of a generate loop.** A value comes from the `generic map` of the
+  binding, the instance, the default of the component and that of the entity, in this order; only
+  the instance and the entity were read. With `component ge is generic (n : integer := 4)` and an
+  entity whose own default is 1, `g : for i in 0 to n - 1 generate` had one iteration, and
+  `set_false_path -to u/g[0].f/qr_reg` waived all four without a warning. The names and the order
+  of the generics are those of the component; a component configuration that only adds a
+  `generic map` or a `port map` counts, too; so does a SystemVerilog module behind the component,
+  whose parameters compare in any case. Where the value is not known (the build has no
+  declaration of the component, a constant of a package, two configurations that differ), a
+  waiver of one iteration waives no other one, and the summary says so
+  (`sdc_undecided_false_path`). No schema or IR version change.
+- **An unnamed `begin` / `end` that holds only another generate block is part of a path (#690).
+  A false path with the wrong name no longer waives.** In `if (1) begin if (1) begin : gg ... end
+  end` the outer block was read as a chained `else if`, so `u/gg.a_q_reg` waived and the right
+  name, `u/genblk1.gg.a_q_reg`, matched no net. Now it is the other way round, with a warning
+  for the wrong name; the same goes for ties, clocks and instances (`genblk1.gg.u`), and for the
+  instance paths in the output. A lone `if` or `case` in a `case` item without `begin` / `end`
+  adds no block, as in an `else if` (IEEE 1800 §27.5). No schema or IR version change.
+- **The other bits of a register of which one bit is a clock are data (#688). More crossings
+  are listed.** `always_ff @(posedge g[1]) z <= g[2];` listed nothing, with no warning: all of
+  `g` counted as a clock, and a clock read as data is no crossing. `g[2]` is listed now, also
+  through ports, in expressions and in VHDL. Reading `g[1]` itself still lists nothing. The bits
+  of a counter that are read on a clock made of another bit become rows; a
+  `create_generated_clock ... -divide_by 1` or `[cdc] same_clock` says that they are one clock. The
+  clock is named `g[1]` instead of `g`, or like a port that it is connected to. A flop on
+  `g[1]` no longer makes `s` in `assign g[1] = s;` a driver of the other bits, which gave false
+  rows. No schema version change; VHDL needs a rebuild, which `update` does.
+
 - **A VHDL instance that connects by position goes by the ports of its component (#696). More
   crossings are listed.** With `component ea is port (d, ck : ...)` and `u : ea port map (a, cb,
   q)`, the order of the entity counted: where that is `(ck, d, q)`, `cb` ended at `d` and the
@@ -374,6 +403,19 @@ the major version, and schema changes ship with a migration.
   see [benchmarks](docs/scale/benchmarks.md)).
 
 ### Fixed
+
+- **A crossing through a SystemVerilog hierarchical name is listed (#571).** `u.q`, `g.q` of a
+  generate block, `top.a_q` from a unit below, `$root.top.u.q` and `b.q` of an interface
+  that the unit holds had no net, so a crossing through one was hidden without a warning. Such a
+  name is now read as a port, as an operand, a target, a clock, a reset or the actual of a
+  port, with a net for each instance. **More crossings are listed**, also in testbenches that
+  sample a net of the design in another clock. A testbench that looks at the first stage of
+  a synchronizer does not break it: the entry names the testbench in `read_by_name`, and only
+  a unit in `[build] top` counts as a reader. A name that leads to no net gives a warning. An
+  `update` after an edit of a file with such a name, or of a unit that one leads through, links
+  the whole design; other files are not parsed again. No schema or IR version change. Not yet
+  followed: a net of an interface port (#572) and VHDL external names. See
+  [the rules](docs/usage/analyses.md#hierarchical-names).
 
 - **A crossing through a variable of a package or of `$unit` is listed (#573).** `pk::v`,
   `v` after `import pk::*`, and a `v` declared outside of any module had no net, so a crossing through

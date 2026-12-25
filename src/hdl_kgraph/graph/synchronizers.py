@@ -193,6 +193,10 @@ class Synchronizer:
     request's crossing; its node id from the classifier, its qualified name
     (``cdc_sync.always@114``) once :meth:`labelled` for the payload, where it
     is present only when set.
+
+    ``read_by`` names the units that read a stage before the last by a
+    hierarchical name and that nothing instantiates (#571): a testbench does not
+    make the synchronizer unsafe, but logic that is built would.
     """
 
     kind: str
@@ -200,12 +204,13 @@ class Synchronizer:
     confidence: float
     evidence: str
     via: str | None = None
+    read_by: tuple[str, ...] = ()
 
     def labelled(self, label: Callable[[str], str]) -> Synchronizer:
         """This verdict with ``via`` mapped through *label* (an id -> qualified name)."""
         if self.via is None:
             return self
-        return Synchronizer(self.kind, self.stages, self.confidence, self.evidence, label(self.via))
+        return dataclasses.replace(self, via=label(self.via))
 
 
 #: Why a crossing has no synchronizer (#203); see :class:`Unsynchronized`.
@@ -598,6 +603,8 @@ class _Classifier:
         self._no_facts = False
         #: A register before the second stage fed several processes.
         self._fanout = False
+        #: The units that look at a register before the second stage (#571).
+        self._lookers: set[str] = set()
         #: Why the last classified crossing has no synchronizer (#203).
         self.unsync: Unsynchronized | None = None
         #: The last :meth:`source` walk followed a select link (#224).
@@ -892,6 +899,8 @@ class _Classifier:
             stages, status, vconf = self._continue(reg, proc, reg in shape.logic, domain, k, hops)
             return stages, status, min(conf, vconf)
         # A stage before the second must feed only the next one.
+        if acc < 1 and not self_loop:
+            self._lookers.update(self._ix.lookers.get(reg, {}).values())
         outside = not self_loop and bool(self._readers_of(reg, proc))
         self._branches = self._branches or outside
         fans = reg in shape.logic or outside
@@ -978,6 +987,7 @@ class _Classifier:
                 ]
             )
         if k < 2:
+            self._lookers.update(self._ix.lookers.get(reg, {}).values())
             self._short.add((reg, owner))
             if len(readers) == 1:
                 self.ask(reg, "fanout")  # one process, of how many instances?
@@ -1580,6 +1590,7 @@ class _Classifier:
         """The verdict of the stage walk, and :attr:`unsync` with it."""
         self._stale = self._no_facts = self._fanout = False
         self._short = set()
+        self._lookers = set()
         self._branches = False
         self.unsync = None
         before, self.asked = self.asked, None if self.asked is None else set()
@@ -1599,8 +1610,12 @@ class _Classifier:
                 # which of them reach this reader at all.
                 self.asked = {q for q in self.asked if q[1] == "shape" or self._before(q, sig)}
             self.asked |= before
-        if sync is not None and not is_unsynchronized(sync) and self.mixes():
+        if sync is None or is_unsynchronized(sync):
+            return sync
+        if self.mixes():
             return self._strictest(sync, sig, launch, capture)
+        if self._lookers:
+            return dataclasses.replace(sync, read_by=tuple(sorted(self._lookers)))
         return sync
 
     @staticmethod
@@ -1859,12 +1874,15 @@ def refine_crossings(
 
     *bits* does the same for the bits of the net that the reader names (#632),
     first: no register of the launch domain writes one of them, or another one does.
+    A reader that takes only bits of the net that are clocks reads no data (#688).
     """
     classifier = _Classifier(index, facts, base_id)
     cones: dict[str, dict[str, dict[str, int]] | None] = {}
     out: list[tuple[str, str, str, str, str, float]] = []
     for sig, driver, root, proc, reader_root, conf in crossings:
-        held = None if bits is None else bits.reached(proc, sig)
+        if sig in index.clock_parts and (bits is None or not bits.reads_data(proc, sig)):
+            continue
+        held = None if bits is None else bits.reached(proc, sig, data=True)
         if held is not None:
             if root not in held:
                 continue
