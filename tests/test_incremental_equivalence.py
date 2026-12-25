@@ -15663,8 +15663,6 @@ def test_incremental_matches_full_path_index(
     assert [n for n, _why in listed] == ([] if back else rows)
 
 
-
-
 @pytest.mark.parametrize("inside", [True, False], ids=["leaves", "enters"])
 def test_incremental_matches_full_modport_branch(tmp_path: Path, inside: bool) -> None:
     """An entry of a modport that moves into a branch or out of one (#541)."""
@@ -15685,8 +15683,6 @@ def test_incremental_matches_full_modport_branch(tmp_path: Path, inside: bool) -
     updated = _tables(tmp_path)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
-
-
 
 
 @pytest.mark.parametrize("back", [False, True])
