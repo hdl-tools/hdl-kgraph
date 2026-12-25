@@ -479,6 +479,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - What stays listed for another bit is a `sdc_partial_false_path` entry, with the build warning
     `c.sdc: 1 set_false_path command(s) that name only some of the bits a crossing may take
     (line 3), so it stays listed` and a `query cdc` note.
+  - Flops in a generate loop with known bounds take the bits of its iterations (#664): `{w[3:2]}`
+    waives `for (genvar k = 0; k < 2; k++) ... g[k] <= w[k + 2];`, `{w[3]}` alone does not.
   - An index outside the range names no net (`{w[7]}` of `logic [1:0] w`), and the command says
     so. Of a range, only the part inside counts.
   - Not known, so that the crossing stays listed with a `sdc_undecided_false_path` entry: a bit

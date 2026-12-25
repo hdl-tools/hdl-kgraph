@@ -114,7 +114,8 @@ the major version, and schema changes ship with a migration.
   plain copy, `~` or a concatenation, with the same, known width on both sides; all else keeps
   every source. The members of a `typedef struct` behind a port are told apart as well.
   A process on one clock in a generate loop (`v[g] <= d[g];`) writes and reads the bits of its
-  iterations only.
+  iterations only. So a `set_false_path` on exactly these bits waives its crossing, which stayed
+  listed.
   `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Where an
   `` `ifdef `` changes a part of the expression, the range or the parameter that says which bits
   (`` {a, `ifdef X b, `endif c} ``), every source stays, too. So it does for an instance whose unit
