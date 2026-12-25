@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **`.*` no longer connects a port that the instance connects by name (#720). Crossings that were
+  hidden come back.** With `dst u (.c(ca), .*);` in a module that has a net `c`, `ca` and `c` were
+  one net, so no crossing between the two clocks was listed, with no warning; and `.data(a), .*`
+  gave `a` the crossings of `data`. As in IEEE 1800 §23.3.2.4 the `.*` now leaves such ports out,
+  in either order: clocks, resets, data, instance arrays and interface ports, and `.c()` stays
+  open. Where the connection by name is in an `` `ifdef `` branch, the `.*` connects the port
+  in the compiles without it, and the crossings of each are listed (`only_with`). No schema or IR
+  version change.
 - **The generics of the unit behind a VHDL component are read (#697). More crossings are listed
   where SDC names one iteration of a generate loop.** A value comes from the `generic map` of the
   binding, the instance, the default of the component and that of the entity, in this order; only

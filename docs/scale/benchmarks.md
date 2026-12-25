@@ -4158,6 +4158,11 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
+  **`.*` beside connections by name (#720).** Base df62c4e: the clock summary and the RDC entries are
+  the same in the four runs. The design has no `.*`, so it shows only that other designs are as
+  before. The build takes 23.7 to 30.1 s of CPU time (24.4 to 27.9 s before). 700 small random designs
+  list the crossings of the connections that they were made from; before, 237 of 300 did not.
+
   **Package variables in subroutines (#704).** Base d39d0b0 (#573): the clock summary and the RDC
   entries are the same in the four runs, and there is no new warning, as the packages of the design have no
   variables. The build takes 40.7 to 46.5 s of CPU time (35.0 to 46.2 s before), the clock summary 22.8 to

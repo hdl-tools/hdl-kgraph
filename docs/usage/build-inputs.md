@@ -554,6 +554,9 @@ nothing of the others: such a row can stay listed although its own path is decla
 safe. What is listed without a mark is of the compile without defines only, however
 many branches there are.
 
+A `.*` counts as a branch, too, where a port is connected by name in some compiles only: with
+`` `ifdef X .c(ca), `endif .* ``, `c` is on `ca` with X, and on the `c` of the parent without (#720).
+
 A name in a connection can mean another net in each compile, too: with
 `` `ifdef X wire ck; ... `endif `` in a generate block, `.c(ck)` in that block is the inner
 `ck` with X, and the outer one without. That is one more choice of nets, as if the branches

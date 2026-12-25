@@ -1736,6 +1736,15 @@ names what only a function in it says. All of this is added, so `SCHEMA_VERSION`
 (#526). An `update` parses the callers of a subroutine again when what it uses changes, itself
 or in one that it calls.
 
+### A `.*` beside connections by name needs no bump (#720)
+
+An instance no longer has the CONNECTS, READS and DRIVES edges of its `.*` for a port that
+it also connects by name. Where only some compiles connect it by name, the READS and DRIVES
+edges of the `.*` have the attr `branches` (#639) of the others. Beside a `.*` the parser
+gives every connection of an `` `ifdef `` branch its `branches`, also if no other branch has one.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is
+a full build anyway (#526).
+
 ### Hierarchical names need no bump (#571)
 
 For `u.q` in a unit the link adds a `SIGNAL` without a file, as for `pk::v` (#573): its id is

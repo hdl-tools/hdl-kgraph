@@ -933,6 +933,11 @@ def _none_of(branches: Branches) -> list[Branches]:
     return [(*branches[:n], test._replace(holds=not test.holds)) for n, test in enumerate(branches)]
 
 
+def _may_hold(branches: Branches) -> bool:
+    """Whether some compile reads *branches*: none of its decided tests fails."""
+    return all(test.condition or test.default == test.holds for test in branches)
+
+
 def _add_node(g: nx.MultiDiGraph, node: Node, unit: str = "") -> None:
     """Add (or overwrite) *node*; *unit* is its producing unit (#446), kept
     as the ``unit`` data key only when set."""
@@ -1108,6 +1113,8 @@ class _Linker:
         # order (#487), and the last list matched: (first ref, target, matches, the
         # branches of the skipped connections that are the same as one) (#639).
         self._positional: dict[int, list[UnresolvedRef]] = {}
+        #: The connections by name of each instance that has a ``.*``, too (#720).
+        self._named: dict[str, list[UnresolvedRef]] = {}
         self._last_match: (
             tuple[UnresolvedRef, str, dict[int, str | None], dict[int, list[Any]]] | None
         ) = None
@@ -1213,14 +1220,20 @@ class _Linker:
 
     def note_positional(self, file_irs: Iterable[FileIR]) -> None:
         """Record the positional lists of *file_irs*, whose refs resolve next:
-        what a connection binds to depends on the others of its list (#487)."""
+        what a connection binds to depends on the others of its list (#487), and
+        what a ``.*`` does on those by name (#720)."""
         for ir in file_irs:
+            wild = {ref.src_id for ref in ir.unresolved_refs if ref.attrs.get("wildcard")}
+            for inst in wild:
+                self._named[inst] = []
             lists: dict[tuple[str, EdgeKind], list[UnresolvedRef]] = {}
             for ref in ir.unresolved_refs:
                 if ref.attrs.get("position") is not None:
                     refs = lists.setdefault((ref.src_id, ref.edge_kind), [])
                     refs.append(ref)
                     self._positional[id(ref)] = refs
+                elif ref.src_id in wild and ref.attrs.get("port_name") is not None:
+                    self._named[ref.src_id].append(ref)
 
     def link(self, file_irs: list[FileIR]) -> None:
         self._waiting = []
@@ -4688,9 +4701,11 @@ class _Linker:
         confidence: float,
         actual_text: str,
         names: HierNames | None = None,
+        among: list[list[list[Any]]] | None = None,
     ) -> None:
         """Instance-level DRIVES/READS from a resolved CONNECTS binding; with *names*
-        if the actual names a net by its path (#571)."""
+        if the actual names a net by its path (#571). *among*: the `ifdef branches that
+        make it, any of them, if not those of *ref* (#720)."""
         direction = str(port.attrs.get("direction", ""))
         flows = _PORT_DIRECTION_FLOW.get(direction)
         if flows is None or not actual_text or actual_text == ".*":
@@ -4757,7 +4772,9 @@ class _Linker:
         )
         # The `ifdef branches that make the connection, any of them (#639).
         branches = [ref.attrs["branches"]] if ref.attrs.get("branches") else []
-        if branches and self._last_match is not None:
+        if among is not None:
+            branches = among
+        elif branches and self._last_match is not None:
             branches += self._last_match[3].get(id(ref), [])
         for name, targets, cap in resolved:
             for target in targets:
@@ -5142,14 +5159,23 @@ class _Linker:
         kids.sort(key=lambda n: n.attrs.get("index", 0))
 
         if ref.attrs.get("wildcard"):
-            # .* — connect every port of a resolved target; for a stub the
-            # port list is unknown, so emit one marker edge to the target.
+            # .* — connect every port of a resolved target that the instance does
+            # not connect by name (#720); for a stub the port list is unknown, so
+            # emit one marker edge to the target.
             if kids and not unresolved_target:
+                left = self._left_to_wildcard(ref, target_node, kids)
                 for kid in kids:
-                    self._emit(ref, kid.id, confidence, port_name=kid.name, extra=extra)
+                    among = left.get(kid.id)
+                    if among is not None and not among:
+                        continue
+                    sure = confidence
+                    if among and all(map(is_skipped, among)):
+                        sure = min(confidence, CONFIDENCE_AMBIGUOUS)
+                    self._emit(ref, kid.id, sure, port_name=kid.name, extra=extra)
                     if ref.edge_kind is EdgeKind.CONNECTS:
                         # .* binds the like-named signal of the parent scope.
-                        self._derive_port_dataflow(ref, kid, confidence, kid.name)
+                        stored = None if among is None else [stored_branches(b) for b in among]
+                        self._derive_port_dataflow(ref, kid, sure, kid.name, among=stored)
             else:
                 self._emit(ref, target, confidence, extra=extra)
             return
@@ -5157,16 +5183,7 @@ class _Linker:
         name = ref.attrs.get("port_name") or ref.attrs.get("param_name")
         dst: str | None = None
         if name is not None:
-            dst = next((k.id for k in kids if k.name == name), None)
-            if dst is None and Language.VHDL in (
-                self._src_language(ref),
-                target_node.language,
-            ):
-                # A basic VHDL name is case-insensitive: a VHDL formal must
-                # match an SV port (and vice versa) regardless of casing. An
-                # extended one matches only itself (#436).
-                lowered = vhdl_name(str(name))
-                dst = next((k.id for k in kids if vhdl_name(k.name) == lowered), None)
+            dst = self._child_named(ref, target_node, kids, str(name))
             if dst is None and unresolved_target:
                 dst = self._stub_child(target, child_kind, str(name))
         elif ref.attrs.get("position") is not None:
@@ -5198,6 +5215,35 @@ class _Linker:
                 self._derive_port_dataflow(
                     ref, port, confidence, str(ref.attrs.get("expr_text") or "")
                 )
+
+    def _child_named(
+        self, ref: UnresolvedRef, target: Node, kids: list[Node], name: str
+    ) -> str | None:
+        """The one of *kids*, the ports or parameters of *target*, that *ref* calls *name*."""
+        dst = next((k.id for k in kids if k.name == name), None)
+        if dst is None and Language.VHDL in (self._src_language(ref), target.language):
+            # A basic VHDL name is case-insensitive: a VHDL formal must
+            # match an SV port (and vice versa) regardless of casing. An
+            # extended one matches only itself (#436).
+            lowered = vhdl_name(name)
+            dst = next((k.id for k in kids if vhdl_name(k.name) == lowered), None)
+        return dst
+
+    def _left_to_wildcard(
+        self, ref: UnresolvedRef, target: Node, kids: list[Node]
+    ) -> dict[str, list[Branches]]:
+        """The ports of *target* that the instance of the ``.*`` *ref* also connects by
+        name, ``.port()`` included, which the ``.*`` leaves out (IEEE 1800 §23.3.2.4,
+        #720): each with the `ifdef branches whose compiles have no such connection,
+        in which the ``.*`` connects it. None: every compile connects it by name."""
+        left: dict[str, set[Branches]] = {}
+        for named in self._named.get(ref.src_id, ()):
+            port = self._child_named(named, target, kids, str(named.attrs["port_name"]))
+            if port is not None:
+                held = left.get(port, {read_branches(ref.attrs.get("branches"))})
+                others = _none_of(read_branches(named.attrs.get("branches")))
+                left[port] = _with_branches(held, others)
+        return {port: sorted(filter(_may_hold, held)) for port, held in left.items()}
 
     def _positional_child(self, ref: UnresolvedRef, target: str, kids: list[Node]) -> str | None:
         """The one of *kids*, the ports or parameters of *target* in order, that

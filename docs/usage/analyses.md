@@ -2308,6 +2308,12 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   hierarchy). `lint` says nothing of such a variable, as classes use them, too. If two
   testbenches that are never run together use one variable, a crossing between them is
   listed.
+- <a id="wildcard-connections"></a>**`.*` connects what the instance does not connect by
+  name (#720).** In `dst u (.c(ca), .d(), .*);`, in either order, `c` is on `ca` and `d` is
+  open, also where the parent has a net `c` or `d`. If the connection by name is in an
+  `` `ifdef `` branch, the `.*` connects the port in the compiles that do not read it (see
+  [build inputs](build-inputs.md#ifdef-clocks)). Of a module that is not in the sources only the
+  ports connected by name are known.
 - <a id="hierarchical-names"></a>**Hierarchical names (#571).** A name that
   leads to a net of another unit is read as a port that the unit does not declare:
   downwards (`u.q`, `u.v.q`, `g[0].u.q`), upwards (`top.a_q`, or `p.q` of an instance `p`

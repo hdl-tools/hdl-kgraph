@@ -14312,6 +14312,51 @@ def test_incremental_matches_full_branches_that_come_and_go(
         assert any("a choice of" in label for label in labels) == (count == 9)
 
 
+# -- #720: a `.*` leaves out the ports connected by name --
+
+_WILDCARD_TOP = """module top (input logic c, ca, i, output logic q);
+  logic d;
+  always_ff @(posedge c) d <= i;
+  cap u (LIST);
+endmodule
+"""
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("ports", "lists"),
+    [
+        (("c, d", "c, d"), (".q, .*", ".q, .c(ca), .*")),  # another connection
+        (("c, d", "c, d"), (".*", ".*,\n`ifdef X\n .c(ca),\n`endif\n .q(q)")),
+        (("ck, d", "c, ck, d"), (".ck(ca), .c(ca), .*",) * 2),  # another port
+        (("c", "c, d"), (".c(ca), .*",) * 2),
+    ],
+    ids=["named", "branch", "the-port-by-name", "a-port-of-the-wildcard"],
+)
+def test_incremental_matches_full_wildcard_and_names(
+    tmp_path: Path, ports: tuple[str, str], lists: tuple[str, str], back: bool
+) -> None:
+    """An edit of the instance or of its module changes what a `.*` connects."""
+    for at, step in enumerate((1, 0) if back else (0, 1)):
+        names = ports[step]
+        clock = "ck" if "ck" in names else "c"
+        data = "d" if "d" in names else "1'b0"
+        (tmp_path / "cap.sv").write_text(
+            f"module cap (input logic {names}, output logic q);\n"
+            f"  always_ff @(posedge {clock}) q <= {data};\nendmodule\n"
+        )
+        (tmp_path / "top.sv").write_text(_WILDCARD_TOP.replace("LIST", lists[step]))
+        if at:
+            _update(tmp_path)
+        else:
+            run_build(tmp_path)
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert payload["cdc_suspect_count"] == (step or clock == "ck")
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #526: another version of the tool wrote the database ----------------------
 
 
