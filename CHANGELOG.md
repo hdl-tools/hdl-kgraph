@@ -617,6 +617,13 @@ the major version, and schema changes ship with a migration.
   have no direction now, as the first port of a list has none. A port of a `typedef` (`output logic a, byte_t
   b`) keeps that of the port before it. No schema or IR version change.
 
+- **Two flops per bit written in place in a generate loop are a synchronizer (#749).** `m[g] <= w[g];
+  o[g] <= m[g];` read as `logic_in_chain`, because the genvar counted as a run-time index. It is
+  now `multi_bit_n_flop`, as without the loop, also through a net that the loop declares. The
+  crossing stays listed as unsynchronized; data that a synchronized request enables in such a
+  loop (`if (req_s) o[g] <= w[g];`) is a `handshake`. A run-time index, and a first flop that several
+  iterations read, stay `logic_in_chain`. No schema or IR version change.
+
 - **`power_domains` reads the same after an `update` as after a `build` (#592).** The keys of a
   strategy came in the order of the UPF parser after a build and sorted after an update. Now they
   have one order in both. No schema or IR version change.

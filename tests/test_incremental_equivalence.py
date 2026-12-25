@@ -16135,3 +16135,33 @@ def test_incremental_matches_full_process_variables(
         assert bool(rows) is (back or crosses)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_incremental_matches_full_generate_stages(tmp_path: Path, back: bool) -> None:
+    """A stage in a generate loop follows an edit of its index (#749)."""
+    path = tmp_path / "top.sv"
+    text = (
+        "module top(input logic ca, cb, input logic [1:0] s, input logic [3:0] d,\n"
+        "           output logic [3:0] o);\n"
+        "  logic [3:0] w, m;\n"
+        "  always_ff @(posedge ca) w <= d;\n"
+        "  for (genvar g = 0; g < 4; g++) begin : l\n"
+        "    always_ff @(posedge cb) begin m[g] <= w[g]; o[g] <= m[g]; end\n"
+        "  end\n"
+        "endmodule\n"
+    )
+    path.write_text(text)
+    run_build(tmp_path)
+    assert _package_crossings(tmp_path) == [("w", "multi_bit_n_flop")]
+    path.write_text(text.replace("w[g]", "w[s]"))
+    if back:
+        _update(tmp_path)
+        path.write_text(text)
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+    assert listed == [("w", "multi_bit_n_flop" if back else "logic_in_chain")]
