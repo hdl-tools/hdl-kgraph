@@ -811,7 +811,7 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
             f"{s['signal_name']:24} {s['driver_domain']} -> {s['reader_domain']}{scope}"
             f"  read by {readers.get(s['reader_id'], s['reader_id'])}{where}"
             f"  {location}  confidence={s['confidence']:.1f}  {_sync_label(s)}"
-            f"{_branch_label(s)}"
+            f"{_branch_label(s)}{_lookers_label(s)}"
             + ("  [SDC: declared async]" if s.get("declared_async") else "")
             # SDC declares the clocks asynchronous, yet no synchronizer (#276).
             + (f"  [ifdef: with {s['only_with']}]" if s.get("only_with") else "")  # #639
@@ -949,6 +949,16 @@ def _branch_label(suspect: dict[str, Any]) -> str:
     if branch.get("alternative"):
         return f"  [ifdef alternative; selected branch: {branch['alternative']}, not counted]"
     return "  [ifdef alternative]"
+
+
+def _lookers_label(suspect: dict[str, Any]) -> str:
+    """The testbenches that read the synchronizer's first stage (#571), or nothing."""
+    units = suspect.get("read_by_name")
+    if not units:
+        return ""
+    more = suspect.get("read_by_name_count", len(units)) - len(units)
+    listed = ", ".join(units) + (f" (+{more} more)" if more > 0 else "")
+    return f"  [first stage also read by {listed} by name]"
 
 
 def _sync_label(suspect: dict[str, Any]) -> str:

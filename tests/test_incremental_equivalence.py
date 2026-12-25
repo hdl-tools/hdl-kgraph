@@ -14635,3 +14635,145 @@ def test_random_edits_of_package_variables(tmp_path: Path, seed: int) -> None:
         updated = _tables(tmp_path)
         run_build(tmp_path)
         assert updated == _tables(tmp_path), (seed, step, file)
+
+
+# -- #571: hierarchical names ---------------------------------------------------
+
+_NAMED_FILES = {
+    "pr.sv": (
+        "module pr(input logic c, d);\n  logic q;\n  always_ff @(posedge c) q <= d;\nendmodule\n"
+    ),
+    "ch.sv": (
+        "module ch(input logic c, output logic r);\n"
+        "  always_ff @(posedge c) r <= top.a_q;\nendmodule\n"
+    ),
+    "mid.sv": (
+        "module mid(input logic ca, cb, d, output logic r);\n"
+        "  pr u_p(.c(ca), .d);\n  ch u_c(.c(cb), .r);\nendmodule\n"
+    ),
+    "top.sv": (
+        "module top(input logic ca, cb, d, output logic s, r);\n"
+        "  logic a_q, m;\n  always_ff @(posedge ca) a_q <= d;\n"
+        "  mid u_m(.ca, .cb, .d, .r);\n"
+        "  always_ff @(posedge cb) begin m <= u_m.u_p.q; s <= m; end\nendmodule\n"
+    ),
+    "sink.sv": (
+        "module sink(input logic c, d, output logic q);\n"
+        "  always_ff @(posedge c) q <= d;\nendmodule\n"
+    ),
+}
+_A_Q, _Q = ("a_q", "no_synchronizer"), ("q", "n_flop")
+
+
+def _write_named_files(root: Path) -> None:
+    for name, text in _NAMED_FILES.items():
+        (root / name).write_text(text)
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "rows"),
+    [
+        ("pr.sv", "logic q;", "logic q2;", [_A_Q]),
+        ("pr.sv", "logic q;", "// moved\n\n  logic q;", [_A_Q, _Q]),
+        ("pr.sv", "module pr", "module px", [_A_Q]),
+        ("pr.sv", None, None, [_A_Q]),
+        ("ch.sv", "top.a_q", "u_p.q", [_Q, ("q", "no_synchronizer")]),
+        ("ch.sv", "top.a_q", "c", [_Q]),
+        ("ch.sv", None, None, [_Q]),
+        ("mid.sv", "u_p(", "u_p2(", [_A_Q]),
+        ("mid.sv", "ch u_c(.c(cb)", "ch u_c(.c(ca)", [_Q]),
+        # `ch` alone is a top level of its own, which still names `top`.
+        ("mid.sv", "  ch u_c(.c(cb), .r);\n", "", [_A_Q, _Q]),
+        ("mid.sv", None, None, [_A_Q]),
+        ("top.sv", "a_q, m", "a_r, m", [_Q]),
+        ("top.sv", "u_m.u_p.q", "u_m.u_p.zz", [_A_Q]),
+        ("top.sv", "module top", "module tip", [_Q]),
+        ("top.sv", "mid u_m(", "mid u_n(", [_A_Q]),
+        ("sink.sv", "module sink", "module glbl", [_A_Q, _Q]),
+    ],
+)
+def test_incremental_matches_full_hier_names(
+    tmp_path: Path, file: str, old: str | None, new: str | None, rows: list, back: bool
+) -> None:
+    """A name means another net once a unit on its path is edited, comes or goes,
+    although the file that holds the name is not parsed again."""
+    _write_named_files(tmp_path)
+    path, text = tmp_path / file, _NAMED_FILES[file]
+
+    def edit() -> None:
+        if old is None:
+            path.unlink()
+        else:
+            assert text.count(old) == 1
+            path.write_text(text.replace(old, new or ""))
+
+    if back:
+        edit()
+        run_build(tmp_path)
+        path.write_text(text)
+    else:
+        run_build(tmp_path)
+        edit()
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    assert sorted(listed) == sorted([_A_Q, _Q] if back else rows)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_only_an_edit_on_the_path_of_a_name_links_the_design_as_a_whole(tmp_path: Path) -> None:
+    _write_named_files(tmp_path)
+    run_build(tmp_path)
+    options = BuildOptions(bounded_link=_BOUNDED_LINK)
+    for file, whole in [("sink.sv", False), ("pr.sv", True), ("mid.sv", True), ("top.sv", True)]:
+        path = tmp_path / file
+        path.write_text(path.read_text() + "// edited\n")
+        report = run_update(tmp_path, options=options)
+        assert report.build is not None
+        assert report.build.incremental_link is not whole, file
+        updated = _tables(tmp_path)
+        assert sorted(_package_crossings(tmp_path)) == [_A_Q, _Q], file
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), file
+
+
+def test_a_new_file_with_a_name(tmp_path: Path) -> None:
+    """The first hierarchical name of a design comes with an update."""
+    _write_named_files(tmp_path)
+    for file in ("ch.sv", "top.sv"):
+        (tmp_path / file).unlink()
+    run_build(tmp_path)
+    for file in ("ch.sv", "top.sv"):
+        (tmp_path / file).write_text(_NAMED_FILES[file])
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), file
+    assert sorted(_package_crossings(tmp_path)) == [_A_Q, _Q]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_edits_of_hier_names(tmp_path: Path, seed: int) -> None:
+    """Each update of a random sequence of edits is as a fresh build."""
+    rng = random.Random(571 + seed)
+    _write_named_files(tmp_path)
+    run_build(tmp_path)
+    names = ["u_m.u_p.q", "top.u_m.u_p.q", "u_p.q", "top.a_q", "mid.u_p.q", "glbl.q", "gone.q"]
+    for step in range(5):
+        file = rng.choice(sorted(_NAMED_FILES))
+        path, text = tmp_path / file, _NAMED_FILES[file]
+        if path.exists() and rng.random() < 0.2:
+            path.unlink()
+        else:
+            for old in ("u_m.u_p.q", "top.a_q"):
+                if rng.random() < 0.5:
+                    text = text.replace(old, rng.choice(names))
+            for old, new in (("logic q;", "logic q3;"), ("a_q, m", "a_r, m"), ("sink", "glbl")):
+                if rng.random() < 0.3:
+                    text = text.replace(old, new)
+            path.write_text(text + f"// {step}\n")
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), (seed, step, file)

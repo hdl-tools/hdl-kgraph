@@ -594,9 +594,13 @@ def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
     """``(instance, formal, actual, confidence)``: SQL twin of ``clocks.alias_bindings``."""
     conn.create_function("strip", 1, lambda s: s.strip() if s else None)
     conn.create_function("vhdl_name", 1, lambda s: vhdl_name(s) if s else None)
-    names = conn.execute(
-        "SELECT '', src, dst, confidence FROM edges WHERE kind = ?", (EdgeKind.REFERS_TO.value,)
-    ).fetchall()
+    names = [
+        clocks.name_binding(net, target, json.loads(attrs), conf)
+        for net, target, attrs, conf in conn.execute(
+            "SELECT src, dst, attrs, confidence FROM edges WHERE kind = ?",
+            (EdgeKind.REFERS_TO.value,),
+        )
+    ]
     return (
         names
         + conn.execute(
@@ -1245,6 +1249,7 @@ def _rdc_keys(
         lambda: _net_reads(conn),
         views.clock_bits(taken),
         ties.modules_of(static_nets),
+        views.looks,
     )
     view.has = taken.has
     index = rdc.rdc_index(
@@ -1344,6 +1349,28 @@ def reset_view_sql(
     return view, rows
 
 
+def _sql_looks(conn: sqlite3.Connection) -> clocks.Looks:
+    """SQL twin of :func:`hdl_kgraph.graph.clocks.graph_looks` (#571)."""
+    held = dict(
+        conn.execute(
+            "SELECT id, json_extract(attrs, '$.outside') FROM nodes "
+            "WHERE kind = ? AND json_extract(attrs, '$.peek')",
+            (NodeKind.SIGNAL.value,),
+        ).fetchall()
+    )
+    outside = {net: unit for net, unit in held.items() if unit}
+    ports: set[tuple[str, str]] = set()
+    for net in outside:
+        ports.update(
+            conn.execute(
+                "SELECT src, dst FROM edges WHERE dst = ? AND kind = ? "
+                "AND json_extract(attrs, '$.derived') = 'connects'",
+                (net, EdgeKind.READS.value),
+            )
+        )
+    return clocks.Looks(frozenset(held), outside, frozenset(ports))
+
+
 def clock_view_sql(
     conn: sqlite3.Connection, inactive: clocks.SdcInactive | None = None
 ) -> clocks.AliasView:
@@ -1385,6 +1412,10 @@ class SharedViews:
     @functools.cached_property
     def selects(self) -> list[clocks.SelectBinding]:
         return _select_bindings(self._conn)
+
+    @functools.cached_property
+    def looks(self) -> clocks.Looks:
+        return _sql_looks(self._conn)
 
     @functools.cached_property
     def expressions(self) -> list[PortExpression]:
@@ -1488,6 +1519,7 @@ class SharedViews:
                     (src, dst) for src, dst, _c in _process_edges(conn, EdgeKind.RESETS, whole=True)
                 ],
                 apart=apart,
+                looks=self.looks,
             )
             view.join(taken.joined)
             view.has = taken.has
@@ -2686,6 +2718,7 @@ def _cdc_suspects(
             ties.Ties(tied, (n for n, by in namings.items() if scope.pin(n, by)), scope),
             facts,
             defer=True,
+            tops=tops,
         )
         facts.seed(index, raw)
         if reach:

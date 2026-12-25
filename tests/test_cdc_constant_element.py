@@ -307,12 +307,13 @@ def test_a_reader_the_graph_does_not_follow(tmp_path: Path, text: str) -> None:
 
 
 def test_references_from_other_modules_and_vhdl(tmp_path: Path, fixtures_dir: Path) -> None:
-    """The graph has no edge for a hierarchical reference; the name is noted."""
+    """The graph has no edge for each hierarchical reference; the name is noted. That
+    of a flop is a crossing of its own (#571)."""
     _copy(fixtures_dir, "unseen", tmp_path)
     run_build(tmp_path)
     assert _kinds(tmp_path) == {
-        "by_reference": {_MANY},
-        "by_copy": {_MANY},
+        "by_reference": {_MANY, "no_synchronizer"},
+        "by_copy": {_MANY, "no_synchronizer"},
         "by_external_name": {_MANY},
         "by_port": {_ONE},
     }
@@ -374,7 +375,8 @@ _TAKE = "always_ff @(posedge cb) o[0] <= "
 def test_a_second_read_by_a_hierarchical_name(tmp_path: Path, text: str) -> None:
     kinds = _build(tmp_path, text)
     assert _MANY in kinds
-    assert _ONE not in kinds
+    # The bit on the port of `kid` is a crossing of its own (#571), as with a net.
+    assert (_ONE in kinds) == ("input clk, input q, output" in text)
 
 
 _BUS = "interface bus_if(input ca, cb, input [7:0] d); {}\n{} endinterface\n"
@@ -407,7 +409,7 @@ def test_a_second_read_in_a_construct_without_edges(tmp_path: Path, text: str) -
 def test_a_name_in_code_that_does_not_parse(tmp_path: Path) -> None:
     (tmp_path / "t.sv").write_text(_sub() + _top(f"{_SUB} wire = ; {_TAKE}u.q[2];"))
     assert run_build(tmp_path).parse_error_count == 1
-    assert _kinds(tmp_path)["sub"] == {_MANY}
+    assert _kinds(tmp_path)["sub"] == {_MANY, "no_synchronizer"}  # and that read (#571)
 
 
 @pytest.mark.parametrize(
