@@ -173,6 +173,7 @@ from hdl_kgraph.parser.base import SCOPED_KINDS, FileIR, UnresolvedRef, within_r
 from hdl_kgraph.parser.positional import (
     Branches,
     bind_positional,
+    covers_every_compile,
     declared_copies,
     is_skipped,
     read_branches,
@@ -1129,7 +1130,7 @@ class _Linker:
         self.flat_ambiguous: defaultdict[str, dict[str, Any]] = defaultdict(dict)
         # Unit parameter environments, built lazily for resolving parameter-bounded
         # loops and arrays (#370).
-        self._param_envs: dict[str, dict[str, int]] = {}
+        self._param_envs: dict[tuple[str, bool], dict[str, int]] = {}
         # Memo of _inst_flat_segments: (instance, chain above it) -> segments.
         self._flat_segment_cache: dict[tuple[str, tuple[str, ...]], _FlatSegments] = {}
         # Memo of _match_flat_glob without binds: token -> matches.
@@ -3232,10 +3233,13 @@ class _Linker:
         target_params: list[Node],
         caller_env: Mapping[str, int],
         vhdl: bool,
+        selected: bool = False,
     ) -> dict[str, int | None]:
         """Evaluate *inst_id*'s ``param_overrides`` in *caller_env* against
         *target_params* (#370): ``param_key -> int`` when constant, or ``None``
-        when explicitly overridden to an unknown expression."""
+        when explicitly overridden to an unknown expression, or to a value that is
+        not the same in every compile (#760). *selected*: as the compile without
+        defines has it."""
         raw = self.node_obj[inst_id].attrs.get("param_overrides") or ()
         if not raw:
             return {}
@@ -3252,8 +3256,7 @@ class _Linker:
         ]
         params.sort(key=lambda p: int(p.attrs["index"]))
         matches = iter(bind_positional(positional, declared_copies([p.attrs for p in params])))
-        out: dict[str, int | None] = {}
-        skipped: dict[str, int | None] = {}
+        given: dict[str, list[tuple[Branches, int | None]]] = defaultdict(list)
         for here, entry in zip(branches, entries, strict=True):
             name = entry[0]
             if name is None:
@@ -3261,24 +3264,32 @@ class _Linker:
                 name = params[at].name if at is not None else None
             if name is not None:
                 key = vhdl_name(str(name)) if vhdl else str(name)
-                # Branches may each override the parameter: the selected one counts.
-                into = skipped if is_skipped(here) else out
-                into[key] = eval_const_int(str(entry[1]), caller_env, ci=vhdl)
-        # One of a skipped branch only counts where the parameter is of one, too:
-        # otherwise a compile without defines has the default (#539).
+                given[key].append((here, eval_const_int(str(entry[1]), caller_env, ci=vhdl)))
+        # A parameter of a branch, too: no other compile has it (#539).
         own = {p.name for p in params if p.attrs.get("conditional")}
-        return {**{key: value for key, value in skipped.items() if key in own}, **out}
+        out: dict[str, int | None] = {}
+        for key, held in given.items():
+            if selected:
+                read = [value for here, value in held if not is_skipped(here)]
+                if read or key in own:
+                    out[key] = read[-1] if read else held[-1][1]
+            else:
+                values = {value for _here, value in held}
+                sure = key in own or covers_every_compile([here for here, _value in held])
+                out[key] = values.pop() if sure and len(values) == 1 else None
+        return out
 
     def _unit_param_env(
         self,
         unit_id: str,
         overrides: Mapping[str, int | None] | None = None,
+        selected: bool = False,
     ) -> dict[str, int]:
         """Constant integer values of *unit_id*'s parameters and localparams
         (#370), applying *overrides* when given or unanimous instantiation
-        overrides otherwise."""
-        if overrides is None and unit_id in self._param_envs:
-            return self._param_envs[unit_id]
+        overrides otherwise, with *selected* those of the compile without defines."""
+        if overrides is None and (unit_id, selected) in self._param_envs:
+            return self._param_envs[unit_id, selected]
         if unit_id in self._param_visiting:
             return {}
         unit = self.node_obj.get(unit_id)
@@ -3288,7 +3299,7 @@ class _Linker:
         params = self._unit_params(unit_id)
         if not params:
             if overrides is None:
-                self._param_envs[unit_id] = {}
+                self._param_envs[unit_id, selected] = {}
             return {}
         self._param_visiting.add(unit_id)
         try:
@@ -3308,9 +3319,11 @@ class _Linker:
                     for inst in insts:
                         parent_unit = self._enclosing_unit_id(inst)
                         caller_env = (
-                            self._unit_param_env(parent_unit) if parent_unit is not None else {}
+                            self._unit_param_env(parent_unit, selected=selected)
+                            if parent_unit is not None
+                            else {}
                         )
-                        ov = self._eval_overrides(inst, params, caller_env, vhdl)
+                        ov = self._eval_overrides(inst, params, caller_env, vhdl, selected)
                         for p in params:
                             if p.attrs.get("is_localparam"):
                                 continue
@@ -3329,6 +3342,12 @@ class _Linker:
                             eff_overrides[key] = None
             env: dict[str, int] = {k: v for k, v in eff_overrides.items() if v is not None}
             blocked = {k for k, v in eff_overrides.items() if v is None}
+            if not selected:  # one that `ifdef branches declare with other values (#760)
+                defaults: dict[str, set[str]] = defaultdict(set)
+                for p in params:
+                    key = vhdl_name(p.name) if vhdl else p.name
+                    defaults[key].add(str(p.attrs.get("default")))
+                blocked |= {k for k, v in defaults.items() if len(v) > 1 and k not in env}
             for _ in range(len(params) + 1):
                 changed = False
                 for p in params:
@@ -3345,7 +3364,7 @@ class _Linker:
                 if not changed:
                     break
             if overrides is None:
-                self._param_envs[unit_id] = env
+                self._param_envs[unit_id, selected] = env
             return env
         finally:
             self._param_visiting.discard(unit_id)
@@ -4973,14 +4992,17 @@ class _Linker:
         name, targets, _cap = resolved[0]
         if actual_text.strip() != name or len(targets) != 1:
             return None
-        unit_env = self._unit_param_env(unit_id)
+        # Its edges are those of the compile without defines (#539).
+        unit_env = self._unit_param_env(unit_id, selected=True)
         count = array_element_count(self._array_ranges_of(ref.src_id, unit_env))
         if count is None or count <= 1:
             return None
         target_unit = self._enclosing_unit_id(port.id)
         if target_unit is not None:
-            ov = self._eval_overrides(ref.src_id, self._unit_params(target_unit), unit_env, False)
-            port_env = self._unit_param_env(target_unit, overrides=ov)
+            ov = self._eval_overrides(
+                ref.src_id, self._unit_params(target_unit), unit_env, False, True
+            )
+            port_env = self._unit_param_env(target_unit, overrides=ov, selected=True)
         else:
             port_env = {}
         formal_w = sv_type_width(

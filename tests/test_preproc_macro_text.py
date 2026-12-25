@@ -270,7 +270,10 @@ def test_the_recorded_state_says_what_a_use_depends_on(tmp_path: Path) -> None:
     # The text a use has, not the last one.
     recorded, start = deps("`A\n", _ONE)
     assert start.stale_dependency(recorded) is None
-    assert now(_ONE + _FAST + "`endif\n").stale_dependency(recorded) is None
+    # Another one in a skipped branch leaves the text, but it is no longer certain which
+    # bits an index with it takes (#664).
+    assert now(_ONE + _FAST + "`endif\n").stale_dependency(recorded) == "`A changed"
+    assert now(_ONE + "`ifdef FAST\n" + _ONE + "`endif\n").stale_dependency(recorded) is None
     assert now("`define A two\n").stale_dependency(recorded) == "`A changed"
     # Its own skipped branch sets it: the earlier text holds behind that.
     own = _FAST + "`endif\n`A\n"

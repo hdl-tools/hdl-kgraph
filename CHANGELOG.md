@@ -11,6 +11,19 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A crossing that only the compile of a skipped `` `ifdef `` branch has is listed again where the
+  branches override a parameter with different values (#760, since #539).** With `` `ifdef X .I(0) `else
+  .I(1) `endif `` and `q <= d[I]`, only `d[1]` counted as read, so a crossing on `d[0]` was missing
+  without a warning. The bits that a unit reads or writes are now those of the values of all branches,
+  and of the default if a compile may give no override. An instance that a hierarchical name or an
+  SDC object picks by such a value (`u[K].r`, `u[0]` of `u[K:0]`) no longer hides a row, either.
+  Whether a synchronizer takes one bit is still judged by the compile without defines. No schema or
+  IR version change.
+- **Instances that select different bits by a parameter read only these bits (#753). Fewer false
+  alarms.** `s <= w[K]` counted as a read of all of `w` as soon as two instances had different values
+  of `K`, so a bit of another clock that no instance reads was a crossing. The select now stands for
+  the bits of all known values. The rows of a module still stand for all its instances. No schema or
+  IR version change.
 - **An unsafe crossing behind a copied vector no longer passes as synchronized (#664).** With
   `assign w = v;` (or `~v`, `{v[1], v[0]}`, a module between them), all bits of `w` counted as
   one. New rows appear, as `UNSYNCHRONIZED(no_synchronizer)`:
@@ -28,7 +41,12 @@ the major version, and schema changes ship with a migration.
   in the crossings, the resets and the waivers of an SDC file (`waived_launchers`). It needs a
   plain copy, `~` or a concatenation, with the same, known width on both sides; all else keeps
   every source. The members of a `typedef struct` behind a port are told apart as well.
-  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not yet: VHDL.
+  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Where an
+  `` `ifdef `` changes a part of the expression, the range or the parameter that says which bits
+  (`` {a, `ifdef X b, `endif c} ``), every source stays, too. So it does for an instance whose unit
+  or parameters are in such a branch, and where a macro with another text per branch is in there
+  (`` x[`IDX] ``). Such a macro in an index or an override hid the crossing of the other branch
+  before, too; it is listed now. Not yet: VHDL.
   See [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
 
 - **A loop variable that several processes share is no crossing (#750). Fewer false alarms.** With
