@@ -36,10 +36,17 @@ class BusBits:
         for net, _driver, launch, proc, capture, _conf in crossings:
             self._readers[launch, capture].add((proc, net))
         self._taken: dict[tuple[str, str], dict[str, set[Launched]]] = {}
+        self._several: dict[tuple[str, str, str], bool] = {}
 
     def several(self, register: str, launch: str, capture: str) -> bool:
         """Whether more than one bit of the net *register*, or bits that are not
         known, get from the clock *launch* into *capture*."""
+        asked = register, launch, capture
+        if asked not in self._several:
+            self._several[asked] = self._compare(*asked)
+        return self._several[asked]
+
+    def _compare(self, register: str, launch: str, capture: str) -> bool:
         key = launch, capture
         if key not in self._taken:
             taken: dict[str, set[Launched]] = defaultdict(set)

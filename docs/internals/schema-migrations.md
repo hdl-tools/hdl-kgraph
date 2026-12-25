@@ -1487,6 +1487,12 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### A bus through one synchronizer per bit needs no bump (#570)
+
+#570 changes the verdict on crossings, `n_flop` to `multi_bit_n_flop` or `gray`, from facts that
+the graph has. No attr, table, column or IR encoding changes; `update` rebuilds a database another
+version of the tool wrote (#526).
+
 ### Globs in the bits and the `_reg` of a register name need no bump (#705)
 
 `ab_reg*`, `v_reg[?]`, `v_reg_*_`, `u/a*` and `v[?]` get CONSTRAINS edges to nets that they did

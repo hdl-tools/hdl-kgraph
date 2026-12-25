@@ -92,6 +92,8 @@ class BitReach(Shapes):
         self._read = design
         self._facts = facts
         self._rows: dict[str, list[PortRow]] | None = None
+        #: The same by port, net and direction.
+        self._by_net: dict[tuple[str, str, bool], list[PortRow]] | None = None
         self._copies: dict[str, frozenset[str]] = {}
         self._insts: dict[str, dict[str, Any]] = {}
         self._known: dict[tuple[str, str, tuple[tuple[str, int], ...]], Steps] = {}
@@ -111,6 +113,7 @@ class BitReach(Shapes):
         self._clocked = frozenset(view.bits.parts if view.bits is not None else ())
         self._nets = {lid: (src, dst) for lid, src, dst, _conf in view.links}
         self._ends: dict[str, list[_End]] = {}
+        self._selects: dict[str, tuple[str, bool]] = {}
         self._members: dict[str, list[str]] | None = None
         self._loops: dict[str, list[dict[str, int]] | None] = {}
         self._even: dict[str, bool] = {}
@@ -278,13 +281,20 @@ class BitReach(Shapes):
                     self._rows[row.formal].append(row)
         return self._rows.get(formal, ())
 
+    def _rows_to(self, formal: str, net: str, outward: bool) -> Sequence[PortRow]:
+        """The connections of the port *formal* to the net *net*, one way."""
+        if self._by_net is None:
+            self._by_net = defaultdict(list)
+            self._formals(formal)
+            for row in (row for rows in (self._rows or {}).values() for row in rows):
+                self._by_net[row.formal, row.net, row.outward].append(row)
+        return self._by_net.get((formal, net, outward), ())
+
     def _ends_of(self, formal: str, actual: str, outward: bool) -> Iterable[_End]:
         path = clocks.ctx_path(formal)
         inst, _sep, rest = (path[-1] if path else "").partition(clocks.ELEM_SEP)
         key = rest.partition(clocks.ELEM_SEP)[0]
-        for row in self._formals(clocks.base_id(formal)):
-            if (row.net, row.outward) != (clocks.base_id(actual), outward):
-                continue
+        for row in self._rows_to(clocks.base_id(formal), clocks.base_id(actual), outward):
             if not inst or row.inst == inst:
                 for steps in self._connected(row, key):
                     yield _End(actual, steps)
@@ -652,7 +662,7 @@ class BitReach(Shapes):
             held = self._facts.net(formal)
             if held is None or not held.port or held.wide:
                 continue
-            rows = [r for r in self._formals(formal) if not r.outward and r.net in nets]
+            rows = [row for net in nets for row in self._rows_to(formal, net, False)]
             attrs = self._read.attrs([r.inst for r in rows]) if rows else {}
             if any(attrs.get(r.inst, {}).get("array") for r in rows):
                 return True
@@ -671,24 +681,28 @@ class BitReach(Shapes):
         ``q[1]``, also where the net has no known size. An index without a known value
         (``q[ID]``) counts on a signal of the same unit only, since each instance of the
         unit hands one bit of its own signal on; else ``""``."""
+        if link not in self._selects:
+            self._selects[link] = self._one_select(link)
+        select, own = self._selects[link]
+        return select if own or len(split_select(select) or ()) == len(part[1]) else ""
+
+    def _one_select(self, link: str) -> tuple[str, bool]:
+        """The select on the connection *link* to a port of one bit, and whether it is of
+        a signal of the same unit; ``""`` in a loop, on an array or without a select."""
         src, dst = self._nets[link]
         formal, decl = clocks.base_id(dst), self._declared(clocks.base_id(src))
-        rows = [
-            r for r in self._formals(formal) if (r.net, r.outward) == (clocks.base_id(src), False)
-        ]
+        rows = self._rows_to(formal, clocks.base_id(src), False)
         path = clocks.ctx_path(dst)
         if path:
             rows = [r for r in rows if r.inst == clocks.step_id(path[-1])]
         held = self._facts.net(formal)
         if len(rows) != 1 or decl is None or held is None or held.wide:
-            return ""
+            return "", True
         attrs = self._read.attrs([rows[0].inst]).get(rows[0].inst, {})
-        select = self._select(rows[0])
-        steps = split_select(select) if select else None
-        if not steps or attrs.get("array") or attrs.get("loop_vars"):
-            return ""
-        own = decl.kind is NodeKind.SIGNAL and not decl.attrs.get("hier")
-        return select or "" if own or len(steps) == len(part[1]) else ""
+        select = self._select(rows[0]) or ""
+        if not split_select(select) or attrs.get("array") or attrs.get("loop_vars"):
+            return "", True
+        return select, decl.kind is NodeKind.SIGNAL and not decl.attrs.get("hier")
 
     # -- clocks read as data (#688) ----------------------------------------------- #
     def reads_data(self, proc: str, root: str) -> bool:

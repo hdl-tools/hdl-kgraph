@@ -11,6 +11,15 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A bus through one synchronizer module per bit is no longer `n_flop` (#570). More crossings read
+  unsynchronized.** A generate loop, an instance array or instances by hand that give each bit
+  of a register a synchronizer of one bit were judged by the width of its port. The bits that get
+  from a register into one clock now count together: several are `multi_bit_n_flop`, or `gray` with
+  a gray code in the register, and the memory of a FIFO with such pointers is `async_fifo`. One bit
+  stays `n_flop`. Independent bits of one register, each through a synchronizer of its own, cannot
+  be told from a bus and read `multi_bit_n_flop` as well. In turn, one bit that is read in place and
+  through a module is an `n_flop` in both places. No schema or IR version change.
+
 - **A glob behind or in the `_reg` of a register name, or in its bits, names the flops that it
   fits (#705). More crossings can be waived.** `get_cells ab_reg*`, `{v_reg[?]}`, `v_reg_*_` and
   `u/a*` matched no net and said so. A pattern now counts as the list of the flop names that it

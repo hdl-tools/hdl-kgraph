@@ -1534,7 +1534,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   | `gray` | a multi-bit crossing into an n-flop synchronizer whose launching register is loaded from `b ^ (b >> 1)` (directly or through its combinational next-state), e.g. async-FIFO pointers | synchronized |
   | `handshake` | a crossing the reader only *copies*, in a process whose condition — the capture enable — is derived from a control that another crossing from the same domain synchronized: the req/ack (mux-recirculation) scheme. The enable is the synchronized net itself, or reaches it through one combinational net (`d_start = armed_q && req_m`, an edge detect `req_m & ~req_d`) and at most one register of the capture domain loaded straight from a single-bit (`n_flop`) one (#235: a registered edge detect, `start_q <= req_m & ~req_d`, or a register loading constants under it); a register loaded from logic of it (a decode) or from a gray pointer (a registered FIFO `empty`) does not count. `via` names the request's synchronizer: the process of its first stage, by declaration (`cdc_sync.always@114`). That the data is held stable meanwhile is not checked | synchronized |
   | `async_fifo` | data read out of a gray-pointer async FIFO's memory (#218), recognized from the memory, not from the reader: the launching process is the only writer of a net it writes only at an index computed from write-domain registers (`mem[wr_ptr] <= d`); the crossing is that net, or combinational logic of it at any depth with no other write-domain register in the cone, and every read of it is at an index computed from read-domain registers (`mem[rd_ptr]`); the write-index register is the pointer (binary, next to the gray one, or the gray one) that a `gray` crossing carries into the read domain, and the read-index register one carried back. Logic after the read belongs to the read domain, so a registered `empty` or a reader that uses the data in logic does not change it. That the reader only reads while the FIFO is not empty is **not** checked, as with `handshake`. `stages: null`; confidence is the weakest of the crossing and the two pointer synchronizers | synchronized |
-  | `multi_bit_n_flop` | a multi-bit crossing (packed range, unpacked dimensions of more than one element (`reg q [7:0]`, `logic q [8]`; #509), parametric width, non-scalar type, any named type (`byte_t q;`; #514: the typedef is not looked up, so a one-bit type counts too, a false alarm on the safe side); the second port of `output reg [7:0] y, q` has the range of the first, #482) into an n-flop with no gray evidence: each bit resolves on its own cycle. The width is that of the declared net, unless a single constant bit of it crosses (`assign w = q[1];`, then `w` through two flops, #548): that is an `n_flop` if every read of the net that can reach the capture clock takes that same bit, see below | **unsynchronized** |
+  | `multi_bit_n_flop` | a multi-bit crossing (packed range, unpacked dimensions of more than one element (`reg q [7:0]`, `logic q [8]`; #509), parametric width, non-scalar type, any named type (`byte_t q;`; #514: the typedef is not looked up, so a one-bit type counts too, a false alarm on the safe side); the second port of `output reg [7:0] y, q` has the range of the first, #482) into an n-flop with no gray evidence: each bit resolves on its own cycle. The width is that of the declared net, unless a single constant bit of it crosses (`assign w = q[1];`, then `w` through two flops, #548): that is an `n_flop` if every read of the net that can reach the capture clock takes that same bit, see below. A bus through one synchronizer module per bit is a bus, too ([#570](#cdc-bit-synchronizers)) | **unsynchronized** |
 
   `null` when the crossing net, or a register before the second stage, feeds
   logic or a condition ("combinational logic between the flops", "first stage
@@ -1586,6 +1586,22 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `force`, a `let`, a clocking block, a modport expression or a checker instance
   that reads the register keeps it wide, too; an assertion or a covergroup is no
   reader.
+  A select on a port (`.d(q[1])`) reads the bit that it names.
+
+  <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
+  `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
+  has one bit, but its copies resolve in different cycles, so the crossing is judged like `q`
+  through flops in place: `multi_bit_n_flop`, or `gray` when `q` holds a gray code. The same goes
+  for an instance array (`sync1 u [3:0] (.d(q), ...)`), for instances written one by one (`q[0]`,
+  `q[1]`), and where the synchronizer is some levels further down. The memory of a FIFO whose gray
+  pointers cross this way is `async_fifo`. All bits of a register that get into one clock count
+  together, also those read in place. One bit stays an `n_flop`, however many synchronizers
+  take it, and so do registers of one bit and two bits that go to two clocks. Bits that are not known, as in a loop
+  whose bounds have no value, count as a bus; one bit whose index has no value (`q[K]`) is one bit.
+  **Independent bits of one register** (two status bits, or the input pins that a test harness
+  shifts through one register) read `multi_bit_n_flop`, too: nothing in the design says that no one
+  reads them together. Give them registers of their own if they are not meant as a bus.
+
   <a id="cdc-element-gates"></a>**A read that enables a clock gate (#625)** reaches the
   clock that is gated, not every clock. When `q[1]` enables a gate of the launching
   clock or of a third one (a latch and an AND in a cell, also one level down, or `assign
