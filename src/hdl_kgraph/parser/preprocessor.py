@@ -1579,16 +1579,15 @@ class Preprocessor:
         branch defines. Every compile reads such a branch (#771)."""
         guard = directive.partition("`ifndef ")[2]
         names = _names(guard)
-        if not names or re.search(r"[!&>]", guard):
+        if not names or re.search(r"[!&>]", guard) or not _defines_one_of(names, *self._reading):
             return False
         for name in names:
             if name not in self._states:
                 self._states[name] = self._start_state(name)
             if (state := self._states[name]) is not None:
                 self._pp.macro_states.setdefault(name, state)
-        if any(name in self.macros.plain or name in self.macros.texts.known for name in names):
-            return False
-        return _defines_one_of(names, *self._reading)
+        texts = self.macros.texts.known
+        return not any(name in self.macros.plain or name in texts for name in names)
 
     def _is_unsure(self, directive: str, decided: bool) -> bool:
         """Whether :meth:`_branch_test` goes by what a conditional in an open branch has
