@@ -463,6 +463,10 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`power_domains` reads the same after an `update` as after a `build` (#592).** The keys of a
+  strategy came in the order of the UPF parser after a build and sorted after an update. Now they
+  have one order in both. No schema or IR version change.
+
 - **A variable of a package or of `$unit` is followed into functions and tasks (#704).** A bare
   `v` of an imported package in a task or function of a module, and any variable that a
   package's own subroutine uses (`function g(); return v; endfunction`, called as `pk::g()`),

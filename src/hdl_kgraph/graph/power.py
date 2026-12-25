@@ -40,6 +40,25 @@ class PowerDomain:
         return any(s.get("kind") == "isolation" for s in self.strategies)
 
 
+#: The keys of a strategy as the UPF parser writes them. A node read from the
+#: database has them sorted, so the report puts them in this order (#592).
+STRATEGY_KEYS = (
+    "kind",
+    "name",
+    "applies_to",
+    "isolation_signal",
+    "isolation_sense",
+    "clamp_value",
+    "retention_supply_set",
+    "location",
+)
+
+
+def _in_order(strategy: dict[str, Any]) -> dict[str, Any]:
+    keys = [key for key in STRATEGY_KEYS if key in strategy]
+    return {key: strategy[key] for key in [*keys, *sorted(strategy.keys() - set(keys))]}
+
+
 def power_domains(g: nx.MultiDiGraph) -> list[PowerDomain]:
     """Every UPF power domain with its resolved elements and strategies."""
     domains: list[PowerDomain] = []
@@ -65,7 +84,7 @@ def power_domains(g: nx.MultiDiGraph) -> list[PowerDomain]:
                 line=data["line_span"][0],
                 elements=sorted(resolved.values()),
                 unresolved_elements=unresolved,
-                strategies=list(attrs.get("strategies") or []),
+                strategies=[_in_order(s) for s in attrs.get("strategies") or []],
                 supply=attrs.get("supply"),
                 min_confidence=min_conf if resolved else 1.0,
             )
