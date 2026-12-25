@@ -15997,3 +15997,35 @@ def test_incremental_matches_full_type_parameters(
     assert updated != before
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "listed"),
+    [
+        ("o[i] <= d[i+2];", "begin o[i] <= d[i+2]; #1; end", True),
+        ("for (i = 0; i < 2; i = i + 1) o[i]", "for (; i < 2; i = i + 1) o[i]", True),
+        ("i = i + 1) o[i]", "i++) o[i]", False),
+    ],
+)
+@pytest.mark.parametrize("back", [False, True])
+def test_incremental_matches_full_shared_loop_variable(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, listed: bool, back: bool
+) -> None:
+    """`i` of two loops becomes a crossing, or none, with an edit of one loop (#750)."""
+
+    def crosses() -> bool:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return any(":two_loops.i" in e["signal_id"] for e in payload["cdc_suspects"])
+
+    shutil.copy(fixtures_dir / "cdc_shared_loop_variable" / "top.sv", tmp_path)
+    if back:
+        _replace(tmp_path, "top.sv", old, new)
+        old, new = new, old
+    run_build(tmp_path)
+    assert crosses() is (listed and back)
+    _replace(tmp_path, "top.sv", old, new)
+    run_update(tmp_path)
+    updated = _tables(tmp_path)
+    assert crosses() is (listed and not back)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)

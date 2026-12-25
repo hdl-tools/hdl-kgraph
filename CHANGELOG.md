@@ -18,18 +18,18 @@ the major version, and schema changes ship with a migration.
     second stage (`n_flop`), although `v[0]` has none.
   - `if (w[1]) q <= data;` with the synchronizer on `v[0]`: the enable was a `handshake`,
     although `w[1]` has nothing to do with the request.
-  Behind an assignment that is not followed bit by bit (a whole `struct`, a concatenation on a port), the enable
-  is a `handshake` only if every bit of the synchronized net that the assignment reads has a
-  synchronizer. That can be a false alarm.
+
+  Behind an assignment that is not followed bit by bit (a whole
+  `struct`, a concatenation on a port), the enable is a `handshake` only if every bit of the
+  synchronized net that the assignment reads has a synchronizer. That can be a false alarm.
 - **A crossing follows a copied vector bit by bit (#664). Fewer false alarms.** Behind `assign
-  v = {b, a};`, `assign w = v;`, `assign {y, x} = v;`, `assign v[1:0] = ~x[1:0];`, or the
-  same in a generate loop or an `always_comb`, each bit took the clocks of the whole source.
-  Now `v[0]` is `a` only, in the crossings, the resets and the waivers of an SDC file
-  (`waived_launchers`). It needs a plain copy, `~` or a concatenation, with the same, known width on both sides; all else
-  keeps every source. The members of a `typedef struct` behind a port are told apart as well.
-  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not
-  yet: concatenations on a port, and VHDL. See
-  [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
+  v = {b, a};`, `assign w = v;`, `assign {y, x} = v;`, `assign v[1:0] = ~x[1:0];`, or the same in a
+  generate loop or an `always_comb`, each bit took the clocks of the whole source. Now `v[0]` is `a` only,
+  in the crossings, the resets and the waivers of an SDC file (`waived_launchers`). It needs a
+  plain copy, `~` or a concatenation, with the same, known width on both sides; all else keeps
+  every source. The members of a `typedef struct` behind a port are told apart as well.
+  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not yet: concatenations on a port, and VHDL.
+  See [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
 
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
   `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to

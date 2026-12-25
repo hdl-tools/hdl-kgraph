@@ -2048,3 +2048,12 @@ one by position has in the INSTANCE attr `param_overrides`: its branches
 (`[["W", "4", [...]], ["V", "2"]]`). Its ref in a skipped branch has the confidence 0.6. No
 table, column, metadata key or IR encoding changes. `update` rebuilds a database another
 version of the tool wrote (#526); until then both overrides stay at 1.0.
+
+### Shared loop variables need no bump (#750)
+
+#750 gives the READS edge from a process to a variable that its own loop always sets first the
+`role` `"loop"` instead of `"rhs"` or `"call"`. The clock and reset analyses leave such an edge out.
+Such a variable is gone from the attrs of the process that name what it reads (`assigns`,
+`cond_reads`, `elements`), and `i++` in the head of a loop over it makes a DRIVES edge, as `i = i + 1`
+does. No table, column, metadata key or IR encoding changes. `update` rebuilds a database another
+version of the tool wrote (#526).
