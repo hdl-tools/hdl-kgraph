@@ -69,6 +69,7 @@ from hdl_kgraph.graph.elements import (
     decl_from,
     decl_scope,
     odd_connection,
+    overrides_of,
     port_read_from,
 )
 from hdl_kgraph.graph.path_bits import ObjectBits
@@ -83,7 +84,7 @@ from hdl_kgraph.graph.shapes import Shapes
 from hdl_kgraph.graph.tie_bits import tie_bits
 from hdl_kgraph.graph.tie_copies import OpenNets, shape_derived
 from hdl_kgraph.names import vhdl_name
-from hdl_kgraph.parser.positional import Branches
+from hdl_kgraph.parser.positional import Branches, read_branches
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
     EDGE_COLUMNS,
@@ -708,10 +709,12 @@ def _expression_bindings(conn: sqlite3.Connection) -> list[PortExpression]:
             outward = kind == EdgeKind.DRIVES.value
             found.append((inst, formal, port, actual, name, conf, outward, expr))
     recorded = {
-        (inst, str(text or "").strip()): json.loads(facts)
-        for inst, text, facts in conn.execute(
-            "SELECT src, json_extract(attrs, '$.expr_text'), json_extract(attrs, '$.expr_facts') "
-            "FROM edges WHERE kind = ? AND json_extract(attrs, '$.expr_facts') IS NOT NULL",
+        (inst, str(text or "").strip()): {**json.loads(facts), "cut": cut}
+        for inst, text, facts, cut in conn.execute(
+            "SELECT e.src, json_extract(e.attrs, '$.expr_text'), "
+            "json_extract(e.attrs, '$.expr_facts'), json_extract(n.attrs, '$.cut') "
+            "FROM edges e JOIN nodes n ON n.id=e.src "
+            "WHERE e.kind = ? AND json_extract(e.attrs, '$.expr_facts') IS NOT NULL",
             (EdgeKind.CONNECTS.value,),
         )
     }
@@ -755,6 +758,38 @@ def _assign_gates(conn: sqlite3.Connection) -> list[clocks.Gate]:
     for pid, attrs in procs.items():
         out.extend(clocks.gates_of(pid, attrs, refs.get(pid, [])))
     return sorted(out)
+
+
+def _process_branches(conn: sqlite3.Connection) -> dict[str, Branches]:
+    """SQL twin of ``clocks._process_branches`` (#737)."""
+    rows = conn.execute(
+        "SELECT id, json_extract(attrs,'$.in_branches') FROM nodes "
+        "WHERE kind=? AND json_extract(attrs,'$.in_branches') IS NOT NULL",
+        (NodeKind.PROCESS.value,),
+    )
+    return {node: read_branches(json.loads(branches)) for node, branches in rows}
+
+
+def _changed_macros(conn: sqlite3.Connection) -> set[str]:
+    """SQL twin of ``clocks._changed_macros`` (#737)."""
+    found: set[str] = set()
+    for kind, name, unresolved, undefines in conn.execute(
+        "SELECT kind, name, json_extract(attrs,'$.unresolved'), "
+        "json_extract(attrs,'$.undefines') FROM nodes WHERE kind IN (?, ?, ?)",
+        (NodeKind.MACRO.value, NodeKind.INCLUDE_FILE.value, NodeKind.FILE.value),
+    ):
+        if kind == NodeKind.MACRO.value:
+            found |= set() if unresolved else {name}
+        elif kind == NodeKind.INCLUDE_FILE.value:
+            found |= {"*"} if unresolved else set()
+        elif undefines:
+            found.update(json.loads(undefines))
+    return found
+
+
+def _apart_branches(conn: sqlite3.Connection) -> clocks.ApartBranches:
+    """SQL twin of ``clocks.apart_branches`` (#737)."""
+    return clocks.ApartBranches(_process_branches(conn), lambda: _changed_macros(conn))
 
 
 def _branch_drivers(
@@ -1414,6 +1449,7 @@ def _rdc_keys(
         others,
         flow,
         design,
+        _apart_branches(conn),
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -2963,6 +2999,7 @@ def _cdc_suspects(
     undecided = clocks.UnsettledPaths()
     cones = synchronizers.launch_cones(index, facts, clocks.base_id)
     raw, waived = clocks.timed_launchers(index, raw, safe, resets, cones, undecided, found.bits)
+    raw = clocks.in_one_compile(index, raw, _apart_branches(conn))
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
     base = clocks.base_id
@@ -3303,18 +3340,20 @@ class _SqlDesign:
 
     def overrides(self, unit: str) -> list[list[Any]]:
         rows = self._conn.execute(
-            "SELECT DISTINCT i.id, json_extract(i.attrs, '$.param_overrides') "
+            "SELECT DISTINCT i.id, json_extract(i.attrs, '$.param_overrides'), "
+            "json_extract(i.attrs, '$.cut') "
             "FROM nodes u JOIN edges e ON e.dst = u.id AND e.kind = ? "
             "JOIN nodes i ON i.id = e.src "
             "WHERE u.qualified_name = ? AND i.id NOT LIKE 'elab:%'",
             (EdgeKind.INSTANTIATES.value, unit),
         )
-        return [json.loads(raw) if raw else [] for _id, raw in rows.fetchall()]
+        return [overrides_of(json.loads(raw or "[]"), cut) for _id, raw, cut in rows.fetchall()]
 
     def port_reads(self) -> Iterator[PortRead]:
         rows = self._conn.execute(
             "SELECT e.src, p.id, e.dst, n.name, json_extract(e.attrs, '$.expr_text'), "
-            "json_extract(e.attrs, '$.select'), json_extract(i.attrs, '$.array') "
+            "json_extract(e.attrs, '$.select'), json_extract(i.attrs, '$.array'), "
+            "json_extract(i.attrs, '$.cut') "
             "FROM edges e JOIN nodes n ON n.id = e.dst JOIN nodes i ON i.id = e.src "
             "JOIN edges u ON u.src = e.src AND u.kind = ? "
             "JOIN edges d ON d.src = u.dst AND d.kind = ? "
@@ -3351,6 +3390,15 @@ class _SqlDesign:
             row = odd_connection(qualified, name, expr, port_name, (port[0], port[1], port[2]))
             if row is not None:
                 yield row
+
+    def parameters(self, unit: str) -> Iterator[tuple[str, dict[str, Any]]]:
+        rows = self._conn.execute(
+            "SELECT name, qualified_name, attrs FROM nodes WHERE kind = ?",
+            (NodeKind.PARAMETER.value,),
+        )
+        for name, held, attrs in rows.fetchall():
+            if decl_scope(held, name) == unit:
+                yield name, json.loads(attrs)
 
     def nets(self, scope: str) -> list[str]:
         rows = self._conn.execute(
@@ -3451,7 +3499,8 @@ def _process_edges(
     conn: sqlite3.Connection, kind: EdgeKind, whole: bool = False
 ) -> Iterator[tuple[str, str, float]]:
     """``(src, dst, confidence)`` for edges of *kind* whose src is a PROCESS node;
-    *whole*: not those to a part of a net only (``part``, #622).
+    *whole*: not those to a part of a net only (``part``, #622). SQL twin of
+    ``clocks.process_edges``, which leaves the same reads out (#750).
 
     Pushes the ``kind='process'`` filter into SQL (a join), so the oracle's
     ``if g.nodes[proc]["kind"] is not PROCESS: continue`` never needs every
@@ -3460,7 +3509,8 @@ def _process_edges(
     yield from conn.execute(
         "SELECT e.src, e.dst, e.confidence FROM edges e JOIN nodes n ON n.id = e.src "
         "WHERE e.kind = ? AND n.kind = ?"
-        + (" AND json_extract(e.attrs, '$.part') IS NULL" if whole else ""),
+        + (" AND json_extract(e.attrs, '$.part') IS NULL" if whole else "")
+        + (" AND json_extract(e.attrs, '$.role') IS NOT 'loop'" if kind is EdgeKind.READS else ""),
         (kind.value, NodeKind.PROCESS.value),
     )
 

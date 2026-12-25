@@ -292,6 +292,10 @@ always_ff @(posedge `CAP_CLK) ... // clk_b
   there is no other to choose from.
 - So a problem that only the FPGA build has in shared code is found by building
   with `-D FPGA`. No warning points at it.
+- An index, range, width or parameter override that is written with such a macro
+  (`` w[`IDX] ``, `` #(.I(`IDX)) ``) counts as unknown when clock crossings are told apart
+  [bit by bit](analyses.md#vector-bits), so all bits are listed (#664). A macro that names a
+  whole net (`` q <= `SRC; ``) keeps the text of a compile without defines.
 
 A conditional may [share a line with
 code](#directives-that-share-a-line-with-code) or with other directives
@@ -341,10 +345,14 @@ module ended at the stub's `endmodule`). Two things now happen:
   selects instead (`ifdef RING at top.sv:9); dropped with the skipped
   branches: instance u at top.sv:10; pass the compile's defines (-D NAME or
   +define+NAME) to choose the branches ``. Three conditionals and three
-  dropped names are listed, then a count. A dropped name is one the
+  dropped names are listed, then a count. The signals of a skipped branch are
+  named, too, as their crossings may be missing (#737). A dropped name is one the
   both-branches text showed: what the parser lost there is not listed, nor
   is a design unit that the selected branch declares too. If the resulting
   text does not parse either, it has to be better (next).
+
+A statement, process or connection with branches inside is first written once
+per branch (#737); only what that does not make valid gets here.
 
 The conditionals are found by trying (#440). The file is first parsed with
 every conditional resolved to its selected branch, which shows the errors a
@@ -512,11 +520,15 @@ cap u_cap(clk_b,
   , q);
 ```
 
-**Parameter overrides (#539).** An override of a skipped branch is at 0.6, by name
+<a id="ifdef-parameters"></a>**Parameter overrides (#539).** An override of a skipped branch is at 0.6, by name
 (`.W(4)`) as by position, and gives the parameter no value: that comes from the override
 that a compile without defines reads, or else from the default. Only a parameter that
-is itself declared in a skipped branch takes it. The bit that a synchronizer module picks
-by a parameter (`s <= d[K]`) is judged by that value, too.
+is itself declared in a skipped branch takes it. Whether the bit that a synchronizer module
+picks by a parameter (`s <= d[K]`) is one bit (`n_flop`) is judged by that value, too.
+**Which bits a unit reads or writes is judged by the values of all branches (#760)**, and by the
+default if a compile may give no override. So a crossing that only the compile with the define has is
+listed. Where such a value picks an element by a hierarchical name (`u[K].r`), or sets the range of an
+instance array or generate loop that an SDC object names, it counts as not known.
 
 <a id="ifdef-lists"></a>The same holds for the last connection of the list, whatever it ends with, and for branches
 that write their connections differently (#735): one by name, one with `.*`, one by position.
@@ -602,19 +614,52 @@ A name in a connection can mean another net in each compile, too: with
 `ck` with X, and the outer one without. That is one more choice of nets, as if the branches
 connected two nets (#476).
 
-**What is not seen, without a warning.** A branch counts if it holds whole items or
-statements: processes, `assign`s, instances, connections of an instance, or statements
-between `begin` and `end`. A branch inside one of them is dropped, and only the code that
-the compile without defines has is read, for clocks as for data:
+**Branches inside a statement (#737).** A branch need not hold whole statements. These are
+read as if each branch held the whole statement, process or connection:
 
-- in an expression: `` q <= `ifdef X a `else d `endif ; ``, the same in an `assign`, or
-  `` if (`ifdef X a `else en `endif) ``;
-- in the event of a process: `` always_ff @(posedge `ifdef X ca `else cb `endif) ``;
-- inside the parentheses of a connection: `` .c(`ifdef X ca `else cb `endif) ``;
-- around the only statement of a process without `begin` and `end`: `always_comb`, then
+- a part of an expression: `` q <= `ifdef X a `else d `endif ; ``, the same in an `assign` or the
+  value of a declared net, and in a condition: `` if (`ifdef X a `else en `endif) ``;
+- the event of a process: `` always_ff @(posedge `ifdef X ca `else cb `endif) ``;
+- the inside of a connection: `` .c(`ifdef X ca `else cb `endif) ``;
+- the only statement of a process without `begin` and `end`: `always_comb`, then
   `` `ifdef X b = a; `else b = d; `endif ``.
 
-Nor does the analysis follow a clock that branches change through the `` `define `` of its
+`` `ifndef ``, `` `elsif ``, nested conditionals and several in one statement work the same way, up
+to 8 choices of a statement whose text does not parse with all of them. A crossing over a net of an
+`assign` or a connection has the mark (`only_with`); one over what only a skipped branch of a
+process reads, or over its clock, is listed at 0.6 without it, as between `begin` and `end`.
+
+A branch may test the macro of a branch around it again, for example through a header that is
+included there. The part that no compile reads (the inner `` `else `` of `` `ifdef X `ifdef X a
+`else b `endif `endif ``) is left out of a statement. Whole statements in it, beside others, are
+read like those of any branch. Behind an `` `undef X `` in the branch, the inner `` `else `` is the
+part that a compile reads.
+
+**A crossing that no compile has is not listed (#737).** If one flop is in the `` `ifdef X ``
+branch and the other in the `` `else ``, no compile has both, whether the branch holds the clock of
+the event or the whole process. The crossing is left out if that holds for every register that
+launches it, and so is a reset crossing (`query rdc`). It stays if a source of the build defines or undefines `X` or has an `` `undefineall ``,
+or if an included header is not found: then `X` may be another in each file. The branches of a net
+between the two flops, or inside one of the processes, do not count, so some crossings that no
+compile has stay, at 0.6.
+
+**What is not followed.** In these places only the code that the compile without defines has is
+read, for clocks as for data:
+
+- the header of an instance that is not whole in the branch:
+  `` `ifdef X dst u (.c(ca), `else dst u (.c(cb), `endif .d(a)); ``, or only the name of the module;
+- the range of a declaration, and part of the header of a design unit or subroutine;
+- a statement with more than 8 choices.
+
+The build then warns that the text with both branches does not parse. The warning names the signals
+and clocks in the skipped branch, for each conditional, but no constants: `` crossings over signals
+of the skipped branches are not listed: ca (`ifdef X at top.sv:7) ``. Pass the define (`-D`)
+for these crossings.
+
+Without a warning, a branch on a macro that a source defines is not read either, also where
+that `` `define `` depends on another macro: with `` `ifndef X `define Y `endif `` in front, the
+`` `else `` of an `` `ifdef Y `` is in the compile with X only, and is not in the graph. Build with
+`-D X` for its crossings. Nor does the analysis follow a clock that branches change through the `` `define `` of its
 name or through two declarations of one module. Nothing says what a cell without contents
 does with its clocks (a stub with ports only, or a cell that is not declared). Between it and
 the other branches there is a choice only if none of their clocks goes into it. If another

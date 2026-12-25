@@ -320,9 +320,11 @@ _FIXTURE_SETS = [
     ["cdc_shared_synchronizer/blocks.sv"],
     ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/top.sv"],
     ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/fifo.sv"],
+    ["type_parameter/el.sv", "type_parameter/top.sv"],  # #586
     # #587
     [f"cdc_shared_constants/{name}.sv" for name in ("again", "pk", "top")],
     ["cdc_comments/top.sv"],  # #588
+    ["cdc_shared_loop_variable/top.sv"],  # #750
     # Variables of a package and of $unit (#573).
     ["package_nets/pkg.sv", "package_nets/units.sv"],
     ["package_nets/unit.sv", "package_nets/unit.svh"],
@@ -358,6 +360,9 @@ _FIXTURE_SETS = [
     ["branch_signals/top.sv"],
     # #720: `.*` beside connections by name.
     ["wildcard_named/top.sv"],
+    # #723: registers of one instance on the nets of another.
+    ["joined_instance_drivers/extra.sv"],
+    ["joined_instance_drivers/names.sv"],
     # #735: `ifdef branches of a list that end without a comma.
     ["branch_ends/top.sv"],
     # #577: attributes in positional connection lists.
@@ -976,6 +981,12 @@ _FIXTURE_SETS = [
     ["tie_bits/top.sv", "tie_bits/ties.sdc"],
     # #692: false paths on some bits of a vector.
     ["false_path_bits/top.sv", "false_path_bits/paths.sdc"],
+    # #767: what a process moves through its own variables.
+    ["cdc_process_variables/top.sv"],
+    # #760: a crossing of the compile of a skipped branch only, by an override.
+    ["cdc_override_branches/top.sv"],
+    # #753: instances that select different bits by a parameter.
+    ["cdc_parameter_values/top.sv"],
     # #705: globs in the bits, and in or behind the `_reg`, of register names.
     ["sdc_name_globs/top.sv", "sdc_name_globs/paths.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
@@ -1471,6 +1482,8 @@ _FIXTURE_SETS = [
     ["include_in_branch/x.svh", "include_in_branch/a.sv", "include_in_branch/b.sv"],
     # #539: a named parameter override per branch decides what an array element reads.
     ["override_branches/top.sv"],
+    # #737: `ifdef branches inside a statement, and processes that no compile has together.
+    ["branch_in_statement/top.sv"],
     # #661: clock pins on bits of vectors, through ports, loops, gates and branches.
     ["clock_vector_bits/bits.sv"],
     ["clock_vector_bits/gated.sv", "clock_vector_bits/unknown.sv"],

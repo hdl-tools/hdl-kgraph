@@ -189,3 +189,115 @@ endmodule
     assert result.kept == []
     assert len(result.waived) == 2
     assert result.unused == []
+
+
+# -- an index in a waiver pattern (#527) ----------------------------------------
+
+INDEXED_SV = r"""
+module leaf(input logic d, output logic q);
+  assign q = d;
+endmodule
+module leaf0(input logic d, output logic q);
+  assign q = d;
+endmodule
+module top(input logic d, output logic y);
+  for (genvar i = 0; i < 2; i++) begin : u1
+    leaf l (.d(d), .q());
+  end
+  leaf u10 (.d(d), .q());
+  leaf u11 (.d(d), .q());
+  leaf u2 [1:0] (.d({d, d}), .q());
+  leaf u20 (.d(d), .q());
+  leaf \u3[0] (.d(d), .q());
+  leaf u30 (.d(d), .q());
+  leaf0 v (.d(d), .q());
+  assign y = d;
+endmodule
+"""
+
+
+@pytest.fixture(scope="module")
+def indexed_findings() -> list[lint.LintFinding]:
+    g = build_graph([SystemVerilogParser().parse(Path("indexed.sv"), INDEXED_SV)])
+    return lint.run_checks(g, names=["open-port"])
+
+
+def _waived_by(findings: list[lint.LintFinding], **criteria: str) -> list[str]:
+    """The names that one waiver waives; a waiver of nothing has to be stale."""
+    result = lint.apply_waivers(findings, [_waiver(check="open-port", **criteria)], ["open-port"])
+    names = sorted(w.finding.name for w in result.waived)
+    assert result.unused == ([] if names else [0])
+    return names
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "top.u1[0]*",
+        "top.u1[0].*",
+        "top.u1[0].l",
+        "top.u1[0]",
+        "u1[0]",
+        "u1[0]*",
+        "u1[01]",
+        "u1[1:0]",
+        "top.u2[0]*",
+        "top.u2[0]",
+        "u2[0]",
+        "u2[*]",
+        "u2[ 0 ]",
+        "u*[0]",
+        "u1[10]*",
+        "top.u1[10]*",
+        "u1[11]*",
+        "u1[ 10 ]*",
+        "u1[1:0]*",
+        "u[12]0",
+        "u[1]*",
+    ],
+)
+def test_waiver_name_with_an_index_waives_nothing(indexed_findings, pattern) -> None:
+    assert _waived_by(indexed_findings, name=pattern) == []
+
+
+@pytest.mark.parametrize("pattern", ["leaf[0]", "leaf[0]*", "lea*[0]"])
+def test_waiver_module_with_an_index_waives_nothing(indexed_findings, pattern) -> None:
+    assert _waived_by(indexed_findings, module=pattern) == []
+
+
+@pytest.mark.parametrize(
+    ("pattern", "names"),
+    [
+        ("top.u10", ["top.u10"]),
+        ("top.u2", ["top.u2"]),
+        ("top.l", ["top.l"]),
+        ("u1[!9]", ["top.u10", "top.u11"]),
+        ("u1[0-1]", ["top.u10", "top.u11"]),
+        ("u[1-2]0", ["top.u10", "top.u20"]),
+        ("u[1a]0", ["top.u10"]),
+        ("u?0", ["top.u10", "top.u20", "top.u30"]),
+        ("top.u1*", ["top.u10", "top.u11"]),
+    ],
+)
+def test_waiver_name_glob_is_unchanged(indexed_findings, pattern, names) -> None:
+    assert _waived_by(indexed_findings, name=pattern) == names
+
+
+def test_waiver_name_matches_an_escaped_name_with_brackets(indexed_findings) -> None:
+    """The brackets of an escaped identifier are part of its name."""
+    assert _waived_by(indexed_findings, name=r"top.\u3[0]") == [r"top.\u3[0]"]
+    assert _waived_by(indexed_findings, name=r"\u3[0]") == [r"top.\u3[0]"]
+
+
+def test_waiver_module_glob_is_unchanged(indexed_findings) -> None:
+    assert _waived_by(indexed_findings, module="leaf[!1]") == ["top.v"]
+    assert _waived_by(indexed_findings, module="leaf0") == ["top.v"]
+
+
+def test_waiver_file_keeps_its_character_classes() -> None:
+    src = "module top(input logic d);\n  leaf u (.d(d), .q());\nendmodule\n"
+    leaf = "module leaf(input logic d, output logic q);\n  assign q = d;\nendmodule\n"
+    sv = SystemVerilogParser()
+    g = build_graph([sv.parse(Path("t0.sv"), src), sv.parse(Path("leaf.sv"), leaf)])
+    findings = lint.run_checks(g, names=["open-port"])
+    assert _waived_by(findings, file="t[0].sv") == ["top.u"]

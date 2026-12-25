@@ -290,6 +290,110 @@ def test_random_designs_list_their_crossings(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# random copies (#664), against the crossings of their bits
+# --------------------------------------------------------------------------- #
+def _copies(seed: int) -> tuple[str, set[tuple[str, int]]]:
+    """A random design of registers and copies of them, whole, in parts, inverted, in a
+    loop and as nested concatenations on both sides, and the crossings that it has."""
+    rand = random.Random(seed)
+    body: list[str] = []
+    nets: dict[str, tuple[int, int]] = {}
+    clock: dict[tuple[str, int], str | None] = {}  # of each bit; None: a constant
+
+    def new(net: str, size: int) -> None:
+        nets[net] = rand.choice([(size - 1, 0), (0, size - 1), (size + 3, 4), (2, size + 1)])
+        body.append(f"logic [{nets[net][0]}:{nets[net][1]}] {net};")
+
+    def index(net: str, at: int) -> int:
+        left, right = nets[net]
+        return right + at if left >= right else right - at
+
+    def text(net: str, low: int, high: int) -> str:
+        if (low, high) == (0, abs(nets[net][0] - nets[net][1])) and rand.random() < 0.7:
+            return net
+        ends = f"{index(net, high)}:" if high > low else ""
+        return f"{net}[{ends}{index(net, low)}]"
+
+    def cat(parts: list[str]) -> str:
+        while len(parts) > 2 and rand.random() < 0.5:
+            at = rand.randrange(len(parts) - 1)
+            parts[at : at + 2] = [f"{{{parts[at]}, {parts[at + 1]}}}"]
+        return parts[0] if len(parts) == 1 else f"{{{', '.join(parts)}}}"
+
+    for n in range(2):
+        size = rand.choice([2, 3, 4])
+        new(f"v{n}", size)
+        for at in range(size):
+            clock[f"v{n}", at] = rand.choice(["ca", "cb"])
+            bit = index(f"v{n}", at)
+            body.append(f"always_ff @(posedge {clock[f'v{n}', at]}) v{n}[{bit}] <= d;")
+    for n in range(2, 6):
+        size, held = rand.choice([2, 3, 4]), sorted(nets)
+        new(f"v{n}", size)
+        targets = [(f"v{n}", size)]
+        if rand.random() < 0.4:
+            new(f"x{n}", 2)
+            targets.append((f"x{n}", 2))
+        same = [net for net in held if abs(nets[net][0] - nets[net][1]) + 1 == size]
+        if same and rand.random() < 0.3 and len(targets) == 1:
+            net = rand.choice(same)
+            ends = [(index(name, 0), index(name, 1) - index(name, 0)) for name in (f"v{n}", net)]
+            to, of = (f"{low}{'+' if step > 0 else '-'}g" for low, step in ends)
+            body.append(
+                f"for (genvar g = 0; g < {size}; g++) begin : l{n} "
+                f"assign v{n}[{to}] = {net}[{of}]; end"
+            )
+            clock.update({(f"v{n}", at): clock[net, at] for at in range(size)})
+            continue
+        left = sum(width for _net, width in targets)
+        bits: list[str | None] = []
+        parts: list[str] = []
+        while left:
+            net = rand.choice(held)
+            low = rand.randrange(abs(nets[net][0] - nets[net][1]) + 1)
+            high = min(low + rand.randrange(left), abs(nets[net][0] - nets[net][1]))
+            if parts and rand.random() < 0.1:
+                parts.append("1'b0")
+                bits.append(None)
+                left -= 1
+                continue
+            parts.append(rand.choice(["", "", "~"]) + text(net, low, high))
+            bits += [clock[net, at] for at in range(high, low - 1, -1)]
+            left -= high - low + 1
+        places = [(net, at) for net, width in targets for at in range(width - 1, -1, -1)]
+        clock.update(zip(places, bits, strict=True))
+        body.append(f"assign {cat([net for net, _width in targets])} = {cat(parts)};")
+    real: set[tuple[str, int]] = set()
+    for n in range(6):
+        net = f"v{rand.randrange(2, 6)}"
+        low = rand.randrange(abs(nets[net][0] - nets[net][1]) + 1)
+        high = min(low + rand.choice([0, 0, 1]), abs(nets[net][0] - nets[net][1]))
+        reader = rand.choice(["ca", "cb"])
+        body.append(f"always_ff @(posedge {reader}) w[{n}] <= ^{text(net, low, high)};")
+        launch = {clock[net, at] for at in range(low, high + 1)} - {None, reader}
+        real |= {(str(name), len(body) + 1) for name in launch}
+    head = "module top (input logic ca, cb, d, output logic [5:0] w);\n"
+    return head + "\n".join(body) + "\nendmodule\n", real
+
+
+def test_random_copies_list_their_crossings(tmp_path: Path) -> None:
+    """No crossing of a bit is lost. One too many is listed only for a reader of a
+    constant: what a register reads that has no writer is not decided."""
+    for seed in range(40):
+        text, real = _copies(seed)
+        root = tmp_path / str(seed)
+        root.mkdir()
+        listed = {
+            (row["driver_domain"], int(row["reader_id"].rpartition("@")[2]))
+            for row in _build(root, text)["cdc_suspects"]
+        }
+        lines = text.splitlines()
+        assert listed >= real, text
+        assert not {lines[line - 1] for _clock, line in listed - real} or "1'b0" in text, text
+        shutil.rmtree(root)
+
+
+# --------------------------------------------------------------------------- #
 # the value of an index
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize(

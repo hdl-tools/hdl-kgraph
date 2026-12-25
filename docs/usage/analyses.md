@@ -447,8 +447,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   clock, nor one that the assignments rule out, nor one that writes only bits
   of the net that the reader does not take: with `assign w[0] = a0; assign
   w[1] = a1;`, a false path from `a1_reg` waives the crossing into a reader of
-  `w[1]` (#722). An assignment of the whole vector (`assign w = {a1, a0};`) is
-  not split into its bits: there `a0` stays listed. Before #517 the named
+  `w[1]` (#722), and so does it with `assign w = {a1, a0};` (#664). Before #517 the named
   register decided for all of them. `rdc_crossings` has always kept the
   launchers apart.
   When the graph cannot tell whether a crossing matches (its capturing
@@ -1578,8 +1577,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   crossing stays `multi_bit_n_flop` when any of that is unknown: a slice or a
   variable index, an element that is itself a vector, a type name that does not
   lead to one plain packed vector or one-bit type, a parameter that instances
-  give different values, that is overridden by position or anywhere by
-  `defparam`, a VHDL process as a reader, or a black box on the net.
+  give different values, that is overridden by position where an `` `ifdef ``
+  branch holds a parameter or an override, or anywhere by `defparam`, a VHDL
+  process as a reader, or a black box on the net.
   A hierarchical reference (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL
   external name) [can be a crossing of its own](#hierarchical-names), and it
   counts here, too: every net it can mean by its name, wherever the reference stands
@@ -1601,6 +1601,17 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   whatever a package has under the name. `K` stays a run-time index when no package of the build
   has it, when the build lacks a package that may have it, or when two imported packages do. A constant that two
   `` `ifdef `` branches declare has no known value, so its crossing is wide.
+
+  <a id="cdc-shared-loop-variable"></a>**A loop variable that processes share (#750).** With
+  `integer i;` in the module and `for (i = 0; ...)` in processes on two clocks, `i` is no crossing:
+  each loop sets it before its process reads it, so it is read like the variable of
+  `for (int i = 0; ...)`. The same goes for the loops of functions and tasks, for combinational
+  processes, and for a read behind the loop in the same block. `i` stays listed when a process may
+  read what another left in it: with no such loop, in front of it, behind one that an `if` or an
+  `` `ifdef `` may skip, with `for (; i < 4; ...)`, or if the process may wait in between (`#1`,
+  `@(...)`, `wait`, `fork`, a task that is not known to do none of it), has a non-blocking write
+  or a `force` of `i`, or calls a function or task that uses `i`. What the bounds, the step or
+  another write give to `i` counts as a condition of all that the process loads.
 
   <a id="cdc-generate-stages"></a>**Flops in place in a generate loop (#749).** In
   `for (genvar g = 0; g < 4; g++) always_ff @(posedge cb) begin m[g] <= q[g]; o[g] <= m[g]; end`
@@ -2150,21 +2161,60 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   row is dropped only if no register of its launching clock writes one of these bits**; a
   row that stays names a register that does. The CDC and the RDC view do the same, so a
   vector with a reset synchronizer per bit lists only the bits used on another clock.
-  - A bit is known by a constant index or range, also with a parameter that has one value
-    in all instances (the default, or the same override), by the variable of a generate loop
-    with known bounds around an instance, and by a member of a `struct` declared in place or
-    by a `typedef`. All else reads or writes the whole net: a run-time index, the variable of
+  - A bit is known by a constant index or range, also with a parameter, by the variable of a
+    generate loop with known bounds around an instance, and by a member of a `struct`
+    declared in place or by a `typedef`. All else reads or writes the whole net: a run-time index, the variable of
     a procedural loop, a member of a `union`, a sum that may wrap (`v[1'b1 + 1'b1]`), a net
     with several declarations, and a port with other dimensions than the net on it.
+  - <a id="parameter-values"></a>**A parameter with several values stands for the bits it
+    selects in all instances of its module (#753).** `rx #(.K(2)) u0` and `rx #(.K(3)) u1` read
+    `w[2]` and `w[3]` through `w[K]`: no crossing if both are written on the clock of the reader.
+    One instance with `K = 1` keeps the row, which stands for all instances. The values must
+    all be known: an override by a genvar (`#(.K(g))`) or by `defparam` makes the select read the
+    whole net, as do more than 64 combinations of values and a sum with a sized value (`w[K + 1]`
+    with `K = 2'd3`). Named overrides in `` `ifdef `` branches count with [the values of all
+    branches](build-inputs.md#ifdef-parameters) (#760), those by position as not known.
+  - <a id="process-variables"></a>**A variable of a process stands for what it is made of (#767).**
+    With `t = v[1]; y = t; z = v[2];` in an `always_comb` that declares `t`, `y` is of `v[1]` and `z`
+    of `v[2]`. All that the process assigns to `t` anywhere counts, in whatever order. A net that the
+    variable hides keeps its own sources outside of that block.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
     that the graph does not record: a black box. A constant
     (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
     declaration (`logic [1:0] v = 0;`) or in an `initial` block is no writer.
-  - Not told apart yet (#664): VHDL, `assign v = {b, a};`, `assign v = x;` and `assign v[1:0] =
-    x[1:0];` (each target bit takes all of the source), a concatenation on a port, an `assign`
-    or a process on one clock in a generate loop (`assign v[g] = x[g];`), the members of a
-    `struct` behind a port, and two `` `ifdef `` branches that connect two bits of one net to
-    a port. Their false rows stay.
+  - **A copy is followed bit by bit (#664)**: `assign v = {b, a};`, `assign {y, x} = v;`,
+    `assign v = x;`, `assign v[1:0] = ~x[2:1];`, the same in a generate loop (`assign v[g] =
+    x[g];`), and `always_comb v = ~x;`. The places count from the right end, whatever the
+    ranges (`[0:3]`, `[7:4]`). It takes nets, parts with constant bounds, constants with a size,
+    `~` and concatenations of these, and both sides must have the same, known width. Else each
+    bit of the target takes all of the source, as before: an operator, `!`, a cast, a
+    replication, `{<<{x}}`, a sign or zero extension, an unknown width, a range against the
+    direction of its net, a run-time index, or a target that the same statement or block also
+    writes in another way.
+  - **An `` `ifdef `` inside a statement (#664)** may give a compile other bits than the text that
+    is read. Where the statement is not read once per branch (#737), all bits count: in a copy,
+    in what a process or a port takes of a vector, and behind a range, a type or a parameter with
+    such a branch in it. This is so for an optional element (`` {a, `ifdef X b, `endif c} ``),
+    an index in a generate loop without `begin` (`` x[`ifdef X g `else 1-g `endif] ``), more than
+    8 choices in one statement, and a branch around the name or the parameters of an instance. A
+    synchronizer beside such a read is `multi_bit_n_flop`, as another bit may cross, too.
+  - **A macro with another text per branch (#664)**, as `` `define IDX 0 `` in an `` `ifdef `` and
+    `` `define IDX 1 `` in its `` `else ``, counts in the same way: behind `` x[`IDX] ``, a
+    parameter `` K = `IDX `` or `` #(.I(`IDX)) `` all bits are listed. The kind of a synchronizer
+    goes by the text that a compile without defines has. A macro that names another net per branch
+    still stands for [the one net](build-inputs.md) of that compile.
+  - The verdict on a synchronizer follows the same bits. With `assign w = v;`, a flop that
+    reads `w[1]` is no second stage of a synchronizer that ends in `v[0]`: the crossing is
+    `no_synchronizer`, not `n_flop`. An enable `w[1]` is no `handshake` through that
+    synchronizer either. Behind an assignment that is not followed bit by bit, the enable counts
+    as a `handshake` only if every bit that the assignment reads of the synchronized net has a
+    synchronizer; the other nets it reads are not looked at, as with `en = ack & valid;`.
+  - The members of a `typedef struct` are told apart behind a port, too, when both sides have
+    this one type. Those of a `union` are not.
+  - Not told apart yet (#664): VHDL, a concatenation on a port, a copy of a `struct` as a whole
+    (`assign t = s;`), `always_comb v = {b, a};`, a process on one clock in a generate loop, a
+    port range with a parameter on its right side (`[W:1]`), and two `` `ifdef `` branches that
+    connect two bits of one net to a port. Their false rows stay.
 - <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the
   instance (#520).** `sync u (.d(~a_q), ...);` lists what `assign t = ~a_q;`
   and `.d(t)` list, with the same verdict: logic (`&`, `?:`, a cast, a
@@ -3247,8 +3297,13 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     one-flop cell that needs a second flop behind it; two instances of a cell
     behind one first flop are two second flops), an enable that qualifies
     data (`handshake`), a FIFO's pointers. So is a buffer that carries data of
-    two clocks, or its readers would each get a crossing from both. No other
-    module is: a cell stays one whose uses differ only where no verdict looks,
+    two clocks, or its readers would each get a crossing from both. More generally,
+    so is any module whose instances share a net with a register that reaches the crossing
+    in none of them (#723): it would go in by a port of one instance and out by that of another,
+    stand for the register that a hierarchical name (`u0.rb`) means in another instance, or
+    drive an input of the design that goes into the same port. A constant, an open port, an input
+    of the design, a register on the reader's clock, or one that reaches the crossing on another
+    way, too, is no reason. No other module is: a cell stays one whose uses differ only where no verdict looks,
     or where none has a second flop, so that each is unsafe whatever drives it
     (`why` is then the reason of any of them). The report has
     - **one entry for the equal safe uses**: same process, clocks, kind and
@@ -3541,9 +3596,17 @@ reason = "status outputs unused" # covers every instantiation
 - `check` plus at least one of `name`/`module`/`file` is required; all
   given criteria must match. `reason` is mandatory — a waiver is a
   reviewed decision, not a mute button.
-- `name` and `module` are case-sensitive globs (like `query search`); a
+- `name` and `module` are case-sensitive globs (like `tools search-nodes`); a
   dotted `name` pattern matches the qualified name, a plain one the last
   segment. `file` globs the root-relative path, like `[build].exclude`.
+- An index in a `name` or `module` pattern is no character class (#527):
+  brackets that hold only a number, a range or `*` (`u1[0]*`, `u1[10]*`,
+  `u1[3:0]`, `u1[*]`) do not match `u10`. A finding carries no index (`top.u2`
+  stands for every element of `leaf u2 [1:0]`), so such a waiver matches
+  nothing and is reported stale; write `top.u2`. Only an escaped name that holds
+  the brackets (`\u1[0]`) matches. `[0-9]`, `[!9]` and `[ab]` stay classes: for
+  `u1_rx` and `u2_rx` write `u[1-2]_rx`, not `u[12]_rx`, which an SDC name may use.
+  In a `file` pattern each bracket is a class.
 - Waived findings are dropped from the report; the footer counts them
   (`3 finding(s), 2 waived`) and `--show-waived` lists them with reasons.
   `--json` returns `{"findings", "waived", "unused_waivers", "counts"}`.

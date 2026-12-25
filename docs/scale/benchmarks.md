@@ -4158,6 +4158,27 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
+  **Copies of vectors bit by bit (#664).** Base 5b593a4 (#723, #586 and the changes joined with them), on the
+  whole repository of the design: the clock summary is the same with and without `SYNTHESIS`, with its
+  uncapped rows and all counts. A build with the summary takes 53.1 and 43.5 s of CPU time (52.3 and 43.3 s
+  before; 1 run beside each other on a busy machine), with the same memory. 1,000 small random designs with
+  copies, concatenations and copies through ports have 3,810 real crossings, as a netlist of the same designs
+  shows them: none is missing, and the false ones are 859 (1,477 before; 122 with one `assign` per bit in
+  place of the copies).
+
+  **Registers of another instance as drivers (#723).** Base 694e0ac (#735 and the changes joined with it),
+  on the whole repository of the design: the clock summary is the same with and without `SYNTHESIS`. A build
+  takes 52.3 to 60.0 and 45.7 s of CPU time (52.8 to 55.9 and 46.6 s before, on a busy machine), 1.5 s of
+  it for looking at the ways into each crossing, with the same memory. 5,797 small random designs have no crossing that they
+  do not have (35 before), and every crossing listed before that they do have is still listed.
+
+  **Branches inside a statement (#737).** Base e1ef76e, on the whole repository of the design: every
+  summary is the same with and without `SYNTHESIS`, as no statement of the design has a branch inside. A
+  build takes 56.6 and 52.1 s of CPU time (56.8 and 49.8 s before, side by side on a busy machine). Of the
+  1587 crossings that the real compiles of 700 random designs have, 10 are not listed; before, 307 were not.
+  The 10 need a macro that a source defines only without another one. Of the 1160 crossings of 980 designs
+  whose branches test the same macro again, all are listed; before, 417 were not.
+
   **Branches of a list without a comma between them (#735).** Base 7b3a41d, on the whole repository of the
   design: the clock summary is the same with and without `SYNTHESIS`. Without it, one file less is read
   with the branches of a compile without defines only. A build takes 68.6 and 56.9 s of CPU time on a busy
@@ -4174,6 +4195,10 @@ Per task, median of 4 repetitions:
   variables. The build takes 40.7 to 46.5 s of CPU time (35.0 to 46.2 s before), the clock summary 22.8 to
   24.4 s from the graph (22.3 to 27.7 s before) and 21.7 to 23.6 s from the database (18.8 to 24.4 s before; 3
   alternating runs on a busy machine).
+
+  **Type parameters among the parameters (#586).** Base 694e0ac. On the SoC with its own SDC the clock
+  summary is the same, with and without `SYNTHESIS`. It has no type parameter, and as many parameters as
+  before.
 
   **Constants of packages as indices (#587).** Base: the change for a bus through one synchronizer per
   bit and the others joined with it. On the SoC with its own SDC the clock summary is the same, with and without

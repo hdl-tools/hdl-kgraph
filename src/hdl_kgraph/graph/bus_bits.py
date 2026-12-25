@@ -57,7 +57,9 @@ class BusBits:
         found = self._taken[key].get(register, set())
         parts = {bits.part for bits in found}
         elements = {bits.element for bits in found}
-        if len(parts) == len(elements) == 1 and "" not in elements:
+        # `q[ID]` with several values of `ID` (#753) is one bit of the `q` of each instance.
+        one = len(parts) == 1 or all(bits.own for bits in found)
+        if one and len(elements) == 1 and "" not in elements:
             return False
         boxes = {self._reach.box(part) if part[1] else None for part in parts}
         if len(boxes) != 1 or (len(parts) > 1 and not self._reach.is_even(register)):
