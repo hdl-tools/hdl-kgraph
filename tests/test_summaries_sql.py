@@ -1486,6 +1486,7 @@ _FIXTURE_SETS = [
     ["override_branches/top.sv"],
     # #737: `ifdef branches inside a statement, and processes that no compile has together.
     ["branch_in_statement/top.sv"],
+    ["preproc_open_define/a_cfg.sv", "preproc_open_define/top.sv"],
     # #661: clock pins on bits of vectors, through ports, loops, gates and branches.
     ["clock_vector_bits/bits.sv"],
     ["clock_vector_bits/gated.sv", "clock_vector_bits/unknown.sv"],

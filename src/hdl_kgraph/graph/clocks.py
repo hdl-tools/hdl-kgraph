@@ -13506,18 +13506,22 @@ class ApartBranches:
     """Which processes no compile has together (#737): one stands in an `` `ifdef ``
     branch of X, the other in one of a compile without X. *around* has the branches of
     the processes, by id without instance path, and *changed* the macros that the sources
-    define or undefine: X may then be another in each file. Shared by both builders."""
+    define or undefine: X may then be another in each file. In one design unit it is not,
+    unless its file sets X behind a test of it: the second set of *changed* (#755).
+    Shared by both builders."""
 
     def __init__(
-        self, around: Mapping[str, Branches], changed: Callable[[], Container[str]]
+        self,
+        around: Mapping[str, Branches],
+        changed: Callable[[], tuple[Container[str], Container[str]]],
     ) -> None:
         self.around = around
         self.changed = functools.cache(changed)
         self.same = functools.cache(self._same)
 
-    def _same(self, condition: str) -> bool:
-        """Whether *condition* is the same in every file."""
-        known = self.changed()
+    def _same(self, condition: str, one_unit: bool) -> bool:
+        """Whether *condition* is the same in every file, or in *one_unit*."""
+        known = self.changed()[one_unit]
         return not any(name in known for name in ("*", *_MACRO_RE.findall(condition)))
 
     def __call__(self, one: str, other: str) -> bool:
@@ -13526,8 +13530,11 @@ class ApartBranches:
         if not first or not second:
             return False
         held = {test.condition: test.holds for test in first if test.condition}
+        # The ids of the processes of a unit: `top.sv::process:top.always@7`.
+        one_unit = base_id(one).rpartition(".")[0] == base_id(other).rpartition(".")[0]
         return any(
-            held.get(test.condition, test.holds) != test.holds and self.same(test.condition)
+            held.get(test.condition, test.holds) != test.holds
+            and self.same(test.condition, one_unit)
             for test in second
         )
 
@@ -13557,11 +13564,12 @@ def _process_branches(g: nx.MultiDiGraph) -> dict[str, Branches]:
     }
 
 
-def _changed_macros(g: nx.MultiDiGraph) -> set[str]:
+def _changed_macros(g: nx.MultiDiGraph) -> tuple[set[str], set[str]]:
     """The macros that the sources define or undefine; ``"*"``: maybe any, as an
-    `` `undefineall `` or a header that is not found. SQL twin:
-    ``storage.summaries._changed_macros``."""
+    `` `undefineall `` or a header that is not found. And those that a file sets
+    behind a test of them (#755). SQL twin: ``storage.summaries._changed_macros``."""
     found: set[str] = set()
+    retested: set[str] = set()
     for _node, data in g.nodes(data=True):
         kind, unresolved = data["kind"], data["attrs"].get("unresolved")
         if kind is NodeKind.MACRO and not unresolved:
@@ -13570,7 +13578,8 @@ def _changed_macros(g: nx.MultiDiGraph) -> set[str]:
             found.add("*")
         elif kind is NodeKind.FILE:
             found.update(data["attrs"].get("undefines") or ())
-    return found
+            retested.update(data["attrs"].get("retested") or ())
+    return found, retested
 
 
 def apart_branches(g: nx.MultiDiGraph) -> ApartBranches:

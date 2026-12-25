@@ -19,6 +19,14 @@ the major version, and schema changes ship with a migration.
   such an instance directly in a `case` generate item or a loop without `begin`, a `bind` and a gate.
   No schema version change; needs a rebuild, which `update` does.
 
+- **A macro that a source defines only without another one no longer counts as always defined (#755).
+  Crossings that were hidden come back.** With `` `ifndef SYNTHESIS `define USE_MODEL `endif ``, the
+  build without defines dropped the `` `else `` of each `` `ifdef USE_MODEL ``, which a compile with
+  `SYNTHESIS` reads, and said nothing. It is kept now, at 0.6. A default, the macros of an include
+  guard, and a macro that all branches define still decide the test, as does the same condition
+  around it. In return, two flops of one module that stand in opposite branches of a macro give no
+  row any more if a source defines the macro in front of the module, not only if none does. No
+  schema or IR version change; needs a rebuild, which `update` does.
 - **A crossing behind a variable of a combinational process is no longer hidden (#767).** With
   `automatic logic t; t = v[1]; y = t; z = v[2];` in an `always_comb`, the crossing on `y` was missing
   without a warning, as `z` names the same net: nothing said what `t` is made of. Each output now
